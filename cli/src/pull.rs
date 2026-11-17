@@ -4,7 +4,7 @@ use crate::{
     api::{RepoSummaryResponse, api_url, get_repo, http_client},
     git_repo::{
         GitRepo, GitSnapshot, branch_config_value, clear_scope_push_address, current_branch,
-        ensure_git_repo_ready, fetch_scope_remote_refs_with_bearer, git_text_in_repo, head_oid,
+        ensure_git_repo_ready, fetch_scope_remote_refs_with_bearer, git_output_in_repo, head_oid,
         install_scope_fetch_auth, run_git_in_repo,
     },
     git_transport::ScopeRemote,
@@ -112,21 +112,31 @@ fn move_other_remotes_to_git_origin(
         .remote_names()
         .filter(|name| *name != target.remote)
     {
-        let (Ok(fetch), Ok(push)) = (
-            snapshot.remote_fetch_url(name),
-            snapshot.remote_push_url(name),
-        ) else {
-            continue;
-        };
-        if let Some(url) = moved(fetch)? {
+        if let Ok(fetch) = snapshot.remote_fetch_url(name)
+            && let Some(url) = moved(fetch)?
+        {
             run_git_in_repo(repo, &["remote", "set-url", name, &url])?;
             install_scope_fetch_auth(&repo.root, &url, api_url)?;
         }
-        if let Some(url) = moved(push)?
-            && git_text_in_repo(&repo.root, &["remote", "get-url", "--push", name])? != url
-        {
-            run_git_in_repo(repo, &["remote", "set-url", "--push", name, &url])?;
-            install_scope_fetch_auth(&repo.root, &url, api_url)?;
+        let push_key = format!("remote.{name}.pushurl");
+        let push_urls =
+            git_output_in_repo(&repo.root, &["config", "--local", "--get-all", &push_key])?;
+        for push in String::from_utf8_lossy(&push_urls.stdout).lines() {
+            if let Some(url) = moved(push)? {
+                run_git_in_repo(
+                    repo,
+                    &[
+                        "config",
+                        "--local",
+                        "--fixed-value",
+                        "--replace-all",
+                        &push_key,
+                        &url,
+                        push,
+                    ],
+                )?;
+                install_scope_fetch_auth(&repo.root, &url, api_url)?;
+            }
         }
     }
     Ok(())

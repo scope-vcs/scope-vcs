@@ -61,6 +61,28 @@ fn pull_adopts_the_advertised_git_origin_and_a_failed_fetch_keeps_local_state() 
     );
     run_git(
         dir.path(),
+        [
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "elsewhere",
+            &format!("{retired_git_origin}/git/public/owner/other"),
+        ],
+    );
+    run_git(
+        dir.path(),
+        [
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "elsewhere",
+            "https://mirror.example/owner/other.git",
+        ],
+    );
+    run_git(
+        dir.path(),
         ["config", "scope.gitOrigin", retired_git_origin],
     );
     let original_head = git_stdout(dir.path(), ["rev-parse", "HEAD"]);
@@ -102,8 +124,14 @@ fn pull_adopts_the_advertised_git_origin_and_a_failed_fetch_keeps_local_state() 
         format!("{}/git/private/owner/other", server.api_url)
     );
     assert_eq!(
-        git_stdout(dir.path(), ["remote", "get-url", "--push", "elsewhere"]),
-        format!("{}/git/private/owner/other", server.api_url)
+        git_stdout(
+            dir.path(),
+            ["config", "--get-all", "remote.elsewhere.pushurl"]
+        ),
+        format!(
+            "{0}/git/private/owner/other\n{0}/git/public/owner/other\nhttps://mirror.example/owner/other.git",
+            server.api_url
+        )
     );
     assert_eq!(
         git_stdout(dir.path(), ["config", "scope.gitOrigin"]),
