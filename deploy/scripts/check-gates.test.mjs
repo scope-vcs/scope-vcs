@@ -117,11 +117,9 @@ test('web gate includes resource, Hooks and convention checks; backend owns the 
   assert.ok(cliCommands.includes('cargo shear --locked --deny-warnings cli'));
   assert.ok(cliCommands.includes('cargo test --manifest-path cli/Cargo.toml --locked'));
   assert.ok(cliCommands.includes('cargo clippy --manifest-path cli/Cargo.toml --all-targets --locked -- -D warnings'));
-  assert.ok(cliCommands.includes('cargo test -p scope-cli-downloads --locked'));
   assert.ok(!cliCommands.some((command) => command.includes('--release')), cliCommands.join('\n'));
   const bundleCommands = commands('cli-bundle');
   assert.ok(bundleCommands.includes('cargo build --manifest-path cli/Cargo.toml --profile release-check --locked --bin scope'));
-  assert.ok(bundleCommands.includes('cargo build -p scope-cli-downloads --release --locked'));
   assert.ok(bundleCommands.includes('bash cli/distribution/package-bundle.sh'));
   assert.ok(bundleCommands.includes('node --test cli/distribution/install-smoke.test.mjs'));
   assert.deepEqual(commands('integration', 'cli'), ['cargo test --manifest-path cli/Cargo.toml --test contribution_flow --locked -- --ignored --nocapture']);
@@ -274,16 +272,17 @@ test('policy rejects oversized non-web source in a complete checkout', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the CLI checks avoid release builds and publication downloads the service artifact the build uploads', () => {
+test('the CLI checks avoid release builds and publication attests the artifacts the build uploads', () => {
   const workflow = read('.github/workflows/scope-cli-build.yml');
   const checks = workflow.slice(workflow.indexOf('\n  checks:\n'), workflow.indexOf('\n  build:\n'));
-  const upload = workflow.slice(workflow.indexOf('      - name: Upload service'));
   assert.doesNotMatch(checks, /--release/);
-  assert.match(upload, /name: cli-service-release-\$\{\{ github\.sha \}\}/);
-  assert.match(upload, /path: artifacts\/scope-cli-service\.tar\.gz/);
+  assert.match(workflow, /name: \$\{\{ matrix\.artifact \}\}\n\s+path: cli\/dist\/\$\{\{ matrix\.artifact \}\}/);
   const publish = read('.github/workflows/publish-cli.yml');
-  assert.match(publish, /name: cli-service-release-\$\{\{ github\.sha \}\}/);
-  assert.match(publish, /--file artifacts\/scope-cli-service\.tar\.gz[\s\\]+--directory \.railway-cli\/bin/);
+  assert.match(publish, /pattern: scope-\*\n\s+path: cli\/dist/);
+  const attest = publish.indexOf('actions/attest-build-provenance@');
+  assert.ok(attest > 0 && attest < publish.indexOf('gh release create'), 'artifacts must be attested before they are published');
+  assert.ok(publish.indexOf('gh release create') < publish.indexOf('SCOPE_CLI_RELEASE='), 'installers must be pinned only to a published release');
+  assert.doesNotMatch(publish, /cargo build/);
 });
 
 test('bundle packaging rejects missing and stale release identities after all builds', () => {
@@ -291,11 +290,8 @@ test('bundle packaging rejects missing and stale release identities after all bu
   const identityStep = workflow.split('      - name: Verify release identity\n')[1]
     .split('      - name: Package CLI\n')[0];
   const script = identityStep.split('        run: |\n')[1].replace(/^          /gm, '');
-  const buildStep = workflow.split('      - name: Build scope and the native installer service\n')[1]
-    .split('      - name: Verify release identity\n')[0];
-  assert.match(
-    buildStep,
-    /cargo build -p scope-cli-downloads [^\n]*&\n[\s\S]*\bwait "\$service"\n/,
+  assert.ok(
+    workflow.indexOf('      - name: Build scope\n') < workflow.indexOf('      - name: Verify release identity\n'),
     'identity must be checked after Cargo finishes building release binaries',
   );
   assert.ok(
@@ -341,7 +337,7 @@ function releasePath(selected, { reuse = false, resumeStaging = false, failure =
   outputs.recover_cutover_id = reuse ? '456' : '';
   outputs.resume_staging = String(resumeStaging);
   const needs = { plan: { result: 'success', outputs }, ...Object.fromEntries(['policy', 'ops', 'validation', 'server-validation'].map(key => [key, { result: key === failure ? 'failure' : 'success' }])) };
-  for (const key of ['readiness-preflight', 'smoke-tools', 'release-preparation', 'production-preflight', 'staging', 'backend-deploy', 'web-deploy', 'cli-deploy', 'production-health-gate']) {
+  for (const key of ['readiness-preflight', 'smoke-tools', 'release-preparation', 'production-preflight', 'staging', 'cli-release', 'backend-deploy', 'web-deploy', 'production-health-gate']) {
     const expression = jobs[key].if.replace(/needs\.([\w-]+)/g, 'needs["$1"]');
     const enabled = Function('needs', 'github', 'cancelled', 'inputs', `return (${expression});`)(needs, { ref }, () => cancelled,
       { replace_redeployed_component: replaceRedeployedComponent });
@@ -353,26 +349,27 @@ function releasePath(selected, { reuse = false, resumeStaging = false, failure =
 
 test('release paths stage applications once and leave no-op and distribution-only polls cheap', () => {
   const empty = releasePath([]);
-  for (const key of ['release-preparation', 'staging', 'backend-deploy', 'web-deploy', 'cli-deploy', 'production-health-gate']) assert.equal(empty[key].result, 'skipped', key);
+  for (const key of ['release-preparation', 'staging', 'backend-deploy', 'web-deploy', 'cli-release', 'production-health-gate']) assert.equal(empty[key].result, 'skipped', key);
   const web = releasePath(['web']);
   assert.equal(web.staging.result, 'success');
   assert.equal(web['production-preflight'].result, 'skipped');
   assert.equal(web['web-deploy'].result, 'success');
   assert.equal(web['production-health-gate'].result, 'success');
-  const cli = releasePath(['cli']);
-  assert.equal(cli.staging.result, 'skipped');
-  assert.equal(cli['cli-deploy'].result, 'success');
+  const cli = releasePath(['cli', 'web']);
+  assert.equal(cli.staging.result, 'success');
+  assert.equal(cli['cli-release'].result, 'success');
+  assert.equal(cli['web-deploy'].result, 'success');
   assert.equal(cli['production-health-gate'].result, 'success');
-  for (const selected of [[], ['cli']]) {
+  for (const selected of [[], ['cli', 'web']]) {
     const replacement = releasePath(selected, { replaceRedeployedComponent: 'api', failure: 'readiness-preflight' });
     assert.equal(replacement['readiness-preflight'].result, 'failure', 'explicit replacements must reach preflight');
     assert.equal(replacement['production-health-gate'].result, 'skipped');
-    assert.equal(replacement['cli-deploy'].result, 'skipped');
+    assert.equal(replacement['web-deploy'].result, 'skipped');
   }
 });
 
 test('failed preflight, staging or activation cannot publish a successful release', () => {
-  for (const failure of ['policy', 'ops', 'validation', 'server-validation', 'readiness-preflight', 'smoke-tools', 'production-preflight', 'staging', 'backend-deploy', 'web-deploy', 'cli-deploy']) {
+  for (const failure of ['policy', 'ops', 'validation', 'server-validation', 'readiness-preflight', 'smoke-tools', 'production-preflight', 'staging', 'backend-deploy', 'web-deploy', 'cli-release']) {
     const result = releasePath(['api', 'web', 'cli'], { failure });
     assert.equal(result['production-health-gate'].result, 'skipped', failure);
   }
@@ -406,7 +403,7 @@ test('resumed staging reuses prepared images but must pass smoke before any prod
 test('cancelled releases and non-main refs cannot activate or record production', () => {
   for (const options of [{ cancelled: true }, { ref: 'refs/heads/feature' }]) {
     const result = releasePath(['api', 'web', 'cli'], options);
-    for (const key of ['backend-deploy', 'web-deploy', 'cli-deploy', 'production-health-gate']) assert.equal(result[key].result, 'skipped', key);
+    for (const key of ['backend-deploy', 'web-deploy', 'cli-release', 'production-health-gate']) assert.equal(result[key].result, 'skipped', key);
   }
 });
 
@@ -432,37 +429,7 @@ test('prepared web and backend jobs cannot build after activation begins', () =>
   assert.doesNotMatch(backendDeploy, /backend-release-\$\{\{ inputs\.source_sha \}\}/);
   assert.match(preparation, /selected-release-\$\{\{ inputs\.source_sha \}\}/);
   const cliDeploy = read('.github/workflows/publish-cli.yml');
-  assert.match(cliDeploy, /SCOPE_PREPARED_RELEASE_PATH: prepared-cli-release\.json/);
-  assert.match(cliDeploy, /prepare-railway-artifact\.sh cli-downloads \.railway-cli prepared-cli-release\.json/);
   assert.doesNotMatch(cliDeploy, /cargo build/);
-});
-
-test('CLI publication configures the advertised installer origin before deployment', (t) => {
-  const workflow = read('.github/workflows/publish-cli.yml');
-  const block = workflow.match(/      - name: Deploy artifacts to Railway\n[\s\S]*?        run: \|\n((?:          .*\n)+)/)?.[1];
-  assert.ok(block, 'CLI deployment shell step must be present');
-  const dir = mkdtempSync(resolve(tmpdir(), 'scope-cli-publication-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  mkdirSync(resolve(dir, 'deploy/scripts'), { recursive: true });
-  mkdirSync(resolve(dir, '.github'));
-  mkdirSync(resolve(dir, 'bin'));
-  writeFileSync(resolve(dir, '.github/deployment-services.json'), JSON.stringify(manifest));
-  writeFileSync(resolve(dir, 'bin/railway'), '#!/bin/sh\nprintf "%s\\n" "$@" >> events\n', { mode: 0o755 });
-  writeFileSync(resolve(dir, 'deploy/scripts/deploy-railway.sh'), '#!/bin/sh\nprintf "deploy %s\\n" "$1" >> events\n');
-  const result = spawnSync('/bin/bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', block.replace(/^          /gm, '')], {
-    cwd: dir,
-    encoding: 'utf8',
-    env: { PATH: `${resolve(dir, 'bin')}:${process.env.PATH}` },
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const events = readFileSync(resolve(dir, 'events'), 'utf8').trim().split('\n');
-  assert.deepEqual(events, [
-    'variable', 'set', '--project', manifest.railway.projectId,
-    '--environment', manifest.environments.production.environmentId,
-    '--service', manifest.services['cli-downloads'].id, '--skip-deploys',
-    `SCOPE_CLI_PUBLIC_URL=${manifest.environments.production.cliPublicOrigin}`,
-    `deploy ${manifest.services['cli-downloads'].id}`,
-  ]);
 });
 
 test('staging verifies pinned Git before credentials or deployment mutations', () => {
@@ -660,7 +627,7 @@ test('staging overlaps CLI work while every production job joins validation', ()
   const needs = (name) => section(name).match(/needs: \[(.+)\]/)[1].split(', ');
   assert.deepEqual(needs('release-preparation'), ['plan', 'server-validation']);
   assert.deepEqual(needs('staging'), ['plan', 'policy', 'ops', 'release-preparation', 'readiness-preflight', 'production-preflight', 'smoke-tools']);
-  for (const job of ['backend-deploy', 'web-deploy', 'cli-deploy', 'production-health-gate']) {
+  for (const job of ['backend-deploy', 'web-deploy', 'cli-release', 'production-health-gate']) {
     assert(needs(job).includes('validation'), `${job} must join validation`);
     assert.match(section(job), /needs\.validation\.result == 'success'/, `${job} must require validation`);
   }

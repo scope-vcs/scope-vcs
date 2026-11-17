@@ -224,7 +224,6 @@ test("production verification binds every live service to durable Railway eviden
       ...(component === "media-worker" ? { artifactDigest: `sha256:${"b".repeat(64)}` } : {}),
     };
     const service = healthyService(component);
-    if (component === "cli-downloads") service.effectiveDeploy = undefined;
     services.push(service);
     if (RAILWAY_CONFIG_PATHS[component]) {
       serviceConfigs[component] = { deploy: expectedDeploy };

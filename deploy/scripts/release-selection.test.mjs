@@ -233,7 +233,6 @@ test("prepared replay rejects empty, unknown, mismatched, and incomplete backend
   for (const [mutate, expected] of [
     [(state) => { state.prepared.components = {}; }, /nonempty/],
     [(state) => { state.prepared.components.unknown = state.prepared.components.web; }, /Unknown release component/],
-    [(state) => { state.prepared.components["cli-downloads"] = { ...state.prepared.components.web, serviceId: manifest.services["cli-downloads"].id }; }, /application components/],
     [(state) => { state.prepared.components.web.serviceId = "wrong"; }, /wrong service/],
     [(state) => { delete state.prepared.components.api; }, /missing api/],
     [(state) => { state.prepared.components.web.sourceSha = mainSha; }, /bind its source/],

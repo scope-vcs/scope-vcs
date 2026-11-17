@@ -27,7 +27,7 @@ on:
           - media-api
           - api
           - web
-          - cli-downloads
+          - cli-release
       replace_failed_web_run_id:
         description: Failed main Release run whose live web activation needs a replacement
         type: string
@@ -72,7 +72,7 @@ jobs:
       media: ${{ steps.release.outputs.prepared_run_id != '' && format('{0}', fromJSON(steps.release.outputs.recover_components)['media-api'] || false) || steps.plan.outputs.media }}
       api: ${{ steps.release.outputs.prepared_run_id != '' && format('{0}', fromJSON(steps.release.outputs.recover_components)['api'] || false) || steps.plan.outputs.api }}
       web: ${{ steps.release.outputs.prepared_run_id != '' && format('{0}', fromJSON(steps.release.outputs.recover_components)['web'] || false) || steps.plan.outputs.web }}
-      cli: ${{ steps.release.outputs.prepared_run_id != '' && format('{0}', fromJSON(steps.release.outputs.recover_components)['cli-downloads'] || false) || steps.plan.outputs.cli }}
+      cli: ${{ steps.release.outputs.prepared_run_id != '' && format('{0}', fromJSON(steps.release.outputs.recover_components)['cli-release'] || false) || steps.plan.outputs.cli }}
     steps:
       - name: Require main for releases
         run: test "$GITHUB_REF" = refs/heads/main
@@ -251,9 +251,26 @@ jobs:
           SCOPE_RELEASE_COMPONENTS: >-
             {"media-worker":${{ needs.plan.outputs.media_worker }},
             "media-api":${{ needs.plan.outputs.media }},"api":${{ needs.plan.outputs.api }},
-            "web":${{ needs.plan.outputs.web }},"cli-downloads":${{ needs.plan.outputs.cli }}}
+            "web":${{ needs.plan.outputs.web }},"cli-release":${{ needs.plan.outputs.cli }}}
           SCOPE_REQUESTED_SCOPE: ${{ inputs.scope }}
         run: bash deploy/scripts/production-readiness-preflight.sh
+
+  cli-release:
+    name: CLI release
+    needs: [plan, policy, ops, validation]
+    if: >-
+      needs.plan.outputs.prepared_run_id == '' &&
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.validation.result == 'success' && needs.policy.result == 'success' && needs.ops.result == 'success' &&
+      needs.plan.outputs.cli == 'true'
+    permissions:
+      actions: read
+      attestations: write
+      contents: write
+      deployments: write
+      id-token: write
+    uses: ./.github/workflows/publish-cli.yml
+    secrets: inherit
 
   release-preparation:
     name: Prepare Railway artifacts
@@ -371,10 +388,11 @@ jobs:
 
   backend-deploy:
     name: Backend deploy
-    needs: [plan, policy, ops, readiness-preflight, validation, release-preparation, production-preflight, staging]
+    needs: [plan, policy, ops, readiness-preflight, validation, release-preparation, production-preflight, staging, cli-release]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' &&
       needs.validation.result == 'success' && needs.policy.result == 'success' && needs.ops.result == 'success' &&
+      (needs.cli-release.result == 'success' || needs.cli-release.result == 'skipped') &&
       (needs.readiness-preflight.result == 'success' || needs.readiness-preflight.result == 'skipped') &&
       needs.release-preparation.result == 'success' &&
       (needs.plan.outputs.rollback != 'true' || needs.production-preflight.result == 'success') &&
@@ -396,10 +414,11 @@ jobs:
 
   web-deploy:
     name: Web deploy
-    needs: [plan, policy, ops, readiness-preflight, validation, release-preparation, staging, backend-deploy]
+    needs: [plan, policy, ops, readiness-preflight, validation, release-preparation, staging, backend-deploy, cli-release]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' &&
       needs.validation.result == 'success' && needs.policy.result == 'success' && needs.ops.result == 'success' &&
+      (needs.cli-release.result == 'success' || needs.cli-release.result == 'skipped') &&
       (needs.readiness-preflight.result == 'success' || needs.readiness-preflight.result == 'skipped') &&
       needs.release-preparation.result == 'success' &&
       ((needs.plan.outputs.prepared_run_id != '' && needs.plan.outputs.resume_staging != 'true') || needs.staging.result == 'success') &&
@@ -417,32 +436,9 @@ jobs:
       source_sha: ${{ needs.plan.outputs.release_sha }}
     secrets: inherit
 
-  cli-deploy:
-    name: CLI deploy
-    needs: [plan, policy, ops, readiness-preflight, validation, staging, backend-deploy]
-    if: >-
-      needs.plan.outputs.prepared_run_id == '' &&
-      !cancelled() && github.ref == 'refs/heads/main' &&
-      needs.validation.result == 'success' && needs.policy.result == 'success' && needs.ops.result == 'success' &&
-      (needs.readiness-preflight.result == 'success' || needs.readiness-preflight.result == 'skipped') &&
-      needs.plan.outputs.cli == 'true' &&
-      (needs.staging.result == 'success' ||
-      (needs.backend-deploy.result == 'skipped' && needs.plan.outputs.web != 'true')) &&
-      (((needs.plan.outputs.backend_selected == 'true') &&
-      needs.backend-deploy.result == 'success') ||
-      ((needs.plan.outputs.backend_selected != 'true') &&
-      needs.backend-deploy.result == 'skipped'))
-    permissions:
-      actions: read
-      contents: read
-      deployments: write
-      packages: write
-    uses: ./.github/workflows/publish-cli.yml
-    secrets: inherit
-
   production-health-gate:
     name: Verify and record release
-    needs: [plan, policy, ops, readiness-preflight, validation, backend-deploy, web-deploy, cli-deploy]
+    needs: [plan, policy, ops, readiness-preflight, validation, backend-deploy, web-deploy, cli-release]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' &&
       needs.validation.result == 'success' && needs.policy.result == 'success' && needs.ops.result == 'success' &&
@@ -455,8 +451,8 @@ jobs:
       ((needs.plan.outputs.web == 'true' && (needs.web-deploy.result == 'success' ||
       (needs.backend-deploy.outputs.web_activated == 'true' && needs.web-deploy.result == 'skipped'))) ||
       (needs.plan.outputs.web != 'true' && needs.web-deploy.result == 'skipped')) &&
-      ((needs.plan.outputs.cli == 'true' && (needs.cli-deploy.result == 'success' || needs.plan.outputs.prepared_run_id != '')) ||
-      (needs.plan.outputs.cli != 'true' && needs.cli-deploy.result == 'skipped'))
+      ((needs.plan.outputs.cli == 'true' && (needs.cli-release.result == 'success' || needs.plan.outputs.prepared_run_id != '')) ||
+      (needs.plan.outputs.cli != 'true' && needs.cli-release.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -511,7 +507,7 @@ jobs:
           RELEASE_COMPONENTS: >-
             {"media-worker":${{ needs.plan.outputs.media_worker }},
             "media-api":${{ needs.plan.outputs.media }},
-            "api":${{ needs.plan.outputs.api }},"web":${{ needs.plan.outputs.web }},"cli-downloads":${{ needs.plan.outputs.cli }}}
+            "api":${{ needs.plan.outputs.api }},"web":${{ needs.plan.outputs.web }},"cli-release":${{ needs.plan.outputs.cli }}}
         run: >-
           node deploy/scripts/production-deployment-progress.mjs record-release
           --source-sha "$SOURCE_SHA" --log-url "$LOG_URL" --components "$RELEASE_COMPONENTS" --warning "$MAINTENANCE_WARNING"
