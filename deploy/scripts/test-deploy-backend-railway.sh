@@ -12,7 +12,7 @@ FAKE
 chmod +x "$test_dir/bin/sleep"
 
 cat > "$test_dir/services.json" <<'JSON'
-{"railway":{"projectId":"11111111-1111-4111-8111-111111111111","maintenanceServiceId":"33333333-3333-4333-8333-333333333333"},"environments":{"production":{"environmentId":"22222222-2222-4222-8222-222222222222"},"staging":{"environmentId":"44444444-4444-4444-8444-444444444444"}},"releasePolicy":{"maintenanceEnabled":true,"writerDrainTimeoutSeconds":120,"migrationLockTimeoutSeconds":120,"migrationStatementTimeoutSeconds":3600},"services":{"api":{"id":"scope-api","deployment":{"runtimeConfig":"api/railway.json","verifyTransitionConfig":true}},"run-worker":{"id":"scope-worker","deployment":{"runtimeConfig":"worker/railway.json","verifyTransitionConfig":true}},"media-api":{"id":"scope-media","deployment":{"runtimeConfig":"media-service/railway.json","verifyTransitionConfig":true}},"media-worker":{"id":"scope-media-worker","deployment":{"runtimeConfig":"media-worker/railway.json","verifyTransitionConfig":true}},"web":{"id":"scope-web","deployment":{"runtimeConfig":"web/railway.json","verifyTransitionConfig":true}}}}
+{"railway":{"projectId":"11111111-1111-4111-8111-111111111111","maintenanceServiceId":"33333333-3333-4333-8333-333333333333"},"environments":{"production":{"environmentId":"22222222-2222-4222-8222-222222222222"},"staging":{"environmentId":"44444444-4444-4444-8444-444444444444"}},"releasePolicy":{"maintenanceEnabled":true,"writerDrainTimeoutSeconds":120,"migrationLockTimeoutSeconds":120,"migrationStatementTimeoutSeconds":3600},"services":{"api":{"id":"scope-api","deployment":{"runtimeConfig":"api/railway.json","verifyTransitionConfig":true}},"media-api":{"id":"scope-media","deployment":{"runtimeConfig":"media-service/railway.json","verifyTransitionConfig":true}},"media-worker":{"id":"scope-media-worker","deployment":{"runtimeConfig":"media-worker/railway.json","verifyTransitionConfig":true}},"web":{"id":"scope-web","deployment":{"runtimeConfig":"web/railway.json","verifyTransitionConfig":true}}}}
 JSON
 
 cat > "$test_dir/github-fetch.cjs" <<'FAKE'
@@ -102,7 +102,7 @@ case "${1:-}" in
   fence)
     if [[ "${FAKE_STALE_STOP_STATUS:-0}" == "1" ]]; then
       [[ -f "$FAKE_RAILWAY_STATE/stop-requested-scope-api" ]]
-      [[ -f "$FAKE_RAILWAY_STATE/stop-requested-scope-worker" ]]
+      [[ -f "$FAKE_RAILWAY_STATE/stop-requested-scope-media-worker" ]]
     fi
     if [[ "${FAKE_STUCK_FENCE:-0}" == "1" && ! -f "$FAKE_RAILWAY_STATE/writers-drained" ]]; then
       exit 1
@@ -128,7 +128,7 @@ source "$root/deploy/scripts/backend-cutover-test-provider.sh"
 
 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 receipt() { printf '"%s":{"sourceSha":"%s","provider":"railway","evidenceId":"%s"}' "$1" "$sha" "$2"; }
-default_receipts="{$(receipt api old-scope-api),$(receipt run-worker old-scope-worker),$(receipt media-api old-scope-media),\"media-worker\":{\"sourceSha\":\"$sha\",\"provider\":\"railway\",\"evidenceId\":\"old-scope-media-worker\",\"artifactDigest\":\"sha256:${sha}aaaaaaaaaaaaaaaaaaaaaaaa\"}}"
+default_receipts="{$(receipt api old-scope-api),$(receipt media-api old-scope-media),\"media-worker\":{\"sourceSha\":\"$sha\",\"provider\":\"railway\",\"evidenceId\":\"old-scope-media-worker\",\"artifactDigest\":\"sha256:${sha}aaaaaaaaaaaaaaaaaaaaaaaa\"}}"
 m="$test_dir/maintenance"
 up="up $test_dir"
 
@@ -148,11 +148,11 @@ run_cutover() {
   node -e '
 const fs = require("node:fs");
 const sourceSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const names = { api:"scope-api","run-worker":"scope-worker","media-api":"scope-media","media-worker":"scope-media-worker",web:"scope-web" };
+const names = { api:"scope-api","media-api":"scope-media","media-worker":"scope-media-worker",web:"scope-web" };
 const components = Object.fromEntries(Object.entries(names).map(([component,serviceId]) => [component,{
 serviceId,sourceSha,image:component === "media-worker"
   ? `ghcr.io/scope-vcs/scope-media-worker@sha256:${"a".repeat(64)}`
-  : `ghcr.io/test/repo/railway-private-${({"run-worker":"worker","media-api":"media"})[component] || component}@sha256:${"b".repeat(64)}`}]))
+  : `ghcr.io/test/repo/railway-private-${({"media-api":"media"})[component] || component}@sha256:${"b".repeat(64)}`}]))
 delete components[process.argv[3]];
 const maintenanceSha256 = require("node:crypto").createHash("sha256").update(fs.readFileSync(process.argv[2])).digest("hex");
 fs.writeFileSync(process.argv[1], JSON.stringify({schemaVersion:1,sourceSha,components,maintenanceSha256,preparationRunId:"123"}));
@@ -175,16 +175,13 @@ fs.writeFileSync(process.argv[1], JSON.stringify({schemaVersion:1,sourceSha,comp
     SCOPE_RAILWAY_ENVIRONMENT_ID="22222222-2222-4222-8222-222222222222" \
     SCOPE_RAILWAY_DATABASE_SERVICE_ID="scope-postgres" \
     SCOPE_RAILWAY_API_SERVICE_ID="scope-api" \
-    SCOPE_RAILWAY_WORKER_SERVICE_ID="scope-worker" \
     SCOPE_RAILWAY_MEDIA_SERVICE_ID="scope-media" \
     SCOPE_RAILWAY_MEDIA_WORKER_SERVICE_ID="scope-media-worker" \
     SCOPE_RAILWAY_API_REGION_ID="us-east4-eqdc4a" \
-    SCOPE_RAILWAY_WORKER_REGION_ID="us-east4-eqdc4a" \
     SCOPE_RAILWAY_MEDIA_REGION_ID="us-east4-eqdc4a" \
     SCOPE_MEDIA_WORKER_IMAGE="ghcr.io/scope-vcs/scope-media-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" \
-    SCOPE_DEPLOY_WORKER="${SCOPE_DEPLOY_WORKER:-1}" \
     SCOPE_DEPLOY_API="${SCOPE_DEPLOY_API:-1}" \
-    SCOPE_DEPLOY_MEDIA=0 \
+    SCOPE_DEPLOY_MEDIA="${SCOPE_DEPLOY_MEDIA:-1}" \
     SCOPE_DEPLOY_MEDIA_WORKER=0 \
     SCOPE_SUCCESSFUL_DEPLOYMENTS="$successful_deployments" \
     SCOPE_DEPLOYMENT_EVIDENCE_PATH="$test_dir/$name-evidence.jsonl" \
@@ -250,9 +247,9 @@ disabled_maintenance() {
   refute disabled-maintenance "$no_closure" "disabled maintenance policy must prevent closure"
 }
 
-missing_prepared_worker() {
-  FAKE_MISSING_PREPARED_COMPONENT=run-worker run_cutover fail missing-prepared-worker
-  refute missing-prepared-worker "$no_closure" "missing prepared artifacts must prevent closure"
+missing_prepared_media() {
+  FAKE_MISSING_PREPARED_COMPONENT=media-api run_cutover fail missing-prepared-media
+  refute missing-prepared-media "$no_closure" "missing prepared artifacts must prevent closure"
 }
 
 schema_drift() {
@@ -284,38 +281,31 @@ history_failure_stopped_media() {
 
 success() {
   run_cutover pass success
-  assert_evidence_components success run-worker,media-api,media-worker,api,web
+  assert_evidence_components success media-api,media-worker,api,web
   refute success "--path-as-root" "maintenance activation must not upload a build context"
-  assert_in_order success "$m plan" "graphql stop scope-api old-scope-api" "graphql stop scope-worker old-scope-worker" \
-    "$m fence" "$m apply" "$m verify" "$up/media-api" "$up/run-worker" "$up/api"
-}
-
-parallel_activation() {
-  FAKE_REQUIRE_PARALLEL_PAIR=1 run_cutover pass parallel-activation
-  assert_evidence_components parallel-activation run-worker,media-api,media-worker,api,web
-  assert_in_order parallel-activation "$m verify" "$up/media-api" "$up/run-worker" "$up/api" "$up/web"
-  assert_in_order parallel-activation "$up/media-api" "$up/media-worker" "$up/api"
+  assert_in_order success "$m plan" "graphql stop scope-api old-scope-api" "graphql stop scope-media-worker old-scope-media-worker" \
+    "$m fence" "$m apply" "$m verify" "$up/media-api" "$up/media-worker" "$up/api"
 }
 
 delayed_teardown() {
   FAKE_DELAY_REMOVE=scope-media:scope-web run_cutover pass delayed-teardown
-  assert_in_order delayed-teardown "$up/media-api" "$up/run-worker" "$up/api" "$up/web"
+  assert_in_order delayed-teardown "$up/media-api" "$up/media-worker" "$up/api" "$up/web"
 }
 
 stale_stop_status() {
   FAKE_STALE_STOP_STATUS=1 run_cutover pass stale-stop-status
-  assert_in_order stale-stop-status "graphql stop scope-api old-scope-api" "graphql stop scope-worker old-scope-worker" "$m fence" "$m apply"
+  assert_in_order stale-stop-status "graphql stop scope-api old-scope-api" "graphql stop scope-media-worker old-scope-media-worker" "$m fence" "$m apply"
 }
 
 draining_writer() {
   FAKE_STUCK_FENCE=1 run_cutover pass draining-writer
   assert_count draining-writer 2 "$m fence" -x
-  assert_in_order draining-writer "graphql stop scope-worker old-scope-worker" "$m fence" "$m drain-writers" "$m fence" \
+  assert_in_order draining-writer "graphql stop scope-media-worker old-scope-media-worker" "$m fence" "$m drain-writers" "$m fence" \
     "$m apply"
 }
 
 degraded() {
-  FAKE_DEGRADED_SERVICE=scope-worker run_cutover fail degraded
+  FAKE_DEGRADED_SERVICE=scope-api run_cutover fail degraded
   refute degraded "graphql (stop|restart) |$m apply" "maintenance must not start from a degraded service"
 }
 
@@ -330,16 +320,16 @@ wrong_api_region() {
 }
 
 degraded_during_shutdown() {
-  FAKE_DEGRADE_WORKER_AFTER_API_STOP=1 run_cutover fail degraded-during-shutdown
-  assert_in_order degraded-during-shutdown "graphql stop scope-api old-scope-api" "graphql stop scope-worker old-scope-worker" \
-    "$m fence" "$m apply" "$up/run-worker" "graphql stop scope-worker new-scope-worker"
+  FAKE_DEGRADE_MEDIA_WORKER_AFTER_API_STOP=1 run_cutover fail degraded-during-shutdown
+  assert_in_order degraded-during-shutdown "graphql stop scope-api old-scope-api" "graphql stop scope-media-worker old-scope-media-worker" \
+    "$m fence" "$m apply" "$up/media-worker" "graphql stop scope-media-worker new-scope-media-worker"
 }
 
-crashed_worker() {
-  FAKE_CRASH_UP_SERVICE=scope-worker run_cutover fail crashed-worker
-  assert_evidence_components crashed-worker ""
-  [[ -f "$test_dir/crashed-worker-state/stopped-scope-worker" ]]
-  assert_in_order crashed-worker "$m apply" "$up/run-worker" "graphql stop scope-media new-scope-media"
+crashed_api() {
+  FAKE_CRASH_UP_SERVICE=scope-api run_cutover fail crashed-api
+  assert_evidence_components crashed-api ""
+  [[ -f "$test_dir/crashed-api-state/stopped-scope-api" ]]
+  assert_in_order crashed-api "$m apply" "$up/api" "graphql stop scope-media new-scope-media"
 }
 
 evidence_promotion() {
@@ -349,7 +339,7 @@ evidence_promotion() {
   [[ -f "$test_dir/evidence-promotion-state/stopped-scope-media" ]]
   assert_in_order evidence-promotion "$m apply" "$up/media-api" "graphql stop scope-media new-scope-media" "$m fence"
   assert_count evidence-promotion 1 "graphql stop scope-media new-scope-media"
-  assert_in_order evidence-promotion "$up/run-worker" "$up/api" "graphql stop scope-api new-scope-api"
+  assert_in_order evidence-promotion "$up/media-worker" "$up/api" "graphql stop scope-api new-scope-api"
   if compgen -G "$test_dir/evidence-promotion-evidence.jsonl.pending.*" > /dev/null; then
     echo "failed evidence promotion must discard pending evidence" >&2
     exit 1
@@ -368,7 +358,7 @@ rollback() {
   assert_in_order rollback "$m apply" "$m plan"
   refute rollback 'graphql restart|up ' "removed predecessors must not be restarted after gate replacement"
   FAKE_RECOVER_CLOSED_CUTOVER=1 run_cutover pass rollback
-  assert_in_order rollback "$m plan" "$m apply" "$m verify" "$up/media-api" "$up/run-worker" "$up/api"
+  assert_in_order rollback "$m plan" "$m apply" "$m verify" "$up/media-api" "$up/media-worker" "$up/api"
 }
 
 unknown() {
@@ -379,43 +369,43 @@ unknown() {
 
 rolling() {
   FAKE_INITIAL_EXACT=1 run_cutover pass rolling
-  assert_in_order rolling "$m plan" "$m verify" "$up/run-worker" "$up/api"
+  assert_in_order rolling "$m plan" "$m verify" "$up/media-api" "$up/api"
   refute rolling "graphql (stop|restart) |maintenance (backfill-|cleanup-)" \
     "exact-schema deployment must stay on the rolling path without repeating migration data work"
 }
 
 rolling_teardown_barrier() {
-  FAKE_INITIAL_EXACT=1 FAKE_DELAY_REMOVE=scope-worker:scope-api run_cutover pass rolling-teardown-barrier
-  assert_evidence_components rolling-teardown-barrier run-worker,api
-  assert_in_order rolling-teardown-barrier "$up/run-worker" "$up/api" \
-    '--service scope-worker --limit 100 --json'
+  FAKE_INITIAL_EXACT=1 FAKE_DELAY_REMOVE=scope-media:scope-api run_cutover pass rolling-teardown-barrier
+  assert_evidence_components rolling-teardown-barrier media-api,api
+  assert_in_order rolling-teardown-barrier "$up/media-api" "$up/api" \
+    '--service scope-media --limit 100 --json'
 }
 
-rolling_worker() {
-  FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_API=0 run_cutover pass rolling-worker
-  assert_evidence_components rolling-worker run-worker
-  assert_in_order rolling-worker "$m verify" "$up/run-worker"
-  refute rolling-worker "$up/api" "worker-only deployment must not deploy the API"
+rolling_media() {
+  FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_API=0 run_cutover pass rolling-media
+  assert_evidence_components rolling-media media-api
+  assert_in_order rolling-media "$m verify" "$up/media-api"
+  refute rolling-media "$up/api" "media-only deployment must not deploy the API"
 }
 
-carried_worker_drift() {
-  FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_API=0 FAKE_SKIP_UP_SERVICE=scope-worker \
-    SCOPE_SUCCESSFUL_DEPLOYMENTS="{$(receipt run-worker new-scope-worker)}" \
-    run_cutover fail carried-worker-drift
-  assert_evidence_components carried-worker-drift ""
-  refute carried-worker-drift "graphql restart scope-worker" \
+carried_media_drift() {
+  FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_API=0 FAKE_SKIP_UP_SERVICE=scope-media \
+    SCOPE_SUCCESSFUL_DEPLOYMENTS="{$(receipt media-api new-scope-media)}" \
+    run_cutover fail carried-media-drift
+  assert_evidence_components carried-media-drift ""
+  refute carried-media-drift "graphql restart scope-media" \
     "a skipped deploy with drifted active identity must not restart the carried deployment"
 }
 
-rolling_worker_unhealthy() {
-  FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_API=0 FAKE_UNHEALTHY_AFTER_UP_SERVICE=scope-worker \
-    run_cutover fail rolling-worker-unhealthy
-  assert_evidence_components rolling-worker-unhealthy ""
+rolling_media_unhealthy() {
+  FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_API=0 FAKE_UNHEALTHY_AFTER_UP_SERVICE=scope-media \
+    run_cutover fail rolling-media-unhealthy
+  assert_evidence_components rolling-media-unhealthy ""
 }
 
 maintenance_forces_all() {
-  SCOPE_DEPLOY_WORKER=0 run_cutover pass maintenance-forces-all
-  assert_in_order maintenance-forces-all "$m apply" "$up/media-api" "$up/run-worker" "$up/api"
+  SCOPE_DEPLOY_MEDIA=0 run_cutover pass maintenance-forces-all
+  assert_in_order maintenance-forces-all "$m apply" "$up/media-api" "$up/media-worker" "$up/api"
 }
 
 transient_plan() {
@@ -424,11 +414,11 @@ transient_plan() {
 }
 
 interrupted() {
-  FAKE_FAIL_UP_SERVICE=scope-worker run_cutover fail interrupted
+  FAKE_FAIL_UP_SERVICE=scope-media-worker run_cutover fail interrupted
   FAKE_RECOVER_CLOSED_CUTOVER=1 SCOPE_SUCCESSFUL_DEPLOYMENTS="{$(receipt media-api new-scope-media)}" \
     run_cutover pass interrupted
-  assert_evidence_components interrupted run-worker,media-api,media-worker,api,web
-  assert_in_order interrupted "$m plan" "$m verify" "$up/media-api" "$up/run-worker" "$up/api"
+  assert_evidence_components interrupted media-api,media-worker,api,web
+  assert_in_order interrupted "$m plan" "$m verify" "$up/media-api" "$up/media-worker" "$up/api"
   refute interrupted "$m apply" "post-commit recovery must not reapply migrations"
 }
 
@@ -439,14 +429,14 @@ intentionally_closed() {
 
 bootstrap() {
   FAKE_INITIAL_EXACT=1 FAKE_INITIAL_CLOSED=1 FAKE_NO_HISTORY=1 run_cutover pass bootstrap
-  assert_in_order bootstrap "$m plan" "$m verify" "$up/media-api" "$up/run-worker" "$up/api"
+  assert_in_order bootstrap "$m plan" "$m verify" "$up/media-api" "$up/media-worker" "$up/api"
 }
 
 partial_reopen() {
   FAKE_FAIL_UP_SERVICE=scope-api run_cutover fail partial-reopen
   assert_evidence_components partial-reopen ""
-  assert_in_order partial-reopen "graphql stop scope-api old-scope-api" "graphql stop scope-worker old-scope-worker" \
-    "$up/media-api" "$up/run-worker" "$up/api" "graphql stop scope-media new-scope-media" "graphql stop scope-worker new-scope-worker"
+  assert_in_order partial-reopen "graphql stop scope-api old-scope-api" "graphql stop scope-media-worker old-scope-media-worker" \
+    "$up/media-api" "$up/media-worker" "$up/api" "graphql stop scope-media new-scope-media"
   assert_count partial-reopen 1 "graphql stop scope-api old-scope-api"
   assert_count partial-reopen 2 "gate reclose scope-api"
 }
@@ -457,27 +447,21 @@ lost_activation_response() {
   [[ -f "$test_dir/lost-activation-response-state/up-scope-media" ]]
   [[ -f "$test_dir/lost-activation-response-state/stopped-scope-media" ]]
   assert_in_order lost-activation-response "$up/media-api" "graphql stop scope-media new-scope-media"
-  refute lost-activation-response "$up/run-worker|$up/api|graphql restart " "failed media deployment must leave all metadata writers closed"
+  refute lost-activation-response "$up/media-worker|$up/api|graphql restart " "failed media deployment must leave all metadata writers closed"
   FAKE_RECOVER_CLOSED_CUTOVER=1 run_cutover pass lost-activation-response
-  assert_evidence_components lost-activation-response run-worker,media-api,media-worker,api,web
+  assert_evidence_components lost-activation-response media-api,media-worker,api,web
 }
 
 denied_api() {
   FAKE_DENY_DEPLOYMENT_ACTION_SERVICE=scope-api run_cutover fail denied-api
-  assert_in_order denied-api "graphql stop scope-api old-scope-api" "graphql stop scope-worker old-scope-worker"
+  assert_in_order denied-api "graphql stop scope-api old-scope-api" "graphql stop scope-media-worker old-scope-media-worker"
   refute denied-api 'graphql stop .* gate-' "failure cleanup must preserve serving gate deployments"
   refute denied-api "$m apply" "a denied API shutdown must fail before migration without attempting rollback mutations"
 }
 
-denied_worker() {
-  FAKE_DENY_DEPLOYMENT_ACTION_SERVICE=scope-worker run_cutover fail denied-worker
-  assert_in_order denied-worker "graphql stop scope-api old-scope-api" "graphql stop scope-worker old-scope-worker"
-  refute denied-worker "graphql restart scope-worker" "a run-worker shutdown denial must not restore a run-worker that was never closed"
-}
-
 denied_media_worker() {
   FAKE_DENY_DEPLOYMENT_ACTION_SERVICE=scope-media-worker run_cutover fail denied-media-worker
-  assert_in_order denied-media-worker "graphql stop scope-api old-scope-api" "graphql stop scope-worker old-scope-worker" \
+  assert_in_order denied-media-worker "graphql stop scope-api old-scope-api" "graphql stop scope-media-worker old-scope-media-worker" \
     "graphql stop scope-media-worker old-scope-media-worker"
   refute denied-media-worker "graphql restart scope-media-worker" \
     "a media-worker shutdown denial must not restore a media-worker deployment that was never closed"
@@ -489,20 +473,20 @@ killed_after_commit() {
   run_cutover fail killed-after-commit
   refute killed-after-commit 'graphql (stop|restart)|up |maintenance' "ordinary deployment must stop at the durable unresolved-cutover guard"
   FAKE_RECOVER_CLOSED_CUTOVER=1 run_cutover pass killed-after-commit
-  assert_in_order killed-after-commit "gate reclose scope-api" "graphql stop scope-worker" "$m plan" "$m verify" \
-    "$up/media-api" "$up/run-worker" "$up/api"
+  assert_in_order killed-after-commit "gate reclose scope-api" "graphql stop scope-media-worker" "$m plan" "$m verify" \
+    "$up/media-api" "$up/media-worker" "$up/api"
   refute killed-after-commit "$m apply" "recovery after committed transaction must not reapply migrations"
 }
 
 scenarios=(
-  disabled_maintenance missing_prepared_worker schema_drift changed_plan
+  disabled_maintenance missing_prepared_media schema_drift changed_plan
   history_failure_media history_failure_bootstrap history_failure_stopped_media
-  success parallel_activation delayed_teardown stale_stop_status
+  success delayed_teardown stale_stop_status
   draining_writer degraded degraded_media wrong_api_region
-  degraded_during_shutdown crashed_worker evidence_promotion rollback unknown
-  rolling rolling_teardown_barrier rolling_worker carried_worker_drift rolling_worker_unhealthy
+  degraded_during_shutdown crashed_api evidence_promotion rollback unknown
+  rolling rolling_teardown_barrier rolling_media carried_media_drift rolling_media_unhealthy
   maintenance_forces_all transient_plan interrupted intentionally_closed bootstrap
-  partial_reopen lost_activation_response denied_api denied_worker denied_media_worker
+  partial_reopen lost_activation_response denied_api  denied_media_worker
   killed_after_commit
 )
 

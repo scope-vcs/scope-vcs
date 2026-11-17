@@ -240,7 +240,7 @@ pub(super) async fn repo_a() -> RepoA {
         })
         .await
         .unwrap();
-    drain_outbox(&state, "cross-repo-isolation").await;
+    rebuild_queued_projections(&state).await;
 
     let request_id =
         super::super::requests::start_private_request(&state, REQUEST_NAME, None).await;

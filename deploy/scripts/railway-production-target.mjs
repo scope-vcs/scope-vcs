@@ -17,7 +17,6 @@ export function productionTargetFromEnvironment(env = process.env) {
     environmentId: env.SCOPE_RAILWAY_ENVIRONMENT_ID,
     services: {
       api: { id: env.SCOPE_RAILWAY_API_SERVICE_ID, name: 'scope-api', region: env.SCOPE_RAILWAY_API_REGION_ID },
-      'run-worker': { id: env.SCOPE_RAILWAY_WORKER_SERVICE_ID, name: 'scope-run-worker', region: env.SCOPE_RAILWAY_WORKER_REGION_ID },
       'media-api': { id: env.SCOPE_RAILWAY_MEDIA_SERVICE_ID, name: 'scope-media-api', region: env.SCOPE_RAILWAY_MEDIA_REGION_ID },
       'media-worker': { id: env.SCOPE_RAILWAY_MEDIA_WORKER_SERVICE_ID, name: 'scope-media-worker', region: env.SCOPE_RAILWAY_MEDIA_REGION_ID },
       database: { id: env.SCOPE_RAILWAY_DATABASE_SERVICE_ID, name: 'scope-postgres' },
@@ -38,7 +37,7 @@ export function verifyProductionTarget({ status = {}, services = [], environment
       fail(`Railway service ${name} does not match the reviewed target`);
     }
   }
-  for (const { id, name, region } of ['api', 'run-worker', 'media-api', 'media-worker'].map((key) => target.services[key])) {
+  for (const { id, name, region } of ['api', 'media-api', 'media-worker'].map((key) => target.services[key])) {
     const service = services.find((candidate) => candidate.id === id);
     if (!service) fail(`Railway service ${name} has no production state`);
     const configured = service.replicas?.configured || 0;

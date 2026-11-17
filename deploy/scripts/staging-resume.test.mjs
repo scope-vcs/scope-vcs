@@ -8,7 +8,7 @@ const manifest = JSON.parse(readFileSync(new URL('../../.github/deployment-servi
 function fixture() {
   const sourceSha = 'a'.repeat(40);
   const prepared = { schemaVersion: 1, sourceSha, components: Object.fromEntries(
-    ['api', 'run-worker', 'media-api', 'media-worker', 'web'].map(component => [component, {
+    ['api', 'media-api', 'media-worker', 'web'].map(component => [component, {
       sourceSha, serviceId: manifest.services[component].id,
       image: `ghcr.io/scope-vcs/${component}@sha256:${'b'.repeat(64)}`,
     }]),

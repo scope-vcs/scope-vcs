@@ -23,7 +23,6 @@ on:
         options:
           - changed
           - all
-          - run-worker
           - media-worker
           - media-api
           - api
@@ -69,7 +68,6 @@ jobs:
       rollback_of: ${{ steps.release.outputs.rollback_of }}
       deployed_components: ${{ steps.progress.outputs.deployments }}
       backend_selected: ${{ steps.release.outputs.prepared_run_id != '' && format('{0}', fromJSON(steps.release.outputs.recover_components).backend || false) || steps.plan.outputs.backend_selected }}
-      worker: ${{ steps.release.outputs.prepared_run_id != '' && format('{0}', fromJSON(steps.release.outputs.recover_components)['run-worker'] || false) || steps.plan.outputs.worker }}
       media_worker: ${{ steps.release.outputs.prepared_run_id != '' && format('{0}', fromJSON(steps.release.outputs.recover_components)['media-worker'] || false) || steps.plan.outputs.media_worker }}
       media: ${{ steps.release.outputs.prepared_run_id != '' && format('{0}', fromJSON(steps.release.outputs.recover_components)['media-api'] || false) || steps.plan.outputs.media }}
       api: ${{ steps.release.outputs.prepared_run_id != '' && format('{0}', fromJSON(steps.release.outputs.recover_components)['api'] || false) || steps.plan.outputs.api }}
@@ -251,8 +249,7 @@ jobs:
           SCOPE_REPLACE_FAILED_WEB_RUN_ID: ${{ inputs.replace_failed_web_run_id }}
           SCOPE_REPLACE_REDEPLOYED_COMPONENT: ${{ inputs.replace_redeployed_component }}
           SCOPE_RELEASE_COMPONENTS: >-
-            {"run-worker":${{ needs.plan.outputs.worker }},
-            "media-worker":${{ needs.plan.outputs.media_worker }},
+            {"media-worker":${{ needs.plan.outputs.media_worker }},
             "media-api":${{ needs.plan.outputs.media }},"api":${{ needs.plan.outputs.api }},
             "web":${{ needs.plan.outputs.web }},"cli-downloads":${{ needs.plan.outputs.cli }}}
           SCOPE_REQUESTED_SCOPE: ${{ inputs.scope }}
@@ -337,7 +334,7 @@ jobs:
             jq -e '.exact == true and (.pending | length == 0)' production-migration-plan.json >/dev/null || rollback_refused
           fi
           if jq -e '.pending | length > 0' production-migration-plan.json >/dev/null; then
-            jq -e '.components | has("api") and has("run-worker") and has("media-api") and has("media-worker") and has("web")' prepared-release.json >/dev/null || {
+            jq -e '.components | has("api") and has("media-api") and has("media-worker") and has("web")' prepared-release.json >/dev/null || {
               echo 'Pending migrations require the full application release. Run Release with scope all.' >&2
               exit 1
             }
@@ -390,7 +387,6 @@ jobs:
     uses: ./.github/workflows/deploy-backend.yml
     with:
       source_sha: ${{ needs.plan.outputs.release_sha }}
-      deploy_worker: ${{ needs.plan.outputs.worker == 'true' }}
       deploy_media_worker: ${{ needs.plan.outputs.media_worker == 'true' }}
       deploy_media: ${{ needs.plan.outputs.media == 'true' }}
       deploy_api: ${{ needs.plan.outputs.api == 'true' }}
@@ -513,7 +509,7 @@ jobs:
           MAINTENANCE_WARNING: ${{ needs.backend-deploy.outputs.maintenance_warning }}
           ROLLBACK_OF: ${{ needs.plan.outputs.rollback_of }}
           RELEASE_COMPONENTS: >-
-            {"run-worker":${{ needs.plan.outputs.worker }},"media-worker":${{ needs.plan.outputs.media_worker }},
+            {"media-worker":${{ needs.plan.outputs.media_worker }},
             "media-api":${{ needs.plan.outputs.media }},
             "api":${{ needs.plan.outputs.api }},"web":${{ needs.plan.outputs.web }},"cli-downloads":${{ needs.plan.outputs.cli }}}
         run: >-

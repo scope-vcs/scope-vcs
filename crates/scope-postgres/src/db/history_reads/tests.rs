@@ -198,7 +198,7 @@ async fn actions_group_repeated_projection_sources_and_page_by_exact_position() 
         .unwrap();
     let rebuilt = store
         .jobs()
-        .run_ready_outbox_jobs("history-regression", 10, &|| Ok(1_700_000_000))
+        .rebuild_queued_projection_read_models(10, 1_700_000_000)
         .await
         .unwrap();
     assert!(rebuilt.completed > 0);
@@ -721,7 +721,7 @@ async fn a_push_folds_only_its_own_commits_onto_the_read_models() {
     let (store, mut repo) = fixture(300);
     store
         .jobs()
-        .run_ready_outbox_jobs("history-fold", 10, &|| Ok(1_700_000_000))
+        .rebuild_queued_projection_read_models(10, 1_700_000_000)
         .await
         .unwrap();
     let mut pushed =
@@ -746,7 +746,7 @@ async fn a_push_folds_only_its_own_commits_onto_the_read_models() {
         .unwrap();
     let rebuilt = store
         .jobs()
-        .run_ready_outbox_jobs("history-fold", 10, &|| Ok(1_700_000_002))
+        .rebuild_queued_projection_read_models(10, 1_700_000_002)
         .await
         .unwrap();
     assert_eq!(rebuilt.failed, 0, "{rebuilt:?}");

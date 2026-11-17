@@ -16,7 +16,6 @@ manifest_json="$(jq -c . "$manifest_path")"
 project_id="$(jq -er '.railway.projectId' "$manifest_path")"
 production_environment_id="$(jq -er '.environments.production.environmentId' "$manifest_path")"
 staging_environment_id="$(jq -er '.environments.staging.environmentId' "$manifest_path")"
-worker_service="$(jq -er '.services["run-worker"].id' "$manifest_path")"
 api_service="$(jq -er '.services.api.id' "$manifest_path")"
 media_service="$(jq -er '.services["media-api"].id' "$manifest_path")"
 media_worker_service="$(jq -er '.services["media-worker"].id' "$manifest_path")"
@@ -45,9 +44,9 @@ export SCOPE_RAILWAY_ENVIRONMENT_ID="$staging_environment_id"
 
 assert_writers_stopped() {
   railway_read service list "${railway_scope[@]}" --json | jq -e \
-    --arg api "$api_service" --arg worker "$worker_service" \
+    --arg api "$api_service" \
     --arg media "$media_service" --arg media_worker "$media_worker_service" '
-      . as $services | all($api, $worker, $media, $media_worker;
+      . as $services | all($api, $media, $media_worker;
         . as $id | first($services[] | select(.id == $id)) // null
         | . != null and (.replicas.running // 0) == 0 and (.replicas.crashed // 0) == 0)
     ' >/dev/null
@@ -110,25 +109,14 @@ activate_staging() {
   ' "$SCOPE_DEPLOYMENT_EVIDENCE_PATH" >/dev/null
 }
 
-activate_staging_pair() {
-  local first_pid second_pid failed=0
-  (activate_staging "$1") &
-  first_pid=$!
-  (activate_staging "$2") &
-  second_pid=$!
-  wait "$first_pid" || failed=1
-  wait "$second_pid" || failed=1
-  return "$failed"
-}
-
 activate_staging media-api
-activate_staging_pair run-worker media-worker
+activate_staging media-worker
 activate_staging api
 activate_staging web
 assert_staging_topology
 node deploy/scripts/railway-predecessor-teardown.mjs wait "$predecessor_teardown_dir"
 evidence_files=()
-for component in run-worker media-api media-worker api web; do
+for component in media-api media-worker api web; do
   [[ ! -f "$evidence_dir/$component.jsonl" ]] || evidence_files+=("$evidence_dir/$component.jsonl")
 done
 jq -s --slurpfile manifest "$manifest_path" --arg commit "$SCOPE_DEPLOYMENT_SOURCE_SHA" --arg environmentId "$staging_environment_id" \

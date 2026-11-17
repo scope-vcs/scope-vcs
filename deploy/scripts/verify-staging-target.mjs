@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const requiredServices = ['run-worker', 'media-api', 'media-worker', 'api', 'web']
+const requiredServices = ['media-api', 'media-worker', 'api', 'web']
 
 export function verifyStagingTarget({ manifest, services, status }) {
   const railway = manifest?.railway
@@ -93,7 +93,7 @@ export function verifyStagingTopology({ manifest, services }) {
   assertObject(manifest?.services, 'manifest.services')
   assert(Array.isArray(services), 'Railway service state must be an array')
 
-  for (const name of ['api', 'run-worker', 'media-api', 'media-worker']) {
+  for (const name of ['api', 'media-api', 'media-worker']) {
     const serviceId = requiredString(manifest.services[name]?.id, `${name} service ID`)
     const service = services.find((candidate) => candidate.id === serviceId)
     const replicas = service?.replicas ?? {}

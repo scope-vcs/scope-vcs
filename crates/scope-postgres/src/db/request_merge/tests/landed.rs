@@ -62,10 +62,9 @@ async fn landed_batch_rolls_back_the_push_and_all_terminal_effects_on_database_e
             .unwrap();
         let before_jobs = store
             .jobs()
-            .outbox_job_counts_for_tests()
+            .queued_projection_rebuilds_for_tests()
             .await
-            .unwrap()
-            .total;
+            .unwrap();
         let before_events = store.requests().request_events_for_tests().await.unwrap();
         store.db.execute_unprepared("CREATE FUNCTION reject_second_landed_request() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
@@ -115,10 +114,9 @@ async fn landed_batch_rolls_back_the_push_and_all_terminal_effects_on_database_e
         assert_eq!(
             store
                 .jobs()
-                .outbox_job_counts_for_tests()
+                .queued_projection_rebuilds_for_tests()
                 .await
-                .unwrap()
-                .total,
+                .unwrap(),
             before_jobs
         );
         assert_eq!(

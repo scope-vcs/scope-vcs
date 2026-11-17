@@ -33,7 +33,7 @@ async fn fixture() -> (MetadataStore, Repository) {
     let store = fixtures::seeded_store(catalog);
     store
         .jobs()
-        .run_ready_outbox_jobs("content-version", 10, &|| Ok(NOW))
+        .rebuild_queued_projection_read_models(10, NOW)
         .await
         .unwrap();
     (store, repo)
@@ -100,7 +100,7 @@ async fn invites_and_metadata_edits_keep_projections_and_history_current() {
     assert_eq!(current.record.content_version, content_version);
     let rebuilt = store
         .jobs()
-        .run_ready_outbox_jobs("content-version", 10, &|| Ok(NOW + 1))
+        .rebuild_queued_projection_read_models(10, NOW + 1)
         .await
         .unwrap();
     assert_eq!(rebuilt.claimed, 0, "nothing needs rebuilding");
@@ -150,7 +150,7 @@ async fn content_changes_must_advance_the_content_version() {
         .unwrap();
     let rebuilt = store
         .jobs()
-        .run_ready_outbox_jobs("content-version", 10, &|| Ok(NOW + 1))
+        .rebuild_queued_projection_read_models(10, NOW + 1)
         .await
         .unwrap();
     assert_eq!(rebuilt.completed, 1);

@@ -9,7 +9,7 @@ if [[ "$1" == "status" ]]; then
   STATES="$states" node -e '
 const fs = require("node:fs");
 const states = JSON.parse(process.env.STATES);
-const paths = {"scope-api":"api","scope-worker":"worker","scope-media":"media-service","scope-media-worker":"media-service","scope-web":"web"};
+const paths = {"scope-api":"api","scope-media":"media-service","scope-media-worker":"media-service","scope-web":"web"};
 const instances = states.map(s => {
   const deploy = JSON.parse(fs.readFileSync(`${paths[s.id]}/railway.json`,"utf8")).deploy;
   const deployment = {id:s.deploymentId,status:s.status,deploymentStopped:s.deploymentStopped,
@@ -17,13 +17,13 @@ const instances = states.map(s => {
     instances:[...Array.from({length:s.replicas?.running||0},()=>({status:"RUNNING"})),...Array.from({length:s.replicas?.crashed||0},()=>({status:"CRASHED"}))]};
   return {node:{serviceId:s.id,serviceName:s.name,numReplicas:s.replicas?.configured,latestDeployment:deployment,activeDeployments:s.deploymentId ? [deployment] : []}};
 });
-console.log(JSON.stringify({id:"11111111-1111-4111-8111-111111111111",environments:{edges:[{node:{id:"22222222-2222-4222-8222-222222222222",name:"production",serviceInstances:{edges:instances}}}]},services:{edges:[...Object.entries(paths).map(([id])=>({node:{id,name:({"scope-worker":"scope-run-worker","scope-media":"scope-media-api"})[id] || id}})),{node:{id:"scope-postgres",name:"scope-postgres"}}]}}));
+console.log(JSON.stringify({id:"11111111-1111-4111-8111-111111111111",environments:{edges:[{node:{id:"22222222-2222-4222-8222-222222222222",name:"production",serviceInstances:{edges:instances}}}]},services:{edges:[...Object.entries(paths).map(([id])=>({node:{id,name:({"scope-media":"scope-media-api"})[id] || id}})),{node:{id:"scope-postgres",name:"scope-postgres"}}]}}));
 '
   exit 0
 fi
 
 if [[ "$1 $2" == "environment config" ]]; then
-  printf '{"services":{"scope-api":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-worker":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-media":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-media-worker":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-web":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}}}}\n'
+  printf '{"services":{"scope-api":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-media":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-media-worker":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-web":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}}}}\n'
   exit 0
 fi
 
@@ -49,7 +49,6 @@ if [[ "$1" == "api" && "$2" == *"serviceInstance"* ]]; then
   else
     component="${service#scope-}"
     case "$component" in
-      worker) component=run-worker ;;
       media) component=media-api ;;
     esac
     deployed="$("$0" up "$FAKE_UPLOAD_ROOT/$component" --service "$service")"
@@ -131,7 +130,7 @@ const env = process.env;
 const marked = (kind, id) => existsSync(`${env.FAKE_RAILWAY_STATE}/${kind}-${id}`);
 const region = "us-east4-eqdc4a";
 const names = {
-  "scope-api": "scope-api", "scope-worker": "scope-run-worker",
+  "scope-api": "scope-api",
   "scope-media": "scope-media-api", "scope-media-worker": "scope-media-worker",
   "scope-web": "scope-web",
 };
@@ -139,7 +138,7 @@ const replicas = (configured = 1, running = configured, crashed = 0) => ({
   configured, running, crashed, exited: configured - running - crashed, total: configured,
 });
 function serviceState(id, name) {
-  const coreWriter = ["scope-api", "scope-worker", "scope-media"].includes(id);
+  const coreWriter = ["scope-api", "scope-media"].includes(id);
   const up = marked("up", id);
   const stopped = marked("stopped", id);
   const state = {
@@ -165,11 +164,11 @@ function serviceState(id, name) {
     state.replicas = replicas(2, 1, 1);
     if (state.regions) state.regions[0].configured = 2;
   }
-  if (id === "scope-worker" && up && env.FAKE_UNHEALTHY_AFTER_UP_SERVICE === id) {
+  if (up && env.FAKE_UNHEALTHY_AFTER_UP_SERVICE === id) {
     state.replicas = replicas(2, 1, 1);
     state.regions = [{ name: region, configured: 2 }];
   }
-  if (id === "scope-worker" && !stopped && env.FAKE_DEGRADE_WORKER_AFTER_API_STOP === "1" && marked("stopped", "scope-api")) {
+  if (id === "scope-media-worker" && !stopped && env.FAKE_DEGRADE_MEDIA_WORKER_AFTER_API_STOP === "1" && marked("stopped", "scope-api")) {
     state.status = "CRASHED";
     state.replicas = replicas(1, 0, 1);
   }
@@ -193,21 +192,6 @@ if [[ "$1" == "up" ]]; then
   while [[ "$#" -gt 0 ]]; do
     if [[ "$1" == "--service" ]]; then service="$2"; shift 2; else shift; fi
   done
-  if [[ "${FAKE_REQUIRE_PARALLEL_PAIR:-0}" == "1" ]]; then
-    counterpart=""
-    case "$service" in
-      scope-worker) counterpart=scope-media-worker ;;
-      scope-media-worker) counterpart=scope-worker ;;
-    esac
-    if [[ -n "$counterpart" ]]; then
-      touch "$FAKE_RAILWAY_STATE/started-${service}"
-      for attempt in {1..200}; do
-        [[ ! -f "$FAKE_RAILWAY_STATE/started-${counterpart}" ]] || break
-        /bin/sleep 0.05
-      done
-      [[ -f "$FAKE_RAILWAY_STATE/started-${counterpart}" ]] || exit 74
-    fi
-  fi
   [[ "${FAKE_FAIL_UP_SERVICE:-}" == "$service" ]] && exit 1
   if [[ "${FAKE_SKIP_UP_SERVICE:-}" == "$service" ]]; then
     touch "$FAKE_RAILWAY_STATE/skipped-${service}"

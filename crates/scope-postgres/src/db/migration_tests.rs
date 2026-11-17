@@ -19,6 +19,7 @@ mod live_file_views;
 mod main_pool_packs;
 mod maintenance_cutover;
 mod native_run_removal;
+mod projection_rebuild_queue;
 mod public_check_commits;
 mod repository_invite_emails;
 mod repository_landing_files;
@@ -98,10 +99,6 @@ async fn representative_business_snapshot(db: &DatabaseConnection) -> String {
                 'requests', (
                     SELECT jsonb_agg(to_jsonb(item) ORDER BY id)
                     FROM scope_requests item
-                ),
-                'outbox', (
-                    SELECT jsonb_agg(to_jsonb(item) ORDER BY id)
-                    FROM scope_outbox_jobs item
                 ),
                 'projections', (
                     SELECT jsonb_agg(to_jsonb(item) ORDER BY repo_id, audience)

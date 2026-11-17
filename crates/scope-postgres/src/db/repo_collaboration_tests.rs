@@ -306,16 +306,18 @@ async fn change_version(store: &MetadataStore) -> u64 {
 }
 
 async fn derived_work(store: &MetadataStore) -> (Vec<i64>, Option<i64>) {
-    let mut projection = entities::outbox_job::Entity::find()
-        .filter(entities::outbox_job::Column::RepoId.eq(REPO_ID))
-        .filter(entities::outbox_job::Column::Kind.eq("projection_read_model_rebuild"))
-        .all(store.db.as_ref())
+    let projection = store
+        .db
+        .query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT content_version FROM scope_projection_rebuilds WHERE repo_id = $1",
+            [REPO_ID.into()],
+        ))
         .await
         .unwrap()
         .into_iter()
-        .map(|job| job.repo_version)
+        .map(|row| row.try_get::<i64>("", "content_version").unwrap())
         .collect::<Vec<_>>();
-    projection.sort_unstable();
     let dependency = store
         .db
         .query_one_raw(Statement::from_sql_and_values(

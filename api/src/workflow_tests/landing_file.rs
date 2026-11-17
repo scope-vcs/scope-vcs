@@ -19,7 +19,7 @@ async fn readme_html_uses_postgres_when_git_cache_and_pack_objects_are_absent() 
     let bare = clone_test_repo(&source, "landing-file-direct-read-bare", true);
     apply_first_push_from_staging_repo(&state, &bare, repo_config(ViewId::public())).await;
 
-    let rebuilt = drain_outbox(&state, "landing-file-test").await;
+    let rebuilt = rebuild_queued_projections(&state).await;
     assert_eq!(rebuilt.failed, 0);
 
     let path = ScopePath::parse("/README.html").unwrap();
@@ -96,7 +96,7 @@ async fn landing_snapshot_failure_rolls_back_the_repository_transaction() {
     let jobs_before = state
         .metadata
         .jobs()
-        .outbox_job_counts_for_tests()
+        .queued_projection_rebuilds_for_tests()
         .await
         .unwrap();
     let mut update = receive_pack_update(&state, vec![("/notes.md", Some("must roll back"))]);
@@ -126,7 +126,7 @@ async fn landing_snapshot_failure_rolls_back_the_repository_transaction() {
         state
             .metadata
             .jobs()
-            .outbox_job_counts_for_tests()
+            .queued_projection_rebuilds_for_tests()
             .await
             .unwrap(),
         jobs_before

@@ -4,15 +4,12 @@ set -euo pipefail
 maintenance_binary="${SCOPE_MAINTENANCE_BINARY:-./target/release/scope-maintenance}"
 environment="${SCOPE_RAILWAY_ENVIRONMENT_ID:?SCOPE_RAILWAY_ENVIRONMENT_ID is required}"
 api_service="${SCOPE_RAILWAY_API_SERVICE_ID:?SCOPE_RAILWAY_API_SERVICE_ID is required}"
-worker_service="${SCOPE_RAILWAY_WORKER_SERVICE_ID:?SCOPE_RAILWAY_WORKER_SERVICE_ID is required}"
 media_service="${SCOPE_RAILWAY_MEDIA_SERVICE_ID:?SCOPE_RAILWAY_MEDIA_SERVICE_ID is required}"
 media_worker_service="${SCOPE_RAILWAY_MEDIA_WORKER_SERVICE_ID:?SCOPE_RAILWAY_MEDIA_WORKER_SERVICE_ID is required}"
 : "${SCOPE_RAILWAY_DATABASE_SERVICE_ID:?SCOPE_RAILWAY_DATABASE_SERVICE_ID is required}"
 : "${SCOPE_RAILWAY_API_REGION_ID:?SCOPE_RAILWAY_API_REGION_ID is required}"
-: "${SCOPE_RAILWAY_WORKER_REGION_ID:?SCOPE_RAILWAY_WORKER_REGION_ID is required}"
 : "${SCOPE_RAILWAY_MEDIA_REGION_ID:?SCOPE_RAILWAY_MEDIA_REGION_ID is required}"
 media_worker_image="${SCOPE_MEDIA_WORKER_IMAGE:-}"
-deploy_worker_requested="${SCOPE_DEPLOY_WORKER:-1}"
 deploy_api_requested="${SCOPE_DEPLOY_API:-1}"
 deploy_media_requested="${SCOPE_DEPLOY_MEDIA:-1}"
 deploy_media_worker_requested="${SCOPE_DEPLOY_MEDIA_WORKER:-1}"
@@ -23,21 +20,21 @@ pending_evidence_path=""
 predecessor_teardown_dir=""
 remove_pending_evidence() {
   [[ -z "$pending_evidence_path" ]] ||
-    rm -f -- "$pending_evidence_path".{run-worker,media-api,media-worker,api,web}
+    rm -f -- "$pending_evidence_path".{media-api,media-worker,api,web}
 }
 if [[ -n "$deployment_evidence_path" ]]; then
   pending_evidence_path="${deployment_evidence_path}.pending.$$"
   remove_pending_evidence
 fi
 
-for deployment_flag in deploy_worker_requested \
+for deployment_flag in \
   deploy_api_requested deploy_media_requested deploy_media_worker_requested; do
   if [[ "${!deployment_flag}" != "0" && "${!deployment_flag}" != "1" ]]; then
     echo "${deployment_flag} must be 0 or 1." >&2
     exit 2
   fi
 done
-if [[ "$deploy_worker_requested$deploy_api_requested$deploy_media_requested$deploy_media_worker_requested" == 0000 ]]; then
+if [[ "$deploy_api_requested$deploy_media_requested$deploy_media_worker_requested" == 000 ]]; then
   echo "At least one backend service must be selected for deployment." >&2
   exit 2
 fi
@@ -64,7 +61,6 @@ web_service="$(jq -er .services.web.id "$policy_manifest")"
 railway_scope=(--project "$RAILWAY_PROJECT_ID" --environment "$environment")
 cutover_committed=0
 api_closed=0
-worker_closed=0
 media_closed=0
 media_worker_closed=0
 media_had_history=1
@@ -190,7 +186,6 @@ quiesce_writers() {
   local failed=0
   enter_public_gates || failed=1
   close_writer "$api_service" api_closed 1 || failed=1
-  close_writer "$worker_service" worker_closed 0 || failed=1
   close_writer "$media_service" media_closed 1 || failed=1
   close_writer "$media_worker_service" media_worker_closed 0 || failed=1
   wait_for_writer_fence || failed=1
@@ -206,7 +201,6 @@ restore_writer() {
 
 restore_old_release() {
   echo "Migration did not commit; restoring the previous metadata-writer deployments." >&2
-  restore_writer worker_closed "$worker_service" run-worker
   restore_writer api_closed "$api_service" api
   restore_writer media_closed "$media_service" media-api "$media_had_history"
   restore_writer media_worker_closed "$media_worker_service" media-worker "$media_worker_had_history"
@@ -277,7 +271,7 @@ activate_image_release() {
 promote_pending_evidence() {
   [[ -n "$deployment_evidence_path" ]] || return 0
   local component paths=()
-  for component in run-worker media-api media-worker api web; do
+  for component in media-api media-worker api web; do
     [[ ! -e "$pending_evidence_path.$component" ]] || paths+=("$pending_evidence_path.$component")
   done
   (( ${#paths[@]} > 0 )) || return 0
@@ -290,22 +284,7 @@ discard_pending_evidence() {
   [[ -z "$predecessor_teardown_dir" ]] || rm -rf -- "$predecessor_teardown_dir"
 }
 
-activate_pair() {
-  local first_pid second_pid failed=0
-  (trap - EXIT; "$1" "$2" "$3" "$4") &
-  first_pid=$!
-  (trap - EXIT; "$5" "$6" "$7" "$8") &
-  second_pid=$!
-  wait "$first_pid" || failed=1
-  wait "$second_pid" || failed=1
-  return "$failed"
-}
-
 deploy_selected_releases() {
-  if [[ "$deploy_worker_requested" == "1" ]]; then
-    activate_release run-worker "$worker_service"
-    promote_pending_evidence
-  fi
   if [[ "$deploy_media_requested" == "1" ]]; then
     activate_release media-api "$media_service"
     promote_pending_evidence
@@ -328,12 +307,9 @@ deploy_and_reopen() {
   cutover_phase activating-media
   media_closed=0
   activate_release media-api "$media_service"
-  cutover_phase activating-worker
-  worker_closed=0
   cutover_phase activating-media-worker
   media_worker_closed=0
-  activate_pair activate_release run-worker "$worker_service" '' \
-    activate_image_release media-worker "$media_worker_service" "$media_worker_image"
+  activate_image_release media-worker "$media_worker_service" "$media_worker_image"
   cutover_phase activating-api
   api_closed=0
   activate_release api "$api_service"
@@ -354,7 +330,7 @@ leave_failure_state() {
   trap - EXIT
   if [[ "$exit_status" -ne 0 ]]; then
     if [[ "$cutover_committed" == "0" \
-      && ( "$api_closed" == "1" || "$worker_closed" == "1" \
+      && ( "$api_closed" == "1" \
       || "$media_closed" == "1" || "$media_worker_closed" == "1" ) ]]; then
       local fresh_plan
       fresh_plan="$(maintenance_read plan || true)"
@@ -401,7 +377,6 @@ fi
 journal cutover-guard
 selected_components=()
 [[ "$deploy_api_requested" == "0" ]] || selected_components+=(api)
-[[ "$deploy_worker_requested" == "0" ]] || selected_components+=(run-worker)
 [[ "$deploy_media_requested" == "0" ]] || selected_components+=(media-api)
 [[ "$deploy_media_worker_requested" == "0" ]] || selected_components+=(media-worker)
 validate_prepared_release "${selected_components[@]}"
@@ -418,26 +393,19 @@ case "$plan_status" in
   0) ;;
   1)
     api_running="$(running_replicas "$api_service")"
-    worker_running="$(running_replicas "$worker_service")"
     media_running="$(running_replicas "$media_service")"
     media_worker_running="$(running_replicas "$media_worker_service")"
-    if [[ "$api_running" == "0" && "$worker_running" == "0" \
+    if [[ "$api_running" == "0" \
       && "$media_running" == "0" && "$media_worker_running" == "0" ]]; then
       api_has_history="$(service_has_deployment_history "$api_service")" || exit $?
-      worker_has_history="$(service_has_deployment_history "$worker_service")" || exit $?
       media_had_history="$(service_has_deployment_history "$media_service")" || exit $?
       media_worker_had_history="$(service_has_deployment_history "$media_worker_service")" || exit $?
-      if [[ "$api_has_history" != "$worker_has_history" ]]; then
-        echo "Closed writers have inconsistent deployment history." >&2
-        exit 1
-      fi
       if [[ "$api_has_history" == "1" ]]; then
         echo "Writers are closed. Recover the recorded cutover ID and source SHA explicitly; a normal rerun cannot authorize reopening." >&2
         exit 1
       fi
       begin_cutover
       api_closed=1
-      worker_closed=1
       media_closed=1
       media_worker_closed=1
       cutover_committed=1
@@ -446,7 +414,7 @@ case "$plan_status" in
       cutover_phase complete
       finish
     fi
-    if [[ "$api_running" == "0" || "$worker_running" == "0" ]]; then
+    if [[ "$api_running" == "0" ]]; then
       echo "Metadata-writer replica state is inconsistent; refusing deployment." >&2
       exit 1
     fi
@@ -471,9 +439,8 @@ case "$plan_status" in
     ;;
 esac
 
-if ! carried_service_is_healthy api "$api_service" \
-  || ! carried_service_is_healthy run-worker "$worker_service"; then
-  echo "Maintenance cutover requires healthy metadata-writer deployments before closing writers." >&2
+if ! carried_service_is_healthy api "$api_service"; then
+  echo "Maintenance cutover requires a healthy API deployment before closing writers." >&2
   exit 1
 fi
 
@@ -489,7 +456,7 @@ fi
 media_worker_had_history="$(service_has_deployment_history "$media_worker_service")" || exit $?
 if [[ "$media_worker_had_history" == "1" ]]; then
   carried_service_is_healthy media-worker "$media_worker_service" || {
-    echo "Maintenance cutover requires a healthy media-api run-worker before closing writers." >&2
+    echo "Maintenance cutover requires a healthy media-worker before closing writers." >&2
     exit 1
   }
 else

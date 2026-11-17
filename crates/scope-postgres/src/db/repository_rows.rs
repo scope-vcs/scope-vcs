@@ -10,8 +10,8 @@ use super::{
         RepositoryHistoryDelta, insert_repository_history, insert_repository_live_files,
         load_repository_histories, save_repository_history_delta,
     },
-    outbox::enqueue_projection_read_model_rebuild,
     projection_read_models::fold_live_projection_read_models,
+    projection_rebuilds::queue_projection_read_model_rebuild,
 };
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel,
@@ -37,7 +37,7 @@ where
     insert_repository_live_files(conn, &repo.record.id, &repo.live_files, &repo.policy).await?;
     insert_repository_collaboration(conn, &repo.collaboration).await?;
     fold_live_projection_read_models(conn, &repo.record.id, repo.record.content_version).await?;
-    enqueue_projection_read_model_rebuild(
+    queue_projection_read_model_rebuild(
         conn,
         &repo.record.id,
         repo.record.content_version,
@@ -160,7 +160,7 @@ where
     C: ConnectionTrait,
 {
     fold_live_projection_read_models(conn, &repo.record.id, repo.record.content_version).await?;
-    enqueue_projection_read_model_rebuild(
+    queue_projection_read_model_rebuild(
         conn,
         &repo.record.id,
         repo.record.content_version,

@@ -191,15 +191,15 @@ async fn removing_native_runs_releases_their_sources_and_reevaluates_their_reque
             .unwrap()
             .is_empty()
     );
-    let outbox = db
+    let rebuilds = db
         .query_one_raw(Statement::from_string(
             DatabaseBackend::Postgres,
-            "SELECT count(*) AS count FROM scope_outbox_jobs",
+            "SELECT count(*) AS count FROM scope_projection_rebuilds",
         ))
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(outbox.try_get::<i64>("", "count").unwrap(), 0);
+    assert_eq!(rebuilds.try_get::<i64>("", "count").unwrap(), 0);
     for dropped in [
         "scope_runs",
         "scope_run_logs",

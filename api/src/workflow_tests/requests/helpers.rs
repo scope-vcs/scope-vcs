@@ -64,7 +64,7 @@ async fn create_request(
     } else {
         (RequestActorRole::Public, "Public request")
     };
-    drain_outbox(state, "request-read-test").await;
+    rebuild_queued_projections(state).await;
     let requests = state.metadata.requests();
     requests
         .start_request(StartRequestInput {

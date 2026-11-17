@@ -266,7 +266,6 @@ test("production CLI verifies canonical receipts against the checked-in manifest
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const manifest = JSON.parse(readFileSync(new URL("../../.github/deployment-services.json", import.meta.url), "utf8"));
   const configPaths = {
-    "run-worker": "worker/railway.json",
     "media-api": "media-service/railway.json",
     "media-worker": "media-worker/railway.json", api: "api/railway.json", web: "web/railway.json",
   };

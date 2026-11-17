@@ -29,7 +29,6 @@ function fixture() {
       'media-api': { id: 'media', name: 'scope-media' },
       'media-worker': { id: 'media-worker', name: 'scope-media-worker' },
       web: { id: 'web', name: 'scope-web' },
-      'run-worker': { id: 'worker', name: 'scope-worker' },
     },
     mediaResources: {
       bucket: { id: 'media-bucket' },
@@ -41,7 +40,6 @@ function fixture() {
   }
   const services = [
     { id: 'database', name: 'scope-postgres' },
-    { id: 'worker', name: 'scope-worker', status: 'SUCCESS', replicas: healthyReplicas(1) },
     { id: 'api', name: 'scope-api', status: 'SUCCESS', replicas: healthyReplicas(1) },
     { id: 'media', name: 'scope-media', status: 'SUCCESS', replicas: healthyReplicas(1) },
     { id: 'media-worker', name: 'scope-media-worker', status: 'SUCCESS', replicas: healthyReplicas(1) },
@@ -158,7 +156,7 @@ test('accepts only the reviewed healthy staging topology', () => {
   for (const mutate of [
     (input) => { input.services.find(({ id }) => id === 'api').replicas.running = 2 },
     (input) => { input.services.find(({ id }) => id === 'api').replicas.configured = 2 },
-    (input) => { input.services.find(({ id }) => id === 'worker').status = 'CRASHED' },
+    (input) => { input.services.find(({ id }) => id === 'api').status = 'CRASHED' },
     (input) => { input.services.find(({ id }) => id === 'media').replicas.running = 0 },
     (input) => { input.services.find(({ id }) => id === 'media-worker').status = 'CRASHED' },
   ]) {
@@ -314,7 +312,7 @@ test(`full staging ${resume ? 'resume' : 'migration'} activates in dependency or
   assert.deepEqual([...state.activations].sort(), Object.keys(components).sort())
   for (const [dependency, component] of [
     ['media-api', 'media-worker'],
-    ['run-worker', 'api'], ['media-worker', 'api'], ['api', 'web'],
+    ['media-worker', 'api'], ['api', 'web'],
   ]) {
     assert.ok(state.activations.indexOf(dependency) < state.activations.indexOf(component),
       `${dependency} must become ready before ${component}`)
@@ -322,7 +320,7 @@ test(`full staging ${resume ? 'resume' : 'migration'} activates in dependency or
   assert.doesNotThrow(() => verifyStagingTopology(state))
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'evidence.json'))), {
     commit: candidate, environmentId: input.manifest.environments.staging.environmentId, candidateDeployments: 1,
-    deployments: ['run-worker', 'media-api', 'media-worker', 'api', 'web'].map(component => ({ service: components[component].serviceId,
+    deployments: ['media-api', 'media-worker', 'api', 'web'].map(component => ({ service: components[component].serviceId,
       deploymentId: 'new-' + components[component].serviceId, status: 'SUCCESS' })),
   })
 })

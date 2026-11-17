@@ -74,6 +74,10 @@ impl AppState {
         work.start_request_check_recovery();
         work.start_request_auto_merge();
         work.start_request_diff_stat_backfill();
+        work.start_projection_rebuilds();
+        work.start_git_compaction(self.runtime_budgets.git_compaction_concurrency());
+        work.start_dependency_analysis();
+        work.start_source_blob_cleanup();
         work
     }
 }

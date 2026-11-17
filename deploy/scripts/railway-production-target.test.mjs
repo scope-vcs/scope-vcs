@@ -5,7 +5,7 @@ import { productionTargetFromEnvironment, verifyProductionTarget } from './railw
 const region = 'us-east4-eqdc4a';
 const target = productionTargetFromEnvironment({
   RAILWAY_PROJECT_ID: 'project', SCOPE_RAILWAY_ENVIRONMENT_ID: 'production-id',
-  SCOPE_RAILWAY_API_SERVICE_ID: 'api', SCOPE_RAILWAY_WORKER_SERVICE_ID: 'worker',
+  SCOPE_RAILWAY_API_SERVICE_ID: 'api',
   SCOPE_RAILWAY_MEDIA_SERVICE_ID: 'media', SCOPE_RAILWAY_MEDIA_WORKER_SERVICE_ID: 'media-worker',
   SCOPE_RAILWAY_DATABASE_SERVICE_ID: 'postgres', SCOPE_RAILWAY_API_REGION_ID: region,
   SCOPE_RAILWAY_WORKER_REGION_ID: region, SCOPE_RAILWAY_MEDIA_REGION_ID: region,
@@ -40,7 +40,7 @@ test('rejects a different project, environment, service, or live or stored regio
     [(input) => { input.services = input.services.filter(({ id }) => id !== 'media'); }, /scope-media-api has no production state/],
     [(input) => { input.services[0].regions[0].name = 'us-west2'; }, /scope-api is not running in reviewed region/],
     [(input) => { input.environmentConfig.services.api.deploy.multiRegionConfig = { 'us-west2': { numReplicas: 1 } }; }, /scope-api stored region config/],
-    [(input) => { input.environmentConfig.services.worker.deploy.multiRegionConfig[region].numReplicas = 2; }, /scope-run-worker stored region config/],
+    [(input) => { input.environmentConfig.services.media.deploy.multiRegionConfig[region].numReplicas = 2; }, /scope-media-api stored region config/],
   ]) {
     const input = state();
     mutate(input);
