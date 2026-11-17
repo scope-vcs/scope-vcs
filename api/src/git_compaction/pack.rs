@@ -55,14 +55,20 @@ pub(crate) async fn build_compacted_pack(
     let repository_id = incarnation.repository_id();
     let total_started = Instant::now();
     let repo = TemporaryGitRepo::new(data_dir)?;
+    let max_object_bytes = storage_limits.max_object_bytes();
     let init_started = Instant::now();
-    run_git(
-        None,
-        &["init", "--bare", repo.path.to_string_lossy().as_ref()],
-        None,
-        timeout,
-        storage_limits.max_object_bytes(),
-    )?;
+    let repo_path = repo.path.clone();
+    blocking(move || {
+        run_git(
+            None,
+            &["init", "--bare", repo_path.to_string_lossy().as_ref()],
+            None,
+            timeout,
+            max_object_bytes,
+        )
+        .map(drop)
+    })
+    .await?;
     let init_ms = elapsed_ms(init_started);
     let mut download = Duration::ZERO;
     let mut index = Duration::ZERO;
@@ -101,7 +107,9 @@ pub(crate) async fn build_compacted_pack(
             source_pack_bytes.saturating_add(usize::try_from(bytes).unwrap_or(usize::MAX));
     }
     let enumerate_started = Instant::now();
-    let object_ids = enumerate_object_ids(&repo.path, timeout, storage_limits.max_object_bytes())?;
+    let repo_path = repo.path.clone();
+    let object_ids =
+        blocking(move || enumerate_object_ids(&repo_path, timeout, max_object_bytes)).await?;
     let enumerate_ms = elapsed_ms(enumerate_started);
     let pack_started = Instant::now();
     let staged = ingest_compacted_pack(
@@ -116,13 +124,18 @@ pub(crate) async fn build_compacted_pack(
     .await?;
     let pack_ms = elapsed_ms(pack_started);
     let verify_started = Instant::now();
-    verify_object_set(
-        data_dir,
-        staged.local_pack_path(),
-        &object_ids,
-        timeout,
-        storage_limits.max_object_bytes(),
-    )?;
+    let verify_data_dir = data_dir.to_path_buf();
+    let verify_pack = staged.local_pack_path().to_path_buf();
+    blocking(move || {
+        verify_object_set(
+            &verify_data_dir,
+            &verify_pack,
+            &object_ids,
+            timeout,
+            max_object_bytes,
+        )
+    })
+    .await?;
     let verify_ms = elapsed_ms(verify_started);
     let compacted_bytes = usize::try_from(staged.segment.plaintext_bytes).unwrap_or(usize::MAX);
     Ok(CompactedPack {
@@ -143,6 +156,15 @@ pub(crate) async fn build_compacted_pack(
         },
         staged,
     })
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    let span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || span.in_scope(work))
+        .await
+        .map_err(|error| anyhow::anyhow!("Git compaction task failed: {error}"))?
 }
 
 fn enumerate_object_ids(

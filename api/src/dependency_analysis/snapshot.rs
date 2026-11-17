@@ -59,14 +59,25 @@ pub(super) async fn materialize(
     let bare = snapshot.directory.path().join("git");
     if validate_git_restore(&files, &claim.main_packs)? {
         let deadline = Instant::now() + GIT_TIMEOUT;
-        git(
-            None,
-            &["init", "--bare", "--template=", &bare.to_string_lossy()],
-            None,
-            64 * 1024,
-            remaining_git_time(deadline)?,
-            &cancellation,
-        )?;
+        let init_bare = bare.clone();
+        let init_cancellation = cancellation.clone();
+        let init_timeout = remaining_git_time(deadline)?;
+        tokio::task::spawn_blocking(move || {
+            git(
+                None,
+                &[
+                    "init",
+                    "--bare",
+                    "--template=",
+                    &init_bare.to_string_lossy(),
+                ],
+                None,
+                64 * 1024,
+                init_timeout,
+                &init_cancellation,
+            )
+        })
+        .await??;
         for pack in &claim.main_packs {
             check_cancellation(&cancellation)?;
             remaining_git_time(deadline)?;
