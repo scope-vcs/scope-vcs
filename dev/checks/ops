@@ -31,6 +31,7 @@ node --test \
   deploy/scripts/check-production-origins.test.mjs \
   deploy/scripts/check-gates.test.mjs \
   deploy/scripts/cli-release-manifest.test.mjs \
+  deploy/scripts/reuse-cli-release.test.mjs \
   deploy/scripts/check-apt-bootstrap.test.mjs \
   deploy/scripts/run-log-budget.test.mjs \
   .github/scripts/install-test-postgres.test.mjs \

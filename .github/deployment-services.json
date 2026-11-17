@@ -207,7 +207,8 @@
         "deploy/scripts/extract-railway-release.py",
         "deploy/scripts/railway-artifact.mjs",
         "dev/checks/contract",
-        "deploy/scripts/deploy-monitored-railway.sh"
+        "deploy/scripts/deploy-monitored-railway.sh",
+        "cli/distribution/targets.json"
       ],
       "prefixes": [
         "api/",

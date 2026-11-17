@@ -1,3 +1,4 @@
+import { serverLog } from './log'
 import {
   posixInstallScript,
   windowsInstallScript,
@@ -42,12 +43,21 @@ export function configuredCliRelease(
 export function cliInstallerResponse(
   request: Request,
   targets: readonly CliDistributionTarget[],
-  release: CliRelease | null = configuredCliRelease(),
+  readRelease: () => CliRelease | null = configuredCliRelease,
 ): Response | null {
   const pathname = new URL(request.url).pathname
   if (pathname !== '/install.sh' && pathname !== '/install.ps1') return null
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } })
+  }
+  let release: CliRelease | null
+  try {
+    release = readRelease()
+  } catch (error) {
+    serverLog('error', 'The CLI release setting is malformed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    release = null
   }
   if (!release) {
     return new Response('The Scope CLI installer is not available here.\n', {

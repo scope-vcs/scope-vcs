@@ -100,7 +100,7 @@ test("changes select the required deployment lanes", () => {
     [
       "distribution config changes rebuild distribution targets",
       ["cli/distribution/targets.json"],
-      { web: true, "cli-release": true, "cli-distribution": true },
+      { api: true, web: true, "cli-release": true, "cli-distribution": true },
     ],
     [
       "shared process lifecycle changes rebuild every Rust consumer",

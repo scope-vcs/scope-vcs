@@ -23,14 +23,30 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
-      tag: ${{ steps.manifest.outputs.tag }}
+      tag: ${{ steps.published.outputs.tag }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
 
+      - name: Install Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 26
+
+      - name: Reuse the release this revision already published
+        id: published
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(node deploy/scripts/cli-release-manifest.mjs "$GITHUB_SHA")"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          bash deploy/scripts/reuse-cli-release.sh "$tag" cli/dist/cli-release.json >> "$GITHUB_OUTPUT"
+
       - name: Download artifacts
+        if: steps.published.outputs.exists != 'true'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           run-id: ${{ github.run_id }}
@@ -39,19 +55,13 @@ jobs:
           path: cli/dist
           merge-multiple: true
 
-      - name: Install Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 26
-
       - name: Write the release manifest
-        id: manifest
+        if: steps.published.outputs.exists != 'true'
         shell: bash
-        run: |
-          tag="$(node deploy/scripts/cli-release-manifest.mjs "$GITHUB_SHA" cli/dist cli/dist/cli-release.json)"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        run: node deploy/scripts/cli-release-manifest.mjs "$GITHUB_SHA" cli/dist cli/dist/cli-release.json
 
       - name: Attest build provenance
+        if: steps.published.outputs.exists != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -59,25 +69,18 @@ jobs:
             cli/dist/cli-release.json
 
       - name: Publish the GitHub Release
+        if: steps.published.outputs.exists != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.manifest.outputs.tag }}
+          TAG: ${{ steps.published.outputs.tag }}
         run: |
           mapfile -t artifacts < <(jq -r '.targets[].artifact | "cli/dist/" + .' cli/distribution/targets.json)
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            published="$(mktemp -d)"
-            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$published"
-            for file in "${artifacts[@]}" cli/dist/cli-release.json; do
-              cmp -- "$file" "$published/$(basename "$file")"
-            done
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "Scope CLI ${TAG#cli-}" \
-              --notes "Scope CLI built from $GITHUB_SHA. Install with the commands at https://scopevcs.com." \
-              --latest=false \
-              "${artifacts[@]}" cli/dist/cli-release.json
-          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Scope CLI ${TAG#cli-}" \
+            --notes "Scope CLI built from $GITHUB_SHA. Install with the commands at https://scopevcs.com." \
+            --latest=false \
+            "${artifacts[@]}" cli/dist/cli-release.json
 
       - uses: ./.github/actions/install-railway-cli
 
@@ -97,7 +100,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           LOG_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          TAG: ${{ steps.manifest.outputs.tag }}
+          TAG: ${{ steps.published.outputs.tag }}
         run: |
           jq -cn --arg sha "$GITHUB_SHA" --arg tag "$TAG" \
             '{component: "cli-release", sourceSha: $sha, provider: "github-release", evidenceId: $tag}' \

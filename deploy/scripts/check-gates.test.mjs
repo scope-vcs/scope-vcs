@@ -283,6 +283,18 @@ test('the CLI checks avoid release builds and publication attests the artifacts 
   assert.ok(attest > 0 && attest < publish.indexOf('gh release create'), 'artifacts must be attested before they are published');
   assert.ok(publish.indexOf('gh release create') < publish.indexOf('SCOPE_CLI_RELEASE='), 'installers must be pinned only to a published release');
   assert.doesNotMatch(publish, /cargo build/);
+  const steps = publish.split('\n      - ').slice(1);
+  const reuse = steps.findIndex((step) => step.includes('reuse-cli-release.sh'));
+  assert.ok(reuse >= 0, 'a rerun must look for the release this revision already published');
+  for (const [index, step] of steps.entries()) {
+    const buildsOrPublishes = /download-artifact|cli-release-manifest\.mjs "\$GITHUB_SHA" cli\/dist|attest-build-provenance|gh release create/.test(step);
+    if (index > reuse && buildsOrPublishes) {
+      assert.match(step, /if: steps\.published\.outputs\.exists != 'true'/, step.split('\n')[0]);
+    }
+  }
+  for (const always of ['SCOPE_CLI_RELEASE=', 'record-file']) {
+    assert.doesNotMatch(steps.find((step) => step.includes(always)), /if: steps\.published/, always);
+  }
 });
 
 test('bundle packaging rejects missing and stale release identities after all builds', () => {

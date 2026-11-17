@@ -23,9 +23,12 @@ export function cliReleaseManifest(sourceSha, targets, read) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [sourceSha, artifactDirectory, output] = process.argv.slice(2);
-  if (!output) throw new Error('usage: cli-release-manifest.mjs <source-sha> <artifact-directory> <output>');
+  if (!artifactDirectory) {
+    process.stdout.write(`${cliReleaseTag(sourceSha)}\n`);
+    process.exit(0);
+  }
+  if (!output) throw new Error('usage: cli-release-manifest.mjs <source-sha> [<artifact-directory> <output>]');
   const { targets } = JSON.parse(readFileSync(new URL('../../cli/distribution/targets.json', import.meta.url), 'utf8'));
   const manifest = cliReleaseManifest(sourceSha, targets, (artifact) => readFileSync(join(artifactDirectory, artifact)));
   writeFileSync(output, `${JSON.stringify(manifest, null, 2)}\n`);
-  process.stdout.write(`${manifest.tag}\n`);
 }

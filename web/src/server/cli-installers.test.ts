@@ -29,7 +29,7 @@ function install(path: string, loaded: CliRelease | null = release) {
   return cliInstallerResponse(
     new Request(`https://cli.scope.example${path}`),
     targets,
-    loaded,
+    () => loaded,
   )
 }
 
@@ -69,4 +69,18 @@ test('installers are unavailable without a release and refuse a release that lac
     /not a published CLI release/,
   )
   assert.throws(() => configuredCliRelease('{"tag":"cli-1"}'), /does not describe/)
+})
+
+test('a malformed release setting fails only the installers', () => {
+  const malformed = () => configuredCliRelease('{"tag":')
+  const request = (path: string) =>
+    cliInstallerResponse(
+      new Request(`https://scope.example${path}`),
+      targets,
+      malformed,
+    )
+
+  assert.equal(request('/owner/repo'), null)
+  assert.equal(request('/install.sh')?.status, 503)
+  assert.equal(request('/install.ps1')?.status, 503)
 })
