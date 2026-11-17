@@ -140,3 +140,54 @@ async fn a_failing_rebuild_backs_off_and_stops_at_the_attempt_limit() {
     assert_eq!(rebuild(u64::from(u32::MAX)).await.claimed, 0);
     assert_eq!(queued(&store).await, 1);
 }
+
+#[tokio::test]
+async fn a_claimer_that_lost_the_race_neither_rebuilds_nor_rewrites_the_retry() {
+    let target = crate::db::TestDatabaseTarget::required().unwrap();
+    let store = MetadataStore::connect_fresh_for_tests(&target).unwrap();
+    let (repo_id, content_version) = seeded_repository(&store);
+    let first = store.db.as_ref();
+    let second_store = store.clone();
+    let second = second_store.db.as_ref();
+    queue_projection_read_model_rebuild(first, &repo_id, content_version, NOW)
+        .await
+        .unwrap();
+    let now = i64::try_from(NOW).unwrap();
+    let first_claim = next_due(first, now).await.unwrap().unwrap();
+    let second_claim = next_due(second, now).await.unwrap().unwrap();
+
+    postpone(first, &first_claim, 1, "first claimer failed", now)
+        .await
+        .unwrap();
+    crate::db::projection_read_models::reset_live_projection_read_models(first, &repo_id)
+        .await
+        .unwrap();
+    rebuild(second, &second_claim).await.unwrap();
+    postpone(
+        second,
+        &second_claim,
+        1,
+        "second claimer failed",
+        now + 1_000,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(projection_count(&store, &repo_id).await, 0);
+    let retry = first
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "SELECT attempts, next_attempt_at_unix, last_error FROM scope_projection_rebuilds",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            retry.try_get::<i64>("", "attempts").unwrap(),
+            retry.try_get::<i64>("", "next_attempt_at_unix").unwrap(),
+            retry.try_get::<String>("", "last_error").unwrap(),
+        ),
+        (1, now + 5, "first claimer failed".to_string())
+    );
+}

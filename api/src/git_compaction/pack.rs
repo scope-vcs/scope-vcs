@@ -1,5 +1,6 @@
 use super::elapsed_ms;
 use crate::{
+    error::ApiError,
     git::pool_install::{FetchedPack, fetch_pack, install_fetched},
     state::AppState,
 };
@@ -101,7 +102,7 @@ pub(crate) async fn build_compacted_pack(
         let index_started = Instant::now();
         install_fetched(&repo.path, fetched, timeout)
             .await
-            .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?;
+            .map_err(|error| install_failure(error, index_started.elapsed(), timeout))?;
         index += index_started.elapsed();
         source_pack_bytes =
             source_pack_bytes.saturating_add(usize::try_from(bytes).unwrap_or(usize::MAX));
@@ -155,6 +156,18 @@ pub(crate) async fn build_compacted_pack(
             total_ms: elapsed_ms(total_started),
         },
         staged,
+    })
+}
+
+fn install_failure(error: ApiError, elapsed: Duration, timeout: Duration) -> anyhow::Error {
+    let diagnostic = error.into_operator_diagnostic();
+    if elapsed < timeout {
+        return anyhow::anyhow!(diagnostic);
+    }
+    anyhow::Error::new(ProcessError::TimedOut {
+        action: "installing a Git pool pack".to_string(),
+        timeout_ms: timeout.as_millis(),
+        diagnostic,
     })
 }
 

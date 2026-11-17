@@ -74,18 +74,7 @@ impl JobStore {
         let db = self.db.as_ref();
         let mut summary = ProjectionRebuildSummary::default();
         for _ in 0..limit {
-            let Some(queued) = QueuedRebuild::find_by_statement(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "SELECT repo_id, content_version, attempts, traceparent
-                 FROM scope_projection_rebuilds
-                 WHERE next_attempt_at_unix <= $1 AND attempts < $2
-                 ORDER BY next_attempt_at_unix, repo_id
-                 LIMIT 1",
-                [now()?.into(), MAX_ATTEMPTS.into()],
-            ))
-            .one(db)
-            .await?
-            else {
+            let Some(queued) = next_due(db, now()?).await? else {
                 break;
             };
             summary.claimed += 1;
@@ -135,16 +124,37 @@ impl JobStore {
     }
 }
 
+async fn next_due(
+    db: &DatabaseConnection,
+    now: i64,
+) -> Result<Option<QueuedRebuild>, PostgresError> {
+    Ok(
+        QueuedRebuild::find_by_statement(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT repo_id, content_version, attempts, traceparent
+             FROM scope_projection_rebuilds
+             WHERE next_attempt_at_unix <= $1 AND attempts < $2
+             ORDER BY next_attempt_at_unix, repo_id
+             LIMIT 1",
+            [now.into(), MAX_ATTEMPTS.into()],
+        ))
+        .one(db)
+        .await?,
+    )
+}
+
 async fn rebuild(db: &DatabaseConnection, queued: &QueuedRebuild) -> Result<(), PostgresError> {
     let tx = db.begin().await?;
     acquire_aggregate_lock(&tx, "repository", &queued.repo_id).await?;
     let still_queued = tx
         .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "DELETE FROM scope_projection_rebuilds WHERE repo_id = $1 AND content_version = $2",
+            "DELETE FROM scope_projection_rebuilds
+             WHERE repo_id = $1 AND content_version = $2 AND attempts = $3",
             [
                 queued.repo_id.as_str().into(),
                 queued.content_version.into(),
+                queued.attempts.into(),
             ],
         ))
         .await?
@@ -174,7 +184,7 @@ async fn postpone(
         DatabaseBackend::Postgres,
         "UPDATE scope_projection_rebuilds
          SET attempts = $3, next_attempt_at_unix = $4, last_error = $5
-         WHERE repo_id = $1 AND content_version = $2",
+         WHERE repo_id = $1 AND content_version = $2 AND attempts = $6",
         [
             queued.repo_id.as_str().into(),
             queued.content_version.into(),
@@ -185,6 +195,7 @@ async fn postpone(
                 .take(MAX_ERROR_CHARS)
                 .collect::<String>()
                 .into(),
+            queued.attempts.into(),
         ],
     ))
     .await?;
