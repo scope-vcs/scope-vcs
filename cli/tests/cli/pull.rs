@@ -42,6 +42,15 @@ fn pull_adopts_the_advertised_git_origin_and_a_failed_fetch_keeps_local_state() 
     );
     run_git(
         dir.path(),
+        [
+            "remote",
+            "add",
+            "elsewhere",
+            &format!("{retired_git_origin}/git/private/owner/other"),
+        ],
+    );
+    run_git(
+        dir.path(),
         ["config", "scope.gitOrigin", retired_git_origin],
     );
     let original_head = git_stdout(dir.path(), ["rev-parse", "HEAD"]);
@@ -79,6 +88,10 @@ fn pull_adopts_the_advertised_git_origin_and_a_failed_fetch_keeps_local_state() 
         format!("{}/git/public/owner/repo", server.api_url)
     );
     assert_eq!(
+        git_stdout(dir.path(), ["remote", "get-url", "elsewhere"]),
+        format!("{}/git/private/owner/other", server.api_url)
+    );
+    assert_eq!(
         git_stdout(dir.path(), ["config", "scope.gitOrigin"]),
         server.api_url
     );
@@ -87,7 +100,7 @@ fn pull_adopts_the_advertised_git_origin_and_a_failed_fetch_keeps_local_state() 
 fn failed_pull(server: &TestServer, cwd: &std::path::Path) -> Value {
     let output = server
         .command(cwd)
-        .args(["--json", "pull"])
+        .args(["--json", "pull", "--remote", "scope"])
         .output()
         .unwrap();
     assert_failure(&output, "scope pull with unavailable Git endpoint");

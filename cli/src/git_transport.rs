@@ -79,6 +79,10 @@ impl ScopeRemote {
         })
     }
 
+    pub fn shares_origin_with(&self, other: &Self) -> bool {
+        self.origin == other.origin
+    }
+
     pub fn url(&self) -> String {
         self.url_for_view(&self.view)
     }

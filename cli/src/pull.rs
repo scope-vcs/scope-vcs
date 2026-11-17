@@ -26,21 +26,19 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
     let branch = current_branch(&repo)?;
     let previous_head = head_oid(&repo)?;
     let api_url = api_url()?;
-    let target = crate::context::select_scope_remote(
-        &GitSnapshot::read(&repo)?,
-        &api_url,
-        explicit_remote,
-        false,
-    )?;
-    let remote = target.remote.clone();
+    let snapshot = GitSnapshot::read(&repo)?;
+    let configured =
+        crate::context::select_scope_remote(&snapshot, &api_url, explicit_remote, false)?;
+    let remote = configured.remote.clone();
     let client = http_client()?;
     let session = session_from_cache_or_browser(&client, &api_url)?;
     let api = ApiSession::new(&client, &api_url, &session.token);
-    let summary = get_repo(api, &target.owner, &target.repo)?;
-    let target = target.at_origin_of(&summary.git_remote_url)?;
+    let summary = get_repo(api, &configured.owner, &configured.repo)?;
+    let target = configured.at_origin_of(&summary.git_remote_url)?;
     let visibility_sync = sync_pull_visibility(&repo, api, &target, &summary)?;
 
     let result = (|| -> anyhow::Result<()> {
+        move_other_remotes_to_git_origin(&repo, &snapshot, &configured, &target, &api_url)?;
         run_git_in_repo(&repo, &["remote", "set-url", &remote, &target.url()])?;
         install_scope_fetch_auth(&repo.root, &target.url(), &api_url)?;
         clear_scope_push_address(&repo.root, &remote)?;
@@ -90,6 +88,48 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
             visibility_setup_error(error, visibility_sync, &target, &remote, &branch)
         }
     })
+}
+
+fn move_other_remotes_to_git_origin(
+    repo: &GitRepo,
+    snapshot: &GitSnapshot,
+    configured: &ScopeRemote,
+    target: &ScopeRemote,
+    api_url: &str,
+) -> anyhow::Result<()> {
+    if configured.shares_origin_with(target) {
+        return Ok(());
+    }
+    let moved = |url: &str| -> anyhow::Result<Option<String>> {
+        match ScopeRemote::from_url(url) {
+            Ok(other) if other.shares_origin_with(configured) => {
+                Ok(Some(other.at_origin_of(&target.url())?.url()))
+            }
+            _ => Ok(None),
+        }
+    };
+    for name in snapshot
+        .remote_names()
+        .filter(|name| *name != target.remote)
+    {
+        let (Ok(fetch), Ok(push)) = (
+            snapshot.remote_fetch_url(name),
+            snapshot.remote_push_url(name),
+        ) else {
+            continue;
+        };
+        if let Some(url) = moved(fetch)? {
+            run_git_in_repo(repo, &["remote", "set-url", name, &url])?;
+            install_scope_fetch_auth(&repo.root, &url, api_url)?;
+        }
+        if push != fetch
+            && let Some(url) = moved(push)?
+        {
+            run_git_in_repo(repo, &["remote", "set-url", "--push", name, &url])?;
+            install_scope_fetch_auth(&repo.root, &url, api_url)?;
+        }
+    }
+    Ok(())
 }
 
 fn visibility_setup_error(
