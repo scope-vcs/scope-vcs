@@ -80,11 +80,10 @@ pub(super) async fn materialize(
         .await??;
         for pack in &claim.main_packs {
             check_cancellation(&cancellation)?;
-            remaining_git_time(deadline)?;
             let fetched = fetch_pack(state, &claim.incarnation, pack)
                 .await
                 .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?;
-            install_fetched(state, &bare, fetched)
+            install_fetched(&bare, fetched, remaining_git_time(deadline)?)
                 .await
                 .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?;
         }

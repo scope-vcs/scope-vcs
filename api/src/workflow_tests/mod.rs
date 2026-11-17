@@ -896,7 +896,9 @@ async fn rebuild_queued_projections(
     let report = state
         .metadata
         .jobs()
-        .rebuild_queued_projection_read_models(10, crate::persistence::unix_now().unwrap())
+        .rebuild_queued_projection_read_models(10, &|| {
+            Ok(scope_service_runtime::unix_now().unwrap())
+        })
         .await
         .unwrap();
     assert_eq!(report.failed, 0);

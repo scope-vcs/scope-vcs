@@ -1,9 +1,9 @@
 use crate::{
     background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness},
     error::ApiError,
-    persistence::unix_now,
     state::AppState,
 };
+use scope_postgres::error::PostgresError;
 use std::time::Duration;
 
 const PROJECTION_REBUILD_INTERVAL: Duration = Duration::from_secs(1);
@@ -30,7 +30,9 @@ async fn rebuild_queued_projections(state: &AppState) -> Result<(), ApiError> {
         let summary = state
             .metadata
             .jobs()
-            .rebuild_queued_projection_read_models(PROJECTION_REBUILD_BATCH_SIZE, unix_now()?)
+            .rebuild_queued_projection_read_models(PROJECTION_REBUILD_BATCH_SIZE, &|| {
+                scope_service_runtime::unix_now().map_err(PostgresError::internal)
+            })
             .await?;
         if summary.claimed > 0 {
             tracing::info!(

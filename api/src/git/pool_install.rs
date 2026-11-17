@@ -252,12 +252,11 @@ pub(crate) async fn fetch_pack(
 }
 
 pub(crate) async fn install_fetched(
-    state: &AppState,
     objects_repo: &FsPath,
     fetched: FetchedPack,
+    timeout: std::time::Duration,
 ) -> Result<(), ApiError> {
     let objects_repo = objects_repo.to_path_buf();
-    let timeout = state.runtime_budgets.git_command_timeout();
     let target = objects_repo.clone();
     write_shelf(&target, move || {
         index_fetched(&objects_repo, fetched, timeout)

@@ -99,7 +99,7 @@ pub(crate) async fn build_compacted_pack(
             FetchedPack::Bytes(_) => inline_source_count += 1,
         }
         let index_started = Instant::now();
-        install_fetched(state, &repo.path, fetched)
+        install_fetched(&repo.path, fetched, timeout)
             .await
             .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?;
         index += index_started.elapsed();

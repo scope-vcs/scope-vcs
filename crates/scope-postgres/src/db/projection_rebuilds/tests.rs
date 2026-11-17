@@ -62,7 +62,7 @@ async fn a_rebuild_runs_once_for_the_current_content_version_and_links_its_queui
         .unwrap();
     let superseded = store
         .jobs()
-        .rebuild_queued_projection_read_models(10, NOW)
+        .rebuild_queued_projection_read_models(10, &|| Ok(NOW))
         .await
         .unwrap();
     assert_eq!((superseded.claimed, superseded.completed), (1, 1));
@@ -79,7 +79,7 @@ async fn a_rebuild_runs_once_for_the_current_content_version_and_links_its_queui
     assert_eq!(queued(&store).await, 1);
     let rebuilt = store
         .jobs()
-        .rebuild_queued_projection_read_models(10, NOW)
+        .rebuild_queued_projection_read_models(10, &|| Ok(NOW))
         .await
         .unwrap();
 
@@ -113,15 +113,23 @@ async fn a_failing_rebuild_backs_off_and_stops_at_the_attempt_limit() {
     let rebuild = |now| {
         let jobs = store.jobs();
         async move {
-            jobs.rebuild_queued_projection_read_models(10, now)
+            jobs.rebuild_queued_projection_read_models(10, &|| Ok(now))
                 .await
                 .unwrap()
         }
     };
 
-    assert_eq!(rebuild(NOW).await.failed, 1);
-    assert_eq!(rebuild(NOW + 4).await.claimed, 0);
-    assert_eq!(rebuild(NOW + 5).await.failed, 1);
+    let clock = std::sync::atomic::AtomicU64::new(NOW);
+    let slow_failure = store
+        .jobs()
+        .rebuild_queued_projection_read_models(1, &|| {
+            Ok(clock.fetch_add(100, std::sync::atomic::Ordering::SeqCst))
+        })
+        .await
+        .unwrap();
+    assert_eq!(slow_failure.failed, 1);
+    assert_eq!(rebuild(NOW + 104).await.claimed, 0);
+    assert_eq!(rebuild(NOW + 105).await.failed, 1);
 
     db.execute_unprepared(
         "UPDATE scope_projection_rebuilds SET attempts = 11, next_attempt_at_unix = 0",

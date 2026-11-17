@@ -68,9 +68,9 @@ impl JobStore {
     pub async fn rebuild_queued_projection_read_models(
         &self,
         limit: usize,
-        now_unix: u64,
+        current_time: &(dyn Fn() -> Result<u64, PostgresError> + Send + Sync),
     ) -> Result<ProjectionRebuildSummary, PostgresError> {
-        let now = u64_to_i64(now_unix, "projection rebuild time")?;
+        let now = || u64_to_i64(current_time()?, "projection rebuild time");
         let db = self.db.as_ref();
         let mut summary = ProjectionRebuildSummary::default();
         for _ in 0..limit {
@@ -81,7 +81,7 @@ impl JobStore {
                  WHERE next_attempt_at_unix <= $1 AND attempts < $2
                  ORDER BY next_attempt_at_unix, repo_id
                  LIMIT 1",
-                [now.into(), MAX_ATTEMPTS.into()],
+                [now()?.into(), MAX_ATTEMPTS.into()],
             ))
             .one(db)
             .await?
@@ -111,7 +111,7 @@ impl JobStore {
                             "projection rebuild failed"
                         );
                     });
-                    postpone(db, &queued, attempt, &error.message, now).await?;
+                    postpone(db, &queued, attempt, &error.message, now()?).await?;
                     summary.failed += 1;
                 }
             }
