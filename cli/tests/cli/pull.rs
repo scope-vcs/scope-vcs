@@ -7,10 +7,11 @@ use serde_json::{Value, json};
 use std::fs;
 
 #[test]
-fn failed_fetch_reports_visibility_setup_and_retry_keeps_local_state() {
+fn pull_adopts_the_advertised_git_origin_and_a_failed_fetch_keeps_local_state() {
     let dir = TempDir::new("pull-visibility-recovery");
     create_repo_with_head(dir.path());
-    let server = TestServer::new(
+    let server = TestServer::with_url(|api_url| {
+        let advertised = format!("{api_url}/git/public/owner/repo");
         Router::new()
             .route(
                 "/v1/session",
@@ -24,17 +25,24 @@ fn failed_fetch_reports_visibility_setup_and_retry_keeps_local_state() {
             )
             .route(
                 "/v1/repos/owner/repo",
-                get(|| async { Json(repository_response(json!({}))) }),
-            ),
-    );
+                get(move || async move {
+                    Json(repository_response(json!({ "git_remote_url": advertised })))
+                }),
+            )
+    });
+    let retired_git_origin = "http://127.0.0.1:9";
     run_git(
         dir.path(),
         [
             "remote",
             "add",
             "scope",
-            &format!("{}/git/public/owner/repo", server.api_url),
+            &format!("{retired_git_origin}/git/public/owner/repo"),
         ],
+    );
+    run_git(
+        dir.path(),
+        ["config", "scope.gitOrigin", retired_git_origin],
     );
     let original_head = git_stdout(dir.path(), ["rev-parse", "HEAD"]);
     let config_path = repo_config_path(dir.path()).unwrap();
@@ -69,6 +77,10 @@ fn failed_fetch_reports_visibility_setup_and_retry_keeps_local_state() {
     assert_eq!(
         git_stdout(dir.path(), ["remote", "get-url", "scope"]),
         format!("{}/git/public/owner/repo", server.api_url)
+    );
+    assert_eq!(
+        git_stdout(dir.path(), ["config", "scope.gitOrigin"]),
+        server.api_url
     );
 }
 

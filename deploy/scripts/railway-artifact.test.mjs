@@ -142,7 +142,7 @@ test('checked-in Railway string durations become GraphQL integers', () => {
   const input = artifactDeploymentInput('api', release().components.api, { deploy: { ...config.deploy, overlapSeconds: '45', drainingSeconds: '15' } });
   assert.equal(input.overlapSeconds, 45);
   assert.equal(input.drainingSeconds, 15);
-  for (const [component, directory] of [['api', 'api'], ['run-worker', 'worker'], ['git-router', 'repo-router'], ['media-api', 'media-service'], ['web', 'web']]) {
+  for (const [component, directory] of [['api', 'api'], ['run-worker', 'worker'], ['media-api', 'media-service'], ['web', 'web']]) {
     const actualConfig = JSON.parse(readFileSync(new URL(`../../${directory}/railway.json`, import.meta.url), 'utf8'));
     const actual = artifactDeploymentInput(component, release().components.api, actualConfig);
     assert.ok(Number.isSafeInteger(actual.overlapSeconds));
@@ -162,9 +162,9 @@ test('trusted staging registry configuration touches only fixed environment cred
     calls.push({ query, variables });
     return { data: { serviceInstanceUpdate: true } };
   });
-  assert.deepEqual(result, { configured: true, serviceCount: 6 });
-  assert.equal(calls.length, 6);
-  assert.deepEqual(calls.map(({ variables }) => variables.serviceId), [manifest.services['run-worker'].id, manifest.services['git-router'].id, manifest.services['media-api'].id, manifest.services['media-worker'].id, manifest.services.api.id, manifest.services.web.id]);
+  assert.deepEqual(result, { configured: true, serviceCount: 5 });
+  assert.equal(calls.length, 5);
+  assert.deepEqual(calls.map(({ variables }) => variables.serviceId), [manifest.services['run-worker'].id, manifest.services['media-api'].id, manifest.services['media-worker'].id, manifest.services.api.id, manifest.services.web.id]);
   for (const { query, variables } of calls) {
     assert.equal(variables.environmentId, manifest.environments.staging.environmentId);
     assert.deepEqual(variables.input, { registryCredentials: credentials });
@@ -183,7 +183,6 @@ test('release package naming has one validated manifest owner', () => {
   assert.equal(releaseImageRepository(manifest, 'Scope-VCS/Scope-VCS', 'api'), 'ghcr.io/scope-vcs/scope-vcs/railway-private-api');
   for (const [component, imageSuffix, binary] of [
     ['run-worker', 'worker', 'scope-worker'],
-    ['git-router', 'router', 'scope-repo-router'],
     ['media-api', 'media', 'scope-media-service'],
   ]) {
     assert.equal(releaseImageRepository(manifest, 'Scope-VCS/Scope-VCS', component), `ghcr.io/scope-vcs/scope-vcs/railway-private-${imageSuffix}`);
@@ -242,7 +241,7 @@ test('registry configuration retries the same service credentials without deploy
     if (calls.length === 2) return { errors: [{ message: 'SECRET' }], data: { serviceInstanceUpdate: true } };
     return { data: { serviceInstanceUpdate: true } };
   });
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 7);
   assert.deepEqual(calls[0], calls[1]);
   assert.deepEqual(calls[1], calls[2]);
   assert.ok(calls.every(({ query }) => !query.includes('Deploy')));

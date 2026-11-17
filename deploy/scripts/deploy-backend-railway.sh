@@ -5,17 +5,14 @@ maintenance_binary="${SCOPE_MAINTENANCE_BINARY:-./target/release/scope-maintenan
 environment="${SCOPE_RAILWAY_ENVIRONMENT_ID:?SCOPE_RAILWAY_ENVIRONMENT_ID is required}"
 api_service="${SCOPE_RAILWAY_API_SERVICE_ID:?SCOPE_RAILWAY_API_SERVICE_ID is required}"
 worker_service="${SCOPE_RAILWAY_WORKER_SERVICE_ID:?SCOPE_RAILWAY_WORKER_SERVICE_ID is required}"
-router_service="${SCOPE_RAILWAY_ROUTER_SERVICE_ID:?SCOPE_RAILWAY_ROUTER_SERVICE_ID is required}"
 media_service="${SCOPE_RAILWAY_MEDIA_SERVICE_ID:?SCOPE_RAILWAY_MEDIA_SERVICE_ID is required}"
 media_worker_service="${SCOPE_RAILWAY_MEDIA_WORKER_SERVICE_ID:?SCOPE_RAILWAY_MEDIA_WORKER_SERVICE_ID is required}"
-router_group="${SCOPE_RAILWAY_ROUTER_GROUP_ID:?SCOPE_RAILWAY_ROUTER_GROUP_ID is required}"
 : "${SCOPE_RAILWAY_DATABASE_SERVICE_ID:?SCOPE_RAILWAY_DATABASE_SERVICE_ID is required}"
-api_region="${SCOPE_RAILWAY_API_REGION_ID:?SCOPE_RAILWAY_API_REGION_ID is required}"
+: "${SCOPE_RAILWAY_API_REGION_ID:?SCOPE_RAILWAY_API_REGION_ID is required}"
 : "${SCOPE_RAILWAY_WORKER_REGION_ID:?SCOPE_RAILWAY_WORKER_REGION_ID is required}"
 : "${SCOPE_RAILWAY_MEDIA_REGION_ID:?SCOPE_RAILWAY_MEDIA_REGION_ID is required}"
 media_worker_image="${SCOPE_MEDIA_WORKER_IMAGE:-}"
 deploy_worker_requested="${SCOPE_DEPLOY_WORKER:-1}"
-deploy_router_requested="${SCOPE_DEPLOY_ROUTER:-1}"
 deploy_api_requested="${SCOPE_DEPLOY_API:-1}"
 deploy_media_requested="${SCOPE_DEPLOY_MEDIA:-1}"
 deploy_media_worker_requested="${SCOPE_DEPLOY_MEDIA_WORKER:-1}"
@@ -26,21 +23,21 @@ pending_evidence_path=""
 predecessor_teardown_dir=""
 remove_pending_evidence() {
   [[ -z "$pending_evidence_path" ]] ||
-    rm -f -- "$pending_evidence_path".{run-worker,media-api,media-worker,api,git-router,web}
+    rm -f -- "$pending_evidence_path".{run-worker,media-api,media-worker,api,web}
 }
 if [[ -n "$deployment_evidence_path" ]]; then
   pending_evidence_path="${deployment_evidence_path}.pending.$$"
   remove_pending_evidence
 fi
 
-for deployment_flag in deploy_worker_requested deploy_router_requested \
+for deployment_flag in deploy_worker_requested \
   deploy_api_requested deploy_media_requested deploy_media_worker_requested; do
   if [[ "${!deployment_flag}" != "0" && "${!deployment_flag}" != "1" ]]; then
     echo "${deployment_flag} must be 0 or 1." >&2
     exit 2
   fi
 done
-if [[ "$deploy_worker_requested$deploy_router_requested$deploy_api_requested$deploy_media_requested$deploy_media_worker_requested" == 00000 ]]; then
+if [[ "$deploy_worker_requested$deploy_api_requested$deploy_media_requested$deploy_media_worker_requested" == 0000 ]]; then
   echo "At least one backend service must be selected for deployment." >&2
   exit 2
 fi
@@ -280,7 +277,7 @@ activate_image_release() {
 promote_pending_evidence() {
   [[ -n "$deployment_evidence_path" ]] || return 0
   local component paths=()
-  for component in run-worker media-api media-worker api git-router web; do
+  for component in run-worker media-api media-worker api web; do
     [[ ! -e "$pending_evidence_path.$component" ]] || paths+=("$pending_evidence_path.$component")
   done
   (( ${#paths[@]} > 0 )) || return 0
@@ -341,9 +338,6 @@ deploy_and_reopen() {
   api_closed=0
   activate_release api "$api_service"
   maintenance_read verify
-  cutover_phase activating-router
-  activate_release git-router "$router_service"
-  assert_router_topology
   cutover_phase activating-web
   restore_candidate_configuration web
   deploy_release web "$web_service"
@@ -408,7 +402,6 @@ journal cutover-guard
 selected_components=()
 [[ "$deploy_api_requested" == "0" ]] || selected_components+=(api)
 [[ "$deploy_worker_requested" == "0" ]] || selected_components+=(run-worker)
-[[ "$deploy_router_requested" == "0" ]] || selected_components+=(git-router)
 [[ "$deploy_media_requested" == "0" ]] || selected_components+=(media-api)
 [[ "$deploy_media_worker_requested" == "0" ]] || selected_components+=(media-worker)
 validate_prepared_release "${selected_components[@]}"
@@ -416,8 +409,6 @@ validate_maintenance_artifact
 
 validate_production_target
 maintenance_read preflight >/dev/null
-ensure_production_router_instance
-configure_production_router
 plan_json="$(maintenance_read plan)"
 set +e
 plan_requires_maintenance "$plan_json"
@@ -470,14 +461,6 @@ case "$plan_status" in
       fi
     done
     predecessor_teardown_dir="$(mktemp -d)"
-    if [[ "$deploy_router_requested" == "1" ]]; then
-      activate_release git-router "$router_service"
-      assert_router_topology
-      promote_pending_evidence
-    elif ! assert_router_topology || ! carried_service_is_healthy git-router "$router_service"; then
-      echo "Production git-router must match the reviewed topology and durable deployment before deploying another backend service." >&2
-      exit 1
-    fi
     maintenance_read verify
     deploy_selected_releases
     finish
@@ -487,11 +470,6 @@ case "$plan_status" in
     exit 1
     ;;
 esac
-
-if ! assert_router_topology || ! carried_service_is_healthy git-router "$router_service"; then
-  echo "Maintenance requires the verified existing Git router until public gates are active." >&2
-  exit 1
-fi
 
 if ! carried_service_is_healthy api "$api_service" \
   || ! carried_service_is_healthy run-worker "$worker_service"; then

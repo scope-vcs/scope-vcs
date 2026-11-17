@@ -238,7 +238,7 @@ test("production verification binds every live service to durable Railway eviden
   );
 
   const incompleteConfigs = { ...serviceConfigs };
-  delete incompleteConfigs["git-router"];
+  delete incompleteConfigs["media-api"];
   assert.throws(
     () => verifyProductionRailwayServices({
       deployments,
@@ -246,7 +246,7 @@ test("production verification binds every live service to durable Railway eviden
       serviceConfigs: incompleteConfigs,
       services,
     }),
-    /git-router is missing expected Railway config/,
+    /media-api is missing expected Railway config/,
   );
 
   delete deployments.web;
@@ -267,7 +267,7 @@ test("production CLI verifies canonical receipts against the checked-in manifest
   const manifest = JSON.parse(readFileSync(new URL("../../.github/deployment-services.json", import.meta.url), "utf8"));
   const configPaths = {
     "run-worker": "worker/railway.json",
-    "git-router": "repo-router/railway.json", "media-api": "media-service/railway.json",
+    "media-api": "media-service/railway.json",
     "media-worker": "media-worker/railway.json", api: "api/railway.json", web: "web/railway.json",
   };
   const deployments = Object.fromEntries(Object.keys(manifest.services).map(component => [component, {

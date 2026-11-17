@@ -2,17 +2,12 @@
 set -euo pipefail
 
 : "${SCOPE_API_URL:?SCOPE_API_URL is required}"
-: "${SCOPE_GIT_ROUTER_URL:?SCOPE_GIT_ROUTER_URL is required}"
 : "${SCOPE_CLI_BINARY:?SCOPE_CLI_BINARY is required}"
 : "${SCOPE_EXCHANGE_TOKEN_PATH:?SCOPE_EXCHANGE_TOKEN_PATH is required}"
 : "${SCOPE_GIT_SMOKE_DIR:?SCOPE_GIT_SMOKE_DIR is required}"
 
 if [[ ! "$SCOPE_API_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
   echo "SCOPE_API_URL must be an HTTPS origin without a path." >&2
-  exit 2
-fi
-if [[ ! "$SCOPE_GIT_ROUTER_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
-  echo "SCOPE_GIT_ROUTER_URL must be an HTTPS origin without a path." >&2
   exit 2
 fi
 if [[ ! -x "$SCOPE_CLI_BINARY" ]]; then
@@ -75,23 +70,19 @@ cli_directory="$(dirname "$cli_binary")"
 export PATH="$cli_directory:$PATH"
 
 repo="dev/update-demo"
-public_url="$SCOPE_GIT_ROUTER_URL/git/public/$repo"
-private_view_url="$SCOPE_GIT_ROUTER_URL/git/private/$repo"
+public_url="$SCOPE_API_URL/git/public/$repo"
+private_view_url="$SCOPE_API_URL/git/private/$repo"
 public_checkout="$scratch_dir/public"
 private_view_checkout="$scratch_dir/private-view"
 
-discovery_headers="$scratch_dir/router-headers"
-discovery_body="$scratch_dir/router-body"
 status="$(curl --silent --show-error --max-redirs 0 \
-  --output "$discovery_body" \
-  --dump-header "$discovery_headers" \
+  --output /dev/null \
   --write-out '%{http_code}' \
   "$public_url/info/refs?service=git-upload-pack")"
-if [[ "$status" != "200" ]] || ! grep -Eiq '^x-scope-git-router:[[:space:]]*1[[:space:]]*$' "$discovery_headers"; then
-  echo "The staging router domain did not serve Git discovery directly." >&2
+if [[ "$status" != "200" ]]; then
+  echo "The staging API domain did not serve Git discovery directly." >&2
   exit 1
 fi
-rm -f -- "$discovery_headers" "$discovery_body"
 
 GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --quiet "$public_url" "$public_checkout"
 test "$(git -C "$public_checkout" remote get-url origin)" = "$public_url"
@@ -130,13 +121,13 @@ test "$(git -C "$private_view_checkout" remote get-url origin)" = "$private_view
 test -f "$private_view_checkout/internal/notes.md"
 GIT_TERMINAL_PROMPT=0 git -C "$private_view_checkout" fetch --quiet --prune origin
 
-marker="Scope staging router smoke ${GITHUB_SHA:-manual} $(basename "$scratch_dir")"
+marker="Scope staging Git smoke ${GITHUB_SHA:-manual} $(basename "$scratch_dir")"
 printf '\n%s\n' "$marker" >> "$private_view_checkout/README.md"
 git -C "$private_view_checkout" add README.md
 git -C "$private_view_checkout" \
   -c user.name='Scope staging smoke' \
   -c user.email='smoke@example.test' \
-  commit --quiet -m 'Exercise the staging Git router'
+  commit --quiet -m 'Exercise staging Git'
 expected_head="$(git -C "$private_view_checkout" rev-parse HEAD)"
 (
   cd "$private_view_checkout"
@@ -160,4 +151,4 @@ if git -C "$public_checkout" cat-file -e FETCH_HEAD:internal/notes.md 2>/dev/nul
   echo "The updated public projection exposed a private file." >&2
   exit 1
 fi
-echo "Staging Git router smoke passed for dev/update-demo."
+echo "Staging Git smoke passed for dev/update-demo."

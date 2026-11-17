@@ -18,12 +18,12 @@ function fixture() {
     preparationRunId: sourceRunId,
     maintenanceSha256: "c".repeat(64),
     components: Object.fromEntries(
-      ["api", "run-worker", "git-router", "media-api", "media-worker", "web"].map((component) => [
+      ["api", "run-worker", "media-api", "media-worker", "web"].map((component) => [
         component,
         {
           image: component === "media-worker"
             ? `ghcr.io/scope-vcs/scope-media-worker@sha256:${"d".repeat(64)}`
-            : `ghcr.io/${repository}/railway-private-${({"run-worker":"worker","git-router":"router","media-api":"media"})[component] ?? component}@sha256:${"d".repeat(64)}`,
+            : `ghcr.io/${repository}/railway-private-${({"run-worker":"worker","media-api":"media"})[component] ?? component}@sha256:${"d".repeat(64)}`,
           serviceId: manifest.services[component].id,
           sourceSha,
         },
@@ -216,8 +216,8 @@ test('staging resume rejects incomplete deployment, unvalidated images, and unre
 
 for (const [name, selected] of [
   ["web-only", ["web"]],
-  ["backend-only", ["api", "run-worker", "git-router", "media-api", "media-worker"]],
-  ["full application", ["api", "run-worker", "git-router", "media-api", "media-worker", "web"]],
+  ["backend-only", ["api", "run-worker", "media-api", "media-worker"]],
+  ["full application", ["api", "run-worker", "media-api", "media-worker", "web"]],
 ]) {
   test(`${name} prepared replay selects only manifest components`, async () => {
     const state = fixture();
@@ -300,7 +300,7 @@ test("recovery overrides new main and rejects a different replay run", async () 
 });
 
 const badSha = "e".repeat(40);
-const applicationComponents = ["api", "run-worker", "git-router", "media-api", "media-worker", "web"];
+const applicationComponents = ["api", "run-worker", "media-api", "media-worker", "web"];
 const backendComponents = applicationComponents.filter(component => component !== "web");
 
 function release(sha, evidence, runId, deployed = applicationComponents, rollbackOf) {

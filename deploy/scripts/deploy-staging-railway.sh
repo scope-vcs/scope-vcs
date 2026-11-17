@@ -16,11 +16,8 @@ manifest_json="$(jq -c . "$manifest_path")"
 project_id="$(jq -er '.railway.projectId' "$manifest_path")"
 production_environment_id="$(jq -er '.environments.production.environmentId' "$manifest_path")"
 staging_environment_id="$(jq -er '.environments.staging.environmentId' "$manifest_path")"
-staging_api_replicas="$(jq -er '.environments.staging.apiReplicas' "$manifest_path")"
-staging_router_url="https://$(jq -er '.environments.staging.routerDomain' "$manifest_path")"
 worker_service="$(jq -er '.services["run-worker"].id' "$manifest_path")"
 api_service="$(jq -er '.services.api.id' "$manifest_path")"
-router_service="$(jq -er '.services["git-router"].id' "$manifest_path")"
 media_service="$(jq -er '.services["media-api"].id' "$manifest_path")"
 media_worker_service="$(jq -er '.services["media-worker"].id' "$manifest_path")"
 if [[ "$staging_environment_id" == "$production_environment_id" ]]; then
@@ -42,29 +39,6 @@ SCOPE_DEPLOYMENT_MANIFEST_JSON="$manifest_json" \
   SCOPE_RAILWAY_STATUS_JSON="$status_json" \
   SCOPE_RAILWAY_SERVICES_JSON="$services_json" \
   node deploy/scripts/verify-staging-target.mjs >/dev/null
-
-railway variable set "${railway_scope[@]}" --service "$api_service" --skip-deploys \
-  "SCOPE_GIT_PUBLIC_URL=$staging_router_url" >/dev/null
-railway variable set "${railway_scope[@]}" --service "$router_service" --skip-deploys \
-  "SCOPE_REPO_ROUTER_BACKEND=scope-api.railway.internal:8080" \
-  "SCOPE_REPO_ROUTER_READ_REPLICAS=$staging_api_replicas" >/dev/null
-
-api_variables="$(railway_read variable list "${railway_scope[@]}" --service "$api_service" --json)"
-if ! jq -e --arg expected "$staging_router_url" '.SCOPE_GIT_PUBLIC_URL == $expected' \
-  <<< "$api_variables" >/dev/null; then
-  echo "Staging API SCOPE_GIT_PUBLIC_URL does not match the reviewed staging router domain." >&2
-  exit 1
-fi
-
-router_variables="$(railway_read variable list "${railway_scope[@]}" --service "$router_service" --json)"
-if ! jq -e \
-  --arg backend 'scope-api.railway.internal:8080' \
-  --arg replicas "$staging_api_replicas" \
-  '.SCOPE_REPO_ROUTER_BACKEND == $backend and .SCOPE_REPO_ROUTER_READ_REPLICAS == $replicas' \
-  <<< "$router_variables" >/dev/null; then
-  echo "Staging router variables do not match the reviewed API topology." >&2
-  exit 1
-fi
 
 export RAILWAY_PROJECT_ID="$project_id"
 export SCOPE_RAILWAY_ENVIRONMENT_ID="$staging_environment_id"
@@ -150,12 +124,11 @@ activate_staging_pair() {
 activate_staging media-api
 activate_staging_pair run-worker media-worker
 activate_staging api
-activate_staging git-router
 activate_staging web
 assert_staging_topology
 node deploy/scripts/railway-predecessor-teardown.mjs wait "$predecessor_teardown_dir"
 evidence_files=()
-for component in run-worker media-api media-worker api git-router web; do
+for component in run-worker media-api media-worker api web; do
   [[ ! -f "$evidence_dir/$component.jsonl" ]] || evidence_files+=("$evidence_dir/$component.jsonl")
 done
 jq -s --slurpfile manifest "$manifest_path" --arg commit "$SCOPE_DEPLOYMENT_SOURCE_SHA" --arg environmentId "$staging_environment_id" \

@@ -18,18 +18,14 @@ function fixture() {
     environments: {
       production: { environmentId: 'production', environmentName: 'production' },
       staging: {
-        apiReplicas: 3,
         apiDomain: 'api-staging.example.test',
         environmentId: 'staging',
         environmentName: 'staging',
-        routerDomain: 'router-staging.example.test',
-        routerReplicas: 1,
         webDomain: 'web-staging.example.test',
       },
     },
     services: {
       api: { id: 'api', name: 'scope-api' },
-      'git-router': { id: 'router', name: 'scope-repo-router' },
       'media-api': { id: 'media', name: 'scope-media' },
       'media-worker': { id: 'media-worker', name: 'scope-media-worker' },
       web: { id: 'web', name: 'scope-web' },
@@ -46,8 +42,7 @@ function fixture() {
   const services = [
     { id: 'database', name: 'scope-postgres' },
     { id: 'worker', name: 'scope-worker', status: 'SUCCESS', replicas: healthyReplicas(1) },
-    { id: 'api', name: 'scope-api', status: 'SUCCESS', replicas: healthyReplicas(3) },
-    { id: 'router', name: 'scope-repo-router', status: 'SUCCESS', replicas: healthyReplicas(1) },
+    { id: 'api', name: 'scope-api', status: 'SUCCESS', replicas: healthyReplicas(1) },
     { id: 'media', name: 'scope-media', status: 'SUCCESS', replicas: healthyReplicas(1) },
     { id: 'media-worker', name: 'scope-media-worker', status: 'SUCCESS', replicas: healthyReplicas(1) },
     { id: 'web', name: 'scope-web' },
@@ -94,14 +89,10 @@ test('staging deploys and records the candidate checkout when the workflow revis
     const service = args[args.indexOf('--service') + 1];
     if (args[0] === 'status') console.log(JSON.stringify(input.status));
     else if (command === 'service list') console.log(JSON.stringify(input.services));
-    else if (command === 'variable list') console.log(JSON.stringify(service === 'api' ? {
-      SCOPE_GIT_PUBLIC_URL: 'https://' + input.manifest.environments.staging.routerDomain,
-    } : { SCOPE_REPO_ROUTER_BACKEND: 'scope-api.railway.internal:8080', SCOPE_REPO_ROUTER_READ_REPLICAS: '3' }));
     else if (command === 'deployment list') console.log(JSON.stringify([{ id: service + '-deployment', status: 'SUCCESS' }]));
     else throw new Error('Unexpected provider read: ' + args.join(' '));
     }
   `)
-  writeFileSync(join(bin, 'railway'), '#!/bin/sh\ntest "$1 $2" = "variable set"\n', { mode: 0o755 })
   writeFileSync(join(scripts, 'deploy-railway.sh'), `#!/bin/sh
     node -e 'require("node:fs").writeFileSync("deployment.json", JSON.stringify({ source: process.env.SCOPE_DEPLOYMENT_SOURCE_SHA }))'
     node -e 'require("node:fs").writeFileSync(process.env.SCOPE_DEPLOYMENT_EVIDENCE_PATH, JSON.stringify({ component: process.env.SCOPE_DEPLOYMENT_COMPONENT, sourceSha: process.env.SCOPE_DEPLOYMENT_SOURCE_SHA, evidenceId: "new-web" }) + "\\n")'
@@ -137,10 +128,8 @@ test('staging deploys and records the candidate checkout when the workflow revis
 
 test('accepts the reviewed staging target', () => {
   assert.deepEqual(verifyStagingTarget(fixture()), {
-    apiReplicas: 3,
     productionEnvironmentId: 'production',
     projectId: 'project',
-    routerReplicas: 1,
     stagingEnvironmentId: 'staging',
     stagingEnvironmentName: 'staging',
   })
@@ -157,7 +146,6 @@ test('rejects a different project, environment, or service', () => {
     (input) => { input.status.id = 'wrong' },
     (input) => { input.status.environments.edges[0].node.id = 'wrong' },
     (input) => { input.services = input.services.filter(({ id }) => id !== 'api') },
-    (input) => { input.services = input.services.filter(({ id }) => id !== 'router') },
   ]) {
     const input = fixture()
     mutate(input)
@@ -165,26 +153,18 @@ test('rejects a different project, environment, or service', () => {
   }
 })
 
-test('rejects invalid staging replica counts', () => {
-  for (const [key, value] of [['apiReplicas', 0], ['routerReplicas', 1.5]]) {
-    const input = fixture()
-    input.manifest.environments.staging[key] = value
-    assert.throws(() => verifyStagingTarget(input), /positive integer/)
-  }
-})
-
 test('accepts only the reviewed healthy staging topology', () => {
   assert.doesNotThrow(() => verifyStagingTopology(fixture()))
   for (const mutate of [
     (input) => { input.services.find(({ id }) => id === 'api').replicas.running = 2 },
-    (input) => { input.services.find(({ id }) => id === 'router').replicas.configured = 2 },
+    (input) => { input.services.find(({ id }) => id === 'api').replicas.configured = 2 },
     (input) => { input.services.find(({ id }) => id === 'worker').status = 'CRASHED' },
     (input) => { input.services.find(({ id }) => id === 'media').replicas.running = 0 },
     (input) => { input.services.find(({ id }) => id === 'media-worker').status = 'CRASHED' },
   ]) {
     const input = fixture()
     mutate(input)
-    assert.throws(() => verifyStagingTopology(input), /healthy replicas/)
+    assert.throws(() => verifyStagingTopology(input), /one healthy replica/)
   }
 })
 
@@ -197,7 +177,7 @@ test('rejects missing or URL-shaped domains', () => {
 })
 
 for (const resume of [false, true]) {
-test(`full staging ${resume ? 'resume' : 'migration'} restores API readiness before its Git router and records each participant once`, (t) => {
+test(`full staging ${resume ? 'resume' : 'migration'} activates in dependency order and records each participant once`, (t) => {
   const { root, scripts, bin, candidate } = candidateCheckout(t)
   const input = fixture()
   input.manifest.railway.projectId = '11111111-1111-1111-1111-111111111111'
@@ -209,7 +189,7 @@ test(`full staging ${resume ? 'resume' : 'migration'} restores API readiness bef
   input.status.environments.edges[0].node.id = input.manifest.environments.staging.environmentId
   for (const service of input.services.filter(({ id }) => id !== 'database')) {
     service.status = 'STOPPED'
-    service.replicas = { configured: service.id === 'api' ? 3 : 1, running: 0, crashed: 0 }
+    service.replicas = { configured: 1, running: 0, crashed: 0 }
   }
   writeFileSync(join(root, 'provider.json'), JSON.stringify({ ...input, activations: [], maintenance: [] }))
   writeFileSync(join(root, '.github/deployment-services.json'), JSON.stringify(input.manifest))
@@ -234,12 +214,6 @@ test(`full staging ${resume ? 'resume' : 'migration'} restores API readiness bef
     if (action === 'read') {
       if (args[0] === 'status') console.log(JSON.stringify(state.status));
       else if (args[0] === 'service') console.log(JSON.stringify(state.services));
-      else if (args[0] === 'variable') {
-        assert.notEqual(serviceId, 'database', 'Runner must never fetch database credentials');
-        console.log(JSON.stringify(serviceId === 'api' ? {
-          SCOPE_GIT_PUBLIC_URL: 'https://' + state.manifest.environments.staging.routerDomain,
-        } : { SCOPE_REPO_ROUTER_BACKEND: 'scope-api.railway.internal:8080', SCOPE_REPO_ROUTER_READ_REPLICAS: '3' }));
-      }
       else throw new Error('Unexpected provider read');
     } else if (action === 'railway') {
       assert.equal(args[args.indexOf('--project') + 1], state.manifest.railway.projectId);
@@ -255,7 +229,7 @@ test(`full staging ${resume ? 'resume' : 'migration'} restores API readiness bef
         } });
         process.exit(result.status ?? 1);
       }
-      assert.equal(args.slice(0, 2).join(' '), 'variable set');
+      throw new Error('Unexpected Railway command');
     } else if (action === 'maintenance') {
       assert.equal(process.env.DATABASE_URL, 'postgres://scope_migrator@scope-postgres.railway.internal/railway');
       assert.ok(state.services.filter(s => ['api', 'worker', 'media', 'media-worker'].includes(s.id))
@@ -296,11 +270,6 @@ test(`full staging ${resume ? 'resume' : 'migration'} restores API readiness bef
         assert.equal(state.deletionsDeferred, true, 'Staging must defer migration deletions before writers reopen');
       }
       assert.ok(!state.activations.includes(component), 'A participant was activated twice');
-      if (component === 'git-router') {
-        const api = state.services.find(s => s.id === 'api');
-        assert.equal(api.status, 'SUCCESS', 'Git router readiness failed: API backend DNS is unavailable');
-        assert.equal(api.replicas.running, api.replicas.configured);
-      }
       if (component === 'media-worker') assert.equal(args[1], artifact.image);
       const service = state.services.find(s => s.id === artifact.serviceId);
       service.status = 'SUCCESS';
@@ -345,7 +314,7 @@ test(`full staging ${resume ? 'resume' : 'migration'} restores API readiness bef
   assert.deepEqual([...state.activations].sort(), Object.keys(components).sort())
   for (const [dependency, component] of [
     ['media-api', 'media-worker'],
-    ['run-worker', 'api'], ['media-worker', 'api'], ['api', 'git-router'], ['git-router', 'web'],
+    ['run-worker', 'api'], ['media-worker', 'api'], ['api', 'web'],
   ]) {
     assert.ok(state.activations.indexOf(dependency) < state.activations.indexOf(component),
       `${dependency} must become ready before ${component}`)
@@ -353,7 +322,7 @@ test(`full staging ${resume ? 'resume' : 'migration'} restores API readiness bef
   assert.doesNotThrow(() => verifyStagingTopology(state))
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'evidence.json'))), {
     commit: candidate, environmentId: input.manifest.environments.staging.environmentId, candidateDeployments: 1,
-    deployments: ['run-worker', 'media-api', 'media-worker', 'api', 'git-router', 'web'].map(component => ({ service: components[component].serviceId,
+    deployments: ['run-worker', 'media-api', 'media-worker', 'api', 'web'].map(component => ({ service: components[component].serviceId,
       deploymentId: 'new-' + components[component].serviceId, status: 'SUCCESS' })),
   })
 })

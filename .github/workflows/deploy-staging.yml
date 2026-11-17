@@ -295,7 +295,7 @@ jobs:
           web_domain="$(jq -er '.environments.staging.webDomain' ../../.github/deployment-services.json)"
           SCOPE_WEB_BASE_URL="https://$web_domain" pnpm test:smoke
 
-      - name: Run Git router smoke against staging
+      - name: Run Git smoke against staging
         shell: bash
         env:
           GITHUB_SHA: ${{ inputs.source_sha }}
@@ -305,13 +305,11 @@ jobs:
           SCOPE_MEDIA_SMOKE_SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           api_domain="$(jq -er '.environments.staging.apiDomain' .github/deployment-services.json)"
-          router_domain="$(jq -er '.environments.staging.routerDomain' .github/deployment-services.json)"
           media_domain="$(jq -er '.mediaResources.staging.gatewayDomain' .github/deployment-services.json)"
           fixture_dir="$(mktemp -d "${RUNNER_TEMP}/scope-media-fixtures.XXXXXX")"
           trap 'rm -rf -- "$fixture_dir"' EXIT
           bash .github/scripts/media-smoke-fixtures.sh "$fixture_dir"
           SCOPE_API_URL="https://$api_domain" \
-            SCOPE_GIT_ROUTER_URL="https://$router_domain" \
             SCOPE_MEDIA_GATEWAY_URL="https://$media_domain" \
             SCOPE_MEDIA_SMOKE_PNG="$fixture_dir/fixture.png" \
             SCOPE_MEDIA_SMOKE_MP4="$fixture_dir/fixture.mp4" \

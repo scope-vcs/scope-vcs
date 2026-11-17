@@ -12,7 +12,7 @@ FAKE
 chmod +x "$test_dir/bin/sleep"
 
 cat > "$test_dir/services.json" <<'JSON'
-{"railway":{"projectId":"11111111-1111-4111-8111-111111111111","maintenanceServiceId":"33333333-3333-4333-8333-333333333333"},"environments":{"production":{"environmentId":"22222222-2222-4222-8222-222222222222"},"staging":{"environmentId":"44444444-4444-4444-8444-444444444444"}},"releasePolicy":{"maintenanceEnabled":true,"writerDrainTimeoutSeconds":120,"migrationLockTimeoutSeconds":120,"migrationStatementTimeoutSeconds":3600},"services":{"api":{"id":"scope-api","deployment":{"runtimeConfig":"api/railway.json","verifyTransitionConfig":true}},"run-worker":{"id":"scope-worker","deployment":{"runtimeConfig":"worker/railway.json","verifyTransitionConfig":true}},"git-router":{"id":"scope-repo-router","deployment":{"runtimeConfig":"repo-router/railway.json","verifyTransitionConfig":true}},"media-api":{"id":"scope-media","deployment":{"runtimeConfig":"media-service/railway.json","verifyTransitionConfig":true}},"media-worker":{"id":"scope-media-worker","deployment":{"runtimeConfig":"media-worker/railway.json","verifyTransitionConfig":true}},"web":{"id":"scope-web","deployment":{"runtimeConfig":"web/railway.json","verifyTransitionConfig":true}}}}
+{"railway":{"projectId":"11111111-1111-4111-8111-111111111111","maintenanceServiceId":"33333333-3333-4333-8333-333333333333"},"environments":{"production":{"environmentId":"22222222-2222-4222-8222-222222222222"},"staging":{"environmentId":"44444444-4444-4444-8444-444444444444"}},"releasePolicy":{"maintenanceEnabled":true,"writerDrainTimeoutSeconds":120,"migrationLockTimeoutSeconds":120,"migrationStatementTimeoutSeconds":3600},"services":{"api":{"id":"scope-api","deployment":{"runtimeConfig":"api/railway.json","verifyTransitionConfig":true}},"run-worker":{"id":"scope-worker","deployment":{"runtimeConfig":"worker/railway.json","verifyTransitionConfig":true}},"media-api":{"id":"scope-media","deployment":{"runtimeConfig":"media-service/railway.json","verifyTransitionConfig":true}},"media-worker":{"id":"scope-media-worker","deployment":{"runtimeConfig":"media-worker/railway.json","verifyTransitionConfig":true}},"web":{"id":"scope-web","deployment":{"runtimeConfig":"web/railway.json","verifyTransitionConfig":true}}}}
 JSON
 
 cat > "$test_dir/github-fetch.cjs" <<'FAKE'
@@ -128,8 +128,7 @@ source "$root/deploy/scripts/backend-cutover-test-provider.sh"
 
 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 receipt() { printf '"%s":{"sourceSha":"%s","provider":"railway","evidenceId":"%s"}' "$1" "$sha" "$2"; }
-router_receipt="$(receipt git-router old-scope-repo-router)"
-default_receipts="{$(receipt api old-scope-api),$(receipt run-worker old-scope-worker),$(receipt media-api old-scope-media),\"media-worker\":{\"sourceSha\":\"$sha\",\"provider\":\"railway\",\"evidenceId\":\"old-scope-media-worker\",\"artifactDigest\":\"sha256:${sha}aaaaaaaaaaaaaaaaaaaaaaaa\"},$router_receipt}"
+default_receipts="{$(receipt api old-scope-api),$(receipt run-worker old-scope-worker),$(receipt media-api old-scope-media),\"media-worker\":{\"sourceSha\":\"$sha\",\"provider\":\"railway\",\"evidenceId\":\"old-scope-media-worker\",\"artifactDigest\":\"sha256:${sha}aaaaaaaaaaaaaaaaaaaaaaaa\"}}"
 m="$test_dir/maintenance"
 up="up $test_dir"
 
@@ -142,19 +141,18 @@ run_cutover() {
   [[ "${FAKE_INITIAL_EXACT:-0}" != 1 ]] || touch "$state/exact"
   [[ "${FAKE_INITIAL_CLOSED:-0}" != 1 ]] || touch "$state"/stopped-scope-{api,worker,media,media-worker}
   if [[ "${FAKE_NO_HISTORY:-0}" == 1 ]]; then
-    successful_deployments="{$router_receipt}"
+    successful_deployments="{}"
     touch "$state"/no-history-scope-{api,worker,media,media-worker}
   fi
-  [[ "${FAKE_ROUTER_CONFIGURED:-1}" != 0 ]] || touch "$state/no-history-scope-repo-router"
   : > "$trace"
   node -e '
 const fs = require("node:fs");
 const sourceSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const names = { api:"scope-api","run-worker":"scope-worker","git-router":"scope-repo-router","media-api":"scope-media","media-worker":"scope-media-worker",web:"scope-web" };
+const names = { api:"scope-api","run-worker":"scope-worker","media-api":"scope-media","media-worker":"scope-media-worker",web:"scope-web" };
 const components = Object.fromEntries(Object.entries(names).map(([component,serviceId]) => [component,{
 serviceId,sourceSha,image:component === "media-worker"
   ? `ghcr.io/scope-vcs/scope-media-worker@sha256:${"a".repeat(64)}`
-  : `ghcr.io/test/repo/railway-private-${({"run-worker":"worker","git-router":"router","media-api":"media"})[component] || component}@sha256:${"b".repeat(64)}`}]))
+  : `ghcr.io/test/repo/railway-private-${({"run-worker":"worker","media-api":"media"})[component] || component}@sha256:${"b".repeat(64)}`}]))
 delete components[process.argv[3]];
 const maintenanceSha256 = require("node:crypto").createHash("sha256").update(fs.readFileSync(process.argv[2])).digest("hex");
 fs.writeFileSync(process.argv[1], JSON.stringify({schemaVersion:1,sourceSha,components,maintenanceSha256,preparationRunId:"123"}));
@@ -178,16 +176,13 @@ fs.writeFileSync(process.argv[1], JSON.stringify({schemaVersion:1,sourceSha,comp
     SCOPE_RAILWAY_DATABASE_SERVICE_ID="scope-postgres" \
     SCOPE_RAILWAY_API_SERVICE_ID="scope-api" \
     SCOPE_RAILWAY_WORKER_SERVICE_ID="scope-worker" \
-    SCOPE_RAILWAY_ROUTER_SERVICE_ID="scope-repo-router" \
     SCOPE_RAILWAY_MEDIA_SERVICE_ID="scope-media" \
     SCOPE_RAILWAY_MEDIA_WORKER_SERVICE_ID="scope-media-worker" \
-    SCOPE_RAILWAY_ROUTER_GROUP_ID="runtime-group" \
     SCOPE_RAILWAY_API_REGION_ID="us-east4-eqdc4a" \
     SCOPE_RAILWAY_WORKER_REGION_ID="us-east4-eqdc4a" \
     SCOPE_RAILWAY_MEDIA_REGION_ID="us-east4-eqdc4a" \
     SCOPE_MEDIA_WORKER_IMAGE="ghcr.io/scope-vcs/scope-media-worker@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" \
     SCOPE_DEPLOY_WORKER="${SCOPE_DEPLOY_WORKER:-1}" \
-    SCOPE_DEPLOY_ROUTER="${SCOPE_DEPLOY_ROUTER:-0}" \
     SCOPE_DEPLOY_API="${SCOPE_DEPLOY_API:-1}" \
     SCOPE_DEPLOY_MEDIA=0 \
     SCOPE_DEPLOY_MEDIA_WORKER=0 \
@@ -248,8 +243,6 @@ assert_in_order() {
 
 no_closure='graphql stop|maintenance apply'
 no_mutation='graphql (stop|restart)|gate (enter|reclose)|up |maintenance apply'
-no_router_mutation='graphql (create-instance|configure-scale|stop|restart)|gate (enter|reclose|restore)|domain --|variable set|up |maintenance (apply|drain-writers|backfill-|cleanup-|scrub-)'
-scope_args="--project 11111111-1111-4111-8111-111111111111 --environment 22222222-2222-4222-8222-222222222222"
 
 disabled_maintenance() {
   jq '.releasePolicy.maintenanceEnabled = false' "$test_dir/services.json" > "$test_dir/disabled-services.json"
@@ -291,7 +284,7 @@ history_failure_stopped_media() {
 
 success() {
   run_cutover pass success
-  assert_evidence_components success run-worker,media-api,media-worker,api,git-router,web
+  assert_evidence_components success run-worker,media-api,media-worker,api,web
   refute success "--path-as-root" "maintenance activation must not upload a build context"
   assert_in_order success "$m plan" "graphql stop scope-api old-scope-api" "graphql stop scope-worker old-scope-worker" \
     "$m fence" "$m apply" "$m verify" "$up/media-api" "$up/run-worker" "$up/api"
@@ -299,20 +292,14 @@ success() {
 
 parallel_activation() {
   FAKE_REQUIRE_PARALLEL_PAIR=1 run_cutover pass parallel-activation
-  assert_evidence_components parallel-activation run-worker,media-api,media-worker,api,git-router,web
-  assert_in_order parallel-activation "$m verify" "$up/media-api" "$up/run-worker" "$up/api" "$up/git-router"
-  assert_in_order parallel-activation "$up/media-api" "$up/media-worker" "$up/api" "$up/web"
+  assert_evidence_components parallel-activation run-worker,media-api,media-worker,api,web
+  assert_in_order parallel-activation "$m verify" "$up/media-api" "$up/run-worker" "$up/api" "$up/web"
+  assert_in_order parallel-activation "$up/media-api" "$up/media-worker" "$up/api"
 }
 
 delayed_teardown() {
-  FAKE_DELAY_REMOVE=scope-media:scope-repo-router run_cutover pass delayed-teardown
-  assert_in_order delayed-teardown "$up/media-api" "$up/run-worker" "$up/api" "$up/git-router"
-}
-
-migration_router_selected() {
-  SCOPE_DEPLOY_ROUTER=1 run_cutover pass migration-router-selected
-  assert_count migration-router-selected 1 "$up/git-router "
-  assert_in_order migration-router-selected "$m apply" "$up/api" "$up/git-router" "$up/web"
+  FAKE_DELAY_REMOVE=scope-media:scope-web run_cutover pass delayed-teardown
+  assert_in_order delayed-teardown "$up/media-api" "$up/run-worker" "$up/api" "$up/web"
 }
 
 stale_stop_status() {
@@ -413,7 +400,7 @@ rolling_worker() {
 
 carried_worker_drift() {
   FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_API=0 FAKE_SKIP_UP_SERVICE=scope-worker \
-    SCOPE_SUCCESSFUL_DEPLOYMENTS="{$(receipt run-worker new-scope-worker),$router_receipt}" \
+    SCOPE_SUCCESSFUL_DEPLOYMENTS="{$(receipt run-worker new-scope-worker)}" \
     run_cutover fail carried-worker-drift
   assert_evidence_components carried-worker-drift ""
   refute carried-worker-drift "graphql restart scope-worker" \
@@ -424,37 +411,6 @@ rolling_worker_unhealthy() {
   FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_API=0 FAKE_UNHEALTHY_AFTER_UP_SERVICE=scope-worker \
     run_cutover fail rolling-worker-unhealthy
   assert_evidence_components rolling-worker-unhealthy ""
-}
-
-router_bootstrap() {
-  FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_WORKER=0 SCOPE_DEPLOY_ROUTER=1 FAKE_ROUTER_CONFIGURED=0 FAKE_ROUTER_INSTANCE_EXISTS=0 \
-    run_cutover pass router-bootstrap
-  assert_evidence_components router-bootstrap git-router,api
-  assert_in_order router-bootstrap \
-    "graphql create-instance scope-repo-router" \
-    "domain $scope_args --service scope-repo-router --port 8080 --json" \
-    "variable set $scope_args --service scope-api --skip-deploys SCOPE_GIT_PUBLIC_URL=https://scope-repo-router-production.test" \
-    "variable set $scope_args --service scope-repo-router --skip-deploys SCOPE_REPO_ROUTER_BACKEND=scope-api.railway.internal:8080 SCOPE_REPO_ROUTER_READ_REPLICAS=1" \
-    "graphql configure-scale scope-repo-router" \
-    "$m plan" "$up/git-router" "$up/api"
-}
-
-router_instance_refused() {
-  FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_WORKER=0 FAKE_ROUTER_CONFIGURED=0 FAKE_ROUTER_INSTANCE_EXISTS=0 \
-    run_cutover fail router-instance-refused
-  refute router-instance-refused "$no_router_mutation" \
-    "an absent git-router instance without a selected git-router must fail before mutation"
-}
-
-router_drift_refused() {
-  FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_WORKER=0 FAKE_ROUTER_CONFIGURED=0 run_cutover fail router-drift-refused
-  refute router-drift-refused "variable set|up |maintenance apply" "git-router drift without a selected git-router must fail before mutation"
-}
-
-router_domain_invalid() {
-  FAKE_INITIAL_EXACT=1 SCOPE_DEPLOY_WORKER=0 SCOPE_DEPLOY_ROUTER=1 FAKE_ROUTER_DOMAIN_STATE=invalid \
-    run_cutover fail router-domain-invalid
-  refute router-domain-invalid "$no_router_mutation" "an invalid git-router domain must fail before mutation"
 }
 
 maintenance_forces_all() {
@@ -469,9 +425,9 @@ transient_plan() {
 
 interrupted() {
   FAKE_FAIL_UP_SERVICE=scope-worker run_cutover fail interrupted
-  FAKE_RECOVER_CLOSED_CUTOVER=1 SCOPE_SUCCESSFUL_DEPLOYMENTS="{$(receipt media-api new-scope-media),$router_receipt}" \
+  FAKE_RECOVER_CLOSED_CUTOVER=1 SCOPE_SUCCESSFUL_DEPLOYMENTS="{$(receipt media-api new-scope-media)}" \
     run_cutover pass interrupted
-  assert_evidence_components interrupted run-worker,media-api,media-worker,api,git-router,web
+  assert_evidence_components interrupted run-worker,media-api,media-worker,api,web
   assert_in_order interrupted "$m plan" "$m verify" "$up/media-api" "$up/run-worker" "$up/api"
   refute interrupted "$m apply" "post-commit recovery must not reapply migrations"
 }
@@ -503,7 +459,7 @@ lost_activation_response() {
   assert_in_order lost-activation-response "$up/media-api" "graphql stop scope-media new-scope-media"
   refute lost-activation-response "$up/run-worker|$up/api|graphql restart " "failed media deployment must leave all metadata writers closed"
   FAKE_RECOVER_CLOSED_CUTOVER=1 run_cutover pass lost-activation-response
-  assert_evidence_components lost-activation-response run-worker,media-api,media-worker,api,git-router,web
+  assert_evidence_components lost-activation-response run-worker,media-api,media-worker,api,web
 }
 
 denied_api() {
@@ -541,11 +497,10 @@ killed_after_commit() {
 scenarios=(
   disabled_maintenance missing_prepared_worker schema_drift changed_plan
   history_failure_media history_failure_bootstrap history_failure_stopped_media
-  success parallel_activation delayed_teardown migration_router_selected stale_stop_status
+  success parallel_activation delayed_teardown stale_stop_status
   draining_writer degraded degraded_media wrong_api_region
   degraded_during_shutdown crashed_worker evidence_promotion rollback unknown
   rolling rolling_teardown_barrier rolling_worker carried_worker_drift rolling_worker_unhealthy
-  router_bootstrap router_instance_refused router_drift_refused router_domain_invalid
   maintenance_forces_all transient_plan interrupted intentionally_closed bootstrap
   partial_reopen lost_activation_response denied_api denied_worker denied_media_worker
   killed_after_commit

@@ -78,7 +78,7 @@ test("completed history naming a retired component or phase does not block a rel
 test("incomplete preparation fails before creating closure intent", async () => {
   const store = storage();
   const incomplete = structuredClone(prepared);
-  delete incomplete.components["git-router"];
+  delete incomplete.components["media-api"];
   await assert.rejects(beginCutover({ prepared: incomplete, baseline, previous: {} }, store.request));
   assert.equal(store.deployments.length, 0);
 });

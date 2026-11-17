@@ -15,25 +15,12 @@ chmod 0600 "$token_path"
 cat > "$fake_bin/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-output=''
-headers=''
-while (($#)); do
-  case "$1" in
-    --output) output="$2"; shift 2 ;;
-    --dump-header) headers="$2"; shift 2 ;;
-    --write-out) shift 2 ;;
-    *) shift ;;
-  esac
-done
-if [[ "${FAKE_ROUTER_DIRECT:-1}" = '1' ]]; then
-  printf 'x-scope-git-router: 1\r\n\r\n' > "$headers"
+if [[ "${FAKE_GIT_DIRECT:-1}" = '1' ]]; then
   status=200
 else
-  printf 'location: https://api-staging.example.test/git/public/dev/update-demo/info/refs\r\n\r\n' > "$headers"
   status=302
 fi
-printf 'git discovery' > "$output"
-printf 'curl-router\n' >> "$TRACE_PATH"
+printf 'curl-discovery\n' >> "$TRACE_PATH"
 printf '%s' "$status"
 EOF
 
@@ -55,7 +42,7 @@ case "$1" in
     mkdir -p "$destination/internal"
     printf 'initial\n' > "$destination/README.md"
     printf 'private\n' > "$destination/internal/notes.md"
-    printf '%s/git/private/%s\n' "$SCOPE_GIT_ROUTER_URL" "$2" > "$destination/.origin"
+    printf '%s/git/private/%s\n' "$SCOPE_API_URL" "$2" > "$destination/.origin"
     printf 'scope-clone\n' >> "$TRACE_PATH"
     ;;
   push)
@@ -125,7 +112,6 @@ export TRACE_PATH="$trace_path"
 export PATH="$fake_bin:$PATH"
 output="$test_root/output"
 SCOPE_API_URL='https://api-staging.example.test' \
-  SCOPE_GIT_ROUTER_URL='https://router-staging.example.test' \
   SCOPE_CLI_BINARY="$fake_bin/scope" \
   SCOPE_EXCHANGE_TOKEN_PATH="$token_path" \
   SCOPE_GIT_SMOKE_DIR="$smoke_dir" \
@@ -135,7 +121,7 @@ SCOPE_API_URL='https://api-staging.example.test' \
 test -d "$smoke_dir/config/scope/sessions"
 test ! -e "$token_path"
 test -z "$(find "$smoke_dir" -maxdepth 1 -name 'invocation.*' -print)"
-test "$(sed -n '1p' "$trace_path")" = 'curl-router'
+test "$(sed -n '1p' "$trace_path")" = 'curl-discovery'
 test "$(sed -n '2p' "$trace_path")" = 'git-public-clone'
 test "$(sed -n '3p' "$trace_path")" = 'scope-login-file'
 test "$(sed -n '4p' "$trace_path")" = 'scope-clone'
@@ -160,7 +146,6 @@ printf 'photo' > "$test_root/photo.png"
 printf 'video' > "$test_root/video.mp4"
 FAKE_SCOPE_SESSION_TOKEN='scope_private_session_value' \
   SCOPE_API_URL='https://api-staging.example.test' \
-  SCOPE_GIT_ROUTER_URL='https://router-staging.example.test' \
   SCOPE_CLI_BINARY="$fake_bin/scope" \
   SCOPE_EXCHANGE_TOKEN_PATH="$reuse_token" \
   SCOPE_GIT_SMOKE_DIR="$reuse_dir" \
@@ -188,14 +173,13 @@ redirect_token="$redirect_dir/exchange-token"
 mkdir -m 0700 "$redirect_dir"
 printf '%s\n' 'scope_otc_second_private_value' > "$redirect_token"
 chmod 0600 "$redirect_token"
-if FAKE_ROUTER_DIRECT=0 \
+if FAKE_GIT_DIRECT=0 \
   SCOPE_API_URL='https://api-staging.example.test' \
-  SCOPE_GIT_ROUTER_URL='https://router-staging.example.test' \
   SCOPE_CLI_BINARY="$fake_bin/scope" \
   SCOPE_EXCHANGE_TOKEN_PATH="$redirect_token" \
   SCOPE_GIT_SMOKE_DIR="$redirect_dir" \
   bash "$repo_root/deploy/scripts/staging-git-smoke.sh" > "$test_root/redirect-output" 2>&1; then
-  echo "staging Git smoke accepted a router redirect" >&2
+  echo "staging Git smoke accepted a redirect" >&2
   exit 1
 fi
 grep -Fq 'did not serve Git discovery directly' "$test_root/redirect-output"
@@ -212,8 +196,7 @@ for failure in stale leak private-view marker; do
     FAKE_PRIVATE_VIEW_STALE="$([[ "$failure" = private-view ]] && echo 1 || echo 0)" \
     FAKE_PUBLIC_MISSING_MARKER="$([[ "$failure" = marker ]] && echo 1 || echo 0)" \
     SCOPE_API_URL='https://api-staging.example.test' \
-    SCOPE_GIT_ROUTER_URL='https://router-staging.example.test' \
-    SCOPE_CLI_BINARY="$fake_bin/scope" \
+      SCOPE_CLI_BINARY="$fake_bin/scope" \
     SCOPE_EXCHANGE_TOKEN_PATH="$case_dir/exchange-token" \
     SCOPE_GIT_SMOKE_DIR="$case_dir" \
     GITHUB_SHA='test-sha' \
@@ -279,8 +262,7 @@ for invalid in missing wrong-origin token-symlink session-symlink session-mode c
   calls_before="$(wc -l < "$trace_path")"
   if XDG_CONFIG_HOME="$ambient_config" \
     SCOPE_API_URL="$api_origin" \
-    SCOPE_GIT_ROUTER_URL='https://router-staging.example.test' \
-    SCOPE_CLI_BINARY="$fake_bin/scope" \
+      SCOPE_CLI_BINARY="$fake_bin/scope" \
     SCOPE_EXCHANGE_TOKEN_PATH="$invalid_dir/exchange-token" \
     SCOPE_GIT_SMOKE_DIR="$invalid_dir" \
     bash "$repo_root/deploy/scripts/staging-git-smoke.sh" > "$test_root/invalid-output" 2>&1; then

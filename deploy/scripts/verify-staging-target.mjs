@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const requiredServices = ['run-worker', 'git-router', 'media-api', 'media-worker', 'api', 'web']
+const requiredServices = ['run-worker', 'media-api', 'media-worker', 'api', 'web']
 
 export function verifyStagingTarget({ manifest, services, status }) {
   const railway = manifest?.railway
@@ -21,14 +21,6 @@ export function verifyStagingTarget({ manifest, services, status }) {
   const stagingEnvironmentName = requiredString(
     manifest.environments.staging.environmentName,
     'Railway staging environment name',
-  )
-  const apiReplicas = requiredPositiveInteger(
-    manifest.environments.staging.apiReplicas,
-    'staging API replicas',
-  )
-  const routerReplicas = requiredPositiveInteger(
-    manifest.environments.staging.routerReplicas,
-    'staging router replicas',
   )
   assert.notEqual(
     stagingEnvironmentId,
@@ -71,7 +63,7 @@ export function verifyStagingTarget({ manifest, services, status }) {
     )
   }
 
-  for (const key of ['apiDomain', 'routerDomain', 'webDomain']) {
+  for (const key of ['apiDomain', 'webDomain']) {
     const domain = requiredString(manifest.environments.staging[key], `staging ${key}`)
     assert.match(
       domain,
@@ -87,10 +79,8 @@ export function verifyStagingTarget({ manifest, services, status }) {
   requiredString(manifest.mediaResources?.bucket?.id, 'media bucket ID')
 
   return {
-    apiReplicas,
     productionEnvironmentId,
     projectId,
-    routerReplicas,
     stagingEnvironmentId,
     stagingEnvironmentName,
   }
@@ -103,24 +93,16 @@ export function verifyStagingTopology({ manifest, services }) {
   assertObject(manifest?.services, 'manifest.services')
   assert(Array.isArray(services), 'Railway service state must be an array')
 
-  const expected = [
-    ['api', manifest.services.api?.id, manifest.environments.staging.apiReplicas],
-    ['git-router', manifest.services['git-router']?.id, manifest.environments.staging.routerReplicas],
-    ['run-worker', manifest.services['run-worker']?.id, 1],
-    ['media-api', manifest.services['media-api']?.id, 1],
-    ['media-worker', manifest.services['media-worker']?.id, 1],
-  ]
-  for (const [name, id, count] of expected) {
-    const serviceId = requiredString(id, `${name} service ID`)
-    const replicaCount = requiredPositiveInteger(count, `${name} replicas`)
+  for (const name of ['api', 'run-worker', 'media-api', 'media-worker']) {
+    const serviceId = requiredString(manifest.services[name]?.id, `${name} service ID`)
     const service = services.find((candidate) => candidate.id === serviceId)
     const replicas = service?.replicas ?? {}
     assert(
       service?.status === 'SUCCESS' &&
-        replicas.configured === replicaCount &&
-        replicas.running === replicaCount &&
+        replicas.configured === 1 &&
+        replicas.running === 1 &&
         (replicas.crashed ?? 0) === 0,
-      `Staging ${name} must have exactly ${replicaCount} healthy replicas`,
+      `Staging ${name} must have exactly one healthy replica`,
     )
   }
 }
@@ -131,11 +113,6 @@ function assertObject(value, name) {
 
 function requiredString(value, name) {
   assert(typeof value === 'string' && value.length > 0, `${name} is required`)
-  return value
-}
-
-function requiredPositiveInteger(value, name) {
-  assert(Number.isInteger(value) && value > 0, `${name} must be a positive integer`)
   return value
 }
 

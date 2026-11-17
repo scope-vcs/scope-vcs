@@ -1,6 +1,6 @@
 export const repository = 'scope-vcs/scope-vcs';
 export const sourceSha = 'a'.repeat(40);
-export const backendComponents = ['api', 'run-worker', 'git-router', 'media-api', 'media-worker'];
+export const backendComponents = ['api', 'run-worker', 'media-api', 'media-worker'];
 
 export function preparedRelease({ components = backendComponents, services = {}, sourceRunId = '123' } = {}) {
   return {
@@ -9,7 +9,7 @@ export function preparedRelease({ components = backendComponents, services = {},
       sourceSha, serviceId: services[component]?.id ?? component,
       image: component === 'media-worker'
         ? `ghcr.io/scope-vcs/scope-media-worker@sha256:${'b'.repeat(64)}`
-        : `ghcr.io/${repository}/railway-private-${({ 'run-worker': 'worker', 'git-router': 'router', 'media-api': 'media' })[component] ?? component}@sha256:${'b'.repeat(64)}`,
+        : `ghcr.io/${repository}/railway-private-${({ 'run-worker': 'worker', 'media-api': 'media' })[component] ?? component}@sha256:${'b'.repeat(64)}`,
     }])),
   };
 }

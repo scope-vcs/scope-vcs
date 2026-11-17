@@ -15,11 +15,9 @@ export function productionTargetFromEnvironment(env = process.env) {
   return {
     projectId: env.RAILWAY_PROJECT_ID,
     environmentId: env.SCOPE_RAILWAY_ENVIRONMENT_ID,
-    routerGroupId: env.SCOPE_RAILWAY_ROUTER_GROUP_ID,
     services: {
       api: { id: env.SCOPE_RAILWAY_API_SERVICE_ID, name: 'scope-api', region: env.SCOPE_RAILWAY_API_REGION_ID },
       'run-worker': { id: env.SCOPE_RAILWAY_WORKER_SERVICE_ID, name: 'scope-run-worker', region: env.SCOPE_RAILWAY_WORKER_REGION_ID },
-      'git-router': { id: env.SCOPE_RAILWAY_ROUTER_SERVICE_ID, name: 'scope-git-router' },
       'media-api': { id: env.SCOPE_RAILWAY_MEDIA_SERVICE_ID, name: 'scope-media-api', region: env.SCOPE_RAILWAY_MEDIA_REGION_ID },
       'media-worker': { id: env.SCOPE_RAILWAY_MEDIA_WORKER_SERVICE_ID, name: 'scope-media-worker', region: env.SCOPE_RAILWAY_MEDIA_REGION_ID },
       database: { id: env.SCOPE_RAILWAY_DATABASE_SERVICE_ID, name: 'scope-postgres' },
@@ -53,20 +51,6 @@ export function verifyProductionTarget({ status = {}, services = [], environment
   }
 }
 
-export function verifyRouterTopology({ services = [], environmentConfig = {} }, target) {
-  const { id } = target.services['git-router'];
-  const region = target.services.api.region;
-  const router = services.find((service) => service.id === id);
-  const replicas = router?.replicas || {};
-  if (environmentConfig.services?.[id]?.groupId !== target.routerGroupId ||
-      router?.status !== 'SUCCESS' || router.deploymentStopped === true ||
-      replicas.configured !== 1 || replicas.running !== 1 || (replicas.crashed || 0) !== 0 ||
-      router.regions?.find(({ name }) => name === region)?.configured !== 1 ||
-      !storedInSingleRegion(environmentConfig, id, region, 1)) {
-    throw new Error('Production router topology does not match the reviewed region and replica count.');
-  }
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const json = (name, fallback) => JSON.parse(process.env[name] || fallback);
@@ -75,9 +59,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       services: json('RAILWAY_SERVICES_JSON', '[]'),
       environmentConfig: json('RAILWAY_ENVIRONMENT_CONFIG_JSON', '{}'),
     };
-    const verify = { production: verifyProductionTarget, router: verifyRouterTopology }[process.argv[2]];
-    if (!verify) throw new Error('usage: railway-production-target.mjs production|router');
-    verify(state, productionTargetFromEnvironment());
+    verifyProductionTarget(state, productionTargetFromEnvironment());
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

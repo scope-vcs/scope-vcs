@@ -9,7 +9,7 @@ if [[ "$1" == "status" ]]; then
   STATES="$states" node -e '
 const fs = require("node:fs");
 const states = JSON.parse(process.env.STATES);
-const paths = {"scope-api":"api","scope-worker":"worker","scope-repo-router":"repo-router","scope-media":"media-service","scope-media-worker":"media-service","scope-web":"web"};
+const paths = {"scope-api":"api","scope-worker":"worker","scope-media":"media-service","scope-media-worker":"media-service","scope-web":"web"};
 const instances = states.map(s => {
   const deploy = JSON.parse(fs.readFileSync(`${paths[s.id]}/railway.json`,"utf8")).deploy;
   const deployment = {id:s.deploymentId,status:s.status,deploymentStopped:s.deploymentStopped,
@@ -17,17 +17,13 @@ const instances = states.map(s => {
     instances:[...Array.from({length:s.replicas?.running||0},()=>({status:"RUNNING"})),...Array.from({length:s.replicas?.crashed||0},()=>({status:"CRASHED"}))]};
   return {node:{serviceId:s.id,serviceName:s.name,numReplicas:s.replicas?.configured,latestDeployment:deployment,activeDeployments:s.deploymentId ? [deployment] : []}};
 });
-console.log(JSON.stringify({id:"11111111-1111-4111-8111-111111111111",environments:{edges:[{node:{id:"22222222-2222-4222-8222-222222222222",name:"production",serviceInstances:{edges:instances}}}]},services:{edges:[...Object.entries(paths).map(([id])=>({node:{id,name:({"scope-worker":"scope-run-worker","scope-repo-router":"scope-git-router","scope-media":"scope-media-api"})[id] || id}})),{node:{id:"scope-postgres",name:"scope-postgres"}}]}}));
+console.log(JSON.stringify({id:"11111111-1111-4111-8111-111111111111",environments:{edges:[{node:{id:"22222222-2222-4222-8222-222222222222",name:"production",serviceInstances:{edges:instances}}}]},services:{edges:[...Object.entries(paths).map(([id])=>({node:{id,name:({"scope-worker":"scope-run-worker","scope-media":"scope-media-api"})[id] || id}})),{node:{id:"scope-postgres",name:"scope-postgres"}}]}}));
 '
   exit 0
 fi
 
 if [[ "$1 $2" == "environment config" ]]; then
-  router_config='{}'
-  if [[ "${FAKE_ROUTER_CONFIGURED:-1}" == "1" || -f "$FAKE_RAILWAY_STATE/router-scale" ]]; then
-    router_config='{"groupId":"runtime-group","deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}}'
-  fi
-  printf '{"services":{"scope-api":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-worker":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-media":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-media-worker":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-web":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-repo-router":%s}}\n' "$router_config"
+  printf '{"services":{"scope-api":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-worker":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-media":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-media-worker":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}},"scope-web":{"deploy":{"multiRegionConfig":{"us-east4-eqdc4a":{"numReplicas":1}}}}}}\n'
   exit 0
 fi
 
@@ -54,44 +50,11 @@ if [[ "$1" == "api" && "$2" == *"serviceInstance"* ]]; then
     component="${service#scope-}"
     case "$component" in
       worker) component=run-worker ;;
-      repo-router) component=git-router ;;
       media) component=media-api ;;
     esac
     deployed="$("$0" up "$FAKE_UPLOAD_ROOT/$component" --service "$service")"
     jq -c '{data:{serviceInstanceDeployV2:.deploymentId}}' <<< "$deployed"
   fi
-  exit 0
-fi
-
-if [[ "$1" == "api" ]]; then
-  [[ -z "${RAILWAY_TOKEN:-}" ]]
-  [[ "${RAILWAY_API_TOKEN:-}" == "token-graphql" ]]
-  variables=""
-  while [[ "$#" -gt 0 ]]; do
-    if [[ "$1" == "--variables" ]]; then variables="$2"; shift 2; else shift; fi
-  done
-  action="$(
-    VARIABLES_JSON="$variables" node -e '
-const variables = JSON.parse(process.env.VARIABLES_JSON || "{}");
-const services = variables.patch?.services || {};
-const ids = Object.keys(services);
-const config = services["scope-repo-router"] || {};
-const validBase = variables.environmentId === "22222222-2222-4222-8222-222222222222" && ids.length === 1 &&
-  config.groupId === "runtime-group";
-if (validBase && config.isCreated === true) console.log("create-instance");
-else if (validBase && config.deploy?.multiRegionConfig?.["us-east4-eqdc4a"]?.numReplicas === 1) {
-  console.log("configure-scale");
-} else console.log("invalid");
-'
-  )"
-  [[ "$action" != "invalid" ]]
-  if [[ "$action" == "create-instance" ]]; then
-    touch "$FAKE_RAILWAY_STATE/router-instance-created"
-  else
-    touch "$FAKE_RAILWAY_STATE/router-scale"
-  fi
-  printf 'graphql %s scope-repo-router\n' "$action" >> "$FAKE_RAILWAY_TRACE"
-  echo '{"data":{"environmentPatchCommit":"router-config-commit"}}'
   exit 0
 fi
 
@@ -110,64 +73,6 @@ if [[ "$1" == "ssh" ]]; then
   [[ "$#" == 1 ]]
   export DATABASE_URL="postgres://scope-postgres.railway.internal/scope"
   exec sh -c "$1"
-fi
-
-if [[ "$1 $2" == "domain list" ]]; then
-  if [[ "${FAKE_ROUTER_INSTANCE_EXISTS:-1}" == "0" \
-    && ! -f "$FAKE_RAILWAY_STATE/router-instance-created" ]]; then
-    echo "ServiceInstance not found" >&2
-    exit 1
-  fi
-  if [[ "${FAKE_ROUTER_DOMAIN_STATE:-valid}" == "invalid" ]]; then
-    echo '{"domains":[{"domain":"scope-repo-router-production.test","type":"service","syncStatus":"ACTIVE","targetPort":9090}]}'
-  elif [[ "${FAKE_ROUTER_CONFIGURED:-1}" == "1" || -f "$FAKE_RAILWAY_STATE/router-domain" ]]; then
-    echo '{"domains":[{"domain":"scope-repo-router-production.test","type":"service","syncStatus":"ACTIVE","targetPort":8080}]}'
-  else
-    echo '{"domains":[]}'
-  fi
-  exit 0
-fi
-
-if [[ "$1" == "domain" ]]; then
-  touch "$FAKE_RAILWAY_STATE/router-domain"
-  echo '{"domain":"scope-repo-router-production.test"}'
-  exit 0
-fi
-
-if [[ "$1 $2" == "variable list" ]]; then
-  service=""
-  while [[ "$#" -gt 0 ]]; do
-    if [[ "$1" == "--service" ]]; then service="$2"; shift 2; else shift; fi
-  done
-  if [[ "$service" == "scope-postgres" ]]; then
-    echo "Database variables must not be exported to the runner" >&2
-    exit 2
-  elif [[ "$service" == "scope-api" ]]; then
-    if [[ "${FAKE_ROUTER_CONFIGURED:-1}" == "1" || -f "$FAKE_RAILWAY_STATE/api-router-variable" ]]; then
-      echo '{"SCOPE_GIT_PUBLIC_URL":"https://scope-repo-router-production.test"}'
-    else
-      echo '{}'
-    fi
-  elif [[ "$service" == "scope-repo-router" ]]; then
-    if [[ "${FAKE_ROUTER_CONFIGURED:-1}" == "1" || -f "$FAKE_RAILWAY_STATE/router-variables" ]]; then
-      echo '{"SCOPE_REPO_ROUTER_BACKEND":"scope-api.railway.internal:8080","SCOPE_REPO_ROUTER_READ_REPLICAS":"1"}'
-    else
-      echo '{}'
-    fi
-  else
-    exit 2
-  fi
-  exit 0
-fi
-
-if [[ "$1 $2" == "variable set" ]]; then
-  service=""
-  while [[ "$#" -gt 0 ]]; do
-    if [[ "$1" == "--service" ]]; then service="$2"; shift 2; else shift; fi
-  done
-  [[ "$service" == "scope-api" ]] && touch "$FAKE_RAILWAY_STATE/api-router-variable"
-  [[ "$service" == "scope-repo-router" ]] && touch "$FAKE_RAILWAY_STATE/router-variables"
-  exit 0
 fi
 
 if [[ "$1 $2" == "deployment list" ]]; then
@@ -228,7 +133,7 @@ const region = "us-east4-eqdc4a";
 const names = {
   "scope-api": "scope-api", "scope-worker": "scope-run-worker",
   "scope-media": "scope-media-api", "scope-media-worker": "scope-media-worker",
-  "scope-repo-router": "scope-git-router", "scope-web": "scope-web",
+  "scope-web": "scope-web",
 };
 const replicas = (configured = 1, running = configured, crashed = 0) => ({
   configured, running, crashed, exited: configured - running - crashed, total: configured,
@@ -236,7 +141,7 @@ const replicas = (configured = 1, running = configured, crashed = 0) => ({
 function serviceState(id, name) {
   const coreWriter = ["scope-api", "scope-worker", "scope-media"].includes(id);
   const up = marked("up", id);
-  const stopped = id !== "scope-repo-router" && marked("stopped", id);
+  const stopped = marked("stopped", id);
   const state = {
     id, name, status: "SUCCESS", deploymentId: `${up ? "new" : "old"}-${id}`,
     deploymentStopped: stopped, replicas: replicas(),
@@ -273,10 +178,7 @@ function serviceState(id, name) {
   });
   return state;
 }
-const routerExists = env.FAKE_ROUTER_INSTANCE_EXISTS !== "0" || existsSync(`${env.FAKE_RAILWAY_STATE}/router-instance-created`);
-console.log(JSON.stringify(Object.entries(names)
-  .filter(([id]) => id !== "scope-repo-router" || routerExists)
-  .map(([id, name]) => serviceState(id, name))));
+console.log(JSON.stringify(Object.entries(names).map(([id, name]) => serviceState(id, name))));
 '
   exit 0
 fi
@@ -305,11 +207,6 @@ if [[ "$1" == "up" ]]; then
       done
       [[ -f "$FAKE_RAILWAY_STATE/started-${counterpart}" ]] || exit 74
     fi
-  fi
-  if [[ "$service" == "scope-repo-router" ]] \
-    && [[ "$("$0" service list | jq -r '.[] | select(.id == "scope-api") | .replicas.running')" == "0" ]]; then
-    echo "Git router readiness failed: API private DNS has no running target." >&2
-    exit 1
   fi
   [[ "${FAKE_FAIL_UP_SERVICE:-}" == "$service" ]] && exit 1
   if [[ "${FAKE_SKIP_UP_SERVICE:-}" == "$service" ]]; then

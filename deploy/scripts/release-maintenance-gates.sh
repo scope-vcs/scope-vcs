@@ -10,7 +10,7 @@ prepare_maintenance_gates() {
   gates_directory="$(mktemp -d "${RUNNER_TEMP:-/tmp}/scope-maintenance-gates.XXXXXX")"
   local component service image
   image="$(jq -er '.components.api.image' "$prepared_release_path")"
-  for component in api media-api git-router web; do
+  for component in api media-api web; do
     service="$(jq -er --arg component "$component" '.services[$component].id' "$policy_manifest")"
     jq -n --arg projectId "$RAILWAY_PROJECT_ID" --arg environmentId "$environment" \
       --arg serviceId "$service" --arg image "$image" \
@@ -18,14 +18,14 @@ prepare_maintenance_gates() {
       > "$gates_directory/$component.json"
     maintenance_gate snapshot "$gates_directory/$component.json"
   done
-  jq -s '{api: .[0], "media-api": .[1], "git-router": .[2], web: .[3]}' \
-    "$gates_directory"/{api,media-api,git-router,web}.json > "$gates_directory/snapshots.json"
+  jq -s '{api: .[0], "media-api": .[1], web: .[2]}' \
+    "$gates_directory"/{api,media-api,web}.json > "$gates_directory/snapshots.json"
 }
 
 recover_maintenance_gates() {
   local record="$1" component
   gates_directory="$(mktemp -d "${RUNNER_TEMP:-/tmp}/scope-maintenance-gates.XXXXXX")"
-  for component in api media-api git-router web; do
+  for component in api media-api web; do
     jq -e --arg component "$component" '.maintenanceGates[$component] | select(.previous != null)' \
       <<< "$record" > "$gates_directory/$component.json"
   done
@@ -36,7 +36,7 @@ enter_public_gates() {
   local component failed=0
   mark_maintenance_start
   cutover_committed=1
-  for component in web git-router media-api api; do
+  for component in web media-api api; do
     if ! maintenance_gate reclose "$gates_directory/$component.json"; then
       failed=1
       continue
