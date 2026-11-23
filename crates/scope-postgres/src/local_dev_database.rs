@@ -1,5 +1,5 @@
 use sqlx::postgres::PgConnectOptions;
-use std::{fmt, net::IpAddr};
+use std::{ffi::OsString, fmt, net::IpAddr};
 
 #[derive(Clone)]
 pub struct LocalDevDatabase {
@@ -19,6 +19,13 @@ impl fmt::Debug for LocalDevDatabase {
 
 impl LocalDevDatabase {
     pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        Self::parse_with_pg_hostaddr(raw, std::env::var_os("PGHOSTADDR"))
+    }
+
+    fn parse_with_pg_hostaddr(raw: &str, pg_hostaddr: Option<OsString>) -> anyhow::Result<Self> {
+        if pg_hostaddr.is_some() {
+            anyhow::bail!("PGHOSTADDR must not redirect the local dev database");
+        }
         let mut url = url::Url::parse(raw)
             .map_err(|_| anyhow::anyhow!("DATABASE_URL must be a PostgreSQL URL"))?;
         if !matches!(url.scheme(), "postgres" | "postgresql") || url.fragment().is_some() {
@@ -38,7 +45,6 @@ impl LocalDevDatabase {
             !matches!(
                 key.as_ref(),
                 "host"
-                    | "hostaddr"
                     | "port"
                     | "dbname"
                     | "user"
@@ -128,6 +134,14 @@ mod tests {
         ] {
             assert!(LocalDevDatabase::parse(raw).is_err(), "accepted {raw}");
         }
+        assert!(
+            LocalDevDatabase::parse_with_pg_hostaddr(
+                "postgres://localhost/scope_dev",
+                Some("192.0.2.10".into())
+            )
+            .is_err(),
+            "accepted PGHOSTADDR"
+        );
     }
 
     #[test]
