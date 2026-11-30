@@ -1,16 +1,23 @@
 use super::{
-    Request, RequestEvent, RequestEventKind, RequestEventPayload, RequestState,
-    RequestTimelineMutation, advance_request_activity, ensure_event_id_available,
-    ensure_request_matches, lifecycle::ensure_below_public_working_request_limit,
-    validate_required,
+    Request, RequestBase, RequestEvent, RequestEventKind, RequestEventPayload,
+    RequestParentGitFacts, RequestStackStatus, RequestState, RequestTimelineMutation,
+    advance_request_activity, ensure_event_id_available, ensure_request_matches,
+    lifecycle::ensure_below_public_working_request_limit, refresh_request_stack, validate_required,
 };
 use crate::error::DomainError;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ReopenRequestFacts {
     pub event_id_exists: bool,
     pub public_working_request_count: usize,
     pub head_readable: bool,
+    pub parent_pin: Option<ReopenParentPin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReopenParentPin {
+    pub parent_head_oid: String,
+    pub parent_contains_pin: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -27,6 +34,7 @@ const UNREADABLE_REOPEN_HEAD_MESSAGE: &str =
 
 pub fn reopen_request(
     mut request: Request,
+    parent: Option<&Request>,
     facts: ReopenRequestFacts,
     input: ReopenRequestInput,
 ) -> Result<RequestTimelineMutation, DomainError> {
@@ -47,6 +55,7 @@ pub fn reopen_request(
     request.lifecycle.close_reason = None;
     request.lifecycle.close_named_request_id = None;
     request.updated_at_unix = input.now_unix;
+    let mut request = restack_on_parent(request, parent, facts.parent_pin, input.now_unix)?;
     let position = advance_request_activity(&mut request)?;
     request.validate_facts()?;
     let event = RequestEvent {
@@ -61,6 +70,39 @@ pub fn reopen_request(
         created_at_unix: input.now_unix,
     };
     Ok(RequestTimelineMutation { request, event })
+}
+
+fn restack_on_parent(
+    request: Request,
+    parent: Option<&Request>,
+    parent_pin: Option<ReopenParentPin>,
+    now_unix: u64,
+) -> Result<Request, DomainError> {
+    if matches!(request.base, RequestBase::Main { .. }) {
+        return Ok(request);
+    }
+    let parent = parent.ok_or_else(|| DomainError::conflict("request parent is unavailable"))?;
+    let parent_contains_pin = match parent_pin {
+        _ if parent.state() == RequestState::Closed => true,
+        Some(pin) if pin.parent_head_oid == parent.head_oid => pin.parent_contains_pin,
+        _ => {
+            return Err(DomainError::conflict(
+                "request parent changed while reopening; retry",
+            ));
+        }
+    };
+    let integration_conflict = request.stack_status == RequestStackStatus::IntegrationConflict;
+    Ok(refresh_request_stack(
+        request,
+        Some(parent),
+        RequestParentGitFacts {
+            parent_contains_pin,
+            ancestor_blocked: parent.stack_status.requires_restack(),
+            integration_conflict,
+        },
+        now_unix,
+    )?
+    .request)
 }
 
 pub fn ensure_request_reopen_allowed(

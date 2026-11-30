@@ -250,11 +250,41 @@ async fn same_head_main_context_receipt_survives_former_parent_closure_and_main_
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_reopened_after_its_parent_waits_on_the_parent_as_it_is_then() {
+    let fixture = PrivateStackFixture::create("private-stack-reopen-child-after-parent").await;
+    let child_status = || async {
+        stack_request(&fixture.state, &fixture.child_id)
+            .await
+            .stack_status
+    };
+    close_request(&fixture, &fixture.parent_id).await;
+    close_request(&fixture, &fixture.child_id).await;
+    reopen_request(&fixture, &fixture.child_id).await;
+    assert_eq!(child_status().await, RequestStackStatus::ParentClosed);
+    close_request(&fixture, &fixture.child_id).await;
+    reopen_request(&fixture, &fixture.parent_id).await;
+    reopen_request(&fixture, &fixture.child_id).await;
+    assert_eq!(child_status().await, RequestStackStatus::WaitingForParent);
+}
+
 async fn close_request(fixture: &PrivateStackFixture, request_id: &str) {
     let response = api_request(
         router(fixture.state.clone()),
         "DELETE",
         &format!("/v1/repos/owner/repo/requests/{request_id}"),
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+async fn reopen_request(fixture: &PrivateStackFixture, request_id: &str) {
+    let response = api_request(
+        router(fixture.state.clone()),
+        "POST",
+        &format!("/v1/repos/owner/repo/requests/{request_id}/reopen"),
         Some(&bearer_header()),
         None,
     )

@@ -8,6 +8,7 @@ fn reopen(actor: &str, event_id: &str) -> ReopenRequestCommand {
         request_id: "req_1".into(),
         actor_user_id: actor.into(),
         head_readable: true,
+        parent_pin: None,
         stack_children: Vec::new(),
         event_id: event_id.into(),
         now_unix: 8,

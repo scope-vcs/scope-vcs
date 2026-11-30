@@ -3,8 +3,8 @@ use crate::error::DomainErrorKind;
 use crate::repository::access::{RepositoryAccess, RepositoryActor};
 use crate::requests::fixtures::{access, asked_request, open_request};
 use crate::requests::{
-    PUBLIC_WORKING_REQUEST_LIMIT, RequestCloseReason, RequestLifecycle, RequestViewer,
-    StoredRequest, request_policy,
+    PUBLIC_WORKING_REQUEST_LIMIT, RequestActorRole, RequestBase, RequestCloseReason,
+    RequestLifecycle, RequestStackStatus, RequestViewer, StoredRequest, request_policy,
 };
 use crate::views::{ViewId, Views};
 
@@ -41,6 +41,7 @@ fn readable() -> ReopenRequestFacts {
         event_id_exists: false,
         public_working_request_count: 0,
         head_readable: true,
+        parent_pin: None,
     }
 }
 
@@ -104,7 +105,7 @@ fn reopen_permission_and_mutation_agree_for_closers_and_states() {
         )
         .permissions
         .can_reopen;
-        let result = reopen_request(request, readable(), reopen_input(actor, maintainer));
+        let result = reopen_request(request, None, readable(), reopen_input(actor, maintainer));
         assert_eq!(can_reopen, refusal.is_none(), "{actor} {refusal:?}");
         match refusal {
             None => assert!(result.is_ok(), "{actor}"),
@@ -124,7 +125,7 @@ fn reopen_refusals_follow_the_working_limit_the_head_and_the_event_id() {
         ..readable()
     };
     for (facts, actor, maintainer, refusal) in [
-        (at_limit, "author", false, Some("Working requests")),
+        (at_limit.clone(), "author", false, Some("Working requests")),
         (at_limit, "maintainer", true, None),
         (
             ReopenRequestFacts {
@@ -155,7 +156,7 @@ fn reopen_refusals_follow_the_working_limit_the_head_and_the_event_id() {
         ),
     ] {
         match (
-            reopen_request(closed.clone(), facts, reopen_input(actor, maintainer)),
+            reopen_request(closed.clone(), None, facts, reopen_input(actor, maintainer)),
             refusal,
         ) {
             (Ok(_), None) => {}
@@ -178,8 +179,13 @@ fn reopening_clears_the_close_and_records_the_head_it_returns_to() {
         (closed_by(&open, "author"), RequestState::Open),
         (closed_by(&asked, "maintainer"), RequestState::Draft),
     ] {
-        let RequestTimelineMutation { request, event } =
-            reopen_request(closed.clone(), readable(), reopen_input("maintainer", true)).unwrap();
+        let RequestTimelineMutation { request, event } = reopen_request(
+            closed.clone(),
+            None,
+            readable(),
+            reopen_input("maintainer", true),
+        )
+        .unwrap();
         assert_eq!(request.state(), state);
         assert_eq!(request.head_oid, closed.head_oid);
         assert_eq!(request.lifecycle().closed_by_user_id, None);
@@ -195,5 +201,86 @@ fn reopening_clears_the_close_and_records_the_head_it_returns_to() {
         );
         assert_eq!(event.position, closed.activity_version + 1);
         assert_eq!(request.activity_version, event.position);
+    }
+}
+
+fn stack() -> (Request, Request) {
+    let mut parent = open_request();
+    parent.id = "parent".into();
+    parent.view = ViewId::private();
+    parent.author_role = RequestActorRole::Owner;
+    parent.head_oid = "a".repeat(40);
+    let mut child = parent.clone();
+    child.id = "request_1".into();
+    child.base = RequestBase::Request {
+        request_id: parent.id.clone(),
+        revision_id: "parent-revision".into(),
+        head_oid: parent.head_oid.clone(),
+    };
+    child.stack_depth = 2;
+    child.stack_status = RequestStackStatus::ParentClosed;
+    child.head_oid = "b".repeat(40);
+    (parent, closed_by(&child, "maintainer"))
+}
+
+#[test]
+fn a_reopened_child_restacks_on_its_parent_as_it_is_now() {
+    let (open_parent, closed_child) = stack();
+    let closed_parent = closed_by(&open_parent, "maintainer");
+    let mut moved_parent = open_parent.clone();
+    moved_parent.head_oid = "c".repeat(40);
+    let pin = |parent: &Request, parent_contains_pin| ReopenRequestFacts {
+        parent_pin: Some(ReopenParentPin {
+            parent_head_oid: parent.head_oid.clone(),
+            parent_contains_pin,
+        }),
+        ..readable()
+    };
+    for (parent, facts, outcome) in [
+        (
+            &closed_parent,
+            readable(),
+            Ok(RequestStackStatus::ParentClosed),
+        ),
+        (
+            &open_parent,
+            pin(&open_parent, true),
+            Ok(RequestStackStatus::WaitingForParent),
+        ),
+        (
+            &moved_parent,
+            pin(&moved_parent, true),
+            Ok(RequestStackStatus::ParentExtended),
+        ),
+        (
+            &moved_parent,
+            pin(&moved_parent, false),
+            Ok(RequestStackStatus::ParentRewritten),
+        ),
+        (
+            &moved_parent,
+            pin(&open_parent, true),
+            Err("request parent changed while reopening; retry"),
+        ),
+        (
+            &open_parent,
+            readable(),
+            Err("request parent changed while reopening; retry"),
+        ),
+    ] {
+        let reopened = reopen_request(
+            closed_child.clone(),
+            Some(parent),
+            facts,
+            reopen_input("maintainer", true),
+        );
+        assert_eq!(
+            reopened
+                .map(|mutation| mutation.request.stack_status)
+                .map_err(|error| error.message),
+            outcome.map_err(str::to_string),
+            "{}",
+            parent.head_oid
+        );
     }
 }

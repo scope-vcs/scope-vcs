@@ -259,6 +259,13 @@ impl RequestTransaction {
         }
     }
 
+    pub async fn stack_parent(&self) -> Result<Option<Request>, PostgresError> {
+        Ok(super::request_stack::ancestry(&self.tx, &self.request.base)
+            .await?
+            .into_iter()
+            .next())
+    }
+
     pub async fn public_working_request_count(&self) -> Result<usize, PostgresError> {
         match self.request.author_user_id.as_deref() {
             Some(author) => public_draft_count(&self.tx, &self.request.repo_id, author).await,
