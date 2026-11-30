@@ -499,7 +499,7 @@ function RequestWorkspaceDisclosure({
         <ChevronRight
           aria-hidden="true"
           className={cn(
-            'size-3 transition-transform motion-reduce:transition-none',
+            'transition-transform motion-reduce:transition-none',
             open && 'rotate-90',
           )}
         />

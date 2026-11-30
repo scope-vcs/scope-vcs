@@ -10,7 +10,7 @@
   --request-workspace-rail-stack-gap: 12px;
   --request-workspace-rail-capsule-pad: 6px;
   --request-workspace-rail-width: calc(2 * var(--request-workspace-rail-axis));
-  --request-workspace-row-inset: calc(var(--app-inset) + 6px);
+  --request-workspace-row-inset: calc(var(--app-inset) + 4px);
   display: grid;
   grid-template-columns: var(--request-workspace-sidebar-width, 360px) 1px minmax(0, 1fr);
   min-height: 100cqh;
@@ -132,10 +132,20 @@
 }
 
 .request-workspace-group-toggle {
+  --disclosure-chevron: 12px;
+  --disclosure-chevron-gap: 4px;
+  gap: var(--disclosure-chevron-gap);
   color: var(--muted-foreground);
   background: none;
   border: 0;
   transition: color 120ms ease;
+}
+
+.request-workspace-group-toggle > svg {
+  flex: none;
+  width: var(--disclosure-chevron);
+  height: var(--disclosure-chevron);
+  margin-left: calc(-1 * (var(--disclosure-chevron) + var(--disclosure-chevron-gap)));
 }
 
 .request-workspace-group-toggle:hover,
