@@ -44,12 +44,14 @@ pub const DISCARDED_CHANGE_EFFECTS: [DiscardedChangeEffect; 4] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReopenedRequestEffect {
     ReevaluateChecks,
+    MoveOntoMainAfterLandedParent,
     RefreshChildStacks,
     QueueCarrierForDeliveredHead,
 }
 
-pub const REOPENED_REQUEST_EFFECTS: [ReopenedRequestEffect; 3] = [
+pub const REOPENED_REQUEST_EFFECTS: [ReopenedRequestEffect; 4] = [
     ReopenedRequestEffect::ReevaluateChecks,
+    ReopenedRequestEffect::MoveOntoMainAfterLandedParent,
     ReopenedRequestEffect::RefreshChildStacks,
     ReopenedRequestEffect::QueueCarrierForDeliveredHead,
 ];

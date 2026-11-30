@@ -9,8 +9,12 @@ use crate::{
     persistence_ids::generate_prefixed_id,
     repo_events::RepoChangeReason,
     state::AppState,
-    use_cases::request_base_publication::{
-        parent_contains_child_pin, request_stack_child_publication_facts, restore_request_objects,
+    use_cases::{
+        request_base_publication::{
+            parent_contains_child_pin, request_stack_child_publication_facts,
+            restore_request_objects,
+        },
+        request_stack_landing::landed_parent_stack_facts,
     },
 };
 use scope_domain::{
@@ -18,7 +22,7 @@ use scope_domain::{
     requests::{
         ReopenParentPin, ReopenRequestFacts, ReopenRequestInput, Request, RequestState,
         RequestTimelineMutation, ensure_request_reopen_allowed, reopen_request as reopen,
-        request_actor_role,
+        reopened_onto_landed_parent, request_actor_role,
     },
 };
 use scope_postgres::{
@@ -44,6 +48,7 @@ pub(crate) async fn reopen_request(
             actor_user_id: user_id.to_string(),
             head_readable: git.head_readable,
             parent_pin: git.parent_pin,
+            landed_parent_children: git.landed_parent_children,
             stack_children: git.stack_children,
             event_id: generate_prefixed_id("event_request_reopened_")?,
             now_unix: unix_now()?,
@@ -72,6 +77,7 @@ pub(crate) async fn reopen_request(
 struct HeadGitFacts {
     head_readable: bool,
     parent_pin: Option<ReopenParentPin>,
+    landed_parent_children: Vec<RequestStackChildFacts>,
     stack_children: Vec<RequestStackChildFacts>,
 }
 
@@ -80,6 +86,7 @@ impl HeadGitFacts {
         Self {
             head_readable,
             parent_pin: None,
+            landed_parent_children: Vec::new(),
             stack_children: Vec::new(),
         }
     }
@@ -152,7 +159,19 @@ async fn stack_git_facts(
     parent: Option<&Request>,
     staging: &Path,
 ) -> Result<HeadGitFacts, ApiError> {
-    let parent_pin = match parent {
+    let landed_parent_children = match reopened_onto_landed_parent(request, parent) {
+        Some(parent) => {
+            let mut children = state
+                .metadata
+                .requests()
+                .request_stack_children(&parent.id)
+                .await?;
+            children.push(request.clone());
+            landed_parent_stack_facts(state, incarnation, parent, children).await?
+        }
+        None => Vec::new(),
+    };
+    let parent_pin = match parent.filter(|parent| parent.state() == RequestState::Open) {
         Some(parent) => {
             let revision = state
                 .metadata
@@ -181,6 +200,7 @@ async fn stack_git_facts(
     Ok(HeadGitFacts {
         head_readable: true,
         parent_pin,
+        landed_parent_children,
         stack_children: request_stack_child_publication_facts(
             state,
             incarnation,
@@ -197,6 +217,7 @@ pub(crate) struct ReopenRequestCommand {
     pub(crate) actor_user_id: String,
     pub(crate) head_readable: bool,
     pub(crate) parent_pin: Option<ReopenParentPin>,
+    pub(crate) landed_parent_children: Vec<RequestStackChildFacts>,
     pub(crate) stack_children: Vec<RequestStackChildFacts>,
     pub(crate) event_id: String,
     pub(crate) now_unix: u64,
@@ -228,8 +249,14 @@ pub(crate) async fn persist_reopen(
             now_unix: command.now_unix,
         },
     )?;
-    tx.save_reopen(&mutation, &command.stack_children, command.now_unix)
-        .await?;
+    tx.save_reopen(
+        &mutation,
+        parent.as_ref(),
+        &command.landed_parent_children,
+        &command.stack_children,
+        command.now_unix,
+    )
+    .await?;
     tx.commit().await?;
     Ok(mutation)
 }

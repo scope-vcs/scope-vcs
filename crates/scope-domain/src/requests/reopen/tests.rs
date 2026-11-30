@@ -227,6 +227,7 @@ fn stack() -> (Request, Request) {
 fn a_reopened_child_restacks_on_its_parent_as_it_is_now() {
     let (open_parent, closed_child) = stack();
     let closed_parent = closed_by(&open_parent, "maintainer");
+    let merged_parent = merged(&open_parent);
     let mut moved_parent = open_parent.clone();
     moved_parent.head_oid = "c".repeat(40);
     let pin = |parent: &Request, parent_contains_pin| ReopenRequestFacts {
@@ -239,6 +240,11 @@ fn a_reopened_child_restacks_on_its_parent_as_it_is_now() {
     for (parent, facts, outcome) in [
         (
             &closed_parent,
+            readable(),
+            Ok(RequestStackStatus::ParentClosed),
+        ),
+        (
+            &merged_parent,
             readable(),
             Ok(RequestStackStatus::ParentClosed),
         ),

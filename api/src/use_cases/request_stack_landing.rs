@@ -20,15 +20,26 @@ pub(crate) async fn prepare_github_merge_stack_landing(
     incarnation: &RepositoryIncarnation,
     parent: &Request,
 ) -> Result<Vec<RequestStackChildFacts>, ApiError> {
-    let requests = state.metadata.requests();
-    if requests
+    let children = state
+        .metadata
+        .requests()
         .request_stack_children(&parent.id)
-        .await?
-        .is_empty()
-    {
+        .await?;
+    landed_parent_stack_facts(state, incarnation, parent, children).await
+}
+
+pub(crate) async fn landed_parent_stack_facts(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    parent: &Request,
+    children: Vec<Request>,
+) -> Result<Vec<RequestStackChildFacts>, ApiError> {
+    if children.is_empty() {
         return Ok(Vec::new());
     }
-    let revision = requests
+    let revision = state
+        .metadata
+        .requests()
         .latest_request_revision(&parent.id)
         .await?
         .ok_or_else(|| ApiError::conflict("merged request has no saved revision"))?;
@@ -52,7 +63,16 @@ pub(crate) async fn prepare_github_merge_stack_landing(
         )
         .await?;
         let view_main = (!parent.view.is_private()).then_some(main.as_str());
-        prepare_stack_landing(state, incarnation, parent, &staging, &main, view_main).await
+        stack_landing_facts(
+            state,
+            incarnation,
+            parent,
+            children,
+            &staging,
+            &main,
+            view_main,
+        )
+        .await
     }
     .await;
     crate::git::storage::discard_dir(&staging);
@@ -72,6 +92,27 @@ pub(crate) async fn prepare_stack_landing(
         .requests()
         .request_stack_children(&parent.id)
         .await?;
+    stack_landing_facts(
+        state,
+        incarnation,
+        parent,
+        children,
+        staging_repo,
+        main_oid,
+        accepted_view_main_oid,
+    )
+    .await
+}
+
+async fn stack_landing_facts(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    parent: &Request,
+    children: Vec<Request>,
+    staging_repo: &Path,
+    main_oid: &str,
+    accepted_view_main_oid: Option<&str>,
+) -> Result<Vec<RequestStackChildFacts>, ApiError> {
     let mut facts = Vec::with_capacity(children.len());
     for child in children {
         let (revision_request, revision) = match state

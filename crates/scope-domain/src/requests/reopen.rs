@@ -78,7 +78,9 @@ fn restack_on_parent(
     parent_pin: Option<ReopenParentPin>,
     now_unix: u64,
 ) -> Result<Request, DomainError> {
-    if matches!(request.base, RequestBase::Main { .. }) {
+    if matches!(request.base, RequestBase::Main { .. })
+        || reopened_onto_landed_parent(&request, parent).is_some()
+    {
         return Ok(request);
     }
     let parent = parent.ok_or_else(|| DomainError::conflict("request parent is unavailable"))?;
@@ -103,6 +105,16 @@ fn restack_on_parent(
         now_unix,
     )?
     .request)
+}
+
+pub fn reopened_onto_landed_parent<'a>(
+    request: &Request,
+    parent: Option<&'a Request>,
+) -> Option<&'a Request> {
+    parent.filter(|parent| {
+        request.base.parent_request_id() == Some(parent.id.as_str())
+            && parent.state() == RequestState::Merged
+    })
 }
 
 pub fn ensure_request_reopen_allowed(

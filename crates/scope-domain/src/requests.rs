@@ -155,7 +155,7 @@ pub use lifecycle::{
 mod reopen;
 pub use reopen::{
     ReopenParentPin, ReopenRequestFacts, ReopenRequestInput, ensure_request_reopen_allowed,
-    reopen_request,
+    reopen_request, reopened_onto_landed_parent,
 };
 mod lifecycle_effects;
 pub use lifecycle_effects::{

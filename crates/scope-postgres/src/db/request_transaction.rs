@@ -30,7 +30,7 @@ use scope_domain::{
         RequestAutoMergeMutation, RequestDiscussion, RequestDiscussionMutation,
         RequestDiscussionReadState, RequestDiscussionReply, RequestEvent, RequestLifecycleMutation,
         RequestLink, RequestLinksMutation, RequestRevision, RequestTimelineMutation,
-        attachments::RequestAttachmentBindingTarget,
+        attachments::RequestAttachmentBindingTarget, reopened_onto_landed_parent,
     },
 };
 use sea_orm::{DatabaseTransaction, TransactionTrait};
@@ -276,21 +276,41 @@ impl RequestTransaction {
     pub async fn save_reopen(
         &self,
         mutation: &RequestTimelineMutation,
+        parent: Option<&Request>,
+        landed_parent_children: &[super::RequestStackChildFacts],
         stack_children: &[super::RequestStackChildFacts],
         now_unix: u64,
     ) -> Result<(), PostgresError> {
-        let request = &mutation.request;
-        persist_lifecycle_mutation(&self.tx, request, std::slice::from_ref(&mutation.event))
-            .await?;
+        persist_lifecycle_mutation(
+            &self.tx,
+            &mutation.request,
+            std::slice::from_ref(&mutation.event),
+        )
+        .await?;
+        let mut request = mutation.request.clone();
         for effect in REOPENED_REQUEST_EFFECTS {
             match effect {
                 ReopenedRequestEffect::ReevaluateChecks => {
                     super::request_checks::clear_current_evaluation(&self.tx, &request.id).await?;
                 }
+                ReopenedRequestEffect::MoveOntoMainAfterLandedParent => {
+                    if let Some(parent) = reopened_onto_landed_parent(&request, parent) {
+                        super::request_stack::retarget_children(
+                            &self.tx,
+                            parent,
+                            landed_parent_children,
+                            now_unix,
+                        )
+                        .await?;
+                        request = request_by_id(&self.tx, &request.id)
+                            .await?
+                            .ok_or_else(|| PostgresError::not_found("request not found"))?;
+                    }
+                }
                 ReopenedRequestEffect::RefreshChildStacks => {
                     super::request_stack::refresh_children(
                         &self.tx,
-                        request,
+                        &request,
                         stack_children,
                         now_unix,
                     )

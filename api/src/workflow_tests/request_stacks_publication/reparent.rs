@@ -268,6 +268,28 @@ async fn a_child_reopened_after_its_parent_waits_on_the_parent_as_it_is_then() {
     assert_eq!(child_status().await, RequestStackStatus::WaitingForParent);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_reopened_after_its_parent_landed_moves_onto_main() {
+    let fixture = PrivateStackFixture::create("private-stack-reopen-child-after-landing").await;
+    close_request(&fixture, &fixture.child_id).await;
+    let parent_head = stack_request(&fixture.state, &fixture.parent_id)
+        .await
+        .head_oid;
+    let landed = merge_stack_request(&fixture.state, &fixture.parent_id, &parent_head).await;
+    assert_eq!(landed.status(), StatusCode::OK);
+    reopen_request(&fixture, &fixture.child_id).await;
+    let child = stack_request(&fixture.state, &fixture.child_id).await;
+    assert!(
+        matches!(child.base, scope_domain::requests::RequestBase::Main { .. }),
+        "{:?}",
+        child.base
+    );
+    assert_eq!(
+        (child.stack_depth, child.stack_status),
+        (1, RequestStackStatus::Main)
+    );
+}
+
 async fn close_request(fixture: &PrivateStackFixture, request_id: &str) {
     let response = api_request(
         router(fixture.state.clone()),
