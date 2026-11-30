@@ -112,27 +112,27 @@ fn caller_input_that_breaks_attachment_rules_is_not_reported_as_internal() {
     fs::create_dir(&directory).unwrap();
     let server = MediaFixture::start();
 
-    let cases: [(&[(&'static str, Value)], &std::path::Path, &str); 5] = [
-        (&[], &notes, "bad_request"),
-        (&[], &directory, "bad_request"),
+    let cases = [
+        (None, &notes, "bad_request"),
+        (None, &directory, "bad_request"),
         (
-            &[("max_attachments_per_content", json!(0))],
+            Some(("max_attachments_per_content", json!(0))),
             &photo,
             "bad_request",
         ),
         (
-            &[("accepted_photo_media_types", json!(["image/jpeg"]))],
+            Some(("accepted_photo_media_types", json!(["image/jpeg"]))),
             &photo,
             "bad_request",
         ),
         (
-            &[("max_photo_bytes", json!(4))],
+            Some(("max_photo_bytes", json!(4))),
             &photo,
             "payload_too_large",
         ),
     ];
-    for (limits, path, code) in cases {
-        server.state.lock().unwrap().limit_overrides = limits.iter().cloned().collect();
+    for (limit, path, code) in cases {
+        server.state.lock().unwrap().limit_overrides = limit.into_iter().collect();
         let output = server
             .request_command(cwd.path(), ["edit", "--attach", path.to_str().unwrap()])
             .output()
