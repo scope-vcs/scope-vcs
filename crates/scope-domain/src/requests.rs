@@ -152,10 +152,15 @@ pub use lifecycle::{
     record_working_request_upload, request_main_ancestor_after_revision, start_request,
     validate_chosen_request_name, validate_request_name, validate_start_request_view,
 };
+mod reopen;
+pub use reopen::{
+    ReopenRequestFacts, ReopenRequestInput, ensure_request_reopen_allowed, reopen_request,
+};
 mod lifecycle_effects;
 pub use lifecycle_effects::{
     DELETED_DRAFT_EFFECTS, DISCARDED_CHANGE_EFFECTS, DeletedDraftEffect, DiscardedChangeEffect,
-    EndedRequestEffect, RequestCarrierFacts, ended_request_effects,
+    EndedRequestEffect, REOPENED_REQUEST_EFFECTS, ReopenedRequestEffect, RequestCarrierFacts,
+    ended_request_effects,
 };
 mod invitees;
 pub use invitees::{

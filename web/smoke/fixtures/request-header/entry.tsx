@@ -8,6 +8,7 @@ import { RequestChecksSection } from '@/features/requests/checks/request-checks-
 import { RequestChangeCommand } from '@/features/requests/detail/request-change-command'
 import { RequestDetailHeader } from '@/features/requests/detail/request-detail-header'
 import { RequestChangesMenu } from '@/features/requests/changes/request-changes-menu'
+import type { RequestActionCommand } from '@/features/requests/detail/request-actions-api'
 import { RequestLifecycleActions } from '@/features/requests/detail/request-lifecycle-actions'
 import { RequestMoreMenu } from '@/features/requests/detail/request-more-menu'
 import '@/features/requests/detail/request-detail.css'
@@ -90,6 +91,15 @@ const STATES = {
     checks: baseChecks,
     canEnable: false,
   },
+  reopenable: {
+    request: {
+      ...request, state: 'Closed', closed_at_unix: 1793880000,
+      mergeability: { status: 'Closed', reason: null },
+      permissions: { can_view_activity: true, can_read_change: true, can_reopen: true },
+    },
+    checks: baseChecks,
+    canEnable: false,
+  },
   duplicate: {
     request: {
       ...asked, state: 'Closed', closed_at_unix: 1793880000, close_reason: 'duplicate',
@@ -107,7 +117,15 @@ const STATES = {
   request: RequestSummaryResponse; checks: RequestChecksResponse; canEnable: boolean; links?: RequestLinksResponse
 }>
 const activity = { identity: 'header-activity', version: '1', load: async () => ({ events: [], next_cursor: null }) }
-const actions = { error: null, pending: null, run: async () => false }
+const requestedActions: RequestActionCommand[] = []
+const actions = {
+  error: null,
+  pending: null,
+  run: async (command: RequestActionCommand) => {
+    requestedActions.push(command)
+    return true
+  },
+}
 const autoMerge = {
   error: null, pending: null, authorize: async () => true, cancel: async () => true,
   status: {
@@ -123,7 +141,7 @@ function App() {
   const more = useRef<HTMLButtonElement | null>(null)
   const shown: (typeof STATES)[keyof typeof STATES] & { links?: RequestLinksResponse } = STATES[stateName]
   const { ask, permissions } = shown.request
-  Object.assign(window, { setBranch: setName, setState: setStateName, setAuthorRecord })
+  Object.assign(window, { setBranch: setName, setState: setStateName, setAuthorRecord, requestedActions })
   return <main>
     <RequestDetailHeader
       checks={shown.checks} params={params}

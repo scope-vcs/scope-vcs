@@ -362,7 +362,8 @@ fn base_publication_headers(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn private_stack_rewrite_requires_current_explicit_pin_and_closed_parent_rejects_push() {
+async fn private_stack_rewrite_requires_current_explicit_pin_and_closed_parent_blocks_until_reopened()
+ {
     let fixture = PrivateStackFixture::create("private-stack-rewrite-publication").await;
     let old_child = stack_request(&fixture.state, &fixture.child_id).await;
     let original_revision = fixture.latest_child_revision().await;
@@ -462,6 +463,21 @@ async fn private_stack_rewrite_requires_current_explicit_pin_and_closed_parent_r
     let blocked_child = stack_request(&fixture.state, &fixture.child_id).await;
     assert_eq!(blocked_child.head_oid, restacked.head_oid);
     assert_eq!(blocked_child.stack_status, RequestStackStatus::ParentClosed);
+    let reopened = api_request(
+        router(fixture.state.clone()),
+        "POST",
+        &format!("/v1/repos/owner/repo/requests/{}/reopen", fixture.parent_id),
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    assert_eq!(reopened.status(), StatusCode::OK);
+    assert_eq!(
+        stack_request(&fixture.state, &fixture.child_id)
+            .await
+            .stack_status,
+        RequestStackStatus::WaitingForParent
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

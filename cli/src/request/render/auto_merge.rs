@@ -104,6 +104,7 @@ pub(super) fn activity_line(payload: &RequestEventPayload) -> String {
         | RequestEventPayload::RevisionPushed { .. }
         | RequestEventPayload::Merged { .. }
         | RequestEventPayload::Closed { .. }
+        | RequestEventPayload::Reopened { .. }
         | RequestEventPayload::IdentityEdited { .. }
         | RequestEventPayload::WorkStarted {}
         | RequestEventPayload::WorkReleased {}

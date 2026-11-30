@@ -1,0 +1,199 @@
+use super::*;
+use crate::error::DomainErrorKind;
+use crate::repository::access::{RepositoryAccess, RepositoryActor};
+use crate::requests::fixtures::{access, asked_request, open_request};
+use crate::requests::{
+    PUBLIC_WORKING_REQUEST_LIMIT, RequestCloseReason, RequestLifecycle, RequestViewer,
+    StoredRequest, request_policy,
+};
+use crate::views::{ViewId, Views};
+
+fn closed_by(request: &Request, closer: &str) -> Request {
+    Request::restore(StoredRequest {
+        lifecycle: RequestLifecycle {
+            closed_at_unix: Some(30),
+            closed_by_user_id: Some(closer.to_string()),
+            ..request.lifecycle().clone()
+        },
+        updated_at_unix: 30,
+        ..request.stored()
+    })
+    .unwrap()
+}
+
+fn merged(request: &Request) -> Request {
+    Request::restore(StoredRequest {
+        lifecycle: RequestLifecycle {
+            merged_at_unix: Some(30),
+            merged_by_user_id: Some("maintainer".to_string()),
+            merged_head_oid: Some(request.head_oid.clone()),
+            merged_main_oid: Some("main-after".to_string()),
+            ..request.lifecycle().clone()
+        },
+        updated_at_unix: 30,
+        ..request.stored()
+    })
+    .unwrap()
+}
+
+fn readable() -> ReopenRequestFacts {
+    ReopenRequestFacts {
+        event_id_exists: false,
+        public_working_request_count: 0,
+        head_readable: true,
+    }
+}
+
+fn reopen_input(actor: &str, actor_is_maintainer: bool) -> ReopenRequestInput {
+    ReopenRequestInput {
+        request_id: "request_1".to_string(),
+        actor_user_id: actor.to_string(),
+        actor_is_maintainer,
+        event_id: "event_reopened".to_string(),
+        now_unix: 40,
+    }
+}
+
+#[test]
+fn reopen_permission_and_mutation_agree_for_closers_and_states() {
+    let open = open_request();
+    for (request, actor, maintainer, refusal) in [
+        (closed_by(&open, "author"), "author", false, None),
+        (closed_by(&open, "author"), "maintainer", true, None),
+        (closed_by(&open, "maintainer"), "maintainer", true, None),
+        (
+            closed_by(&open, "maintainer"),
+            "author",
+            false,
+            Some((
+                DomainErrorKind::Forbidden,
+                "only a repo maintainer can reopen a request a maintainer closed",
+            )),
+        ),
+        (
+            closed_by(&open, "stranger"),
+            "stranger",
+            false,
+            Some((
+                DomainErrorKind::Forbidden,
+                "request author or repo maintainer required",
+            )),
+        ),
+        (
+            open.clone(),
+            "author",
+            false,
+            Some((DomainErrorKind::Conflict, "request is not closed")),
+        ),
+        (
+            merged(&open),
+            "maintainer",
+            true,
+            Some((DomainErrorKind::Conflict, "a merged request stays merged")),
+        ),
+    ] {
+        let viewer_access = if maintainer {
+            access(RepositoryActor::Member, ViewId::private(), true)
+        } else {
+            RepositoryAccess::public()
+        };
+        let can_reopen = request_policy(
+            &request,
+            RequestViewer::new(viewer_access, Some(actor), false),
+            &Views::builtin(),
+        )
+        .permissions
+        .can_reopen;
+        let result = reopen_request(request, readable(), reopen_input(actor, maintainer));
+        assert_eq!(can_reopen, refusal.is_none(), "{actor} {refusal:?}");
+        match refusal {
+            None => assert!(result.is_ok(), "{actor}"),
+            Some((kind, message)) => {
+                let error = result.unwrap_err();
+                assert_eq!((error.kind, error.message.as_str()), (kind, message));
+            }
+        }
+    }
+}
+
+#[test]
+fn reopen_refusals_follow_the_working_limit_the_head_and_the_event_id() {
+    let closed = closed_by(&open_request(), "author");
+    let at_limit = ReopenRequestFacts {
+        public_working_request_count: PUBLIC_WORKING_REQUEST_LIMIT,
+        ..readable()
+    };
+    for (facts, actor, maintainer, refusal) in [
+        (at_limit, "author", false, Some("Working requests")),
+        (at_limit, "maintainer", true, None),
+        (
+            ReopenRequestFacts {
+                public_working_request_count: PUBLIC_WORKING_REQUEST_LIMIT - 1,
+                ..readable()
+            },
+            "author",
+            false,
+            None,
+        ),
+        (
+            ReopenRequestFacts {
+                head_readable: false,
+                ..readable()
+            },
+            "maintainer",
+            true,
+            Some("start a new request"),
+        ),
+        (
+            ReopenRequestFacts {
+                event_id_exists: true,
+                ..readable()
+            },
+            "maintainer",
+            true,
+            Some("request event already exists"),
+        ),
+    ] {
+        match (
+            reopen_request(closed.clone(), facts, reopen_input(actor, maintainer)),
+            refusal,
+        ) {
+            (Ok(_), None) => {}
+            (Err(error), Some(refusal)) => {
+                assert_eq!(error.kind, DomainErrorKind::Conflict);
+                assert!(error.message.contains(refusal), "{}", error.message);
+            }
+            (result, refusal) => panic!("{actor} {refusal:?}: {result:?}"),
+        }
+    }
+}
+
+#[test]
+fn reopening_clears_the_close_and_records_the_head_it_returns_to() {
+    let open = open_request();
+    let mut asked = asked_request();
+    asked.lifecycle.close_reason = Some(RequestCloseReason::Completed);
+    asked.lifecycle.close_named_request_id = Some("request_2".to_string());
+    for (closed, state) in [
+        (closed_by(&open, "author"), RequestState::Open),
+        (closed_by(&asked, "maintainer"), RequestState::Draft),
+    ] {
+        let RequestTimelineMutation { request, event } =
+            reopen_request(closed.clone(), readable(), reopen_input("maintainer", true)).unwrap();
+        assert_eq!(request.state(), state);
+        assert_eq!(request.head_oid, closed.head_oid);
+        assert_eq!(request.lifecycle().closed_by_user_id, None);
+        assert_eq!(request.close_reason(), None);
+        assert_eq!(request.close_named_request_id(), None);
+        assert_eq!(request.updated_at_unix, 40);
+        assert_eq!(event.kind, RequestEventKind::Reopened);
+        assert_eq!(
+            event.payload,
+            RequestEventPayload::Reopened {
+                head_oid: closed.head_oid.clone()
+            }
+        );
+        assert_eq!(event.position, closed.activity_version + 1);
+        assert_eq!(request.activity_version, event.position);
+    }
+}

@@ -249,7 +249,7 @@ async fn a_named_request_deleted_after_it_was_checked_is_answered_as_not_found()
         .await
         .unwrap();
     let tx = requests
-        .begin_request_close("req_ask", "user_owner")
+        .begin_request_with_stack("req_ask", "user_owner")
         .await
         .unwrap();
     let facts = tx.close_facts().await.unwrap();

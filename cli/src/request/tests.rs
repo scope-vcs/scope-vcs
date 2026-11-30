@@ -254,7 +254,7 @@ fn request_summary(
                 "can_reply_to_discussion":false,"can_wait_after_reply":false, "can_comment_on_change":false,"can_edit_identity":false,"can_read_change":true,
                 "can_pull_branch":false,"can_push_branch":true,"can_submit":false, "can_start_work":false,"can_release_work":false,"can_attach_change":false,
                 "can_manage_invitees":false,"can_leave_request":false,
-                "can_close":false,"can_merge":false});
+                "can_close":false, "can_reopen":false,"can_merge":false});
     let detail: crate::api::RequestDetailResponse = serde_json::from_value(serde_json::json!({
         "links":{"resolves":[],"resolved_by":[],"close_named":null},"stack_navigation":{"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}},
         "request": {

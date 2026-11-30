@@ -101,6 +101,9 @@ routes! {
         REPO_REQUEST_MERGE = "/v1/repos/{owner}/{repo}/requests/{request_id}/merge"
             => "repoRequestMerge",
             repo_request_merge(owner: &str, repo: &str, request_id: &str);
+        REPO_REQUEST_REOPEN = "/v1/repos/{owner}/{repo}/requests/{request_id}/reopen"
+            => "repoRequestReopen",
+            repo_request_reopen(owner: &str, repo: &str, request_id: &str);
         REPO_REQUEST_AUTO_MERGE = "/v1/repos/{owner}/{repo}/requests/{request_id}/auto-merge"
             => "repoRequestAutoMerge",
             repo_request_auto_merge(owner: &str, repo: &str, request_id: &str);

@@ -426,6 +426,7 @@ pub struct RequestPermissionsResponse {
     pub can_manage_invitees: bool,
     pub can_leave_request: bool,
     pub can_close: bool,
+    pub can_reopen: bool,
     pub can_merge: bool,
 }
 

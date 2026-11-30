@@ -376,6 +376,21 @@ fn two_actor_contribution_flow_agrees_across_cli_api_and_git() {
     assert!(terminal_push.stdout.is_empty());
     let terminal_error = error_json(&terminal_push);
     assert_eq!(string_at(&terminal_error, "/code"), "forbidden");
+    let author_reopen = assert_error(
+        &contributor,
+        ["request", "reopen", "--request", close_id.as_str()],
+        "forbidden",
+    );
+    assert_eq!(
+        author_reopen["message"],
+        "only a repo maintainer can reopen a request a maintainer closed"
+    );
+    let reopened = maintainer.json(["request", "reopen", "--request", close_id.as_str()]);
+    assert_command(&reopened, "request.reopen");
+    assert_eq!(
+        string_at(&reopened, "/result/response/request/state"),
+        "Open"
+    );
 
     let public_checkout = workspace.path().join("public-after-merge");
     git_clone(

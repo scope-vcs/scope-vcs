@@ -15,8 +15,8 @@ export function requestMergeHeld(request: RequestSummaryResponse) {
 }
 
 export function hasRequestLifecycleActions(request: RequestSummaryResponse) {
-  const { can_release_work, can_start_work, can_submit } = request.permissions
-  return can_submit || can_start_work || can_release_work ||
+  const { can_release_work, can_reopen, can_start_work, can_submit } = request.permissions
+  return can_submit || can_start_work || can_release_work || can_reopen ||
     canMergeRequest(request) || requestMergeHeld(request)
 }
 

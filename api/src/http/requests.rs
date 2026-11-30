@@ -38,8 +38,10 @@ use scope_domain::{
 use scope_postgres::db::RepositoryReadPolicy;
 use serde::Deserialize;
 
+mod reopen;
 mod summary;
 mod work;
+pub(crate) use reopen::reopen_request;
 use summary::request_response_for_viewer;
 pub(crate) use work::{
     attach_request_change, referenced_request_ids, release_request_work, start_request_work,

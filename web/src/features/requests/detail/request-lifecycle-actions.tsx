@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button'
 import { shortOid } from '@/lib/short-oid'
 import { cn } from '@/lib/utils'
-import { CheckCircle2, GitBranch } from 'lucide-react'
+import { CheckCircle2, GitBranch, RotateCcw } from 'lucide-react'
 import { type Ref, useState } from 'react'
 import { RequestConfirmDialog } from './request-confirm-dialog'
 import { RequestAutoMergeActions } from '../checks/request-auto-merge-actions'
@@ -62,6 +62,12 @@ export function RequestLifecycleActions({
         {permissions.can_release_work ? (
           <Button disabled={busy} onClick={() => void actions.run({ action: 'release_work' })} size="sm" type="button" variant="secondary">
             Release
+          </Button>
+        ) : null}
+        {permissions.can_reopen ? (
+          <Button disabled={busy} onClick={() => void actions.run({ action: 'reopen' })} size="sm" type="button" variant="secondary">
+            <RotateCcw />
+            Reopen
           </Button>
         ) : null}
         {permissions.can_submit ? (

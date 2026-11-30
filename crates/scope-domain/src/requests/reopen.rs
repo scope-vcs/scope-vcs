@@ -1,0 +1,94 @@
+use super::{
+    Request, RequestEvent, RequestEventKind, RequestEventPayload, RequestState,
+    RequestTimelineMutation, advance_request_activity, ensure_event_id_available,
+    ensure_request_matches, lifecycle::ensure_below_public_working_request_limit,
+    validate_required,
+};
+use crate::error::DomainError;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ReopenRequestFacts {
+    pub event_id_exists: bool,
+    pub public_working_request_count: usize,
+    pub head_readable: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReopenRequestInput {
+    pub request_id: String,
+    pub actor_user_id: String,
+    pub actor_is_maintainer: bool,
+    pub event_id: String,
+    pub now_unix: u64,
+}
+
+const UNREADABLE_REOPEN_HEAD_MESSAGE: &str =
+    "this request's change can no longer be read; start a new request";
+
+pub fn reopen_request(
+    mut request: Request,
+    facts: ReopenRequestFacts,
+    input: ReopenRequestInput,
+) -> Result<RequestTimelineMutation, DomainError> {
+    validate_required("request id", &input.request_id)?;
+    validate_required("actor user id", &input.actor_user_id)?;
+    validate_required("event id", &input.event_id)?;
+    ensure_request_matches(&request, &input.request_id)?;
+    ensure_request_reopen_allowed(&request, &input.actor_user_id, input.actor_is_maintainer)?;
+    ensure_event_id_available(facts.event_id_exists)?;
+    if !input.actor_is_maintainer {
+        ensure_below_public_working_request_limit(facts.public_working_request_count)?;
+    }
+    if !facts.head_readable {
+        return Err(DomainError::conflict(UNREADABLE_REOPEN_HEAD_MESSAGE));
+    }
+    request.lifecycle.closed_at_unix = None;
+    request.lifecycle.closed_by_user_id = None;
+    request.lifecycle.close_reason = None;
+    request.lifecycle.close_named_request_id = None;
+    request.updated_at_unix = input.now_unix;
+    let position = advance_request_activity(&mut request)?;
+    request.validate_facts()?;
+    let event = RequestEvent {
+        id: input.event_id,
+        request_id: request.id.clone(),
+        actor_user_id: Some(input.actor_user_id),
+        kind: RequestEventKind::Reopened,
+        position,
+        payload: RequestEventPayload::Reopened {
+            head_oid: request.head_oid.clone(),
+        },
+        created_at_unix: input.now_unix,
+    };
+    Ok(RequestTimelineMutation { request, event })
+}
+
+pub fn ensure_request_reopen_allowed(
+    request: &Request,
+    actor_user_id: &str,
+    actor_is_maintainer: bool,
+) -> Result<(), DomainError> {
+    let actor_is_author = request.is_author(actor_user_id);
+    if !actor_is_author && !actor_is_maintainer {
+        return Err(DomainError::forbidden(
+            "request author or repo maintainer required",
+        ));
+    }
+    match request.state() {
+        RequestState::Merged => Err(DomainError::conflict("a merged request stays merged")),
+        RequestState::Draft | RequestState::Open => {
+            Err(DomainError::conflict("request is not closed"))
+        }
+        RequestState::Closed
+            if actor_is_maintainer || request.closed_by_user_id() == Some(actor_user_id) =>
+        {
+            Ok(())
+        }
+        RequestState::Closed => Err(DomainError::forbidden(
+            "only a repo maintainer can reopen a request a maintainer closed",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -579,6 +579,7 @@ fn transition(
         | RequestEventPayload::BaseRetargeted { .. }
         | RequestEventPayload::Merged { .. }
         | RequestEventPayload::Closed { .. }
+        | RequestEventPayload::Reopened { .. }
         | RequestEventPayload::IdentityEdited { .. }
         | RequestEventPayload::WorkStarted {}
         | RequestEventPayload::WorkReleased {}

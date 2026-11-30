@@ -108,7 +108,7 @@ export type RequestAttachmentUploadGrantClaims = { attachment_id: string, reposi
 
 export type GitOid = string;
 
-export type RequestEventKind = "BaseRetargeted" | "Started" | "Submitted" | "RevisionPushed" | "Merged" | "Closed" | "IdentityEdited" | "WorkStarted" | "WorkReleased" | "ChangeAttached" | "DiscussionResolved" | "DiscussionReopened" | "AutoMergeEnabled" | "AutoMergeCancelled" | "AutoMergeStopped" | "AutoMergeFulfilled";
+export type RequestEventKind = "BaseRetargeted" | "Started" | "Submitted" | "RevisionPushed" | "Merged" | "Closed" | "Reopened" | "IdentityEdited" | "WorkStarted" | "WorkReleased" | "ChangeAttached" | "DiscussionResolved" | "DiscussionReopened" | "AutoMergeEnabled" | "AutoMergeCancelled" | "AutoMergeStopped" | "AutoMergeFulfilled";
 
 export type AccountSessionResponse = { identity: SessionIdentity | null, user: UserResponse | null, };
 
@@ -426,7 +426,7 @@ export type RequestInviteeMutationResponse = { request: RequestSummaryResponse, 
 
 export type LeaveRequestResponse = { invitee: RequestInviteeResponse, };
 
-export type RequestPermissionsResponse = { can_view_activity: boolean, can_open_discussion: boolean, can_reply_to_discussion: boolean, can_wait_after_reply: boolean, can_comment_on_change: boolean, can_edit_identity: boolean, can_read_change: boolean, can_pull_branch: boolean, can_push_branch: boolean, can_submit: boolean, can_start_work: boolean, can_release_work: boolean, can_attach_change: boolean, can_manage_invitees: boolean, can_leave_request: boolean, can_close: boolean, can_merge: boolean, };
+export type RequestPermissionsResponse = { can_view_activity: boolean, can_open_discussion: boolean, can_reply_to_discussion: boolean, can_wait_after_reply: boolean, can_comment_on_change: boolean, can_edit_identity: boolean, can_read_change: boolean, can_pull_branch: boolean, can_push_branch: boolean, can_submit: boolean, can_start_work: boolean, can_release_work: boolean, can_attach_change: boolean, can_manage_invitees: boolean, can_leave_request: boolean, can_close: boolean, can_reopen: boolean, can_merge: boolean, };
 
 export type RequestMergeabilityStatus = "WaitingForParent" | "ParentRewritten" | "ParentClosed" | "AncestorBlocked" | "IntegrationConflict" | "NeedsMainUpdate" | "Ready" | "RepositoryNotReady" | "NoChangeYet" | "Draft" | "Closed" | "Merged" | "NotMaintainer" | "MissingRequestBranch" | "ChecksNotEvaluated" | "ChecksAwaitingApproval" | "ChecksPending" | "ChecksFailed" | "ChecksConfigurationError" | "ReviewsPending" | "ReviewFindingsOpen";
 
@@ -472,7 +472,7 @@ export type RequestChecksResponse = { request_id: string, head_oid: GitOid, stat
 
 export type RequestEventResponse = { id: string, position: number, actor: RequestActorSummaryResponse | null, kind: RequestEventKind, payload: RequestEventPayload, created_at_unix: number, };
 
-export type RequestEventPayload = { "BaseRetargeted": { old_base: RequestBase, landed_head_oid: string, main_oid: string | null, } } | { "Started": { identity: RequestIdentityAuditFact, } } | { "Submitted": { head_oid: string, } } | { "RevisionPushed": { old_head_oid: string, new_head_oid: string, note: string | null, } } | { "Merged": { head_oid: string, main_oid: string | null, } } | { "Closed": { head_oid: string, } } | { "IdentityEdited": { before: RequestIdentityAuditFact, after: RequestIdentityAuditFact, } } | { "WorkStarted": Record<symbol, never> } | { "WorkReleased": Record<symbol, never> } | { "ChangeAttached": { branch_name: string, } } | { "DiscussionResolved": { discussion_id: string, } } | { "DiscussionReopened": { discussion_id: string, } } | { "AutoMergeEnabled": { intent_id: string, revision_id: string, head_oid: string, } } | { "AutoMergeCancelled": { intent_id: string, revision_id: string, head_oid: string, } } | { "AutoMergeStopped": { intent_id: string, revision_id: string, head_oid: string, reason: RequestAutoMergeStopReason, } } | { "AutoMergeFulfilled": { intent_id: string, revision_id: string, head_oid: string, main_oid: string | null, } };
+export type RequestEventPayload = { "BaseRetargeted": { old_base: RequestBase, landed_head_oid: string, main_oid: string | null, } } | { "Started": { identity: RequestIdentityAuditFact, } } | { "Submitted": { head_oid: string, } } | { "RevisionPushed": { old_head_oid: string, new_head_oid: string, note: string | null, } } | { "Merged": { head_oid: string, main_oid: string | null, } } | { "Closed": { head_oid: string, } } | { "Reopened": { head_oid: string, } } | { "IdentityEdited": { before: RequestIdentityAuditFact, after: RequestIdentityAuditFact, } } | { "WorkStarted": Record<symbol, never> } | { "WorkReleased": Record<symbol, never> } | { "ChangeAttached": { branch_name: string, } } | { "DiscussionResolved": { discussion_id: string, } } | { "DiscussionReopened": { discussion_id: string, } } | { "AutoMergeEnabled": { intent_id: string, revision_id: string, head_oid: string, } } | { "AutoMergeCancelled": { intent_id: string, revision_id: string, head_oid: string, } } | { "AutoMergeStopped": { intent_id: string, revision_id: string, head_oid: string, reason: RequestAutoMergeStopReason, } } | { "AutoMergeFulfilled": { intent_id: string, revision_id: string, head_oid: string, main_oid: string | null, } };
 
 export type RequestIdentityAuditFact = { title_sha256: string, title_byte_count: number, description_sha256: string, description_byte_count: number, };
 
@@ -591,6 +591,7 @@ export const ApiRouteTemplates = {
   repoRequestState: "/v1/repos/{owner}/{repo}/requests/{request_id}/state",
   repoRequestSubmit: "/v1/repos/{owner}/{repo}/requests/{request_id}/submit",
   repoRequestMerge: "/v1/repos/{owner}/{repo}/requests/{request_id}/merge",
+  repoRequestReopen: "/v1/repos/{owner}/{repo}/requests/{request_id}/reopen",
   repoRequestAutoMerge: "/v1/repos/{owner}/{repo}/requests/{request_id}/auto-merge",
   repoRequestChecks: "/v1/repos/{owner}/{repo}/requests/{request_id}/checks",
   repoRequestChecksApprove: "/v1/repos/{owner}/{repo}/requests/{request_id}/checks/approve",

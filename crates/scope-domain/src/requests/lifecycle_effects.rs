@@ -41,6 +41,19 @@ pub const DISCARDED_CHANGE_EFFECTS: [DiscardedChangeEffect; 4] = [
     DiscardedChangeEffect::DeleteChangeRows,
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReopenedRequestEffect {
+    ReevaluateChecks,
+    RefreshChildStacks,
+    QueueCarrierForDeliveredHead,
+}
+
+pub const REOPENED_REQUEST_EFFECTS: [ReopenedRequestEffect; 3] = [
+    ReopenedRequestEffect::ReevaluateChecks,
+    ReopenedRequestEffect::RefreshChildStacks,
+    ReopenedRequestEffect::QueueCarrierForDeliveredHead,
+];
+
 #[derive(Clone, Copy, Debug)]
 pub struct RequestCarrierFacts<'a> {
     pub connection: Option<&'a GitHubConnection>,

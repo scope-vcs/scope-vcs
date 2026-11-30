@@ -73,7 +73,7 @@ pub(crate) async fn persist_close(
     command: CloseRequestCommand,
 ) -> Result<CloseRequestMutation, PostgresError> {
     let tx = store
-        .begin_request_close(&command.request_id, &command.actor_user_id)
+        .begin_request_with_stack(&command.request_id, &command.actor_user_id)
         .await?;
     let named = tx
         .named_requests(command.named_request_id.as_slice())

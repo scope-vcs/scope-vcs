@@ -237,6 +237,10 @@ pub fn router(state: AppState) -> Router {
             post(http::requests::merge_request),
         )
         .route(
+            routes::REPO_REQUEST_REOPEN,
+            post(http::requests::reopen_request),
+        )
+        .route(
             routes::REPO_REQUEST_CHECKS,
             get(http::request_checks::get_request_checks),
         )

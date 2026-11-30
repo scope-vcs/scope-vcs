@@ -16,6 +16,9 @@ use scope_domain::{
 use sha2::Digest as _;
 use std::{fs, path::Path};
 
+pub(crate) const MISSING_REVISION_OBJECTS: &str =
+    "request revision shelf is missing comparison commits";
+
 #[tracing::instrument(skip_all)]
 pub(crate) async fn with_request_revision_store_repo<T: Send + 'static>(
     state: &AppState,
@@ -144,7 +147,7 @@ async fn install_revision_objects(
             Ok(())
         } else {
             Err(ApiError::infrastructure_unavailable(
-                "request revision shelf is missing comparison commits",
+                MISSING_REVISION_OBJECTS,
             ))
         }
     })
