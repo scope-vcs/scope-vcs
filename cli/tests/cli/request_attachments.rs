@@ -140,7 +140,7 @@ fn caller_input_that_breaks_attachment_rules_is_not_reported_as_internal() {
         assert_eq!(output.status.code(), Some(2), "{path:?}: {output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
         let failure: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
-        assert_eq!(failure["error"]["code"], code, "{path:?}: {stderr}");
+        assert_eq!(failure["code"], code, "{path:?}: {stderr}");
     }
     assert!(server.state.lock().unwrap().prepare_operation_ids.is_empty());
 }
