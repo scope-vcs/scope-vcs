@@ -237,7 +237,7 @@ pub(crate) async fn persist_reopen(
         parent_pin: command.parent_pin,
     };
     let parent = tx.stack_parent().await?;
-    let mutation = reopen(
+    let mut mutation = reopen(
         tx.request().clone(),
         parent.as_ref(),
         facts,
@@ -249,14 +249,15 @@ pub(crate) async fn persist_reopen(
             now_unix: command.now_unix,
         },
     )?;
-    tx.save_reopen(
-        &mutation,
-        parent.as_ref(),
-        &command.landed_parent_children,
-        &command.stack_children,
-        command.now_unix,
-    )
-    .await?;
+    mutation.request = tx
+        .save_reopen(
+            &mutation,
+            parent.as_ref(),
+            &command.landed_parent_children,
+            &command.stack_children,
+            command.now_unix,
+        )
+        .await?;
     tx.commit().await?;
     Ok(mutation)
 }

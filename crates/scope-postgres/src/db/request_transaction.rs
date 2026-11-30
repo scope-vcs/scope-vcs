@@ -280,7 +280,7 @@ impl RequestTransaction {
         landed_parent_children: &[super::RequestStackChildFacts],
         stack_children: &[super::RequestStackChildFacts],
         now_unix: u64,
-    ) -> Result<(), PostgresError> {
+    ) -> Result<Request, PostgresError> {
         persist_lifecycle_mutation(
             &self.tx,
             &mutation.request,
@@ -328,7 +328,7 @@ impl RequestTransaction {
                 }
             }
         }
-        Ok(())
+        Ok(request)
     }
 
     pub async fn discussion(
