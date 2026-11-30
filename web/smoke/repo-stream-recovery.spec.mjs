@@ -41,11 +41,13 @@ test('an interrupted stream recovers through failed reloads without replacing re
     const navigator = page.getByLabel('Repository file navigator', { exact: true })
     await activity.waitFor()
     await navigator.waitFor()
-    await page.getByRole('tabpanel').waitFor()
+    const preview = page.locator('iframe[title="README.html preview"]')
+    await preview.waitFor()
     await page.waitForFunction(() => globalThis.__TSR_ROUTER__?.state.status === 'idle' && window.__interruptRepoStream)
     const initialActivity = await activity.innerText()
     const initialContent = await page.getByRole('tabpanel').innerText()
     const originalNavigator = await navigator.elementHandle()
+    const originalPreview = await preview.elementHandle()
     await page.evaluate(() => {
       window.__repoRecoveryBlanked = false
       window.__repoRecoveryObserver = new MutationObserver(() => {
@@ -65,6 +67,7 @@ test('an interrupted stream recovers through failed reloads without replacing re
     assert.equal(failedReloads, 2)
     assert.ok(streamRequests >= 2, 'the event stream must reconnect')
     assert.equal(await originalNavigator.evaluate((node) => node.isConnected), true)
+    assert.equal(await originalPreview.evaluate((node) => node.isConnected), true)
     assert.equal(await activity.innerText(), initialActivity)
     assert.equal(await page.getByRole('tabpanel').innerText(), initialContent)
     assert.equal(await page.evaluate(() => {
