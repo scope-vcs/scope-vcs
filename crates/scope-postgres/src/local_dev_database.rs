@@ -31,6 +31,9 @@ impl LocalDevDatabase {
         if !matches!(url.scheme(), "postgres" | "postgresql") || url.fragment().is_some() {
             anyhow::bail!("DATABASE_URL must be a PostgreSQL URL without a fragment");
         }
+        if url.as_str().to_ascii_lowercase().contains("%00") {
+            anyhow::bail!("DATABASE_URL must not contain NUL bytes");
+        }
         if url.query_pairs().any(|(key, _)| {
             matches!(
                 key.as_ref(),
@@ -127,6 +130,8 @@ mod tests {
         for raw in [
             "postgres://localhost/scope_dev?host=db.example.net",
             "postgres://localhost/scope_dev?hostaddr=192.0.2.10",
+            "postgres://localhost/scope_dev?application_name=x%00database%00customer_data",
+            "postgres://scope%00database%00customer_data@localhost/scope_dev",
             "postgres://localhost/scope_dev?dbname=customer_data",
             "postgres://localhost/scope_dev?host=%2Ftmp",
             "postgres://localhost/customer_scope_dev",
