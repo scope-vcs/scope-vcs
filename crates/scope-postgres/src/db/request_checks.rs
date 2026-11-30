@@ -449,6 +449,7 @@ pub(super) async fn save_evaluation(
         .on_conflict(
             OnConflict::column(entities::request_check_evaluation::Column::Id)
                 .update_columns([
+                    entities::request_check_evaluation::Column::BaseVersion,
                     entities::request_check_evaluation::Column::ChangesGithubWorkflows,
                     entities::request_check_evaluation::Column::State,
                     entities::request_check_evaluation::Column::Message,

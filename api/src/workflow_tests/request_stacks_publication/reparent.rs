@@ -271,6 +271,14 @@ async fn a_child_reopened_after_its_parent_waits_on_the_parent_as_it_is_then() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_reopened_after_its_parent_landed_moves_onto_main() {
     let fixture = PrivateStackFixture::create("private-stack-reopen-child-after-landing").await;
+    let prior_evaluation = fixture
+        .state
+        .metadata
+        .requests()
+        .request_check_evaluation(&fixture.child_id, &fixture.child_head)
+        .await
+        .unwrap()
+        .unwrap();
     close_request(&fixture, &fixture.child_id).await;
     let parent_head = stack_request(&fixture.state, &fixture.parent_id)
         .await
@@ -302,17 +310,16 @@ async fn a_child_reopened_after_its_parent_landed_moves_onto_main() {
             &serde_json::json!(child.base_version),
         )
     );
-    assert!(
-        fixture
-            .state
-            .metadata
-            .requests()
-            .request_check_evaluation(&child.id, &child.head_oid)
-            .await
-            .unwrap()
-            .is_some(),
-        "the reopened head was not evaluated against its new base"
-    );
+    let evaluation = fixture
+        .state
+        .metadata
+        .requests()
+        .request_check_evaluation(&child.id, &child.head_oid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(evaluation.id, prior_evaluation.id);
+    assert!(evaluation.matches_request(&child));
 }
 
 async fn close_request(fixture: &PrivateStackFixture, request_id: &str) {

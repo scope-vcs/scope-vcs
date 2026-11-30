@@ -10,6 +10,8 @@ use crate::error::DomainError;
 pub struct ReopenRequestFacts {
     pub event_id_exists: bool,
     pub public_working_request_count: usize,
+    pub expected_head_oid: String,
+    pub expected_base_version: u64,
     pub head_readable: bool,
     pub parent_pin: Option<ReopenParentPin>,
 }
@@ -43,6 +45,13 @@ pub fn reopen_request(
     validate_required("event id", &input.event_id)?;
     ensure_request_matches(&request, &input.request_id)?;
     ensure_request_reopen_allowed(&request, &input.actor_user_id, input.actor_is_maintainer)?;
+    if request.head_oid != facts.expected_head_oid
+        || request.base_version != facts.expected_base_version
+    {
+        return Err(DomainError::conflict(
+            "request changed while reopening; retry",
+        ));
+    }
     ensure_event_id_available(facts.event_id_exists)?;
     if !input.actor_is_maintainer {
         ensure_below_public_working_request_limit(facts.public_working_request_count)?;

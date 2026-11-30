@@ -36,10 +36,12 @@ fn merged(request: &Request) -> Request {
     .unwrap()
 }
 
-fn readable() -> ReopenRequestFacts {
+fn readable(request: &Request) -> ReopenRequestFacts {
     ReopenRequestFacts {
         event_id_exists: false,
         public_working_request_count: 0,
+        expected_head_oid: request.head_oid.clone(),
+        expected_base_version: request.base_version,
         head_readable: true,
         parent_pin: None,
     }
@@ -105,7 +107,8 @@ fn reopen_permission_and_mutation_agree_for_closers_and_states() {
         )
         .permissions
         .can_reopen;
-        let result = reopen_request(request, None, readable(), reopen_input(actor, maintainer));
+        let facts = readable(&request);
+        let result = reopen_request(request, None, facts, reopen_input(actor, maintainer));
         assert_eq!(can_reopen, refusal.is_none(), "{actor} {refusal:?}");
         match refusal {
             None => assert!(result.is_ok(), "{actor}"),
@@ -122,7 +125,7 @@ fn reopen_refusals_follow_the_working_limit_the_head_and_the_event_id() {
     let closed = closed_by(&open_request(), "author");
     let at_limit = ReopenRequestFacts {
         public_working_request_count: PUBLIC_WORKING_REQUEST_LIMIT,
-        ..readable()
+        ..readable(&closed)
     };
     for (facts, actor, maintainer, refusal) in [
         (at_limit.clone(), "author", false, Some("Working requests")),
@@ -130,7 +133,7 @@ fn reopen_refusals_follow_the_working_limit_the_head_and_the_event_id() {
         (
             ReopenRequestFacts {
                 public_working_request_count: PUBLIC_WORKING_REQUEST_LIMIT - 1,
-                ..readable()
+                ..readable(&closed)
             },
             "author",
             false,
@@ -139,7 +142,7 @@ fn reopen_refusals_follow_the_working_limit_the_head_and_the_event_id() {
         (
             ReopenRequestFacts {
                 head_readable: false,
-                ..readable()
+                ..readable(&closed)
             },
             "maintainer",
             true,
@@ -148,11 +151,29 @@ fn reopen_refusals_follow_the_working_limit_the_head_and_the_event_id() {
         (
             ReopenRequestFacts {
                 event_id_exists: true,
-                ..readable()
+                ..readable(&closed)
             },
             "maintainer",
             true,
             Some("request event already exists"),
+        ),
+        (
+            ReopenRequestFacts {
+                expected_head_oid: "previous-head".to_string(),
+                ..readable(&closed)
+            },
+            "maintainer",
+            true,
+            Some("request changed while reopening; retry"),
+        ),
+        (
+            ReopenRequestFacts {
+                expected_base_version: closed.base_version - 1,
+                ..readable(&closed)
+            },
+            "maintainer",
+            true,
+            Some("request changed while reopening; retry"),
         ),
     ] {
         match (
@@ -182,7 +203,7 @@ fn reopening_clears_the_close_and_records_the_head_it_returns_to() {
         let RequestTimelineMutation { request, event } = reopen_request(
             closed.clone(),
             None,
-            readable(),
+            readable(&closed),
             reopen_input("maintainer", true),
         )
         .unwrap();
@@ -235,17 +256,17 @@ fn a_reopened_child_restacks_on_its_parent_as_it_is_now() {
             parent_head_oid: parent.head_oid.clone(),
             parent_contains_pin,
         }),
-        ..readable()
+        ..readable(&closed_child)
     };
     for (parent, facts, outcome) in [
         (
             &closed_parent,
-            readable(),
+            readable(&closed_child),
             Ok(RequestStackStatus::ParentClosed),
         ),
         (
             &merged_parent,
-            readable(),
+            readable(&closed_child),
             Ok(RequestStackStatus::ParentClosed),
         ),
         (
@@ -270,7 +291,7 @@ fn a_reopened_child_restacks_on_its_parent_as_it_is_now() {
         ),
         (
             &open_parent,
-            readable(),
+            readable(&closed_child),
             Err("request parent changed while reopening; retry"),
         ),
     ] {

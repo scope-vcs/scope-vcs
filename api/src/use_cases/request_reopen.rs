@@ -46,10 +46,9 @@ pub(crate) async fn reopen_request(
         ReopenRequestCommand {
             request_id: request.id.clone(),
             actor_user_id: user_id.to_string(),
-            head_readable: git.head_readable,
-            parent_pin: git.parent_pin,
-            landed_parent_children: git.landed_parent_children,
-            stack_children: git.stack_children,
+            expected_head_oid: request.head_oid.clone(),
+            expected_base_version: request.base_version,
+            git,
             event_id: generate_prefixed_id("event_request_reopened_")?,
             now_unix: unix_now()?,
         },
@@ -212,29 +211,37 @@ async fn stack_git_facts(
     })
 }
 
-pub(crate) struct ReopenRequestCommand {
-    pub(crate) request_id: String,
-    pub(crate) actor_user_id: String,
-    pub(crate) head_readable: bool,
-    pub(crate) parent_pin: Option<ReopenParentPin>,
-    pub(crate) landed_parent_children: Vec<RequestStackChildFacts>,
-    pub(crate) stack_children: Vec<RequestStackChildFacts>,
-    pub(crate) event_id: String,
-    pub(crate) now_unix: u64,
+struct ReopenRequestCommand {
+    request_id: String,
+    actor_user_id: String,
+    expected_head_oid: String,
+    expected_base_version: u64,
+    git: HeadGitFacts,
+    event_id: String,
+    now_unix: u64,
 }
 
-pub(crate) async fn persist_reopen(
+async fn persist_reopen(
     store: &RequestStore,
     command: ReopenRequestCommand,
 ) -> Result<RequestTimelineMutation, PostgresError> {
     let tx = store
         .begin_request_with_stack(&command.request_id, &command.actor_user_id)
         .await?;
+    if !tx
+        .actor()
+        .policy(tx.request(), &command.actor_user_id)
+        .exact_visible
+    {
+        return Err(PostgresError::not_found("request not found"));
+    }
     let facts = ReopenRequestFacts {
         event_id_exists: tx.event_id_exists(&command.event_id).await?,
         public_working_request_count: tx.public_working_request_count().await?,
-        head_readable: command.head_readable,
-        parent_pin: command.parent_pin,
+        expected_head_oid: command.expected_head_oid,
+        expected_base_version: command.expected_base_version,
+        head_readable: command.git.head_readable,
+        parent_pin: command.git.parent_pin,
     };
     let parent = tx.stack_parent().await?;
     let mut mutation = reopen(
@@ -253,8 +260,8 @@ pub(crate) async fn persist_reopen(
         .save_reopen(
             &mutation,
             parent.as_ref(),
-            &command.landed_parent_children,
-            &command.stack_children,
+            &command.git.landed_parent_children,
+            &command.git.stack_children,
             command.now_unix,
         )
         .await?;
