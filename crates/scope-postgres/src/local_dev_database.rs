@@ -1,5 +1,5 @@
 use sqlx::postgres::PgConnectOptions;
-use std::{fmt, net::IpAddr};
+use std::{ffi::OsString, fmt, net::IpAddr};
 
 #[derive(Clone)]
 pub struct LocalDevDatabase {
@@ -19,10 +19,20 @@ impl fmt::Debug for LocalDevDatabase {
 
 impl LocalDevDatabase {
     pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        Self::parse_with_pg_hostaddr(raw, std::env::var_os("PGHOSTADDR"))
+    }
+
+    fn parse_with_pg_hostaddr(raw: &str, pg_hostaddr: Option<OsString>) -> anyhow::Result<Self> {
+        if pg_hostaddr.is_some() {
+            anyhow::bail!("PGHOSTADDR must not redirect the local dev database");
+        }
         let mut url = url::Url::parse(raw)
             .map_err(|_| anyhow::anyhow!("DATABASE_URL must be a PostgreSQL URL"))?;
         if !matches!(url.scheme(), "postgres" | "postgresql") || url.fragment().is_some() {
             anyhow::bail!("DATABASE_URL must be a PostgreSQL URL without a fragment");
+        }
+        if url.as_str().to_ascii_lowercase().contains("%00") {
+            anyhow::bail!("DATABASE_URL must not contain NUL bytes");
         }
         if url.query_pairs().any(|(key, _)| {
             matches!(
@@ -38,7 +48,6 @@ impl LocalDevDatabase {
             !matches!(
                 key.as_ref(),
                 "host"
-                    | "hostaddr"
                     | "port"
                     | "dbname"
                     | "user"
@@ -121,6 +130,8 @@ mod tests {
         for raw in [
             "postgres://localhost/scope_dev?host=db.example.net",
             "postgres://localhost/scope_dev?hostaddr=192.0.2.10",
+            "postgres://localhost/scope_dev?application_name=x%00database%00customer_data",
+            "postgres://scope%00database%00customer_data@localhost/scope_dev",
             "postgres://localhost/scope_dev?dbname=customer_data",
             "postgres://localhost/scope_dev?host=%2Ftmp",
             "postgres://localhost/customer_scope_dev",
@@ -128,6 +139,14 @@ mod tests {
         ] {
             assert!(LocalDevDatabase::parse(raw).is_err(), "accepted {raw}");
         }
+        assert!(
+            LocalDevDatabase::parse_with_pg_hostaddr(
+                "postgres://localhost/scope_dev",
+                Some("192.0.2.10".into())
+            )
+            .is_err(),
+            "accepted PGHOSTADDR"
+        );
     }
 
     #[test]
