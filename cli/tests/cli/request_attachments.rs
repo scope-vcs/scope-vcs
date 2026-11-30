@@ -102,6 +102,50 @@ fn attachment_only_edit_resumes_parts_and_preserves_machine_output() {
 }
 
 #[test]
+fn caller_input_that_breaks_attachment_rules_is_not_reported_as_internal() {
+    let cwd = TempDir::new("attachment-rules-cwd");
+    let photo = cwd.path().join("photo.png");
+    fs::write(&photo, b"photo").unwrap();
+    let notes = cwd.path().join("notes.txt");
+    fs::write(&notes, b"notes").unwrap();
+    let directory = cwd.path().join("folder.png");
+    fs::create_dir(&directory).unwrap();
+    let server = MediaFixture::start();
+
+    let cases: [(&[(&'static str, Value)], &std::path::Path, &str); 5] = [
+        (&[], &notes, "bad_request"),
+        (&[], &directory, "bad_request"),
+        (
+            &[("max_attachments_per_content", json!(0))],
+            &photo,
+            "bad_request",
+        ),
+        (
+            &[("accepted_photo_media_types", json!(["image/jpeg"]))],
+            &photo,
+            "bad_request",
+        ),
+        (
+            &[("max_photo_bytes", json!(4))],
+            &photo,
+            "payload_too_large",
+        ),
+    ];
+    for (limits, path, code) in cases {
+        server.state.lock().unwrap().limit_overrides = limits.iter().cloned().collect();
+        let output = server
+            .request_command(cwd.path(), ["edit", "--attach", path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{path:?}: {output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let failure: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+        assert_eq!(failure["error"]["code"], code, "{path:?}: {stderr}");
+    }
+    assert!(server.state.lock().unwrap().prepare_operation_ids.is_empty());
+}
+
+#[test]
 fn discussion_posts_body_file_without_rewriting_markdown() {
     let cwd = TempDir::new("discussion-body-file");
     let body = "# Question\n\nKeep `\\n` literal.\n";
@@ -407,6 +451,7 @@ fn request_edit_appends_attachment_to_supplied_description_file() {
 #[derive(Default)]
 struct FixtureState {
     api_url: String,
+    limit_overrides: BTreeMap<&'static str, Value>,
     block_cleanup: Option<std::path::PathBuf>,
     fail_second_part_once: bool,
     fail_discussion_once: bool,
@@ -520,8 +565,8 @@ async fn request_detail(State(state): State<Arc<Mutex<FixtureState>>>) -> Json<V
     )
 }
 
-async fn attachment_limits() -> Json<Value> {
-    Json(json!({
+async fn attachment_limits(State(state): State<Arc<Mutex<FixtureState>>>) -> Json<Value> {
+    let mut limits = json!({
         "max_photo_bytes":26214400_u64,"max_video_bytes":524288000_u64,
         "max_video_duration_seconds":600,"max_attachments_per_content":10,
         "max_request_source_bytes":2147483648_u64,"max_repository_storage_bytes":21474836480_u64,
@@ -530,7 +575,11 @@ async fn attachment_limits() -> Json<Value> {
         "accepted_photo_media_types":["image/png","image/jpeg","image/webp","image/gif","image/heic","image/heif"],
         "accepted_video_media_types":["video/mp4","video/quicktime","video/webm"],
         "incomplete_upload_ttl_seconds":86400,"unbound_attachment_ttl_seconds":604800
-    }))
+    });
+    for (name, value) in &state.lock().unwrap().limit_overrides {
+        limits[*name] = value.clone();
+    }
+    Json(limits)
 }
 
 async fn prepare_attachment(
