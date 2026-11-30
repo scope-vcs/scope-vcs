@@ -19,7 +19,7 @@ function row(id, group, nextStep, status) {
   }
 }
 
-test('opening a set-aside or done request leaves it in its group until the collapsed rail needs it', async (t) => {
+test('sidebar sections keep open requests in their group and align labels with the topbar logo', async (t) => {
   const { base, errors, page } = await openFixture(t, 'request-workspace', { aliases: [fixtureClerk, fixtureRepositorySearch], tailwind: true })
   await page.setViewportSize({ width: 1280, height: 1000 })
   await page.goto(new URL('/adam/demo/requests/selected', base).href)
@@ -48,5 +48,68 @@ test('opening a set-aside or done request leaves it in its group until the colla
   await page.keyboard.press('[')
   await page.locator('.request-workspace-sidebar[data-state="closed"]:not([data-closing])').waitFor()
   assert.equal(await group('merged'), 'request-workspace-current', 'the collapsed rail still shows the open request')
+  await page.keyboard.press('[')
+  await page.locator('.request-workspace-sidebar[data-state="pinned"]').waitFor()
+  await page.evaluate((pages) => window.setQueue({ pages, maintainer: true, loading: false }), {
+    active: queuePage([row('waiting', 'waiting', 'wait', 'ReviewsPending')]),
+    unclaimed: queuePage([]),
+    set_aside: queuePage([]),
+    done: queuePage([row('merged', 'done', 'done', 'Merged')]),
+  })
+  await sidebar.getByText('You’re caught up.').waitFor()
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    if (viewport.width <= 700) {
+      await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Requests', exact: true }).click()
+      await sidebar.waitFor()
+    }
+    const layout = await page.evaluate(() => {
+      const logo = document.querySelector('a[aria-label="Scope home"] img').getBoundingClientRect()
+      const sidebar = document.querySelector('.request-workspace-sidebar').getBoundingClientRect()
+      const caughtUp = document.querySelector('.request-workspace-needs-you .request-workspace-rows > p')
+      const range = document.createRange()
+      range.selectNodeContents(caughtUp.firstChild)
+      const disclosure = (name) => {
+        const button = [...document.querySelectorAll('.request-workspace-group-toggle')]
+          .find((node) => node.textContent.includes(name))
+        const chevron = button.querySelector('svg').getBoundingClientRect()
+        const label = button.querySelector('span').getBoundingClientRect()
+        return { chevron: chevron.toJSON(), label: label.toJSON() }
+      }
+      return {
+        logoMarkLeft: logo.left + (logo.width * 2.5) / 24,
+        sidebarLeft: sidebar.left,
+        needsYouLeft: document.querySelector('.request-workspace-needs-you > h2 > span:first-child').getBoundingClientRect().left,
+        caughtUpLeft: range.getBoundingClientRect().left,
+        waiting: disclosure('Waiting on others'),
+        done: disclosure('Done'),
+      }
+    })
+    for (const [name, left] of [
+      ['Needs you', layout.needsYouLeft],
+      ['You’re caught up.', layout.caughtUpLeft],
+      ['Waiting on others', layout.waiting.label.left],
+      ['Done', layout.done.label.left],
+    ]) {
+      assert(Math.abs(left - layout.logoMarkLeft) <= 1, `${name} (${left}) aligns with topbar logo (${layout.logoMarkLeft}) at ${viewport.width}px`)
+    }
+    for (const [name, { chevron, label }] of [['Waiting on others', layout.waiting], ['Done', layout.done]]) {
+      assert(chevron.left >= layout.sidebarLeft, `${name} chevron stays inside sidebar at ${viewport.width}px`)
+      assert(chevron.right < label.left, `${name} chevron hangs left of its label at ${viewport.width}px`)
+      assert(Math.abs(chevron.top + chevron.height / 2 - (label.top + label.height / 2)) <= 1, `${name} chevron centers on its label at ${viewport.width}px`)
+    }
+    if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
+      await page.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.alignment-${viewport.width}.png` })
+    }
+    if (viewport.width === 1280) {
+      await sidebar.getByRole('button', { name: /Waiting on others/ }).click()
+      const waitingMarkLeft = await sidebar.locator('[data-request-id="waiting"] .request-workspace-row-mark')
+        .evaluate((node) => node.getBoundingClientRect().left)
+      assert(Math.abs(waitingMarkLeft - layout.logoMarkLeft) <= 1, `expanded row mark (${waitingMarkLeft}) aligns with topbar logo (${layout.logoMarkLeft})`)
+      if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
+        await page.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.alignment-expanded.png` })
+      }
+    }
+  }
   assert.deepEqual(errors, [])
 })
