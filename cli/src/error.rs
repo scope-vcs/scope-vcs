@@ -52,6 +52,10 @@ impl CliError {
         Self::new(ErrorResponse::new(ErrorCode::BadRequest, message))
     }
 
+    pub fn payload_too_large(message: impl Into<String>) -> Self {
+        Self::new(ErrorResponse::new(ErrorCode::PayloadTooLarge, message))
+    }
+
     pub fn authentication(message: impl Into<String>) -> Self {
         Self::new(ErrorResponse::new(ErrorCode::Unauthorized, message))
     }

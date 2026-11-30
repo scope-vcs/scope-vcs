@@ -5,6 +5,7 @@ use crate::api::{
     get_request_attachment_limits, prepare_request_attachment, upload_request_attachment_part,
 };
 use crate::display::terminal_text;
+use crate::error::CliError;
 use crate::unix_now;
 use anyhow::{Context, bail};
 pub(super) use journal::begin_mutation;
@@ -95,10 +96,11 @@ pub(super) fn upload(
 
     let limits = get_request_attachment_limits(api, target)?;
     if paths.len() > limits.max_attachments_per_content {
-        bail!(
+        return Err(CliError::usage(format!(
             "at most {} attachments may be added to one request description or message",
             limits.max_attachments_per_content
-        );
+        ))
+        .into());
     }
     let target_json =
         serde_json::to_string(&attachment_target).context("serialize request attachment target")?;
@@ -115,19 +117,21 @@ pub(super) fn upload(
             RequestAttachmentKind::Video => &limits.accepted_video_media_types,
         };
         if !accepted_media_types.contains(&file.declared_media_type) {
-            bail!(
+            return Err(CliError::usage(format!(
                 "attachment {} has media type {}, which this Scope server does not accept",
                 file.path.display(),
                 file.declared_media_type
-            );
+            ))
+            .into());
         }
         if file.size_bytes > max_bytes {
-            bail!(
+            return Err(CliError::payload_too_large(format!(
                 "{} is too large ({} bytes; maximum is {} bytes)",
                 file.path.display(),
                 file.size_bytes,
                 max_bytes
-            );
+            ))
+            .into());
         }
         if seen.insert(file.receipt_key.clone()) {
             files.push(file);
@@ -369,7 +373,11 @@ fn inspect_file(
     let metadata =
         fs::metadata(&path).with_context(|| format!("inspect attachment {}", path.display()))?;
     if !metadata.is_file() {
-        bail!("attachment {} must be a regular file", path.display());
+        return Err(CliError::usage(format!(
+            "attachment {} must be a regular file",
+            path.display()
+        ))
+        .into());
     }
     let filename = path
         .file_name()
@@ -448,10 +456,11 @@ fn media_type_for_path(path: &Path) -> anyhow::Result<&'static str> {
         "mp4" => Ok("video/mp4"),
         "mov" => Ok("video/quicktime"),
         "webm" => Ok("video/webm"),
-        _ => bail!(
+        _ => Err(CliError::usage(format!(
             "attachment {} must be PNG, JPEG, WebP, GIF, HEIC, HEIF, MP4, MOV, or WebM",
             path.display()
-        ),
+        ))
+        .into()),
     }
 }
 
