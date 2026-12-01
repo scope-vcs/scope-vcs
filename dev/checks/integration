@@ -8,6 +8,10 @@ case "${1:-}" in
   journey)
     cargo build --manifest-path cli/Cargo.toml --locked --bin scope
     SCOPE_CLI="$(dev/cargo-target-dir cli/Cargo.toml)/debug/scope"
+    source dev/dotenv.sh
+    web_env="$(dotenv_path "$PWD" web/.env.local)"
+    export CLERK_SECRET_KEY="${CLERK_SECRET_KEY:-$(read_dotenv_value "$web_env" CLERK_SECRET_KEY)}"
+    export VITE_CLERK_PUBLISHABLE_KEY="${VITE_CLERK_PUBLISHABLE_KEY:-$(read_dotenv_value "$web_env" VITE_CLERK_PUBLISHABLE_KEY)}"
     cd web; SCOPE_CLI="$SCOPE_CLI" pnpm test:journey ;;
   *) echo "usage: integration web|cli|journey (against an already running stack)" >&2; exit 2 ;;
 esac

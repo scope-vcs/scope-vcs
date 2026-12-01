@@ -299,5 +299,104 @@ class LocalStackClaimTests(unittest.TestCase):
         self.assertFalse((third / ".tmp/local-dev/slot").exists())
 
 
+class DotenvPathTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="scope-dotenv-")
+        self.addCleanup(temp.cleanup)
+        self.primary = Path(temp.name).resolve() / "primary"
+        self.linked = Path(temp.name).resolve() / "linked"
+        self.primary.mkdir()
+        self.git("init", "--quiet")
+        self.git("commit", "--quiet", "--allow-empty", "--message", "base")
+        self.git("worktree", "add", "--quiet", "--detach", str(self.linked))
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.primary), "-c", "user.name=Scope", "-c", "user.email=scope@example.com",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    def dotenv_path(self, relative):
+        return subprocess.run(["bash", "-c", 'source "$1"; dotenv_path "$2" "$3"', "dotenv",
+                               str(ROOT / "dev/dotenv.sh"), str(self.linked), relative],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def write(self, root, relative):
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text("CLERK_SECRET_KEY=sk_test_scope\n")
+
+    def test_a_linked_worktree_falls_back_to_the_primary_checkouts_file(self):
+        self.write(self.primary, "web/.env.local")
+
+        self.assertEqual(self.dotenv_path("web/.env.local"), f"{self.primary}/web/.env.local")
+
+    def test_a_linked_worktree_prefers_its_own_file(self):
+        self.write(self.primary, ".env.local")
+        self.write(self.linked, ".env.local")
+
+        self.assertEqual(self.dotenv_path(".env.local"), f"{self.linked}/.env.local")
+
+    def test_a_missing_file_keeps_the_worktree_path(self):
+        self.assertEqual(self.dotenv_path(".env.local"), f"{self.linked}/.env.local")
+
+
+class DotenvValueTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="scope-dotenv-value-")
+        self.addCleanup(temp.cleanup)
+        self.env_file = Path(temp.name) / ".env.local"
+
+    def read_value(self, content, key):
+        self.env_file.write_bytes(content.encode("utf-8"))
+        result = subprocess.run(
+            ["bash", "-c", 'source "$1"; read_dotenv_value "$2" "$3"', "dotenv",
+             str(ROOT / "dev/dotenv.sh"), str(self.env_file), key],
+            check=True, capture_output=True, text=True,
+        )
+        return result.stdout.removesuffix("\n")
+
+    def test_unquoted_values_strip_inline_comments_and_surrounding_whitespace(self):
+        content = (
+            "CLERK_SECRET_KEY=sk_test_example # local development key\n"
+            "NO_SPACE=sk_test_example#comment\n"
+            "SPACED=   hello world   # trailing comment\n"
+            "EMPTY_WITH_COMMENT= # only comment\n"
+        )
+
+        self.assertEqual(self.read_value(content, "CLERK_SECRET_KEY"), "sk_test_example")
+        self.assertEqual(self.read_value(content, "NO_SPACE"), "sk_test_example")
+        self.assertEqual(self.read_value(content, "SPACED"), "hello world")
+        self.assertEqual(self.read_value(content, "EMPTY_WITH_COMMENT"), "")
+
+    def test_double_quoted_values_preserve_hashes_and_strip_trailing_comments(self):
+        content = (
+            'DOUBLE_HASH="sk_test_#inside"\n'
+            'DOUBLE_TRAILING="sk_test_#inside" # local development key\n'
+            'DOUBLE_QUOTED_COMMENT="sk_test_example" # "quoted comment"\n'
+            'DOUBLE_SPACED="  spaced  " # trailing comment\n'
+        )
+
+        self.assertEqual(self.read_value(content, "DOUBLE_HASH"), "sk_test_#inside")
+        self.assertEqual(self.read_value(content, "DOUBLE_TRAILING"), "sk_test_#inside")
+        self.assertEqual(self.read_value(content, "DOUBLE_QUOTED_COMMENT"), "sk_test_example")
+        self.assertEqual(self.read_value(content, "DOUBLE_SPACED"), "  spaced  ")
+
+    def test_single_quoted_values_preserve_hashes_and_strip_trailing_comments(self):
+        content = (
+            "SINGLE_HASH='sk_test_#inside'\n"
+            "SINGLE_TRAILING='sk_test_#inside' # local development key\n"
+            "SINGLE_QUOTED_COMMENT='sk_test_example' # 'quoted comment'\n"
+            "SINGLE_SPACED='  spaced  ' # trailing comment\n"
+        )
+
+        self.assertEqual(self.read_value(content, "SINGLE_HASH"), "sk_test_#inside")
+        self.assertEqual(self.read_value(content, "SINGLE_TRAILING"), "sk_test_#inside")
+        self.assertEqual(self.read_value(content, "SINGLE_QUOTED_COMMENT"), "sk_test_example")
+        self.assertEqual(self.read_value(content, "SINGLE_SPACED"), "  spaced  ")
+
+    def test_export_prefix_and_crlf_line_endings_are_parsed(self):
+        content = "export CLERK_SECRET_KEY=sk_test_exported # local key\r\n"
+
+        self.assertEqual(self.read_value(content, "CLERK_SECRET_KEY"), "sk_test_exported")
+
+
 if __name__ == "__main__":
     unittest.main()

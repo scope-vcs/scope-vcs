@@ -41,6 +41,8 @@ required configuration:
   .env.local       DATABASE_URL, SCOPE_DEV_USER_EMAIL, optional SCOPE_DEV_USER_HANDLE
   web/.env.local   VITE_CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY using matching
                    Clerk development keys
+A linked git worktree without its own .env.local or web/.env.local uses the
+primary checkout's.
 
 optional configuration in .env.local, for reaching the primary stack from
 another device through a proxy such as `tailscale serve`:
@@ -66,8 +68,9 @@ local services of the primary stack; isolated slot N adds 10*N to each port:
   API  http://localhost:8080
   media gateway  http://localhost:8083
   media worker health  http://localhost:8084
-Isolated stacks ignore these origins, and GitHub setup callbacks and webhooks
-reach only the primary stack.
+Isolated stacks ignore these origins. GitHub setup callbacks work on any stack
+whose web origin is registered on the GitHub App; webhooks reach only the stack
+the App's webhook URL targets.
 
 The local API uses filesystem object storage under .scope/dev. Startup strips
 inherited Railway and bucket variables and rejects production-looking Clerk or
@@ -121,6 +124,8 @@ esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/dev/dotenv.sh"
+ENV_FILE="$(dotenv_path "$ROOT" .env.local)"
+WEB_ENV_FILE="$(dotenv_path "$ROOT" web/.env.local)"
 STATE_DIR="$ROOT/.tmp/local-dev"
 DATA_DIR="$ROOT/.scope/dev"
 OBJECT_DIR="$DATA_DIR/objects"
@@ -151,7 +156,7 @@ fi
 
 get_clerk_issuer() {
   local publishable_key payload mod clerk_host
-  publishable_key="$(read_dotenv_value "$ROOT/web/.env.local" "VITE_CLERK_PUBLISHABLE_KEY")"
+  publishable_key="$(read_dotenv_value "$WEB_ENV_FILE" "VITE_CLERK_PUBLISHABLE_KEY")"
   if [[ -z "$publishable_key" ]]; then
     echo "web/.env.local must define VITE_CLERK_PUBLISHABLE_KEY" >&2
     exit 1
@@ -185,7 +190,7 @@ get_clerk_issuer() {
 
 get_dev_user_email() {
   local email
-  email="$(read_dotenv_value "$ROOT/.env.local" "SCOPE_DEV_USER_EMAIL")"
+  email="$(read_dotenv_value "$ENV_FILE" "SCOPE_DEV_USER_EMAIL")"
   if [[ -z "$email" ]]; then
     echo "root .env.local must define SCOPE_DEV_USER_EMAIL for seeded local repos" >&2
     exit 1
@@ -194,14 +199,14 @@ get_dev_user_email() {
 }
 
 get_dev_user_handle() {
-  read_dotenv_value "$ROOT/.env.local" "SCOPE_DEV_USER_HANDLE"
+  read_dotenv_value "$ENV_FILE" "SCOPE_DEV_USER_HANDLE"
 }
 
 local_database_url() {
   local value
   value="${DATABASE_URL:-}"
   if [[ -z "$value" ]]; then
-    value="$(read_dotenv_value "$ROOT/.env.local" "DATABASE_URL")"
+    value="$(read_dotenv_value "$ENV_FILE" "DATABASE_URL")"
   fi
   printf '%s\n' "$value"
 }
@@ -216,7 +221,7 @@ get_tailnet_origin() {
     esac
     return
   fi
-  value="$(read_dotenv_value "$ROOT/.env.local" "$name")"
+  value="$(read_dotenv_value "$ENV_FILE" "$name")"
   value="${value%/}"
   if [[ -n "$value" && ! "$value" =~ ^https://[^/]+$ ]]; then
     echo "$name must be an https origin such as https://host.example.ts.net:8443, got $value" >&2
@@ -341,7 +346,7 @@ EOF
   local name value
   for name in SCOPE_GITHUB_APP_ID SCOPE_GITHUB_APP_SLUG SCOPE_GITHUB_APP_PRIVATE_KEY \
     SCOPE_GITHUB_APP_CLIENT_ID SCOPE_GITHUB_APP_CLIENT_SECRET SCOPE_GITHUB_WEBHOOK_SECRET; do
-    value="$(read_dotenv_value "$ROOT/.env.local" "$name")"
+    value="$(read_dotenv_value "$ENV_FILE" "$name")"
     if [[ -n "$value" ]]; then
       printf 'export %s=%q\n' "$name" "$value" >> "$runner"
     fi
@@ -408,14 +413,21 @@ write_web_runner() {
   tailnet_web_host="${tailnet_web_host%%:*}"
 
   write_runner_preamble "$runner" "$ROOT/web"
+  chmod 700 "$runner"
   cat >> "$runner" <<EOF
 export SCOPE_API_INTERNAL_URL="$LOCAL_API_ORIGIN"
 export SCOPE_API_PUBLIC_URL="${tailnet_api_origin:-$LOCAL_API_ORIGIN}"
 export VITE_SCOPE_WEB_FORCE_SIGNED_OUT="$((1 - SIGNED_IN))"
 ${tailnet_web_host:+export SCOPE_WEB_ALLOWED_HOST="$tailnet_web_host"}
-exec pnpm dev --host 0.0.0.0 --port $WEB_PORT --strictPort
 EOF
-  chmod +x "$runner"
+  local name value
+  for name in VITE_CLERK_PUBLISHABLE_KEY CLERK_SECRET_KEY; do
+    value="$(read_dotenv_value "$WEB_ENV_FILE" "$name")"
+    if [[ -n "$value" ]]; then
+      printf 'export %s=%q\n' "$name" "$value" >> "$runner"
+    fi
+  done
+  printf 'exec pnpm dev --host 0.0.0.0 --port %s --strictPort\n' "$WEB_PORT" >> "$runner"
 }
 
 start_service() {
@@ -497,7 +509,7 @@ doctor() {
   issuer="$(get_clerk_issuer)"
   dev_email="$(get_dev_user_email)"
   if [[ "${SCOPE_DEV_HEADLESS_E2E:-0}" != "1" ]]; then
-    secret_key="$(read_dotenv_value "$ROOT/web/.env.local" "CLERK_SECRET_KEY")"
+    secret_key="$(read_dotenv_value "$WEB_ENV_FILE" "CLERK_SECRET_KEY")"
     if [[ -z "$secret_key" || "$secret_key" != sk_test_* ]]; then
       echo "web/.env.local must define a Clerk development secret key (sk_test_)" >&2
       exit 1
