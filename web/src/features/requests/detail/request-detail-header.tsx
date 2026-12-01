@@ -25,7 +25,7 @@ export function RequestDetailHeader({
   actions,
   backLink,
   checks,
-  detail: { asker, author, author_record: authorRecord, claimer, links, request },
+  detail: { asker, author, author_record: authorRecord, claimer, closer, links, request },
   params,
   stateActions,
 }: {
@@ -37,7 +37,6 @@ export function RequestDetailHeader({
   stateActions: ReactNode
 }) {
   const publicNote = request.permissions.can_read_change ? requestPublicChecksNote(checks) : null
-  const settledAt = request.merged_at_unix ?? request.closed_at_unix
 
   return (
     <header className="request-detail-header px-(--app-inset) pb-2 pt-3 min-[701px]:pt-6">
@@ -52,23 +51,8 @@ export function RequestDetailHeader({
             <span className="text-[17px] font-semibold leading-6 tracking-[-0.012em]">
               {requestMergeabilityLabel(request)}
             </span>
-            {settledAt !== null
-              ? request.close_reason
-                ? (
-                  <span className={`${DETAIL_CLASS} min-w-0 [overflow-wrap:anywhere]`}>
-                    {request.close_reason === 'duplicate' && links.close_named
-                      ? null
-                      : <>{requestCloseReasonLabel(request.close_reason)}{' '}</>}
-                    <RelativeTimestamp value={settledAt} />
-                    {links.close_named ? (
-                      <>
-                        , {request.close_reason === 'duplicate' ? REQUEST_LINK_WORDS.duplicateOf : REQUEST_LINK_WORDS.fixedBy}{' '}
-                        <LinkedRequestLink params={params} request={links.close_named} />
-                      </>
-                    ) : null}
-                  </span>
-                )
-                : <RelativeTimestamp className={DETAIL_CLASS} value={settledAt} />
+            {request.merged_at_unix !== null
+              ? <RelativeTimestamp className={DETAIL_CLASS} value={request.merged_at_unix} />
               : request.mergeability.status === 'ChecksFailed'
                 ? <FailedCheckLink checks={checks} params={params} />
                 : null}
@@ -76,6 +60,18 @@ export function RequestDetailHeader({
         </p>
         <div className="request-detail-header-actions">{stateActions}</div>
       </div>
+      {request.closed_at_unix !== null ? (
+        <p className={`${DETAIL_CLASS} [overflow-wrap:anywhere] first-letter:uppercase`}>
+          {closer ? <>by <span className="text-foreground">{closer.handle}</span>{' '}</> : null}
+          <RelativeTimestamp value={request.closed_at_unix} />
+          {links.close_named ? (
+            <>
+              , {request.close_reason === 'duplicate' ? REQUEST_LINK_WORDS.duplicateOf : REQUEST_LINK_WORDS.fixedBy}{' '}
+              <LinkedRequestLink params={params} request={links.close_named} />
+            </>
+          ) : request.close_reason ? `, ${requestCloseReasonLabel(request.close_reason)}` : null}
+        </p>
+      ) : null}
       <div className="request-detail-header-facts mt-2">
         <div className="request-detail-header-meta min-w-0 text-xs leading-5 text-muted-foreground">
           {request.ask ? (

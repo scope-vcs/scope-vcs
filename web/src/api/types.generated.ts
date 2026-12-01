@@ -366,7 +366,7 @@ export type RequestBacklogPageResponse = { requests: Array<RequestBacklogItemRes
 
 export type RequestListResponse = { requests: Array<RequestListItemResponse>, next_cursor: string | null, };
 
-export type RequestDetailResponse = { stack_navigation: RequestStackNavigationResponse, request: RequestSummaryResponse, author: RequestActorSummaryResponse | null, author_record: RequestAuthorRecordResponse | null, claimer: RequestActorSummaryResponse | null, asker: GitHubAccountResponse | null, diff_stat: RequestDiffStatResponse | null, links: RequestLinksResponse, };
+export type RequestDetailResponse = { stack_navigation: RequestStackNavigationResponse, request: RequestSummaryResponse, author: RequestActorSummaryResponse | null, author_record: RequestAuthorRecordResponse | null, claimer: RequestActorSummaryResponse | null, closer: RequestActorSummaryResponse | null, asker: GitHubAccountResponse | null, diff_stat: RequestDiffStatResponse | null, links: RequestLinksResponse, };
 
 export type RequestDiffStatResponse = { additions: number, deletions: number, changed_files: number, };
 

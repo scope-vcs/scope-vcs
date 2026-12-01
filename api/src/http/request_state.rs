@@ -108,6 +108,10 @@ pub(crate) fn detail_response(
             snapshot.claimer_user_id.as_deref(),
             &snapshot.users,
         )?,
+        closer: super::responses::recorded_actor_response(
+            snapshot.request.closed_by_user_id(),
+            &snapshot.users,
+        )?,
         asker: snapshot
             .asker
             .as_ref()

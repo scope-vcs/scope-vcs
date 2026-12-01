@@ -150,6 +150,7 @@ function App() {
         author: ask && !shown.request.author_user_id ? null : { id: 'author', handle: 'adamblumoff' },
         asker: ask ? { github_user_id: 7, login: 'tomasz-k', account_type: 'user', avatar_url: null } : null,
         author_record: authorRecord, claimer: null,
+        closer: shown.request.closed_at_unix === null ? null : { id: 'maya', handle: 'maya-maintainer' },
         links: shown.links ?? NO_LINKS,
       } as RequestDetailResponse}
       backLink={<a href="#requests">Requests</a>}
@@ -158,13 +159,13 @@ function App() {
           className="fixed inset-x-0 bottom-0 z-30 justify-end border-t border-border bg-background px-(--app-inset) py-3 min-[701px]:static min-[701px]:border-0 min-[701px]:p-0" />
       }
       actions={<>
-        {permissions.can_read_change ? <RequestChangesMenu activity={activity} diffStat={{ additions: 5495, deletions: 2578, changed_files: 203 }} params={requestParams} /> : null}
+        {permissions.can_read_change ? <RequestChangesMenu activity={activity} diffStat={shown.request.closed_at_unix === null ? { additions: 5495, deletions: 2578, changed_files: 203 } : null} params={requestParams} /> : null}
         <Button size="sm" variant="secondary"><SlidersHorizontal />Details<ChevronDown /></Button>
         <RequestMoreMenu actions={actions} disabled={false} onViewActivity={() => {}} params={params} request={shown.request} resolvedBy={[]} triggerRef={more} />
       </>}
     />
     {ask && permissions.can_attach_change ? <RequestChangeCommand ask={ask} /> : null}
-    {permissions.can_read_change ? <RequestChecksSection checks={shown.checks} error={null} params={params} /> : null}
+    {permissions.can_read_change && shown.request.closed_at_unix === null ? <RequestChecksSection checks={shown.checks} error={null} params={params} /> : null}
   </main>
 }
 

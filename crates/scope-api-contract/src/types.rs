@@ -229,6 +229,7 @@ pub struct RequestDetailResponse {
     pub author: Option<RequestActorSummaryResponse>,
     pub author_record: Option<crate::RequestAuthorRecordResponse>,
     pub claimer: Option<RequestActorSummaryResponse>,
+    pub closer: Option<RequestActorSummaryResponse>,
     pub asker: Option<GitHubAccountResponse>,
     pub diff_stat: Option<RequestDiffStatResponse>,
     pub links: RequestLinksResponse,
