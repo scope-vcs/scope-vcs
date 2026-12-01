@@ -34,7 +34,7 @@ export function RequestActivityTimeline({
       renderPanel={(close) => <RequestActivityTimelinePanel activity={activity} onNavigate={close} params={params} />}
       renderTrigger={(trigger) => (
         <button
-          className="-my-1 inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-sm leading-6 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-expanded:bg-muted aria-expanded:text-foreground"
+          className="inline-flex h-7 items-center gap-1 self-center whitespace-nowrap rounded-md px-2 text-sm text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-expanded:bg-muted aria-expanded:text-foreground"
           type="button"
           {...trigger}
         >

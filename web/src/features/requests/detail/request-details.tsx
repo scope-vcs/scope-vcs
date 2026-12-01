@@ -1,6 +1,7 @@
 import type { RequestParams } from '@/api/types'
 import type { RequestRatingResponse, RequestRatingsResponse, RequestSummaryResponse } from '@/api/types.generated'
 import type { RateRequestInput } from '@/api/requests'
+import { AbsoluteTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
 import { shortOid } from '@/lib/short-oid'
@@ -62,6 +63,7 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
           <DetailsRow label="Author">{requestAuthorRoleLabel(request)}</DetailsRow>
         ) : null}
         <DetailsRow label="View">{requestViewLabel(request, views)}</DetailsRow>
+        <DetailsRow label="Submitted"><AbsoluteTimestamp value={request.submitted_at_unix} /></DetailsRow>
       </DetailsGroup>
 
       {requestShowsInvitees(request, views) ? (
