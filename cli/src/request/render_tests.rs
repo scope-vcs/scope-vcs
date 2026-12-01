@@ -95,6 +95,7 @@ fn ask_only_detail_shows_who_asked_and_how_to_start_its_change_without_any_oid()
             author: None,
             author_record: None,
             claimer: None,
+            closer: None,
             asker: serde_json::from_value(asker).unwrap(),
             resolution_rollup: scope_api_contract::RequestResolutionRollupResponse {
                 total: 3,

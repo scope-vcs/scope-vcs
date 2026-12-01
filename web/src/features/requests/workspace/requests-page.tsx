@@ -116,6 +116,7 @@ function RequestWorkspaceContent({
       sidebar={
         <RequestWorkspaceSidebar
           actionError={error}
+          asksPending={asks.status === 'loading'}
           asks={asks.value ? {
             error: Boolean(asks.error),
             loadingMore: loadingMoreAsks,

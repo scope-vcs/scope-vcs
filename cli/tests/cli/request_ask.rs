@@ -147,7 +147,7 @@ fn ask_server_with_attach(seen: Arc<Mutex<Vec<String>>>, can_attach_change: bool
 }
 
 fn ask_request(can_attach_change: bool) -> Value {
-    let permissions = json!({"can_view_activity":true,"can_open_discussion":true,"can_reply_to_discussion":true,"can_wait_after_reply":false,"can_comment_on_change":false,"can_edit_identity":true,"can_read_change":false,"can_pull_branch":false,"can_push_branch":false,"can_submit":false,"can_start_work":true,"can_release_work":false,"can_attach_change":can_attach_change,"can_manage_invitees":false,"can_leave_request":false,"can_close":true,"can_merge":false});
+    let permissions = json!({"can_view_activity":true,"can_open_discussion":true,"can_reply_to_discussion":true,"can_wait_after_reply":false,"can_comment_on_change":false,"can_edit_identity":true,"can_read_change":false,"can_pull_branch":false,"can_push_branch":false,"can_submit":false,"can_start_work":true,"can_release_work":false,"can_attach_change":can_attach_change,"can_manage_invitees":false,"can_leave_request":false,"can_close":true,"can_reopen":false,"can_merge":false});
     json!({
         "id": "req_ask", "handle": "r-7", "title": "Add dark mode", "description_markdown": "",
         "ask": {"handle": "r-7", "number": 7, "origin": {"kind": "native"},
