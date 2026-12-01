@@ -105,7 +105,7 @@ function RepoCiSettings({
 
   return (
     <CiSection>
-      <div className="overflow-hidden rounded-lg border border-border bg-card text-sm">
+      <div className="space-y-4 text-sm">
         {view.kind === 'unconfigured' && (
           <CiHeader dot="muted">
             <span className="text-muted-foreground">GitHub is not configured on this server.</span>
@@ -166,7 +166,7 @@ function RepoCiSettings({
         )}
 
         {visibility?.kind === 'unconfirmed' && (
-          <CiStrip className="border-warning-border bg-warning-soft">
+          <CiStrip className="rounded-lg border border-warning-border bg-warning-soft px-3.5 py-2.5">
             <p className="min-w-0 flex-1 text-[13px] leading-5 text-warning-strong" role="note">
               This GitHub repository became public, so Scope stopped sending {githubWithheldRequestsText(views)} there.
               {visibility.canConfirm
@@ -192,34 +192,36 @@ function RepoCiSettings({
           <RepoGitHubConnectionTestResults onDismiss={() => setTestResults(null)} results={testResults} />
         )}
 
-        {errorAlert && <div className="border-b border-border px-4 py-2.5 last:border-b-0">{errorAlert}</div>}
-
-        {view.kind === 'connected' && (
-          <RepoGitHubMainPublication github={github} setEnabled={setMainPublication} />
-        )}
-
-        {view.kind === 'connected' && <RepoGitHubWorkflows checks={checks} repositoryUrl={view.url} />}
-
-        {linked && <RepoRequiredChecks checks={checks.value} github={github} save={setRequiredChecks} />}
-
-        {view.kind === 'connected' && (
-          <RepoReviewBots
-            github={github}
-            saveBots={setReviewBots}
-            saveComment={setReviewRequestComment}
-            setPullRequests={setReviewBotPullRequests}
-          />
-        )}
+        {errorAlert}
 
         {linked && (
-          <RepoGitHubImports
-            connected={view.kind === 'connected'}
-            github={github}
-            importIssuesInto={startIssueImport}
-            importRuns={startRunImport}
-            saveRunCount={setRunImportCount}
-            views={views}
-          />
+          <div className="space-y-2.5 border-t border-border pt-4">
+            {view.kind === 'connected' && (
+              <RepoGitHubMainPublication github={github} setEnabled={setMainPublication} />
+            )}
+
+            {view.kind === 'connected' && <RepoGitHubWorkflows checks={checks} repositoryUrl={view.url} />}
+
+            <RepoRequiredChecks checks={checks.value} github={github} save={setRequiredChecks} />
+
+            {view.kind === 'connected' && (
+              <RepoReviewBots
+                github={github}
+                saveBots={setReviewBots}
+                saveComment={setReviewRequestComment}
+                setPullRequests={setReviewBotPullRequests}
+              />
+            )}
+
+            <RepoGitHubImports
+              connected={view.kind === 'connected'}
+              github={github}
+              importIssuesInto={startIssueImport}
+              importRuns={startRunImport}
+              saveRunCount={setRunImportCount}
+              views={views}
+            />
+          </div>
         )}
       </div>
     </CiSection>
@@ -242,7 +244,7 @@ function CiHeader({
   dot: keyof typeof DOT_TONE
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-background px-4 py-2.5 last:border-b-0">
+    <div className="flex flex-wrap items-center justify-between gap-2.5">
       <div className="flex min-w-0 flex-[1_1_10rem] flex-wrap items-center gap-2 leading-5">
         <span aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', DOT_TONE[dot])} />
         {children}

@@ -72,8 +72,8 @@ test('repository components retain drafts, previews and pending actions across r
   await page.keyboard.press('Escape')
 
   const ci = page.locator('section#ci')
-  const card = ci.locator('div.overflow-hidden.rounded-lg')
-  const rows = card.locator(':scope > div.grid')
+  const card = ci.locator(':scope > div').nth(1)
+  const rows = card.locator(':scope > div > div > div.grid')
   const row = (label) => rows.filter({ hasText: label })
   const ledgerLabels = () => rows.locator(':scope > span:first-child').allTextContents()
   const dialog = page.getByRole('dialog')
@@ -86,7 +86,17 @@ test('repository components retain drafts, previews and pending actions across r
       const bounds = await card.boundingBox()
       assert(bounds.x >= 0 && bounds.x + bounds.width <= width, `${name} ledger fits on ${label}`)
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${name} page does not scroll sideways on ${label}`)
-      assert.equal(await rows.evaluateAll((nodes) => nodes.every((node) => node.scrollWidth <= node.clientWidth)), true, `${name} rows are not clipped on ${label}`)
+      assert.equal(
+        await rows.evaluateAll((nodes) => nodes.every((node) => {
+          const rowBox = node.getBoundingClientRect()
+          return Array.from(node.children).every((child) => {
+            const box = child.getBoundingClientRect()
+            return box.left >= rowBox.left - 0.5 && box.right <= rowBox.right + 0.5
+          })
+        })),
+        true,
+        `${name} rows are not clipped on ${label}`,
+      )
       await screenshot(card, `ci-${name}-${label}`)
     }
     await page.setViewportSize({ width: 1280, height: 900 })

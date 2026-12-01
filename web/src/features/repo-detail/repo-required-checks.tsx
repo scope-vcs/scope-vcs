@@ -75,7 +75,7 @@ export function RepoRequiredChecks({
       value={summary.first === null ? 'None' : (
         <>
           <span
-            className="inline-block max-w-full truncate rounded border border-border bg-background px-1.5 font-mono text-xs leading-5 text-secondary-foreground sm:max-w-60"
+            className="inline-block max-w-full truncate rounded border border-border bg-card px-1.5 font-mono text-xs leading-5 text-secondary-foreground sm:max-w-60"
             title={summary.first}
           >
             {summary.first}

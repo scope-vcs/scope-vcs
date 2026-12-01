@@ -14,7 +14,7 @@ export function CiLedgerRow({
   value: ReactNode
 }) {
   return (
-    <div className="grid min-h-[46px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3.5 gap-y-1.5 border-b border-border px-4 py-2.5 last:border-b-0 sm:grid-cols-[150px_minmax(0,1fr)_auto]">
+    <div className="grid min-h-8 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3.5 gap-y-1 sm:grid-cols-[150px_minmax(0,1fr)_auto]">
       <span className="col-start-1 row-start-1 font-medium leading-5">{label}</span>
       <div className="col-span-full row-start-2 flex min-w-0 flex-wrap items-center gap-1.5 leading-5 text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1">
         {value}
@@ -46,7 +46,7 @@ export function CiStrip({ className, ...props }: ComponentProps<'div'>) {
   return (
     <div
       className={cn(
-        'flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-background px-4 py-2.5 last:border-b-0',
+        'flex flex-wrap items-center justify-between gap-2.5 border-t border-border pt-3',
         className,
       )}
       {...props}
