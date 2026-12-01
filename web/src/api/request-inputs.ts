@@ -266,6 +266,7 @@ export function parseRequestActionInput(input: unknown): RequestActionInput {
       }
     case 'leave':
     case 'release_work':
+    case 'reopen':
     case 'start_work':
     case 'submit':
       return { ...params, action: data.action }

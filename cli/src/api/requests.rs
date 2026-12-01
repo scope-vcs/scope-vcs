@@ -309,6 +309,22 @@ pub fn submit_request(
     )
 }
 
+pub fn reopen_request(
+    api: ApiSession<'_>,
+    target: RequestTarget<'_>,
+) -> anyhow::Result<RequestMutationResponse> {
+    execute(
+        api.request(
+            reqwest::Method::POST,
+            routes::repo_request_reopen(target.owner, target.repo, target.request_id),
+        ),
+        format!(
+            "reopen request {} for {}/{}",
+            target.request_id, target.owner, target.repo
+        ),
+    )
+}
+
 pub fn merge_request(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,

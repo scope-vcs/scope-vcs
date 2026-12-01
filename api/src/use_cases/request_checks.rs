@@ -239,6 +239,20 @@ pub(crate) async fn best_effort_evaluate_request_checks(
     }
 }
 
+pub(crate) async fn best_effort_evaluate_saved_head(
+    state: &AppState,
+    repo: &RepoRecord,
+    request: &Request,
+) {
+    match evaluate_saved_head(state, repo, request).await {
+        Ok(Some(mutation)) => {
+            publish_request_checks_change(state, &repo.incarnation(), &mutation).await;
+        }
+        Ok(None) => {}
+        Err(error) => warn_evaluation_failed(request, &error),
+    }
+}
+
 async fn renew_check_commit(
     state: &AppState,
     git: &RepositoryGit,

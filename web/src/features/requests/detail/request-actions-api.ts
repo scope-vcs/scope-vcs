@@ -14,6 +14,7 @@ export type RequestActionCommand =
   | { action: 'add_invitee'; handle: string }
   | ({ action: 'close' } & Partial<RequestCloseCommand>)
   | { action: 'leave' }
+  | { action: 'reopen' }
   | { action: 'release_work' }
   | { action: 'start_work' }
   | { action: 'merge'; expected_head_oid: string }
@@ -39,6 +40,13 @@ export async function performRequestActionForRequest(
         requestRoute(ApiRouteTemplates.repoRequestSubmit, input),
         RequestMutationResponseValidator,
         { ...mutationOptions, body: {} },
+      )
+      return { deleted: false }
+    case 'reopen':
+      await api.post(
+        requestRoute(ApiRouteTemplates.repoRequestReopen, input),
+        RequestMutationResponseValidator,
+        mutationOptions,
       )
       return { deleted: false }
     case 'merge':

@@ -15,8 +15,9 @@ use super::{
     request_media::replace_bindings_for_markdown,
     request_revision_rows::revisions_for_request_ids,
     request_rows::{
-        insert_request_event_row, request_by_id, request_by_name, request_event_by_id,
-        request_events_by_request_id, save_request_branch_and_author, save_request_row,
+        insert_request_event_row, public_draft_count, request_by_id, request_by_name,
+        request_event_by_id, request_events_by_request_id, save_request_branch_and_author,
+        save_request_row,
     },
 };
 use crate::error::PostgresError;
@@ -24,11 +25,12 @@ use scope_domain::{
     repository::access::RepositoryAccessContext,
     requests::{
         CloseRequestMutation, CreateRequestDiscussionMutation,
-        CreateRequestDiscussionReplyMutation, GitHubPush, NamedRequest, Request, RequestActor,
-        RequestAutoMergeIntent, RequestAutoMergeMutation, RequestDiscussion,
-        RequestDiscussionMutation, RequestDiscussionReadState, RequestDiscussionReply,
-        RequestEvent, RequestLifecycleMutation, RequestLink, RequestLinksMutation, RequestRevision,
-        RequestTimelineMutation, attachments::RequestAttachmentBindingTarget,
+        CreateRequestDiscussionReplyMutation, GitHubPush, NamedRequest, REOPENED_REQUEST_EFFECTS,
+        ReopenedRequestEffect, Request, RequestActor, RequestAutoMergeIntent,
+        RequestAutoMergeMutation, RequestDiscussion, RequestDiscussionMutation,
+        RequestDiscussionReadState, RequestDiscussionReply, RequestEvent, RequestLifecycleMutation,
+        RequestLink, RequestLinksMutation, RequestRevision, RequestTimelineMutation,
+        attachments::RequestAttachmentBindingTarget, reopened_onto_landed_parent,
     },
 };
 use sea_orm::{DatabaseTransaction, TransactionTrait};
@@ -65,7 +67,7 @@ impl RequestStore {
         RequestTransaction::lock(tx, request_id, actor_user_id).await
     }
 
-    pub async fn begin_request_close(
+    pub async fn begin_request_with_stack(
         &self,
         request_id: &str,
         actor_user_id: &str,
@@ -153,13 +155,21 @@ impl RequestTransaction {
         now_unix: u64,
     ) -> Result<(), PostgresError> {
         persist_lifecycle_mutation(&self.tx, &mutation.request, &mutation.events).await?;
-        if let Some(pushed_head) = latest_github_push(&self.tx, &mutation.request.id)
+        self.queue_carrier_for_delivered_head(&mutation.request.id, now_unix)
+            .await
+    }
+
+    async fn queue_carrier_for_delivered_head(
+        &self,
+        request_id: &str,
+        now_unix: u64,
+    ) -> Result<(), PostgresError> {
+        if let Some(pushed_head) = latest_github_push(&self.tx, request_id)
             .await?
             .as_ref()
             .and_then(GitHubPush::delivered_head)
         {
-            queue_carrier_for_pushed_head(&self.tx, &mutation.request.id, pushed_head, now_unix)
-                .await?;
+            queue_carrier_for_pushed_head(&self.tx, request_id, pushed_head, now_unix).await?;
         }
         Ok(())
     }
@@ -255,6 +265,63 @@ impl RequestTransaction {
                 Ok(())
             }
         }
+    }
+
+    pub async fn stack_parent(&self) -> Result<Option<Request>, PostgresError> {
+        Ok(super::request_stack::ancestry(&self.tx, &self.request.base)
+            .await?
+            .into_iter()
+            .next())
+    }
+
+    pub async fn public_working_request_count(&self) -> Result<usize, PostgresError> {
+        match self.request.author_user_id.as_deref() {
+            Some(author) => public_draft_count(&self.tx, &self.request.repo_id, author).await,
+            None => Ok(0),
+        }
+    }
+
+    pub async fn save_reopen(
+        &self,
+        mut request: Request,
+        event: &RequestEvent,
+        parent: Option<&Request>,
+        landed_parent: Option<&super::RequestStackChildFacts>,
+        stack_children: &[super::RequestStackChildFacts],
+        now_unix: u64,
+    ) -> Result<Request, PostgresError> {
+        persist_lifecycle_mutation(&self.tx, &request, std::slice::from_ref(event)).await?;
+        for effect in REOPENED_REQUEST_EFFECTS {
+            match effect {
+                ReopenedRequestEffect::ReevaluateChecks => {
+                    super::request_checks::clear_current_evaluation(&self.tx, &request.id).await?;
+                }
+                ReopenedRequestEffect::MoveOntoMainAfterLandedParent => {
+                    if let (Some(parent), Some(fact)) =
+                        (reopened_onto_landed_parent(&request, parent), landed_parent)
+                    {
+                        request = super::request_stack::retarget_child(
+                            &self.tx, parent, request, fact, now_unix,
+                        )
+                        .await?;
+                    }
+                }
+                ReopenedRequestEffect::RefreshChildStacks => {
+                    super::request_stack::refresh_children(
+                        &self.tx,
+                        &request,
+                        stack_children,
+                        now_unix,
+                    )
+                    .await?;
+                }
+                ReopenedRequestEffect::QueueCarrierForDeliveredHead => {
+                    self.queue_carrier_for_delivered_head(&request.id, now_unix)
+                        .await?;
+                }
+            }
+        }
+        Ok(request)
     }
 
     pub async fn discussion(

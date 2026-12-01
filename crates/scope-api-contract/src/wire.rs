@@ -203,6 +203,7 @@ wire_enum!(RequestEventKind => DomainRequestEventKind {
     RevisionPushed,
     Merged,
     Closed,
+    Reopened,
     IdentityEdited,
     WorkStarted,
     WorkReleased,
@@ -369,6 +370,9 @@ pub enum RequestEventPayload {
     Closed {
         head_oid: String,
     },
+    Reopened {
+        head_oid: String,
+    },
     IdentityEdited {
         before: RequestIdentityAuditFact,
         after: RequestIdentityAuditFact,
@@ -440,6 +444,7 @@ impl TryFrom<DomainRequestEventPayload> for RequestEventPayload {
                 main_oid: Some(main_oid),
             },
             DomainRequestEventPayload::Closed { head_oid } => Self::Closed { head_oid },
+            DomainRequestEventPayload::Reopened { head_oid } => Self::Reopened { head_oid },
             DomainRequestEventPayload::IdentityEdited { before, after } => Self::IdentityEdited {
                 before: before.into(),
                 after: after.into(),

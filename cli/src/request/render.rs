@@ -348,6 +348,9 @@ fn request_activity_lines(activity: &RequestActivityPageResponse) -> Vec<String>
             RequestEventPayload::Closed { head_oid } => {
                 format!("Closed · head {}", short_oid(head_oid))
             }
+            RequestEventPayload::Reopened { head_oid } => {
+                format!("Reopened · head {}", short_oid(head_oid))
+            }
             RequestEventPayload::IdentityEdited { .. } => "Edited title or description".to_string(),
             RequestEventPayload::WorkStarted {} => "Started working on it".to_string(),
             RequestEventPayload::WorkReleased {} => "Released it".to_string(),
@@ -380,6 +383,7 @@ fn capabilities_label(permissions: &RequestPermissionsResponse) -> String {
         (permissions.can_leave_request, "leave"),
         (permissions.can_merge, "merge"),
         (permissions.can_close, "close"),
+        (permissions.can_reopen, "reopen"),
         (permissions.can_open_discussion, "discuss"),
         (permissions.can_reply_to_discussion, "reply"),
     ]

@@ -191,12 +191,8 @@ pub(super) fn open_request(
     if facts.request_name_exists {
         return Err(DomainError::conflict("request name already exists"));
     }
-    if input.author_role == RequestActorRole::Public
-        && facts.public_working_request_count >= PUBLIC_WORKING_REQUEST_LIMIT
-    {
-        return Err(DomainError::conflict(format!(
-            "public contributors cannot have more than {PUBLIC_WORKING_REQUEST_LIMIT} Working requests per repository"
-        )));
+    if input.author_role == RequestActorRole::Public {
+        ensure_below_public_working_request_limit(facts.public_working_request_count)?;
     }
     let title = input.title.unwrap_or_else(|| input.name.clone());
     let request = Request {
@@ -456,6 +452,15 @@ pub fn close_request(
         created_at_unix: input.now_unix,
     };
     Ok(CloseRequestMutation::Closed { request, event })
+}
+
+pub(super) fn ensure_below_public_working_request_limit(count: usize) -> Result<(), DomainError> {
+    if count >= PUBLIC_WORKING_REQUEST_LIMIT {
+        return Err(DomainError::conflict(format!(
+            "public contributors cannot have more than {PUBLIC_WORKING_REQUEST_LIMIT} Working requests per repository"
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn ensure_request_close_allowed(

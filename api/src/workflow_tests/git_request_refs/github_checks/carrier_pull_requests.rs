@@ -49,6 +49,21 @@ async fn close_request(request: &OwnerRequest) {
     assert_eq!(closed.status(), StatusCode::OK);
 }
 
+async fn reopen_request(request: &OwnerRequest) {
+    let reopened = api_request(
+        router(request.state.clone()),
+        "POST",
+        &format!(
+            "/v1/repos/{TEST_REPO_ID}/requests/{}/reopen",
+            request.request_id
+        ),
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    assert_eq!(reopened.status(), StatusCode::OK);
+}
+
 async fn retitle(request: &OwnerRequest, title: &str, description: &str) {
     let edited = api_request(
         router(request.state.clone()),
@@ -92,7 +107,7 @@ fn pull_request_delivery(request: &OwnerRequest, action: &str, state: &str) -> s
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pushed_request_gets_one_pull_request_commented_once_per_head_and_closed_with_it() {
+async fn a_pushed_request_gets_a_pull_request_while_open_commented_once_per_head() {
     let request = opted_in_request("carrier-create").await;
     let (state, fake) = (&request.state, &request.fake);
     assert_eq!(pull_request_pass(state).await, 0);
@@ -141,6 +156,17 @@ async fn a_pushed_request_gets_one_pull_request_commented_once_per_head_and_clos
     close_request(&request).await;
     assert_eq!(pull_request_pass(state).await, 1);
     assert_eq!(fake.pulls.pull(1)["state"], "closed");
+
+    reopen_request(&request).await;
+    push_pass(state, unix_now()).await;
+    assert_eq!(pull_request_pass(state).await, 1);
+    let recreated = fake.pulls.pull(2);
+    assert_eq!(recreated["state"], "open");
+    assert_eq!(recreated["head"]["ref"], request.branch());
+    assert_eq!(
+        comments(fake).last(),
+        Some(&(2, review_request(&request.head())))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

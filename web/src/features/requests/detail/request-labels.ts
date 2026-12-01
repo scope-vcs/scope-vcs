@@ -21,6 +21,7 @@ const EVENT_LABELS = {
   BaseRetargeted: 'Parent landed',
   Merged: 'Merged',
   Closed: 'Closed',
+  Reopened: 'Reopened',
   IdentityEdited: 'Request edited',
   WorkStarted: 'Work started',
   WorkReleased: 'Work released',
@@ -187,7 +188,7 @@ export function requestEventBody(event: RequestEventResponse) {
       .join('\n')
   }
   if ('BaseRetargeted' in payload) return 'The parent landed. This request now targets main with its saved review comparison.'
-  if ('Closed' in payload) return shortOid(payload.Closed.head_oid)
+  if ('Closed' in payload || 'Reopened' in payload) return null
   if ('Merged' in payload) {
     const { head_oid, main_oid } = payload.Merged
     return main_oid ? `${shortOid(head_oid)} → ${shortOid(main_oid)}` : shortOid(head_oid)

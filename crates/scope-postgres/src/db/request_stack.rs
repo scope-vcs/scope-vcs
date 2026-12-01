@@ -400,78 +400,7 @@ pub(super) async fn retarget_children(
         let fact = by_id.get(child.id.as_str()).ok_or_else(|| {
             PostgresError::conflict("request children changed during preparation")
         })?;
-        if fact.head_oid != child.head_oid || fact.base_version != child.base_version {
-            return Err(PostgresError::conflict(
-                "request child changed during preparation",
-            ));
-        }
-        if parent.merged_head_oid() != Some(fact.parent_head_oid.as_str()) {
-            return Err(PostgresError::conflict(
-                "landed parent ancestry changed during preparation",
-            ));
-        }
-        if !fact.parent_contains_pin {
-            continue;
-        }
-        if !child.view.is_private() {
-            let repo = super::request_access::repo_by_id(
-                tx,
-                &child.repo_id,
-                parent
-                    .merged_by_user_id()
-                    .ok_or_else(|| PostgresError::conflict("parent merger is missing"))?,
-            )
-            .await?;
-            let actual = publication::accepted_main_oid(tx, &repo, &child.view).await?;
-            if fact.accepted_view_main_oid.as_ref() != Some(&actual) {
-                return Err(PostgresError::conflict(
-                    "request view main changed during parent landing",
-                ));
-            }
-        }
-        let mutation = scope_domain::requests::retarget_request_after_parent_merge(
-            child,
-            parent,
-            scope_domain::requests::RetargetRequestAfterParentMergeInput {
-                parent_head_oid: fact.parent_head_oid.clone(),
-                event_id: super::generated_ids::generate_id(
-                    super::GeneratedIdKind::RequestMergedEvent,
-                )?,
-                now_unix,
-                parent_contains_pin: fact.parent_contains_pin,
-                main_contains_pin: fact.main_contains_pin,
-                contained_main_oid: fact.contained_main_oid.clone(),
-                accepted_view_main_oid: fact.accepted_view_main_oid.clone(),
-                contained_main_descends_from_ancestor: fact.contained_main_descends_from_ancestor,
-            },
-        )?;
-        let request = if mutation.effects.preserve_auto_merge_intent {
-            save_request_row(tx, &mutation.request).await?;
-            mutation.request
-        } else {
-            persist_refresh(
-                tx,
-                scope_domain::requests::RequestStackRefreshMutation {
-                    effects: scope_domain::requests::RequestStackRefreshEffects {
-                        stop_auto_merge: mutation.request.stack_status.auto_merge_stop_reason(),
-                        reactivate_attention: true,
-                    },
-                    request: mutation.request,
-                },
-                now_unix,
-            )
-            .await?
-        };
-        super::request_rows::insert_request_event_row(tx, &mutation.event).await?;
-        if mutation.effects.rebind_check_context {
-            tx.execute_raw(sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres,
-                "UPDATE scope_request_check_evaluations SET base_version = $2 WHERE id = (SELECT current_check_evaluation_id FROM scope_requests WHERE id = $1)",
-                [request.id.clone().into(), super::integer_columns::u64_to_i64(request.base_version, "request base version")?.into()])).await.map_err(PostgresError::internal)?;
-        }
-        tx.execute_raw(sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres,
-            "UPDATE scope_request_auto_merge_intents SET next_attempt_at_unix = $2 WHERE request_id = $1 AND status = 'Active'",
-            [request.id.clone().into(), super::integer_columns::u64_to_i64(now_unix, "auto-merge wake time")?.into()])).await.map_err(PostgresError::internal)?;
-        refresh_descendants(tx, &request, now_unix).await?;
+        retarget_child(tx, parent, child, fact, now_unix).await?;
     }
     let remaining = children(tx, &parent.id).await?;
     let remaining_facts = remaining
@@ -479,6 +408,88 @@ pub(super) async fn retarget_children(
         .filter_map(|child| by_id.get(child.id.as_str()).map(|fact| (*fact).clone()))
         .collect::<Vec<_>>();
     refresh_children(tx, parent, &remaining_facts, now_unix).await
+}
+
+pub(super) async fn retarget_child(
+    tx: &DatabaseTransaction,
+    parent: &Request,
+    child: Request,
+    fact: &RequestStackChildFacts,
+    now_unix: u64,
+) -> Result<Request, PostgresError> {
+    if fact.head_oid != child.head_oid || fact.base_version != child.base_version {
+        return Err(PostgresError::conflict(
+            "request child changed during preparation",
+        ));
+    }
+    if parent.merged_head_oid() != Some(fact.parent_head_oid.as_str()) {
+        return Err(PostgresError::conflict(
+            "landed parent ancestry changed during preparation",
+        ));
+    }
+    if !fact.parent_contains_pin {
+        return Ok(child);
+    }
+    if !child.view.is_private() {
+        let repo = super::request_access::repo_by_id(
+            tx,
+            &child.repo_id,
+            parent
+                .merged_by_user_id()
+                .ok_or_else(|| PostgresError::conflict("parent merger is missing"))?,
+        )
+        .await?;
+        let actual = publication::accepted_main_oid(tx, &repo, &child.view).await?;
+        if fact.accepted_view_main_oid.as_ref() != Some(&actual) {
+            return Err(PostgresError::conflict(
+                "request view main changed during parent landing",
+            ));
+        }
+    }
+    let mutation = scope_domain::requests::retarget_request_after_parent_merge(
+        child,
+        parent,
+        scope_domain::requests::RetargetRequestAfterParentMergeInput {
+            parent_head_oid: fact.parent_head_oid.clone(),
+            event_id: super::generated_ids::generate_id(
+                super::GeneratedIdKind::RequestMergedEvent,
+            )?,
+            now_unix,
+            parent_contains_pin: fact.parent_contains_pin,
+            main_contains_pin: fact.main_contains_pin,
+            contained_main_oid: fact.contained_main_oid.clone(),
+            accepted_view_main_oid: fact.accepted_view_main_oid.clone(),
+            contained_main_descends_from_ancestor: fact.contained_main_descends_from_ancestor,
+        },
+    )?;
+    let request = if mutation.effects.preserve_auto_merge_intent {
+        save_request_row(tx, &mutation.request).await?;
+        mutation.request
+    } else {
+        persist_refresh(
+            tx,
+            scope_domain::requests::RequestStackRefreshMutation {
+                effects: scope_domain::requests::RequestStackRefreshEffects {
+                    stop_auto_merge: mutation.request.stack_status.auto_merge_stop_reason(),
+                    reactivate_attention: true,
+                },
+                request: mutation.request,
+            },
+            now_unix,
+        )
+        .await?
+    };
+    super::request_rows::insert_request_event_row(tx, &mutation.event).await?;
+    if mutation.effects.rebind_check_context {
+        tx.execute_raw(sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres,
+            "UPDATE scope_request_check_evaluations SET base_version = $2 WHERE id = (SELECT current_check_evaluation_id FROM scope_requests WHERE id = $1)",
+            [request.id.clone().into(), super::integer_columns::u64_to_i64(request.base_version, "request base version")?.into()])).await.map_err(PostgresError::internal)?;
+    }
+    tx.execute_raw(sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres,
+        "UPDATE scope_request_auto_merge_intents SET next_attempt_at_unix = $2 WHERE request_id = $1 AND status = 'Active'",
+        [request.id.clone().into(), super::integer_columns::u64_to_i64(now_unix, "auto-merge wake time")?.into()])).await.map_err(PostgresError::internal)?;
+    refresh_descendants(tx, &request, now_unix).await?;
+    Ok(request)
 }
 
 #[cfg(test)]

@@ -4,11 +4,39 @@ use crate::{
     http::responses::{RequestGateOutcomes, RequestMains, request_response},
     state::AppState,
 };
-use scope_api_contract::RequestSummaryResponse;
+use axum::Json;
+use scope_api_contract::{RequestMutationResponse, RequestSummaryResponse};
 use scope_domain::{
+    repository::access::RepositoryAccessContext,
     requests::{Request, RequestViewer, request_policy},
     views::Views,
 };
+
+pub(super) async fn request_mutation_response(
+    state: &AppState,
+    repo: &RepositoryAccessContext,
+    viewer_user_id: &str,
+    request: Request,
+) -> Result<Json<RequestMutationResponse>, ApiError> {
+    let current_main_oid = super::current_main_oid_for_context(state, repo).await?;
+    let viewer = super::request_viewer(
+        state,
+        &request.id,
+        repo.access.clone(),
+        Some(viewer_user_id),
+    )
+    .await?;
+    let request = request_response_for_viewer(
+        state,
+        request,
+        viewer,
+        &repo.views,
+        current_main_oid,
+        repo.record.lifecycle_state,
+    )
+    .await?;
+    Ok(Json(RequestMutationResponse { request }))
+}
 
 pub(super) async fn request_response_for_viewer(
     state: &AppState,

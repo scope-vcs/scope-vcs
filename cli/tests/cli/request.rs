@@ -171,6 +171,7 @@ fn every_request_command_accepts_the_global_json_mode_and_returns_json_failures(
         vec!["request", "list", "--json"],
         vec!["--json", "request", "status"],
         vec!["request", "close", "--yes", "--json"],
+        vec!["request", "reopen", "--json"],
     ];
     for args in commands {
         let output = scope_command(dir.path()).args(&args).output().unwrap();

@@ -1,7 +1,7 @@
 use super::merge_gate::{RequestMergeSubject, RequestMergeability, evaluate_request_merge};
 use super::{
     Request, RequestActorRole, RequestReviewsOutcome, RequestState, checks::RequestChecksOutcome,
-    lifecycle::ensure_request_close_allowed,
+    ensure_request_reopen_allowed, lifecycle::ensure_request_close_allowed,
 };
 use crate::repository::access::{RepositoryAccess, RepositoryActor};
 use crate::views::{ViewId, Views};
@@ -66,6 +66,7 @@ pub struct RequestPermissions {
     pub can_manage_invitees: bool,
     pub can_leave_request: bool,
     pub can_close: bool,
+    pub can_reopen: bool,
     pub can_merge: bool,
 }
 
@@ -273,6 +274,10 @@ pub fn request_policy(
         can_close: exact_visible
             && viewer.user_id.is_some_and(|user_id| {
                 ensure_request_close_allowed(request, user_id, maintainer).is_ok()
+            }),
+        can_reopen: exact_visible
+            && viewer.user_id.is_some_and(|user_id| {
+                ensure_request_reopen_allowed(request, user_id, maintainer).is_ok()
             }),
         can_merge: exact_visible && merges_into_canonical_main && open,
     };

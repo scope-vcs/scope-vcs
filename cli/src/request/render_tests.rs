@@ -16,6 +16,7 @@ fn detail_lines_render_the_request_summary() {
 
     let rendered = request_detail_lines(
         &scope_api_contract::RequestDetailResponse {
+            closer: None,
             request,
             author: None,
             author_record: None,
@@ -633,7 +634,7 @@ fn summary() -> RequestSummaryResponse {
                 "can_edit_identity":false,"can_read_change":true,"can_pull_branch":false,"can_push_branch":false,
                 "can_submit":false, "can_start_work":false,"can_release_work":false,"can_attach_change":false,
                 "can_manage_invitees":false,"can_leave_request":false,
-                "can_close":false,"can_merge":false},
+                "can_close":false, "can_reopen":false,"can_merge":false},
             "mergeability":{"status":"Draft",
                 "current_main_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "request_head_oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","reason":null}

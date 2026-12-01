@@ -105,6 +105,11 @@ pub(super) async fn landed_request_candidates(
             state,
             &incarnation,
             &parent,
+            state
+                .metadata
+                .requests()
+                .request_stack_children(&parent.id)
+                .await?,
             staging_repo,
             &update.head_oid,
             view_heads.get(&parent.view).and_then(Option::as_deref),

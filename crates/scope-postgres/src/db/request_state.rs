@@ -237,7 +237,8 @@ async fn read_request_state(
             &tx,
             links
                 .shown()
-                .filter_map(|linked| linked.request.author_user_id.clone()),
+                .filter_map(|linked| linked.request.author_user_id.clone())
+                .chain(request.closed_by_user_id().map(str::to_string)),
         )
         .await?,
     );

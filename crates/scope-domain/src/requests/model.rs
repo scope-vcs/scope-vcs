@@ -310,6 +310,7 @@ pub enum RequestEventKind {
     BaseRetargeted,
     Merged,
     Closed,
+    Reopened,
     IdentityEdited,
     WorkStarted,
     WorkReleased,
@@ -353,6 +354,9 @@ pub enum RequestEventPayload {
         main_oid: String,
     },
     Closed {
+        head_oid: String,
+    },
+    Reopened {
         head_oid: String,
     },
     IdentityEdited {
@@ -410,7 +414,8 @@ impl RequestEvent {
         match &mut self.payload {
             RequestEventPayload::RevisionPushed { .. }
             | RequestEventPayload::BaseRetargeted { .. } => return None,
-            RequestEventPayload::Closed { head_oid } => {
+            RequestEventPayload::Closed { head_oid }
+            | RequestEventPayload::Reopened { head_oid } => {
                 *head_oid = main_ancestor_oid.to_string();
             }
             RequestEventPayload::Started { .. }

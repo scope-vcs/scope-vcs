@@ -25,6 +25,7 @@ pub(crate) enum RepoChangeReason {
     RequestMerged,
     RequestDeleted,
     RequestClosed,
+    RequestReopened,
     RequestStarted,
     RequestIdentityEdited,
     RequestWorkChanged,
@@ -60,6 +61,7 @@ impl RepoChangeReason {
             Self::RequestMerged => "request-merged",
             Self::RequestDeleted => "request-deleted",
             Self::RequestClosed => "request-closed",
+            Self::RequestReopened => "request-reopened",
             Self::RequestStarted => "request-started",
             Self::RequestIdentityEdited => "request-identity-edited",
             Self::RequestWorkChanged => "request-work-changed",
@@ -293,6 +295,7 @@ pub(crate) fn repository_change_event(
             | RepoChangeReason::RequestMerged
             | RepoChangeReason::RequestDeleted
             | RepoChangeReason::RequestClosed
+            | RepoChangeReason::RequestReopened
             | RepoChangeReason::RequestStarted
             | RepoChangeReason::RequestIdentityEdited
             | RepoChangeReason::RequestWorkChanged

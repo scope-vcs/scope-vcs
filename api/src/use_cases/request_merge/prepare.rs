@@ -226,6 +226,11 @@ pub(super) async fn prepare_merge_on(
             state,
             &base.incarnation(),
             request,
+            state
+                .metadata
+                .requests()
+                .request_stack_children(&request.id)
+                .await?,
             staging_repo,
             &merged_main_oid,
             view_head.as_deref(),

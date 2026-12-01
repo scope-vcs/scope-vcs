@@ -229,6 +229,7 @@ pub struct RequestDetailResponse {
     pub author: Option<RequestActorSummaryResponse>,
     pub author_record: Option<crate::RequestAuthorRecordResponse>,
     pub claimer: Option<RequestActorSummaryResponse>,
+    pub closer: Option<RequestActorSummaryResponse>,
     pub asker: Option<GitHubAccountResponse>,
     pub diff_stat: Option<RequestDiffStatResponse>,
     pub links: RequestLinksResponse,
@@ -426,6 +427,7 @@ pub struct RequestPermissionsResponse {
     pub can_manage_invitees: bool,
     pub can_leave_request: bool,
     pub can_close: bool,
+    pub can_reopen: bool,
     pub can_merge: bool,
 }
 

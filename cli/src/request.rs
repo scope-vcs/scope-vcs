@@ -94,6 +94,7 @@ pub fn prepare_request_command(args: RequestArgs) -> anyhow::Result<PreparedRequ
         RequestCommand::Restack(_) => Some(("scope request restack", false)),
         RequestCommand::Submit(_)
         | RequestCommand::Close(_)
+        | RequestCommand::Reopen(_)
         | RequestCommand::Edit(_)
         | RequestCommand::Invite(_)
         | RequestCommand::Uninvite(_)
@@ -164,6 +165,7 @@ pub fn run_request_command(
             submit_request_command(git_repo, api, args.target, args.yes)
         }
         RequestCommand::Close(args) => close_request_branch(git_repo, api, args),
+        RequestCommand::Reopen(target) => reopen_request_command(git_repo, api, target),
         RequestCommand::Edit(args) => edit_request(git_repo, api, args),
         RequestCommand::Invite(args) => {
             invite_request(git_repo, api, args.target, args.handle, true)

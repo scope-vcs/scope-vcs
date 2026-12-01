@@ -200,6 +200,7 @@ pub(crate) fn request_event_response(
             | scope_api_contract::RequestEventPayload::Submitted { .. }
             | scope_api_contract::RequestEventPayload::RevisionPushed { .. }
             | scope_api_contract::RequestEventPayload::Closed { .. }
+            | scope_api_contract::RequestEventPayload::Reopened { .. }
             | scope_api_contract::RequestEventPayload::IdentityEdited { .. }
             | scope_api_contract::RequestEventPayload::WorkStarted {}
             | scope_api_contract::RequestEventPayload::WorkReleased {}
@@ -255,6 +256,7 @@ pub(crate) fn request_response(
         can_manage_invitees: decision.can_manage_invitees,
         can_leave_request: decision.can_leave_request,
         can_close: decision.can_close,
+        can_reopen: decision.can_reopen,
         can_merge: decision.can_merge,
     };
     let decision = request_mergeability(

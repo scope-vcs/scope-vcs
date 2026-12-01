@@ -18,6 +18,7 @@ pub(crate) mod request_identity;
 pub(crate) mod request_inspection_policy;
 pub(crate) mod request_invitee;
 pub(crate) mod request_merge;
+pub(crate) mod request_reopen;
 pub(crate) mod request_revision_inspection;
 pub(crate) mod request_revision_list;
 pub(crate) mod request_start;

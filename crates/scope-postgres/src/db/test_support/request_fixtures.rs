@@ -43,7 +43,7 @@ pub(crate) async fn identity_edited(
 
 pub(crate) async fn closed(store: &RequestStore, input: CloseRequestInput) -> CloseRequestMutation {
     let tx = store
-        .begin_request_close(&input.request_id, &input.actor_user_id)
+        .begin_request_with_stack(&input.request_id, &input.actor_user_id)
         .await
         .unwrap();
     let facts = tx.close_facts().await.unwrap();

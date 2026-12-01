@@ -5,10 +5,13 @@ use scope_domain::{
         RepoLifecycleState, Repository,
         collaboration::{RepositoryMember, RepositoryMemberPermissions},
     },
-    requests::{RecordWorkingRequestUploadInput, RequestActorRole, StartRequestInput},
+    requests::{
+        CloseRequestMutation, RecordWorkingRequestUploadInput, Request, RequestActorRole,
+        StartRequestInput,
+    },
     views::ViewId,
 };
-use scope_postgres::db::{CatalogFixture, MetadataStore};
+use scope_postgres::db::{CatalogFixture, MetadataStore, RequestStore};
 
 pub(crate) fn user(id: &str, handle: &str) -> UserAccount {
     UserAccount {
@@ -94,4 +97,32 @@ pub(crate) async fn start_public_request(store: &MetadataStore) {
         .record_working_request_upload(public_upload_input())
         .await
         .unwrap();
+}
+
+pub(crate) async fn close_submitted_request(store: &RequestStore, closer: &str) -> Request {
+    store
+        .mutate_request_for_tests("req_1", |request| {
+            request.lifecycle.submitted_at_unix = Some(4);
+            request.updated_at_unix = 4;
+        })
+        .await
+        .unwrap();
+    let CloseRequestMutation::Closed { request, .. } =
+        crate::use_cases::request_close::persist_close(
+            store,
+            crate::use_cases::request_close::CloseRequestCommand {
+                request_id: "req_1".into(),
+                actor_user_id: closer.into(),
+                reason: None,
+                named_request_id: None,
+                event_id: "event_closed".into(),
+                now_unix: 6,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("submitted request was deleted")
+    };
+    request
 }

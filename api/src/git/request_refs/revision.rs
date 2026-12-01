@@ -4,7 +4,9 @@ use super::pool::{
 use crate::{
     error::ApiError,
     git::{
-        cache::GitRepoHandle, command::run_git, pool_install::present_commits,
+        cache::GitRepoHandle,
+        command::{run_git, run_git_output},
+        pool_install::present_commits,
         staging::add_receive_pack_alternate,
     },
     state::AppState,
@@ -16,12 +18,62 @@ use scope_domain::{
 use sha2::Digest as _;
 use std::{fs, path::Path};
 
+pub(crate) const MISSING_REVISION_OBJECTS: &str =
+    "request revision shelf is missing comparison commits";
+
 #[tracing::instrument(skip_all)]
 pub(crate) async fn with_request_revision_store_repo<T: Send + 'static>(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
     request: &Request,
     revision: &RequestRevision,
+    action: impl FnOnce(&Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let heads = revision.comparison_oids();
+    with_request_store_repo(state, incarnation, request, revision, heads, action).await
+}
+
+#[tracing::instrument(skip_all)]
+pub(crate) async fn with_request_head_store_repo<T: Send + 'static>(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    request: &Request,
+    revision: &RequestRevision,
+    action: impl FnOnce(&Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let heads = vec![revision.new_head_oid.clone()];
+    with_request_store_repo(state, incarnation, request, revision, heads, action).await
+}
+
+pub(crate) fn head_content_readable(repo: &Path, head_oid: &str) -> Result<bool, ApiError> {
+    let output = run_git_output(
+        Some(repo),
+        &[
+            "rev-list",
+            "--objects",
+            "--no-walk",
+            "--missing=print",
+            head_oid,
+        ],
+        "listing request head content",
+    )?;
+    if !output.status.success() {
+        return Err(ApiError::infrastructure_unavailable(
+            "cannot list request head content",
+        ));
+    }
+    Ok(!output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .any(|line| line.starts_with(b"?")))
+}
+
+async fn with_request_store_repo<T: Send + 'static>(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    request: &Request,
+    revision: &RequestRevision,
+    heads: Vec<String>,
     action: impl FnOnce(&Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     if revision.request_id != request.id || request.repo_id != incarnation.repository_id() {
@@ -66,9 +118,8 @@ pub(crate) async fn with_request_revision_store_repo<T: Send + 'static>(
     let state_for_install = state.clone();
     let incarnation = incarnation.clone();
     let request_for_install = request.clone();
-    let revision_for_install = revision.clone();
+    let heads_for_install = heads.clone();
     let target = shelf.as_ref().to_path_buf();
-    let heads = revision.comparison_oids();
     let (leases_sender, mut leases_receiver) = tokio::sync::oneshot::channel();
     state
         .repository_engine
@@ -103,7 +154,7 @@ pub(crate) async fn with_request_revision_store_repo<T: Send + 'static>(
                 &state_for_install,
                 &target,
                 &request_for_install,
-                &revision_for_install,
+                &heads_for_install,
                 &install,
             )
             .await?;
@@ -125,26 +176,22 @@ async fn install_revision_objects(
     state: &AppState,
     shelf: &Path,
     request: &Request,
-    revision: &RequestRevision,
+    heads: &[String],
     install: &PoolInstall<'_>,
 ) -> Result<Vec<GitRepoHandle>, ApiError> {
-    let leases = install_revision_packs(state, install, request, revision).await?;
+    let leases = install_revision_packs(state, install, request, heads).await?;
     install
-        .copy_full_scope_packs(
-            state,
-            std::slice::from_ref(request),
-            &revision.comparison_oids(),
-        )
+        .copy_full_scope_packs(state, std::slice::from_ref(request), heads)
         .await?;
     let target = shelf.to_path_buf();
-    let heads = revision.comparison_oids();
+    let heads = heads.to_vec();
     crate::git::blocking::run(move || {
         let present = present_commits(&target, heads.iter().map(String::as_str))?;
         if heads.iter().all(|head| present.contains(head)) {
             Ok(())
         } else {
             Err(ApiError::infrastructure_unavailable(
-                "request revision shelf is missing comparison commits",
+                MISSING_REVISION_OBJECTS,
             ))
         }
     })
@@ -157,16 +204,11 @@ async fn install_revision_packs(
     state: &AppState,
     install: &PoolInstall<'_>,
     request: &Request,
-    revision: &RequestRevision,
+    heads: &[String],
 ) -> Result<Vec<GitRepoHandle>, ApiError> {
     let _permit = state.runtime_budgets.try_git_materialization()?;
-    let (_, leases) = install_missing_request_packs(
-        state,
-        install,
-        std::slice::from_ref(request),
-        &revision.comparison_oids(),
-    )
-    .await?;
+    let (_, leases) =
+        install_missing_request_packs(state, install, std::slice::from_ref(request), heads).await?;
     Ok(leases)
 }
 

@@ -164,6 +164,13 @@ test('a request with no change names who asked, offers the work action, and show
   await page.evaluate(() => window.setState('declined'))
   await header.getByText('Closed', { exact: true }).waitFor()
   await compareScreenshot(header, 'declined')
+  assert.equal(await page.getByRole('button', { name: 'Reopen', exact: true }).count(), 0)
+  await page.evaluate(() => window.setState('reopenable'))
+  const reopen = header.getByRole('button', { name: 'Reopen', exact: true })
+  await reopen.waitFor()
+  await compareScreenshot(header, 'reopenable')
+  await reopen.click()
+  assert.deepEqual(await page.evaluate(() => window.requestedActions), [{ action: 'reopen' }])
   await page.evaluate(() => window.setState('duplicate'))
   await header.getByText(/, duplicate of/).waitFor()
   assert.match(

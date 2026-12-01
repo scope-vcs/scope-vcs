@@ -54,6 +54,26 @@ pub(super) fn submit_request_command(
     ))
 }
 
+pub(super) fn reopen_request_command(
+    git_repo: Option<&GitRepo>,
+    api: ApiSession<'_>,
+    target: RequestTargetArgs,
+) -> anyhow::Result<RequestCommandOutcome> {
+    let context = load_context(git_repo, api, target.remote.as_deref())?;
+    let request_id = request_id_for_context(api, &context, target.request)?;
+    let response = crate::api::reopen_request(api, api_target(&context, &request_id))?;
+    let human_lines = request_mutation_receipt_lines("Reopened", &response);
+    Ok(RequestCommandOutcome::new(
+        "request.reopen",
+        RequestCommandResult::Mutation(MutationResult {
+            repo: context.repo,
+            response,
+            attachments: Vec::new(),
+        }),
+        human_lines,
+    ))
+}
+
 pub(super) fn edit_request(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,

@@ -691,7 +691,7 @@ async function apiJson(config, path, options = {}) {
 }
 
 function apiHeaders(token) {
-  return { accept: 'application/json', authorization: `Bearer ${token}`, 'x-scope-cli-protocol': '3' };
+  return { accept: 'application/json', authorization: `Bearer ${token}`, 'x-scope-cli-protocol': '4' };
 }
 
 function authEnvironment(destination, secret, pushIntent) {

@@ -254,14 +254,9 @@ pub(crate) async fn request_stack_child_publication_facts(
         .await?;
     let mut facts = Vec::with_capacity(children.len());
     for child in children {
-        restore_request_pin(state, incarnation, &child, staging_repo).await?;
-        let pin = child.base.review_base_oid().to_string();
-        let head = new_head_oid.to_string();
-        let path = staging_repo.to_path_buf();
-        let parent_contains_pin = blocking::run(move || {
-            git_is_ancestor(&path, &pin, &head, "classifying child parent ancestry")
-        })
-        .await?;
+        let parent_contains_pin =
+            parent_contains_child_pin(state, incarnation, &child, staging_repo, new_head_oid)
+                .await?;
         facts.push(RequestStackChildFacts {
             parent_head_oid: new_head_oid.to_string(),
             request_id: child.id,
@@ -275,6 +270,21 @@ pub(crate) async fn request_stack_child_publication_facts(
         });
     }
     Ok(facts)
+}
+
+pub(crate) async fn parent_contains_child_pin(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    child: &Request,
+    staging_repo: &Path,
+    parent_head_oid: &str,
+) -> Result<bool, ApiError> {
+    restore_request_pin(state, incarnation, child, staging_repo).await?;
+    let pin = child.base.review_base_oid().to_string();
+    let head = parent_head_oid.to_string();
+    let path = staging_repo.to_path_buf();
+    blocking::run(move || git_is_ancestor(&path, &pin, &head, "classifying child parent ancestry"))
+        .await
 }
 
 pub(crate) async fn restore_request_objects(

@@ -210,7 +210,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
               {canReadChange ? (
                 <RequestChangesMenu
                   activity={activity}
-                  diffStat={state.detail.diff_stat}
+                  diffStat={request.closed_at_unix === null ? state.detail.diff_stat : null}
                   params={{ ...params, requestId: request.id }}
                 />
               ) : null}
@@ -284,7 +284,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
         <RequestResolvedBy params={params} requests={state.detail.links.resolved_by} />
         <RequestStackContext detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
         {request.ask && canAttachChange ? <RequestChangeCommand ask={request.ask} /> : null}
-        {canReadChange ? (
+        {canReadChange && request.closed_at_unix === null ? (
           <RequestChecksSection
             checks={checks.checks}
             error={checks.error}

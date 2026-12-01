@@ -20,6 +20,8 @@ pub(super) enum RequestCommand {
     Submit(RequestSubmitArgs),
     #[command(about = "Close a request")]
     Close(RequestCloseArgs),
+    #[command(about = "Reopen a closed request with the head it had when it closed")]
+    Reopen(RequestTargetArgs),
     #[command(about = "Edit a request title, description, or what it resolves")]
     Edit(RequestEditArgs),
     #[command(about = "Invite a user to push a request branch in the view anyone can read")]

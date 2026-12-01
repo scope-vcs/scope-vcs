@@ -19,16 +19,14 @@ pub(crate) async fn prepare_github_merge_stack_landing(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
     parent: &Request,
+    children: Vec<Request>,
 ) -> Result<Vec<RequestStackChildFacts>, ApiError> {
-    let requests = state.metadata.requests();
-    if requests
-        .request_stack_children(&parent.id)
-        .await?
-        .is_empty()
-    {
+    if children.is_empty() {
         return Ok(Vec::new());
     }
-    let revision = requests
+    let revision = state
+        .metadata
+        .requests()
         .latest_request_revision(&parent.id)
         .await?
         .ok_or_else(|| ApiError::conflict("merged request has no saved revision"))?;
@@ -52,7 +50,16 @@ pub(crate) async fn prepare_github_merge_stack_landing(
         )
         .await?;
         let view_main = (!parent.view.is_private()).then_some(main.as_str());
-        prepare_stack_landing(state, incarnation, parent, &staging, &main, view_main).await
+        prepare_stack_landing(
+            state,
+            incarnation,
+            parent,
+            children,
+            &staging,
+            &main,
+            view_main,
+        )
+        .await
     }
     .await;
     crate::git::storage::discard_dir(&staging);
@@ -63,15 +70,11 @@ pub(crate) async fn prepare_stack_landing(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
     parent: &Request,
+    children: Vec<Request>,
     staging_repo: &Path,
     main_oid: &str,
     accepted_view_main_oid: Option<&str>,
 ) -> Result<Vec<RequestStackChildFacts>, ApiError> {
-    let children = state
-        .metadata
-        .requests()
-        .request_stack_children(&parent.id)
-        .await?;
     let mut facts = Vec::with_capacity(children.len());
     for child in children {
         let (revision_request, revision) = match state

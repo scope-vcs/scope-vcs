@@ -27,6 +27,9 @@ test('only a ready request merges, and checks hold the merge from a viewer who c
   const untaken = request('NoChangeYet', false)
   untaken.permissions.can_start_work = true
   assert.equal(hasRequestLifecycleActions(untaken), true)
+  const closed = request('Closed', false)
+  closed.permissions.can_reopen = true
+  assert.equal(hasRequestLifecycleActions(closed), true)
 })
 
 test('auto-merge actions require an available action or unended authorization, or an open dialog', () => {

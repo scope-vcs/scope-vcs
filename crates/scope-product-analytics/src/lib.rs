@@ -225,6 +225,23 @@ impl ProductEvent {
         event
     }
 
+    pub fn request_reopened(
+        actor_user_id: &str,
+        repository_id: &str,
+        request_id: &str,
+        view: ViewId,
+        actor_role: RequestActorRole,
+    ) -> Self {
+        Self::request_event(
+            "request:request_reopen",
+            actor_user_id,
+            repository_id,
+            request_id,
+            view,
+            actor_role,
+        )
+    }
+
     pub fn operation_failed(
         actor: ProductActor<'_>,
         operation: ProductOperation,

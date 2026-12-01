@@ -105,7 +105,7 @@ mod tests {
                 "can_edit_identity":false,"can_read_change":true, "can_pull_branch":true,
                 "can_push_branch":true, "can_submit":false, "can_start_work":false,"can_release_work":false,"can_attach_change":false,
                 "can_manage_invitees":false, "can_leave_request":false,
-                "can_close":false, "can_merge":false});
+                "can_close":false, "can_reopen":false, "can_merge":false});
         let request: RequestSummaryResponse = serde_json::from_value(json!({
             "id":"req_one", "name":"fix-one", "title":"Fix one",
             "description_markdown":"", "author_user_id":"usr_one",
