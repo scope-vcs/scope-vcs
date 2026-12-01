@@ -18,9 +18,8 @@ import {
   UserRound,
   UserRoundMinus,
 } from 'lucide-react'
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useLayoutEffect, useMemo, useState } from 'react'
 import { mainScrollContainer } from '@/components/main-content'
-import { RequestActivityDrawer } from './request-activity-drawer'
 import type {
   RequestActionCommand,
   RequestActionResult,
@@ -38,6 +37,7 @@ import { RequestChangeCommand } from './request-change-command'
 import { RequestDetailHeader } from './request-detail-header'
 import { RequestDetailsMenu } from './request-details'
 import type { RequestActivityPage } from '../discussion/request-discussion-types'
+import { RequestActivityTimeline } from './request-activity-timeline'
 import { RequestDescription } from './request-description'
 import type { UpdateDescriptionInput } from '../discussion/request-discussion-api'
 import { RequestLifecycleActions } from './request-lifecycle-actions'
@@ -45,7 +45,6 @@ import { RequestMoreMenu } from './request-more-menu'
 import { RequestResolvedBy } from './request-resolved-by'
 import { useElementHeight } from './use-element-height'
 import { useRequestActions } from './use-request-actions'
-import { useRequestActivityHistory } from './use-request-activity-history'
 import { useRequestChecks } from '../checks/use-request-checks'
 import { useRequestAutoMerge } from '../checks/use-request-auto-merge'
 import { requestActivityIdentity } from './request-activity-resource'
@@ -145,7 +144,6 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     load: loadActivity,
     version: String(request.activity_version),
   }
-  const history = useRequestActivityHistory(activity)
   const checks = useRequestChecks({
     approve: approveChecks,
     identity,
@@ -171,7 +169,6 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     repo: params.repo,
     request_id: request.id,
   }), [params.owner, params.repo, request.id])
-  const moreActions = useRef<HTMLButtonElement>(null)
   const [lifecycleBar, setLifecycleBar] = useState<HTMLDivElement | null>(null)
   const actionClearance = useElementHeight(lifecycleBar)
   useLayoutEffect(() => {
@@ -239,14 +236,18 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
                 actions={requestActions}
                 disabled={requestActions.pending !== null || autoMerge.pending !== null}
                 key={request.id}
-                onViewActivity={history.openHistory}
                 params={params}
                 request={request}
                 resolvedBy={state.detail.links.resolved_by}
-                triggerRef={moreActions}
               />
             </>
           }
+          activity={activity.identity ? (
+            <RequestActivityTimeline
+              activity={activity}
+              params={{ ...params, requestId: request.id }}
+            />
+          ) : null}
           backLink={(
             <Link
               className="flex w-fit items-center gap-1.5 rounded py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
@@ -300,17 +301,6 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           />
           <div className="min-w-0">{children}</div>
         </div>
-
-        <RequestActivityDrawer
-          activity={history.activity}
-          error={history.error}
-          load={history.retry}
-          loading={history.loading}
-          onOpenChange={history.onOpenChange}
-          open={history.open}
-          params={{ ...params, requestId: request.id }}
-          returnFocus={moreActions}
-        />
       </Entrance>
     </RequestAttachmentProvider>
   )

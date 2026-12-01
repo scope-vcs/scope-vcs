@@ -174,54 +174,31 @@ export function requestPublicChecksNote(checks: RequestChecksResponse) {
     : null
 }
 
-export function requestEventBody(event: RequestEventResponse) {
+export type RequestEventDetail = { code: string | null; text: string | null }
+
+const NO_DETAIL: RequestEventDetail = { code: null, text: null }
+
+export function requestEventDetail(event: RequestEventResponse): RequestEventDetail {
   const payload = event.payload
-  if ('Started' in payload) return 'Initial request identity recorded.'
-  if ('Submitted' in payload) return shortOid(payload.Submitted.head_oid)
+  if ('Submitted' in payload) return { code: shortOid(payload.Submitted.head_oid), text: null }
   if ('RevisionPushed' in payload) {
     const { old_head_oid, new_head_oid, note } = payload.RevisionPushed
-    return [
-      `${shortOid(old_head_oid)} → ${shortOid(new_head_oid)}`,
-      note?.trim() ? note : null,
-    ]
-      .filter(Boolean)
-      .join('\n')
+    return { code: commitRange(old_head_oid, new_head_oid), text: note?.trim() ? note : null }
   }
-  if ('BaseRetargeted' in payload) return 'The parent landed. This request now targets main with its saved review comparison.'
-  if ('Closed' in payload || 'Reopened' in payload) return null
-  if ('Merged' in payload) {
-    const { head_oid, main_oid } = payload.Merged
-    return main_oid ? `${shortOid(head_oid)} → ${shortOid(main_oid)}` : shortOid(head_oid)
+  if ('Merged' in payload) return { code: commitRange(payload.Merged.head_oid, payload.Merged.main_oid), text: null }
+  if ('AutoMergeFulfilled' in payload) {
+    return { code: commitRange(payload.AutoMergeFulfilled.head_oid, payload.AutoMergeFulfilled.main_oid), text: null }
   }
-  if ('IdentityEdited' in payload) {
-    return 'The request title or description was updated.'
-  }
-  if ('WorkStarted' in payload || 'WorkReleased' in payload) return null
-  if ('ChangeAttached' in payload) return payload.ChangeAttached.branch_name
-  if ('DiscussionResolved' in payload) {
-    return discussionText(payload.DiscussionResolved.discussion_id)
-  }
-  if ('DiscussionReopened' in payload) {
-    return discussionText(payload.DiscussionReopened.discussion_id)
-  }
-  if ('AutoMergeEnabled' in payload) {
-    return `Will merge ${shortOid(payload.AutoMergeEnabled.head_oid)} when this revision is ready to merge.`
-  }
-  if ('AutoMergeCancelled' in payload) {
-    return `Canceled auto-merge for ${shortOid(payload.AutoMergeCancelled.head_oid)}.`
-  }
+  if ('ChangeAttached' in payload) return { code: payload.ChangeAttached.branch_name, text: null }
+  if ('AutoMergeEnabled' in payload) return { code: shortOid(payload.AutoMergeEnabled.head_oid), text: null }
+  if ('AutoMergeCancelled' in payload) return { code: shortOid(payload.AutoMergeCancelled.head_oid), text: null }
   if ('AutoMergeStopped' in payload) {
     const { head_oid, reason } = payload.AutoMergeStopped
-    return `Auto-merge stopped for ${shortOid(head_oid)}: ${autoMergeStopReasonText(reason)}.`
+    return { code: shortOid(head_oid), text: autoMergeStopReasonText(reason) }
   }
-  if ('AutoMergeFulfilled' in payload) {
-    const { head_oid, main_oid } = payload.AutoMergeFulfilled
-    return main_oid ? `${shortOid(head_oid)} → ${shortOid(main_oid)}` : shortOid(head_oid)
-  }
-  payload satisfies never
-  return null
+  return NO_DETAIL
 }
 
-function discussionText(discussionId: string) {
-  return discussionId ? `Discussion ${discussionId}` : null
+function commitRange(from: string, to: string | null) {
+  return to ? `${shortOid(from)} → ${shortOid(to)}` : shortOid(from)
 }

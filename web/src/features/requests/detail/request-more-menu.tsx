@@ -3,8 +3,8 @@ import type { LinkedRequestResponse, RequestSummaryResponse } from '@/api/types.
 import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
 import { Link } from '@tanstack/react-router'
-import { Code, Ellipsis, History } from 'lucide-react'
-import { type RefObject, useState } from 'react'
+import { Code, Ellipsis } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { RequestConfirmDialog } from './request-confirm-dialog'
 import { requestCloseCommand, requestCloseDraft } from './request-close-model'
 import { RequestCloseReasonField } from './request-close-reason-field'
@@ -19,27 +19,23 @@ const MENU_CLEARANCE_PX = MENU_WIDTH_PX + VIEWPORT_EDGE_MARGIN_PX
 export function RequestMoreMenu({
   actions,
   disabled,
-  onViewActivity,
   params,
   request,
   resolvedBy,
-  triggerRef,
 }: {
   actions: RequestActionController
   disabled: boolean
-  onViewActivity: () => void
   params: RepoParams
   request: RequestSummaryResponse
   resolvedBy: readonly LinkedRequestResponse[]
-  triggerRef: RefObject<HTMLButtonElement | null>
 }) {
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const [closing, setClosing] = useState(false)
   const [draft, setDraft] = useState(() => requestCloseDraft(resolvedBy))
   const [align, setAlign] = useState<'start' | 'end'>('end')
   const {
     can_close: canClose,
     can_read_change: canReadChange,
-    can_view_activity: canViewActivity,
   } = request.permissions
   const needsReason = Boolean(request.ask)
   const command = requestCloseCommand(draft, resolvedBy)
@@ -63,19 +59,6 @@ export function RequestMoreMenu({
                 <Code aria-hidden="true" />
                 Browse code
               </Link>
-            ) : null}
-            {canViewActivity ? (
-              <button
-                className={ITEM_CLASS}
-                onClick={() => {
-                  close()
-                  onViewActivity()
-                }}
-                type="button"
-              >
-                <History aria-hidden="true" />
-                View activity
-              </button>
             ) : null}
             {canClose ? (
               <button

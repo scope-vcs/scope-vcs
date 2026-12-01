@@ -1,11 +1,12 @@
 import { createRoot } from 'react-dom/client'
 import { createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 import { ChevronDown, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { LinkedRequestResponse, RequestAuthorRecordResponse, RequestChecksResponse, RequestDetailResponse, RequestLinksResponse, RequestSummaryResponse } from '@/api/types.generated'
+import type { LinkedRequestResponse, RequestAuthorRecordResponse, RequestChecksResponse, RequestDetailResponse, RequestEventResponse, RequestLinksResponse, RequestSummaryResponse } from '@/api/types.generated'
 import { RequestChecksSection } from '@/features/requests/checks/request-checks-section'
 import { RequestChangeCommand } from '@/features/requests/detail/request-change-command'
+import { RequestActivityTimeline } from '@/features/requests/detail/request-activity-timeline'
 import { RequestDetailHeader } from '@/features/requests/detail/request-detail-header'
 import { RequestChangesMenu } from '@/features/requests/changes/request-changes-menu'
 import type { RequestActionCommand } from '@/features/requests/detail/request-actions-api'
@@ -117,6 +118,12 @@ const STATES = {
   request: RequestSummaryResponse; checks: RequestChecksResponse; canEnable: boolean; links?: RequestLinksResponse
 }>
 const activity = { identity: 'header-activity', version: '1', load: async () => ({ events: [], next_cursor: null }) }
+const historyEvents = [
+  { id: 'event-submitted', position: 1, actor: { id: 'author', handle: 'adamblumoff' }, kind: 'Submitted', payload: { Submitted: { head_oid: 'c'.repeat(40) } }, created_at_unix: 1793872800 },
+  { id: 'event-pushed', position: 2, actor: { id: 'author', handle: 'adamblumoff' }, kind: 'RevisionPushed', payload: { RevisionPushed: { old_head_oid: 'c'.repeat(40), new_head_oid: 'a'.repeat(40), note: 'Check access before reading rows' } }, created_at_unix: 1793955600 },
+  { id: 'event-auto-merge', position: 3, actor: { id: 'maya', handle: 'maya-maintainer' }, kind: 'AutoMergeEnabled', payload: { AutoMergeEnabled: { intent_id: 'intent', revision_id: 'revision', head_oid: 'a'.repeat(40) } }, created_at_unix: 1793965200 },
+] satisfies RequestEventResponse[]
+const history = { identity: 'header-history', version: '1', load: async () => ({ events: historyEvents, through_position: 3 }) }
 const requestedActions: RequestActionCommand[] = []
 const actions = {
   error: null,
@@ -138,7 +145,6 @@ function App() {
   const [name, setName] = useState(request.name)
   const [stateName, setStateName] = useState<keyof typeof STATES>('findings')
   const [authorRecord, setAuthorRecord] = useState<RequestAuthorRecordResponse | null>(null)
-  const more = useRef<HTMLButtonElement | null>(null)
   const shown: (typeof STATES)[keyof typeof STATES] & { links?: RequestLinksResponse } = STATES[stateName]
   const { ask, permissions } = shown.request
   Object.assign(window, { setBranch: setName, setState: setStateName, setAuthorRecord, requestedActions })
@@ -153,6 +159,7 @@ function App() {
         closer: shown.request.closed_at_unix === null ? null : { id: 'maya', handle: 'maya-maintainer' },
         links: shown.links ?? NO_LINKS,
       } as RequestDetailResponse}
+      activity={permissions.can_view_activity ? <RequestActivityTimeline activity={history} params={requestParams} /> : null}
       backLink={<a href="#requests">Requests</a>}
       stateActions={
         <RequestLifecycleActions actions={actions} autoMerge={{ ...autoMerge, status: { ...autoMerge.status, can_enable: shown.canEnable } }} request={shown.request} viewerId="viewer"
@@ -161,7 +168,7 @@ function App() {
       actions={<>
         {permissions.can_read_change ? <RequestChangesMenu activity={activity} diffStat={shown.request.closed_at_unix === null ? { additions: 5495, deletions: 2578, changed_files: 203 } : null} params={requestParams} /> : null}
         <Button size="sm" variant="secondary"><SlidersHorizontal />Details<ChevronDown /></Button>
-        <RequestMoreMenu actions={actions} disabled={false} onViewActivity={() => {}} params={params} request={shown.request} resolvedBy={[]} triggerRef={more} />
+        <RequestMoreMenu actions={actions} disabled={false} params={params} request={shown.request} resolvedBy={[]} />
       </>}
     />
     {ask && permissions.can_attach_change ? <RequestChangeCommand ask={ask} /> : null}

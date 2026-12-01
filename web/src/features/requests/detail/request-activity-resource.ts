@@ -12,3 +12,9 @@ export const requestActivityResource = createRepoResource<RequestActivityPage>({
 export function requestActivityIdentity(scope: string, requestId: string) {
   return repoResourceKey(scope, requestId)
 }
+
+export type RequestActivitySource = {
+  identity: string | null
+  load: (signal: AbortSignal) => Promise<RequestActivityPage>
+  version: string
+}

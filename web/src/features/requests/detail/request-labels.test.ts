@@ -4,7 +4,7 @@ import {
   eventKindLabel,
   requestCheckEvaluationNote,
   requestChecksWorkflowWarning,
-  requestEventBody,
+  requestEventDetail,
   requestPublicChecksNote,
   requestViewLabel,
 } from './request-labels'
@@ -74,16 +74,16 @@ test('a request outside the anonymous view checked in a public repository says i
   assert.equal(requestPublicChecksNote(checks(true)), 'CI runs publicly, so these changes are public.')
 })
 
-test('activity describes auto-merge authorization and terminal outcomes', () => {
-  assert.equal(
-    requestEventBody(event('AutoMergeEnabled', {
+test('activity details keep only the commits and reason of auto-merge and merge events', () => {
+  assert.deepEqual(
+    requestEventDetail(event('AutoMergeEnabled', {
       AutoMergeEnabled: {
         head_oid: 'a'.repeat(40),
         intent_id: 'intent',
         revision_id: 'revision',
       },
     })),
-    'Will merge aaaaaaaaaaaa when this revision is ready to merge.',
+    { code: 'aaaaaaaaaaaa', text: null },
   )
   for (const [reason, message] of [
     ['ChecksFailed', 'CI failed'],
@@ -92,8 +92,8 @@ test('activity describes auto-merge authorization and terminal outcomes', () => 
     ['AncestorBlocked', 'an ancestor request is blocked'],
     ['NeedsMainUpdate', 'the request must contain the latest view main'],
   ] as const) {
-    assert.equal(
-      requestEventBody(event('AutoMergeStopped', {
+    assert.deepEqual(
+      requestEventDetail(event('AutoMergeStopped', {
         AutoMergeStopped: {
           head_oid: 'a'.repeat(40),
           intent_id: 'intent',
@@ -101,15 +101,15 @@ test('activity describes auto-merge authorization and terminal outcomes', () => 
           revision_id: 'revision',
         },
       })),
-      `Auto-merge stopped for aaaaaaaaaaaa: ${message}.`,
+      { code: 'aaaaaaaaaaaa', text: message },
     )
   }
   for (const main_oid of [null, 'b'.repeat(40)]) {
-    const expected = main_oid ? 'aaaaaaaaaaaa → bbbbbbbbbbbb' : 'aaaaaaaaaaaa'
-    assert.equal(requestEventBody(event('Merged', {
+    const expected = { code: main_oid ? 'aaaaaaaaaaaa → bbbbbbbbbbbb' : 'aaaaaaaaaaaa', text: null }
+    assert.deepEqual(requestEventDetail(event('Merged', {
       Merged: { head_oid: 'a'.repeat(40), main_oid },
     })), expected)
-    assert.equal(requestEventBody(event('AutoMergeFulfilled', {
+    assert.deepEqual(requestEventDetail(event('AutoMergeFulfilled', {
       AutoMergeFulfilled: { head_oid: 'a'.repeat(40), main_oid, intent_id: 'intent', revision_id: 'revision' },
     })), expected)
   }
