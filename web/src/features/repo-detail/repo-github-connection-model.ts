@@ -5,6 +5,13 @@ import type {
 import type { RepoViews } from '../../api/repo-views'
 import { formatUnixDateUtc } from '../../lib/date-format'
 
+export function githubConnectionKey(github: GitHubConnectionResponse | null) {
+  const connection = github?.connection
+  return connection
+    ? `${connection.github_full_name}:${connection.connected_at_unix}:${connection.disconnected?.at_unix ?? ''}`
+    : null
+}
+
 type GitHubConnectionView =
   | { kind: 'unconfigured' }
   | { kind: 'not_connected' }

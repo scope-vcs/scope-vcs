@@ -218,7 +218,7 @@ test('repository components retain drafts, previews and pending actions across r
   assert.equal(await dialog.count(), 1)
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'detached' })
-  assert.equal(await inspect.evaluate((node) => node === document.activeElement), true)
+  await page.waitForFunction((node) => node === document.activeElement, await inspect.elementHandle())
 
   const requiredChecks = row('Required checks')
   await requiredChecks.getByRole('img', { name: 'A required result may not report on requests' }).waitFor()
@@ -522,6 +522,30 @@ test('repository components retain drafts, previews and pending actions across r
   await dialog.waitFor({ state: 'detached' })
   assert.equal(await card.locator('p').count(), 0)
   await assertLedgerFits('settled')
+
+  await requiredChecks.getByRole('button', { name: 'Edit', exact: true }).click()
+  await dialog.getByRole('textbox', { name: 'Exact result name' }).fill('old connection result')
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.evaluate(() => {
+    const github = window.fixtureGitHub()
+    window.setFixtureGitHub({
+      ...github,
+      connection: {
+        ...github.connection,
+        github_full_name: 'octo/replacement',
+        github_url: 'https://github.com/octo/replacement',
+        connected_at_unix: github.connection.connected_at_unix + 1,
+      },
+      required_checks: ['replacement result'],
+    })
+  })
+  await dialog.waitFor({ state: 'detached' })
+  await requiredChecks.getByRole('button', { name: 'Edit', exact: true }).click()
+  assert.equal(await dialog.getByRole('checkbox', { name: 'old connection result', exact: false }).count(), 0)
+  assert.equal(await dialog.getByRole('checkbox', { name: 'replacement result', exact: false }).isChecked(), true)
+  assert.equal(await saveRequirements.isDisabled(), true)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
 
   await card.getByRole('button', { name: 'Disconnect', exact: true }).click()
   assert.equal(await card.getByRole('button', { name: 'Disconnect', exact: true }).isDisabled(), true)

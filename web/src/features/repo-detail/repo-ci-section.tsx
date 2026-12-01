@@ -17,6 +17,7 @@ import { useState, type ReactNode } from 'react'
 import { openGitHubAuthorization } from '../github/github-authorization'
 import { CiStrip } from './repo-ci-ledger'
 import {
+  githubConnectionKey,
   githubConnectionView,
   githubVisibilityView,
   githubWithheldRequestsText,
@@ -31,22 +32,7 @@ import { RepoReviewBots } from './repo-review-bots'
 import { CiSection } from './repo-settings-sections'
 import { useSettingsAction } from './use-settings-action'
 
-export function RepoCiSection({
-  checks,
-  confirmPublic,
-  disconnect,
-  github,
-  setMainPublication,
-  setRequiredChecks,
-  setReviewBots,
-  setReviewBotPullRequests,
-  setReviewRequestComment,
-  setRunImportCount,
-  startAuthorization,
-  startIssueImport,
-  startRunImport,
-  testConnection,
-}: {
+type RepoCiSectionProps = {
   checks: CachedResource<GitHubChecksResponse>
   confirmPublic: () => Promise<GitHubConnectionResponse>
   disconnect: () => Promise<GitHubConnectionResponse>
@@ -61,22 +47,36 @@ export function RepoCiSection({
   startIssueImport: (view: ViewId) => Promise<GitHubConnectionResponse>
   startRunImport: () => Promise<GitHubConnectionResponse>
   testConnection: () => Promise<GitHubConnectionTestResponse>
-}) {
+}
+
+export function RepoCiSection(props: RepoCiSectionProps) {
+  return <RepoCiSettings key={githubConnectionKey(props.github)} {...props} />
+}
+
+function RepoCiSettings({
+  checks,
+  confirmPublic,
+  disconnect,
+  github,
+  setMainPublication,
+  setRequiredChecks,
+  setReviewBots,
+  setReviewBotPullRequests,
+  setReviewRequestComment,
+  setRunImportCount,
+  startAuthorization,
+  startIssueImport,
+  startRunImport,
+  testConnection,
+}: RepoCiSectionProps) {
   const { act, errorAlert, pending } = useSettingsAction<'connect' | 'disconnect' | 'confirm' | 'test'>()
-  const [testRun, setTestRun] = useState<{
-    key: string
-    results: GitHubConnectionTestResultResponse[]
-  } | null>(null)
+  const [testResults, setTestResults] = useState<GitHubConnectionTestResultResponse[] | null>(null)
   const views = useRepoViews()
-  const connectionKey = github?.connection && !github.connection.disconnected
-    ? `${github.connection.github_full_name}:${github.connection.connected_at_unix}`
-    : null
-  const testResults = connectionKey && testRun?.key === connectionKey ? testRun.results : null
   const connect = () =>
     act('connect', 'GitHub could not be opened', () => openGitHubAuthorization(startAuthorization), true)
   const runTest = () => act('test', 'The connection could not be tested', async () => {
     const { results } = await testConnection()
-    if (connectionKey) setTestRun({ key: connectionKey, results })
+    setTestResults(results)
   })
 
   if (!github) {
@@ -189,7 +189,7 @@ export function RepoCiSection({
         )}
 
         {view.kind === 'connected' && testResults && (
-          <RepoGitHubConnectionTestResults onDismiss={() => setTestRun(null)} results={testResults} />
+          <RepoGitHubConnectionTestResults onDismiss={() => setTestResults(null)} results={testResults} />
         )}
 
         {errorAlert && <div className="border-b border-border px-4 py-2.5 last:border-b-0">{errorAlert}</div>}
