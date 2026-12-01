@@ -338,5 +338,65 @@ class DotenvPathTests(unittest.TestCase):
         self.assertEqual(self.dotenv_path(".env.local"), f"{self.linked}/.env.local")
 
 
+class DotenvValueTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="scope-dotenv-value-")
+        self.addCleanup(temp.cleanup)
+        self.env_file = Path(temp.name) / ".env.local"
+
+    def read_value(self, content, key):
+        self.env_file.write_bytes(content.encode("utf-8"))
+        result = subprocess.run(
+            ["bash", "-c", 'source "$1"; read_dotenv_value "$2" "$3"', "dotenv",
+             str(ROOT / "dev/dotenv.sh"), str(self.env_file), key],
+            check=True, capture_output=True, text=True,
+        )
+        return result.stdout.removesuffix("\n")
+
+    def test_unquoted_values_strip_inline_comments_and_surrounding_whitespace(self):
+        content = (
+            "CLERK_SECRET_KEY=sk_test_example # local development key\n"
+            "NO_SPACE=sk_test_example#comment\n"
+            "SPACED=   hello world   # trailing comment\n"
+            "EMPTY_WITH_COMMENT= # only comment\n"
+        )
+
+        self.assertEqual(self.read_value(content, "CLERK_SECRET_KEY"), "sk_test_example")
+        self.assertEqual(self.read_value(content, "NO_SPACE"), "sk_test_example")
+        self.assertEqual(self.read_value(content, "SPACED"), "hello world")
+        self.assertEqual(self.read_value(content, "EMPTY_WITH_COMMENT"), "")
+
+    def test_double_quoted_values_preserve_hashes_and_strip_trailing_comments(self):
+        content = (
+            'DOUBLE_HASH="sk_test_#inside"\n'
+            'DOUBLE_TRAILING="sk_test_#inside" # local development key\n'
+            'DOUBLE_QUOTED_COMMENT="sk_test_example" # "quoted comment"\n'
+            'DOUBLE_SPACED="  spaced  " # trailing comment\n'
+        )
+
+        self.assertEqual(self.read_value(content, "DOUBLE_HASH"), "sk_test_#inside")
+        self.assertEqual(self.read_value(content, "DOUBLE_TRAILING"), "sk_test_#inside")
+        self.assertEqual(self.read_value(content, "DOUBLE_QUOTED_COMMENT"), "sk_test_example")
+        self.assertEqual(self.read_value(content, "DOUBLE_SPACED"), "  spaced  ")
+
+    def test_single_quoted_values_preserve_hashes_and_strip_trailing_comments(self):
+        content = (
+            "SINGLE_HASH='sk_test_#inside'\n"
+            "SINGLE_TRAILING='sk_test_#inside' # local development key\n"
+            "SINGLE_QUOTED_COMMENT='sk_test_example' # 'quoted comment'\n"
+            "SINGLE_SPACED='  spaced  ' # trailing comment\n"
+        )
+
+        self.assertEqual(self.read_value(content, "SINGLE_HASH"), "sk_test_#inside")
+        self.assertEqual(self.read_value(content, "SINGLE_TRAILING"), "sk_test_#inside")
+        self.assertEqual(self.read_value(content, "SINGLE_QUOTED_COMMENT"), "sk_test_example")
+        self.assertEqual(self.read_value(content, "SINGLE_SPACED"), "  spaced  ")
+
+    def test_export_prefix_and_crlf_line_endings_are_parsed(self):
+        content = "export CLERK_SECRET_KEY=sk_test_exported # local key\r\n"
+
+        self.assertEqual(self.read_value(content, "CLERK_SECRET_KEY"), "sk_test_exported")
+
+
 if __name__ == "__main__":
     unittest.main()
