@@ -154,7 +154,7 @@ function RetainedRequestDiscussion({
         </div>
       ) : (
         <EmptyState
-          description="Open one to ask a question or leave review notes."
+          description={canStartDiscussion ? 'Open one to ask a question or leave review notes.' : undefined}
           icon={<MessageSquare />}
           title="No discussions yet"
         />

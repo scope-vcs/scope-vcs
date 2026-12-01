@@ -36,7 +36,8 @@ export function RequestDetailHeader({
   params: RepoParams
   stateActions: ReactNode
 }) {
-  const publicNote = request.permissions.can_read_change ? requestPublicChecksNote(checks) : null
+  const closed = request.closed_at_unix !== null
+  const publicNote = request.permissions.can_read_change && !closed ? requestPublicChecksNote(checks) : null
 
   return (
     <header className="request-detail-header px-(--app-inset) pb-2 pt-3 min-[701px]:pt-6">
@@ -51,7 +52,18 @@ export function RequestDetailHeader({
             <span className="text-[17px] font-semibold leading-6 tracking-[-0.012em]">
               {requestMergeabilityLabel(request)}
             </span>
-            {request.merged_at_unix !== null
+            {request.closed_at_unix !== null ? (
+              <span className={`${DETAIL_CLASS} min-w-0 [overflow-wrap:anywhere]`}>
+                {closer ? <>by <span className="text-foreground">{closer.handle}</span>{' '}</> : null}
+                <RelativeTimestamp value={request.closed_at_unix} />
+                {links.close_named ? (
+                  <>
+                    , {request.close_reason === 'duplicate' ? REQUEST_LINK_WORDS.duplicateOf : REQUEST_LINK_WORDS.fixedBy}{' '}
+                    <LinkedRequestLink params={params} request={links.close_named} />
+                  </>
+                ) : request.close_reason ? `, ${requestCloseReasonLabel(request.close_reason)}` : null}
+              </span>
+            ) : request.merged_at_unix !== null
               ? <RelativeTimestamp className={DETAIL_CLASS} value={request.merged_at_unix} />
               : request.mergeability.status === 'ChecksFailed'
                 ? <FailedCheckLink checks={checks} params={params} />
@@ -60,18 +72,6 @@ export function RequestDetailHeader({
         </p>
         <div className="request-detail-header-actions">{stateActions}</div>
       </div>
-      {request.closed_at_unix !== null ? (
-        <p className={`${DETAIL_CLASS} [overflow-wrap:anywhere] first-letter:uppercase`}>
-          {closer ? <>by <span className="text-foreground">{closer.handle}</span>{' '}</> : null}
-          <RelativeTimestamp value={request.closed_at_unix} />
-          {links.close_named ? (
-            <>
-              , {request.close_reason === 'duplicate' ? REQUEST_LINK_WORDS.duplicateOf : REQUEST_LINK_WORDS.fixedBy}{' '}
-              <LinkedRequestLink params={params} request={links.close_named} />
-            </>
-          ) : request.close_reason ? `, ${requestCloseReasonLabel(request.close_reason)}` : null}
-        </p>
-      ) : null}
       <div className="request-detail-header-facts mt-2">
         <div className="request-detail-header-meta min-w-0 text-xs leading-5 text-muted-foreground">
           {request.ask ? (
@@ -94,10 +94,12 @@ export function RequestDetailHeader({
             <span className="flex flex-wrap items-baseline gap-x-1.5">
               <span className="font-medium text-foreground">{actorHandle(author)}</span>
               {authorRecord ? <RequestAuthorRecordSummary handle={actorHandle(author)} summary={authorRecordSummary(authorRecord)} /> : null}
-              <span>opened</span>
-              <RelativeTimestamp
-                value={request.submitted_at_unix ?? request.created_at_unix}
-              />
+              {closed ? null : (
+                <>
+                  <span>opened</span>
+                  <RelativeTimestamp value={request.submitted_at_unix ?? request.created_at_unix} />
+                </>
+              )}
               {claimer ? (
                 <>
                   <span aria-hidden="true">·</span>
@@ -113,7 +115,7 @@ export function RequestDetailHeader({
               <LinkedRequestLink className="request-detail-header-branch truncate" params={params} request={resolved} />
             </span>
           ))}
-          {request.branch_name ? (
+          {request.branch_name && !closed ? (
             <span className="request-detail-header-branch truncate font-mono" title={request.branch_name}>{request.branch_name}</span>
           ) : null}
           {publicNote ? <PublicChecksLabel note={publicNote} /> : null}
