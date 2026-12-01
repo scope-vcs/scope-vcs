@@ -64,12 +64,6 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
         ) : null}
         <DetailsRow label="View">{requestViewLabel(request, views)}</DetailsRow>
         <DetailsRow label="Submitted"><AbsoluteTimestamp value={request.submitted_at_unix} /></DetailsRow>
-        {request.closed_at_unix !== null && (
-          <DetailsRow label="Closed"><AbsoluteTimestamp value={request.closed_at_unix} /></DetailsRow>
-        )}
-        {request.merged_at_unix !== null && (
-          <DetailsRow label="Merged"><AbsoluteTimestamp value={request.merged_at_unix} /></DetailsRow>
-        )}
       </DetailsGroup>
 
       {requestShowsInvitees(request, views) ? (

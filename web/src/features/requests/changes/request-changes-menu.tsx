@@ -14,26 +14,19 @@ import { useCachedResource } from '@/lib/use-cached-resource'
 import { Link } from '@tanstack/react-router'
 import { ChevronDown, GitCommit, Search } from 'lucide-react'
 import { type ReactElement, useMemo, useState } from 'react'
-import { requestActivityResource } from '../detail/request-activity-resource'
+import { requestActivityResource, type RequestActivitySource } from '../detail/request-activity-resource'
 import { REQUEST_ACTIVITY_PAGE_SIZE } from '../discussion/request-discussion-api'
-import type { RequestActivityPage } from '../discussion/request-discussion-types'
 import { requestRevisionPushes, searchRequestRevisionPushes } from './request-revision-pushes'
 import { actorHandle } from '../detail/request-actor'
 
 type RequestRouteParams = { owner: string; repo: string; requestId: string }
-
-type ActivitySource = {
-  identity: string | null
-  load: (signal: AbortSignal) => Promise<RequestActivityPage>
-  version: string
-}
 
 export function RequestChangesMenu({
   activity,
   diffStat,
   params,
 }: {
-  activity: ActivitySource
+  activity: RequestActivitySource
   diffStat: RequestDiffStatResponse | null
   params: RequestRouteParams
 }) {
@@ -99,7 +92,7 @@ function RequestChangesMenuPanel({
   onNavigate,
   params,
 }: {
-  activity: ActivitySource
+  activity: RequestActivitySource
   changes: DiffStat | null
   onNavigate: () => void
   params: RequestRouteParams

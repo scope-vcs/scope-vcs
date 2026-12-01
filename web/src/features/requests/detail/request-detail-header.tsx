@@ -23,6 +23,7 @@ const DETAIL_CLASS = 'text-sm leading-6 text-muted-foreground'
 
 export function RequestDetailHeader({
   actions,
+  activity,
   backLink,
   checks,
   detail: { asker, author, author_record: authorRecord, claimer, closer, links, request },
@@ -30,6 +31,7 @@ export function RequestDetailHeader({
   stateActions,
 }: {
   actions: ReactNode
+  activity: ReactNode
   backLink: ReactNode
   checks: RequestChecksResponse
   detail: RequestDetailResponse
@@ -46,9 +48,9 @@ export function RequestDetailHeader({
         {request.title}
       </h1>
       <div className="request-detail-header-state mt-4">
-        <p className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <RequestStateMark mark={requestStateMark(request)} />
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
             <span className="text-[17px] font-semibold leading-6 tracking-[-0.012em]">
               {requestMergeabilityLabel(request)}
             </span>
@@ -68,8 +70,9 @@ export function RequestDetailHeader({
               : request.mergeability.status === 'ChecksFailed'
                 ? <FailedCheckLink checks={checks} params={params} />
                 : null}
-          </span>
-        </p>
+            {activity}
+          </div>
+        </div>
         <div className="request-detail-header-actions">{stateActions}</div>
       </div>
       <div className="request-detail-header-facts mt-2">

@@ -6,7 +6,7 @@ import { visualBaseline } from '../support/visual-baseline.mjs'
 const compareScreenshot = visualBaseline('request-header')
 
 test('request header keeps its state, facts, actions, and checks aligned across container widths', async (t) => {
-  const { base, browser, errors, page } = await openFixture(t, 'request-header', { tailwind: true })
+  const { base, browser, errors, page } = await openFixture(t, 'request-header', { page: { timezoneId: 'UTC' }, tailwind: true })
   await page.clock.setFixedTime(new Date('2026-11-06T12:00:00Z'))
   await page.goto(base, { waitUntil: 'domcontentloaded' })
   await page.evaluate(async () => {
@@ -108,6 +108,44 @@ test('request header keeps its state, facts, actions, and checks aligned across 
     await page.getByRole('dialog', { name: 'More request actions' }).getByRole('link', { name: 'Browse code', exact: true }).getAttribute('href'),
     '/adamblumoff/scope-vcs/code?request=request',
   )
+  await page.keyboard.press('Escape')
+
+  const historyTrigger = header.getByRole('button', { name: 'History', exact: true })
+  await historyTrigger.click()
+  const history = page.getByRole('dialog', { name: 'Request history' })
+  const events = history.getByRole('list', { name: 'Request events, newest first' })
+  await events.getByText('Auto-merge enabled', { exact: true }).waitFor()
+  assert.equal(await events.evaluate((element) => element === document.activeElement), true, 'opening History focuses its events')
+  const order = await events.innerText()
+  assert(
+    order.indexOf('Auto-merge enabled') < order.indexOf('Revision pushed') &&
+      order.indexOf('Revision pushed') < order.indexOf('Submitted'),
+    'history lists events newest first',
+  )
+  assert.equal(
+    await history.getByRole('link', { name: /^Revision pushed/ }).getAttribute('href'),
+    '/adamblumoff/scope-vcs/requests/request/changes?revision=event-pushed&comparison=push',
+  )
+  await compareScreenshot(history, 'history')
+  await page.keyboard.press('Escape')
+  assert.equal(await history.count(), 0)
+  assert.equal(await historyTrigger.evaluate((element) => element === document.activeElement), true)
+  await page.evaluate(() => window.failNextHistoryRefresh())
+  await historyTrigger.click()
+  const historyFailure = history.getByRole('alert')
+  await historyFailure.getByText('History refresh failed.', { exact: true }).waitFor()
+  await events.getByText('Auto-merge enabled', { exact: true }).waitFor()
+  await historyFailure.getByRole('button', { name: 'Retry', exact: true }).click()
+  await events.getByText('Discussion resolved', { exact: true }).waitFor()
+  assert.equal(await historyFailure.count(), 0)
+  assert.equal(await events.evaluate((element) => element === document.activeElement), true, 'Retry keeps focus in History')
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 390, height: 700 })
+  await historyTrigger.click()
+  const historyBox = await history.boundingBox()
+  assert(historyBox.x >= 0 && historyBox.x + historyBox.width <= 390, 'History stays within the phone viewport')
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 1280, height: 700 })
 
   const phone = await browser.newPage({ hasTouch: true, viewport: { width: 320, height: 700 } })
   await phone.goto(base, { waitUntil: 'domcontentloaded' })
