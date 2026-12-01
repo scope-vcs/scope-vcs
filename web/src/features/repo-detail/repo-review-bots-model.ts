@@ -1,19 +1,18 @@
-import type { GitHubReviewBotResponse, GitHubUnlistedReviewBotResponse } from '@/api/types.generated'
+import type {
+  GitHubConnectionResponse,
+  GitHubReviewBotResponse,
+  GitHubUnlistedReviewBotResponse,
+} from '../../api/types.generated'
+import { REVIEW_REQUEST_COMMENT_MAX_CHARS } from '../../api/github-inputs'
 
 const REVIEW_BOTS_LIMIT = 20
 const LOGIN_MAX_CHARS = 39
 const BOT_SUFFIX = '[bot]'
 
+export const REVIEW_REQUEST_COMMENT_HINT = `Keep it to ${REVIEW_REQUEST_COMMENT_MAX_CHARS} characters.`
+
 export function reviewBotLogins(text: string) {
   return text.split(/[\s,]+/).filter((login) => login.length > 0)
-}
-
-export function reviewBotsText(bots: GitHubReviewBotResponse[]) {
-  return bots.map((bot) => bot.login).join('\n')
-}
-
-export function sameReviewBots(logins: string[], bots: GitHubReviewBotResponse[]) {
-  return logins.length === bots.length && logins.every((login, index) => login === bots[index]?.login)
 }
 
 export function reviewBotsProblem(logins: string[]) {
@@ -42,9 +41,19 @@ export function reviewBotsProblem(logins: string[]) {
   return null
 }
 
-export function reviewBotsFromText(text: string, saved: GitHubReviewBotResponse[]): GitHubReviewBotResponse[] {
-  const required = new Set(saved.filter((bot) => bot.required).map((bot) => bot.login.toLowerCase()))
-  return reviewBotLogins(text).map((login) => ({ login, required: required.has(login.toLowerCase()) }))
+export function reviewBotsWithAdded(
+  bots: GitHubReviewBotResponse[],
+  text: string,
+): { bots: GitHubReviewBotResponse[]; problem: null } | { bots: null; problem: string | null } {
+  const added = reviewBotLogins(text)
+  if (added.length === 0) return { bots: null, problem: null }
+  const next = [...bots, ...added.map((login) => ({ login, required: false }))]
+  const problem = reviewBotsProblem(next.map((bot) => bot.login))
+  return problem ? { bots: null, problem } : { bots: next, problem: null }
+}
+
+export function withoutReviewBot(bots: GitHubReviewBotResponse[], login: string): GitHubReviewBotResponse[] {
+  return bots.filter((bot) => bot.login !== login)
 }
 
 export function withReviewBotRequired(
@@ -63,15 +72,25 @@ export function withListedReviewBot(bots: GitHubReviewBotResponse[], login: stri
   return [...bots, { login, required: false }]
 }
 
-export function draftWithReviewBot(draft: string, login: string) {
-  const key = login.toLowerCase()
-  if (reviewBotLogins(draft).some((drafted) => drafted.toLowerCase() === key)) return draft
-  const kept = draft.trimEnd()
-  return kept ? `${kept}\n${login}` : login
-}
-
 export function skippedReviewsText(bot: GitHubUnlistedReviewBotResponse) {
   const reviews = bot.review_count === 1 ? '1 review' : `${bot.review_count} reviews`
   const pulls = bot.pull_request_count === 1 ? '1 pull request' : `${bot.pull_request_count} pull requests`
   return `Skipped ${reviews} on ${pulls}`
+}
+
+export function reviewRequestCommentDraft(draft: string, saved: string | null) {
+  const text = draft.trim()
+  return {
+    tooLong: Array.from(text).length > REVIEW_REQUEST_COMMENT_MAX_CHARS,
+    changed: text !== (saved ?? ''),
+  }
+}
+
+export function reviewBotsSummary(github: GitHubConnectionResponse) {
+  const bots = github.review_bots.length
+  return {
+    pullRequests: github.connection?.open_review_bot_pull_requests === true,
+    bots: bots === 1 ? '1 bot' : `${bots} bots`,
+    skipped: github.unlisted_review_bots.length,
+  }
 }

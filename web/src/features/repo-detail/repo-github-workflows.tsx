@@ -2,16 +2,26 @@ import type { GitHubChecksResponse, GitHubWorkflowSummaryResponse } from '@/api/
 import { CopyableCodeBlock } from '@/components/copyable-code-block'
 import { NavigationSearch } from '@/components/navigation-search'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog'
 import { TextSkeleton } from '@/components/ui/text-skeleton'
 import type { CachedResource } from '@/lib/use-cached-resource'
 import { CircleCheck, ChevronRight, CircleHelp, ExternalLink, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
+import { CiLedgerRow, CiPill } from './repo-ci-ledger'
 import {
   GITHUB_TRIGGER_SNIPPET,
   githubWorkflowsView,
   searchWorkflows,
   workflowFileUrl,
   type GitHubWorkflowGroup,
+  type GitHubWorkflowsView,
 } from './repo-github-checks-model'
 
 const VERDICT_DISPLAY = {
@@ -27,32 +37,71 @@ export function RepoGitHubWorkflows({
   checks: CachedResource<GitHubChecksResponse>
   repositoryUrl: string
 }) {
-  const [query, setQuery] = useState('')
   const view = checks.value && githubWorkflowsView(checks.value)
-  const matches = view && query.trim() ? searchWorkflows(view.groups, query) : null
   return (
-    <div className="space-y-2 border-t border-border pt-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="leading-5">Run workflows on requests</div>
-        {view && (
-          <Button disabled={checks.refreshing} onClick={checks.retry} size="sm" type="button" variant="secondary">
-            <RefreshCw className={checks.refreshing ? 'size-3.5 animate-spin' : 'size-3.5'} />
-            <span>Check GitHub again</span>
-          </Button>
-        )}
-      </div>
-      {checks.status === 'loading' && <TextSkeleton length="long" />}
-      {checks.status === 'failed' && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="min-w-0 flex-1 leading-5 text-danger-strong" role="alert">{checks.error}</p>
-          <Button onClick={checks.retry} size="sm" type="button" variant="secondary">Try again</Button>
-        </div>
+    <CiLedgerRow
+      action={(
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button disabled={!view} size="sm" type="button" variant="secondary">Inspect</Button>
+          </DialogTrigger>
+          {view && (
+            <DialogContent>
+              <WorkflowsDialogBody checks={checks} repositoryUrl={repositoryUrl} view={view} />
+            </DialogContent>
+          )}
+        </Dialog>
       )}
-      {view && (
+      label="Workflows"
+      value={checks.status === 'failed' ? (
         <>
-          <p aria-live="polite" className="leading-5 text-muted-foreground">{view.summary}</p>
-          {view.groups.length === 0 ? <CopyableCodeBlock copyLabel="Copy trigger" value={GITHUB_TRIGGER_SNIPPET} /> : (
-            <>
+          <span className="text-danger-strong" role="alert">{checks.error}</span>
+          <Button className="h-6 px-2" onClick={checks.retry} size="sm" type="button" variant="ghost">Try again</Button>
+        </>
+      ) : view ? (
+        <>
+          {view.counts.total === 0
+            ? <CiPill variant="warning">No workflows</CiPill>
+            : <CiPill variant={view.counts.run > 0 ? 'success' : 'neutral'}>{view.counts.run} / {view.counts.total} run</CiPill>}
+          {view.counts.skipped > 0 && <CiPill variant="warning">{view.counts.skipped} skipped</CiPill>}
+        </>
+      ) : <TextSkeleton length="short" />}
+    />
+  )
+}
+
+function WorkflowsDialogBody({
+  checks,
+  repositoryUrl,
+  view,
+}: {
+  checks: CachedResource<GitHubChecksResponse>
+  repositoryUrl: string
+  view: GitHubWorkflowsView
+}) {
+  const [query, setQuery] = useState('')
+  const matches = query.trim() ? searchWorkflows(view.groups, query) : null
+  const checkAgain = (
+    <Button disabled={checks.refreshing} onClick={checks.retry} size="sm" type="button" variant="secondary">
+      <RefreshCw className={checks.refreshing ? 'size-3.5 animate-spin' : 'size-3.5'} />
+      <span>Check GitHub again</span>
+    </Button>
+  )
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>Workflows on requests</DialogTitle>
+        <DialogDescription aria-live="polite">{view.summary}</DialogDescription>
+      </DialogHeader>
+      {view.groups.length === 0 ? (
+        <>
+          <CopyableCodeBlock copyLabel="Copy trigger" value={GITHUB_TRIGGER_SNIPPET} />
+          <div>{checkAgain}</div>
+        </>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-40 flex-1">
               <NavigationSearch
                 clearLabel="Clear workflow search"
                 label="Find a workflow"
@@ -61,42 +110,43 @@ export function RepoGitHubWorkflows({
                 shortcut={false}
                 value={query}
               />
-              {matches && (
-                <div>
-                  <p aria-live="polite" className="leading-5 text-muted-foreground">
-                    {matches.length === 0
-                      ? `No workflow on main matches “${query.trim()}”.`
-                      : `${matches.length} of ${checks.value.workflows.length} workflows`}
-                  </p>
-                  <ul aria-label="Matching workflows">
-                    {matches.map((workflow) => (
-                      <WorkflowRow key={workflow.path} repositoryUrl={repositoryUrl} showVerdict workflow={workflow} />
-                    ))}
-                  </ul>
-                </div>
-              )}
-              <div className="divide-y divide-border border-y border-border" hidden={matches !== null}>
-                {view.groups.map((group) => (
-                  <WorkflowGroup group={group} key={`${group.verdict}:${group.reason}`} repositoryUrl={repositoryUrl} />
+            </div>
+            {checkAgain}
+          </div>
+          {matches && (
+            <div>
+              <p aria-live="polite" className="leading-5 text-muted-foreground">
+                {matches.length === 0
+                  ? `No workflow on main matches “${query.trim()}”.`
+                  : `${matches.length} of ${view.counts.total} workflows`}
+              </p>
+              <ul aria-label="Matching workflows">
+                {matches.map((workflow) => (
+                  <WorkflowRow key={workflow.path} repositoryUrl={repositoryUrl} showVerdict workflow={workflow} />
                 ))}
-              </div>
-            </>
+              </ul>
+            </div>
           )}
-          {view.runtimeNamed.length > 0 && (
-            <p className="leading-5 text-muted-foreground">
-              Some jobs set their result names while they run, so those names appear once they report on main:
-              {' '}{view.runtimeNamed.join('; ')}.
-            </p>
-          )}
-          {checks.error && (
-            <p className="leading-5 text-danger-strong" role="alert">
-              {checks.error}{' '}
-              <button className="underline" onClick={checks.retry} type="button">Try again</button>
-            </p>
-          )}
+          <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-background" hidden={matches !== null}>
+            {view.groups.map((group) => (
+              <WorkflowGroup group={group} key={`${group.verdict}:${group.reason}`} repositoryUrl={repositoryUrl} />
+            ))}
+          </div>
         </>
       )}
-    </div>
+      {view.runtimeNamed.length > 0 && (
+        <p className="leading-5 text-muted-foreground">
+          Some jobs set their result names while they run, so those names appear once they report on main:
+          {' '}{view.runtimeNamed.join('; ')}.
+        </p>
+      )}
+      {checks.error && (
+        <p className="leading-5 text-danger-strong" role="alert">
+          {checks.error}{' '}
+          <button className="underline" onClick={checks.retry} type="button">Try again</button>
+        </p>
+      )}
+    </>
   )
 }
 
@@ -107,7 +157,7 @@ function WorkflowGroup({ group, repositoryUrl }: { group: GitHubWorkflowGroup; r
     <div>
       <button
         aria-expanded={open}
-        className="grid w-full grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-2 px-1 py-2 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring"
+        className="grid w-full grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         onClick={() => setOpen(!open)}
         type="button"
       >
@@ -124,7 +174,7 @@ function WorkflowGroup({ group, repositoryUrl }: { group: GitHubWorkflowGroup; r
         </span>
       </button>
       {open && (
-        <div className="space-y-2 pb-3 pl-1 sm:pl-12">
+        <div className="space-y-2 border-t border-border px-3 pt-2 pb-3">
           {group.verdict === 'no' && <CopyableCodeBlock copyLabel="Copy trigger" value={GITHUB_TRIGGER_SNIPPET} />}
           <ul aria-label={title}>
             {group.workflows.map((workflow) => (

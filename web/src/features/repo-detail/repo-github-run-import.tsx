@@ -33,9 +33,9 @@ export function RepoGitHubRunImport({
     && pending === null
 
   return (
-    <div className="space-y-2 border-t border-border pt-3">
+    <div className="space-y-2 py-4 first:pt-0 last:pb-0">
       <div>
-        <div className="leading-5">Import recent runs</div>
+        <div className="font-medium leading-5">Import recent runs</div>
         <p className="leading-5 text-muted-foreground">
           When this repository connects, Scope reads this many of GitHub’s most recent workflow
           runs for the Runs page. 0 imports none.

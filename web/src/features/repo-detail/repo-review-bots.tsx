@@ -1,189 +1,291 @@
 import type {
   GitHubConnectionResponse,
   GitHubReviewBotRequest,
-  GitHubReviewBotResponse,
 } from '@/api/types.generated'
-import { PageErrorAlert } from '@/components/page-error-alert'
 import { RelativeTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
-import { resourceErrorMessage } from '@/lib/use-cached-resource'
-import { cn } from '@/lib/utils'
-import { useState } from 'react'
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import { LoaderCircle, Plus, X } from 'lucide-react'
+import { useId, useState } from 'react'
+import { CiLedgerRow, CiPill } from './repo-ci-ledger'
+import {
+  REVIEW_REQUEST_COMMENT_HINT,
   canListReviewBot,
-  draftWithReviewBot,
   reviewBotLogins,
-  reviewBotsFromText,
-  reviewBotsProblem,
-  reviewBotsText,
-  sameReviewBots,
+  reviewBotsSummary,
+  reviewBotsWithAdded,
+  reviewRequestCommentDraft,
   skippedReviewsText,
   withListedReviewBot,
   withReviewBotRequired,
+  withoutReviewBot,
 } from './repo-review-bots-model'
+import { useSettingsAction } from './use-settings-action'
 
-function sameSaved(saved: GitHubReviewBotResponse[] | null, bots: GitHubReviewBotResponse[]) {
-  return saved !== null && sameReviewBots(saved.map((bot) => bot.login), bots)
+type ReviewBotsActions = {
+  saveBots: (bots: GitHubReviewBotRequest[]) => Promise<GitHubConnectionResponse>
+  saveComment: (comment: string) => Promise<unknown>
+  setPullRequests: (enabled: boolean) => Promise<unknown>
 }
 
-export function RepoReviewBots({
+export function RepoReviewBots({ github, ...actions }: ReviewBotsActions & { github: GitHubConnectionResponse }) {
+  const summary = reviewBotsSummary(github)
+  return (
+    <CiLedgerRow
+      action={(
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button size="sm" type="button" variant="secondary">Configure</Button>
+          </DialogTrigger>
+          <DialogContent>
+            <ReviewBotsEditor github={github} {...actions} />
+          </DialogContent>
+        </Dialog>
+      )}
+      label="Review bots"
+      value={(
+        <>
+          <CiPill variant={summary.pullRequests ? 'success' : 'neutral'}>
+            {summary.pullRequests ? 'PRs on' : 'PRs off'}
+          </CiPill>
+          <span>{summary.bots}</span>
+          {summary.skipped > 0 && <CiPill variant="warning">{summary.skipped} skipped</CiPill>}
+        </>
+      )}
+    />
+  )
+}
+
+function ReviewBotsEditor({
   github,
-  save,
-}: {
-  github: GitHubConnectionResponse
-  save: (bots: GitHubReviewBotRequest[]) => Promise<GitHubConnectionResponse>
-}) {
-  const bots = github.review_bots
-  const [draft, setDraft] = useState(() => reviewBotsText(bots))
-  const [source, setSource] = useState(bots)
-  const [pending, setPending] = useState(false)
-  const [saved, setSaved] = useState<GitHubReviewBotResponse[] | null>(null)
+  saveBots,
+  saveComment,
+  setPullRequests,
+}: ReviewBotsActions & { github: GitHubConnectionResponse }) {
+  const { act, errorAlert, pending } = useSettingsAction<'toggle' | 'comment' | 'bots'>()
+  const [addDraft, setAddDraft] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const logins = reviewBotLogins(draft)
-  const dirty = !sameReviewBots(logins, bots)
+  const switchId = useId()
+  const addId = useId()
+  const problemId = useId()
+  const bots = github.review_bots
+  const enabled = github.connection?.open_review_bot_pull_requests === true
+  const canAdd = canListReviewBot(bots)
+  const hasDraftLogins = reviewBotLogins(addDraft).length > 0
+  const busy = pending !== null
 
-  if (bots !== source) {
-    if (sameReviewBots(reviewBotLogins(draft), source)) setDraft(reviewBotsText(bots))
-    setSource(bots)
-  }
+  const updateBots = (next: GitHubReviewBotRequest[], after?: () => void) =>
+    act('bots', 'Review bots were not saved', async () => {
+      await saveBots(next)
+      after?.()
+    })
 
-  async function saveLogins() {
-    const found = reviewBotsProblem(logins)
-    setProblem(found)
-    if (!found) await update(reviewBotsFromText(draft, bots), false)
-  }
-
-  async function listBot(login: string) {
-    if (dirty) setDraft(draftWithReviewBot(draft, login))
-    await update(withListedReviewBot(bots, login), dirty)
-  }
-
-  async function update(next: GitHubReviewBotRequest[], keepsDraft: boolean) {
-    setError(null)
-    setPending(true)
-    try {
-      const result = await save(next)
-      if (!keepsDraft) setDraft(reviewBotsText(result.review_bots))
-      setSource(result.review_bots)
-      setSaved(result.review_bots)
-    } catch (cause) {
-      setError(resourceErrorMessage(cause, 'Try again.'))
-    } finally {
-      setPending(false)
-    }
+  function addBots() {
+    const result = reviewBotsWithAdded(bots, addDraft)
+    setProblem(result.problem)
+    if (result.bots) void updateBots(result.bots, () => setAddDraft(''))
   }
 
   return (
-    <div className="space-y-2 border-t border-border pt-3">
-      <div>
-        <label className="block leading-5 font-medium" htmlFor="github-review-bots">Review bots</label>
-        <p className="leading-5 text-muted-foreground" id="github-review-bots-description">
-          Scope imports GitHub reviews from these bots and from GitHub users who can write to the repository. A required bot must finish reviewing the latest commit before a request merges.
-        </p>
-      </div>
-      <form
-        className="space-y-2"
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (dirty && !pending) void saveLogins()
-        }}
-      >
-        <textarea
-          aria-describedby={problem ? 'github-review-bots-problem' : 'github-review-bots-description'}
-          aria-invalid={problem ? true : undefined}
-          className={cn(
-            'block min-h-20 w-full resize-y rounded-lg border border-input bg-secondary px-3 py-2 font-mono text-[13px] leading-5 shadow-[var(--shadow-card)]',
-            'placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
-            'disabled:cursor-not-allowed disabled:bg-muted disabled:opacity-50 aria-invalid:border-destructive',
-          )}
-          disabled={pending}
-          id="github-review-bots"
-          onChange={(event) => {
-            setDraft(event.target.value)
-            setProblem(null)
-            setError(null)
-          }}
-          placeholder={'greptile-apps[bot]\nchatgpt-codex-connector[bot]'}
-          rows={Math.min(Math.max(logins.length + 1, 3), 8)}
-          spellCheck={false}
-          value={draft}
-        />
-        {problem ? (
-          <p className="leading-5 text-destructive" id="github-review-bots-problem" role="alert">
-            {problem}
-          </p>
-        ) : null}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p aria-live="polite" className="leading-5 text-muted-foreground">
-            {sameSaved(saved, bots) && !dirty ? 'Review bots saved.' : null}
-          </p>
-          <Button disabled={!dirty || pending} size="sm" type="submit">
-            {pending ? 'Saving…' : 'Save review bots'}
-          </Button>
+    <>
+      <DialogHeader>
+        <DialogTitle>Review bots</DialogTitle>
+        <DialogDescription>
+          Scope imports GitHub reviews from these bots and from GitHub users who can write to the
+          repository. A required bot must finish reviewing the latest commit before a request merges.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="divide-y divide-border">
+        <div className="flex items-start justify-between gap-3 pb-4">
+          <div className="min-w-0">
+            <label className="font-medium leading-5" htmlFor={switchId}>Open pull requests for review bots</label>
+            <p className="leading-5 text-muted-foreground">
+              Scope opens a GitHub pull request for each submitted full-view request so review bots on
+              GitHub review it, and closes it when the request ends.
+            </p>
+          </div>
+          <Switch
+            checked={enabled}
+            disabled={busy}
+            id={switchId}
+            onCheckedChange={(checked) =>
+              void act('toggle', 'The setting was not saved', () => setPullRequests(checked))}
+          />
         </div>
-      </form>
-      {bots.length ? (
-        <div>
-          <p className="leading-5 text-muted-foreground" id="github-review-bots-required">Required to merge</p>
-          {github.connection?.open_review_bot_pull_requests ? null : (
+        <ReviewRequestComment
+          busy={busy}
+          key={github.connection?.review_request_comment ?? ''}
+          pending={pending === 'comment'}
+          save={(comment) => void act('comment', 'The comment was not saved', () => saveComment(comment))}
+          saved={github.connection?.review_request_comment ?? null}
+        />
+        <div className="grid gap-2 py-4">
+          <div className="font-medium leading-5" id={`${addId}-listed`}>Listed bots</div>
+          {!enabled && (
             <p className="leading-5 text-muted-foreground">
               Required bots hold merges only while Open pull requests for review bots is on.
             </p>
           )}
-          <ul aria-labelledby="github-review-bots-required" className="divide-y divide-border">
-            {bots.map((bot) => (
-              <li key={bot.login}>
-                <label className="flex min-h-9 cursor-pointer items-center gap-3 py-1.5">
-                  <input
-                    checked={bot.required}
-                    className="size-4 shrink-0 accent-primary"
-                    disabled={pending}
-                    onChange={(event) => void update(withReviewBotRequired(bots, bot.login, event.target.checked), dirty)}
-                    type="checkbox"
-                  />
-                  <span className="min-w-0 break-words font-mono text-[13px] [overflow-wrap:anywhere]">{bot.login}</span>
-                </label>
-              </li>
-            ))}
-          </ul>
+          {bots.length ? (
+            <ul aria-labelledby={`${addId}-listed`} className="divide-y divide-border rounded-lg border border-border bg-background">
+              {bots.map((bot) => (
+                <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 pr-1.5 pl-3" key={bot.login}>
+                  <span className="min-w-0 flex-1 break-words font-mono text-[13px] leading-5 [overflow-wrap:anywhere]">{bot.login}</span>
+                  <label className="flex min-h-8 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                    <input
+                      aria-label={`Require ${bot.login}`}
+                      checked={bot.required}
+                      className="size-4 shrink-0 accent-primary"
+                      disabled={busy}
+                      onChange={(event) => void updateBots(withReviewBotRequired(bots, bot.login, event.target.checked))}
+                      type="checkbox"
+                    />
+                    <span aria-hidden="true">Required</span>
+                  </label>
+                  <Button
+                    aria-label={`Remove ${bot.login}`}
+                    disabled={busy}
+                    onClick={() => void updateBots(withoutReviewBot(bots, bot.login))}
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="rounded-lg border border-border bg-background px-3 py-2 leading-5 text-muted-foreground">
+              No review bots listed.
+            </p>
+          )}
+          <form
+            className="flex gap-2"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (hasDraftLogins && !busy) addBots()
+            }}
+          >
+            <Input
+              aria-describedby={problem ? problemId : undefined}
+              aria-invalid={problem ? true : undefined}
+              aria-label="Add review bots"
+              className="h-8 min-w-0 font-mono text-[13px] md:text-[13px]"
+              disabled={busy || !canAdd}
+              onChange={(event) => {
+                setAddDraft(event.target.value)
+                setProblem(null)
+              }}
+              placeholder="greptile-apps[bot]"
+              spellCheck={false}
+              value={addDraft}
+            />
+            <Button disabled={busy || !canAdd || !hasDraftLogins} size="sm" type="submit" variant="secondary">
+              {pending === 'bots' ? <LoaderCircle className="size-3.5 animate-spin" /> : <Plus className="size-3.5" />}
+              <span>Add</span>
+            </Button>
+          </form>
+          {problem && (
+            <p className="leading-5 text-destructive" id={problemId} role="alert">{problem}</p>
+          )}
         </div>
-      ) : null}
-      {github.unlisted_review_bots.length ? (
-        <div>
-          <p className="leading-5 text-muted-foreground" id="github-unlisted-review-bots">Not listed</p>
-          <p className="leading-5 text-muted-foreground">
-            These bots reviewed pull requests, and Scope skipped their reviews. Listing a bot imports its reviews on open requests.
-          </p>
-          <ul aria-labelledby="github-unlisted-review-bots" className="divide-y divide-border">
-            {github.unlisted_review_bots.map((bot) => (
-              <li className="flex min-h-9 items-center gap-3 py-1.5" key={bot.login}>
-                <div className="min-w-0 flex-1">
-                  <p className="break-words font-mono text-[13px] leading-5 [overflow-wrap:anywhere]">{bot.login}</p>
-                  <p className="leading-5 text-muted-foreground">
-                    {skippedReviewsText(bot)}, most recently <RelativeTimestamp value={bot.last_skipped_at_unix} />
-                  </p>
-                </div>
-                <Button
-                  aria-label={`List ${bot.login}`}
-                  disabled={pending || !canListReviewBot(bots)}
-                  onClick={() => void listBot(bot.login)}
-                  size="sm"
-                  type="button"
-                  variant="secondary"
-                >
-                  List
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {error && (
-        <PageErrorAlert className="mt-0" title="Review bots were not saved">
-          {error}
-        </PageErrorAlert>
-      )}
-    </div>
+        {github.unlisted_review_bots.length > 0 && (
+          <div className="grid gap-2 pt-4">
+            <div>
+              <div className="font-medium leading-5" id={`${addId}-unlisted`}>Not listed</div>
+              <p className="leading-5 text-muted-foreground">
+                These bots reviewed pull requests, and Scope skipped their reviews. Listing a bot imports
+                its reviews on open requests.
+              </p>
+            </div>
+            <ul aria-labelledby={`${addId}-unlisted`} className="divide-y divide-border rounded-lg border border-border bg-background">
+              {github.unlisted_review_bots.map((bot) => (
+                <li className="flex items-center gap-3 py-1.5 pr-1.5 pl-3" key={bot.login}>
+                  <div className="min-w-0 flex-1">
+                    <p className="break-words font-mono text-[13px] leading-5 [overflow-wrap:anywhere]">{bot.login}</p>
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {skippedReviewsText(bot)}, most recently <RelativeTimestamp value={bot.last_skipped_at_unix} />
+                    </p>
+                  </div>
+                  <Button
+                    aria-label={`List ${bot.login}`}
+                    disabled={busy || !canAdd}
+                    onClick={() => void updateBots(withListedReviewBot(bots, bot.login))}
+                    size="sm"
+                    type="button"
+                    variant="secondary"
+                  >
+                    List
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+      {errorAlert}
+    </>
+  )
+}
+
+function ReviewRequestComment({
+  busy,
+  pending,
+  save,
+  saved,
+}: {
+  busy: boolean
+  pending: boolean
+  save: (comment: string) => void
+  saved: string | null
+}) {
+  const [draft, setDraft] = useState(saved ?? '')
+  const commentId = useId()
+  const hintId = useId()
+  const comment = reviewRequestCommentDraft(draft, saved)
+  const canSave = comment.changed && !comment.tooLong && !busy
+  return (
+    <form
+      className="grid gap-2 py-4"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (canSave) save(draft)
+      }}
+    >
+      <div>
+        <label className="font-medium leading-5" htmlFor={commentId}>Review request comment</label>
+        <p className="leading-5 text-muted-foreground" id={hintId}>
+          Scope posts this on the pull request when it opens it and after each new push; leave it empty
+          to post nothing.
+        </p>
+      </div>
+      <div className="flex gap-2">
+        <Input
+          aria-describedby={hintId}
+          aria-invalid={comment.tooLong}
+          className="h-8 min-w-0 flex-1"
+          disabled={busy}
+          id={commentId}
+          onChange={(event) => setDraft(event.target.value)}
+          placeholder="No comment"
+          value={draft}
+        />
+        <Button disabled={!canSave} size="sm" type="submit" variant="secondary">
+          {pending && <LoaderCircle className="size-3.5 animate-spin" />}
+          <span>Save</span>
+        </Button>
+      </div>
+      {comment.tooLong && <p className="leading-5 text-danger-strong">{REVIEW_REQUEST_COMMENT_HINT}</p>}
+    </form>
   )
 }

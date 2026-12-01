@@ -58,9 +58,10 @@ test('a switch that cannot turn on says why: the viewer may not publish, or the 
   assert.deepEqual(githubMainPublicationView(github({})), {
     enabled: false,
     blockedReason: null,
-    status: null,
+    summary: { commit: null, text: 'Off', failed: false },
     attempt: null,
   })
+  assert.deepEqual(githubMainPublicationView(github({ enabled: true }))?.summary, { commit: null, text: 'On', failed: false })
   const unconfirmed = { public_on_github: true, public_confirmed: false }
   assert.equal(githubMainPublicationView(github({}, {}, false))?.blockedReason, MAIN_PUBLICATION_NOT_ALLOWED)
   assert.equal(githubMainPublicationView(github({}, unconfirmed))?.blockedReason, MAIN_PUBLICATION_UNCONFIRMED)
@@ -69,29 +70,30 @@ test('a switch that cannot turn on says why: the viewer may not publish, or the 
 })
 
 test('a push that will retry shows its last error quietly, and only a push that gave up reads as an error', () => {
-  const latest = (state: 'queued' | 'running' | 'succeeded' | 'failed', error: string | null = null) =>
+  const latest = (state: 'queued' | 'running' | 'succeeded' | 'failed', error: string | null = null, enabled = true) =>
     githubMainPublicationView(
-      github({ enabled: true, latest: { state, commit_oid: COMMIT, error, updated_at_unix: 1_767_225_600 } }),
+      github({ enabled, latest: { state, commit_oid: COMMIT, error, updated_at_unix: 1_767_225_600 } }),
     )
   assert.deepEqual(latest('queued'), {
     enabled: true,
     blockedReason: null,
-    status: 'Publishing main (abcdef0).',
+    summary: { commit: 'abcdef0', text: 'Publishing', failed: false },
     attempt: null,
   })
   for (const state of ['queued', 'running'] as const) {
     assert.deepEqual(latest(state, 'GitHub answered 502'), {
       enabled: true,
       blockedReason: null,
-      status: 'Publishing main (abcdef0). Scope will try again.',
+      summary: { commit: 'abcdef0', text: 'Publishing', failed: false },
       attempt: { text: 'The last attempt failed: GitHub answered 502', failed: false },
     })
   }
-  assert.equal(latest('succeeded')?.status, 'Published main (abcdef0) on Jan 01, 2026, 12:00 AM UTC.')
+  assert.deepEqual(latest('succeeded')?.summary, { commit: 'abcdef0', text: 'Jan 1', failed: false })
+  assert.deepEqual(latest('succeeded', null, false)?.summary, { commit: 'abcdef0', text: 'Jan 1', failed: false })
   assert.deepEqual(latest('failed', 'GitHub main has commits Scope does not have.'), {
     enabled: true,
     blockedReason: null,
-    status: 'Main (abcdef0) was not published.',
+    summary: { commit: 'abcdef0', text: 'Failed', failed: true },
     attempt: { text: 'GitHub main has commits Scope does not have.', failed: true },
   })
 })

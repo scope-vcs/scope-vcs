@@ -29,11 +29,18 @@ test('the CI section describes each connection state', () => {
     kind: 'connected',
     name: 'octo/checks',
     url: 'https://github.com/octo/checks',
+    handle: 'owner',
     detail: 'Connected by @owner on Jan 01, 2026, 12:00 AM UTC.',
   })
-  assert.equal(
-    githubConnectionView({ configured: true, connection: { ...connection, connected_by: null }, required_checks: [], review_bots: [], unlisted_review_bots: [], can_confirm_public: true, can_publish_main: false, run_import_count: 50, run_import: null, issue_import_default_view: null, issue_import: null }).kind,
-    'connected',
+  assert.deepEqual(
+    githubConnectionView({ configured: true, connection: { ...connection, connected_by: null }, required_checks: [], review_bots: [], unlisted_review_bots: [], can_confirm_public: true, can_publish_main: false, run_import_count: 50, run_import: null, issue_import_default_view: null, issue_import: null }),
+    {
+      kind: 'connected',
+      name: 'octo/checks',
+      url: 'https://github.com/octo/checks',
+      handle: null,
+      detail: 'Connected on Jan 01, 2026, 12:00 AM UTC.',
+    },
   )
   assert.deepEqual(
     githubConnectionView({

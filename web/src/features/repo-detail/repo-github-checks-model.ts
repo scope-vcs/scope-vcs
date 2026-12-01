@@ -16,8 +16,9 @@ export type GitHubWorkflowGroup = {
   workflows: GitHubWorkflowSummaryResponse[]
 }
 
-type GitHubWorkflowsView = {
+export type GitHubWorkflowsView = {
   summary: string
+  counts: { run: number; total: number; skipped: number }
   groups: GitHubWorkflowGroup[]
   runtimeNamed: string[]
 }
@@ -36,7 +37,12 @@ export function githubWorkflowsView(checks: GitHubChecksResponse): GitHubWorkflo
   const runtimeNamed = workflows
     .filter((workflow) => workflow.runtime_named_jobs.length > 0)
     .map((workflow) => `${workflow.name} (${workflow.runtime_named_jobs.join(', ')})`)
-  return { groups, runtimeNamed, summary: workflowsSummary(workflows) }
+  const counts = {
+    run: workflows.filter((workflow) => workflow.runs.verdict === 'yes').length,
+    total: workflows.length,
+    skipped: workflows.filter((workflow) => workflow.runs.verdict === 'no').length,
+  }
+  return { counts, groups, runtimeNamed, summary: workflowsSummary(workflows) }
 }
 
 function workflowsSummary(workflows: GitHubWorkflowSummaryResponse[]) {
@@ -61,7 +67,7 @@ export function workflowFileUrl(repositoryUrl: string, path: string) {
   return `${repositoryUrl}/blob/main/${path.split('/').map(encodeURIComponent).join('/')}`
 }
 
-type GitHubCheckStatus = { text: string; tone: 'muted' | 'warning' }
+export type GitHubCheckStatus = { text: string; tone: 'muted' | 'warning' }
 
 export function githubCheckStatus(check: GitHubCatalogCheckResponse | undefined): GitHubCheckStatus {
   if (!check) return { text: 'Not found in workflows or on GitHub', tone: 'warning' }

@@ -8,7 +8,7 @@ import { formatUnixDateUtc } from '../../lib/date-format'
 type GitHubConnectionView =
   | { kind: 'unconfigured' }
   | { kind: 'not_connected' }
-  | { kind: 'connected'; name: string; url: string; detail: string }
+  | { kind: 'connected'; name: string; url: string; handle: string | null; detail: string }
   | { kind: 'disconnected'; name: string; url: string; reason: string }
 
 export function githubConnectionView(github: GitHubConnectionResponse): GitHubConnectionView {
@@ -20,11 +20,13 @@ export function githubConnectionView(github: GitHubConnectionResponse): GitHubCo
   if (connection.disconnected) {
     return { kind: 'disconnected', name, url, reason: disconnectReason(connection.disconnected.reason) }
   }
-  const by = connection.connected_by ? ` by @${connection.connected_by.handle}` : ''
+  const handle = connection.connected_by?.handle ?? null
+  const by = handle ? ` by @${handle}` : ''
   return {
     kind: 'connected',
     name,
     url,
+    handle,
     detail: `Connected${by} on ${formatUnixDateUtc(connection.connected_at_unix)} UTC.`,
   }
 }
