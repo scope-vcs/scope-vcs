@@ -473,7 +473,8 @@ async fn locked_merge_rejects_stale_inputs_without_persisting_content() {
                 .metadata
                 .requests()
                 .mutate_request_for_tests(REQUEST_ID, |request| {
-                    request.head_oid = "ffffffffffffffffffffffffffffffffffffffff".to_string();
+                    request.change.as_mut().unwrap().head_oid =
+                        "ffffffffffffffffffffffffffffffffffffffff".to_string();
                 })
                 .await
                 .unwrap(),

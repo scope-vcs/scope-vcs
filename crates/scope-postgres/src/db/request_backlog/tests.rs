@@ -10,7 +10,7 @@ use scope_domain::{
     repository::access::RepositoryAccess,
     requests::{
         CreateRequestDiscussionInput, CreateRequestDiscussionReplyInput, OpenRequestFromAskInput,
-        RequestAsk,
+        RequestAsk, RequestAskOrigin, RequestResolutionRollup,
     },
 };
 use sea_orm::ConnectionTrait as _;
@@ -48,14 +48,16 @@ async fn seeded() -> MetadataStore {
                     repo_id: "owner/repo".to_string(),
                     title: title.to_string(),
                     ask: RequestAsk {
-                        github_account_id: 7,
-                        github_issue_number,
-                        source_url: format!("https://github.com/owner/repo/issues/{id}"),
+                        number: 0,
+                        origin: RequestAskOrigin::GitHubIssue {
+                            github_account_id: 7,
+                            github_issue_number,
+                            source_url: format!("https://github.com/owner/repo/issues/{id}"),
+                        },
                         text_markdown: text_markdown.to_string(),
                         asked_at_unix,
                     },
                     view: ViewId::public(),
-                    main_oid: "base".to_string(),
                     event_id: format!("event_{id}"),
                     now_unix: 40,
                 },
@@ -72,8 +74,15 @@ async fn seeded() -> MetadataStore {
              UPDATE scope_requests SET audience = 'private' WHERE id = 'req_private';
              UPDATE scope_requests SET closed_at_unix = 40, close_reason = 'duplicate'
                  WHERE id = 'req_closed';
-             UPDATE scope_requests SET pushed_at_unix = 40, submitted_at_unix = 40
-                 WHERE id = 'req_submitted';",
+             UPDATE scope_requests
+                SET name = 'search-flicker', head_oid = 'base', main_ancestor_oid = 'base',
+                    review_base_oid = 'base', base_kind = 'Main', base_version = 1,
+                    stack_status = 'main', stack_depth = 1, author_user_id = 'user_owner',
+                    author_role = 'Owner', pushed_at_unix = 40, submitted_at_unix = 40
+                 WHERE id = 'req_submitted';
+             INSERT INTO scope_request_links
+                 (resolving_request_id, resolved_request_id, created_at_unix)
+                 VALUES ('req_submitted', 'req_export', 41), ('req_1', 'req_export', 41);",
         )
         .await
         .unwrap();
@@ -134,7 +143,7 @@ async fn page(store: &MetadataStore, ask: Ask<'_>) -> RequestBacklogPage {
             viewer: &viewer,
             views: &repo.views,
             request_views: None,
-            search: RequestBacklogSearch::parse(ask.search).as_ref(),
+            search: RequestSearch::parse(ask.search).as_ref(),
             working: ask.working,
             sort: ask.sort,
             after: ask.after.as_ref(),
@@ -165,16 +174,28 @@ async fn the_backlog_query_pages_searches_filters_and_sorts_what_the_viewer_read
         all.rows[2],
         RequestBacklogRow {
             request_id: "req_export".to_string(),
+            handle: "r-2".to_string(),
+            ask_number: 2,
             title: "Export drops the header row".to_string(),
-            github_issue_number: 151,
-            asker_login: "tomasz-k".to_string(),
+            view: ViewId::public(),
+            origin: RequestAskOrigin::GitHubIssue {
+                github_account_id: 7,
+                github_issue_number: 151,
+                source_url: "https://github.com/owner/repo/issues/req_export".to_string(),
+            },
             asked_at_unix: 20,
             worker_user_id: None,
             message_count: 2,
+            resolution: RequestResolutionRollup {
+                total: 1,
+                merged: 0,
+                open: 1,
+            },
         }
     );
     assert_eq!(all.rows[3].worker_user_id.as_deref(), Some("user_owner"));
     assert_eq!(all.users["user_owner"].handle, "owner");
+    assert_eq!(all.github_askers[&7].login, "tomasz-k");
 
     let signed_out = page(
         &store,
@@ -186,6 +207,7 @@ async fn the_backlog_query_pages_searches_filters_and_sorts_what_the_viewer_read
     .await;
     assert_eq!(ids(&signed_out), ["req_limits", "req_export", "req_login"]);
     assert_eq!(signed_out.total, 3);
+    assert_eq!(signed_out.rows[1].resolution, all.rows[2].resolution);
 
     let newest = page(
         &store,
@@ -222,6 +244,10 @@ async fn the_backlog_query_pages_searches_filters_and_sorts_what_the_viewer_read
     for (search, expected) in [
         ("142", vec!["req_export", "req_login"]),
         ("#142", vec!["req_login"]),
+        ("#2", vec!["req_export"]),
+        ("r-2", vec!["req_export"]),
+        ("gh-151", vec!["req_export"]),
+        ("r-151", vec![]),
         ("14", vec!["req_export"]),
         ("SIGN-IN", vec!["req_login"]),
         ("header", vec!["req_export"]),

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct LinkedRequestResponse {
     pub id: String,
-    pub name: String,
+    pub handle: String,
     pub title: String,
     pub author: Option<RequestActorSummaryResponse>,
     pub status: RequestMergeabilityStatus,

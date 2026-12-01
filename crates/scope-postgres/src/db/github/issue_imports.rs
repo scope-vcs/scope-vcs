@@ -9,11 +9,11 @@ use super::super::{
     integer_columns::{i32_to_u32, i64_to_u64, optional_i64_to_u64, u32_to_i32, u64_to_i64},
     locks::acquire_shared_repository_lock,
     repository_access::repository_access,
+    request_asks::next_ask_number,
     request_discussion_actors::save_github_accounts,
     request_discussion_rows::insert_discussion,
     request_rows::{
-        insert_request_event_row, insert_request_row, request_by_github_issue_number,
-        request_by_id, request_by_name,
+        insert_request_event_row, insert_request_row, request_by_github_issue_number, request_by_id,
     },
 };
 use crate::error::PostgresError;
@@ -25,7 +25,7 @@ use scope_domain::{
     repository::RepositoryIncarnation,
     requests::{
         GitHubIssue, GitHubIssueComments, GitHubIssueImportResult, ImportGitHubIssueInput,
-        OpenRequestFromAskFacts, github_issue_request_name, import_github_issue,
+        OpenRequestFromAskFacts, import_github_issue,
     },
     views::ViewId,
 };
@@ -72,7 +72,6 @@ pub struct ImportGitHubIssueCommand {
     pub claim_token: String,
     pub issue: GitHubIssue,
     pub comments: GitHubIssueComments,
-    pub main_oid: String,
     pub request_id: String,
     pub started_event_id: String,
     pub now_unix: u64,
@@ -219,13 +218,6 @@ impl RequestStore {
         let (issue_number, issue_position) = (command.issue.number, command.issue.position());
         let facts = OpenRequestFromAskFacts {
             request_id_exists: request_by_id(&tx, &command.request_id).await?.is_some(),
-            request_name_exists: request_by_name(
-                &tx,
-                repo_id,
-                &github_issue_request_name(issue_number),
-            )
-            .await?
-            .is_some(),
             github_issue_has_request: request_by_github_issue_number(&tx, repo_id, issue_number)
                 .await?
                 .is_some(),
@@ -245,7 +237,7 @@ impl RequestStore {
                 request_id: command.request_id,
                 repo_id: command.repo_id.clone(),
                 view: import.view,
-                main_oid: command.main_oid,
+                ask_number: next_ask_number(&tx, repo_id).await?,
                 started_event_id: command.started_event_id,
                 discussion_ids,
                 now_unix: command.now_unix,

@@ -147,7 +147,7 @@ pub(super) async fn record_github_checks(
             new_base_stack_depth: None,
             request_id: request.id.clone(),
             actor_user_id: test_owner_id(),
-            expected_old_head_oid: Some(request.head_oid.clone()),
+            expected_old_head_oid: Some(request.change().unwrap().head_oid.clone()),
             new_head_oid: head.into(),
             git_facts: scope_domain::requests::RequestRevisionGitFacts {
                 contains_old_head: true,
@@ -842,7 +842,7 @@ async fn a_commit_is_read_every_two_minutes_while_any_request_testing_it_is_pend
         .unwrap()
         .unwrap();
     other.id = "req_shared_commit".into();
-    other.name = "shared-commit".into();
+    other.change_mut().unwrap().branch_name = "shared-commit".into();
     requests
         .insert_request_for_tests(other.clone())
         .await

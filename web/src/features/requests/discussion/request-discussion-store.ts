@@ -77,7 +77,7 @@ export function useRequestDiscussionStore({
   actor: RequestActorSummaryResponse
   cacheKey: string
   params: RequestParams
-  requestHead: string
+  requestHead: string | null
   state: RequestDiscussionState
 }) {
   const { collection, epoch, error, loadingMore } = state
@@ -125,6 +125,7 @@ export function useRequestDiscussionStore({
     }
   }, [epoch, key, read, setError, setLoadingMore, updateCollection])
   useEffect(() => {
+    if (requestHead === null) return
     void syncRequestDiscussionProjections(key, epoch, requestHead, (page) => actions.load({ ...params, ...page }))
   }, [actions, epoch, key, params, requestHead])
 

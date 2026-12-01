@@ -88,6 +88,9 @@ async fn read_statuses(
     else {
         return Ok(None);
     };
+    let Some(head_oid) = request.head_oid() else {
+        return Ok(None);
+    };
     let reviews = state
         .metadata
         .requests()
@@ -99,7 +102,7 @@ async fn read_statuses(
     let head_delivered_at_unix = state
         .metadata
         .requests()
-        .github_head_delivered_at(&request.id, &request.head_oid)
+        .github_head_delivered_at(&request.id, head_oid)
         .await
         .map_err(ApiError::from)?;
     let imported_review_ids = state
@@ -116,18 +119,15 @@ async fn read_statuses(
             head_delivered_at_unix,
         )
         .await?;
-    for review_id in github_reviews_awaiting_import(
-        &reviews.bots,
-        &signals,
-        &request.head_oid,
-        &imported_review_ids,
-    ) {
+    for review_id in
+        github_reviews_awaiting_import(&reviews.bots, &signals, head_oid, &imported_review_ids)
+    {
         queue_review_import(state, reconcile, review_id).await?;
     }
     Ok(Some(github_review_bot_statuses(
         &reviews.bots,
         &signals,
-        &request.head_oid,
+        head_oid,
         head_delivered_at_unix,
         ImportedReviews {
             review_ids: &imported_review_ids,

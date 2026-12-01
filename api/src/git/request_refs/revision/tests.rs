@@ -35,21 +35,23 @@ fn fixture() -> (crate::git::test_repo::TestRepo, RequestRevision) {
 
 fn request_fixture() -> Request {
     Request::restore(scope_domain::requests::StoredRequest {
-        stack_status: scope_domain::requests::RequestStackStatus::Main,
-        stack_depth: 1,
         id: "request".into(),
         repo_id: "owner/repo".into(),
-        name: "topic".into(),
         author_user_id: Some("owner".into()),
         author_role: RequestActorRole::Owner,
         view: ViewId::private(),
-        base: scope_domain::requests::RequestBase::Main {
-            review_base_oid: "a".repeat(40),
-        },
-        base_version: 1,
-        main_ancestor_oid: "a".repeat(40),
-        head_oid: "b".repeat(40),
-        pushed_at_unix: None,
+        change: Some(scope_domain::requests::RequestChange {
+            branch_name: "topic".into(),
+            base: scope_domain::requests::RequestBase::Main {
+                review_base_oid: "a".repeat(40),
+            },
+            base_version: 1,
+            stack_status: scope_domain::requests::RequestStackStatus::Main,
+            stack_depth: 1,
+            main_ancestor_oid: "a".repeat(40),
+            head_oid: "b".repeat(40),
+            pushed_at_unix: None,
+        }),
         title: "request".into(),
         description_markdown: String::new(),
         ask: None,

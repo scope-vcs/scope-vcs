@@ -73,8 +73,8 @@ pub(crate) async fn reopen_request(
 
 #[derive(Default)]
 struct HeadGitFacts {
-    head_oid: String,
-    base_version: u64,
+    head_oid: Option<String>,
+    base_version: Option<u64>,
     head_readable: bool,
     parent_pin: Option<ReopenParentPin>,
     landed_parent: Option<RequestStackChildFacts>,
@@ -86,21 +86,27 @@ async fn head_git_facts(
     incarnation: &RepositoryIncarnation,
     request: &Request,
 ) -> Result<HeadGitFacts, ApiError> {
+    let Some(change) = request.change.as_ref() else {
+        return Ok(HeadGitFacts {
+            head_readable: true,
+            ..HeadGitFacts::default()
+        });
+    };
     let mut facts = HeadGitFacts {
-        head_oid: request.head_oid.clone(),
-        base_version: request.base_version,
-        head_readable: request.pushed_at_unix.is_none(),
+        head_oid: Some(change.head_oid.clone()),
+        base_version: Some(change.base_version),
+        head_readable: change.pushed_at_unix.is_none(),
         ..HeadGitFacts::default()
     };
     let requests = state.metadata.requests();
     let Some(revision) = requests
         .latest_request_revision(&request.id)
         .await?
-        .filter(|revision| revision.new_head_oid == request.head_oid)
+        .filter(|revision| revision.new_head_oid == change.head_oid)
     else {
         return Ok(facts);
     };
-    let parent = match request.base.parent_request_id() {
+    let parent = match change.base.parent_request_id() {
         Some(parent_id) => requests.request_by_id(parent_id).await?,
         None => None,
     };
@@ -179,22 +185,23 @@ async fn stack_git_facts(
     facts: &mut HeadGitFacts,
 ) -> Result<(), ApiError> {
     if let Some(parent) = open_parent {
+        let parent_head_oid = &parent.change()?.head_oid;
         let revision = state
             .metadata
             .requests()
             .latest_request_revision(&parent.id)
             .await?
-            .filter(|revision| revision.new_head_oid == parent.head_oid)
+            .filter(|revision| &revision.new_head_oid == parent_head_oid)
             .ok_or_else(|| ApiError::conflict("request parent has no saved current revision"))?;
         restore_request_objects(state, incarnation, parent, &revision, staging).await?;
         facts.parent_pin = Some(ReopenParentPin {
-            parent_head_oid: parent.head_oid.clone(),
+            parent_head_oid: parent_head_oid.clone(),
             parent_contains_pin: parent_contains_child_pin(
                 state,
                 incarnation,
                 request,
                 staging,
-                &parent.head_oid,
+                parent_head_oid,
             )
             .await?,
         });
@@ -204,7 +211,7 @@ async fn stack_git_facts(
         incarnation,
         request,
         staging,
-        &request.head_oid,
+        &request.change()?.head_oid,
     )
     .await?;
     Ok(())
@@ -221,6 +228,7 @@ async fn persist_reopen(
     let facts = ReopenRequestFacts {
         event_id_exists: tx.event_id_exists(&input.event_id).await?,
         public_working_request_count: tx.public_working_request_count().await?,
+        public_open_ask_count: tx.public_open_ask_count().await?,
         expected_head_oid: git.head_oid,
         expected_base_version: git.base_version,
         head_readable: git.head_readable,

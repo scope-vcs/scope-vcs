@@ -141,12 +141,12 @@ pub fn validate_request_stack_base(
     let revision = parent_current_revision
         .ok_or_else(|| DomainError::conflict("parent requires a saved current revision"))?;
     if parent.state() != RequestState::Open
-        || parent.pushed_at_unix.is_none()
+        || !parent.has_pushed_change()
         || parent.id != *request_id
         || revision.id != *revision_id
         || revision.request_id != parent.id
         || revision.new_head_oid != *head_oid
-        || parent.head_oid != *head_oid
+        || parent.head_oid() != Some(head_oid.as_str())
     {
         return Err(DomainError::conflict(
             "parent pin must name an open parent's current saved revision",
@@ -162,7 +162,7 @@ pub fn validate_request_stack_base(
                 "request stack must be acyclic within the same repository and view",
             ));
         }
-        match (&ancestor.base, ancestors.get(index + 1)) {
+        match (&ancestor.change()?.base, ancestors.get(index + 1)) {
             (RequestBase::Request { request_id, .. }, Some(next)) if request_id == &next.id => {}
             (RequestBase::Main { .. }, None) => {}
             _ => {
@@ -251,7 +251,7 @@ pub fn classify_request_stack(
     if facts.integration_conflict {
         return Ok(RequestStackStatus::IntegrationConflict);
     }
-    Ok(if parent.head_oid == *head_oid {
+    Ok(if parent.head_oid() == Some(head_oid.as_str()) {
         RequestStackStatus::WaitingForParent
     } else {
         RequestStackStatus::ParentExtended
@@ -276,14 +276,16 @@ pub fn mark_request_integration_conflict(
     expected_base_version: u64,
     now_unix: u64,
 ) -> Result<RequestStackRefreshMutation, DomainError> {
-    if request.is_terminal()
-        || request.head_oid != expected_head_oid
-        || request.base_version != expected_base_version
+    let terminal = request.is_terminal();
+    let change = request.change_mut()?;
+    if terminal
+        || change.head_oid != expected_head_oid
+        || change.base_version != expected_base_version
     {
         return Err(DomainError::conflict("request integration context changed"));
     }
-    let changed = request.stack_status != RequestStackStatus::IntegrationConflict;
-    request.stack_status = RequestStackStatus::IntegrationConflict;
+    let changed = change.stack_status != RequestStackStatus::IntegrationConflict;
+    change.stack_status = RequestStackStatus::IntegrationConflict;
     request.updated_at_unix = request.updated_at_unix.max(now_unix);
     if changed {
         advance_request_activity(&mut request)?;
@@ -304,7 +306,7 @@ pub fn refresh_request_stack(
     facts: RequestParentGitFacts,
     now_unix: u64,
 ) -> Result<RequestStackRefreshMutation, DomainError> {
-    if matches!(request.base, RequestBase::Main { .. }) {
+    if matches!(request.change()?.base, RequestBase::Main { .. }) {
         return Ok(RequestStackRefreshMutation {
             request,
             effects: RequestStackRefreshEffects {
@@ -319,18 +321,20 @@ pub fn refresh_request_stack(
             "request parent must share the repository and view",
         ));
     }
-    let status = classify_request_stack(&request.base, Some(parent), facts)?;
+    let status = classify_request_stack(&request.change()?.base, Some(parent), facts)?;
     let depth = parent
+        .change()?
         .stack_depth
         .checked_add(1)
         .filter(|depth| *depth <= REQUEST_STACK_MAX_DEPTH)
         .ok_or_else(|| DomainError::conflict("request stack exceeds 32 ancestors"))?;
-    let depth_changed = request.stack_depth != depth;
-    let status_changed = request.stack_status != status;
+    let change = request.change_mut()?;
+    let depth_changed = change.stack_depth != depth;
+    let status_changed = change.stack_status != status;
     let reactivate_attention = status_changed && status.requires_restack();
     if depth_changed || status_changed {
-        request.stack_status = status;
-        request.stack_depth = depth;
+        change.stack_status = status;
+        change.stack_depth = depth;
         request.updated_at_unix = request.updated_at_unix.max(now_unix);
         if reactivate_attention {
             advance_request_activity(&mut request)?;
@@ -380,7 +384,7 @@ pub fn retarget_request_after_parent_merge(
         request_id,
         head_oid,
         ..
-    } = &child.base
+    } = &child.change()?.base
     else {
         return Err(DomainError::conflict("request has no parent pin"));
     };
@@ -417,25 +421,25 @@ pub fn retarget_request_after_parent_merge(
         .merged_main_oid
         .clone()
         .ok_or_else(|| DomainError::conflict("parent merge main is missing"))?;
-    let old_base = child.base.clone();
-    child.base = RequestBase::Main {
-        review_base_oid: head_oid.clone(),
-    };
-    child.base_version = child
+    let review_base_oid = head_oid.clone();
+    let change = child.change_mut()?;
+    let old_base = std::mem::replace(&mut change.base, RequestBase::Main { review_base_oid });
+    change.base_version = change
         .base_version
         .checked_add(1)
         .ok_or_else(|| DomainError::conflict("request base version overflow"))?;
     if needs_main_update {
-        child.stack_status = RequestStackStatus::NeedsMainUpdate;
-    } else if child.stack_status != RequestStackStatus::IntegrationConflict {
-        child.stack_status = RequestStackStatus::Main;
+        change.stack_status = RequestStackStatus::NeedsMainUpdate;
+    } else if change.stack_status != RequestStackStatus::IntegrationConflict {
+        change.stack_status = RequestStackStatus::Main;
     }
-    child.stack_depth = 1;
+    change.stack_depth = 1;
     if input.contained_main_descends_from_ancestor
         && let Some(oid) = input.contained_main_oid
     {
-        child.main_ancestor_oid = oid;
+        change.main_ancestor_oid = oid;
     }
+
     child.updated_at_unix = input.now_unix;
     let position = advance_request_activity(&mut child)?;
     child.validate_facts()?;

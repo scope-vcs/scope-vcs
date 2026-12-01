@@ -61,7 +61,9 @@ export function RepositoryRequestStrip({
         <>
           <Badge variant={requestMergeabilityTone(detail.request)}>{requestMergeabilityLabel(detail.request)}</Badge>
           {changes && <DiffStatSummary detail="exact" stat={changes} />}
-          <span className="font-mono" title={detail.request.head_oid}>{detail.request.head_oid.slice(0, 7)}</span>
+          {detail.request.change ? (
+            <span className="font-mono" title={detail.request.change.head_oid}>{detail.request.change.head_oid.slice(0, 7)}</span>
+          ) : null}
         </>
       )}
       <Link className={LINK} params={{ ...params, requestId }} search={{}} to="/$owner/$repo/requests/$requestId">

@@ -27,6 +27,45 @@ pub(super) fn api_target<'a>(
     }
 }
 
+pub(super) fn ask_for_change(
+    git_repo: Option<&GitRepo>,
+    api: ApiSession<'_>,
+    args: args::RequestAskArgs,
+) -> anyhow::Result<RequestCommandOutcome> {
+    let text_markdown = text::discussion_body(args.body, args.body_file)?;
+    let context = load_context(git_repo, api, args.remote.as_deref())?;
+    let response = crate::api::create_request_ask(
+        api,
+        &context.target.owner,
+        &context.target.repo,
+        &crate::api::CreateRequestAskRequest {
+            title: args.title,
+            text_markdown,
+            view: args.view,
+        },
+    )?;
+    let request = &response.request;
+    let human_lines = vec![
+        format!(
+            "Asked {} ({}) in the {} view — {}",
+            terminal_text(&request.handle),
+            terminal_text(&request.id),
+            render::view_name(&context.views, &request.view),
+            terminal_text(&request.title)
+        ),
+        format!("Next: {}", change::start_for_command(request)),
+    ];
+    Ok(RequestCommandOutcome::new(
+        "request.ask",
+        RequestCommandResult::Mutation(MutationResult {
+            repo: context.repo,
+            response,
+            attachments: Vec::new(),
+        }),
+        human_lines,
+    ))
+}
+
 pub(super) fn submit_request_command(
     git_repo: Option<&GitRepo>,
     api: ApiSession<'_>,
@@ -310,25 +349,22 @@ pub(super) fn merge_request_command(
     args: args::RequestMergeArgs,
 ) -> anyhow::Result<RequestCommandOutcome> {
     let (context, request_id, before) = load_exact_request(git_repo, api, args.target)?;
+    let head_oid = change::request_change(&before.request)?.head_oid.clone();
     if args.auto || args.cancel_auto {
         return update_request_auto_merge(
             api,
             context,
             request_id,
-            before.request.name,
+            before.request.handle,
             args.auto,
             args.yes,
         );
     }
     require_confirmation(
-        &format!("Merge request {} into main", before.request.name),
+        &format!("Merge request {} into main", before.request.handle),
         args.yes,
     )?;
-    let response = merge_request(
-        api,
-        api_target(&context, &request_id),
-        before.request.head_oid,
-    )?;
+    let response = merge_request(api, api_target(&context, &request_id), head_oid)?;
     let human_lines = request_mutation_receipt_lines("Merged", &response);
     Ok(RequestCommandOutcome::new(
         "request.merge",
@@ -345,7 +381,7 @@ fn update_request_auto_merge(
     api: ApiSession<'_>,
     context: local::RequestContext,
     request_id: String,
-    request_name: String,
+    request_handle: String,
     authorize: bool,
     yes: bool,
 ) -> anyhow::Result<RequestCommandOutcome> {
@@ -353,18 +389,23 @@ fn update_request_auto_merge(
     let current = get_request_auto_merge(api, target)?;
     let (command, response, action) = if authorize {
         let revision_id = current.revision_id.clone().ok_or_else(|| {
-            anyhow::anyhow!("Scope did not identify a current revision for request {request_name}")
+            anyhow::anyhow!(
+                "Scope did not identify a current revision for request {request_handle}"
+            )
+        })?;
+        let head_oid = current.head_oid.ok_or_else(|| {
+            anyhow::anyhow!("Scope did not identify a current head for request {request_handle}")
         })?;
         require_confirmation(
             &format!(
-                "Enable auto-merge for request {request_name} at revision {}. If CI needs permission, run scope request ci --approve separately",
-                short_oid(current.head_oid.as_str())
+                "Enable auto-merge for request {request_handle} at revision {}. If CI needs permission, run scope request ci --approve separately",
+                short_oid(head_oid.as_str())
             ),
             yes,
         )?;
         (
             "request.merge.auto",
-            authorize_request_auto_merge(api, target, revision_id, current.head_oid)?,
+            authorize_request_auto_merge(api, target, revision_id, head_oid)?,
             "Auto-merge enabled",
         )
     } else {
@@ -373,7 +414,7 @@ fn update_request_auto_merge(
             .map(|intent| intent.id)
             .ok_or_else(|| crate::error::CliError::conflict("auto-merge is not active"))?;
         require_confirmation(
-            &format!("Cancel auto-merge for request {request_name}"),
+            &format!("Cancel auto-merge for request {request_handle}"),
             yes,
         )?;
         (

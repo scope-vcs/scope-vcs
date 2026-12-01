@@ -165,8 +165,9 @@ pub(super) fn last_seen_request_head(
     branch: &str,
     request_head_oid: &str,
 ) -> anyhow::Result<String> {
-    let lease = scope_remote_head_oid(git_repo, &target.remote, &request.name)?
-        .unwrap_or_else(|| request.head_oid.as_str().to_string());
+    let change = super::change::request_change(request)?;
+    let lease = scope_remote_head_oid(git_repo, &target.remote, &change.branch_name)?
+        .unwrap_or_else(|| change.head_oid.as_str().to_string());
     if git_is_ancestor(git_repo, &lease, request_head_oid)?
         || branch_reflog_includes(git_repo, branch, &lease)?
     {
@@ -235,7 +236,7 @@ pub(super) fn request_id_for_context(
 ) -> anyhow::Result<String> {
     maybe_request_id_for_context(api, context, request_id)?.ok_or_else(|| {
         crate::error::CliError::usage(
-            "select a visible request with --request <name-or-id>, or check out its branch",
+            "select a visible request with --request <handle-or-id>, or check out its branch",
         )
         .into()
     })
@@ -253,12 +254,26 @@ pub(super) fn maybe_request_id_for_context(
     {
         return Ok(Some(request_id.to_string()));
     }
-    let named_by_handle = explicit.as_deref().is_some_and(|value| {
-        matches!(
-            RequestReference::parse(value),
-            RequestReference::GitHubIssue(_)
-        )
-    });
+    if let Some(reference) = explicit
+        .as_deref()
+        .filter(|value| !matches!(RequestReference::parse(value), RequestReference::Id(_)))
+    {
+        let target = RequestTarget {
+            owner: &context.target.owner,
+            repo: &context.target.repo,
+            request_id: reference,
+        };
+        match get_request(api, target) {
+            Ok(detail) => return Ok(Some(detail.request.id)),
+            Err(error)
+                if error
+                    .downcast_ref::<crate::error::CliError>()
+                    .is_some_and(|cli| {
+                        cli.response().code == scope_api_contract::ErrorCode::NotFound
+                    }) => {}
+            Err(error) => return Err(error),
+        }
+    }
     let request_name = if let Some(request_name) = explicit {
         request_name
     } else if let Some(checkout) = &context.checkout {
@@ -278,21 +293,13 @@ pub(super) fn maybe_request_id_for_context(
     } else {
         return Ok(None);
     };
-    let named = request_named(
+    Ok(request_named(
         api,
         &context.target.owner,
         &context.target.repo,
         &request_name,
-    )?;
-    if named.is_none() && named_by_handle {
-        let target = RequestTarget {
-            owner: &context.target.owner,
-            repo: &context.target.repo,
-            request_id: &request_name,
-        };
-        return Ok(Some(get_request(api, target)?.request.id));
-    }
-    Ok(named.map(|request| request.id))
+    )?
+    .map(|request| request.id))
 }
 
 fn inferred_request_name(
@@ -355,7 +362,8 @@ pub(crate) fn resolve_request_comparison_ref(
     }
     let name = resolved_request
         .filter(|request| request.id == attachment.id)
-        .map(|request| request.name.as_str())
+        .and_then(|request| request.change.as_ref())
+        .map(|change| change.branch_name.as_str())
         .or(attachment.name);
     match name {
         Some(name) => RequestComparison::Request(request_remote_ref(&target.remote, name)),
@@ -380,7 +388,7 @@ fn validate_stored_request_target(
             context.target.repo
         ),
         _ => bail!(
-            "current branch request metadata is incomplete; pass --request <name-or-id> explicitly"
+            "current branch request metadata is incomplete; pass --request <handle-or-id> explicitly"
         ),
     }
 }
@@ -395,7 +403,12 @@ pub(super) fn store_request_metadata(
     set_branch_config_value(git_repo, branch, REQUEST_REPO_KEY, &context.target.repo)?;
     set_branch_config_value(git_repo, branch, REQUEST_REMOTE_KEY, &context.target.remote)?;
     set_branch_config_value(git_repo, branch, REQUEST_ID_KEY, &request.id)?;
-    set_branch_config_value(git_repo, branch, REQUEST_NAME_KEY, &request.name)?;
+    set_branch_config_value(
+        git_repo,
+        branch,
+        REQUEST_NAME_KEY,
+        &super::change::request_change(request)?.branch_name,
+    )?;
     set_branch_config_value(git_repo, branch, REQUEST_VIEW_KEY, request.view.as_str())
 }
 

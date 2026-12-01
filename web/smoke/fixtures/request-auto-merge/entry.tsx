@@ -14,14 +14,21 @@ const revisionId = 'revision-7d9f2f1b'
 const calls: unknown[] = []
 Object.assign(window, { calls })
 
-const request = {
+const change = {
+  branch_name: 'handle-quoted-paths',
   base: { kind: 'main', review_base_oid: 'b'.repeat(40) },
   base_version: 1,
   stack_status: 'main',
   stack_depth: 1,
+  main_ancestor_oid: 'b'.repeat(40),
+  head_oid: headOid,
+  pushed_at_unix: 1,
+} as const satisfies RequestSummaryResponse['change']
+
+const request = {
+  change,
   author_role: 'Member',
   view: 'private',
-  head_oid: headOid,
   mergeability: {
     reason: 'CI is still running.',
     status: 'ChecksPending',
@@ -127,9 +134,12 @@ function App() {
     id: status.request_id,
     state: 'Open',
     title: 'Handle quoted paths in child layer',
-    base: { kind: 'request', request_id: 'parent-request', revision_id: 'parent-revision', head_oid: 'b'.repeat(40) },
-    stack_status: 'waiting_for_parent',
-    stack_depth: 2,
+    change: {
+      ...change,
+      base: { kind: 'request', request_id: 'parent-request', revision_id: 'parent-revision', head_oid: 'b'.repeat(40) },
+      stack_status: 'waiting_for_parent',
+      stack_depth: 2,
+    },
     mergeability: { ...request.mergeability, reason: parentWaitingReason, status: 'WaitingForParent' },
   } : request
 

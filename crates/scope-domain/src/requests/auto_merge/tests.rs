@@ -47,12 +47,14 @@ fn github_check(name: char) -> RequestCheck {
 
 fn open_request() -> Request {
     Request {
-        base: crate::requests::RequestBase::Main {
-            review_base_oid: "c".repeat(40),
-        },
-        main_ancestor_oid: "c".repeat(40),
-        head_oid: HEAD.into(),
-        pushed_at_unix: Some(1),
+        change: Some(crate::requests::RequestChange {
+            head_oid: HEAD.into(),
+            pushed_at_unix: Some(1),
+            ..crate::requests::RequestChange::on_main(
+                fixtures::open_request().branch_name().unwrap().to_string(),
+                &"c".repeat(40),
+            )
+        }),
         activity_version: 2,
         lifecycle: crate::requests::RequestLifecycle {
             submitted_at_unix: Some(2),
@@ -420,7 +422,7 @@ fn readiness(
 ) -> RequestAutoMergeReadiness {
     let mut request = open_request();
     request.id = request_id.to_string();
-    request.head_oid = head_oid.to_string();
+    request.change_mut().unwrap().head_oid = head_oid.to_string();
     request_readiness(
         &request,
         crate::requests::request_checks_outcome(request_id, head_oid, evaluation, results),

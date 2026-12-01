@@ -30,11 +30,11 @@ async fn github_push_claim_obeys_stack_gate_without_delaying_recovery() {
                 | RequestStackStatus::IntegrationConflict
                 | RequestStackStatus::NeedsMainUpdate
         ) {
-            let parent = start(&store, "parent", request.base.clone(), 8).await;
-            request.base = pin(&store, &parent).await;
-            request.stack_depth = 2;
+            let parent = start(&store, "parent", request.change().unwrap().base.clone(), 8).await;
+            request.change_mut().unwrap().base = pin(&store, &parent).await;
+            request.change_mut().unwrap().stack_depth = 2;
         }
-        request.stack_status = status;
+        request.change_mut().unwrap().stack_status = status;
         super::super::super::request_rows::save_request_row(store.db.as_ref(), &request)
             .await
             .unwrap();
@@ -52,7 +52,7 @@ async fn github_push_claim_obeys_stack_gate_without_delaying_recovery() {
             store.db.as_ref(),
             &request.repo_id,
             &branch,
-            Some(&request.head_oid),
+            Some(&request.change().unwrap().head_oid),
             &destination,
             t,
         )
@@ -72,12 +72,12 @@ async fn github_push_claim_obeys_stack_gate_without_delaying_recovery() {
             assert_eq!(claimed.len(), 1);
             continue;
         }
-        request.stack_status = RequestStackStatus::Main;
-        request.base = RequestBase::Main {
+        request.change_mut().unwrap().stack_status = RequestStackStatus::Main;
+        request.change_mut().unwrap().base = RequestBase::Main {
             review_base_oid: "base".into(),
         };
-        request.stack_depth = 1;
-        request.head_oid = "a".repeat(40);
+        request.change_mut().unwrap().stack_depth = 1;
+        request.change_mut().unwrap().head_oid = "a".repeat(40);
         super::super::super::request_rows::save_request_row(store.db.as_ref(), &request)
             .await
             .unwrap();
@@ -85,7 +85,7 @@ async fn github_push_claim_obeys_stack_gate_without_delaying_recovery() {
             store.db.as_ref(),
             &request.repo_id,
             &branch,
-            Some(&request.head_oid),
+            Some(&request.change().unwrap().head_oid),
             &destination,
             t + 1,
         )
@@ -99,7 +99,7 @@ async fn github_push_claim_obeys_stack_gate_without_delaying_recovery() {
         assert_eq!(claimed.len(), 1);
         assert_eq!(
             claimed[0].target_oid.as_deref(),
-            Some(request.head_oid.as_str())
+            Some(request.change().unwrap().head_oid.as_str())
         );
     }
 }
@@ -132,7 +132,7 @@ async fn github_push_claim_and_completion_wait_for_rewritten_dependencies_then_r
             store.db.as_ref(),
             &request.repo_id,
             &scope_domain::requests::GitHubBranch::Request(request.id.clone()),
-            Some(&request.head_oid),
+            Some(&request.change().unwrap().head_oid),
             &destination,
             t,
         )
@@ -153,7 +153,12 @@ async fn github_push_claim_and_completion_wait_for_rewritten_dependencies_then_r
     let child_facts = vec![fact(&publication.new_head_oid, &child, false)];
     let parent = store
         .requests()
-        .record_request_revision_with_stack(publication, parent.base_version, None, child_facts)
+        .record_request_revision_with_stack(
+            publication,
+            parent.change().unwrap().base_version,
+            None,
+            child_facts,
+        )
         .await
         .unwrap()
         .request;
@@ -193,7 +198,7 @@ async fn github_push_claim_and_completion_wait_for_rewritten_dependencies_then_r
         .requests()
         .record_request_revision_with_stack(
             publication,
-            child.base_version,
+            child.change().unwrap().base_version,
             parent_facts(&store, &child).await,
             child_facts,
         )
@@ -204,7 +209,7 @@ async fn github_push_claim_and_completion_wait_for_rewritten_dependencies_then_r
         store.db.as_ref(),
         &recovered.repo_id,
         &scope_domain::requests::GitHubBranch::Request(recovered.id.clone()),
-        Some(&recovered.head_oid),
+        Some(&recovered.change().unwrap().head_oid),
         &destination,
         t + 102,
     )
@@ -218,10 +223,14 @@ async fn github_push_claim_and_completion_wait_for_rewritten_dependencies_then_r
     assert_eq!(resumed.len(), 1);
     assert_eq!(
         resumed[0].target_oid.as_deref(),
-        Some(recovered.head_oid.as_str())
+        Some(recovered.change().unwrap().head_oid.as_str())
     );
     assert_eq!(
-        load(&store, &grandchild.id).await.stack_status,
+        load(&store, &grandchild.id)
+            .await
+            .change()
+            .unwrap()
+            .stack_status,
         RequestStackStatus::ParentRewritten
     );
 }

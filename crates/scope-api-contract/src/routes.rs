@@ -85,6 +85,9 @@ routes! {
             repo_request_queue(owner: &str, repo: &str);
         REPO_REQUEST_BACKLOG = "/v1/repos/{owner}/{repo}/requests/backlog"
             => "repoRequestBacklog";
+        REPO_REQUEST_ASKS = "/v1/repos/{owner}/{repo}/requests/asks"
+            => "repoRequestAsks",
+            repo_request_asks(owner: &str, repo: &str);
         REPO_REQUEST_ATTENTION = "/v1/repos/{owner}/{repo}/requests/{request_id}/attention"
             => "repoRequestAttention",
             repo_request_attention(owner: &str, repo: &str, request_id: &str);

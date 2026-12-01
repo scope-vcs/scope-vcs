@@ -23,7 +23,10 @@ async fn stack_navigation_keeps_real_queue_rows_and_current_parent_separate_from
     assert_eq!(parent["kind"], "available");
     assert_eq!(parent["request"]["id"], fixture.parent_id);
     assert_eq!(parent["request"]["head_oid"], extension);
-    assert_eq!(detail["request"]["base"]["head_oid"], fixture.parent_pin);
+    assert_eq!(
+        detail["request"]["change"]["base"]["head_oid"],
+        fixture.parent_pin
+    );
     let RequestBase::Request {
         revision_id: pinned_parent_revision,
         ..
@@ -32,7 +35,7 @@ async fn stack_navigation_keeps_real_queue_rows_and_current_parent_separate_from
         panic!("child must retain request pin");
     };
     assert_eq!(
-        detail["request"]["base"]["revision_id"],
+        detail["request"]["change"]["base"]["revision_id"],
         *pinned_parent_revision
     );
     let current_revision = fixture
@@ -87,7 +90,7 @@ async fn stack_navigation_keeps_real_queue_rows_and_current_parent_separate_from
         serde_json::json!([])
     );
     assert_eq!(
-        retargeted["request"]["base"]["review_base_oid"],
+        retargeted["request"]["change"]["base"]["review_base_oid"],
         fixture.parent_pin
     );
     assert_eq!(fixture.latest_child_revision().await, pinned_revision);
@@ -101,8 +104,11 @@ async fn stack_children_have_independent_bounded_cursor_pages() {
         &fixture.state,
         "stack-sibling",
         Some(
-            serde_json::to_value(scope_api_contract::RequestBase::try_from(child.base).unwrap())
-                .unwrap(),
+            serde_json::to_value(
+                scope_api_contract::RequestBase::try_from(child.change().unwrap().base.clone())
+                    .unwrap(),
+            )
+            .unwrap(),
         ),
     )
     .await;
@@ -139,8 +145,11 @@ async fn navigation_projects_each_node_access_and_filters_children_before_paging
         &fixture.state,
         "stack-hidden-sibling",
         Some(
-            serde_json::to_value(scope_api_contract::RequestBase::try_from(child.base).unwrap())
-                .unwrap(),
+            serde_json::to_value(
+                scope_api_contract::RequestBase::try_from(child.change().unwrap().base.clone())
+                    .unwrap(),
+            )
+            .unwrap(),
         ),
     )
     .await;
@@ -245,8 +254,11 @@ async fn queue_stack_context_keeps_off_section_parent_out_of_search_and_cursor_r
         &fixture.state,
         "stack-fork",
         Some(
-            serde_json::to_value(scope_api_contract::RequestBase::try_from(child.base).unwrap())
-                .unwrap(),
+            serde_json::to_value(
+                scope_api_contract::RequestBase::try_from(child.change().unwrap().base.clone())
+                    .unwrap(),
+            )
+            .unwrap(),
         ),
     )
     .await;
@@ -279,7 +291,7 @@ async fn queue_stack_context_keeps_off_section_parent_out_of_search_and_cursor_r
     let parent = &searched_rows[0]["request"]["stack_parent"];
     assert_eq!(parent["kind"], "available");
     assert_eq!(parent["request"]["id"], fixture.parent_id);
-    assert_eq!(parent["request"]["name"], "stack-parent");
+    assert_eq!(parent["request"]["handle"], "stack-parent");
     assert!(!searched_rows[0]["claimer"].is_null());
     let all = navigation_get(&fixture, "queue?section=active&search=stack-").await;
     let all_rows = all["requests"].as_array().unwrap();

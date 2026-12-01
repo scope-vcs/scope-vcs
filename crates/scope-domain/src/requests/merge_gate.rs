@@ -170,7 +170,7 @@ pub struct RequestMergeSubject<'a> {
     pub state: RequestState,
     pub has_pushed_head: bool,
     pub awaits_change: bool,
-    pub stack_status: super::RequestStackStatus,
+    pub stack_status: Option<super::RequestStackStatus>,
 }
 
 impl<'a> RequestMergeSubject<'a> {
@@ -179,7 +179,7 @@ impl<'a> RequestMergeSubject<'a> {
             author_user_id: request.author_user_id.as_deref(),
             view: &request.view,
             state: request.state(),
-            has_pushed_head: request.pushed_at_unix.is_some(),
+            has_pushed_head: request.has_pushed_change(),
             awaits_change: request.awaits_change(),
             stack_status: request.stack_status_at(view_mains),
         }
@@ -264,11 +264,11 @@ pub(super) fn evaluate_request_readiness(
     let (status, reason) = match subject.state {
         RequestState::Closed => (RequestMergeabilityStatus::Closed, Some("request is closed")),
         RequestState::Merged => (RequestMergeabilityStatus::Merged, Some("request is merged")),
-        RequestState::Draft if subject.awaits_change => (
+        RequestState::Asked | RequestState::Draft if subject.awaits_change => (
             RequestMergeabilityStatus::NoChangeYet,
             Some("request has no change yet"),
         ),
-        RequestState::Draft => (
+        RequestState::Asked | RequestState::Draft => (
             RequestMergeabilityStatus::Draft,
             Some("request is not submitted"),
         ),
@@ -277,8 +277,9 @@ pub(super) fn evaluate_request_readiness(
             Some("request branch has not been pushed"),
         ),
         RequestState::Open
-            if let Some(stack_mergeability) = request_stack_mergeability(subject.stack_status)
-                && (subject.stack_status.requires_restack()
+            if let Some(stack_status) = subject.stack_status
+                && let Some(stack_mergeability) = request_stack_mergeability(stack_status)
+                && (stack_status.requires_restack()
                     || (!matches!(
                         checks,
                         RequestChecksOutcome::Failed | RequestChecksOutcome::ConfigurationError
@@ -354,7 +355,7 @@ pub fn request_main_push_completion(
     landing: super::MergeRequestLanding<'_>,
 ) -> Result<RequestMainPushCompletion, DomainError> {
     validate_main_landing(request, landing)?;
-    if matches!(request.base, super::RequestBase::Request { .. }) {
+    if matches!(request.change()?.base, super::RequestBase::Request { .. }) {
         return Ok(RequestMainPushCompletion::DeferUntilParentLands);
     }
     validate_request_merge_execution(request, landing)?;
@@ -386,20 +387,21 @@ pub(super) fn validate_request_merge_execution(
     request: &Request,
     landing: super::MergeRequestLanding<'_>,
 ) -> Result<(), DomainError> {
+    let change = request.change()?;
     if landing != super::MergeRequestLanding::NativeMerge {
         validate_main_landing(request, landing)?;
-        if !matches!(request.base, super::RequestBase::Main { .. }) {
+        if !matches!(change.base, super::RequestBase::Main { .. }) {
             return Err(DomainError::conflict("parent request must land first"));
         }
         if matches!(
-            request.stack_status,
+            change.stack_status,
             super::RequestStackStatus::IntegrationConflict
                 | super::RequestStackStatus::NeedsMainUpdate
         ) {
             return Ok(());
         }
     }
-    if let Some(refusal) = request.stack_status.merge_refusal() {
+    if let Some(refusal) = change.stack_status.merge_refusal() {
         return Err(DomainError::conflict(refusal));
     }
     Ok(())

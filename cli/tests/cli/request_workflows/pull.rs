@@ -17,8 +17,8 @@ fn pull_fast_forwards_a_checked_out_request_alias_and_preserves_divergence() {
         ],
     );
     let mut detail = request();
-    detail["main_ancestor_oid"] = head.clone().into();
-    detail["head_oid"] = head.clone().into();
+    detail["change"]["main_ancestor_oid"] = head.clone().into();
+    detail["change"]["head_oid"] = head.clone().into();
     detail["permissions"]["can_pull_branch"] = true.into();
     detail["mergeability"]["current_main_oid"] = head.clone().into();
     detail["mergeability"]["request_head_oid"] = head.into();

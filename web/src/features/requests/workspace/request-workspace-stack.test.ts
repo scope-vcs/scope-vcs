@@ -9,7 +9,7 @@ function row(id: string, parent: string | null = null) {
       ? null
       : parent === 'unavailable'
         ? { kind: 'unavailable' }
-        : { kind: 'available', request: { id: parent, name: parent, title: parent, state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' } }
+        : { kind: 'available', request: { id: parent, handle: parent, title: parent, state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' } }
   return { item: { request: { id, stack_parent } } as unknown as RequestQueueItemResponse }
 }
 

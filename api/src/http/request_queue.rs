@@ -26,8 +26,9 @@ use scope_api_contract::{
 };
 use scope_domain::requests::{
     REQUEST_LIST_DEFAULT_PAGE_SIZE, REQUEST_LIST_MAX_PAGE_SIZE, RequestQueueClassification,
-    RequestQueueGroup, RequestQueueSection, RequestQueueStackMember, RequestStackParent,
-    RequestViewer, request_queue_group, request_queue_next_step, request_queue_stack_groups,
+    RequestQueueGroup, RequestQueueSection, RequestQueueStackMember, RequestSearch,
+    RequestStackParent, RequestViewer, request_queue_group, request_queue_next_step,
+    request_queue_stack_groups,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -69,14 +70,14 @@ pub(crate) async fn request_queue(
             )
         })
         .transpose()?;
-    let search = query
+    if query
         .search
         .as_deref()
-        .map(str::trim)
-        .filter(|search| !search.is_empty());
-    if search.is_some_and(|search| search.chars().count() > SEARCH_MAX_CHARS) {
+        .is_some_and(|search| search.trim().chars().count() > SEARCH_MAX_CHARS)
+    {
         return Err(ApiError::bad_request("request queue search is too long"));
     }
+    let search = query.search.as_deref().and_then(RequestSearch::parse);
     let limit = query
         .limit
         .unwrap_or(REQUEST_LIST_DEFAULT_PAGE_SIZE)
@@ -92,7 +93,7 @@ pub(crate) async fn request_queue(
             access: repo.access.clone(),
             views: &repo.views,
             request_views,
-            search,
+            search: search.as_ref(),
             after: after.as_ref(),
             limit: (limit + 1) as u64,
             now_unix,
@@ -130,7 +131,10 @@ pub(crate) async fn request_queue(
         .iter()
         .map(|row| row.request.clone())
         .collect::<Vec<_>>();
-    let heads = rows.iter().map(Into::into).collect::<Vec<_>>();
+    let heads = rows
+        .iter()
+        .filter_map(crate::use_cases::request_checks::GatedHead::of_row)
+        .collect::<Vec<_>>();
     let checks =
         crate::use_cases::request_checks::checks_outcomes(&state, &repo.record.id, &heads).await?;
     let reviews = crate::use_cases::github::review_bot_statuses::reviews_outcomes(

@@ -156,21 +156,21 @@ fn a_request_resolves_requests_its_editor_can_see_in_the_same_repository() {
             &added.added,
             edit("author", &[&ask], &[]),
             DomainErrorKind::Conflict,
-            "this request already resolves gh-142",
+            "this request already resolves r-12",
         ),
         (
             author_actor(),
             &Vec::new(),
             edit("author", &[&ask, &ask], &[]),
             DomainErrorKind::Conflict,
-            "this request already resolves gh-142",
+            "this request already resolves r-12",
         ),
         (
             author_actor(),
             &Vec::new(),
             edit("author", &[], &[&ask]),
             DomainErrorKind::Conflict,
-            "this request does not resolve gh-142",
+            "this request does not resolve r-12",
         ),
         (
             author_actor(),
@@ -250,13 +250,11 @@ fn each_side_of_a_link_shows_only_the_requests_its_viewer_may_see() {
         ["request_submitted", "request_draft"]
     );
 
-    let asked_draft = by(
-        Request {
-            head_oid: "draft-head".to_string(),
-            ..with_id(asked_request(), "request_asked_draft")
-        },
-        "lee",
-    );
+    let mut asked_draft = by(with_id(asked_request(), "request_asked_draft"), "lee");
+    asked_draft.change = Some(crate::requests::RequestChange {
+        head_oid: "draft-head".to_string(),
+        ..crate::requests::RequestChange::on_main("asked-draft".to_string(), "base")
+    });
     let asked_draft_links = StoredRequestLinks {
         links: vec![link("request_asked_draft", "request_1", 1)],
         requests: vec![LinkedRequest {
@@ -392,5 +390,116 @@ fn closing_as_completed_or_duplicate_names_another_request_the_closer_can_see() 
     assert_eq!(
         named_without_reason.validate_facts().unwrap_err().message,
         "only a request closed as completed or duplicate names another request"
+    );
+}
+
+#[test]
+fn an_unworked_ask_closes_as_completed_once_its_last_open_resolver_merges() {
+    let ask = asked_request();
+    let mut fix = with_id(open_request(), "request_fix");
+    fix.lifecycle.merged_at_unix = Some(fix.updated_at_unix);
+    fix.lifecycle.merged_by_user_id = Some("dana".to_string());
+    fix.lifecycle.merged_head_oid = Some("head".to_string());
+    fix.lifecycle.merged_main_oid = Some("main-after".to_string());
+    let still_open = with_id(open_request(), "request_other");
+    let mut abandoned = with_id(open_request(), "request_abandoned");
+    abandoned.lifecycle.closed_at_unix = Some(abandoned.updated_at_unix);
+    let views = Views::builtin();
+    let resolve = |request: &Request, resolving: &[Request], merged: &str| {
+        let summaries = resolving
+            .iter()
+            .map(ResolvingRequestSummary::from_request)
+            .collect::<Vec<_>>();
+        close_request_resolved_by_merge(
+            request.clone(),
+            &summaries,
+            &views,
+            CloseResolvedRequestInput {
+                merged_request_id: merged.to_string(),
+                event_id: "event_resolved".to_string(),
+                event_id_exists: false,
+                now_unix: 40,
+            },
+        )
+    };
+
+    assert_eq!(
+        RequestResolutionRollup::of([&fix, &still_open, &abandoned].map(|request| request.state())),
+        RequestResolutionRollup {
+            total: 3,
+            merged: 1,
+            open: 1,
+        }
+    );
+    assert_eq!(
+        resolve(&ask, &[fix.clone(), still_open.clone()], "request_fix").unwrap(),
+        None
+    );
+
+    let mut private_fix = private_request("request_private_fix");
+    private_fix.lifecycle.submitted_at_unix = Some(10);
+    private_fix.lifecycle.merged_at_unix = Some(private_fix.updated_at_unix);
+    private_fix.lifecycle.merged_by_user_id = Some("dana".to_string());
+    private_fix.lifecycle.merged_head_oid = Some("head".to_string());
+    private_fix.lifecycle.merged_main_oid = Some("main-after".to_string());
+    assert!(!can_close_resolved_by_merge(&ask, &private_fix, &views));
+    assert_eq!(
+        resolve(
+            &ask,
+            std::slice::from_ref(&private_fix),
+            "request_private_fix"
+        )
+        .unwrap(),
+        None
+    );
+
+    let mut private_ask = ask.clone();
+    private_ask.view = ViewId::private();
+    assert!(can_close_resolved_by_merge(&private_ask, &fix, &views));
+    assert!(
+        resolve(&private_ask, std::slice::from_ref(&fix), "request_fix")
+            .unwrap()
+            .is_some()
+    );
+
+    let mut private_open = private_request("request_private_open");
+    private_open.lifecycle.submitted_at_unix = Some(10);
+    assert!(
+        resolve(&ask, &[fix.clone(), private_open], "request_fix")
+            .unwrap()
+            .is_some()
+    );
+
+    let closed = resolve(&ask, &[fix.clone(), abandoned], "request_fix")
+        .unwrap()
+        .unwrap();
+    assert_eq!(closed.request.state(), RequestState::Closed);
+    assert_eq!(
+        closed.request.close_reason(),
+        Some(RequestCloseReason::Completed)
+    );
+    assert_eq!(closed.request.close_named_request_id(), Some("request_fix"));
+    assert_eq!(closed.request.closed_by_user_id(), Some("dana"));
+    assert_eq!(closed.event.kind, RequestEventKind::Closed);
+    assert_eq!(closed.event.actor_user_id.as_deref(), Some("dana"));
+
+    let mut worked_on = by(ask.clone(), "lee");
+    worked_on.change = Some(crate::requests::RequestChange::on_main(
+        "login-timeout".to_string(),
+        "base",
+    ));
+    assert_eq!(
+        resolve(&worked_on, std::slice::from_ref(&fix), "request_fix").unwrap(),
+        None
+    );
+    assert_eq!(
+        resolve(&closed.request, std::slice::from_ref(&fix), "request_fix").unwrap(),
+        None
+    );
+    assert_eq!(
+        resolve(&ask, &[fix, still_open], "request_other")
+            .unwrap_err()
+            .kind,
+        DomainErrorKind::Conflict
     );
 }

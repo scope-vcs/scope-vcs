@@ -126,15 +126,16 @@ async fn a_maintainer_imports_open_issues_once_as_requests_with_their_comments()
     );
 
     let detail = request_json(&state, 1, "state").await["detail"].clone();
-    assert_eq!(detail["asker"]["login"], "tomasz-k");
+    assert_eq!(detail["asker"]["account"]["login"], "tomasz-k");
     let request = &detail["request"];
     assert_eq!(request["title"], "Login times out");
     assert_eq!(request["view"], "private");
-    assert_eq!(request["ask"]["handle"], "gh-1");
+    assert_eq!(request["ask"]["handle"], "r-1");
+    assert_eq!(request["ask"]["origin"]["github_issue_number"], 1);
     assert_eq!(request["ask"]["text_markdown"], "Body of issue 1.");
     assert_eq!(request["ask"]["asked_at_unix"], CREATED);
     assert_eq!(
-        request["ask"]["source_url"],
+        request["ask"]["origin"]["source_url"],
         format!("https://github.com/{GITHUB_FULL_NAME}/issues/1")
     );
     let timeline = request_json(&state, 1, "timeline").await;

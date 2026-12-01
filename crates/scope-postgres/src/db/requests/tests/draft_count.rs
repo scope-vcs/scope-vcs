@@ -13,7 +13,7 @@ async fn draft_admission_counts_only_public_actor_drafts() {
     for state in ["draft", "member", "open", "closed", "merged"] {
         let mut request = initial.clone();
         request.id = format!("count_{state}");
-        request.name = format!("count-{state}");
+        request.change_mut().unwrap().branch_name = format!("count-{state}");
         if state == "member" {
             request.author_role = RequestActorRole::Member;
         }

@@ -80,7 +80,7 @@ async fn a_start_that_waited_for_another_start_counts_its_draft() {
     let held_pid = super::super::super::locks::backend_pid(&held).await;
     let mut third = first;
     third.id = "req_third".into();
-    third.name = "req-third".into();
+    third.change_mut().unwrap().branch_name = "req-third".into();
     crate::db::request_rows::insert_request_row(&held, &third)
         .await
         .unwrap();

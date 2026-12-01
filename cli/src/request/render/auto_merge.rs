@@ -10,12 +10,15 @@ pub(in crate::request) fn receipt_lines(
     action: &str,
     response: &RequestAutoMergeResponse,
 ) -> Vec<String> {
-    let mut lines = vec![format!(
-        "{} · request {} · head {}",
+    let mut receipt = format!(
+        "{} · request {}",
         terminal_text(action),
         terminal_text(&response.request_id),
-        short_oid(response.head_oid.as_str())
-    )];
+    );
+    if let Some(head_oid) = &response.head_oid {
+        receipt.push_str(&format!(" · head {}", short_oid(head_oid.as_str())));
+    }
+    let mut lines = vec![receipt];
     match response.intent.as_ref().map(|intent| intent.status) {
         Some(RequestAutoMergeIntentStatus::Fulfilled) => {
             lines.push("Request merged automatically.".to_string());

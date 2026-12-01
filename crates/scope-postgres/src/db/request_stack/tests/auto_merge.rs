@@ -29,7 +29,12 @@ async fn root(store: &MetadataStore) -> Request {
     publication.git_facts.contained_main_descends_from_base = true;
     store
         .requests()
-        .record_request_revision_with_stack(publication, request.base_version, None, Vec::new())
+        .record_request_revision_with_stack(
+            publication,
+            request.change().unwrap().base_version,
+            None,
+            Vec::new(),
+        )
         .await
         .unwrap()
         .request
@@ -80,7 +85,7 @@ async fn authorize(store: &MetadataStore, request: &Request, now: u64) -> Reques
             request_id: request.id.clone(),
             actor_user_id: "user_owner".into(),
             expected_revision_id: revision.id,
-            expected_head_oid: request.head_oid.clone(),
+            expected_head_oid: request.change().unwrap().head_oid.clone(),
             intent_id: format!("intent_{}", request.id),
             event_id: format!("authorized_{}", request.id),
             now_unix: now,
@@ -103,12 +108,14 @@ async fn land(store: &MetadataStore, request: &Request, child: &Request, main: &
                 actor_user_id: "user_owner".into(),
                 candidates: vec![crate::db::request_merge::LandedRequestCandidate {
                     request_id: request.id.clone(),
-                    head_oid: request.head_oid.clone(),
+                    head_oid: request.change().unwrap().head_oid.clone(),
                     stack_children: vec![RequestStackChildFacts {
-                        contained_main_oid: Some(child.base.review_base_oid().into()),
+                        contained_main_oid: Some(
+                            child.change().unwrap().base.review_base_oid().into(),
+                        ),
                         accepted_view_main_oid: None,
                         contained_main_descends_from_ancestor: true,
-                        ..fact(&request.head_oid, child, true)
+                        ..fact(&request.change().unwrap().head_oid, child, true)
                     }],
                     main_contains: crate::db::MainContains::RequestHead,
                 }],
@@ -132,7 +139,12 @@ async fn containing_parent_landings_preserve_independent_authorizations_and_wake
         let child_facts = vec![fact(&publication.new_head_oid, &child, true)];
         let parent = store
             .requests()
-            .record_request_revision_with_stack(publication, parent.base_version, None, child_facts)
+            .record_request_revision_with_stack(
+                publication,
+                parent.change().unwrap().base_version,
+                None,
+                child_facts,
+            )
             .await
             .unwrap()
             .request;
@@ -180,13 +192,19 @@ async fn containing_parent_landings_preserve_independent_authorizations_and_wake
         land(&store, &parent, &child, &"c".repeat(40), 30).await;
         let retargeted = load(&store, &child.id).await;
         assert_eq!(
-            retargeted.base,
+            retargeted.change().unwrap().base,
             RequestBase::Main {
-                review_base_oid: child.base.review_base_oid().into()
+                review_base_oid: child.change().unwrap().base.review_base_oid().into()
             }
         );
-        assert_eq!(retargeted.base_version, child.base_version + 1);
-        assert_eq!(retargeted.head_oid, child.head_oid);
+        assert_eq!(
+            retargeted.change().unwrap().base_version,
+            child.change().unwrap().base_version + 1
+        );
+        assert_eq!(
+            retargeted.change().unwrap().head_oid,
+            child.change().unwrap().head_oid
+        );
         assert_eq!(
             store
                 .requests()
@@ -207,13 +225,16 @@ async fn containing_parent_landings_preserve_independent_authorizations_and_wake
         );
         let rebound = store
             .requests()
-            .request_check_evaluation(&child.id, &child.head_oid)
+            .request_check_evaluation(&child.id, &child.change().unwrap().head_oid)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(rebound.id, child_check.id);
         assert_eq!(rebound.revision_id, child_check.revision_id);
-        assert_eq!(rebound.base_version, retargeted.base_version);
+        assert_eq!(
+            rebound.base_version,
+            retargeted.change().unwrap().base_version
+        );
         let finished = store
             .requests()
             .request_auto_merge_intent(&parent.id)
@@ -276,12 +297,12 @@ async fn containing_parent_landings_preserve_independent_authorizations_and_wake
         .await;
         let grandchild = load(&store, &grandchild.id).await;
         assert_eq!(
-            grandchild.base,
+            grandchild.change().unwrap().base,
             RequestBase::Main {
-                review_base_oid: child.head_oid.clone()
+                review_base_oid: child.change().unwrap().head_oid.clone()
             }
         );
-        assert_eq!(grandchild.base_version, 2);
+        assert_eq!(grandchild.change().unwrap().base_version, 2);
         assert_eq!(
             store
                 .requests()
@@ -315,12 +336,15 @@ async fn containing_parent_landings_preserve_independent_authorizations_and_wake
         );
         let rebound = store
             .requests()
-            .request_check_evaluation(&grandchild.id, &grandchild.head_oid)
+            .request_check_evaluation(&grandchild.id, &grandchild.change().unwrap().head_oid)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(rebound.id, grandchild_check.id);
-        assert_eq!(rebound.base_version, grandchild.base_version);
+        assert_eq!(
+            rebound.base_version,
+            grandchild.change().unwrap().base_version
+        );
     }
 }
 
@@ -344,13 +368,24 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
         let child_facts = vec![fact(&publication.new_head_oid, &child, true)];
         let parent = store
             .requests()
-            .record_request_revision_with_stack(publication, parent.base_version, None, child_facts)
+            .record_request_revision_with_stack(
+                publication,
+                parent.change().unwrap().base_version,
+                None,
+                child_facts,
+            )
             .await
             .unwrap()
             .request;
         let extended = load(&store, &child.id).await;
-        assert_eq!(extended.stack_status, RequestStackStatus::ParentExtended);
-        assert_eq!(extended.base, child.base);
+        assert_eq!(
+            extended.change().unwrap().stack_status,
+            RequestStackStatus::ParentExtended
+        );
+        assert_eq!(
+            extended.change().unwrap().base,
+            child.change().unwrap().base
+        );
         assert_eq!(
             store
                 .requests()
@@ -372,7 +407,7 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
         assert_eq!(
             store
                 .requests()
-                .request_check_evaluation(&child.id, &child.head_oid)
+                .request_check_evaluation(&child.id, &child.change().unwrap().head_oid)
                 .await
                 .unwrap()
                 .unwrap(),
@@ -395,7 +430,7 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
                     .requests()
                     .record_request_revision_with_stack(
                         publication,
-                        parent.base_version,
+                        parent.change().unwrap().base_version,
                         None,
                         facts,
                     )
@@ -425,8 +460,8 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
                     .mark_request_integration_conflict(
                         &parent.id,
                         "user_owner",
-                        &parent.head_oid,
-                        parent.base_version,
+                        &parent.change().unwrap().head_oid,
+                        parent.change().unwrap().base_version,
                         &"a".repeat(40),
                         22,
                     )
@@ -474,7 +509,7 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
                 request_id: current.id.clone(),
                 actor_user_id: "user_owner".into(),
                 expected_revision_id: revision.id,
-                expected_head_oid: current.head_oid.clone(),
+                expected_head_oid: current.change().unwrap().head_oid.clone(),
                 intent_id: "refused_intent".into(),
                 event_id: "refused_authorization".into(),
                 now_unix: 23,
@@ -534,7 +569,7 @@ async fn failed_check_configuration_blocks_authorization_of_an_open_parent_depen
             request_id: child.id.clone(),
             actor_user_id: "user_owner".into(),
             expected_revision_id: revision.id,
-            expected_head_oid: child.head_oid.clone(),
+            expected_head_oid: child.change().unwrap().head_oid.clone(),
             intent_id: "failed_child_intent".into(),
             event_id: "failed_child_authorization".into(),
             now_unix: 12,

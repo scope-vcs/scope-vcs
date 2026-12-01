@@ -23,7 +23,7 @@ test('navigation and reopening share the complete request snapshot in the viewer
   assert.equal(requestStateResource.peek(requestStateIdentity('other-access', 'request')), null)
   requestStateResource.invalidate(identity)
   const retained = await loadRequestStateValue(identity, async () => { throw new Error('offline') })
-  assert.equal(retained.state?.detail.request.head_oid, 'head')
+  assert.equal(retained.state?.detail.request.change?.head_oid, 'head')
   assert.equal((requestStateResource.getSnapshot(identity).error as Error).message, 'offline')
 })
 
@@ -57,7 +57,7 @@ for (const place of ['resolves', 'resolved_by', 'close_named'] as const) {
   test(`a request shown as a link refreshes the retained snapshot that shows it: ${place}`, () => {
     const other = requestStateIdentity('viewer-access', 'other')
     const shown = state()
-    const linked = { id: 'linked', name: 'linked', title: 'Linked', author: null, status: 'ChecksPending' as const }
+    const linked = { id: 'linked', handle: 'linked', title: 'Linked', author: null, status: 'ChecksPending' as const }
     shown.detail.links = { ...shown.detail.links, [place]: place === 'close_named' ? linked : [linked] }
     requestStateResource.write(identity, { state: shown })
     requestStateResource.write(other, { state: state() })
@@ -82,7 +82,15 @@ test('a mutation receipt cannot mix requests or heads or replace an event-trigge
   invalidateRepoResources('viewer-access', topicsOf(event({ RequestStateChanged: { request_id: 'request', view: 'public' } })))
   await loadRequestStateValue(identity, async () => ({ state: state('new-head') }))
   assert.equal(reconcileRequestState(identity, receipt, (current) => ({ ...current, auto_merge: { ...current.auto_merge, can_cancel: false } })), false)
-  assert.equal(requestStateResource.peek(identity)?.state?.detail.request.head_oid, 'new-head')
+  assert.equal(requestStateResource.peek(identity)?.state?.detail.request.change?.head_oid, 'new-head')
+})
+
+test('a mutation receipt for a request with no change yet reconciles while it still has no head', () => {
+  requestStateResource.write(identity, { state: state(null) })
+  const receipt = requestStateResource.getSnapshot(identity)
+  assert.equal(reconcileRequestState(identity, receipt, (current) => ({ ...current, auto_merge: { ...current.auto_merge, head_oid: 'pushed' } })), false)
+  assert.equal(reconcileRequestState(identity, receipt, (current) => ({ ...current, auto_merge: { ...current.auto_merge, can_cancel: false } })), true)
+  assert.equal(requestStateResource.peek(identity)?.state?.auto_merge.can_cancel, false)
 })
 
 test('viewer reset prevents a late navigation response from publishing retained data', async () => {
@@ -95,11 +103,11 @@ test('viewer reset prevents a late navigation response from publishing retained 
   assert.equal(requestStateResource.peek(identity), null)
 })
 
-function state(head = 'head'): RequestStateResponse {
+function state(head: string | null = 'head'): RequestStateResponse {
   const mergeability = { status: 'ChecksPending' as const, current_main_oid: 'main', request_head_oid: head, reason: 'checks have not finished' }
   return {
     detail: {
-      request: { id: 'request', head_oid: head, mergeability },
+      request: { id: 'request', change: head === null ? null : { head_oid: head }, mergeability },
       stack_navigation: NO_STACK,
       links: NO_LINKS,
     },
@@ -151,7 +159,7 @@ test('child pagination survives reopening and refresh refills loaded depth while
   updated.checks.mergeability = updated.detail.request.mergeability
   const failedRefill = mock.fn(async () => { throw new Error('Children are offline.') })
   const updatedValue = await loadRequestStateValue(identity, async () => ({ state: updated }), failedRefill)
-  assert.equal(updatedValue.state?.detail.request.head_oid, 'updated-head')
+  assert.equal(updatedValue.state?.detail.request.change?.head_oid, 'updated-head')
   assert.equal(updatedValue.state.checks.head_oid, 'updated-head')
   assert.equal(updatedValue.state.detail.request.mergeability.status, 'Ready')
   assert.equal(updatedValue.childrenError, 'Children are offline.')
@@ -169,5 +177,5 @@ test('child pagination survives reopening and refresh refills loaded depth while
 })
 
 function stackNode(id: string) {
-  return { id, name: id, title: id, state: 'Open' as const, stack_status: 'main' as const, stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
+  return { id, handle: id, title: id, state: 'Open' as const, stack_status: 'main' as const, stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
 }

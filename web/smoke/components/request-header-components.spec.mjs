@@ -163,7 +163,7 @@ test('request header keeps its state, facts, actions, and checks aligned across 
   assert.deepEqual(errors, [])
 })
 
-test('a request with no change names who asked, offers the work action, and shows the command', async (t) => {
+test('a request with no change names who asked, offers the work action, and copies its commands from the menu', async (t) => {
   const { base, errors, page } = await openFixture(t, 'request-header', { tailwind: true })
   await page.clock.setFixedTime(new Date('2026-11-06T12:00:00Z'))
   await page.goto(base, { waitUntil: 'domcontentloaded' })
@@ -179,9 +179,25 @@ test('a request with no change names who asked, offers the work action, and show
     'https://github.com/adamblumoff/scope-vcs/issues/142',
   )
   assert.equal(await header.getByRole('button', { name: /^Changes/ }).count(), 0)
-  await header.getByText('scope request start login-times-out-after-30-seconds --for gh-142', { exact: true }).waitFor()
-  await page.getByRole('button', { name: 'More request actions', exact: true }).click()
+  assert.equal(await header.getByRole('region', { name: 'CI' }).count(), 0)
+  await header.getByText('r-12', { exact: true }).waitFor()
+  await header.getByText('tomasz-k', { exact: true }).waitFor()
+  assert.equal(await header.getByText(/scope request start/).count(), 0)
+  await page.evaluate(() => {
+    window.copied = []
+    navigator.clipboard.writeText = async (text) => { window.copied.push(text) }
+  })
+  const moreButton = page.getByRole('button', { name: 'More request actions', exact: true })
   const more = page.getByRole('dialog', { name: 'More request actions' })
+  await moreButton.click()
+  await more.getByRole('button', { name: 'Copy command to add a change', exact: true }).click()
+  await moreButton.click()
+  await more.getByRole('button', { name: 'Copy start command', exact: true }).click()
+  assert.deepEqual(await page.evaluate(() => window.copied), [
+    'scope request start login-times-out-after-30-seconds --for r-12',
+    'scope request start login-times-out-after-30-seconds --resolves r-12',
+  ])
+  await moreButton.click()
   assert.equal(await more.getByRole('link', { name: 'Browse code', exact: true }).count(), 0)
   await more.getByRole('button', { name: 'Close request', exact: true }).click()
   const closing = page.getByRole('alertdialog', { name: 'Close this request?' })
@@ -191,24 +207,32 @@ test('a request with no change names who asked, offers the work action, and show
   assert.equal(await confirm.isDisabled(), false)
   await closing.getByRole('button', { name: 'Cancel', exact: true }).click()
   for (const width of [1280, 390]) {
-    await page.setViewportSize({ width, height: 700 })
-    await compareScreenshot(header, `asked-${width}`)
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+    await t.test(`asked-${width}`, async () => {
+      await page.setViewportSize({ width, height: 700 })
+      await compareScreenshot(header, `asked-${width}`)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+    })
   }
-  await page.setViewportSize({ width: 1280, height: 700 })
-  await page.evaluate(() => window.setState('working'))
-  await header.getByRole('button', { name: 'Release', exact: true }).waitFor()
-  await compareScreenshot(header, 'working')
-  await page.evaluate(() => window.setState('declined'))
-  await header.getByText('Closed', { exact: true }).waitFor()
-  await compareScreenshot(header, 'declined')
-  assert.equal(await page.getByRole('button', { name: 'Reopen', exact: true }).count(), 0)
-  await page.evaluate(() => window.setState('reopenable'))
-  const reopen = header.getByRole('button', { name: 'Reopen', exact: true })
-  await reopen.waitFor()
-  await compareScreenshot(header, 'reopenable')
-  await reopen.click()
-  assert.deepEqual(await page.evaluate(() => window.requestedActions), [{ action: 'reopen' }])
+  await t.test('working', async () => {
+    await page.setViewportSize({ width: 1280, height: 700 })
+    await page.evaluate(() => window.setState('working'))
+    await header.getByRole('button', { name: 'Release', exact: true }).waitFor()
+    await compareScreenshot(header, 'working')
+  })
+  await t.test('declined', async () => {
+    await page.evaluate(() => window.setState('declined'))
+    await header.getByText('Closed', { exact: true }).waitFor()
+    await compareScreenshot(header, 'declined')
+    assert.equal(await page.getByRole('button', { name: 'Reopen', exact: true }).count(), 0)
+  })
+  await t.test('reopenable', async () => {
+    await page.evaluate(() => window.setState('reopenable'))
+    const reopen = header.getByRole('button', { name: 'Reopen', exact: true })
+    await reopen.waitFor()
+    await compareScreenshot(header, 'reopenable')
+    await reopen.click()
+    assert.deepEqual(await page.evaluate(() => window.requestedActions), [{ action: 'reopen' }])
+  })
   await page.evaluate(() => window.setState('duplicate'))
   await header.getByText(/, duplicate of/).waitFor()
   assert.match(
@@ -221,5 +245,36 @@ test('a request with no change names who asked, offers the work action, and show
     await header.getByRole('link', { name: 'Login times out after 30 seconds on slow connections', exact: true }).getAttribute('href'),
     /\/requests\/req_asked$/,
   )
+  assert.deepEqual(errors, [])
+})
+
+test('a native ask names its Scope asker and shows how far the requests resolving it have landed', async (t) => {
+  const { base, errors, page } = await openFixture(t, 'request-header', { tailwind: true })
+  await page.clock.setFixedTime(new Date('2026-11-06T12:00:00Z'))
+  await page.goto(base, { waitUntil: 'domcontentloaded' })
+  await page.evaluate(async () => {
+    document.documentElement.classList.add('dark')
+    await document.fonts.ready
+    window.setState('native')
+  })
+  const header = page.locator('main')
+  await header.getByText('devon', { exact: true }).waitFor()
+  assert.equal(await header.getByRole('link', { name: /^GitHub #/ }).count(), 0)
+  const resolution = header.getByRole('region', { name: 'Resolved by' })
+  await resolution.getByText('1 of 2 resolving requests merged', { exact: true }).waitFor()
+  assert.match(
+    await resolution.getByRole('link', { name: 'Count badge in the phone tab bar', exact: true }).getAttribute('href'),
+    /\/requests\/req_badge_mobile$/,
+  )
+  await page.getByRole('button', { name: 'More request actions', exact: true }).click()
+  assert.equal(
+    await page.getByRole('dialog', { name: 'More request actions' }).getByRole('button', { name: 'Copy command to add a change', exact: true }).getAttribute('title'),
+    'scope request start show-the-open-request-count --for r-3',
+  )
+  await page.keyboard.press('Escape')
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 700 })
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+  }
   assert.deepEqual(errors, [])
 })

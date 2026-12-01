@@ -256,12 +256,13 @@ fn request_summary(
                 "can_manage_invitees":false,"can_leave_request":false,
                 "can_close":false, "can_reopen":false,"can_merge":false});
     let detail: crate::api::RequestDetailResponse = serde_json::from_value(serde_json::json!({
-        "links":{"resolves":[],"resolved_by":[],"close_named":null},"stack_navigation":{"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}},
+        "links":{"resolves":[],"resolved_by":[],"close_named":null},"resolution_rollup":{"total":0,"merged":0,"open":0},"stack_navigation":{"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}},
         "request": {
-            "id":"req_one","name":"change","title":"Change",
+            "id":"req_one","handle":"change","title":"Change",
             "description_markdown":"","author_user_id":"scope_usr_author",
             "author_role":"Member","view":view,
-            "base":{"kind":"main","review_base_oid":base_oid},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":base_oid,"head_oid":head_oid,"state":"Draft",
+            "change":{"branch_name":"change","base":{"kind":"main","review_base_oid":base_oid},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":base_oid,"head_oid":head_oid,"pushed_at_unix":null},
+            "state":"Draft",
             "activity_version":1,"submitted_at_unix":null,"closed_at_unix":null,
             "closed_by_user_id":null,"merged_at_unix":null,"merged_by_user_id":null,
             "merged_head_oid":null,"merged_main_oid":null,"created_at_unix":1,

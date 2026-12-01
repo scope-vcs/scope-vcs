@@ -10,6 +10,10 @@ pub struct RequestArgs {
 
 #[derive(Subcommand)]
 pub(super) enum RequestCommand {
+    #[command(
+        about = "Ask for a change without code; anyone can start a branch for it with scope request start --for"
+    )]
+    Ask(RequestAskArgs),
     #[command(about = "Start a draft request and create its local branch")]
     Start(RequestStartArgs),
     #[command(about = "Push the current commit to a request branch")]
@@ -64,7 +68,10 @@ pub(super) enum RequestCommand {
 
 #[derive(Parser)]
 pub(super) struct RequestStartArgs {
-    #[arg(long, help = "Open parent request name or ID in the same view")]
+    #[arg(
+        long,
+        help = "Open parent request in the same view, by handle, branch name, or req_ ID"
+    )]
     pub(super) base: Option<String>,
     #[arg(
         help = "Stable kebab-case request name, also the Git branch unless --current-branch is set"
@@ -85,16 +92,39 @@ pub(super) struct RequestStartArgs {
         long = "for",
         value_name = "REQUEST",
         conflicts_with_all = ["base", "title", "view"],
-        help = "Add the branch to an existing request that has no change yet, by request ID or handle such as gh-142"
+        help = "Add the branch to an existing ask that has no change yet, by handle such as r-42 or gh-142, or by req_ ID"
     )]
     pub(super) for_request: Option<String>,
     #[arg(
         long,
         value_name = "REQUEST",
         conflicts_with = "for_request",
-        help = "Start a request of your own that resolves another request, by request ID or handle such as gh-142; repeat for several"
+        help = "Start a request of your own that resolves another request, by handle such as r-42 or gh-142, or by req_ ID; repeat for several"
     )]
     pub(super) resolves: Vec<String>,
+}
+
+#[derive(Parser)]
+#[command(group(
+    ArgGroup::new("ask_body")
+        .multiple(false)
+        .args(["body", "body_file"])
+))]
+pub(super) struct RequestAskArgs {
+    #[arg(help = "Short title for what you are asking for")]
+    pub(super) title: String,
+    #[arg(long, help = "Literal Markdown details (defaults to none)")]
+    pub(super) body: Option<String>,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Read the Markdown details from a file, or - for stdin"
+    )]
+    pub(super) body_file: Option<PathBuf>,
+    #[arg(long, value_parser = parse_view, help = "Ask view: any view you can read (defaults to your repository view)")]
+    pub(super) view: Option<ViewId>,
+    #[arg(long, help = "Scope Git remote for the target repository")]
+    pub(super) remote: Option<String>,
 }
 
 #[derive(Parser)]
@@ -139,7 +169,7 @@ pub(super) struct RequestTargetArgs {
     #[arg(
         long,
         value_name = "REQUEST",
-        help = "Request name or req_ ID (defaults to the current branch or request ref)"
+        help = "Request handle such as r-42, branch name, or req_ ID (defaults to the current branch or request ref)"
     )]
     pub(super) request: Option<String>,
 }
@@ -168,13 +198,13 @@ pub(super) struct RequestCloseArgs {
         long,
         value_name = "REQUEST",
         conflicts_with = "fixed_by",
-        help = "With --reason duplicate: the request this one duplicates, by request ID or handle such as gh-142"
+        help = "With --reason duplicate: the request this one duplicates, by handle such as r-42 or gh-142, or by req_ ID"
     )]
     pub(super) duplicate_of: Option<String>,
     #[arg(
         long,
         value_name = "REQUEST",
-        help = "With --reason completed: the request that fixed this one, by request ID or handle such as gh-142"
+        help = "With --reason completed: the request that fixed this one, by handle such as r-42 or gh-142, or by req_ ID"
     )]
     pub(super) fixed_by: Option<String>,
 }
@@ -201,7 +231,7 @@ pub(super) struct RequestEditArgs {
     #[arg(
         long,
         value_name = "REQUEST",
-        help = "Record that this request resolves another request, by request ID or handle such as gh-142; repeat for several"
+        help = "Record that this request resolves another request, by handle such as r-42 or gh-142, or by req_ ID; repeat for several"
     )]
     pub(super) resolves: Vec<String>,
     #[arg(
@@ -451,7 +481,7 @@ pub(super) struct RequestSnoozeArgs {
 pub(super) struct RequestCheckoutArgs {
     #[command(flatten)]
     pub(super) target: RequestTargetArgs,
-    #[arg(long, help = "Local branch name (defaults to the request name)")]
+    #[arg(long, help = "Local branch name (defaults to the request's branch)")]
     pub(super) branch: Option<String>,
 }
 

@@ -123,10 +123,10 @@ pub struct RequestChecksResponse {
     pub request_id: String,
     #[cfg_attr(
         feature = "ts",
-        schemars(with = "crate::git_oid::GitOidSchema"),
-        ts(as = "crate::git_oid::GitOidSchema")
+        schemars(with = "Option<crate::git_oid::GitOidSchema>"),
+        ts(as = "Option<crate::git_oid::GitOidSchema>")
     )]
-    pub head_oid: GitOid,
+    pub head_oid: Option<GitOid>,
     pub state: Option<RequestCheckEvaluationState>,
     pub outcome: RequestChecksOutcome,
     pub message: Option<String>,

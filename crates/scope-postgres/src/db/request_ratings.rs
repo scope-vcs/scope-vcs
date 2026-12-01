@@ -312,8 +312,9 @@ mod tests {
         let merge = |stored: &mut StoredRequest| {
             stored.lifecycle.merged_at_unix = Some(5);
             stored.lifecycle.merged_by_user_id = Some("user_owner".to_string());
-            stored.lifecycle.merged_head_oid = Some(stored.head_oid.clone());
-            stored.lifecycle.merged_main_oid = Some(stored.head_oid.clone());
+            let head_oid = stored.change.as_ref().unwrap().head_oid.clone();
+            stored.lifecycle.merged_head_oid = Some(head_oid.clone());
+            stored.lifecycle.merged_main_oid = Some(head_oid);
         };
         let close = |stored: &mut StoredRequest, closer: &str| {
             stored.lifecycle.closed_at_unix = Some(5);
@@ -322,7 +323,7 @@ mod tests {
         let variant = |id: &str, edit: &dyn Fn(&mut StoredRequest)| {
             let mut stored = open.stored();
             stored.id = id.to_string();
-            stored.name = id.replace('_', "-");
+            stored.change.as_mut().unwrap().branch_name = id.replace('_', "-");
             edit(&mut stored);
             stored.updated_at_unix = 5;
             Request::restore(stored).unwrap()

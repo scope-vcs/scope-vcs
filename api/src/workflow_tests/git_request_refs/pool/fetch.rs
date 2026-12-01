@@ -52,7 +52,9 @@ async fn cold_fetch_advertises_and_installs_only_active_request_heads() {
                             merged_at_unix: Some(request.updated_at_unix),
                             merged_by_user_id: Some(test_owner_id()),
                             merged_head_oid: Some(head.clone()),
-                            merged_main_oid: Some(request.main_ancestor_oid.clone()),
+                            merged_main_oid: Some(
+                                request.change.as_ref().unwrap().main_ancestor_oid.clone(),
+                            ),
                             ..request.lifecycle.clone()
                         };
                     }

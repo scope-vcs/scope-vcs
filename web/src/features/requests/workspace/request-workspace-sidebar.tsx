@@ -9,7 +9,6 @@ import { TextSkeleton } from '@/components/ui/text-skeleton'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { overlayIsOpen } from '@/lib/keyboard-target'
 import { cn } from '@/lib/utils'
-import { Link } from '@tanstack/react-router'
 import { ChevronRight, CircleCheck, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import {
   useCallback,
@@ -17,13 +16,14 @@ import {
   useId,
   useRef,
   useState,
+  type ComponentProps,
   type FocusEvent,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
-import { REQUEST_BACKLOG_NAME, type RequestBacklogRouteSearch } from '../backlog/request-backlog-model'
 import { REQUEST_QUEUE_SECTION_ORDER, type RequestQueuePages } from './request-list-model'
+import { RequestWorkspaceAsks } from './request-workspace-asks'
 import {
   RequestWorkspaceList,
   RequestWorkspaceListSkeleton,
@@ -66,7 +66,7 @@ const EMPTY_LABELS: Record<RequestAttentionGroup, string> = {
 }
 
 export function RequestWorkspaceSidebar({
-  backlog,
+  asks,
   pages,
   collapsed,
   onCollapsedChange,
@@ -89,7 +89,7 @@ export function RequestWorkspaceSidebar({
   RequestWorkspaceListProps,
   'loading' | 'skeleton' | 'error' | 'onRetry' | 'onAction' | 'onCustomSnooze' | 'pendingId' | 'selectedId'
 > & {
-  backlog?: { count: number; search: RequestBacklogRouteSearch; selected: boolean }
+  asks?: Omit<ComponentProps<typeof RequestWorkspaceAsks>, 'params' | 'selectedId'>
   focus: boolean
   onFocusToggle: () => void
   pages: RequestQueuePages | undefined
@@ -430,6 +430,9 @@ export function RequestWorkspaceSidebar({
                     />
                   </section>
                 )}
+                {asks && asks.page.total > 0 && !skeleton && (
+                  <RequestWorkspaceAsks {...asks} params={params} selectedId={selectedId} />
+                )}
                 <div className="request-workspace-disclosures">
                   {disclosures.filter(({ count }) => count !== null && count !== '0').map(({ group, section, label, count, emptyLabel }) => (
                     <RequestWorkspaceDisclosure count={count} key={group} label={label}>
@@ -442,20 +445,6 @@ export function RequestWorkspaceSidebar({
                       />
                     </RequestWorkspaceDisclosure>
                   ))}
-                  {backlog && backlog.count > 0 && pages && !skeleton && (
-                    <nav aria-label={REQUEST_BACKLOG_NAME} className="request-workspace-backlog">
-                      <Link
-                        aria-current={backlog.selected ? 'page' : undefined}
-                        params={params}
-                        search={backlog.search}
-                        to="/$owner/$repo/requests/backlog"
-                      >
-                        <span>{REQUEST_BACKLOG_NAME}</span>
-                        <span className="tabular-nums">{backlog.count}</span>
-                        <ChevronRight aria-hidden="true" />
-                      </Link>
-                    </nav>
-                  )}
                 </div>
               </>
             )}

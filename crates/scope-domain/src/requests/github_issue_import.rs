@@ -1,7 +1,7 @@
 use super::{
     OpenRequestFromAskFacts, OpenRequestFromAskInput, REQUEST_ASK_TEXT_MAX_BYTES,
     REQUEST_DISCUSSION_BODY_MAX_BYTES, REQUEST_TITLE_MAX_BYTES, Request, RequestAsk,
-    RequestDiscussion, RequestEvent, StartRequestMutation, github_issue_request_name,
+    RequestAskOrigin, RequestDiscussion, RequestEvent, StartRequestMutation,
     github_review_import::{ImportGitHubDiscussionInput, github_discussion},
     open_request_from_ask,
 };
@@ -69,7 +69,7 @@ pub struct ImportGitHubIssueInput {
     pub request_id: String,
     pub repo_id: String,
     pub view: ViewId,
-    pub main_oid: String,
+    pub ask_number: u64,
     pub started_event_id: String,
     pub discussion_ids: Vec<String>,
     pub now_unix: u64,
@@ -132,12 +132,6 @@ pub fn import_github_issue(
             "GitHub no longer has this issue.",
         ));
     };
-    if facts.request_name_exists {
-        return Ok(GitHubIssueImportResult::skipped(format!(
-            "A request named {} already exists.",
-            github_issue_request_name(issue.number)
-        )));
-    }
     let Some(asked_at_unix) = issue.created_at_unix else {
         return Ok(GitHubIssueImportResult::skipped(
             "GitHub did not say when this issue was opened.",
@@ -184,19 +178,22 @@ fn request_from_issue(
             repo_id: input.repo_id,
             title: github_issue_request_title(&issue.title),
             ask: RequestAsk {
-                github_account_id: issue.author.id,
-                github_issue_number: issue.number,
+                number: input.ask_number,
                 text_markdown: imported_github_text(
                     &issue.body,
                     &issue.source_url,
                     REQUEST_ASK_TEXT_MAX_BYTES,
                 ),
-                source_url: issue.source_url,
+                origin: RequestAskOrigin::GitHubIssue {
+                    github_account_id: issue.author.id,
+                    github_issue_number: issue.number,
+                    source_url: issue.source_url,
+                },
                 asked_at_unix: asked_at_unix.min(now_unix),
             },
             view: input.view,
-            main_oid: input.main_oid,
             event_id: input.started_event_id,
+
             now_unix,
         },
         views,

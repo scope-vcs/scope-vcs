@@ -59,7 +59,7 @@ async function submitRequest(name, path, content) {
   await contributor.commit(`Add ${path}`)
   const pushed = await contributor.scope('request', 'push')
   await contributor.scope('request', 'submit', '--yes')
-  return { id: started.request.id, head: pushed.request.head_oid }
+  return { id: started.request.id, head: pushed.request.change.head_oid }
 }
 
 async function warmColdDevServer(page) {
@@ -163,7 +163,7 @@ test('a merge of a head that moved is refused and the page shows the new head', 
 
   await writeFile(join(cli.contributor.repo, `${name}.txt`), 'second revision\n')
   await cli.contributor.commit('Revise while the maintainer reviews')
-  const { request: { head_oid: newHead } } = await cli.contributor.scope('request', 'push')
+  const { request: { change: { head_oid: newHead } } } = await cli.contributor.scope('request', 'push')
 
   await dialog.getByRole('button', { name: 'Merge request' }).click()
   await page.getByRole('alert').filter({ hasText: 'request has a new revision; review it before merging' }).waitFor()
@@ -172,7 +172,7 @@ test('a merge of a head that moved is refused and the page shows the new head', 
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   const { request } = await apiFetch(cli.maintainer.token, requestApi(id))
   assert.equal(request.state, 'Open')
-  assert.equal(request.head_oid, newHead)
+  assert.equal(request.change.head_oid, newHead)
 })
 
 test('signed-in private stack navigation preserves the pin across parent extension and hides names from a contributor', async () => {
@@ -195,7 +195,7 @@ test('signed-in private stack navigation preserves the pin across parent extensi
     await actor.scope('request', 'submit', '--yes')
     const child = await actor.scope('request', 'start', childName, '--base', parentId, '--title', childTitle)
     childId = child.request.id
-    const pin = child.request.base
+    const pin = child.request.change.base
     await writeFile(join(actor.repo, childPath), 'private follow-up\n')
     await actor.commit('Add private stack follow-up')
     await actor.scope('request', 'push')
@@ -212,7 +212,7 @@ test('signed-in private stack navigation preserves the pin across parent extensi
     await writeFile(join(actor.repo, parentPath), 'private foundation extended\n')
     await actor.commit('Extend private stack foundation')
     const extended = await actor.scope('request', 'push')
-    await pinned(extended.request.head_oid).waitFor()
+    await pinned(extended.request.change.head_oid).waitFor()
     await clickAfterHydration(parentLink)
     await page.waitForURL(`**${repoPath}/requests/${parentId}`)
     await clickAfterHydration(dependency.getByRole('link', { name: childTitle, exact: true }))
@@ -223,7 +223,7 @@ test('signed-in private stack navigation preserves the pin across parent extensi
     await primary.getByRole('link', { name: 'Requests', exact: true }).click()
     await page.waitForURL(`**${repoPath}/requests/${childId}`)
     await clickAfterHydration(dependency.locator('button[aria-haspopup="dialog"]'))
-    await pinned(extended.request.head_oid).waitFor()
+    await pinned(extended.request.change.head_oid).waitFor()
     await page.keyboard.press('Escape')
 
     await page.setViewportSize({ width: 390, height: 844 })

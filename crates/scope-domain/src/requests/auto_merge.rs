@@ -274,7 +274,7 @@ pub fn request_auto_merge_can_cancel(
         && request.state() == RequestState::Open
         && current_intent.is_some_and(|intent| {
             intent.request_id == request.id
-                && intent.head_oid == request.head_oid
+                && request.head_oid() == Some(intent.head_oid.as_str())
                 && intent.is_active()
         })
 }
@@ -317,7 +317,8 @@ pub fn authorize_request_auto_merge(
         actor.permissions(request, &input.actor_user_id).can_merge,
         input.readiness,
     )?;
-    if revision.id != input.expected_revision_id || request.head_oid != input.expected_head_oid {
+    let head_oid = request.change()?.head_oid.clone();
+    if revision.id != input.expected_revision_id || head_oid != input.expected_head_oid {
         return Err(DomainError::conflict(
             "request revision changed before auto-merge was enabled",
         ));
@@ -329,7 +330,7 @@ pub fn authorize_request_auto_merge(
         repository_incarnation_id: input.repository_incarnation_id,
         request_id: request.id.clone(),
         revision_id: revision.id.clone(),
-        head_oid: request.head_oid.clone(),
+        head_oid,
         actor_user_id: input.actor_user_id.clone(),
         status: RequestAutoMergeIntentStatus::Active,
         reason: None,
@@ -458,14 +459,15 @@ fn request_auto_merge_eligibility(
             "auto-merge needs someone who may merge this request",
         ));
     }
-    if matches!(request.base, super::RequestBase::Request { .. })
+    let change = request.change()?;
+    if matches!(change.base, super::RequestBase::Request { .. })
         && !matches!(
-            request.stack_status,
+            change.stack_status,
             super::RequestStackStatus::WaitingForParent | super::RequestStackStatus::ParentExtended
         )
     {
         return Err(DomainError::conflict(
-            request
+            change
                 .stack_status
                 .auto_merge_stop_reason()
                 .unwrap_or(RequestAutoMergeStopReason::RequestChanged)
@@ -480,7 +482,7 @@ fn request_auto_merge_eligibility(
             "auto-merge can only be enabled for an open request",
         ));
     }
-    if request.pushed_at_unix.is_none() {
+    if !change.is_pushed() {
         return Err(DomainError::conflict("request branch is unavailable"));
     }
     let Some(revision) = revision else {
@@ -488,7 +490,7 @@ fn request_auto_merge_eligibility(
             "request revision is required to enable auto-merge",
         ));
     };
-    if revision.request_id != request.id || revision.new_head_oid != request.head_oid {
+    if revision.request_id != request.id || revision.new_head_oid != change.head_oid {
         return Err(DomainError::conflict(
             "request revision does not match the current head",
         ));

@@ -190,8 +190,11 @@ pub(crate) fn attach_visible_request_refs(
     present_heads: &BTreeSet<String>,
 ) -> Result<(), ApiError> {
     for request in requests {
-        let mut is_commit = present_heads.contains(&request.head_oid)
-            || request_ref_oid_is_commit(target_repo, &request.head_oid)?;
+        let Some(change) = request.change.as_ref() else {
+            continue;
+        };
+        let mut is_commit = present_heads.contains(&change.head_oid)
+            || request_ref_oid_is_commit(target_repo, &change.head_oid)?;
         if !is_commit && let Some(view_base) = view_bases.get(&request.view) {
             run_git(
                 Some(target_repo),
@@ -200,19 +203,19 @@ pub(crate) fn attach_visible_request_refs(
                     "--no-tags",
                     "--no-write-fetch-head",
                     view_base.to_string_lossy().as_ref(),
-                    &request.head_oid,
+                    &change.head_oid,
                 ],
                 "attaching request base objects",
             )?;
-            is_commit = request_ref_oid_is_commit(target_repo, &request.head_oid)?;
+            is_commit = request_ref_oid_is_commit(target_repo, &change.head_oid)?;
         }
         if is_commit {
             run_git(
                 Some(target_repo),
                 &[
                     "update-ref",
-                    &canonical_request_ref(&request.name),
-                    &request.head_oid,
+                    &canonical_request_ref(&change.branch_name),
+                    &change.head_oid,
                 ],
                 "attaching request ref",
             )?;
@@ -278,8 +281,9 @@ pub(crate) async fn persist_request_ref(
     scope: RequestPackScope,
 ) -> Result<PersistedRequestRef, ApiError> {
     let path = staging_repo.to_path_buf();
-    let base_oid = request.base.review_base_oid().to_string();
-    let main_ancestor_oid = request.main_ancestor_oid.clone();
+    let change = request.change()?.clone();
+    let base_oid = change.base.review_base_oid().to_string();
+    let main_ancestor_oid = change.main_ancestor_oid.clone();
     let head_oid = update.new_head_oid.clone();
     crate::git::blocking::run(move || {
         ensure_request_ref_oid_is_commit(&path, &head_oid)?;
@@ -304,14 +308,14 @@ pub(crate) async fn persist_request_ref(
     };
     let (git_facts, pool_prerequisites) = {
         let path = staging_repo.to_path_buf();
-        let request = request.clone();
+        let change = change.clone();
         let update = update.clone();
         let scope = scope.clone();
         crate::git::blocking::run(move || {
             let logical_old_head = update
                 .old_head_oid
                 .as_deref()
-                .unwrap_or(request.head_oid.as_str());
+                .unwrap_or(change.head_oid.as_str());
             validate_pushed_commit_range(&path, Some(logical_old_head), &update.new_head_oid)?;
             let pool_main = match scope {
                 RequestPackScope::Full => accepted_main_oid.as_deref(),
@@ -327,7 +331,7 @@ pub(crate) async fn persist_request_ref(
             let git_facts = revision_git_facts(
                 &path,
                 &present,
-                &request.main_ancestor_oid,
+                &change.main_ancestor_oid,
                 logical_old_head,
                 &update.new_head_oid,
                 main_oid.as_deref(),

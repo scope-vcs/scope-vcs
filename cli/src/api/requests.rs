@@ -63,10 +63,12 @@ pub fn request_named(
             .query(&[("name", name)]),
         format!("find request {name} in {owner}/{repo}"),
     )?;
-    Ok(page
-        .requests
-        .into_iter()
-        .find(|request| request.name == name))
+    Ok(page.requests.into_iter().find(|request| {
+        request
+            .change
+            .as_ref()
+            .is_some_and(|change| change.branch_name == name)
+    }))
 }
 
 #[derive(serde::Serialize)]
@@ -259,6 +261,22 @@ pub fn start_request(
                 resolves: params.resolves,
             }),
         format!("start request for {owner}/{repo}"),
+    )
+}
+
+pub fn create_request_ask(
+    api: ApiSession<'_>,
+    owner: &str,
+    repo: &str,
+    ask: &CreateRequestAskRequest,
+) -> anyhow::Result<RequestMutationResponse> {
+    execute(
+        api.request(
+            reqwest::Method::POST,
+            routes::repo_request_asks(owner, repo),
+        )
+        .json(ask),
+        format!("ask for a change in {owner}/{repo}"),
     )
 }
 

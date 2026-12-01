@@ -205,6 +205,10 @@ pub fn router(state: AppState) -> Router {
             get(http::request_backlog::request_backlog),
         )
         .route(
+            routes::REPO_REQUEST_ASKS,
+            post(http::requests::open_request_ask),
+        )
+        .route(
             routes::REPO_REQUEST_ATTENTION,
             axum::routing::put(http::request_queue::apply_attention),
         )

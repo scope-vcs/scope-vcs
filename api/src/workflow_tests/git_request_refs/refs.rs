@@ -53,7 +53,11 @@ async fn shallow_public_clone_omits_another_authors_request_until_it_is_fetched_
     .unwrap();
     assert_eq!(
         request_head.trim(),
-        stored_request(&state, REQUEST_ID).await.head_oid
+        stored_request(&state, REQUEST_ID)
+            .await
+            .change()
+            .unwrap()
+            .head_oid
     );
     run_git(
         Some(&checkout),
@@ -219,8 +223,12 @@ async fn request_ref_completion_cannot_cross_repository_recreation() {
             .contains("changed after receive-pack")
     );
     assert_eq!(
-        stored_request(&state, REQUEST_ID).await.head_oid,
-        predecessor_request.head_oid
+        stored_request(&state, REQUEST_ID)
+            .await
+            .change()
+            .unwrap()
+            .head_oid,
+        predecessor_request.change().unwrap().head_oid
     );
 }
 
@@ -249,7 +257,7 @@ async fn draft_push_records_revision_activity_without_touching_main() {
 
     let request = stored_request(&state, REQUEST_ID).await;
     assert_eq!(request.state(), RequestState::Draft);
-    assert_eq!(request.head_oid, git_head_oid(&source));
+    assert_eq!(request.change().unwrap().head_oid, git_head_oid(&source));
     assert_eq!(request.activity_version, before.activity_version + 1);
     assert_eq!(request_event_count(&state).await, before_event_count + 1);
     assert!(events.try_recv().is_ok());
@@ -259,7 +267,10 @@ async fn draft_push_records_revision_activity_without_touching_main() {
         Some("hello")
     );
     assert_eq!(live_file_content(&state, "/request.txt").await, None);
-    fs::remove_dir_all(assert_restored_request_head(&state, &request.head_oid).await).unwrap();
+    fs::remove_dir_all(
+        assert_restored_request_head(&state, &request.change().unwrap().head_oid).await,
+    )
+    .unwrap();
     let app = router(state.clone());
     let request_uri = format!("/v1/repos/{TEST_REPO_ID}/requests/{REQUEST_ID}");
     let bearer = bearer_header_for(PUBLIC_SUBJECT, PUBLIC_EMAIL);
@@ -271,7 +282,7 @@ async fn draft_push_records_revision_activity_without_touching_main() {
     let latest = revisions.last().unwrap();
     assert_eq!(latest["inspection"], "Complete");
     assert_eq!(latest["old_head_oid"], serde_json::Value::Null);
-    assert_eq!(latest["new_head_oid"], request.head_oid);
+    assert_eq!(latest["new_head_oid"], request.change().unwrap().head_oid);
     assert_eq!(latest["commits"][0]["message"], "respond with revision");
     assert!(
         latest["commits"][0]["parent_oids"]
@@ -486,8 +497,8 @@ async fn active_invitee_can_push_request_ref_but_uninvited_maintainer_cannot() {
         if push_allowed {
             pushed.unwrap();
             let request = stored_request(&state, REQUEST_ID).await;
-            assert_eq!(request.head_oid, git_head_oid(&source));
-            assert!(request.pushed_at_unix.is_some());
+            assert_eq!(request.change().unwrap().head_oid, git_head_oid(&source));
+            assert!(request.change().unwrap().pushed_at_unix.is_some());
             assert_eq!(request_event_count(&state).await, before_event_count + 1);
         } else {
             pushed.unwrap_err();
@@ -634,7 +645,11 @@ async fn public_actor_cannot_push_private_request_after_membership_loss() {
     .unwrap_err();
 
     assert_eq!(
-        stored_request(&state, PRIVATE_REQUEST_ID).await.head_oid,
+        stored_request(&state, PRIVATE_REQUEST_ID)
+            .await
+            .change()
+            .unwrap()
+            .head_oid,
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     );
 }

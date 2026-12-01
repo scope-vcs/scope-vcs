@@ -56,7 +56,7 @@ pub struct DeletedAccount {
 
 const CONTRIBUTED_REPOSITORIES_SQL: &str = r#"
     SELECT repo_id FROM scope_requests
-        WHERE $1 IN (author_user_id, closed_by_user_id, merged_by_user_id)
+        WHERE $1 IN (author_user_id, asker_user_id, closed_by_user_id, merged_by_user_id)
     UNION SELECT r.repo_id FROM scope_request_events e
         JOIN scope_requests r ON r.id = e.request_id WHERE e.actor_user_id = $1
     UNION SELECT r.repo_id FROM scope_request_revisions v
@@ -141,7 +141,7 @@ impl AuthStore {
             .select_only()
             .column(entities::request::Column::Id)
             .column(entities::request::Column::RepoId)
-            .column(entities::request::Column::GithubIssueNumber)
+            .column(entities::request::Column::AskNumber)
             .filter(entities::request::Column::AuthorUserId.eq(user_id))
             .filter(entities::request::Column::SubmittedAtUnix.is_null())
             .into_tuple::<(String, String, Option<i64>)>()
@@ -210,11 +210,11 @@ impl AuthStore {
             .map(|row| row.try_get::<String>("", "repo_id"))
             .collect::<Result<_, _>>()
             .map_err(PostgresError::internal)?;
-        for (request_id, repo_id, github_issue_number) in drafts {
+        for (request_id, repo_id, ask_number) in drafts {
             if !others.iter().any(|repo| repo.record.id == repo_id) {
                 continue;
             }
-            if github_issue_number.is_some() {
+            if ask_number.is_some() {
                 discard_change(&tx, &request_id, now_unix).await?;
             } else {
                 delete_draft(&tx, &request_id, user_id, now_unix).await?;

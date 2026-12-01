@@ -110,7 +110,7 @@ fn two_actor_contribution_flow_agrees_across_cli_api_and_git() {
     commit_all(&contributor.repo, "Add contribution flow fixture");
     let first_push = contributor.json(["request", "push"]);
     assert_command(&first_push, "request.push");
-    let first_head = string_at(&first_push, "/result/request/head_oid");
+    let first_head = string_at(&first_push, "/result/request/change/head_oid");
     assert_eq!(string_at(&first_push, "/result/request/state"), "Draft");
 
     let submitted = contributor.json(["request", "submit", "--yes"]);
@@ -267,12 +267,12 @@ fn two_actor_contribution_flow_agrees_across_cli_api_and_git() {
     );
     let second_push = contributor.json(["request", "push"]);
     assert_command(&second_push, "request.push");
-    let second_head = string_at(&second_push, "/result/request/head_oid");
+    let second_head = string_at(&second_push, "/result/request/change/head_oid");
     assert_ne!(first_head, second_head, "request head did not advance");
     assert_eq!(string_at(&second_push, "/result/request/state"), "Open");
     let maintainer_view = maintainer.json(["request", "show", "--request", request_id.as_str()]);
     assert_eq!(
-        string_at(&maintainer_view, "/result/request/head_oid"),
+        string_at(&maintainer_view, "/result/request/change/head_oid"),
         second_head
     );
 

@@ -413,14 +413,17 @@ async fn a_squash_merged_parent_lands_and_its_child_waits_on_main_for_a_restack(
         assert_eq!(landed.merged_main_oid(), Some(squash.as_str()));
         let waiting = stack.child().await;
         assert_eq!(waiting.state(), RequestState::Open);
-        assert_eq!(waiting.head_oid, stack.child_head);
+        assert_eq!(waiting.change().unwrap().head_oid, stack.child_head);
         assert_eq!(
-            waiting.base,
+            waiting.change().unwrap().base,
             RequestBase::Main {
                 review_base_oid: stack.parent_head.clone()
             }
         );
-        assert_eq!(waiting.stack_status, RequestStackStatus::NeedsMainUpdate);
+        assert_eq!(
+            waiting.change().unwrap().stack_status,
+            RequestStackStatus::NeedsMainUpdate
+        );
         assert_eq!(stack.pull(&stack.child_branch)["base"]["ref"], "main");
 
         let source = &parent.source;
@@ -456,13 +459,19 @@ async fn a_squash_merged_parent_lands_and_its_child_waits_on_main_for_a_restack(
         stack
             .push_child(&[
                 format!("Scope-Request-Base: main:{squash}"),
-                format!("Scope-Request-Base-Version: {}", waiting.base_version),
+                format!(
+                    "Scope-Request-Base-Version: {}",
+                    waiting.change().unwrap().base_version
+                ),
             ])
             .unwrap();
         let restacked = stack.child().await;
-        assert_eq!(restacked.stack_status, RequestStackStatus::Main);
         assert_eq!(
-            restacked.base,
+            restacked.change().unwrap().stack_status,
+            RequestStackStatus::Main
+        );
+        assert_eq!(
+            restacked.change().unwrap().base,
             RequestBase::Main {
                 review_base_oid: squash.clone()
             }
@@ -470,7 +479,12 @@ async fn a_squash_merged_parent_lands_and_its_child_waits_on_main_for_a_restack(
         assert_eq!(
             git_stdout_text(
                 source,
-                &["diff", "--name-only", &squash, &restacked.head_oid],
+                &[
+                    "diff",
+                    "--name-only",
+                    &squash,
+                    &restacked.change().unwrap().head_oid
+                ],
                 "read the child's change"
             )
             .unwrap(),

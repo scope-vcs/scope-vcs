@@ -66,8 +66,8 @@ async fn request_base_headers_reject_partial_duplicate_and_malformed_publication
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(request.head_oid, head);
-    assert_eq!(request.base_version, 1);
+    assert_eq!(request.change().unwrap().head_oid, head);
+    assert_eq!(request.change().unwrap().base_version, 1);
     assert!(
         state
             .metadata
@@ -109,11 +109,17 @@ impl PrivateStackFixture {
             .unwrap();
         let base = serde_json::json!({
             "kind": "request", "request_id": parent_id,
-            "revision_id": parent_revision.id, "head_oid": parent.head_oid,
+            "revision_id": parent_revision.id, "head_oid": parent.change().unwrap().head_oid,
         });
         let child_id = start_private_request(&state, "stack-child", Some(base)).await;
         commit_file(&source, "child.txt", "child layer\n");
-        assert_git_push(&source, &remote, "stack-child", Some(&parent.head_oid), &[]);
+        assert_git_push(
+            &source,
+            &remote,
+            "stack-child",
+            Some(&parent.change().unwrap().head_oid),
+            &[],
+        );
         submit_private_request(&state, &child_id).await;
         let child_head = git_head_oid(&source);
         Self {
@@ -123,7 +129,7 @@ impl PrivateStackFixture {
             _server: server,
             parent_id,
             child_id,
-            parent_pin: parent.head_oid,
+            parent_pin: parent.change().unwrap().head_oid.clone(),
             child_head,
         }
     }
@@ -297,7 +303,7 @@ async fn private_stack_extension_lands_parent_then_child_without_rewriting_child
     let parent_extension = fixture.extend_parent();
     let extended_child = stack_request(&fixture.state, &fixture.child_id).await;
     assert_eq!(
-        extended_child.stack_status,
+        extended_child.change().unwrap().stack_status,
         RequestStackStatus::ParentExtended
     );
     assert_eq!(fixture.latest_child_revision().await, original_revision);
@@ -306,9 +312,9 @@ async fn private_stack_extension_lands_parent_then_child_without_rewriting_child
         merge_stack_request(&fixture.state, &fixture.parent_id, &parent_extension).await;
     assert_eq!(parent_merged.status(), StatusCode::OK);
     let retargeted = stack_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(retargeted.head_oid, fixture.child_head);
+    assert_eq!(retargeted.change().unwrap().head_oid, fixture.child_head);
     assert_eq!(
-        retargeted.base,
+        retargeted.change().unwrap().base,
         RequestBase::Main {
             review_base_oid: fixture.parent_pin.clone()
         }
@@ -356,8 +362,14 @@ fn base_publication_headers(
     vec![
         format!("Scope-Request-Base: request:{}@{}", parent.id, revision.id),
         format!("Scope-Request-Base-Version: {child_version}"),
-        format!("Scope-Request-Parent-Base-Version: {}", parent.base_version),
-        format!("Scope-Request-Parent-Head: {}", parent.head_oid),
+        format!(
+            "Scope-Request-Parent-Base-Version: {}",
+            parent.change().unwrap().base_version
+        ),
+        format!(
+            "Scope-Request-Parent-Head: {}",
+            parent.change().unwrap().head_oid
+        ),
     ]
 }
 
@@ -367,7 +379,7 @@ async fn private_stack_rewrite_requires_current_explicit_pin_and_closed_parent_b
     let fixture = PrivateStackFixture::create("private-stack-rewrite-publication").await;
     let old_child = stack_request(&fixture.state, &fixture.child_id).await;
     let original_revision = fixture.latest_child_revision().await;
-    let main_ancestor = old_child.main_ancestor_oid.clone();
+    let main_ancestor = old_child.change().unwrap().main_ancestor_oid.clone();
     reset_stack_source(&fixture.source, &main_ancestor);
     commit_file(&fixture.source, "parent.txt", "rewritten parent\n");
     let rewritten_parent_head = git_head_oid(&fixture.source);
@@ -414,8 +426,11 @@ async fn private_stack_rewrite_requires_current_explicit_pin_and_closed_parent_b
         "manually restack child",
     )
     .unwrap();
-    let stale_headers =
-        base_publication_headers(&parent, &parent_revision, old_child.base_version + 1);
+    let stale_headers = base_publication_headers(
+        &parent,
+        &parent_revision,
+        old_child.change().unwrap().base_version + 1,
+    );
     let stale = git_push_output(
         &fixture.source,
         &fixture.remote,
@@ -426,7 +441,11 @@ async fn private_stack_rewrite_requires_current_explicit_pin_and_closed_parent_b
     assert!(!stale.status.success());
     assert!(String::from_utf8_lossy(&stale.stderr).contains("context changed"));
     assert_eq!(fixture.latest_child_revision().await, original_revision);
-    let headers = base_publication_headers(&parent, &parent_revision, old_child.base_version);
+    let headers = base_publication_headers(
+        &parent,
+        &parent_revision,
+        old_child.change().unwrap().base_version,
+    );
     assert_git_push(
         &fixture.source,
         &fixture.remote,
@@ -435,7 +454,10 @@ async fn private_stack_rewrite_requires_current_explicit_pin_and_closed_parent_b
         &headers,
     );
     let restacked = stack_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(restacked.base.review_base_oid(), rewritten_parent_head);
+    assert_eq!(
+        restacked.change().unwrap().base.review_base_oid(),
+        rewritten_parent_head
+    );
     assert_ne!(
         fixture.latest_child_revision().await.id,
         original_revision.id
@@ -455,14 +477,20 @@ async fn private_stack_rewrite_requires_current_explicit_pin_and_closed_parent_b
         &fixture.source,
         &fixture.remote,
         "stack-child",
-        Some(&restacked.head_oid),
+        Some(&restacked.change().unwrap().head_oid),
         &[],
     );
     assert!(!closed_push.status.success());
     assert!(String::from_utf8_lossy(&closed_push.stderr).contains("open"));
     let blocked_child = stack_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(blocked_child.head_oid, restacked.head_oid);
-    assert_eq!(blocked_child.stack_status, RequestStackStatus::ParentClosed);
+    assert_eq!(
+        blocked_child.change().unwrap().head_oid,
+        restacked.change().unwrap().head_oid
+    );
+    assert_eq!(
+        blocked_child.change().unwrap().stack_status,
+        RequestStackStatus::ParentClosed
+    );
     let reopened = api_request(
         router(fixture.state.clone()),
         "POST",
@@ -475,6 +503,8 @@ async fn private_stack_rewrite_requires_current_explicit_pin_and_closed_parent_b
     assert_eq!(
         stack_request(&fixture.state, &fixture.child_id)
             .await
+            .change()
+            .unwrap()
             .stack_status,
         RequestStackStatus::WaitingForParent
     );
@@ -519,14 +549,17 @@ async fn same_head_repin_receipt_replays_once_and_rejects_another_payload() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(child.base.review_base_oid(), fixture.parent_pin);
+    assert_eq!(
+        child.change().unwrap().base.review_base_oid(),
+        fixture.parent_pin
+    );
     let mut body = serde_json::json!({
         "operation_key": "same-head-stack-repin",
-        "base": {"kind": "request", "request_id": parent.id, "revision_id": parent_revision.id, "head_oid": parent.head_oid},
-        "expected_head_oid": child.head_oid,
+        "base": {"kind": "request", "request_id": parent.id, "revision_id": parent_revision.id, "head_oid": parent.change().unwrap().head_oid},
+        "expected_head_oid": child.change().unwrap().head_oid,
         "expected_revision_id": child_revision.id,
-        "expected_base_version": child.base_version,
-        "expected_parent_base_version": parent.base_version,
+        "expected_base_version": child.change().unwrap().base_version,
+        "expected_parent_base_version": parent.change().unwrap().base_version,
     });
     let path = format!(
         "/v1/repos/owner/repo/requests/{}/revision-context",
@@ -546,7 +579,7 @@ async fn same_head_repin_receipt_replays_once_and_rejects_another_payload() {
     let accepted = response_json(accepted).await;
     let saved = fixture.latest_child_revision().await;
     assert_ne!(saved.id, child_revision.id);
-    assert_eq!(saved.new_head_oid, child.head_oid);
+    assert_eq!(saved.new_head_oid, child.change().unwrap().head_oid);
     assert_eq!(saved.base.review_base_oid(), parent_extension);
     let replayed = api_request(
         router(fixture.state.clone()),
@@ -567,7 +600,7 @@ async fn same_head_repin_receipt_replays_once_and_rejects_another_payload() {
         recording.property(0, "request_id"),
         Some(serde_json::json!(fixture.child_id))
     );
-    body["expected_base_version"] = serde_json::json!(child.base_version + 1);
+    body["expected_base_version"] = serde_json::json!(child.change().unwrap().base_version + 1);
     let incompatible = api_request(
         router(fixture.state.clone()),
         "POST",
@@ -610,14 +643,19 @@ async fn landed_parent_conflict_persists_for_reads_until_child_resolution_is_pub
     let landed = merge_stack_request(&fixture.state, &fixture.parent_id, &parent_head).await;
     assert_eq!(landed.status(), StatusCode::OK);
     let retargeted = stack_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(retargeted.head_oid, child_head);
-    assert_eq!(retargeted.base.review_base_oid(), fixture.parent_pin);
+    assert_eq!(retargeted.change().unwrap().head_oid, child_head);
+    assert_eq!(
+        retargeted.change().unwrap().base.review_base_oid(),
+        fixture.parent_pin
+    );
     assert_eq!(fixture.latest_child_revision().await, reviewed);
     let blocked = merge_stack_request(&fixture.state, &fixture.child_id, &child_head).await;
     assert_eq!(blocked.status(), StatusCode::CONFLICT);
     assert_eq!(
         stack_request(&fixture.state, &fixture.child_id)
             .await
+            .change()
+            .unwrap()
             .stack_status,
         RequestStackStatus::IntegrationConflict
     );
@@ -643,7 +681,7 @@ async fn landed_parent_conflict_persists_for_reads_until_child_resolution_is_pub
         } else {
             &body["request"]
         };
-        assert_eq!(child["stack_status"], "integration_conflict");
+        assert_eq!(child["change"]["stack_status"], "integration_conflict");
         assert_eq!(child["mergeability"]["status"], "IntegrationConflict");
     }
     reset_stack_source(&fixture.source, &child_head);
@@ -685,9 +723,17 @@ async fn landed_parent_conflict_persists_for_reads_until_child_resolution_is_pub
         &[],
     );
     let resolved = stack_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(resolved.stack_status, RequestStackStatus::Main);
+    assert_eq!(
+        resolved.change().unwrap().stack_status,
+        RequestStackStatus::Main
+    );
     assert_ne!(fixture.latest_child_revision().await.id, reviewed.id);
-    let merged = merge_stack_request(&fixture.state, &fixture.child_id, &resolved.head_oid).await;
+    let merged = merge_stack_request(
+        &fixture.state,
+        &fixture.child_id,
+        &resolved.change().unwrap().head_oid,
+    )
+    .await;
     assert_eq!(merged.status(), StatusCode::OK);
     assert_eq!(
         live_file_content(&fixture.state, "/parent.txt")

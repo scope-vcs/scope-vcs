@@ -49,14 +49,19 @@ impl RequestStore {
 fn request_state_condition(state: RequestState) -> Condition {
     use entities::request::Column;
     match state {
-        RequestState::Draft | RequestState::Open => Condition::all()
+        RequestState::Asked | RequestState::Draft => Condition::all()
             .add(Column::MergedAtUnix.is_null())
             .add(Column::ClosedAtUnix.is_null())
-            .add(if state == RequestState::Draft {
-                Column::SubmittedAtUnix.is_null()
+            .add(Column::SubmittedAtUnix.is_null())
+            .add(if state == RequestState::Asked {
+                Column::AskNumber.is_not_null()
             } else {
-                Column::SubmittedAtUnix.is_not_null()
+                Column::AskNumber.is_null()
             }),
+        RequestState::Open => Condition::all()
+            .add(Column::MergedAtUnix.is_null())
+            .add(Column::ClosedAtUnix.is_null())
+            .add(Column::SubmittedAtUnix.is_not_null()),
         RequestState::Closed => Condition::all()
             .add(Column::MergedAtUnix.is_null())
             .add(Column::ClosedAtUnix.is_not_null()),

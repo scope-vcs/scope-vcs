@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestStackNode {
     pub id: String,
-    pub name: String,
+    pub handle: String,
     pub title: String,
     pub state: RequestState,
     pub stack_status: RequestStackStatus,
@@ -28,10 +28,10 @@ pub struct RequestStackNavigation {
 
 pub fn request_stack_navigation(
     request_id: &str,
-    base: &RequestBase,
+    parent_request_id: Option<&str>,
     authorized_ancestors: &BTreeMap<String, (RequestStackNode, RequestBase)>,
 ) -> RequestStackNavigation {
-    let parent = base.parent_request_id().map(|id| {
+    let parent = parent_request_id.map(|id| {
         authorized_ancestors
             .get(id)
             .map_or(RequestStackParent::Unavailable, |(request, _)| {
@@ -42,7 +42,7 @@ pub fn request_stack_navigation(
     });
     let mut ancestors = Vec::new();
     let mut seen = BTreeSet::from([request_id.to_string()]);
-    let mut next = base.parent_request_id();
+    let mut next = parent_request_id;
     let mut unavailable = false;
     while let Some(id) = next {
         if ancestors.len() == REQUEST_STACK_MAX_ANCESTORS as usize || !seen.insert(id.to_string()) {
@@ -71,7 +71,7 @@ mod tests {
     fn node(id: &str) -> RequestStackNode {
         RequestStackNode {
             id: id.into(),
-            name: format!("name-{id}"),
+            handle: format!("name-{id}"),
             title: format!("title-{id}"),
             state: RequestState::Open,
             stack_status: RequestStackStatus::WaitingForParent,
@@ -103,7 +103,7 @@ mod tests {
                 ),
             ),
         ]);
-        let context = request_stack_navigation("child", &parent("visible"), &nodes);
+        let context = request_stack_navigation("child", Some("visible"), &nodes);
         assert_eq!(
             context
                 .ancestors
@@ -113,12 +113,12 @@ mod tests {
             ["visible"]
         );
         assert!(context.ancestors_unavailable);
-        let hidden = request_stack_navigation("child", &parent("hidden"), &nodes);
+        let hidden = request_stack_navigation("child", Some("hidden"), &nodes);
         assert_eq!(hidden.parent, Some(RequestStackParent::Unavailable));
         assert!(hidden.ancestors.is_empty());
         assert!(hidden.ancestors_unavailable);
         nodes.insert("visible".into(), (node("visible"), parent("child")));
-        let cycle = request_stack_navigation("child", &parent("visible"), &nodes);
+        let cycle = request_stack_navigation("child", Some("visible"), &nodes);
         assert_eq!(cycle.ancestors.len(), 1);
         assert!(cycle.ancestors_unavailable);
         let nodes = (0..=REQUEST_STACK_MAX_ANCESTORS)
@@ -127,7 +127,7 @@ mod tests {
                 (id.clone(), (node(&id), parent(&(index + 1).to_string())))
             })
             .collect();
-        let bounded = request_stack_navigation("child", &parent("0"), &nodes);
+        let bounded = request_stack_navigation("child", Some("0"), &nodes);
         assert_eq!(
             bounded.ancestors.len(),
             REQUEST_STACK_MAX_ANCESTORS as usize

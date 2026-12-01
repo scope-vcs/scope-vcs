@@ -148,8 +148,11 @@ async fn assert_private_history_push_rejected(history: PrivacyHistory, source_la
     )
     .unwrap();
     let request_before = stored_request(&state, REQUEST_ID).await;
-    assert_eq!(request_before.head_oid, git_head_oid(&source));
-    assert!(request_before.pushed_at_unix.is_some());
+    assert_eq!(
+        request_before.change().unwrap().head_oid,
+        git_head_oid(&source)
+    );
+    assert!(request_before.change().unwrap().pushed_at_unix.is_some());
     let event_count_before = request_event_count(&state).await;
 
     let private_source = TempGitRepo(unique_test_path(&format!("{source_label}-private-source")));
@@ -191,7 +194,7 @@ async fn assert_private_history_push_rejected(history: PrivacyHistory, source_la
     assert_eq!(
         git_stdout_text(
             &source,
-            &["diff", &request_before.head_oid, "HEAD"],
+            &["diff", &request_before.change().unwrap().head_oid, "HEAD"],
             "compare request trees",
         )
         .unwrap(),
@@ -364,7 +367,12 @@ async fn a_full_view_push_reaches_every_advertised_request_head() {
         .await
         .unwrap();
     let full_head = ref_head(&full_repo, "refs/heads/main");
-    let public_head = stored_request(&state, REQUEST_ID).await.head_oid;
+    let public_head = stored_request(&state, REQUEST_ID)
+        .await
+        .change()
+        .unwrap()
+        .head_oid
+        .clone();
     assert_ne!(full_head, public_head);
     state
         .metadata

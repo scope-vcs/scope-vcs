@@ -1,5 +1,5 @@
 import type { RequestParams } from '@/api/types'
-import type { RequestRatingResponse, RequestRatingsResponse, RequestSummaryResponse } from '@/api/types.generated'
+import type { RequestChangeResponse, RequestRatingResponse, RequestRatingsResponse, RequestSummaryResponse } from '@/api/types.generated'
 import type { RateRequestInput } from '@/api/requests'
 import { AbsoluteTimestamp } from '@/components/timestamp'
 import { Button } from '@/components/ui/button'
@@ -54,8 +54,6 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
     load: loadRatings,
     resource: requestRatingsResource,
   })
-  const reviewBase = request.base.kind === 'main' ? request.base.review_base_oid : request.base.head_oid
-  const checkout = `git fetch origin\ngit switch --track origin/${request.name}`
   return (
     <div className="divide-y divide-border text-xs">
       <DetailsGroup>
@@ -72,24 +70,7 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
         </DetailsGroup>
       ) : null}
 
-      {request.permissions.can_read_change ? (
-        <DetailsGroup>
-          <DetailsRow action={<CopyButton label="head commit" value={request.head_oid} />} label="Head">
-            <code className="font-mono">{shortOid(request.head_oid)}</code>
-          </DetailsRow>
-          <DetailsRow action={<CopyButton label="review base commit" value={reviewBase} />} label="Review base">
-            <code className="font-mono">{shortOid(reviewBase)}</code>
-          </DetailsRow>
-          <DetailsRow label="Main ancestor">
-            <code className="font-mono">{shortOid(request.main_ancestor_oid)}</code>
-            {request.main_ancestor_oid === reviewBase ? <span className="ml-1.5 text-muted-foreground">same as base</span> : null}
-          </DetailsRow>
-          <div className="mt-1.5 flex min-w-0 items-center gap-1 rounded-md bg-muted py-1 pr-1 pl-2">
-            <code className="min-w-0 flex-1 truncate font-mono" title={checkout}>git switch --track origin/{request.name}</code>
-            <CopyButton label="checkout commands" value={checkout} />
-          </div>
-        </DetailsGroup>
-      ) : null}
+      {request.change && request.permissions.can_read_change ? <ChangeDetails change={request.change} /> : null}
 
       <DetailsGroup>
         {ratings.value ? (
@@ -106,6 +87,29 @@ function RequestDetails({ actions, loadRatings, onRate, params, ratingDraft, rat
         )}
       </DetailsGroup>
     </div>
+  )
+}
+
+function ChangeDetails({ change }: { change: RequestChangeResponse }) {
+  const reviewBase = change.base.kind === 'main' ? change.base.review_base_oid : change.base.head_oid
+  const checkout = `git fetch origin\ngit switch --track origin/${change.branch_name}`
+  return (
+    <DetailsGroup>
+      <DetailsRow action={<CopyButton label="head commit" value={change.head_oid} />} label="Head">
+        <code className="font-mono">{shortOid(change.head_oid)}</code>
+      </DetailsRow>
+      <DetailsRow action={<CopyButton label="review base commit" value={reviewBase} />} label="Review base">
+        <code className="font-mono">{shortOid(reviewBase)}</code>
+      </DetailsRow>
+      <DetailsRow label="Main ancestor">
+        <code className="font-mono">{shortOid(change.main_ancestor_oid)}</code>
+        {change.main_ancestor_oid === reviewBase ? <span className="ml-1.5 text-muted-foreground">same as base</span> : null}
+      </DetailsRow>
+      <div className="mt-1.5 flex min-w-0 items-center gap-1 rounded-md bg-muted py-1 pr-1 pl-2">
+        <code className="min-w-0 flex-1 truncate font-mono" title={checkout}>git switch --track origin/{change.branch_name}</code>
+        <CopyButton label="checkout commands" value={checkout} />
+      </div>
+    </DetailsGroup>
   )
 }
 

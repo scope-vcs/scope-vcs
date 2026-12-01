@@ -1,5 +1,7 @@
 Scope is pre-alpha. Allow migrations, but do not add backward compatibility layers or preserve obsolete interfaces.
 
+Make all product decisions for developers who use coding agents to build software.
+
 Maintainer means an owner or member.
 
 Do not modify the root `README.md` unless the user explicitly asks.

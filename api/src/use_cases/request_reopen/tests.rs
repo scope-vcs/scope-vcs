@@ -18,8 +18,8 @@ fn reopen(request: &Request, actor: &str, event_id: &str) -> (ReopenRequestInput
             now_unix: 8,
         },
         HeadGitFacts {
-            head_oid: request.head_oid.clone(),
-            base_version: request.base_version,
+            head_oid: request.head_oid().map(str::to_string),
+            base_version: request.change.as_ref().map(|change| change.base_version),
             head_readable: true,
             ..HeadGitFacts::default()
         },

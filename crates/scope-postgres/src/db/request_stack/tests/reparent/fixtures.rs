@@ -23,7 +23,7 @@ pub(super) async fn selected_parent_facts(
     base: &RequestBase,
 ) -> Option<RequestBasePublicationFacts> {
     let mut selected = child.clone();
-    selected.base = base.clone();
+    selected.change_mut().unwrap().base = base.clone();
     parent_facts(store, &selected).await
 }
 
@@ -43,8 +43,8 @@ pub(super) async fn context_for(
             .unwrap()
             .unwrap()
             .id,
-        expected_head_oid: child.head_oid.clone(),
-        expected_base_version: child.base_version,
+        expected_head_oid: child.change().unwrap().head_oid.clone(),
+        expected_base_version: child.change().unwrap().base_version,
         base,
         expected_parent_base_version: match facts {
             Some(RequestBasePublicationFacts::Request(parent)) => Some(parent.base_version),
@@ -76,7 +76,12 @@ pub(super) async fn publish(
     } else {
         store
             .requests()
-            .record_request_revision_with_stack(publication, child.base_version, facts, Vec::new())
+            .record_request_revision_with_stack(
+                publication,
+                child.change().unwrap().base_version,
+                facts,
+                Vec::new(),
+            )
             .await
     }
 }

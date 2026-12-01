@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { HistoryEntrySummaryResponse, RequestQueueItemResponse } from '../../api/types.generated'
+import type { HistoryEntrySummaryResponse, RequestBacklogItemResponse, RequestQueueItemResponse } from '../../api/types.generated'
 import { repositorySearchFeed, repositorySearchGroups, type RepositorySearchGroup, type RepositorySearchFilter } from './repository-search-model'
 
 const request = { request: { id: 'req_1', title: 'Retry runners' } } as RequestQueueItemResponse
@@ -18,7 +18,7 @@ function groups(filter: RepositorySearchFilter, query: string) {
     files: [...files],
     filter,
     query,
-    results: { history: [push, merge, visibility, views], requests: [request] },
+    results: { asks: [], asksTotal: 0, history: [push, merge, visibility, views], requests: [request] },
     version: { kind: 'main' },
   })
 }
@@ -57,7 +57,7 @@ test('the Requests filter shows every loaded request so paging can reach later m
     files: [],
     filter: 'requests',
     query: 'req',
-    results: { history: [], requests: many },
+    results: { asks: [], asksTotal: 0, history: [], requests: many },
     version: { kind: 'main' },
   })
   assert.equal(requests?.rows.length, 40)
@@ -65,4 +65,20 @@ test('the Requests filter shows every loaded request so paging can reach later m
 
 test('the Files filter lists files without a query', () => {
   assert.deepEqual(rowIds(groups('files', '')[0]), ['file:/runner/Dockerfile', 'file:/README.md'])
+})
+
+test('a query lists open asks after requests, once each, and the Asks filter lists them without a query', () => {
+  const ask = (id: string) => ({ id, title: `Ask ${id}` }) as RequestBacklogItemResponse
+  const search = (filter: RepositorySearchFilter, query: string) => repositorySearchGroups({
+    files: [],
+    filter,
+    query,
+    results: { asks: [ask('req_1'), ask('req_ask')], asksTotal: 2, history: [], requests: [request] },
+    version: { kind: 'main' },
+  })
+  const [requests, asks] = search('all', 'dark mode')
+  assert.deepEqual(rowIds(requests), ['request:req_1'])
+  assert.deepEqual([asks?.label, rowIds(asks), asks?.total], ['Asks', ['ask:req_ask'], 1])
+  assert.equal(search('all', '').some((group) => group.id === 'asks'), false)
+  assert.deepEqual(search('asks', '').map((group) => group.id), ['asks'])
 })

@@ -230,9 +230,10 @@ pub struct RequestDetailResponse {
     pub author_record: Option<crate::RequestAuthorRecordResponse>,
     pub claimer: Option<RequestActorSummaryResponse>,
     pub closer: Option<RequestActorSummaryResponse>,
-    pub asker: Option<GitHubAccountResponse>,
+    pub asker: Option<RequestAskerResponse>,
     pub diff_stat: Option<RequestDiffStatResponse>,
     pub links: RequestLinksResponse,
+    pub resolution_rollup: RequestResolutionRollupResponse,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -297,30 +298,14 @@ pub struct RequestMutationResponse {
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RequestSummaryResponse {
     pub id: String,
-    pub name: String,
-    pub branch_name: Option<String>,
+    pub handle: String,
     pub title: String,
     pub description_markdown: String,
     pub ask: Option<RequestAskResponse>,
+    pub change: Option<RequestChangeResponse>,
     pub author_user_id: Option<String>,
     pub author_role: RequestActorRole,
     pub view: ViewId,
-    pub base: RequestBase,
-    pub base_version: u64,
-    pub stack_status: RequestStackStatus,
-    pub stack_depth: u32,
-    #[cfg_attr(
-        feature = "ts",
-        schemars(with = "crate::git_oid::GitOidSchema"),
-        ts(as = "crate::git_oid::GitOidSchema")
-    )]
-    pub main_ancestor_oid: GitOid,
-    #[cfg_attr(
-        feature = "ts",
-        schemars(with = "crate::git_oid::GitOidSchema"),
-        ts(as = "crate::git_oid::GitOidSchema")
-    )]
-    pub head_oid: GitOid,
     pub state: RequestState,
     pub activity_version: u64,
     pub submitted_at_unix: Option<u64>,
@@ -385,22 +370,13 @@ pub struct LeaveRequestResponse {
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RequestListItemResponse {
     pub stack_parent: Option<RequestStackParentResponse>,
-    pub base: RequestBase,
-    pub base_version: u64,
-    pub stack_status: RequestStackStatus,
-    pub stack_depth: u32,
     pub id: String,
-    pub name: String,
+    pub handle: String,
     pub title: String,
     pub author_user_id: Option<String>,
     pub author_role: RequestActorRole,
     pub view: ViewId,
-    #[cfg_attr(
-        feature = "ts",
-        schemars(with = "crate::git_oid::GitOidSchema"),
-        ts(as = "crate::git_oid::GitOidSchema")
-    )]
-    pub head_oid: GitOid,
+    pub change: Option<RequestChangeResponse>,
     pub state: RequestState,
     pub submitted_at_unix: Option<u64>,
     pub updated_at_unix: u64,
@@ -443,10 +419,10 @@ pub struct RequestMergeabilityResponse {
     pub current_main_oid: Option<GitOid>,
     #[cfg_attr(
         feature = "ts",
-        schemars(with = "crate::git_oid::GitOidSchema"),
-        ts(as = "crate::git_oid::GitOidSchema")
+        schemars(with = "Option<crate::git_oid::GitOidSchema>"),
+        ts(as = "Option<crate::git_oid::GitOidSchema>")
     )]
-    pub request_head_oid: GitOid,
+    pub request_head_oid: Option<GitOid>,
     pub reason: Option<String>,
 }
 

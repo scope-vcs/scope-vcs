@@ -493,8 +493,8 @@ test('collapsed request loading keeps its header stable without guessing avatar 
 test('stack context preserves actionable children and row order when parents are outside the visible section', async (t) => {
   const { page, base, errors } = await workspacePage(t)
   await page.goto(new URL('/adam/demo/requests', base).href)
-  const node = { id: 'parent', name: 'parent', title: 'Safe parent', state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
-  const row = (id, parent, group = 'needs_you', stack_group = group) => ({ request: { id, title: `Actionable ${id}`, stack_parent: parent, stack_depth: 2, mergeability: mergeability('ChecksPending') }, author: { handle: 'adam' }, attention: { group, stack_group, reason: 'authored', can_set_aside: true }, attention_at_unix: 1790000000, next_step: 'review' })
+  const node = { id: 'parent', handle: 'parent', title: 'Safe parent', state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
+  const row = (id, parent, group = 'needs_you', stack_group = group) => ({ request: { id, title: `Actionable ${id}`, stack_parent: parent, mergeability: mergeability('ChecksPending') }, author: { handle: 'adam' }, attention: { group, stack_group, reason: 'authored', can_set_aside: true }, attention_at_unix: 1790000000, next_step: 'review' })
   const parent = { kind: 'available', request: node }
   const empty = { requests: [], next_cursor: null, next_attention_at_unix: null }
   const requests = [row('child', parent), row('sibling', parent), row('opaque', { kind: 'unavailable' })]
@@ -558,9 +558,9 @@ const stackHintItems = (hint) => hint.locator('li').evaluateAll((items) => items
 test('the collapsed rail shows a request\'s whole stack on hover while the stack is expanded', async (t) => {
   const { page, base, errors, railClosed } = await workspacePage(t)
   await page.goto(new URL('/adam/demo/requests', base).href)
-  const node = { id: 'base', name: 'base', title: 'Stacked base', state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
+  const node = { id: 'base', handle: 'base', title: 'Stacked base', state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
   const row = (id, parent, extra = {}) => ({
-    request: { id, title: `Stacked ${id}`, stack_parent: parent && { kind: 'available', request: { ...node, id: parent, title: `Stacked ${parent}` } }, stack_depth: 1, mergeability: mergeability(extra.next_step === 'merge' ? 'Ready' : 'ChecksPending') },
+    request: { id, title: `Stacked ${id}`, stack_parent: parent && { kind: 'available', request: { ...node, id: parent, title: `Stacked ${parent}` } }, mergeability: mergeability(extra.next_step === 'merge' ? 'Ready' : 'ChecksPending') },
     author: { handle: 'adam' },
     attention: { group: 'needs_you', stack_group: 'needs_you', reason: 'authored', can_set_aside: true },
     attention_at_unix: 1790000000,
@@ -635,10 +635,10 @@ test('a stack taller than the window stays inside it and scrolls to every reques
   const { page, base, errors, railClosed } = await workspacePage(t)
   await page.setViewportSize({ width: 1280, height: 360 })
   await page.goto(new URL('/adam/demo/requests', base).href)
-  const node = { name: 'node', state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
+  const node = { handle: 'node', state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
   const ids = Array.from({ length: 16 }, (_, index) => `layer-${index}`)
   const requests = ids.map((id, index) => ({
-    request: { id, title: `Layer ${index}`, stack_parent: index > 0 && { kind: 'available', request: { ...node, id: ids[index - 1], title: `Layer ${index - 1}` } }, stack_depth: 1, mergeability: mergeability('ChecksPending') },
+    request: { id, title: `Layer ${index}`, stack_parent: index > 0 && { kind: 'available', request: { ...node, id: ids[index - 1], title: `Layer ${index - 1}` } }, mergeability: mergeability('ChecksPending') },
     author: { handle: 'adam' },
     attention: { group: 'needs_you', stack_group: 'needs_you', reason: 'authored', can_set_aside: true },
     attention_at_unix: 1790000000,
@@ -674,9 +674,9 @@ test('a stack taller than the window stays inside it and scrolls to every reques
 test('a stack\'s pill folds it behind its base and summarizes what it hides', async (t) => {
   const { page, base, errors } = await workspacePage(t)
   await page.goto(new URL('/adam/demo/requests', base).href)
-  const node = { id: 'base', name: 'base', title: 'Stacked base', state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
+  const node = { id: 'base', handle: 'base', title: 'Stacked base', state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
   const row = (id, parent, extra = {}) => ({
-    request: { id, title: `Stacked ${id}`, stack_parent: parent && { kind: 'available', request: { ...node, id: parent, title: `Stacked ${parent}` } }, stack_depth: 1, mergeability: mergeability(extra.next_step === 'merge' ? 'Ready' : 'ChecksPending') },
+    request: { id, title: `Stacked ${id}`, stack_parent: parent && { kind: 'available', request: { ...node, id: parent, title: `Stacked ${parent}` } }, mergeability: mergeability(extra.next_step === 'merge' ? 'Ready' : 'ChecksPending') },
     author: { handle: 'adam' },
     attention: { group: 'needs_you', stack_group: 'needs_you', reason: 'authored', can_set_aside: true },
     attention_at_unix: 1790000000,
@@ -765,7 +765,7 @@ test('a review row shows its author record and ended rows show their outcome', a
   const { page, base, errors } = await workspacePage(t)
   await page.goto(new URL('/adam/demo/requests', base).href)
   const row = (id, state, attention, extra = {}) => ({
-    request: { id, title: `Request ${id}`, state, stack_depth: 1, diff_stat: { additions: 2_480, deletions: 41, changed_files: 6 }, mergeability: mergeability(state === 'Open' ? 'ChecksPending' : state) },
+    request: { id, title: `Request ${id}`, state, diff_stat: { additions: 2_480, deletions: 41, changed_files: 6 }, mergeability: mergeability(state === 'Open' ? 'ChecksPending' : state) },
     author: { handle: 'a-contributor-with-a-very-long-handle' },
     attention: { stack_group: attention.group, ...attention },
     attention_at_unix: 1790000000,

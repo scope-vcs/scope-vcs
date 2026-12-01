@@ -248,9 +248,11 @@ impl RequestCheckEvaluation {
 
     pub fn matches_request(&self, request: &Request) -> bool {
         self.request_id == request.id
-            && self.head_oid == request.head_oid
-            && self.base_version == request.base_version
-            && self.review_base_oid == request.base.review_base_oid()
+            && request.change.as_ref().is_some_and(|change| {
+                self.head_oid == change.head_oid
+                    && self.base_version == change.base_version
+                    && self.review_base_oid == change.base.review_base_oid()
+            })
     }
 
     pub fn ensure_identity(&self) -> Result<(), DomainError> {
@@ -396,7 +398,7 @@ pub fn request_checks_message(
 
 pub fn request_head_awaits_evaluation(request: &Request, outcome: RequestChecksOutcome) -> bool {
     outcome == RequestChecksOutcome::NotEvaluated
-        && request.pushed_at_unix.is_some()
+        && request.has_pushed_change()
         && !request.is_terminal()
 }
 
@@ -404,7 +406,7 @@ pub fn ensure_approving_reviewed_head(
     request: &Request,
     reviewed_head_oid: &str,
 ) -> Result<(), DomainError> {
-    if request.head_oid != reviewed_head_oid {
+    if request.head_oid() != Some(reviewed_head_oid) {
         return Err(DomainError::conflict(
             "This request has a new revision. Review it before approving its CI.",
         ));

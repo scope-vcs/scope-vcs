@@ -17,6 +17,7 @@ pub(super) fn checkout_request(
     args: RequestCheckoutArgs,
 ) -> anyhow::Result<RequestCommandOutcome> {
     let (context, request_id, detail) = load_exact_request(Some(git_repo), api, args.target)?;
+    let change = change::request_change(&detail.request)?.clone();
     if context.target.remote.is_empty() {
         return Err(crate::error::CliError::usage(
             "request checkout requires a configured Scope Git remote",
@@ -30,7 +31,7 @@ pub(super) fn checkout_request(
         ))
         .into());
     }
-    let branch = args.branch.unwrap_or_else(|| detail.request.name.clone());
+    let branch = args.branch.unwrap_or_else(|| change.branch_name.clone());
     if !try_run_git_in_repo(git_repo, &["check-ref-format", "--branch", &branch])? {
         return Err(crate::error::CliError::usage("invalid local branch name").into());
     }
@@ -40,7 +41,7 @@ pub(super) fn checkout_request(
         git_repo,
         &branch,
         &request_id,
-        &detail.request.head_oid,
+        &change.head_oid,
         exists,
     )?;
     fetch_scope_remote_with_bearer(
@@ -49,14 +50,14 @@ pub(super) fn checkout_request(
             .target
             .url_for_view(&detail.request.view.clone().into()),
         &context.target.remote,
-        &detail.request.name,
+        &change.branch_name,
         api.token,
         None,
         "refresh Scope Git remote failed; the request was not changed",
     )?;
-    let fetched = scope_remote_head_oid(git_repo, &context.target.remote, &detail.request.name)?
+    let fetched = scope_remote_head_oid(git_repo, &context.target.remote, &change.branch_name)?
         .context("request fetch did not produce a remote ref")?;
-    if fetched != detail.request.head_oid.as_str() {
+    if fetched != change.head_oid.as_str() {
         bail!(
             "request {request_id} changed during checkout; no branch was switched; retry scope request checkout --request {request_id}"
         );
@@ -65,23 +66,26 @@ pub(super) fn checkout_request(
         request_id: parent_id,
         head_oid,
         ..
-    } = &detail.request.base
+    } = &change.base
     {
         if !try_run_git_in_repo(
             git_repo,
             &["cat-file", "-e", &format!("{head_oid}^{{commit}}")],
         )? {
             let parent = get_request(api, api_target(&context, parent_id))?.request;
-            if matches!(
-                parent.state,
-                scope_api_contract::RequestState::Draft | scope_api_contract::RequestState::Open
-            ) {
+            if let Some(parent_change) = &parent.change
+                && matches!(
+                    parent.state,
+                    scope_api_contract::RequestState::Draft
+                        | scope_api_contract::RequestState::Open
+                )
+            {
                 crate::git_repo::fetch_scope_parent_with_bearer(
                     git_repo,
                     &context
                         .target
                         .url_for_view(&detail.request.view.clone().into()),
-                    &parent.name,
+                    &parent_change.branch_name,
                     parent_id,
                     api.token,
                 )?;
@@ -125,7 +129,7 @@ pub(super) fn checkout_request(
         git_repo,
         &branch,
         &context.target,
-        &detail.request.name,
+        &change.branch_name,
         &fetched,
     )
     .map_err(|error| recovery("configure_tracking", error))?;
@@ -216,7 +220,8 @@ pub(super) fn diff_request(
     {
         return Err(crate::error::CliError::usage("--commit requires --comparison commit").into());
     }
-    let (context, request_id, _) = load_exact_request(git_repo, api, args.target)?;
+    let (context, request_id, detail) = load_exact_request(git_repo, api, args.target)?;
+    change::request_change(&detail.request)?;
     let target = api_target(&context, &request_id);
     let comparison_mode = args.comparison.unwrap_or(if args.commit.is_some() {
         args::ComparisonArg::Commit
@@ -458,16 +463,16 @@ pub(super) fn request_ci(
     api: ApiSession<'_>,
     args: RequestCiArgs,
 ) -> anyhow::Result<RequestCommandOutcome> {
-    let (context, request_id) =
-        load_context_and_request_id(git_repo, api, args.target.remote, args.target.request)?;
+    let (context, request_id, detail) = load_exact_request(git_repo, api, args.target)?;
+    change::request_change(&detail.request)?;
     let target = api_target(&context, &request_id);
     let checks = if args.approve {
         let head = match args.head {
             Some(head) => head,
             None => crate::api::request_checks(api, target)?
                 .head_oid
-                .as_str()
-                .to_string(),
+                .map(|oid| oid.as_str().to_string())
+                .context("Scope did not report a head to approve; pass --head")?,
         };
         let expected_head_oid = crate::api::GitOid::try_from(head.as_str())
             .map_err(|error| anyhow::anyhow!("--head: {error}"))?;

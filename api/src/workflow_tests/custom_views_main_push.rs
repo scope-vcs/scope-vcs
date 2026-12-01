@@ -55,9 +55,20 @@ async fn main_push_requests(state: &AppState) -> Vec<Request> {
         .await
         .unwrap()
         .into_iter()
-        .filter(|request| request.name.starts_with("main-push-"))
+        .filter(|request| {
+            request
+                .change()
+                .unwrap()
+                .branch_name
+                .starts_with("main-push-")
+        })
         .collect::<Vec<_>>();
-    requests.sort_by(|left, right| left.name.cmp(&right.name));
+    requests.sort_by(|left, right| {
+        left.change()
+            .unwrap()
+            .branch_name
+            .cmp(&right.change().unwrap().branch_name)
+    });
     requests
 }
 
@@ -76,7 +87,7 @@ fn concurrent_push(
         validated_view: view("agent"),
         name: name.to_string(),
         main_ancestor_oid: main_ancestor_oid.to_string(),
-        head_oid: landed.head_oid.clone(),
+        head_oid: landed.change().unwrap().head_oid.clone(),
         git_facts: RequestRevisionGitFacts {
             contains_old_head: true,
             contained_main_oid: Some(main_ancestor_oid.to_string()),
@@ -169,7 +180,7 @@ async fn a_main_push_through_the_agent_view_lands_as_an_auto_merged_request() {
     assert_eq!(request.view, view("agent"));
     assert_eq!(request.title, "Main push from agent-member");
     assert_eq!(request.state(), RequestState::Open);
-    assert_eq!(request.head_oid, head);
+    assert_eq!(request.change().unwrap().head_oid, head);
     assert!(
         state
             .metadata
@@ -235,7 +246,7 @@ async fn a_retried_main_push_reuses_its_open_request_and_a_closed_one_moves_to_t
     assert_eq!(
         requests
             .iter()
-            .map(|request| request.name.as_str())
+            .map(|request| request.change().unwrap().branch_name.as_str())
             .collect::<Vec<_>>(),
         [names[0].as_str()]
     );
@@ -257,14 +268,17 @@ async fn a_retried_main_push_reuses_its_open_request_and_a_closed_one_moves_to_t
     assert_eq!(
         requests
             .iter()
-            .map(|request| (request.name.as_str(), request.state()))
+            .map(|request| (
+                request.change().unwrap().branch_name.as_str(),
+                request.state()
+            ))
             .collect::<Vec<_>>(),
         [
             (names[0].as_str(), RequestState::Closed),
             (names[1].as_str(), RequestState::Open),
         ]
     );
-    assert_eq!(requests[1].head_oid, head);
+    assert_eq!(requests[1].change().unwrap().head_oid, head);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

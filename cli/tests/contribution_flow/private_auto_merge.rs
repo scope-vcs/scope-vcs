@@ -15,7 +15,7 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
     run_git(&maintainer.repo, ["add", &parent_path]);
     commit_all(&maintainer.repo, "Private auto-merge parent");
     let parent_push = maintainer.json(["request", "push"]);
-    let pinned_parent_head = string_at(&parent_push, "/result/request/head_oid");
+    let pinned_parent_head = string_at(&parent_push, "/result/request/change/head_oid");
     maintainer.json(["request", "submit", "--yes"]);
     let parent_diff = maintainer.json(["request", "diff"]);
     let pinned_parent_revision = string_at(&parent_diff, "/result/revisions/review_revision_id");
@@ -26,7 +26,7 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
     run_git(&maintainer.repo, ["add", &child_path]);
     commit_all(&maintainer.repo, "Private auto-merge child");
     let child_push = maintainer.json(["request", "push"]);
-    let child_head = string_at(&child_push, "/result/request/head_oid");
+    let child_head = string_at(&child_push, "/result/request/change/head_oid");
     maintainer.json(["request", "submit", "--yes"]);
     let child_diff = maintainer.json(["request", "diff"]);
     let child_revision = string_at(&child_diff, "/result/revisions/review_revision_id");
@@ -83,7 +83,7 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
     run_git(&maintainer.repo, ["add", &extension_path]);
     commit_all(&maintainer.repo, "Extend parent after child authorization");
     let extended = maintainer.json(["request", "push"]);
-    let extended_parent_head = string_at(&extended, "/result/request/head_oid");
+    let extended_parent_head = string_at(&extended, "/result/request/change/head_oid");
     let extended_diff = maintainer.json(["request", "diff"]);
     let extended_parent_revision =
         string_at(&extended_diff, "/result/revisions/review_revision_id");
@@ -91,13 +91,16 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
     assert_ne!(extended_parent_revision, pinned_parent_revision);
     let retained = maintainer.json(["request", "show", "--request", &child_id]);
     assert_eq!(retained["result"]["request"]["state"], "Open");
-    assert_eq!(retained["result"]["request"]["head_oid"], child_head);
     assert_eq!(
-        retained["result"]["request"]["base"]["head_oid"],
+        retained["result"]["request"]["change"]["head_oid"],
+        child_head
+    );
+    assert_eq!(
+        retained["result"]["request"]["change"]["base"]["head_oid"],
         pinned_parent_head
     );
     assert_eq!(
-        retained["result"]["request"]["base"]["revision_id"],
+        retained["result"]["request"]["change"]["base"]["revision_id"],
         pinned_parent_revision
     );
     assert_eq!(
@@ -168,16 +171,22 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
             *revision
         );
     }
-    assert_eq!(landed_child["result"]["request"]["base"]["kind"], "main");
     assert_eq!(
-        landed_child["result"]["request"]["base"]["review_base_oid"],
+        landed_child["result"]["request"]["change"]["base"]["kind"],
+        "main"
+    );
+    assert_eq!(
+        landed_child["result"]["request"]["change"]["base"]["review_base_oid"],
         pinned_parent_head
     );
     assert_eq!(
         landed_child["result"]["auto_merge"]["revision_id"],
         child_revision
     );
-    assert_eq!(landed_child["result"]["request"]["head_oid"], child_head);
+    assert_eq!(
+        landed_child["result"]["request"]["change"]["head_oid"],
+        child_head
+    );
     run_git(&maintainer.repo, ["switch", "main"]);
     maintainer.json(["pull"]);
     for (path, contents) in [

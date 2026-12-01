@@ -1,4 +1,4 @@
-use super::{Request, RequestEvent};
+use super::RequestEvent;
 use crate::error::DomainError;
 use serde::{Deserialize, Serialize};
 
@@ -51,7 +51,7 @@ pub fn select_request_review_revision<'a>(
 }
 
 pub(super) fn revision(
-    request: &Request,
+    change: &super::RequestChange,
     event: &RequestEvent,
     old_head_oid: String,
     new_head_oid: String,
@@ -59,14 +59,14 @@ pub(super) fn revision(
 ) -> RequestRevision {
     RequestRevision {
         id: event.id.clone(),
-        request_id: request.id.clone(),
+        request_id: event.request_id.clone(),
         position: event.position,
         actor_user_id: event.actor_user_id.clone(),
         old_head_oid,
         new_head_oid,
-        base: request.base.clone(),
-        base_version: request.base_version,
-        main_ancestor_oid: request.main_ancestor_oid.clone(),
+        base: change.base.clone(),
+        base_version: change.base_version,
+        main_ancestor_oid: change.main_ancestor_oid.clone(),
         rewrote_history,
         created_at_unix: event.created_at_unix,
     }

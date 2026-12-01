@@ -11,8 +11,8 @@ use crate::{
 use scope_domain::{
     github::account::{GitHubAccount, GitHubAccountType},
     requests::{
-        CloseRequestInput, OpenRequestFromAskInput, RequestAsk, RequestCloseAs, RequestLinks,
-        StartRequestInput, VisibleLinkedRequest,
+        CloseRequestInput, OpenRequestFromAskInput, RequestAsk, RequestAskOrigin, RequestCloseAs,
+        RequestLinks, StartRequestInput, VisibleLinkedRequest,
     },
     views::ViewId,
 };
@@ -26,16 +26,18 @@ async fn open_ask(store: &MetadataStore, id: &str, github_issue_number: u64) {
                 repo_id: "owner/repo".to_string(),
                 title: format!("Ask {github_issue_number}"),
                 ask: RequestAsk {
-                    github_account_id: 7,
-                    github_issue_number,
-                    source_url: format!(
-                        "https://github.com/owner/repo/issues/{github_issue_number}"
-                    ),
+                    number: 0,
+                    origin: RequestAskOrigin::GitHubIssue {
+                        github_account_id: 7,
+                        github_issue_number,
+                        source_url: format!(
+                            "https://github.com/owner/repo/issues/{github_issue_number}"
+                        ),
+                    },
                     text_markdown: String::new(),
                     asked_at_unix: 1,
                 },
                 view: ViewId::public(),
-                main_oid: "base".to_string(),
                 event_id: format!("event_{id}"),
                 now_unix: 2,
             },

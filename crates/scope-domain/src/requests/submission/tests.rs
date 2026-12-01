@@ -11,7 +11,7 @@ fn merge_input(request: &Request) -> MergeRequestInput<'static> {
         actor_user_id: "maintainer".into(),
         actor_is_maintainer: true,
         landing: MergeRequestLanding::NativeMerge,
-        merged_head_oid: request.head_oid.clone(),
+        merged_head_oid: request.change().unwrap().head_oid.clone(),
         merged_main_oid: "containing-main".into(),
         merged_event_id: format!("merged-{}", request.id),
         now_unix: request.updated_at_unix + 1,
@@ -25,16 +25,16 @@ fn containing_main_lands_conflicted_child_after_parent_retarget_without_changing
     parent.view = ViewId::private();
     let mut child = parent.clone();
     child.id = "child".into();
-    child.head_oid = "child-head".into();
-    child.pushed_at_unix = Some(1);
-    child.base = RequestBase::Request {
+    child.change_mut().unwrap().head_oid = "child-head".into();
+    child.change_mut().unwrap().pushed_at_unix = Some(1);
+    child.change_mut().unwrap().base = RequestBase::Request {
         request_id: parent.id.clone(),
         revision_id: "parent-revision".into(),
-        head_oid: parent.head_oid.clone(),
+        head_oid: parent.change().unwrap().head_oid.clone(),
     };
-    child.stack_depth = 2;
-    child.stack_status = RequestStackStatus::IntegrationConflict;
-    let review_pin = child.base.review_base_oid().to_string();
+    child.change_mut().unwrap().stack_depth = 2;
+    child.change_mut().unwrap().stack_status = RequestStackStatus::IntegrationConflict;
+    let review_pin = child.change().unwrap().base.review_base_oid().to_string();
     let containing_input = |request: &Request| MergeRequestInput {
         landing: MergeRequestLanding::ContainingMain {
             contains_request_head: true,
@@ -50,12 +50,12 @@ fn containing_main_lands_conflicted_child_after_parent_retarget_without_changing
     let parent = merge_request(&parent, merge_input(&parent))
         .unwrap()
         .request;
-    let contained_child_head = child.head_oid.clone();
+    let contained_child_head = child.change().unwrap().head_oid.clone();
     let retargeted = retarget_request_after_parent_merge(
         child,
         &parent,
         RetargetRequestAfterParentMergeInput {
-            parent_head_oid: parent.head_oid.clone(),
+            parent_head_oid: parent.change().unwrap().head_oid.clone(),
             event_id: "retarget-child".into(),
             now_unix: 32,
             parent_contains_pin: true,
@@ -66,15 +66,21 @@ fn containing_main_lands_conflicted_child_after_parent_retarget_without_changing
         },
     )
     .unwrap();
-    assert!(matches!(retargeted.request.base, RequestBase::Main { .. }));
-    assert_eq!(retargeted.request.base.review_base_oid(), review_pin);
+    assert!(matches!(
+        retargeted.request.change().unwrap().base,
+        RequestBase::Main { .. }
+    ));
     assert_eq!(
-        retargeted.request.main_ancestor_oid,
-        retargeted.request.head_oid
+        retargeted.request.change().unwrap().base.review_base_oid(),
+        review_pin
+    );
+    assert_eq!(
+        retargeted.request.change().unwrap().main_ancestor_oid,
+        retargeted.request.change().unwrap().head_oid
     );
     assert!(lands_with_main(&retargeted.request));
     assert_eq!(
-        retargeted.request.stack_status,
+        retargeted.request.change().unwrap().stack_status,
         RequestStackStatus::IntegrationConflict
     );
     assert_eq!(
@@ -99,7 +105,10 @@ fn containing_main_lands_conflicted_child_after_parent_retarget_without_changing
     );
     let merged = merge_request(&retargeted.request, containing_input(&retargeted.request)).unwrap();
     assert_eq!(merged.request.state(), RequestState::Merged);
-    assert_eq!(merged.request.base.review_base_oid(), review_pin);
+    assert_eq!(
+        merged.request.change().unwrap().base.review_base_oid(),
+        review_pin
+    );
     assert_eq!(
         merged.request.lifecycle.merged_head_oid.as_deref(),
         Some("child-head")
@@ -108,5 +117,8 @@ fn containing_main_lands_conflicted_child_after_parent_retarget_without_changing
         merged.request.lifecycle.merged_main_oid.as_deref(),
         Some("containing-main")
     );
-    assert_eq!(merged.request.stack_status, RequestStackStatus::Main);
+    assert_eq!(
+        merged.request.change().unwrap().stack_status,
+        RequestStackStatus::Main
+    );
 }

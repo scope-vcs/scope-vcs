@@ -12,7 +12,7 @@ async fn committed_submission_refreshes_other_viewers_when_response_projection_f
         .metadata
         .requests()
         .mutate_request_for_tests("req_failed_response", |request| {
-            request.head_oid = "invalid-oid".to_string();
+            request.change.as_mut().unwrap().head_oid = "invalid-oid".to_string();
         })
         .await
         .unwrap();

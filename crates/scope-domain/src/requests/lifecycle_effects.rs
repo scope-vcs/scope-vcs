@@ -70,6 +70,9 @@ pub fn ended_request_effects(
         return Vec::new();
     }
     let mut effects = vec![EndedRequestEffect::PurgeInvitees];
+    if request.change.is_none() {
+        return effects;
+    }
     if !retains_request_branch_for_carrier(request, carrier.connection, carrier.pull_request) {
         effects.push(EndedRequestEffect::DeleteGitHubBranch);
     }

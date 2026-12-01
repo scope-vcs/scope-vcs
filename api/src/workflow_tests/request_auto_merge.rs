@@ -496,7 +496,7 @@ async fn private_request_pool_restores_from_the_private_replica() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(request.head_oid, git_head_oid(&source));
+    assert_eq!(request.change().unwrap().head_oid, git_head_oid(&source));
 
     let cache_root = state.repository_engine.cache_root().to_path_buf();
     for entry in fs::read_dir(&cache_root).unwrap() {

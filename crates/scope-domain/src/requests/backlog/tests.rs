@@ -30,8 +30,9 @@ fn the_backlog_holds_asked_requests_a_viewer_reads_until_review_or_an_end() {
     let mut taken = untaken.clone();
     taken.author_user_id = Some("priya".to_string());
     let mut pushed_draft = taken.clone();
-    pushed_draft.name = "login-timeout".to_string();
-    pushed_draft.pushed_at_unix = Some(12);
+    let mut change = crate::requests::RequestChange::on_main("login-timeout".to_string(), "base");
+    change.pushed_at_unix = Some(12);
+    pushed_draft.change = Some(change);
     for (state, request) in [
         ("untaken", &untaken),
         ("taken", &taken),
@@ -69,32 +70,15 @@ fn the_backlog_holds_asked_requests_a_viewer_reads_until_review_or_an_end() {
 fn a_backlog_request_closes_for_maintainers_and_its_worker() {
     let member = maintainer("dana");
     let public = RequestViewer::new(RepositoryAccess::public(), Some("priya"), false);
-    assert!(backlog_request_closable(None, &member));
-    assert!(backlog_request_closable(Some("priya"), &member));
-    assert!(backlog_request_closable(Some("priya"), &public));
-    assert!(!backlog_request_closable(Some("dana"), &public));
-    assert!(!backlog_request_closable(None, &public));
-    assert!(!backlog_request_closable(None, &visitor()));
-}
-
-#[test]
-fn a_backlog_search_reads_a_number_as_the_github_issue() {
-    let search = |text: Option<&str>, github_issue_number| {
-        Some(RequestBacklogSearch {
-            text: text.map(str::to_string),
-            github_issue_number,
-        })
-    };
-    for (input, expected) in [
-        ("", None),
-        ("  ", None),
-        (" login  ", search(Some("login"), None)),
-        ("142", search(Some("142"), Some(142))),
-        ("#142", search(None, Some(142))),
-        ("#0", search(Some("#0"), None)),
-        ("#login", search(Some("#login"), None)),
-        ("+142", search(Some("+142"), None)),
-    ] {
-        assert_eq!(RequestBacklogSearch::parse(input), expected, "{input:?}");
-    }
+    assert!(backlog_request_closable(None, None, &member));
+    assert!(backlog_request_closable(Some("priya"), None, &member));
+    assert!(backlog_request_closable(Some("priya"), None, &public));
+    assert!(backlog_request_closable(None, Some("priya"), &public));
+    assert!(!backlog_request_closable(
+        Some("dana"),
+        Some("dana"),
+        &public
+    ));
+    assert!(!backlog_request_closable(None, None, &public));
+    assert!(!backlog_request_closable(None, Some("priya"), &visitor()));
 }

@@ -9,8 +9,9 @@ use scope_domain::{
     github::account::GitHubAccountType,
     repository::access::RepositoryAccess,
     requests::{
-        RecordRequestRevisionInput, RequestAsk, RequestQueueSection, RequestRevisionGitFacts,
-        RequestWorkInput, start_request_work,
+        RecordRequestRevisionInput, RequestAsk, RequestAskOrigin, RequestQueueSection,
+        RequestRevisionGitFacts, RequestSearch, RequestWorkInput, request_ask_handle,
+        start_request_work,
     },
     views::{ViewId, Views},
 };
@@ -22,14 +23,16 @@ fn command() -> OpenRequestFromAskCommand {
             repo_id: "owner/repo".to_string(),
             title: "Login times out after 30 seconds".to_string(),
             ask: RequestAsk {
-                github_account_id: 7,
-                github_issue_number: 142,
-                source_url: "https://github.com/owner/repo/issues/142".to_string(),
+                number: 0,
+                origin: RequestAskOrigin::GitHubIssue {
+                    github_account_id: 7,
+                    github_issue_number: 142,
+                    source_url: "https://github.com/owner/repo/issues/142".to_string(),
+                },
                 text_markdown: "Sign-in gives up before the server answers.".to_string(),
                 asked_at_unix: 1,
             },
             view: ViewId::public(),
-            main_oid: "base".to_string(),
             event_id: "event_asked".to_string(),
             now_unix: 5,
         },
@@ -46,6 +49,26 @@ async fn queued_ids_for(
     section: RequestQueueSection,
     viewer_user_id: &str,
 ) -> Vec<String> {
+    queued_ids_matching(store, section, viewer_user_id, None).await
+}
+
+async fn searched_ids(store: &MetadataStore, search: &str) -> Vec<String> {
+    let search = RequestSearch::parse(search);
+    queued_ids_matching(
+        store,
+        RequestQueueSection::Active,
+        "user_owner",
+        search.as_ref(),
+    )
+    .await
+}
+
+async fn queued_ids_matching(
+    store: &MetadataStore,
+    section: RequestQueueSection,
+    viewer_user_id: &str,
+    search: Option<&RequestSearch>,
+) -> Vec<String> {
     let repo = repo_by_id(store.db.as_ref(), "owner/repo", viewer_user_id)
         .await
         .unwrap();
@@ -58,7 +81,7 @@ async fn queued_ids_for(
             access: repo.access,
             views: &repo.views,
             request_views: None,
-            search: None,
+            search,
             after: None,
             limit: 10,
             now_unix: 9,
@@ -131,6 +154,13 @@ async fn an_asked_request_is_listed_for_every_reader_and_queued_only_for_its_wor
         .unwrap();
     assert_eq!(stored.ask, opened.request.ask);
     assert_eq!(stored.author_user_id.as_deref(), Some("user_owner"));
+    let handle = request_ask_handle(stored.ask.as_ref().unwrap().number);
+    for search in [handle.as_str(), "#142", "gh-142", "gives up before"] {
+        assert_eq!(searched_ids(&store, search).await, ["req_ask"], "{search}");
+    }
+    for search in ["r-999", "gh-999", "nothing like this"] {
+        assert!(searched_ids(&store, search).await.is_empty(), "{search}");
+    }
     assert_eq!(
         requests
             .request_asker(&stored)
@@ -169,6 +199,7 @@ async fn an_asked_request_is_listed_for_every_reader_and_queued_only_for_its_wor
             "UPDATE scope_requests SET submitted_at_unix = 4 WHERE id = 'req_1';
              UPDATE scope_requests
                 SET name = 'login-timeout', head_oid = 'draft-head', pushed_at_unix = 6,
+                    main_ancestor_oid = 'base', base_version = 1,
                     base_kind = 'Request', review_base_oid = '{parent_head}',
                     parent_request_id = 'req_1', parent_revision_id = '{pin}',
                     parent_head_oid = '{parent_head}', stack_status = 'waiting_for_parent',
@@ -229,9 +260,9 @@ async fn an_asked_request_is_listed_for_every_reader_and_queued_only_for_its_wor
                 .iter()
                 .map(|row| (
                     row.viewer_reads_change,
-                    row.head_oid.as_str(),
-                    row.base.parent_request_id(),
-                    row.stack_depth
+                    row.change.as_ref().unwrap().head_oid.as_str(),
+                    row.change.as_ref().unwrap().base.parent_request_id(),
+                    row.change.as_ref().unwrap().stack_depth
                 ))
                 .collect::<Vec<_>>(),
             [if reads_change {
@@ -275,4 +306,120 @@ async fn an_asked_request_is_listed_for_every_reader_and_queued_only_for_its_wor
     again.input.event_id = "event_asked_again".to_string();
     let error = requests.open_request_from_ask(again).await.unwrap_err();
     assert_eq!(error.message, "this GitHub issue already has a request");
+}
+
+#[tokio::test]
+async fn native_asks_share_one_repo_numbering_and_count_against_their_public_asker() {
+    let store = postgres_store();
+    let requests = store.requests();
+    start_public_request(&store).await;
+    requests.open_request_from_ask(command()).await.unwrap();
+    let ask = |index: usize| OpenNativeAskCommand {
+        id: format!("req_native_{index}"),
+        repo_id: "owner/repo".to_string(),
+        asker_user_id: "user_public".to_string(),
+        title: format!("Native ask {index}"),
+        text_markdown: "Please.".to_string(),
+        view: Some(ViewId::public()),
+        event_id: format!("event_native_{index}"),
+        now_unix: 6,
+    };
+    for index in 0..scope_domain::requests::PUBLIC_OPEN_ASK_LIMIT {
+        let opened = requests.open_native_ask_request(ask(index)).await.unwrap();
+        assert_eq!(opened.request.ask.unwrap().number, index as u64 + 2);
+    }
+    let error = requests
+        .open_native_ask_request(ask(scope_domain::requests::PUBLIC_OPEN_ASK_LIMIT))
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.contains("Asked requests"),
+        "{}",
+        error.message
+    );
+
+    let found = requests
+        .request_by_ask_number("owner/repo", 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.id, "req_native_0");
+    assert_eq!(found.change, None);
+    assert_eq!(requests.request_asker(&found).await.unwrap(), None);
+    assert_eq!(
+        found.ask.unwrap().origin,
+        RequestAskOrigin::Native {
+            asker_user_id: Some("user_public".to_string())
+        }
+    );
+    assert_eq!(
+        requests
+            .request_by_ask_number("owner/repo", u64::MAX)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        requests
+            .request_by_github_issue_number("owner/repo", u64::MAX)
+            .await
+            .unwrap(),
+        None
+    );
+
+    let mut private_for_public = ask(10);
+    private_for_public.view = Some(ViewId::private());
+    let error = requests
+        .open_native_ask_request(private_for_public)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "public contributors can only create requests in the Public view"
+    );
+
+    store
+        .admin()
+        .execute_for_tests(
+            "INSERT INTO scope_users (id, handle, email, email_verified)
+                VALUES ('user_leaving', 'leaving', 'leaving@scope.test', TRUE)",
+        )
+        .await
+        .unwrap();
+    store
+        .admin()
+        .execute_for_tests(
+            "INSERT INTO scope_requests (
+                id, repo_id, name, author_user_id, author_role, audience, base_kind,
+                review_base_oid, base_version, main_ancestor_oid, head_oid, stack_status,
+                stack_depth, title, description_markdown, activity_version, created_at_unix,
+                updated_at_unix
+            ) VALUES (
+                'req_legacy_r10', 'owner/repo', 'r-10', 'user_owner', 'Owner', 'private', 'Main',
+                repeat('a',40), 1, repeat('a',40), repeat('b',40), 'main', 1,
+                'Legacy branch', '', 1, 5, 5
+            )",
+        )
+        .await
+        .unwrap();
+    let mut leaving = ask(9);
+    leaving.asker_user_id = "user_leaving".to_string();
+    let opened = requests.open_native_ask_request(leaving).await.unwrap();
+    assert_eq!(opened.request.ask.unwrap().number, 11);
+    store
+        .admin()
+        .execute_for_tests("DELETE FROM scope_users WHERE id = 'user_leaving'")
+        .await
+        .unwrap();
+    let anonymized = requests
+        .request_by_id(&opened.request.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        anonymized.ask.unwrap().origin,
+        RequestAskOrigin::Native {
+            asker_user_id: None
+        }
+    );
 }

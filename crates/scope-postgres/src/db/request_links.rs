@@ -1,16 +1,25 @@
-use super::{RequestStore, entities, request_access::request_actor, request_rows::request_by_id};
+use super::{
+    RequestStore, acquire_aggregate_lock, entities,
+    generated_ids::{GeneratedIdKind, generate_id},
+    integer_columns::optional_i64_to_u64,
+    request_access::request_actor,
+    request_lifecycle_effects::persist_lifecycle_mutation,
+    request_rows::request_by_id,
+};
 use crate::error::PostgresError;
 use scope_domain::{
     repository::access::RepositoryAccessContext,
     requests::{
-        EditRequestLinksInput, LinkedRequest, NAMED_REQUEST_NOT_FOUND, NamedRequest, Request,
-        RequestActor, RequestLink, RequestLinksMutation, StoredRequestLinks, edit_request_links,
-        ensure_named_requests_within_limit,
+        CloseResolvedRequestInput, EditRequestLinksInput, LinkedRequest, NAMED_REQUEST_NOT_FOUND,
+        NamedRequest, Request, RequestActor, RequestLink, RequestLinksMutation, RequestState,
+        ResolvingRequestSummary, StoredRequestLinks, can_close_resolved_by_merge,
+        close_request_resolved_by_merge, edit_request_links, ensure_named_requests_within_limit,
     },
+    views::{ViewId, Views},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, IntoActiveModel,
-    QueryFilter, QuerySelect, SqlErr,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DbErr, EntityTrait,
+    IntoActiveModel, QueryFilter, QuerySelect, SqlErr, Statement,
 };
 use std::collections::BTreeSet;
 
@@ -113,6 +122,82 @@ pub(super) async fn resolves<C: ConnectionTrait>(
         Condition::all().add(entities::request_link::Column::ResolvingRequestId.eq(request_id)),
     )
     .await
+}
+
+pub(super) async fn close_requests_resolved_by_merge(
+    tx: &sea_orm::DatabaseTransaction,
+    merged: &Request,
+    views: &Views,
+    now_unix: u64,
+) -> Result<(), PostgresError> {
+    for link in resolves(tx, &merged.id).await? {
+        acquire_aggregate_lock(tx, "request", &link.resolved_request_id).await?;
+        let Some(resolved) = request_by_id(tx, &link.resolved_request_id).await? else {
+            continue;
+        };
+        if !can_close_resolved_by_merge(&resolved, merged, views) {
+            continue;
+        }
+        let resolving = resolving_request_summaries(tx, &resolved.id).await?;
+        let closed = close_request_resolved_by_merge(
+            resolved,
+            &resolving,
+            views,
+            CloseResolvedRequestInput {
+                merged_request_id: merged.id.clone(),
+                event_id: generate_id(GeneratedIdKind::RequestResolvedEvent)?,
+                event_id_exists: false,
+                now_unix,
+            },
+        )?;
+        if let Some(closed) = closed {
+            persist_lifecycle_mutation(tx, &closed.request, std::slice::from_ref(&closed.event))
+                .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn resolving_request_summaries<C: ConnectionTrait>(
+    conn: &C,
+    resolved_request_id: &str,
+) -> Result<Vec<ResolvingRequestSummary>, PostgresError> {
+    let rows = conn
+        .query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT r.id, r.repo_id, r.audience, r.ask_number, r.submitted_at_unix,
+                    r.closed_at_unix, r.merged_at_unix, r.merged_by_user_id
+             FROM scope_request_links l
+             JOIN scope_requests r ON r.id = l.resolving_request_id
+             WHERE l.resolved_request_id = $1",
+            [resolved_request_id.into()],
+        ))
+        .await?;
+    rows.into_iter()
+        .map(|row| {
+            let id: String = row.try_get("", "id")?;
+            let repo_id: String = row.try_get("", "repo_id")?;
+            let audience: String = row.try_get("", "audience")?;
+            let ask_number: Option<i64> = row.try_get("", "ask_number")?;
+            let submitted_at_unix: Option<i64> = row.try_get("", "submitted_at_unix")?;
+            let closed_at_unix: Option<i64> = row.try_get("", "closed_at_unix")?;
+            let merged_at_unix: Option<i64> = row.try_get("", "merged_at_unix")?;
+            let merged_by_user_id: Option<String> = row.try_get("", "merged_by_user_id")?;
+            let state = RequestState::from_timestamps(
+                optional_i64_to_u64(merged_at_unix, "request merged time")?,
+                optional_i64_to_u64(closed_at_unix, "request closed time")?,
+                optional_i64_to_u64(submitted_at_unix, "request submitted time")?,
+                ask_number.is_some(),
+            );
+            Ok(ResolvingRequestSummary {
+                id,
+                repo_id,
+                view: ViewId::parse(&audience).map_err(PostgresError::internal)?,
+                state,
+                merged_by_user_id,
+            })
+        })
+        .collect()
 }
 
 async fn links<C: ConnectionTrait>(

@@ -1,15 +1,16 @@
 use super::git_oid_response;
 use crate::error::ApiError;
 use scope_api_contract::{
-    RequestActorSummaryResponse, RequestAuthorRatingResponse, RequestAuthorRecordResponse,
+    RequestActorSummaryResponse, RequestAskOriginResponse, RequestAskResponse,
+    RequestAuthorRatingResponse, RequestAuthorRecordResponse, RequestChangeResponse,
     RequestDiffStatResponse, RequestEventResponse, RequestInviteeResponse, RequestListItemResponse,
     RequestMergeabilityResponse, RequestPermissionsResponse, RequestSummaryResponse,
 };
 use scope_domain::{
     requests::{
-        AuthorRecord, DiffStat, Request, RequestChecksOutcome, RequestEvent, RequestMergeSubject,
-        RequestViewMains, RequestViewer, request_list_mergeability, request_mergeability,
-        request_policy,
+        AuthorRecord, DiffStat, Request, RequestAsk, RequestAskOrigin, RequestChange,
+        RequestChecksOutcome, RequestEvent, RequestMergeSubject, RequestViewMains, RequestViewer,
+        request_list_mergeability, request_mergeability, request_policy,
     },
     views::Views,
 };
@@ -21,36 +22,27 @@ fn request_summary_response(
     permissions: RequestPermissionsResponse,
     mergeability: RequestMergeabilityResponse,
     reads_full_view: bool,
+    change_visible: bool,
 ) -> Result<RequestSummaryResponse, crate::error::ApiError> {
     let state = request.state();
+    let handle = request.handle();
     let lifecycle = request.lifecycle().clone();
-    let branch_name = request.branch_name().map(str::to_string);
     let ask = request
         .ask
-        .map(|ask| scope_api_contract::RequestAskResponse {
-            handle: ask.handle(),
-            suggested_branch_name: ask.suggested_branch_name(&request.title),
-            github_issue_number: ask.github_issue_number,
-            source_url: ask.source_url,
-            text_markdown: ask.text_markdown,
-            asked_at_unix: ask.asked_at_unix,
-        });
+        .map(|ask| request_ask_response(ask, &request.title));
     Ok(RequestSummaryResponse {
         id: request.id,
-        name: request.name,
-        branch_name,
+        handle,
         title: request.title,
         description_markdown: request.description_markdown,
         ask,
+        change: request
+            .change
+            .map(|change| request_change_response(change, change_visible))
+            .transpose()?,
         author_user_id: request.author_user_id,
         author_role: request.author_role.into(),
         view: request.view.into(),
-        base: request_base_response(request.base)?,
-        stack_status: request.stack_status.into(),
-        stack_depth: request.stack_depth,
-        base_version: request.base_version,
-        main_ancestor_oid: super::git_oid_response(request.main_ancestor_oid)?,
-        head_oid: super::git_oid_response(request.head_oid)?,
         state: state.into(),
         activity_version: request.activity_version,
         submitted_at_unix: lifecycle.submitted_at_unix,
@@ -79,6 +71,53 @@ fn request_summary_response(
     })
 }
 
+fn request_ask_response(ask: RequestAsk, title: &str) -> RequestAskResponse {
+    RequestAskResponse {
+        handle: ask.handle(),
+        suggested_branch_name: ask.suggested_branch_name(title),
+        number: ask.number,
+        origin: request_ask_origin_response(ask.origin),
+        text_markdown: ask.text_markdown,
+        asked_at_unix: ask.asked_at_unix,
+    }
+}
+
+pub(crate) fn request_ask_origin_response(origin: RequestAskOrigin) -> RequestAskOriginResponse {
+    match origin {
+        RequestAskOrigin::Native { .. } => RequestAskOriginResponse::Native,
+        RequestAskOrigin::GitHubIssue {
+            github_issue_number,
+            source_url,
+            ..
+        } => RequestAskOriginResponse::GitHubIssue {
+            github_issue_number,
+            source_url,
+        },
+    }
+}
+
+fn request_change_response(
+    change: RequestChange,
+    change_visible: bool,
+) -> Result<RequestChangeResponse, ApiError> {
+    Ok(RequestChangeResponse {
+        branch_name: change.branch_name,
+        base: request_base_response(change.base)?,
+        base_version: change.base_version,
+        stack_status: change.stack_status.into(),
+        stack_depth: change.stack_depth,
+        main_ancestor_oid: git_oid_response(change.main_ancestor_oid)?,
+        head_oid: git_oid_response(change.head_oid)?,
+        pushed_at_unix: change_visible.then_some(change.pushed_at_unix).flatten(),
+    })
+}
+
+pub(crate) fn optional_git_oid_response(
+    oid: Option<&str>,
+) -> Result<Option<scope_api_contract::GitOid>, ApiError> {
+    oid.map(|oid| git_oid_response(oid.to_string())).transpose()
+}
+
 pub(crate) fn request_list_row_subject<'a>(
     request: &'a RequestListRow,
     view_mains: &RequestViewMains,
@@ -89,12 +128,14 @@ pub(crate) fn request_list_row_subject<'a>(
         state: request.state,
         has_pushed_head: request.has_pushed_head,
         awaits_change: request.awaits_change,
-        stack_status: view_mains.stack_status(
-            &request.view,
-            &request.main_ancestor_oid,
-            request.stack_status,
-            request.awaits_change,
-        ),
+        stack_status: request.change.as_ref().map(|change| {
+            view_mains.stack_status(
+                &request.view,
+                &change.main_ancestor_oid,
+                change.stack_status,
+                request.awaits_change,
+            )
+        }),
     }
 }
 
@@ -140,7 +181,12 @@ pub(crate) fn request_list_item_response(
         facts.outcomes.reviews,
         repository_lifecycle,
     );
-    let request_head_oid = super::git_oid_response(request.head_oid)?;
+    let request_head_oid = optional_git_oid_response(
+        request
+            .change
+            .as_ref()
+            .map(|change| change.head_oid.as_str()),
+    )?;
     Ok(RequestListItemResponse {
         diff_stat: facts
             .diff_stat
@@ -151,16 +197,15 @@ pub(crate) fn request_list_item_response(
             .map(request_stack_parent_response)
             .transpose()?,
         id: request.id,
-        name: request.name,
+        handle: request.handle,
         title: request.title,
         author_user_id: request.author_user_id,
         author_role: request.author_role.into(),
         view: request.view.into(),
-        head_oid: request_head_oid.clone(),
-        base: request_base_response(request.base)?,
-        base_version: request.base_version,
-        stack_status: request.stack_status.into(),
-        stack_depth: request.stack_depth,
+        change: request
+            .change
+            .map(|change| request_change_response(change, request.viewer_reads_change))
+            .transpose()?,
         state: request.state.into(),
         submitted_at_unix: request.submitted_at_unix,
         updated_at_unix: request.updated_at_unix,
@@ -271,7 +316,7 @@ pub(crate) fn request_response(
     let mergeability = RequestMergeabilityResponse {
         status: decision.status.into(),
         current_main_oid: mains.viewer_main_oid_response()?,
-        request_head_oid: git_oid_response(request.head_oid.clone())?,
+        request_head_oid: optional_git_oid_response(request.head_oid())?,
         reason: decision.reason.map(str::to_string),
     };
     request_summary_response(
@@ -280,6 +325,7 @@ pub(crate) fn request_response(
         permissions,
         mergeability,
         viewer.access.reads_full_view(views),
+        policy.change_visible,
     )
 }
 
@@ -295,7 +341,7 @@ pub(crate) fn request_stack_node_response(
 ) -> Result<scope_api_contract::RequestStackNodeResponse, ApiError> {
     Ok(scope_api_contract::RequestStackNodeResponse {
         id: node.id,
-        name: node.name,
+        handle: node.handle,
         title: node.title,
         state: node.state.into(),
         stack_status: node.stack_status.into(),

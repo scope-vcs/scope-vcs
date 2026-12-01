@@ -444,7 +444,7 @@ fn seed_owner_request(
             request_name_exists: catalog
                 .requests
                 .values()
-                .any(|request| request.repo_id == repo_id && request.name == name),
+                .any(|request| request.repo_id == repo_id && request.branch_name() == Some(name)),
             public_working_request_count: 0,
         },
         StartRequestInput {

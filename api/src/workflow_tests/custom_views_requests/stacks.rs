@@ -122,15 +122,21 @@ async fn same_agent_view_stack_retargets_to_actual_view_main_and_lands_native_co
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(retargeted.head_oid, child_head);
+    assert_eq!(retargeted.change().unwrap().head_oid, child_head);
     assert_eq!(
-        retargeted.base,
+        retargeted.change().unwrap().base,
         RequestBase::Main {
             review_base_oid: parent_head.clone()
         }
     );
-    assert_eq!(retargeted.main_ancestor_oid, actual_view_main);
-    assert_eq!(retargeted.stack_status, RequestStackStatus::Main);
+    assert_eq!(
+        retargeted.change().unwrap().main_ancestor_oid,
+        actual_view_main
+    );
+    assert_eq!(
+        retargeted.change().unwrap().stack_status,
+        RequestStackStatus::Main
+    );
     assert_eq!(
         state
             .metadata

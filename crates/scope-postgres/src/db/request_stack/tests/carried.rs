@@ -19,7 +19,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
         .requests()
         .record_request_revision_with_stack(
             publication.clone(),
-            parent.base_version,
+            parent.change().unwrap().base_version,
             None,
             vec![fact(&publication.new_head_oid, &child, true)],
         )
@@ -28,7 +28,10 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
     let parent = extended.request;
     let child = load(&store, &child.id).await;
     let grandchild = load(&store, &grandchild.id).await;
-    assert_eq!(child.stack_status, RequestStackStatus::ParentExtended);
+    assert_eq!(
+        child.change().unwrap().stack_status,
+        RequestStackStatus::ParentExtended
+    );
     let child_revision = store
         .requests()
         .latest_request_revision(&child.id)
@@ -47,7 +50,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
             request_id: parent.id.clone(),
             actor_user_id: "user_owner".into(),
             expected_revision_id: parent_revision.id,
-            expected_head_oid: parent.head_oid.clone(),
+            expected_head_oid: parent.change().unwrap().head_oid.clone(),
             intent_id: "carried_parent_intent".into(),
             event_id: "carried_parent_enabled".into(),
             now_unix: 14,
@@ -65,7 +68,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
         .mutate_repository("owner", "repo", 15, |repo| {
             repo.record.change_version += 1;
             repo.record.content_version += 1;
-            let main_pack = super::advance_main(repo, &child.head_oid);
+            let main_pack = super::advance_main(repo, &child.change().unwrap().head_oid);
             let mut mutation = crate::db::RepositoryMutation::new(());
             mutation.main_pack = Some(main_pack);
             mutation.landed_requests = Some(
@@ -73,8 +76,12 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
                     actor_user_id: "user_owner".into(),
                     candidates: vec![super::super::super::request_merge::LandedRequestCandidate {
                         request_id: child.id.clone(),
-                        head_oid: child.head_oid.clone(),
-                        stack_children: vec![fact(&child.head_oid, &grandchild, true)],
+                        head_oid: child.change().unwrap().head_oid.clone(),
+                        stack_children: vec![fact(
+                            &child.change().unwrap().head_oid,
+                            &grandchild,
+                            true,
+                        )],
                         main_contains: crate::db::MainContains::RequestHead,
                     }],
                 },
@@ -94,7 +101,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
             .git_head
             .unwrap()
             .head_oid,
-        child.head_oid
+        child.change().unwrap().head_oid
     );
     assert_eq!(load(&store, &parent.id).await, parent);
     assert_eq!(load(&store, &child.id).await, child);
@@ -132,7 +139,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
                 actor_user_id: "user_owner".into(),
                 candidates: vec![super::super::super::request_merge::LandedRequestCandidate {
                     request_id: parent.id.clone(),
-                    head_oid: parent.head_oid.clone(),
+                    head_oid: parent.change().unwrap().head_oid.clone(),
                     stack_children: vec![fact(
                         "different_prepared_parent_head",
                         &child,
@@ -165,23 +172,23 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
             candidates: vec![
                 super::super::super::request_merge::LandedRequestCandidate {
                     request_id: child.id.clone(),
-                    head_oid: child.head_oid.clone(),
+                    head_oid: child.change().unwrap().head_oid.clone(),
                     stack_children: vec![RequestStackChildFacts {
-                        contained_main_oid: Some(child.head_oid.clone()),
+                        contained_main_oid: Some(child.change().unwrap().head_oid.clone()),
                         accepted_view_main_oid: None,
                         contained_main_descends_from_ancestor: true,
-                        ..fact(&child.head_oid, &grandchild, true)
+                        ..fact(&child.change().unwrap().head_oid, &grandchild, true)
                     }],
                     main_contains: crate::db::MainContains::RequestHead,
                 },
                 super::super::super::request_merge::LandedRequestCandidate {
                     request_id: parent.id.clone(),
-                    head_oid: parent.head_oid.clone(),
+                    head_oid: parent.change().unwrap().head_oid.clone(),
                     stack_children: vec![RequestStackChildFacts {
-                        contained_main_oid: Some(child.head_oid.clone()),
+                        contained_main_oid: Some(child.change().unwrap().head_oid.clone()),
                         accepted_view_main_oid: None,
                         contained_main_descends_from_ancestor: true,
-                        ..fact(&parent.head_oid, &child, true)
+                        ..fact(&parent.change().unwrap().head_oid, &child, true)
                     }],
                     main_contains: crate::db::MainContains::RequestHead,
                 },
@@ -203,15 +210,24 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
     );
     let remaining = load(&store, &grandchild.id).await;
     assert_eq!(
-        remaining.base,
+        remaining.change().unwrap().base,
         RequestBase::Main {
-            review_base_oid: child.head_oid.clone()
+            review_base_oid: child.change().unwrap().head_oid.clone()
         }
     );
-    assert_eq!(remaining.head_oid, grandchild.head_oid);
-    assert_eq!(remaining.stack_depth, 1);
-    assert_eq!(remaining.main_ancestor_oid, child.head_oid);
-    assert_eq!(remaining.stack_status, RequestStackStatus::Main);
+    assert_eq!(
+        remaining.change().unwrap().head_oid,
+        grandchild.change().unwrap().head_oid
+    );
+    assert_eq!(remaining.change().unwrap().stack_depth, 1);
+    assert_eq!(
+        remaining.change().unwrap().main_ancestor_oid,
+        child.change().unwrap().head_oid
+    );
+    assert_eq!(
+        remaining.change().unwrap().stack_status,
+        RequestStackStatus::Main
+    );
     assert_eq!(
         store
             .requests()
@@ -251,7 +267,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
             actor_user_id: "user_owner".into(),
             candidates: vec![super::super::super::request_merge::LandedRequestCandidate {
                 request_id: child.id.clone(),
-                head_oid: child.head_oid.clone(),
+                head_oid: child.change().unwrap().head_oid.clone(),
                 stack_children: Vec::new(),
                 main_contains: crate::db::MainContains::RequestHead,
             }],

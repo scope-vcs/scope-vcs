@@ -93,7 +93,7 @@ impl RequestStore {
             .ok_or_else(|| PostgresError::conflict("request has no recorded revision"))?;
         let current = lock_active_intent_for_request(&tx, &request.id).await?;
         let viewer = RequestViewer::new(repo.access.clone(), Some(&command.actor_user_id), false);
-        let evaluation = evaluation_for_head(&tx, &request.id, &request.head_oid)
+        let evaluation = evaluation_for_head(&tx, &request.id, &request.change()?.head_oid)
             .await?
             .filter(|evaluation| {
                 evaluation.revision_id == revision.id && evaluation.matches_request(&request)
@@ -114,7 +114,7 @@ impl RequestStore {
             views: &repo.views,
             checks: request_checks_outcome(
                 &request.id,
-                &request.head_oid,
+                &request.change()?.head_oid,
                 evaluation.as_ref(),
                 &results,
             ),

@@ -198,16 +198,22 @@ fn queue_row_line(row: &QueueRow, now_unix: u64) -> String {
         .as_ref()
         .map(|stat| format!(" · {}", super::line_counts::queue_label(stat)))
         .unwrap_or_default();
+    let placement = match &request.change {
+        Some(change) => format!(
+            "base {} · depth {} · {:?}",
+            render::parent_label(request.stack_parent.as_ref()),
+            change.stack_depth,
+            change.stack_status
+        ),
+        None => "ask · no change yet".to_string(),
+    };
     format!(
-        "{marker}{:>5}  {} ({}) — {}{changes} · {} · base {} · depth {} · {:?}{review_hold}",
+        "{marker}{:>5}  {} ({}) — {}{changes} · {} · {placement}{review_hold}",
         render::wait_label(row.item.attention_at_unix, now_unix),
-        terminal_text(&request.name),
+        terminal_text(&request.handle),
         terminal_text(&request.id),
         terminal_text(&request.title),
         reason_label(&row.item),
-        render::parent_label(request.stack_parent.as_ref()),
-        request.stack_depth,
-        request.stack_status
     )
 }
 
@@ -301,7 +307,7 @@ pub(super) fn change_attention(
             expected_activity_version,
         },
     };
-    let name = terminal_text(&detail.request.name);
+    let name = terminal_text(&detail.request.handle);
     let target = api_target(&context, &request_id);
     let response = apply_request_attention(api, target, &action).map_err(|error| {
         explain_stale_attention(api, target, &name, expected_activity_version, error)
@@ -404,8 +410,15 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "attention_at_unix": 1_000,
                 "request": {
-                    "id": "req_one", "name": "fix-refs", "title": "Fix refs",
-                    "base":{"kind":"main","review_base_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base_version":1,"stack_status":"main","stack_depth":1,"stack_parent":null,"author_role": "Public", "view": "public", "head_oid": "b".repeat(40),
+                    "id": "req_one", "handle": "fix-refs", "title": "Fix refs",
+                    "change": {
+                        "branch_name": "fix-refs",
+                        "base": {"kind":"main","review_base_oid": "a".repeat(40)},
+                        "base_version": 1, "stack_status": "main", "stack_depth": 1,
+                        "main_ancestor_oid": "a".repeat(40), "head_oid": "b".repeat(40),
+                        "pushed_at_unix": 15
+                    },
+                    "stack_parent": null, "author_role": "Public", "view": "public",
                     "state": "Open", "submitted_at_unix": 10, "updated_at_unix": 20,
                     "mergeability": {
                         "status": "NotMaintainer",
@@ -458,6 +471,14 @@ mod tests {
         assert!(
             queue_row_line(&row(held), 4_600)
                 .ends_with(" · Main · a review bot's discussion is unresolved")
+        );
+        let mut ask = item("unclaimed", serde_json::Value::Null);
+        ask.request.handle = "r-7".into();
+        ask.request.title = "Add dark mode".into();
+        ask.request.change = None;
+        assert_eq!(
+            queue_row_line(&row(ask), 1_030),
+            "   <1m  r-7 (req_one) — Add dark mode · Waiting for a reviewer · ask · no change yet"
         );
     }
 

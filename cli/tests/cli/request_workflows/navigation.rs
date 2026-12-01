@@ -4,12 +4,12 @@ use super::*;
 fn request_reads_work_outside_a_checkout_with_explicit_repository() {
     let dir = TempDir::new("request-outside");
     let parent = json!({
-        "id":"req_parent","name":"parser-core","title":"Parser core","state":"Open",
+        "id":"req_parent","handle":"parser-core","title":"Parser core","state":"Open",
         "stack_status":"main","stack_depth":1,"head_oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "current_revision_id":"rev_parent_current"
     });
     let child = json!({
-        "id":"req_child","name":"parser-tests","title":"Parser tests","state":"Open",
+        "id":"req_child","handle":"parser-tests","title":"Parser tests","state":"Open",
         "stack_status":"waiting_for_parent","stack_depth":3,"head_oid":OID,
         "current_revision_id":"rev_child"
     });
@@ -18,9 +18,9 @@ fn request_reads_work_outside_a_checkout_with_explicit_repository() {
         "ancestors_unavailable":false,"children":{"requests":[child],"next_cursor":"child-page-two"}
     });
     let mut detail = request();
-    detail["base"] = json!({"kind":"request","request_id":"req_parent","revision_id":"rev_parent_pin","head_oid":OID});
-    detail["stack_depth"] = 2.into();
-    detail["stack_status"] = "parent_extended".into();
+    detail["change"]["base"] = json!({"kind":"request","request_id":"req_parent","revision_id":"rev_parent_pin","head_oid":OID});
+    detail["change"]["stack_depth"] = 2.into();
+    detail["change"]["stack_status"] = "parent_extended".into();
     let server = FixtureServer::with_navigation(detail.clone(), detail, navigation.clone());
     for command in ["show", "status"] {
         let value = success(
@@ -41,7 +41,7 @@ fn request_reads_work_outside_a_checkout_with_explicit_repository() {
         assert_eq!(value["result"]["request"]["id"], "req_one");
         assert_eq!(value["result"]["stack_navigation"], navigation);
         assert_eq!(
-            value["result"]["request"]["base"]["revision_id"],
+            value["result"]["request"]["change"]["base"]["revision_id"],
             "rev_parent_pin"
         );
         if command == "show" {
@@ -73,7 +73,7 @@ fn request_reads_work_outside_a_checkout_with_explicit_repository() {
     }
 
     let mut opaque_detail = request();
-    opaque_detail["base"] =
+    opaque_detail["change"]["base"] =
         json!({"kind":"request","request_id":"req_hidden","revision_id":"rev_pin","head_oid":OID});
     let opaque = FixtureServer::with_navigation(
         opaque_detail.clone(),

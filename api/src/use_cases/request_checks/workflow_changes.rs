@@ -25,10 +25,13 @@ pub(super) async fn changes_github_workflow_files(
     staging_repo: Option<&Path>,
 ) -> Result<bool, ApiError> {
     const ACTION: &str = "reading request workflow changes";
+    let Some(head_oid) = request.head_oid() else {
+        return Ok(true);
+    };
     let Some(revision) = state
         .metadata
         .requests()
-        .request_revision_with_head(&request.id, &request.head_oid)
+        .request_revision_with_head(&request.id, head_oid)
         .await?
     else {
         return Ok(true);

@@ -33,7 +33,7 @@ pub(in crate::db) async fn validate_start<C: ConnectionTrait>(
         revision.as_ref(),
     )?;
     if let Some(parent) = ancestors.first() {
-        input.main_ancestor_oid = parent.main_ancestor_oid.clone();
+        input.main_ancestor_oid = parent.change()?.main_ancestor_oid.clone();
     }
     Ok(depth)
 }
@@ -46,10 +46,10 @@ pub(in crate::db) async fn validate_publication(
     facts: Option<&RequestBasePublicationFacts>,
     repo: &RepositoryAccessContext,
 ) -> Result<ValidatedRequestPublication, PostgresError> {
-    let selected_base = input.new_base.as_ref().unwrap_or(&request.base);
+    let selected_base = input.new_base.as_ref().unwrap_or(&request.change()?.base);
     let explicit_repin = input.new_base.is_some();
     let git_facts = &input.git_facts;
-    if request.base_version != expected_base_version {
+    if request.change()?.base_version != expected_base_version {
         return Err(PostgresError::conflict(
             "request base changed during publication",
         ));
@@ -72,7 +72,8 @@ pub(in crate::db) async fn validate_publication(
             "repository changed during request publication",
         ));
     }
-    if request.stack_status == scope_domain::requests::RequestStackStatus::NeedsMainUpdate {
+    if request.change()?.stack_status == scope_domain::requests::RequestStackStatus::NeedsMainUpdate
+    {
         let main = accepted_main_oid(tx, repo, &request.view).await?;
         if git_facts.contained_main_oid.as_ref() != Some(&main)
             || !git_facts.contained_main_descends_from_base
@@ -139,8 +140,8 @@ pub(in crate::db) async fn validate_publication(
         .ok_or_else(|| PostgresError::conflict("parent requires a saved current revision"))?;
     if facts.request_id != *request_id
         || facts.revision_id != revision.id
-        || facts.head_oid != parent.head_oid
-        || facts.base_version != parent.base_version
+        || facts.head_oid != parent.change()?.head_oid
+        || facts.base_version != parent.change()?.base_version
         || !facts.parent_contains_pin
         || !facts.child_contains_pin
     {
@@ -151,7 +152,7 @@ pub(in crate::db) async fn validate_publication(
     let current_base = RequestBase::Request {
         request_id: parent.id.clone(),
         revision_id: revision.id.clone(),
-        head_oid: parent.head_oid.clone(),
+        head_oid: parent.change()?.head_oid.clone(),
     };
     let depth = validate_request_stack_base(
         &request.id,

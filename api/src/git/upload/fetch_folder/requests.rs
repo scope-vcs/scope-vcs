@@ -84,7 +84,11 @@ pub(super) async fn split_unprepared(
         .requests
         .iter()
         .filter(|request| ask.lists_without_preparing(request, full_view))
-        .map(|request| (request.id.clone(), request.head_oid.clone()))
+        .filter_map(|request| {
+            request
+                .head_oid()
+                .map(|head_oid| (request.id.clone(), head_oid.to_string()))
+        })
         .collect::<Vec<_>>();
     let pooled = state
         .metadata

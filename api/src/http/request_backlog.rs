@@ -1,7 +1,7 @@
 use super::{
     request_queue::{SEARCH_MAX_CHARS, requested_request_views},
     requests::repo_metadata_and_access,
-    responses::recorded_actor_response,
+    responses::{github_account_response, recorded_actor_response, request_ask_origin_response},
 };
 use crate::{auth::viewer::Viewer, error::ApiError, state::AppState};
 use axum::{
@@ -9,13 +9,16 @@ use axum::{
     extract::{Path, Query, State},
 };
 use scope_api_contract::{
-    RequestBacklogItemResponse, RequestBacklogPageResponse, RequestBacklogQuery,
+    RequestAskerResponse, RequestBacklogItemResponse, RequestBacklogPageResponse,
+    RequestBacklogQuery,
 };
 use scope_domain::requests::{
-    REQUEST_LIST_DEFAULT_PAGE_SIZE, REQUEST_LIST_MAX_PAGE_SIZE, RequestBacklogSearch,
+    REQUEST_LIST_DEFAULT_PAGE_SIZE, REQUEST_LIST_MAX_PAGE_SIZE, RequestAskOrigin, RequestSearch,
     RequestViewer, backlog_request_closable,
 };
+use scope_domain::{account::UserAccount, github::account::GitHubAccount};
 use scope_postgres::db::{RequestBacklogCursor, RequestBacklogPageQuery};
+use std::collections::BTreeMap;
 
 pub(crate) async fn request_backlog(
     State(state): State<AppState>,
@@ -27,10 +30,7 @@ pub(crate) async fn request_backlog(
         repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
     let request_views = requested_request_views(&repo, query.view)?;
     let after = query.cursor.as_deref().map(parse_cursor).transpose()?;
-    let search = query
-        .search
-        .as_deref()
-        .and_then(RequestBacklogSearch::parse);
+    let search = query.search.as_deref().and_then(RequestSearch::parse);
     if query
         .search
         .is_some_and(|search| search.trim().chars().count() > SEARCH_MAX_CHARS)
@@ -69,14 +69,22 @@ pub(crate) async fn request_backlog(
         .into_iter()
         .map(|row| {
             Ok(RequestBacklogItemResponse {
-                can_close: backlog_request_closable(row.worker_user_id.as_deref(), &viewer),
+                can_close: backlog_request_closable(
+                    row.worker_user_id.as_deref(),
+                    row.asker_user_id(),
+                    &viewer,
+                ),
                 worker: recorded_actor_response(row.worker_user_id.as_deref(), &page.users)?,
+                asker: asker_response(&row.origin, &page.users, &page.github_askers)?,
                 id: row.request_id,
+                handle: row.handle,
                 title: row.title,
-                github_issue_number: row.github_issue_number,
-                asker_login: row.asker_login,
+                view: row.view.into(),
+                origin: request_ask_origin_response(row.origin),
                 asked_at_unix: row.asked_at_unix,
                 message_count: row.message_count,
+                resolving_total: row.resolution.total,
+                resolving_merged: row.resolution.merged,
             })
         })
         .collect::<Result<_, ApiError>>()?;
@@ -87,13 +95,33 @@ pub(crate) async fn request_backlog(
     }))
 }
 
+fn asker_response(
+    origin: &RequestAskOrigin,
+    users: &BTreeMap<String, UserAccount>,
+    github_askers: &BTreeMap<u64, GitHubAccount>,
+) -> Result<Option<RequestAskerResponse>, ApiError> {
+    Ok(match origin {
+        RequestAskOrigin::Native { asker_user_id } => {
+            recorded_actor_response(asker_user_id.as_deref(), users)?
+                .map(|user| RequestAskerResponse::User { user })
+        }
+        RequestAskOrigin::GitHubIssue {
+            github_account_id, ..
+        } => Some(RequestAskerResponse::GitHub {
+            account: github_account_response(github_askers.get(github_account_id).ok_or_else(
+                || ApiError::internal_message("request asker account was not persisted"),
+            )?),
+        }),
+    })
+}
+
 fn encode_cursor(cursor: &RequestBacklogCursor) -> String {
-    format!("{}.{}", cursor.asked_at_unix, cursor.github_issue_number)
+    format!("{}.{}", cursor.asked_at_unix, cursor.ask_number)
 }
 
 fn parse_cursor(value: &str) -> Result<RequestBacklogCursor, ApiError> {
     let invalid = || ApiError::bad_request("invalid request backlog cursor");
-    let (asked_at_unix, github_issue_number) = value.split_once('.').ok_or_else(invalid)?;
+    let (asked_at_unix, ask_number) = value.split_once('.').ok_or_else(invalid)?;
     let position = |digits: &str| {
         digits
             .parse::<u64>()
@@ -103,6 +131,6 @@ fn parse_cursor(value: &str) -> Result<RequestBacklogCursor, ApiError> {
     };
     Ok(RequestBacklogCursor {
         asked_at_unix: position(asked_at_unix)?,
-        github_issue_number: position(github_issue_number)?,
+        ask_number: position(ask_number)?,
     })
 }

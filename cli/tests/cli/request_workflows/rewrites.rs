@@ -37,12 +37,12 @@ fn adopted_branch_compares_with_scope_request_despite_external_upstream() {
     fs::write(dir.path().join("fix.txt"), "first\n").unwrap();
     let head = commit_all(dir.path(), "First request commit");
     let mut started = request();
-    started["main_ancestor_oid"] = base.clone().into();
-    started["head_oid"] = base.clone().into();
+    started["change"]["main_ancestor_oid"] = base.clone().into();
+    started["change"]["head_oid"] = base.clone().into();
     started["mergeability"]["current_main_oid"] = base.clone().into();
     started["mergeability"]["request_head_oid"] = base.into();
     let mut pushed = started.clone();
-    pushed["head_oid"] = head.clone().into();
+    pushed["change"]["head_oid"] = head.clone().into();
     pushed["mergeability"]["request_head_oid"] = head.clone().into();
     let server = FixtureServer::with_request_states(started, pushed);
     let transport = BareRepoTransport::new(&server, dir.path(), bare.path());
@@ -53,7 +53,7 @@ fn adopted_branch_compares_with_scope_request_despite_external_upstream() {
             .output()
             .unwrap(),
     );
-    assert_eq!(start["result"]["request"]["head_oid"], head);
+    assert_eq!(start["result"]["request"]["change"]["head_oid"], head);
     assert_eq!(
         git_stdout(dir.path(), ["rev-parse", "--abbrev-ref", "@{upstream}"]),
         "origin/main"
@@ -196,9 +196,9 @@ fn request_push_replaces_amended_history_unless_someone_else_pushed() {
         ],
     );
     let mut detail = request();
-    detail["main_ancestor_oid"] = base.clone().into();
-    detail["base"]["review_base_oid"] = base.clone().into();
-    detail["head_oid"] = base.clone().into();
+    detail["change"]["main_ancestor_oid"] = base.clone().into();
+    detail["change"]["base"]["review_base_oid"] = base.clone().into();
+    detail["change"]["head_oid"] = base.clone().into();
     detail["mergeability"]["current_main_oid"] = base.clone().into();
     detail["mergeability"]["request_head_oid"] = base.into();
     let server = FixtureServer::with_request(detail);
@@ -360,9 +360,9 @@ fn request_push_without_a_seen_head_only_builds_on_the_current_head() {
     let someone_else = git_stdout(other.path(), ["rev-parse", "HEAD"]);
 
     let mut detail = request();
-    detail["main_ancestor_oid"] = base.clone().into();
-    detail["base"]["review_base_oid"] = base.clone().into();
-    detail["head_oid"] = someone_else.clone().into();
+    detail["change"]["main_ancestor_oid"] = base.clone().into();
+    detail["change"]["base"]["review_base_oid"] = base.clone().into();
+    detail["change"]["head_oid"] = someone_else.clone().into();
     detail["mergeability"]["current_main_oid"] = base.into();
     detail["mergeability"]["request_head_oid"] = someone_else.clone().into();
     let server = FixtureServer::with_request(detail);
@@ -422,9 +422,9 @@ fn request_push_from_a_rebase_on_a_new_branch_names_the_unseen_request_head() {
     commit_all(dir.path(), "Fix one");
 
     let mut detail = request();
-    detail["main_ancestor_oid"] = base.clone().into();
-    detail["base"]["review_base_oid"] = base.clone().into();
-    detail["head_oid"] = published.clone().into();
+    detail["change"]["main_ancestor_oid"] = base.clone().into();
+    detail["change"]["base"]["review_base_oid"] = base.clone().into();
+    detail["change"]["head_oid"] = published.clone().into();
     detail["mergeability"]["current_main_oid"] = base.into();
     detail["mergeability"]["request_head_oid"] = published.clone().into();
     let server = FixtureServer::with_request(detail);

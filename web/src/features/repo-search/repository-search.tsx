@@ -11,7 +11,7 @@ import { cn } from '@/lib/utils'
 import { loadRepoContent } from '@/routes/-repo-code-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { Link, useLocation, useSearch } from '@tanstack/react-router'
-import { Eye, File, GitBranch, GitPullRequest, History } from 'lucide-react'
+import { Eye, File, GitBranch, GitPullRequest, History, MessageCircleQuestion } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { repoContentResource } from '../repo-detail/repo-content-cache'
 import { repoResourceScope } from '../repo-detail/repo-resource-scope'
@@ -22,10 +22,12 @@ import {
 } from '../repo-detail/repository-version'
 import { repoCodeCacheKeys, repoCodeRefreshVersion } from '../repo-detail/use-repo-code-resources'
 import { useViewingAs } from '../repo-detail/use-viewing-as'
+import { requestBacklogSource } from '../requests/backlog/request-backlog-model'
 import { actorHandle } from '../requests/detail/request-actor'
 import {
   historyEntryOpensCode,
   repositorySearchFeed,
+  repositorySearchIncludesAsks,
   repositorySearchGroups,
   type RepositorySearchFilter,
   type RepositorySearchRow,
@@ -36,11 +38,12 @@ import { useRepositorySearchResults } from './use-repository-search-results'
 const FILTERS: { label: string; value: RepositorySearchFilter }[] = [
   { label: 'All', value: 'all' },
   { label: 'Requests', value: 'requests' },
+  { label: 'Asks', value: 'asks' },
   { label: 'Pushes & merges', value: 'updates' },
   { label: 'Visibility', value: 'visibility' },
   { label: 'Files', value: 'files' },
 ]
-const EMPTY_SEARCH_RESULTS = { history: [], requests: [] }
+const EMPTY_SEARCH_RESULTS = { asks: [], asksTotal: 0, history: [], requests: [] }
 const SEARCH_DELAY_MS = 200
 const PAGE_SEARCH_ROUTE = /\/(?:updates\/|requests\/[^/]+\/changes(?:\/|$))/
 
@@ -72,6 +75,7 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
 
   const feed = repositorySearchFeed(filter)
   const found = useRepositorySearchResults({
+    asks: repositorySearchIncludesAsks(filter, settledQuery),
     enabled: open,
     feed,
     params,
@@ -132,19 +136,24 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
   const settled = found.loaded && !queryPending
   const failure = found.failure ?? (files.error ? files : null)
   const pagingRequests = filter === 'requests'
+  const pagingAsks = filter === 'asks'
   const canLoadMore = !queryPending && (pagingRequests
     ? found.hasMoreRequests
-    : feed !== 'all' && found.hasMoreHistory)
+    : pagingAsks ? found.hasMoreAsks : feed !== 'all' && found.hasMoreHistory)
 
   async function loadMore() {
     setMore({ error: null, loading: true })
     try {
       if (pagingRequests) await found.loadMoreRequests()
+      else if (pagingAsks) await found.loadMoreAsks()
       else await found.loadOlderHistory()
       setMore({ error: null, loading: false })
     } catch (error) {
       setMore({
-        error: resourceErrorMessage(error, pagingRequests ? 'More requests are unavailable.' : 'Older history is unavailable.'),
+        error: resourceErrorMessage(
+          error,
+          pagingRequests ? 'More requests are unavailable.' : pagingAsks ? 'More asks are unavailable.' : 'Older history is unavailable.',
+        ),
         loading: false,
       })
     }
@@ -249,7 +258,7 @@ export function RepositorySearch({ params, repo }: { params: RepoParams; repo: R
             {canLoadMore && (
               <div className="flex items-center gap-3 px-3 py-2 text-xs">
                 <Button disabled={more.loading} onClick={() => void loadMore()} size="sm" type="button" variant="secondary">
-                  {pagingRequests ? 'Load more' : 'Load older'}
+                  {pagingRequests || pagingAsks ? 'Load more' : 'Load older'}
                 </Button>
                 {more.error && <span className="text-danger-strong" role="alert">{more.error}</span>}
               </div>
@@ -310,7 +319,18 @@ function SearchRow({
           meta={changes ? <DiffStatSummary detail="exact" stat={changes} /> : undefined}
           title={request.title}
         >
-          <span className="font-mono">{request.name}</span> · {actorHandle(author)}
+          <span className="font-mono">{request.handle}</span> · {actorHandle(author)}
+        </RowBody>
+      </Link>
+    )
+  }
+  if (row.kind === 'ask') {
+    const { item } = row
+    return (
+      <Link {...shared} params={{ ...params, requestId: item.id }} to="/$owner/$repo/requests/$requestId">
+        <RowBody icon={<MessageCircleQuestion />} title={item.title}>
+          {requestBacklogSource(item)}
+          {item.worker ? ` · working: ${item.worker.handle}` : ''}
         </RowBody>
       </Link>
     )

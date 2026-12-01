@@ -453,7 +453,7 @@ pub fn classify_request_queue_item(facts: RequestQueueFacts<'_>) -> RequestQueue
             reason: match facts.request_state {
                 RequestState::Closed => RequestAttentionReason::Closed,
                 RequestState::Merged => RequestAttentionReason::Merged,
-                RequestState::Draft | RequestState::Open => {
+                RequestState::Asked | RequestState::Draft | RequestState::Open => {
                     unreachable!("terminal placement requires a terminal request")
                 }
             },

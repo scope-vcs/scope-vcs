@@ -77,22 +77,26 @@ pub(crate) async fn recorded_checks_view(
     state: &AppState,
     request: &Request,
 ) -> Result<RequestChecksView, ApiError> {
-    let evaluation = state
-        .metadata
-        .requests()
-        .request_check_evaluation(&request.id, &request.head_oid)
-        .await?;
+    let evaluation = match request.head_oid() {
+        Some(head_oid) => {
+            state
+                .metadata
+                .requests()
+                .request_check_evaluation(&request.id, head_oid)
+                .await?
+        }
+        None => None,
+    };
     let results = state
         .metadata
         .requests()
         .request_check_results(&request.repo_id, evaluation.as_slice())
         .await?;
-    let outcome = request_checks_outcome(
-        &request.id,
-        &request.head_oid,
-        evaluation.as_ref(),
-        &results,
-    );
+    let outcome = request
+        .head_oid()
+        .map_or(RequestChecksOutcome::NotEvaluated, |head_oid| {
+            request_checks_outcome(&request.id, head_oid, evaluation.as_ref(), &results)
+        });
     Ok(RequestChecksView {
         evaluation,
         results,
@@ -110,7 +114,7 @@ async fn evaluate_saved_head(
         .requests()
         .latest_request_revision(&request.id)
         .await?
-        .filter(|revision| revision.new_head_oid == request.head_oid)
+        .filter(|revision| request.head_oid() == Some(revision.new_head_oid.as_str()))
     else {
         return Ok(None);
     };
@@ -153,23 +157,21 @@ pub(crate) struct GatedHead<'a> {
     pub(crate) head_oid: &'a str,
 }
 
-impl<'a> From<&'a RequestListRow> for GatedHead<'a> {
-    fn from(row: &'a RequestListRow) -> Self {
-        Self {
+impl<'a> GatedHead<'a> {
+    pub(crate) fn of_row(row: &'a RequestListRow) -> Option<Self> {
+        row.change.as_ref().map(|change| Self {
             request_id: &row.id,
             view: &row.view,
-            head_oid: &row.head_oid,
-        }
+            head_oid: &change.head_oid,
+        })
     }
-}
 
-impl<'a> From<&'a Request> for GatedHead<'a> {
-    fn from(request: &'a Request) -> Self {
-        Self {
+    pub(crate) fn of_request(request: &'a Request) -> Option<Self> {
+        request.head_oid().map(|head_oid| Self {
             request_id: &request.id,
             view: &request.view,
-            head_oid: &request.head_oid,
-        }
+            head_oid,
+        })
     }
 }
 
@@ -263,7 +265,7 @@ async fn renew_check_commit(
     let revision = state
         .metadata
         .requests()
-        .request_revision_with_head(&request.id, &request.head_oid)
+        .request_revision_with_head(&request.id, &request.change()?.head_oid)
         .await?
         .ok_or_else(|| ApiError::conflict("request head has no saved revision"))?;
     let expected_canonical_main_oid = state
@@ -278,7 +280,7 @@ async fn renew_check_commit(
         .rebuild_request_check_commit(RebuildCheckCommitCommand {
             repository_incarnation: git.incarnation.clone(),
             request_id: request.id.clone(),
-            head_oid: request.head_oid.clone(),
+            head_oid: request.change()?.head_oid.clone(),
             expected_evaluation_id: expected_evaluation_id.to_string(),
             replaced_tested_oid: replaced_tested_oid.to_string(),
             expected_canonical_main_oid,
@@ -313,10 +315,13 @@ pub(crate) fn renew_stale_check_commits_in_background(state: &AppState, owner: &
             }
             let git = RepositoryGit::load(&state, &repo.incarnation()).await?;
             for request in requests {
+                let Some(head_oid) = request.head_oid() else {
+                    continue;
+                };
                 let Some(evaluation) = state
                     .metadata
                     .requests()
-                    .request_check_evaluation(&request.id, &request.head_oid)
+                    .request_check_evaluation(&request.id, head_oid)
                     .await?
                 else {
                     continue;
@@ -353,7 +358,7 @@ pub(crate) fn renew_stale_check_commits_in_background(state: &AppState, owner: &
 fn warn_evaluation_failed(request: &Request, error: &ApiError) {
     tracing::warn!(
         request_id = request.id,
-        head_oid = request.head_oid,
+        head_oid = request.head_oid(),
         error = %error.operator_diagnostic(),
         "evaluating the checks for a request head failed"
     );

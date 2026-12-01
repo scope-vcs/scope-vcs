@@ -9,10 +9,12 @@ use scope_domain::{
         CloseRequestMutation, CreateRequestDiscussionInput, CreateRequestDiscussionReplyInput,
         EditRequestIdentityInput, EditRequestLinksInput, GitHubIssue, GitHubIssueComment,
         GitHubIssueComments, GitHubIssueImportResult, ImportGitHubIssueInput, NamedRequest,
-        OpenRequestFromAskFacts, RecordWorkingRequestUploadInput, Request, RequestActor,
-        RequestCloseAs, RequestEvent, RequestWorkInput, attach_request_change, close_request,
+        OpenNativeAskFacts, OpenNativeAskInput, OpenRequestFromAskFacts,
+        RecordWorkingRequestUploadInput, Request, RequestActor, RequestActorRole, RequestCloseAs,
+        RequestEvent, RequestWorkInput, attach_request_change, close_request,
         create_request_discussion, create_request_discussion_reply, edit_request_identity,
-        edit_request_links, import_github_issue, record_working_request_upload, start_request_work,
+        edit_request_links, import_github_issue, open_native_ask_request,
+        record_working_request_upload, start_request_work,
     },
     views::{ViewId, Views},
 };
@@ -32,6 +34,16 @@ struct SeedAsk<'a> {
     text_markdown: &'a str,
     asked_at_unix: u64,
     comments: &'static [SeedComment],
+    now_unix: u64,
+}
+
+struct SeedNativeAsk<'a> {
+    id: &'a str,
+    asker_user_id: &'a str,
+    asker_role: RequestActorRole,
+    view: ViewId,
+    title: &'a str,
+    text_markdown: &'a str,
     now_unix: u64,
 }
 
@@ -127,7 +139,6 @@ pub(super) fn seed(
     let asked = opened(
         catalog,
         repo_id,
-        &facts.public_main_oid,
         SeedAsk {
             id: "req_demo_asked",
             asker: TOMASZ,
@@ -140,12 +151,24 @@ pub(super) fn seed(
         },
     )?;
     discussed(catalog, asked.clone(), actor, &owner.id)?;
-    backlog(catalog, repo_id, &facts.public_main_oid)?;
+    backlog(catalog, repo_id)?;
+    asked_natively(
+        catalog,
+        repo_id,
+        SeedNativeAsk {
+            id: "req_demo_asked_native_private",
+            asker_user_id: &owner.id,
+            asker_role: RequestActorRole::Owner,
+            view: ViewId::private(),
+            title: "Rotate the staging signing key before the next release",
+            text_markdown: "The staging signing key is older than our rotation policy allows.",
+            now_unix: 1_790_000_605,
+        },
+    )?;
 
     let taken = opened(
         catalog,
         repo_id,
-        &facts.public_main_oid,
         SeedAsk {
             id: "req_demo_asked_taken",
             asker: TOMASZ,
@@ -173,7 +196,6 @@ pub(super) fn seed(
     let draft = opened(
         catalog,
         repo_id,
-        &facts.public_main_oid,
         SeedAsk {
             id: "req_demo_asked_draft",
             asker: INES,
@@ -234,7 +256,6 @@ pub(super) fn seed(
     let declined = opened(
         catalog,
         repo_id,
-        &facts.public_main_oid,
         SeedAsk {
             id: "req_demo_asked_closed",
             asker: INES,
@@ -254,7 +275,6 @@ pub(super) fn seed(
     let fixed = opened(
         catalog,
         repo_id,
-        &facts.public_main_oid,
         SeedAsk {
             id: "req_demo_asked_fixed",
             asker: MAREK,
@@ -278,7 +298,6 @@ pub(super) fn seed(
     let duplicate = opened(
         catalog,
         repo_id,
-        &facts.public_main_oid,
         SeedAsk {
             id: "req_demo_asked_duplicate",
             asker: INES,
@@ -414,23 +433,39 @@ fn discussed(
     Ok(())
 }
 
-fn backlog(catalog: &mut CatalogFixture, repo_id: &str, main_oid: &str) -> Result<(), ApiError> {
+fn backlog(catalog: &mut CatalogFixture, repo_id: &str) -> Result<(), ApiError> {
     let titles = BACKLOG_PLACES.iter().flat_map(|place| {
         BACKLOG_PROBLEMS
             .iter()
             .map(move |problem| format!("{problem} {place}"))
     });
     for (index, title) in (0_u64..).zip(titles) {
+        let text_markdown = format!("{title}. Seen on version 2.14.{}.", index % 4);
+        if index % 4 == 3 {
+            asked_natively(
+                catalog,
+                repo_id,
+                SeedNativeAsk {
+                    id: &format!("req_demo_backlog_{index}"),
+                    asker_user_id: super::request_discussions::CONTRIBUTOR_ID,
+                    asker_role: RequestActorRole::Public,
+                    view: ViewId::public(),
+                    title: &title,
+                    text_markdown: &text_markdown,
+                    now_unix: 1_770_000_000 + index * 250_000,
+                },
+            )?;
+            continue;
+        }
         opened(
             catalog,
             repo_id,
-            main_oid,
             SeedAsk {
                 id: &format!("req_demo_backlog_{index}"),
                 asker: [TOMASZ, INES, MAREK][index as usize % 3],
                 github_issue_number: 200 + index,
                 title: &title,
-                text_markdown: &format!("{title}. Seen on version 2.14.{}.", index % 4),
+                text_markdown: &text_markdown,
                 asked_at_unix: 1_770_000_000 + index * 250_000,
                 comments: &[],
                 now_unix: 1_790_000_640 + index,
@@ -440,10 +475,51 @@ fn backlog(catalog: &mut CatalogFixture, repo_id: &str, main_oid: &str) -> Resul
     Ok(())
 }
 
+fn next_ask_number(catalog: &CatalogFixture, repo_id: &str) -> u64 {
+    catalog
+        .requests
+        .values()
+        .filter(|request| request.repo_id == repo_id)
+        .filter_map(|request| request.ask.as_ref())
+        .map(|ask| ask.number)
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
+fn asked_natively(
+    catalog: &mut CatalogFixture,
+    repo_id: &str,
+    ask: SeedNativeAsk<'_>,
+) -> Result<Request, ApiError> {
+    let asker_view = match ask.asker_role {
+        RequestActorRole::Public => ViewId::public(),
+        RequestActorRole::Member | RequestActorRole::Owner => ViewId::private(),
+    };
+    let opened = open_native_ask_request(
+        OpenNativeAskFacts::default(),
+        OpenNativeAskInput {
+            id: ask.id.to_string(),
+            repo_id: repo_id.to_string(),
+            number: next_ask_number(catalog, repo_id),
+            asker_user_id: ask.asker_user_id.to_string(),
+            asker_role: ask.asker_role,
+            asker_view,
+            title: ask.title.to_string(),
+            text_markdown: ask.text_markdown.to_string(),
+            view: ask.view,
+            event_id: format!("event_{}_started", ask.id),
+            now_unix: ask.now_unix,
+        },
+        &Views::builtin(),
+    )?;
+    saved(catalog, opened.request.clone(), [opened.event]);
+    Ok(opened.request)
+}
+
 fn opened(
     catalog: &mut CatalogFixture,
     repo_id: &str,
-    main_oid: &str,
     ask: SeedAsk<'_>,
 ) -> Result<Request, ApiError> {
     let source_url = format!(
@@ -480,7 +556,7 @@ fn opened(
             request_id: ask.id.to_string(),
             repo_id: repo_id.to_string(),
             view: ViewId::public(),
-            main_oid: main_oid.to_string(),
+            ask_number: next_ask_number(catalog, repo_id),
             started_event_id: format!("event_{}_started", ask.id),
             discussion_ids: ask
                 .comments

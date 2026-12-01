@@ -235,7 +235,7 @@ async fn merge_one_request(
             .await?,
             request_checks_outcome(
                 &request.id,
-                &request.head_oid,
+                &request.change()?.head_oid,
                 checks.evaluation.as_ref(),
                 &checks.results,
             ),
@@ -338,6 +338,13 @@ async fn merge_one_request(
     let git_head = persisted.git_head;
 
     persist_lifecycle_mutation(tx, &outcome.request.request, &outcome.request.events).await?;
+    super::request_links::close_requests_resolved_by_merge(
+        tx,
+        &outcome.request.request,
+        &context.views,
+        now_unix,
+    )
+    .await?;
     record_main_advance(
         tx,
         repo_id,
@@ -486,8 +493,8 @@ pub(super) async fn land_request_merged_on_github(
             actor_user_id,
             candidates: vec![LandedRequestCandidate {
                 stack_children,
+                head_oid: request.change()?.head_oid.clone(),
                 request_id: request.id,
-                head_oid: request.head_oid,
                 main_contains: MainContains::GitHubMergeCommit(merge_commit_oid.to_string()),
             }],
         },
@@ -516,7 +523,8 @@ pub(super) async fn complete_landed_requests(
     for candidate in completion.candidates {
         let depth = request_by_id(tx, &candidate.request_id)
             .await?
-            .map(|request| request.stack_depth)
+            .and_then(|request| request.change)
+            .map(|change| change.stack_depth)
             .unwrap_or_default();
         ordered.push((depth, candidate.request_id.clone(), candidate));
     }
@@ -529,7 +537,7 @@ pub(super) async fn complete_landed_requests(
             .filter(|request| {
                 request.repo_id == repo_id
                     && lands_with_main(request)
-                    && request.head_oid == candidate.head_oid
+                    && request.head_oid() == Some(candidate.head_oid.as_str())
             })
         else {
             continue;
@@ -581,6 +589,13 @@ pub(super) async fn complete_landed_requests(
             },
         )?;
         persist_lifecycle_mutation(tx, &mutation.request, &mutation.events).await?;
+        super::request_links::close_requests_resolved_by_merge(
+            tx,
+            &mutation.request,
+            &repo.views,
+            now_unix,
+        )
+        .await?;
         if let Some(stored) = active_auto_merge {
             let fulfilled = fulfill_request_auto_merge(
                 &mutation.request,

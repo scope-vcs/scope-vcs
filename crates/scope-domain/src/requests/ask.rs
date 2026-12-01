@@ -1,35 +1,74 @@
 use super::{
-    MAIN_PUSH_REQUEST_NAME_PREFIX, REQUEST_ASK_TEXT_MAX_BYTES, REQUEST_TITLE_MAX_BYTES, Request,
-    RequestActor, RequestActorRole, RequestBase, RequestEvent, RequestEventKind,
-    RequestEventPayload, RequestStackStatus, RequestTimelineMutation, StartRequestMutation,
+    MAIN_PUSH_REQUEST_NAME_PREFIX, PUBLIC_OPEN_ASK_LIMIT, REQUEST_ASK_TEXT_MAX_BYTES,
+    REQUEST_TITLE_MAX_BYTES, Request, RequestActor, RequestActorRole, RequestChange, RequestEvent,
+    RequestEventKind, RequestEventPayload, RequestTimelineMutation, StartRequestMutation,
     advance_request_activity, ensure_event_id_available, ensure_request_matches,
     links::RESOLVE_INSTEAD_OF_ATTACHING, request_actor_role, request_identity_audit_fact,
     validate_body_size, validate_chosen_request_name, validate_required,
+    validate_start_request_view,
 };
 use crate::{
     error::DomainError,
     views::{ViewId, Views},
 };
 
+pub const NATIVE_ASK_REQUEST_NAME_PREFIX: &str = "r-";
 pub const GITHUB_ISSUE_REQUEST_NAME_PREFIX: &str = "gh-";
 const SUGGESTED_BRANCH_NAME_MAX_BYTES: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestAskOrigin {
+    Native {
+        asker_user_id: Option<String>,
+    },
+    GitHubIssue {
+        github_account_id: u64,
+        github_issue_number: u64,
+        source_url: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestAsk {
-    pub github_account_id: u64,
-    pub github_issue_number: u64,
-    pub source_url: String,
+    pub number: u64,
+    pub origin: RequestAskOrigin,
     pub text_markdown: String,
     pub asked_at_unix: u64,
 }
 
-pub fn github_issue_request_name(github_issue_number: u64) -> String {
-    format!("{GITHUB_ISSUE_REQUEST_NAME_PREFIX}{github_issue_number}")
+pub fn request_ask_handle(number: u64) -> String {
+    format!("{NATIVE_ASK_REQUEST_NAME_PREFIX}{number}")
+}
+
+pub(super) fn ensure_below_public_open_ask_limit(count: usize) -> Result<(), DomainError> {
+    if count >= PUBLIC_OPEN_ASK_LIMIT {
+        return Err(DomainError::conflict(format!(
+            "public contributors cannot have more than {PUBLIC_OPEN_ASK_LIMIT} Asked requests per repository"
+        )));
+    }
+    Ok(())
 }
 
 impl RequestAsk {
     pub fn handle(&self) -> String {
-        github_issue_request_name(self.github_issue_number)
+        request_ask_handle(self.number)
+    }
+
+    pub fn github_issue_number(&self) -> Option<u64> {
+        match &self.origin {
+            RequestAskOrigin::GitHubIssue {
+                github_issue_number,
+                ..
+            } => Some(*github_issue_number),
+            RequestAskOrigin::Native { .. } => None,
+        }
+    }
+
+    pub fn is_asked_by(&self, user_id: &str) -> bool {
+        matches!(
+            &self.origin,
+            RequestAskOrigin::Native { asker_user_id: Some(asker) } if asker == user_id
+        )
     }
 
     pub fn suggested_branch_name(&self, title: &str) -> String {
@@ -50,7 +89,7 @@ impl RequestAsk {
         if validate_chosen_request_name(&name).is_ok() {
             name
         } else {
-            format!("change-{}", self.github_issue_number)
+            format!("change-{}", self.number)
         }
     }
 }
@@ -58,36 +97,70 @@ impl RequestAsk {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RequestReference {
     Id(String),
+    AskNumber(u64),
     GitHubIssue(u64),
 }
 
 impl RequestReference {
     pub fn parse(value: &str) -> Self {
-        value
-            .strip_prefix(GITHUB_ISSUE_REQUEST_NAME_PREFIX)
-            .filter(|digits| !digits.starts_with('0'))
-            .and_then(|digits| digits.parse().ok())
-            .map_or_else(|| Self::Id(value.to_string()), Self::GitHubIssue)
+        let number = |prefix: &str| value.strip_prefix(prefix).and_then(positive_decimal);
+        if let Some(number) = number(NATIVE_ASK_REQUEST_NAME_PREFIX) {
+            Self::AskNumber(number)
+        } else if let Some(number) = number(GITHUB_ISSUE_REQUEST_NAME_PREFIX) {
+            Self::GitHubIssue(number)
+        } else {
+            Self::Id(value.to_string())
+        }
     }
+}
+
+pub(super) fn positive_decimal(digits: &str) -> Option<u64> {
+    if digits.is_empty()
+        || digits.starts_with('0')
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 pub(super) fn reserved_request_name(name: &str) -> bool {
     name.starts_with(MAIN_PUSH_REQUEST_NAME_PREFIX)
         || name.starts_with(GITHUB_ISSUE_REQUEST_NAME_PREFIX)
+        || name.starts_with(NATIVE_ASK_REQUEST_NAME_PREFIX)
 }
 
 pub(super) fn validate_request_ask(ask: &RequestAsk) -> Result<(), DomainError> {
-    if ask.github_account_id == 0 || ask.github_issue_number == 0 {
-        return Err(DomainError::invalid_input(
-            "an ask needs its GitHub account and issue number",
-        ));
+    if ask.number == 0 {
+        return Err(DomainError::invalid_input("an ask needs its number"));
     }
-    if !url::Url::parse(&ask.source_url)
-        .is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some())
-    {
-        return Err(DomainError::invalid_input(
-            "an ask's source must be an https URL",
-        ));
+    match &ask.origin {
+        RequestAskOrigin::Native { asker_user_id } => {
+            if asker_user_id
+                .as_deref()
+                .is_some_and(|asker| asker.trim().is_empty())
+            {
+                return Err(DomainError::invalid_input("an ask's asker id is empty"));
+            }
+        }
+        RequestAskOrigin::GitHubIssue {
+            github_account_id,
+            github_issue_number,
+            source_url,
+        } => {
+            if *github_account_id == 0 || *github_issue_number == 0 {
+                return Err(DomainError::invalid_input(
+                    "an ask needs its GitHub account and issue number",
+                ));
+            }
+            if !url::Url::parse(source_url)
+                .is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some())
+            {
+                return Err(DomainError::invalid_input(
+                    "an ask's source must be an https URL",
+                ));
+            }
+        }
     }
     validate_body_size("ask text", &ask.text_markdown, REQUEST_ASK_TEXT_MAX_BYTES)
 }
@@ -95,7 +168,6 @@ pub(super) fn validate_request_ask(ask: &RequestAsk) -> Result<(), DomainError> 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OpenRequestFromAskFacts {
     pub request_id_exists: bool,
-    pub request_name_exists: bool,
     pub github_issue_has_request: bool,
 }
 
@@ -106,7 +178,6 @@ pub struct OpenRequestFromAskInput {
     pub title: String,
     pub ask: RequestAsk,
     pub view: ViewId,
-    pub main_oid: String,
     pub event_id: String,
     pub now_unix: u64,
 }
@@ -116,45 +187,101 @@ pub fn open_request_from_ask(
     input: OpenRequestFromAskInput,
     views: &Views,
 ) -> Result<StartRequestMutation, DomainError> {
-    validate_required("request id", &input.id)?;
-    validate_required("repo id", &input.repo_id)?;
-    validate_required("title", &input.title)?;
-    validate_body_size("request title", &input.title, REQUEST_TITLE_MAX_BYTES)?;
-    validate_required("main oid", &input.main_oid)?;
-    validate_required("event id", &input.event_id)?;
     if views.get(&input.view).is_none() {
         return Err(DomainError::invalid_input(format!(
             "this repository has no {} view",
             input.view
         )));
     }
-    if facts.request_id_exists {
-        return Err(DomainError::conflict("request already exists"));
-    }
     if facts.github_issue_has_request {
         return Err(DomainError::conflict(
             "this GitHub issue already has a request",
         ));
     }
-    if facts.request_name_exists {
-        return Err(DomainError::conflict("request name already exists"));
+    open_asked_request(facts.request_id_exists, input, None)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OpenNativeAskFacts {
+    pub request_id_exists: bool,
+    pub asker_open_ask_count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct OpenNativeAskInput {
+    pub id: String,
+    pub repo_id: String,
+    pub number: u64,
+    pub asker_user_id: String,
+    pub asker_role: RequestActorRole,
+    pub asker_view: ViewId,
+    pub title: String,
+    pub text_markdown: String,
+    pub view: ViewId,
+    pub event_id: String,
+    pub now_unix: u64,
+}
+
+pub fn open_native_ask_request(
+    facts: OpenNativeAskFacts,
+    input: OpenNativeAskInput,
+    views: &Views,
+) -> Result<StartRequestMutation, DomainError> {
+    validate_required("asker user id", &input.asker_user_id)?;
+    if views.get(&input.view).is_none() {
+        return Err(DomainError::invalid_input(format!(
+            "this repository has no {} view",
+            input.view
+        )));
+    }
+    validate_start_request_view(input.asker_role, &input.asker_view, &input.view, views)
+        .map_err(|error| DomainError::forbidden(error.message))?;
+    if input.asker_role == RequestActorRole::Public {
+        ensure_below_public_open_ask_limit(facts.asker_open_ask_count)?;
+    }
+    let asker_user_id = input.asker_user_id;
+    open_asked_request(
+        facts.request_id_exists,
+        OpenRequestFromAskInput {
+            id: input.id,
+            repo_id: input.repo_id,
+            title: input.title,
+            ask: RequestAsk {
+                number: input.number,
+                origin: RequestAskOrigin::Native {
+                    asker_user_id: Some(asker_user_id.clone()),
+                },
+                text_markdown: input.text_markdown,
+                asked_at_unix: input.now_unix,
+            },
+            view: input.view,
+            event_id: input.event_id,
+            now_unix: input.now_unix,
+        },
+        Some(asker_user_id),
+    )
+}
+
+fn open_asked_request(
+    request_id_exists: bool,
+    input: OpenRequestFromAskInput,
+    actor_user_id: Option<String>,
+) -> Result<StartRequestMutation, DomainError> {
+    validate_required("request id", &input.id)?;
+    validate_required("repo id", &input.repo_id)?;
+    validate_required("title", &input.title)?;
+    validate_body_size("request title", &input.title, REQUEST_TITLE_MAX_BYTES)?;
+    validate_required("event id", &input.event_id)?;
+    if request_id_exists {
+        return Err(DomainError::conflict("request already exists"));
     }
     let request = Request {
         id: input.id,
         repo_id: input.repo_id,
-        name: input.ask.handle(),
         author_user_id: None,
         author_role: RequestActorRole::Public,
         view: input.view,
-        base: RequestBase::Main {
-            review_base_oid: input.main_oid.clone(),
-        },
-        base_version: 1,
-        stack_status: RequestStackStatus::Main,
-        stack_depth: 1,
-        main_ancestor_oid: input.main_oid.clone(),
-        head_oid: input.main_oid,
-        pushed_at_unix: None,
+        change: None,
         title: input.title,
         description_markdown: String::new(),
         ask: Some(input.ask),
@@ -167,7 +294,7 @@ pub fn open_request_from_ask(
     let event = RequestEvent {
         id: input.event_id,
         request_id: request.id.clone(),
-        actor_user_id: None,
+        actor_user_id,
         kind: RequestEventKind::Started,
         position: 1,
         payload: RequestEventPayload::Started {
@@ -226,7 +353,7 @@ pub fn release_request_work(
     if request.author_user_id.is_none() {
         return Err(DomainError::conflict("nobody is working on this request"));
     }
-    if request.pushed_at_unix.is_some() {
+    if request.has_pushed_change() {
         return Err(DomainError::conflict(
             "a request with a pushed change cannot be released",
         ));
@@ -241,9 +368,7 @@ pub fn release_request_work(
     }
     request.author_user_id = None;
     request.author_role = RequestActorRole::Public;
-    if let Some(ask) = &request.ask {
-        request.name = ask.handle();
-    }
+    request.change = None;
     record_work_event(
         request,
         input,
@@ -265,33 +390,19 @@ pub fn discard_unsubmitted_change(
 ) -> Result<RequestTimelineMutation, DomainError> {
     validate_required("event id", &input.event_id)?;
     ensure_event_id_available(event_id_exists)?;
-    let Some(ask) = &request.ask else {
+    if request.ask.is_none() {
         return Err(DomainError::conflict(
             "only a request opened from an ask outlives its change",
         ));
-    };
+    }
     if request.is_submitted() {
         return Err(DomainError::conflict(
             "a submitted change stays with its request",
         ));
     }
-    request.name = ask.handle();
     request.author_user_id = None;
     request.author_role = RequestActorRole::Public;
-    let base = RequestBase::Main {
-        review_base_oid: request.main_ancestor_oid.clone(),
-    };
-    if base != request.base {
-        request.base_version = request
-            .base_version
-            .checked_add(1)
-            .ok_or_else(|| DomainError::conflict("request base version overflow"))?;
-        request.base = base;
-    }
-    request.stack_status = RequestStackStatus::Main;
-    request.stack_depth = 1;
-    request.head_oid = request.main_ancestor_oid.clone();
-    request.pushed_at_unix = None;
+    request.change = None;
     record_event(
         request,
         input.event_id,
@@ -335,7 +446,7 @@ pub fn attach_request_change(
         now_unix: input.now_unix,
     };
     validate_work_command(&request, facts.event_id_exists, &work)?;
-    if request.pushed_at_unix.is_some() {
+    if request.has_pushed_change() {
         return Err(DomainError::conflict(format!(
             "this request already has a change; {RESOLVE_INSTEAD_OF_ATTACHING}"
         )));
@@ -360,23 +471,9 @@ pub fn attach_request_change(
     if facts.another_request_has_name {
         return Err(DomainError::conflict("request name already exists"));
     }
-    let base = RequestBase::Main {
-        review_base_oid: input.main_oid.clone(),
-    };
-    if base != request.base {
-        request.base_version = request
-            .base_version
-            .checked_add(1)
-            .ok_or_else(|| DomainError::conflict("request base version overflow"))?;
-        request.base = base;
-    }
-    request.name = input.name.clone();
     request.author_user_id = Some(work.actor_user_id.clone());
     request.author_role = request_actor_role(actor.access.clone());
-    request.stack_status = RequestStackStatus::Main;
-    request.stack_depth = 1;
-    request.main_ancestor_oid = input.main_oid.clone();
-    request.head_oid = input.main_oid;
+    request.change = Some(RequestChange::on_main(input.name.clone(), &input.main_oid));
     record_work_event(
         request,
         work,

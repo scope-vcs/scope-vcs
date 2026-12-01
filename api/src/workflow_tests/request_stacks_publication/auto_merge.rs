@@ -64,7 +64,7 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
             "kind": "request",
             "request_id": child.id,
             "revision_id": child_revision.id,
-            "head_oid": child.head_oid,
+            "head_oid": child.change().unwrap().head_oid,
         })),
     )
     .await;
@@ -121,10 +121,13 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
     let extended_parent = fixture.extend_parent();
     let extended_child = stack_request(&fixture.state, &fixture.child_id).await;
     assert_eq!(
-        extended_child.stack_status,
+        extended_child.change().unwrap().stack_status,
         RequestStackStatus::ParentExtended
     );
-    assert_eq!(extended_child.base, child.base);
+    assert_eq!(
+        extended_child.change().unwrap().base,
+        child.change().unwrap().base
+    );
     assert_eq!(fixture.latest_child_revision().await, child_revision);
     assert_eq!(
         fixture
@@ -166,8 +169,14 @@ async fn independent_authorizations_wait_then_land_three_layers_with_a_parent_ex
         assert_eq!(intent.id, authorization_id);
         assert_eq!(intent.status, RequestAutoMergeIntentStatus::Fulfilled);
     }
-    assert_eq!(landed_child.base.review_base_oid(), fixture.parent_pin);
-    assert_eq!(grandchild.base.review_base_oid(), fixture.child_head);
+    assert_eq!(
+        landed_child.change().unwrap().base.review_base_oid(),
+        fixture.parent_pin
+    );
+    assert_eq!(
+        grandchild.change().unwrap().base.review_base_oid(),
+        fixture.child_head
+    );
     assert_eq!(fixture.latest_child_revision().await, child_revision);
     assert_eq!(
         fixture

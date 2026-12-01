@@ -37,10 +37,10 @@ fn list_shows_the_queue_grouped_and_searches_on_the_server() {
     assert_eq!(rows.len(), 2, "{value}");
     assert_eq!(rows[0]["section"], "active");
     assert_eq!(rows[0]["attention"]["group"], "needs_you");
-    assert_eq!(rows[0]["request"]["name"], "fix-fresh");
+    assert_eq!(rows[0]["request"]["handle"], "fix-fresh");
     assert_eq!(rows[1]["attention"]["group"], "unclaimed");
     assert_eq!(
-        rows[0]["request"]["stack_parent"]["request"]["name"],
+        rows[0]["request"]["stack_parent"]["request"]["handle"],
         "parser-core"
     );
     assert_eq!(rows[1]["request"]["stack_parent"]["kind"], "unavailable");
@@ -275,7 +275,7 @@ impl QueueServer {
                         }
                         _ => request_detail(LOADED_VERSION, "Open"),
                     };
-                    async move { Json(json!({"request": detail,"links":{"resolves":[],"resolved_by":[],"close_named":null},"stack_navigation":json!({"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}})})) }
+                    async move { Json(json!({"request": detail,"links":{"resolves":[],"resolved_by":[],"close_named":null},"resolution_rollup":{"total":0,"merged":0,"open":0},"stack_navigation":json!({"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}})})) }
                 }),
             )
             .route(
@@ -369,11 +369,11 @@ fn queue_page(section: &str, limit: usize, next_page: bool) -> Value {
     };
     let items: Vec<Value> = items.into_iter().take(limit).map(|mut item| {
         if section == "active" || section == "unclaimed" {
-            item["request"]["base"] = json!({"kind":"request","request_id":if section == "active" { "req_parent" } else { "req_hidden" },"revision_id":"rev_pin","head_oid":OID});
-            item["request"]["stack_depth"] = 2.into();
+            item["request"]["change"]["base"] = json!({"kind":"request","request_id":if section == "active" { "req_parent" } else { "req_hidden" },"revision_id":"rev_pin","head_oid":OID});
+            item["request"]["change"]["stack_depth"] = 2.into();
             item["request"]["stack_parent"] = if section == "active" {
                 json!({"kind":"available","request":{
-                    "id":"req_parent","name":"parser-core","title":"Parser core","state":"Open",
+                    "id":"req_parent","handle":"parser-core","title":"Parser core","state":"Open",
                     "stack_status":"main","stack_depth":1,"head_oid":OID,"current_revision_id":"rev_parent"
                 }})
             } else {
@@ -389,8 +389,10 @@ fn queue_item(id: &str, name: &str, group: &str, reason: &str, claimer: Option<&
     json!({
         "attention_at_unix": 1,
         "request": {
-            "id": id, "name": name, "title": name, "base":{"kind":"main","review_base_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base_version":1,"stack_status":"main","stack_depth":1,"stack_parent":null,"author_role": "Public",
-            "view": "public", "head_oid": OID, "state": "Open",
+            "id": id, "handle": name, "title": name,
+            "change": {"branch_name": name, "base":{"kind":"main","review_base_oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid": OID, "head_oid": OID, "pushed_at_unix": 1},
+            "stack_parent":null,"author_role": "Public",
+            "view": "public", "state": "Open",
             "submitted_at_unix": 1, "updated_at_unix": 2,
             "mergeability": {"status": "Ready", "current_main_oid": OID, "request_head_oid": OID, "reason": null}
         },
@@ -418,5 +420,5 @@ fn attention_mutation() -> Value {
 
 fn request_detail(activity_version: u64, state: &str) -> Value {
     let permissions = json!({"can_view_activity":true,"can_open_discussion":true,"can_reply_to_discussion":true,"can_wait_after_reply":false, "can_comment_on_change":false,"can_edit_identity":false,"can_read_change":true,"can_pull_branch":true,"can_push_branch":false,"can_submit":false,"can_start_work":false,"can_release_work":false,"can_attach_change":false,"can_manage_invitees":false,"can_leave_request":false,"can_close":true, "can_reopen":false,"can_merge":true});
-    json!({"id":"req_one","name":"fix-one","title":"Fix one","description_markdown":"","author_user_id":"usr_author","author_role":"Public","view":"public","base":{"kind":"main","review_base_oid":OID},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":OID,"head_oid":OID,"state":state,"activity_version":activity_version,"submitted_at_unix":1,"closed_at_unix":null,"closed_by_user_id":null,"merged_at_unix":null,"merged_by_user_id":null,"merged_head_oid":null,"merged_main_oid":null,"created_at_unix":1,"updated_at_unix":2,"invitees":[],"permissions":permissions,"mergeability":{"status":"Ready","current_main_oid":OID,"request_head_oid":OID,"reason":null}})
+    json!({"id":"req_one","handle":"fix-one","title":"Fix one","description_markdown":"","author_user_id":"usr_author","author_role":"Public","view":"public","change":{"branch_name":"fix-one","base":{"kind":"main","review_base_oid":OID},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":OID,"head_oid":OID,"pushed_at_unix":1},"state":state,"activity_version":activity_version,"submitted_at_unix":1,"closed_at_unix":null,"closed_by_user_id":null,"merged_at_unix":null,"merged_by_user_id":null,"merged_head_oid":null,"merged_main_oid":null,"created_at_unix":1,"updated_at_unix":2,"invitees":[],"permissions":permissions,"mergeability":{"status":"Ready","current_main_oid":OID,"request_head_oid":OID,"reason":null}})
 }

@@ -1,9 +1,9 @@
 use super::{
     NamedRequest, PUBLIC_WORKING_REQUEST_LIMIT, REQUEST_TITLE_MAX_BYTES, Request, RequestActor,
-    RequestActorRole, RequestCloseReason, RequestEvent, RequestEventKind, RequestEventPayload,
-    RequestRevision, RequestState, advance_request_activity, ask::reserved_request_name,
-    ensure_event_id_available, ensure_request_matches, request_identity_audit_fact,
-    validate_body_size, validate_required,
+    RequestActorRole, RequestChange, RequestCloseReason, RequestEvent, RequestEventKind,
+    RequestEventPayload, RequestRevision, RequestState, advance_request_activity,
+    ask::reserved_request_name, ensure_event_id_available, ensure_request_matches,
+    request_identity_audit_fact, validate_body_size, validate_required,
 };
 use crate::error::DomainError;
 use crate::views::{ViewId, Views};
@@ -198,21 +198,23 @@ pub(super) fn open_request(
     let request = Request {
         id: input.id,
         repo_id: input.repo_id,
-        name: input.name,
         author_user_id: Some(input.author_user_id),
         author_role: input.author_role,
         view: input.view,
-        head_oid: input.base.review_base_oid().to_string(),
-        stack_status: if matches!(input.base, super::RequestBase::Main { .. }) {
-            super::RequestStackStatus::Main
-        } else {
-            super::RequestStackStatus::WaitingForParent
-        },
-        stack_depth: facts.stack_depth,
-        base: input.base,
-        base_version: 1,
-        main_ancestor_oid: input.main_ancestor_oid.clone(),
-        pushed_at_unix: None,
+        change: Some(RequestChange {
+            branch_name: input.name,
+            head_oid: input.base.review_base_oid().to_string(),
+            stack_status: if matches!(input.base, super::RequestBase::Main { .. }) {
+                super::RequestStackStatus::Main
+            } else {
+                super::RequestStackStatus::WaitingForParent
+            },
+            stack_depth: facts.stack_depth,
+            base: input.base,
+            base_version: 1,
+            main_ancestor_oid: input.main_ancestor_oid,
+            pushed_at_unix: None,
+        }),
         title,
         description_markdown: String::new(),
         ask: None,
@@ -253,14 +255,15 @@ pub fn record_working_request_upload(
     if request.is_terminal() {
         return Err(DomainError::conflict("request is closed"));
     }
-    validate_expected_head(&request, input.expected_old_head_oid.as_deref())?;
-    if matches!(request.base, super::RequestBase::Request { .. }) {
+    let change = request.change_mut()?;
+    validate_expected_head(change, input.expected_old_head_oid.as_deref())?;
+    if matches!(change.base, super::RequestBase::Request { .. }) {
         return Err(DomainError::conflict(
             "parent-based uploads require stack publication evidence",
         ));
     }
-    request.pushed_at_unix = Some(input.now_unix);
-    request.head_oid = input.new_head_oid;
+    change.pushed_at_unix = Some(input.now_unix);
+    change.head_oid = input.new_head_oid;
     request.updated_at_unix = input.now_unix;
     request.validate_facts()?;
     Ok(WorkingRequestUploadMutation { request })
@@ -288,15 +291,16 @@ pub fn record_request_revision(
             "closed requests cannot receive new revisions",
         ));
     }
-    validate_expected_head(&request, input.expected_old_head_oid.as_deref())?;
-    if input.new_base.as_ref() == Some(&request.base) && input.new_head_oid == request.head_oid {
+    let change = request.change_mut()?;
+    validate_expected_head(change, input.expected_old_head_oid.as_deref())?;
+    if input.new_base.as_ref() == Some(&change.base) && input.new_head_oid == change.head_oid {
         return Err(DomainError::conflict(
             "revision context requires a changed review base",
         ));
     }
-    let old_head_oid = request.head_oid.clone();
+    let old_head_oid = change.head_oid.clone();
     let main_ancestor_oid =
-        request_main_ancestor_after_revision(&request, &input.git_facts).to_string();
+        request_main_ancestor_after_revision(change, &input.git_facts).to_string();
     let selected_base = input.new_base.is_some();
     let (base, stack_depth) = match input.new_base {
         Some(base) => {
@@ -313,41 +317,41 @@ pub fn record_request_revision(
                     "stack depth requires an explicit parent selection",
                 ));
             }
-            let base = match &request.base {
+            let base = match &change.base {
                 super::RequestBase::Main { .. } => super::RequestBase::Main {
                     review_base_oid: main_ancestor_oid.clone(),
                 },
                 base => base.clone(),
             };
-            (base, request.stack_depth)
+            (base, change.stack_depth)
         }
     };
-    let base_changed = base != request.base;
+    let base_changed = base != change.base;
     if base_changed {
-        request.base_version = request
+        change.base_version = change
             .base_version
             .checked_add(1)
             .ok_or_else(|| DomainError::conflict("request base version overflow"))?;
-        request.base = base;
+        change.base = base;
     }
     if selected_base
         || base_changed
         || (matches!(
-            request.stack_status,
+            change.stack_status,
             super::RequestStackStatus::IntegrationConflict
                 | super::RequestStackStatus::NeedsMainUpdate
         ) && old_head_oid != input.new_head_oid)
     {
-        request.stack_status = if matches!(request.base, super::RequestBase::Main { .. }) {
+        change.stack_status = if matches!(change.base, super::RequestBase::Main { .. }) {
             super::RequestStackStatus::Main
         } else {
             super::RequestStackStatus::WaitingForParent
         };
     }
-    request.stack_depth = stack_depth;
-    request.main_ancestor_oid = main_ancestor_oid;
-    request.head_oid = input.new_head_oid.clone();
-    request.pushed_at_unix = Some(input.now_unix);
+    change.stack_depth = stack_depth;
+    change.main_ancestor_oid = main_ancestor_oid;
+    change.head_oid = input.new_head_oid.clone();
+    change.pushed_at_unix = Some(input.now_unix);
     request.updated_at_unix = input.now_unix;
     let position = advance_request_activity(&mut request)?;
     request.validate_facts()?;
@@ -365,7 +369,7 @@ pub fn record_request_revision(
         created_at_unix: input.now_unix,
     };
     let revision = super::revisions::revision(
-        &request,
+        request.change()?,
         &event,
         old_head_oid,
         input.new_head_oid,
@@ -379,12 +383,12 @@ pub fn record_request_revision(
 }
 
 pub fn request_main_ancestor_after_revision<'a>(
-    request: &'a Request,
+    change: &'a RequestChange,
     facts: &'a RequestRevisionGitFacts,
 ) -> &'a str {
     match facts.contained_main_oid.as_deref() {
         Some(main_oid) if facts.contained_main_descends_from_base => main_oid,
-        _ => &request.main_ancestor_oid,
+        _ => &change.main_ancestor_oid,
     }
 }
 
@@ -399,21 +403,21 @@ pub fn close_request(
     validate_required("event id", &input.event_id)?;
     ensure_request_matches(&request, &input.request_id)?;
     ensure_request_close_allowed(&request, &input.actor_user_id, input.actor_is_maintainer)?;
-    let recorded = match (request.ask.is_some(), input.reason) {
-        (true, None) => {
+    let recorded = match (request.state(), input.reason) {
+        (RequestState::Asked, None) => {
             return Err(DomainError::invalid_input(
                 "closing this request needs a reason: completed, not planned, or duplicate",
             ));
         }
-        (false, Some(_)) => {
+        (RequestState::Draft, Some(_)) => {
             return Err(DomainError::invalid_input(
-                "only a request opened from an ask takes a close reason",
+                "deleting a draft takes no close reason",
             ));
         }
-        (true, Some(reason)) => Some(reason.recorded(&request)?),
-        (false, None) => None,
+        (_, Some(reason)) => Some(reason.recorded(&request)?),
+        (_, None) => None,
     };
-    if !request.is_submitted() && request.ask.is_none() {
+    if request.state() == RequestState::Draft {
         let mut removed_events = events
             .into_iter()
             .filter(|event| event.request_id == request.id)
@@ -447,7 +451,7 @@ pub fn close_request(
         kind: RequestEventKind::Closed,
         position,
         payload: RequestEventPayload::Closed {
-            head_oid: request.head_oid.clone(),
+            head_oid: request.head_oid().map(str::to_string),
         },
         created_at_unix: input.now_unix,
     };
@@ -471,8 +475,11 @@ pub(super) fn ensure_request_close_allowed(
     ensure_close_allowed(
         RequestCloseSubject {
             state: request.state(),
-            asked: request.ask.is_some(),
-            actor_is_author: request.is_author(actor_user_id),
+            actor_is_author: request.is_author(actor_user_id)
+                || request
+                    .ask
+                    .as_ref()
+                    .is_some_and(|ask| ask.is_asked_by(actor_user_id)),
         },
         actor_is_maintainer,
     )
@@ -481,7 +488,6 @@ pub(super) fn ensure_request_close_allowed(
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RequestCloseSubject {
     pub(super) state: RequestState,
-    pub(super) asked: bool,
     pub(super) actor_is_author: bool,
 }
 
@@ -490,12 +496,16 @@ pub(super) fn ensure_close_allowed(
     actor_is_maintainer: bool,
 ) -> Result<(), DomainError> {
     match subject.state {
-        RequestState::Draft if !subject.actor_is_author && !subject.asked => {
+        RequestState::Draft if !subject.actor_is_author => {
             return Err(DomainError::forbidden(
                 "only the request author can delete a draft",
             ));
         }
-        RequestState::Draft | RequestState::Open | RequestState::Closed | RequestState::Merged
+        RequestState::Asked
+        | RequestState::Draft
+        | RequestState::Open
+        | RequestState::Closed
+        | RequestState::Merged
             if !subject.actor_is_author && !actor_is_maintainer =>
         {
             return Err(DomainError::forbidden(
@@ -508,7 +518,7 @@ pub(super) fn ensure_close_allowed(
         RequestState::Merged => {
             return Err(DomainError::conflict("request is already merged"));
         }
-        RequestState::Draft | RequestState::Open => {}
+        RequestState::Asked | RequestState::Draft | RequestState::Open => {}
     }
     Ok(())
 }
@@ -563,12 +573,15 @@ pub fn validate_start_request_view(
     Ok(())
 }
 
-fn validate_expected_head(request: &Request, expected: Option<&str>) -> Result<(), DomainError> {
+fn validate_expected_head(
+    change: &RequestChange,
+    expected: Option<&str>,
+) -> Result<(), DomainError> {
     match expected {
-        Some(expected) if request.head_oid != expected => Err(DomainError::conflict(
+        Some(expected) if change.head_oid != expected => Err(DomainError::conflict(
             "request branch changed since push started; fetch and retry",
         )),
-        None if request.pushed_at_unix.is_some() => Err(DomainError::conflict(
+        None if change.is_pushed() => Err(DomainError::conflict(
             "request branch changed since push started; fetch and retry",
         )),
         _ => Ok(()),
@@ -601,92 +614,4 @@ pub fn validate_chosen_request_name(name: &str) -> Result<(), DomainError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    use crate::requests::fixtures::{agent, start_input, views_with_agent};
-
-    #[test]
-    fn public_contributors_can_only_start_requests_in_the_anyone_view() {
-        let views = views_with_agent();
-        let contributor = ViewId::public();
-        assert!(
-            validate_start_request_view(
-                RequestActorRole::Public,
-                &contributor,
-                &ViewId::public(),
-                &views
-            )
-            .is_ok()
-        );
-        for view in [ViewId::private(), agent()] {
-            let error =
-                validate_start_request_view(RequestActorRole::Public, &contributor, &view, &views)
-                    .unwrap_err();
-            assert_eq!(error.kind, crate::error::DomainErrorKind::InvalidInput);
-            assert_eq!(
-                error.message,
-                "public contributors can only create requests in the Public view"
-            );
-        }
-    }
-
-    #[test]
-    fn members_can_start_requests_in_any_view_they_read() {
-        let views = views_with_agent();
-        for (role, author_view, readable, unreadable) in [
-            (
-                RequestActorRole::Owner,
-                ViewId::private(),
-                vec![ViewId::public(), ViewId::private(), agent()],
-                vec![],
-            ),
-            (
-                RequestActorRole::Member,
-                agent(),
-                vec![ViewId::public(), agent()],
-                vec![ViewId::private()],
-            ),
-            (
-                RequestActorRole::Member,
-                ViewId::public(),
-                vec![ViewId::public()],
-                vec![ViewId::private(), agent()],
-            ),
-        ] {
-            for view in readable {
-                assert!(
-                    validate_start_request_view(role, &author_view, &view, &views).is_ok(),
-                    "{author_view} {view}"
-                );
-            }
-            for view in unreadable {
-                let error =
-                    validate_start_request_view(role, &author_view, &view, &views).unwrap_err();
-                assert_eq!(error.kind, crate::error::DomainErrorKind::InvalidInput);
-            }
-        }
-        let error = start_request(
-            StartRequestFacts::default(),
-            StartRequestInput {
-                author_view: agent(),
-                view: ViewId::private(),
-                ..start_input(RequestActorRole::Member)
-            },
-            &views,
-        )
-        .unwrap_err();
-        assert_eq!(
-            error.message,
-            "requests in the Private view need an author who can read it"
-        );
-        let error = validate_start_request_view(
-            RequestActorRole::Owner,
-            &ViewId::private(),
-            &ViewId::parse("ops").unwrap(),
-            &views,
-        )
-        .unwrap_err();
-        assert_eq!(error.message, "this repository has no ops view");
-    }
-}
+mod tests;

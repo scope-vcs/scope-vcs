@@ -173,8 +173,9 @@ fn parent_branch_or_main(
         carrier.destination.is_connected_through(connection) && carrier.has_ended_on_github()
     });
     request
-        .base
-        .parent_request_id()
+        .change
+        .as_ref()
+        .and_then(|change| change.base.parent_request_id())
         .and_then(|parent_id| {
             parent.filter(|parent| {
                 parent.id == parent_id
@@ -219,7 +220,7 @@ pub fn closes_carrier_pull_request(
         RequestState::Merged => !connection.is_some_and(|connection| {
             GitHubPushDestination::for_main_publication(connection).is_some()
         }),
-        RequestState::Draft | RequestState::Open => false,
+        RequestState::Asked | RequestState::Draft | RequestState::Open => false,
     }
 }
 
@@ -332,7 +333,9 @@ impl GitHubPullRequest {
 
     pub fn merge_of(&self, request: &Request) -> Option<&GitHubPullRequestMerge> {
         match &self.pull_request.as_ref()?.state {
-            GitHubPullRequestState::Merged(merge) if merge.head_oid == request.head_oid => {
+            GitHubPullRequestState::Merged(merge)
+                if request.head_oid() == Some(merge.head_oid.as_str()) =>
+            {
                 Some(merge)
             }
             GitHubPullRequestState::Open

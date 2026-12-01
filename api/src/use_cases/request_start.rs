@@ -4,6 +4,7 @@ use scope_domain::{
     repository::RepositoryIncarnation,
     requests::{StartRequestInput, StartRequestMutation},
 };
+use scope_postgres::db::OpenNativeAskCommand;
 use scope_product_analytics::ProductEvent;
 
 #[tracing::instrument(skip_all, name = "use_case.request.start")]
@@ -31,5 +32,23 @@ pub(crate) async fn start_request(
         )),
         AfterCommit::request_summary(incarnation, RepoChangeReason::RequestStarted),
     ]);
+    Ok(mutation)
+}
+
+#[tracing::instrument(skip_all, name = "use_case.request.open_native_ask")]
+pub(crate) async fn open_native_ask(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    command: OpenNativeAskCommand,
+) -> Result<StartRequestMutation, ApiError> {
+    let mutation = state
+        .metadata
+        .requests()
+        .open_native_ask_request(command)
+        .await?;
+    state.after_commit([AfterCommit::request_summary(
+        incarnation,
+        RepoChangeReason::RequestStarted,
+    )]);
     Ok(mutation)
 }

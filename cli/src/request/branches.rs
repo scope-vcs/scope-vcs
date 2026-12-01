@@ -26,7 +26,7 @@ pub(super) fn start_request_branch(
     let (view, base, base_oid, rebase_onto) = if let Some(selector) = args.base {
         let (parent, pin) =
             stack::current_parent(git_repo, api, &context, selector, args.view.as_ref(), None)?;
-        let oid = parent.head_oid.as_str().to_string();
+        let oid = stack::base_head(&pin.base).to_string();
         (parent.view, Some(pin.base), oid.clone(), oid)
     } else {
         let view = match &for_request {
@@ -97,6 +97,8 @@ pub(super) fn start_request_branch(
     let recover = |stage, error| {
         recovery::request_partial(&context, &response.request, &branch, stage, false, error)
     };
+    let change = change::request_change(&response.request)
+        .map_err(|error| recover("read_request_change", error))?;
     store_request_metadata(git_repo, &branch, &context, &response.request)
         .map_err(|error| recover("save_local_metadata", error))?;
     let request_head_oid = head_oid(git_repo).map_err(|error| recover("read_local_head", error))?;
@@ -105,16 +107,16 @@ pub(super) fn start_request_branch(
         &view,
         api.token,
         &request_head_oid,
-        response.request.head_oid.as_str(),
+        change.head_oid.as_str(),
         &response.request.id,
-        &response.request.name,
+        &change.branch_name,
     )
     .map_err(|error| recover("push_request_head", error))?;
     if args.current_branch {
         update_request_remote_ref(
             git_repo,
             &context.target,
-            &response.request.name,
+            &change.branch_name,
             &request_head_oid,
         )
         .map_err(|error| recover("update_remote_ref", error))?;
@@ -123,7 +125,7 @@ pub(super) fn start_request_branch(
             git_repo,
             &branch,
             &context.target,
-            &response.request.name,
+            &change.branch_name,
             &request_head_oid,
         )
         .map_err(|error| {
@@ -152,16 +154,13 @@ pub(super) fn start_request_branch(
     human_lines.extend([
         format!(
             "Started request {} ({}) on branch {branch} from {} ({})",
-            response.request.name,
+            response.request.handle,
             response.request.id,
             view_label(&context.views, &view),
             short_oid(&base_oid)
         ),
         "Next: commit changes, then run scope request push".to_string(),
-        format!(
-            "Remote: {}/{}",
-            context.target.remote, response.request.name
-        ),
+        format!("Remote: {}/{}", context.target.remote, change.branch_name),
         "Useful while working: scope pull, scope request status".to_string(),
     ]);
     let result = StartResult {
@@ -193,6 +192,7 @@ pub(super) fn push_request_branch(
     local::require_git_remote(&context)?;
     let request_id = request_id_for_context(api, &context, request_id)?;
     let detail = get_request(api, api_target(&context, &request_id))?;
+    let change = change::request_change(&detail.request)?.clone();
     if !detail.request.permissions.can_push_branch {
         return Err(crate::error::CliError::new(ErrorResponse::new(
             ErrorCode::Forbidden,
@@ -264,7 +264,7 @@ pub(super) fn push_request_branch(
     update_request_remote_ref(
         git_repo,
         &context.target,
-        &detail.request.name,
+        &change.branch_name,
         &request_head_oid,
     )
     .map_err(|error| recover("update_remote_ref", error))?;
@@ -306,7 +306,7 @@ pub(super) fn ensure_request_paths_allowed(
     }
     let changed_paths = request_side_changed_file_paths(
         git_repo,
-        request.main_ancestor_oid.as_str(),
+        change::request_change(request)?.main_ancestor_oid.as_str(),
         current_main_oid,
         request_head_oid,
     )?;

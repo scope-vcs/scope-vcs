@@ -169,21 +169,23 @@ async fn insert_private_request_for_public_user(state: &AppState) {
         .requests()
         .insert_request_for_tests(
             Request::restore(scope_domain::requests::StoredRequest {
-                stack_status: scope_domain::requests::RequestStackStatus::Main,
-                stack_depth: 1,
                 id: PRIVATE_REQUEST_ID.to_string(),
                 repo_id: TEST_REPO_ID.to_string(),
-                name: "private-request".to_string(),
                 author_user_id: Some(public_user_id()),
                 author_role: RequestActorRole::Member,
                 view: ViewId::private(),
-                base: scope_domain::requests::RequestBase::Main {
-                    review_base_oid: "a".repeat(40),
-                },
-                base_version: 1,
-                main_ancestor_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
-                head_oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
-                pushed_at_unix: None,
+                change: Some(scope_domain::requests::RequestChange {
+                    branch_name: "private-request".to_string(),
+                    base: scope_domain::requests::RequestBase::Main {
+                        review_base_oid: "a".repeat(40),
+                    },
+                    base_version: 1,
+                    stack_status: scope_domain::requests::RequestStackStatus::Main,
+                    stack_depth: 1,
+                    main_ancestor_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+                    head_oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string(),
+                    pushed_at_unix: None,
+                }),
                 title: "Former member request".to_string(),
                 description_markdown: String::new(),
                 ask: None,
@@ -235,8 +237,11 @@ async fn insert_public_contributor(state: &AppState) {
 async fn assert_request_branch_unchanged(state: &AppState) {
     let request = stored_request(state, REQUEST_ID).await;
     assert_eq!(request.state(), RequestState::Draft);
-    assert_eq!(request.head_oid, request.main_ancestor_oid);
-    assert!(request.pushed_at_unix.is_none());
+    assert_eq!(
+        request.change().unwrap().head_oid,
+        request.change().unwrap().main_ancestor_oid
+    );
+    assert!(request.change().unwrap().pushed_at_unix.is_none());
     assert_eq!(request_event_count(state).await, 1);
 }
 
@@ -251,7 +256,7 @@ async fn stored_request(state: &AppState, id: &str) -> Request {
 }
 
 async fn reviewed_head_body(state: &AppState, request_id: &str) -> String {
-    serde_json::json!({ "expected_head_oid": stored_request(state, request_id).await.head_oid })
+    serde_json::json!({ "expected_head_oid": stored_request(state, request_id).await.change().unwrap().head_oid })
         .to_string()
 }
 

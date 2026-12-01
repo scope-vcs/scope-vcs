@@ -33,8 +33,8 @@ import { loadMoreRequestChildren } from './request-state-resource'
 import { RequestStackContext } from './request-stack-context'
 import { RequestChecksSection } from '../checks/request-checks-section'
 import { RequestCiApproval } from '../checks/request-ci-approval'
-import { RequestChangeCommand } from './request-change-command'
 import { RequestDetailHeader } from './request-detail-header'
+import { requestAskerName, requestDetailSections } from './request-detail-model'
 import { RequestDetailsMenu } from './request-details'
 import type { RequestActivityPage } from '../discussion/request-discussion-types'
 import { RequestActivityTimeline } from './request-activity-timeline'
@@ -135,7 +135,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
     }
   }
   const { asker, request } = state.detail
-  const { can_attach_change: canAttachChange, can_read_change: canReadChange } = request.permissions
+  const sections = requestDetailSections(state.detail)
   const serverDescription = request.description_markdown
   const activity = {
     identity: request.permissions.can_view_activity
@@ -204,7 +204,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
         <RequestDetailHeader
           actions={
             <>
-              {canReadChange ? (
+              {sections.changes ? (
                 <RequestChangesMenu
                   activity={activity}
                   diffStat={request.closed_at_unix === null ? state.detail.diff_stat : null}
@@ -223,7 +223,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
               {canClaim ? (
                 <Button onClick={workspace.claim} size="sm" type="button" variant="secondary">
                   <UserRound />
-                  I’ll take this
+                  I’ll review this
                 </Button>
               ) : null}
               {canRelease ? (
@@ -234,6 +234,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
               ) : null}
               <RequestMoreMenu
                 actions={requestActions}
+                changeCommands={sections.changeCommands}
                 disabled={requestActions.pending !== null || autoMerge.pending !== null}
                 key={request.id}
                 params={params}
@@ -262,7 +263,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           params={params}
           stateActions={
             <>
-              {canReadChange ? <RequestCiApproval controller={checks} key={identity} /> : null}
+              {sections.checks ? <RequestCiApproval controller={checks} key={identity} /> : null}
               <RequestLifecycleActions
                 actions={requestActions}
                 autoMerge={autoMerge}
@@ -282,10 +283,9 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
             {requestActions.error ?? autoMerge.error ?? stateError}
           </p>
         ) : null}
-        <RequestResolvedBy params={params} requests={state.detail.links.resolved_by} />
+        <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
         <RequestStackContext detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
-        {request.ask && canAttachChange ? <RequestChangeCommand ask={request.ask} /> : null}
-        {canReadChange && request.closed_at_unix === null ? (
+        {sections.checks ? (
           <RequestChecksSection
             checks={checks.checks}
             error={checks.error}
@@ -294,7 +294,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
         ) : null}
         <div className="min-w-0 pt-4">
           <RequestDescription
-            ask={request.ask && asker ? { login: asker.login, text: request.ask.text_markdown } : null}
+            ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}
             canEdit={request.permissions.can_edit_identity}
             description={description}
             onSave={saveDescription}

@@ -26,7 +26,12 @@ async fn concurrent_retries_of_one_revision_context_return_the_same_receipt() {
     let base = pin(&store, &parent).await;
     let facts = selected_parent_facts(&store, &child, &base).await;
     let context = context_for(&store, &child, base.clone(), facts.as_ref(), "reparent").await;
-    let mut publication = input(&child, &child.head_oid, "reparent_event", 10);
+    let mut publication = input(
+        &child,
+        &child.change().unwrap().head_oid,
+        "reparent_event",
+        10,
+    );
     publication.new_base = Some(base);
     let held = store.db.begin().await.unwrap();
     crate::db::locks::acquire_shared_repository_lock(&held, &child.repo_id)
@@ -68,7 +73,12 @@ async fn a_reparent_while_a_stack_waits_for_its_locks_cannot_deadlock() {
     let child = start(&store, "a-child", main_base(), 10).await;
     let base = pin(&store, &middle).await;
     let facts = selected_parent_facts(&store, &child, &base).await;
-    let mut publication = input(&child, &child.head_oid, "reparent_event", 14);
+    let mut publication = input(
+        &child,
+        &child.change().unwrap().head_oid,
+        "reparent_event",
+        14,
+    );
     publication.new_base = Some(base);
     let held = store.db.begin().await.unwrap();
     crate::db::locks::acquire_shared_repository_lock(&held, &root.repo_id)
@@ -104,14 +114,20 @@ async fn a_reparent_while_a_stack_waits_for_its_locks_cannot_deadlock() {
             .requests()
             .record_request_revision_with_stack(
                 input(&moved, "child_next", "child_next_event", 16),
-                moved.base_version,
+                moved.change().unwrap().base_version,
                 revision_facts,
                 Vec::new(),
             )
             .await
     });
     crate::db::locks::wait_for_transaction_waiter(&store, stale_pid).await;
-    let refresh = refresh_children(&stale, &root, &[fact(&root.head_oid, &middle, true)], 17).await;
+    let refresh = refresh_children(
+        &stale,
+        &root,
+        &[fact(&root.change().unwrap().head_oid, &middle, true)],
+        17,
+    )
+    .await;
     stale.rollback().await.unwrap();
     let revision = revising.await.unwrap();
     assert!(

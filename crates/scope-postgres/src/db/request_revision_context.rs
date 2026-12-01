@@ -116,10 +116,10 @@ pub(super) async fn validate(
     if context.operation_key.trim().is_empty()
         || context.operation_key.len() > 200
         || revision.id != context.expected_revision_id
-        || request.head_oid != context.expected_head_oid
+        || request.change()?.head_oid != context.expected_head_oid
         || input.new_head_oid != context.expected_head_oid
         || input.expected_old_head_oid.as_deref() != Some(context.expected_head_oid.as_str())
-        || request.base_version != context.expected_base_version
+        || request.change()?.base_version != context.expected_base_version
         || input.new_base.as_ref() != Some(&context.base)
         || !parent_matches
     {

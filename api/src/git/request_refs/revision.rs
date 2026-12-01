@@ -269,7 +269,7 @@ async fn inspect_revision<T: Send + 'static>(
     let permit = state.runtime_budgets.wait_git_materialization().await?;
     let root = state.data_dir.join("git-jobs");
     let shelf = shelf.to_path_buf();
-    let request_ref = canonical_request_ref(&request.name);
+    let request_ref = canonical_request_ref(&request.change()?.branch_name);
     let revision = revision.clone();
     crate::git::blocking::run(move || {
         let _permit = permit;

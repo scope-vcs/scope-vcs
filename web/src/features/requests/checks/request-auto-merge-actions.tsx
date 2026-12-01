@@ -38,6 +38,7 @@ export function RequestAutoMergeActions({
   const { status } = autoMerge
   const intent = status.intent
   const revisionId = status.revision_id
+  const headOid = status.head_oid
   const active = intent?.status === 'Active'
   const pending = autoMerge.pending !== null
   const canOffer = status.can_enable && !canMergeRequest(request)
@@ -90,11 +91,11 @@ export function RequestAutoMergeActions({
           ) : null}
         </span>
       ) : null}
-      {!active && canOffer && revisionId ? (
+      {!active && canOffer && revisionId && headOid ? (
         <Button
           disabled={disabled || pending}
           onClick={() => openDialog({
-            expectedHeadOid: status.head_oid,
+            expectedHeadOid: headOid,
             expectedRevisionId: revisionId,
             kind: 'authorize',
           })}

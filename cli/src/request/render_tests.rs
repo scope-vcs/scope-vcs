@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::RequestChecksResponse;
 use serde_json::json;
 
 #[test]
@@ -22,6 +23,7 @@ fn detail_lines_render_the_request_summary() {
             author_record: None,
             claimer: None,
             asker: None,
+            resolution_rollup: Default::default(),
             stack_navigation: scope_api_contract::RequestStackNavigationResponse {
                 parent: None,
                 ancestors: Vec::new(),
@@ -38,11 +40,11 @@ fn detail_lines_render_the_request_summary() {
             }),
             links: serde_json::from_value(json!({
                 "resolves": [{
-                    "id": "req_ask", "name": "gh-142", "title": "Login times out",
+                    "id": "req_ask", "handle": "r-3", "title": "Login times out",
                     "author": null, "status": "NoChangeYet"
                 }],
                 "resolved_by": [{
-                    "id": "req_two", "name": "probe-timeout", "title": "Raise the probe timeout",
+                    "id": "req_two", "handle": "probe-timeout", "title": "Raise the probe timeout",
                     "author": {"id": "scope_usr_priya", "handle": "priya"}, "status": "Ready"
                 }],
                 "close_named": null
@@ -63,11 +65,104 @@ fn detail_lines_render_the_request_summary() {
             "  review base: main @ aaaaaaa",
             "  description: Atomic updates",
             "  invitees: @devon",
-            "  resolves: Login times out (req_ask) · no change yet",
-            "  resolved by: Raise the probe timeout (req_two) · @priya · ready to merge",
+            "  resolves: Login times out (r-3) · no change yet",
+            "  resolved by: Raise the probe timeout (probe-timeout) · @priya · ready to merge",
             "  capabilities: edit",
             "  mergeability: draft",
         ]
+    );
+}
+
+#[test]
+fn ask_only_detail_shows_who_asked_and_how_to_start_its_change_without_any_oid() {
+    let detail = |origin: serde_json::Value, asker: serde_json::Value| {
+        let mut request = summary();
+        request.handle = "r-3".into();
+        request.title = "Login times out".into();
+        request.description_markdown = String::new();
+        request.state = RequestState::Asked;
+        request.change = None;
+        request.ask = Some(
+            serde_json::from_value(json!({
+                "handle": "r-3", "number": 3, "origin": origin,
+                "text_markdown": "It hangs after 30s", "asked_at_unix": 1,
+                "suggested_branch_name": "login-times-out"
+            }))
+            .unwrap(),
+        );
+        scope_api_contract::RequestDetailResponse {
+            request,
+            author: None,
+            author_record: None,
+            claimer: None,
+            asker: serde_json::from_value(asker).unwrap(),
+            resolution_rollup: scope_api_contract::RequestResolutionRollupResponse {
+                total: 3,
+                merged: 2,
+                open: 1,
+            },
+            stack_navigation: serde_json::from_value(json!({
+                "parent": null, "ancestors": [], "ancestors_unavailable": false,
+                "children": {"requests": [], "next_cursor": null}
+            }))
+            .unwrap(),
+            diff_stat: None,
+            links: serde_json::from_value(
+                json!({"resolves": [], "resolved_by": [], "close_named": null}),
+            )
+            .unwrap(),
+        }
+    };
+
+    let mut attachable = detail(
+        json!({"kind": "native"}),
+        json!({"kind": "user", "user": {"id": "scope_usr_devon", "handle": "devon"}}),
+    );
+    let non_attachable = request_detail_lines(&attachable, &Views::builtin());
+    assert_eq!(
+        non_attachable[..6],
+        [
+            "asked      r-3 (req_one) — Login times out",
+            "  lifecycle: asked · not yet submitted",
+            "  ask: r-3 · asked by @devon",
+            "  ask text: It hangs after 30s",
+            "  change: none yet · Public view · start one with `scope request start login-times-out --resolves r-3`",
+            "  invitees: none",
+        ]
+    );
+    attachable.request.permissions.can_attach_change = true;
+    let native = request_detail_lines(&attachable, &Views::builtin());
+    assert_eq!(
+        native[..6],
+        [
+            "asked      r-3 (req_one) — Login times out",
+            "  lifecycle: asked · not yet submitted",
+            "  ask: r-3 · asked by @devon",
+            "  ask text: It hangs after 30s",
+            "  change: none yet · Public view · start one with `scope request start login-times-out --for r-3`",
+            "  invitees: none",
+        ]
+    );
+    assert!(
+        native.contains(&"  resolution: 2 of 3 resolving requests merged · 1 open".to_string())
+    );
+    assert!(
+        !native.iter().any(|line| line.contains("head ")),
+        "{native:?}"
+    );
+
+    let imported = request_detail_lines(
+        &detail(
+            json!({"kind": "github_issue", "github_issue_number": 142,
+                "source_url": "https://github.com/owner/repo/issues/142"}),
+            json!({"kind": "github", "account": {"github_user_id": 9, "login": "octo",
+                "account_type": "user", "avatar_url": null}}),
+        ),
+        &Views::builtin(),
+    );
+    assert_eq!(
+        imported[2],
+        "  ask: r-3 · GitHub issue #142 (https://github.com/owner/repo/issues/142) · asked by octo on GitHub"
     );
 }
 
@@ -620,11 +715,13 @@ fn an_unevaluated_head_reports_ci_as_not_evaluated() {
 fn summary() -> RequestSummaryResponse {
     serde_json::from_str(
         r#"{
-            "id":"req_one","name":"fix-refs","title":"Fix request refs",
+            "id":"req_one","handle":"fix-refs","title":"Fix request refs",
             "description_markdown":"Atomic updates","author_user_id":"scope_usr_author",
             "author_role":"Public","view":"public",
-            "base":{"kind":"main","review_base_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "head_oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","state":"Draft",
+            "change":{"branch_name":"fix-refs",
+                "base":{"kind":"main","review_base_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "head_oid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","pushed_at_unix":null},
+            "state":"Draft",
             "activity_version":1,
             "submitted_at_unix":null,"closed_at_unix":null,"closed_by_user_id":null,
             "merged_at_unix":null,"merged_by_user_id":null,

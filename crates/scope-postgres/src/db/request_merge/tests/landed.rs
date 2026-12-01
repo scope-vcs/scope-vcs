@@ -40,7 +40,7 @@ async fn landed_batch_rolls_back_the_push_and_all_terminal_effects_on_database_e
             .unwrap()
             .unwrap();
         second.id = "req_2".into();
-        second.name = "second-landed".into();
+        second.change_mut().unwrap().branch_name = "second-landed".into();
         store
             .requests()
             .insert_request_for_tests(second)
@@ -231,7 +231,9 @@ async fn main_push_skips_candidates_that_moved_closed_or_disappeared() {
         match skip {
             "moved" => store
                 .requests()
-                .mutate_request_for_tests("req_1", |request| request.head_oid = MERGED_HEAD.into())
+                .mutate_request_for_tests("req_1", |request| {
+                    request.change.as_mut().unwrap().head_oid = MERGED_HEAD.into();
+                })
                 .await
                 .unwrap(),
             "closed" => {

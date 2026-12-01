@@ -58,13 +58,13 @@ pub(super) async fn carried_stack<const N: usize>(
     )
     .await;
     let db = store.db.as_ref();
-    queue_carrier_for_pushed_head(db, &parent.id, &parent.head_oid, 12)
+    queue_carrier_for_pushed_head(db, &parent.id, &parent.change().unwrap().head_oid, 12)
         .await
         .unwrap();
     let mut children = Vec::new();
     for (child_id, started_at) in child_ids.into_iter().zip((8..).step_by(3)) {
         let child = start(store, child_id, pin(store, &parent).await, started_at).await;
-        queue_carrier_for_pushed_head(db, &child.id, &child.head_oid, 12)
+        queue_carrier_for_pushed_head(db, &child.id, &child.change().unwrap().head_oid, 12)
             .await
             .unwrap();
         children.push(child);
@@ -135,7 +135,7 @@ async fn closing_a_parent_moves_its_open_childrens_carriers_onto_main_in_the_sam
     let db = store.db.as_ref();
     assert_eq!(
         intent(&store, &child.id).await,
-        open_onto("scope/requests/parent", &child.head_oid)
+        open_onto("scope/requests/parent", &child.change().unwrap().head_oid)
     );
     let before = github_pull_request(db, &child.id).await.unwrap().unwrap();
 
@@ -153,7 +153,10 @@ async fn closing_a_parent_moves_its_open_childrens_carriers_onto_main_in_the_sam
     .await;
 
     let moved = github_pull_request(db, &child.id).await.unwrap().unwrap();
-    assert_eq!(moved.intent, open_onto("main", &child.head_oid));
+    assert_eq!(
+        moved.intent,
+        open_onto("main", &child.change().unwrap().head_oid)
+    );
     assert!(moved.intent_sequence > before.intent_sequence);
     assert_eq!(
         intent(&store, &parent.id).await,
@@ -281,7 +284,7 @@ async fn an_ending_parent_takes_its_childs_carrier_before_its_own() {
         .unwrap();
     let merged = crate::db::github::pull_requests::tests::merge_landing::squash_merged_on_github(
         claimed,
-        &parent.head_oid,
+        &parent.change().unwrap().head_oid,
     );
 
     parent = scope_domain::requests::Request::restore(scope_domain::requests::StoredRequest {
@@ -376,7 +379,7 @@ async fn a_request_restacked_onto_a_parent_whose_pull_request_is_ending_is_carri
             let mut restack = tokio::spawn(async move {
                 let base = pin(&store, &parent).await;
                 let mut selected = child.clone();
-                selected.base = base.clone();
+                selected.change_mut().unwrap().base = base.clone();
                 let facts = parent_facts(&store, &selected).await;
                 let mut publication = input(&child, &new_head, "restack", 15);
                 publication.new_base = Some(base);
@@ -384,7 +387,7 @@ async fn a_request_restacked_onto_a_parent_whose_pull_request_is_ending_is_carri
                     .requests()
                     .record_request_revision_with_stack(
                         publication,
-                        child.base_version,
+                        child.change().unwrap().base_version,
                         facts,
                         Vec::new(),
                     )

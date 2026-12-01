@@ -6,9 +6,9 @@ fn context(request: &Request) -> RequestCheckContext {
     RequestCheckContext::new(
         &request.id,
         "revision_1",
-        &request.head_oid,
-        request.base_version,
-        request.base.review_base_oid(),
+        &request.change().unwrap().head_oid,
+        request.change().unwrap().base_version,
+        request.change().unwrap().base.review_base_oid(),
     )
     .unwrap()
 }
@@ -19,11 +19,11 @@ fn reviewer() -> RequestCheckReviewer {
 
 fn request() -> Request {
     let mut request = open_request();
-    request.main_ancestor_oid = "f".repeat(40);
-    request.base = crate::requests::RequestBase::Main {
+    request.change_mut().unwrap().main_ancestor_oid = "f".repeat(40);
+    request.change_mut().unwrap().base = crate::requests::RequestBase::Main {
         review_base_oid: "f".repeat(40),
     };
-    request.head_oid = "a".repeat(40);
+    request.change_mut().unwrap().head_oid = "a".repeat(40);
     request
 }
 
@@ -60,7 +60,10 @@ fn approval_rejects_an_evaluation_from_another_request_or_head_or_an_earlier_tim
     .unwrap()
     .evaluation;
     for (request_id, head_oid) in [
-        ("other_request".to_string(), request.head_oid.clone()),
+        (
+            "other_request".to_string(),
+            request.change().unwrap().head_oid.clone(),
+        ),
         (request.id.clone(), "d".repeat(40)),
     ] {
         let evaluation = RequestCheckEvaluation {
@@ -116,7 +119,10 @@ fn github_checks_are_the_required_names_and_only_maintainer_heads_go_to_github_a
             },
         ]
     );
-    assert_eq!(maintainer.evaluation.tested_oid, request.head_oid);
+    assert_eq!(
+        maintainer.evaluation.tested_oid,
+        request.change().unwrap().head_oid
+    );
     assert!(maintainer.push_to_github);
 
     let contributor = RequestCheckPlan::evaluate_github(
@@ -217,7 +223,7 @@ fn a_public_contribution_tests_its_check_commit_and_waits_for_approval_like_any_
     )
     .unwrap();
     let evaluation = &contributor.evaluation;
-    assert_eq!(evaluation.head_oid, request.head_oid);
+    assert_eq!(evaluation.head_oid, request.change().unwrap().head_oid);
     assert_eq!(evaluation.tested_oid, "c".repeat(40));
     assert_eq!(
         evaluation.check_commit_base,
@@ -276,7 +282,10 @@ fn a_contribution_that_conflicts_with_private_code_is_a_configuration_error_and_
             plan.evaluation.message.as_deref(),
             Some(PRIVATE_CODE_CONFLICT_MESSAGE)
         );
-        assert_eq!(plan.evaluation.tested_oid, request.head_oid);
+        assert_eq!(
+            plan.evaluation.tested_oid,
+            request.change().unwrap().head_oid
+        );
         assert_eq!(plan.evaluation.check_commit_base, None);
         assert!(!plan.push_to_github);
     }
@@ -353,7 +362,7 @@ fn the_tested_commit_must_fit_the_requests_view() {
     }
     let request = request();
     let head = GitHubTestedCommit::CheckCommit {
-        oid: request.head_oid.clone(),
+        oid: request.change().unwrap().head_oid.clone(),
         base: CheckCommitBase::new("d".repeat(40), "e".repeat(40)).unwrap(),
     };
     assert!(
@@ -483,7 +492,10 @@ fn started_checks_move_to_a_check_commit_on_new_private_main_and_send_it_at_once
         conflict.evaluation.message.as_deref(),
         Some(PRIVATE_CODE_CONFLICT_MESSAGE)
     );
-    assert_eq!(conflict.evaluation.tested_oid, request.head_oid);
+    assert_eq!(
+        conflict.evaluation.tested_oid,
+        request.change().unwrap().head_oid
+    );
     assert_eq!(conflict.evaluation.created_at_unix, 40);
     assert!(!conflict.push_to_github);
 
@@ -501,10 +513,8 @@ fn started_checks_move_to_a_check_commit_on_new_private_main_and_send_it_at_once
     )
     .unwrap()
     .evaluation;
-    let moved_on = Request {
-        head_oid: "9".repeat(40),
-        ..request.clone()
-    };
+    let mut moved_on = request.clone();
+    moved_on.change_mut().unwrap().head_oid = "9".repeat(40);
     for (request, evaluation) in [(&request, waiting), (&moved_on, started)] {
         assert!(
             RequestCheckPlan::rebuild_check_commit(request, evaluation, check_commit(), 40)

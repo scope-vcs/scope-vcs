@@ -51,14 +51,15 @@ pub(super) fn current_parent(
         )
         .into());
     }
+    let parent_change = super::change::request_change(&parent)?.clone();
     let fetched = crate::git_repo::fetch_scope_parent_with_bearer(
         git_repo,
         &context.target.url_for_view(&parent.view.clone().into()),
-        &parent.name,
+        &parent_change.branch_name,
         &id,
         api.token,
     )?;
-    if fetched != parent.head_oid.as_str() {
+    if fetched != parent_change.head_oid.as_str() {
         return Err(crate::error::CliError::conflict(
             "the parent moved during fetch; retry with its current revision",
         )
@@ -68,9 +69,9 @@ pub(super) fn current_parent(
         base: RequestBase::Request {
             request_id: id,
             revision_id,
-            head_oid: parent.head_oid.clone(),
+            head_oid: parent_change.head_oid,
         },
-        parent_base_version: Some(parent.base_version),
+        parent_base_version: Some(parent_change.base_version),
     };
     Ok((parent, pin))
 }
@@ -125,7 +126,7 @@ pub(super) fn publish_context(
             base: selection.base.clone(),
             expected_head_oid: head.try_into()?,
             expected_revision_id: revision_id,
-            expected_base_version: request.base_version,
+            expected_base_version: super::change::request_change(request)?.base_version,
             expected_parent_base_version: selection.parent_base_version,
         };
         run_git_in_repo(git_repo, &["config", &key, &serde_json::to_string(&body)?])?;
@@ -214,7 +215,7 @@ pub(super) fn publication_headers(
 ) -> anyhow::Result<Vec<String>> {
     let mut headers = vec![format!(
         "Scope-Request-Base-Version: {}",
-        request.base_version
+        super::change::request_change(request)?.base_version
     )];
     match &selection.base {
         RequestBase::Main { review_base_oid } => {
@@ -258,12 +259,13 @@ pub(super) fn accepted_base(
     if let Some(version) = expected_version {
         return Ok(revision.base_version == version);
     }
-    if request.head_oid.as_str() != head {
+    let change = super::change::request_change(request)?;
+    if change.head_oid.as_str() != head {
         return Ok(false);
     }
     Ok(
-        (request.base == revision.base && request.base_version == revision.base_version)
-            || matches!((&request.base, &revision.base), (RequestBase::Main { review_base_oid }, RequestBase::Request { head_oid, .. }) if review_base_oid == head_oid && revision.base_version.checked_add(1) == Some(request.base_version)),
+        (change.base == revision.base && change.base_version == revision.base_version)
+            || matches!((&change.base, &revision.base), (RequestBase::Main { review_base_oid }, RequestBase::Request { head_oid, .. }) if review_base_oid == head_oid && revision.base_version.checked_add(1) == Some(change.base_version)),
     )
 }
 
@@ -323,10 +325,11 @@ pub(super) fn publication_base_version(
     request: &RequestSummaryResponse,
     base: &RequestBase,
 ) -> anyhow::Result<u64> {
-    if request.base == *base {
-        Ok(request.base_version)
+    let change = super::change::request_change(request)?;
+    if change.base == *base {
+        Ok(change.base_version)
     } else {
-        request
+        change
             .base_version
             .checked_add(1)
             .context("request base version cannot advance")
@@ -365,7 +368,7 @@ pub(super) fn selector_matches(
     base: &RequestBase,
     selector: Option<&str>,
     revision: Option<&str>,
-    parent_name: Option<&str>,
+    parent_names: &[&str],
 ) -> bool {
     match base {
         RequestBase::Main { .. } => selector == Some("main") && revision.is_none(),
@@ -375,8 +378,9 @@ pub(super) fn selector_matches(
             ..
         } => {
             revision.is_none_or(|selected| selected == revision_id)
-                && selector
-                    .is_none_or(|selected| selected == request_id || Some(selected) == parent_name)
+                && selector.is_none_or(|selected| {
+                    selected == request_id || parent_names.contains(&selected)
+                })
         }
     }
 }

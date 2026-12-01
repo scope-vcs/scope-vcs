@@ -47,7 +47,7 @@ pub(super) fn request_partial(
     let mut receipt = json!({
         "repository": format!("{}/{}", context.target.owner, context.target.repo),
         "request_id": request.id,
-        "request_name": request.name,
+        "request_handle": request.handle,
         "branch": branch,
         "failed_step": failed_step,
         "remote_push_confirmed": push_succeeded,
@@ -107,10 +107,11 @@ mod tests {
                 "can_manage_invitees":false, "can_leave_request":false,
                 "can_close":false, "can_reopen":false, "can_merge":false});
         let request: RequestSummaryResponse = serde_json::from_value(json!({
-            "id":"req_one", "name":"fix-one", "title":"Fix one",
+            "id":"req_one", "handle":"fix-one", "title":"Fix one",
             "description_markdown":"", "author_user_id":"usr_one",
             "author_role":"Public", "view":"public",
-            "base":{"kind":"main","review_base_oid":head},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":head, "head_oid":head, "state":"Draft",
+            "change":{"branch_name":"fix-one","base":{"kind":"main","review_base_oid":head},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":head, "head_oid":head, "pushed_at_unix":null},
+            "state":"Draft",
             "activity_version":0, "submitted_at_unix":null, "closed_at_unix":null,
             "closed_by_user_id":null, "merged_at_unix":null,
             "merged_by_user_id":null, "merged_head_oid":null, "merged_main_oid":null,

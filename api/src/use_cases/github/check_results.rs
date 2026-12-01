@@ -47,10 +47,13 @@ pub(crate) async fn confirm_recent_github_checks(
     state: &AppState,
     request: &Request,
 ) -> Result<(), ApiError> {
+    let Some(head_oid) = request.head_oid() else {
+        return Ok(());
+    };
     let Some(evaluation) = state
         .metadata
         .requests()
-        .request_check_evaluation(&request.id, &request.head_oid)
+        .request_check_evaluation(&request.id, head_oid)
         .await?
         .filter(|evaluation| {
             evaluation.state == RequestCheckEvaluationState::Started && evaluation.asks_github()

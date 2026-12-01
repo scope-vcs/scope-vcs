@@ -19,27 +19,33 @@ use axum::{
 };
 use scope_api_contract::{
     AddRequestInviteeRequest, CloseRequestQuery, EditRequestIdentityRequest, LeaveRequestResponse,
-    MergeRequestRequest, RemoveRequestInviteeRequest, RequestActorSummaryResponse,
-    RequestCloseResponse, RequestDetailResponse, RequestInviteeMutationResponse,
-    RequestInviteeResponse, RequestListResponse, RequestMutationResponse, StartRequestRequest,
-    SubmitRequestRequest,
+    MergeRequestRequest, RemoveRequestInviteeRequest, RequestCloseResponse, RequestDetailResponse,
+    RequestInviteeMutationResponse, RequestListResponse, RequestMutationResponse,
+    StartRequestRequest, SubmitRequestRequest,
 };
 use scope_domain::requests::EditRequestIdentityInput;
 use scope_domain::views::ViewId;
 use scope_domain::{
-    account::UserAccount,
-    repository::access::{RepositoryAccess, RepositoryAccessContext},
+    repository::access::RepositoryAccessContext,
     requests::{
-        CloseRequestMutation, REQUEST_LIST_DEFAULT_PAGE_SIZE, REQUEST_LIST_MAX_PAGE_SIZE, Request,
+        CloseRequestMutation, REQUEST_LIST_DEFAULT_PAGE_SIZE, REQUEST_LIST_MAX_PAGE_SIZE,
         RequestChecksOutcome, RequestReviewsOutcome, RequestViewer, StartRequestInput,
-        request_actor_role, request_policy, validate_start_request_view,
+        request_actor_role, validate_start_request_view,
     },
 };
 use scope_postgres::db::RepositoryReadPolicy;
 use serde::Deserialize;
 
+mod access;
+mod asks;
 mod summary;
 mod work;
+use access::current_main_oid_for_view;
+pub(crate) use access::{
+    actor_request, current_main_oid_for_context, repo_metadata_and_access,
+    request_invitee_response, request_viewer, visible_request, visible_request_change,
+};
+pub(crate) use asks::open_request_ask;
 use summary::{request_mutation_response, request_response_for_viewer};
 pub(crate) use work::{
     attach_request_change, referenced_request_ids, release_request_work, start_request_work,
@@ -101,7 +107,10 @@ pub(crate) async fn list_requests(
         .requests()
         .request_view_mains(&repo.record.id)
         .await?;
-    let heads = requests.iter().map(Into::into).collect::<Vec<_>>();
+    let heads = requests
+        .iter()
+        .filter_map(crate::use_cases::request_checks::GatedHead::of_row)
+        .collect::<Vec<_>>();
     let checks =
         crate::use_cases::request_checks::checks_outcomes(&state, &repo.record.id, &heads).await?;
     let reviews = crate::use_cases::github::review_bot_statuses::reviews_outcomes(
@@ -412,7 +421,9 @@ pub(crate) async fn add_request_invitee(
     Path((owner, repo_name, request_id)): Path<(String, String, String)>,
     Json(input): Json<AddRequestInviteeRequest>,
 ) -> Result<Json<RequestInviteeMutationResponse>, ApiError> {
-    let (user, repo, _) = actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    let (user, repo, request) =
+        actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    let request_id = request.id;
     let current_main_oid = current_main_oid_for_context(&state, &repo).await?;
     let invitee = request_invitee::add_request_invitee(
         &state,
@@ -442,7 +453,9 @@ pub(crate) async fn remove_request_invitee(
     Path((owner, repo_name, request_id)): Path<(String, String, String)>,
     Json(input): Json<RemoveRequestInviteeRequest>,
 ) -> Result<Json<RequestInviteeMutationResponse>, ApiError> {
-    let (user, repo, _) = actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    let (user, repo, request) =
+        actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    let request_id = request.id;
     let current_main_oid = current_main_oid_for_context(&state, &repo).await?;
     let invitee = request_invitee::remove_request_invitee(
         &state,
@@ -470,7 +483,9 @@ pub(crate) async fn leave_request(
     headers: HeaderMap,
     Path((owner, repo_name, request_id)): Path<(String, String, String)>,
 ) -> Result<Json<LeaveRequestResponse>, ApiError> {
-    let (user, repo, _) = actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    let (user, repo, request) =
+        actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    let request_id = request.id;
     let invitee = state
         .metadata
         .requests()
@@ -543,124 +558,4 @@ async fn read_policy(
         .repository_read_policy(owner, repo_name, viewer_user_id)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("repo {owner}/{repo_name} not found")))
-}
-
-pub(crate) async fn visible_request<'a>(
-    state: &AppState,
-    repo: &RepositoryAccessContext,
-    viewer_user_id: Option<&'a str>,
-    request_id: &str,
-) -> Result<(Request, RequestViewer<'a>), ApiError> {
-    let request = state
-        .metadata
-        .requests()
-        .request_by_id(request_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("request not found"))?;
-    let viewer = request_viewer(state, &request.id, repo.access.clone(), viewer_user_id).await?;
-    if request.repo_id != repo.record.id
-        || !request_policy(&request, viewer.clone(), &repo.views).exact_visible
-    {
-        return Err(ApiError::not_found("request not found"));
-    }
-    Ok((request, viewer))
-}
-
-pub(crate) async fn visible_request_change<'a>(
-    state: &AppState,
-    repo: &RepositoryAccessContext,
-    viewer_user_id: Option<&'a str>,
-    request_id: &str,
-) -> Result<(Request, RequestViewer<'a>), ApiError> {
-    let (request, viewer) = visible_request(state, repo, viewer_user_id, request_id).await?;
-    if !request_policy(&request, viewer.clone(), &repo.views).change_visible {
-        return Err(ApiError::not_found("request not found"));
-    }
-    Ok((request, viewer))
-}
-
-pub(crate) async fn actor_request(
-    state: &AppState,
-    headers: &HeaderMap,
-    owner: &str,
-    repo_name: &str,
-    request_id: &str,
-) -> Result<(UserAccount, RepositoryAccessContext, Request), ApiError> {
-    let user = require_scope_user(state, headers).await?;
-    let repo =
-        crate::repo_access::find_read_access(state, owner, repo_name, Some(&user.id)).await?;
-    let request = visible_request(state, &repo, Some(&user.id), request_id)
-        .await?
-        .0;
-    Ok((user, repo, request))
-}
-
-async fn current_main_oid_for_view(
-    state: &AppState,
-    repo: &RepositoryReadPolicy,
-    view: ViewId,
-) -> Result<Option<String>, ApiError> {
-    if !repo.context.can_read_view(&view) {
-        return Err(ApiError::forbidden("view access required"));
-    }
-    state
-        .metadata
-        .repositories()
-        .repository_main_oid_for_view(&repo.context, &view)
-        .await
-        .map_err(Into::into)
-}
-
-pub(crate) async fn repo_metadata_and_access(
-    state: &AppState,
-    viewer: &Viewer,
-    owner: &str,
-    repo_name: &str,
-) -> Result<(RepositoryAccessContext, Option<String>), ApiError> {
-    let repo =
-        crate::repo_access::find_read_access(state, owner, repo_name, viewer.user_id()).await?;
-    Ok((repo, viewer.user_id().map(str::to_string)))
-}
-
-pub(crate) async fn current_main_oid_for_context(
-    state: &AppState,
-    repo: &RepositoryAccessContext,
-) -> Result<Option<String>, ApiError> {
-    Ok(state
-        .metadata
-        .repositories()
-        .repository_main_oid(repo)
-        .await?)
-}
-
-pub(crate) fn request_invitee_response(
-    read: scope_postgres::db::RequestInviteeRead,
-) -> RequestInviteeResponse {
-    RequestInviteeResponse {
-        user: RequestActorSummaryResponse {
-            id: read.user.id,
-            handle: read.user.handle,
-        },
-        invited_by_user_id: read.invitee.invited_by_user_id,
-        created_at_unix: read.invitee.created_at_unix,
-    }
-}
-
-pub(crate) async fn request_viewer<'a>(
-    state: &AppState,
-    request_id: &str,
-    access: RepositoryAccess,
-    user_id: Option<&'a str>,
-) -> Result<RequestViewer<'a>, ApiError> {
-    let is_invitee = match user_id {
-        Some(user_id) => {
-            state
-                .metadata
-                .requests()
-                .request_is_invitee(request_id, user_id)
-                .await?
-        }
-        None => false,
-    };
-    Ok(RequestViewer::new(access, user_id, is_invitee))
 }

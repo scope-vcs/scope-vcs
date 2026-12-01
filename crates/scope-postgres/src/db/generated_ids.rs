@@ -9,6 +9,7 @@ pub(crate) enum GeneratedIdKind {
     RequestDiscussion,
     RequestDiscussionReply,
     RequestMergedEvent,
+    RequestResolvedEvent,
 }
 
 impl GeneratedIdKind {
@@ -21,6 +22,7 @@ impl GeneratedIdKind {
             Self::RequestDiscussion => "discussion_",
             Self::RequestDiscussionReply => "discussion_reply_",
             Self::RequestMergedEvent => "event_request_merged_",
+            Self::RequestResolvedEvent => "event_request_resolved_",
         }
     }
 }
