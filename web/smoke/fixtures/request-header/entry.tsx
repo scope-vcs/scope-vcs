@@ -123,13 +123,18 @@ const historyEvents = [
   { id: 'event-pushed', position: 2, actor: { id: 'author', handle: 'adamblumoff' }, kind: 'RevisionPushed', payload: { RevisionPushed: { old_head_oid: 'c'.repeat(40), new_head_oid: 'a'.repeat(40), note: 'Check access before reading rows' } }, created_at_unix: 1793955600 },
   { id: 'event-auto-merge', position: 3, actor: { id: 'maya', handle: 'maya-maintainer' }, kind: 'AutoMergeEnabled', payload: { AutoMergeEnabled: { intent_id: 'intent', revision_id: 'revision', head_oid: 'a'.repeat(40) } }, created_at_unix: 1793965200 },
 ] satisfies RequestEventResponse[]
+const resolvedEvent = { id: 'event-resolved', position: 4, actor: { id: 'maya', handle: 'maya-maintainer' }, kind: 'DiscussionResolved', payload: { DiscussionResolved: { discussion_id: 'discussion' } }, created_at_unix: 1793965800 } satisfies RequestEventResponse
 let failNextHistoryLoad = false
+let historyRecovered = false
 const loadHistory = async () => {
   if (failNextHistoryLoad) {
     failNextHistoryLoad = false
+    historyRecovered = true
     throw new Error('History refresh failed.')
   }
-  return { events: historyEvents, through_position: 3 }
+  return historyRecovered
+    ? { events: [...historyEvents, resolvedEvent], through_position: 4 }
+    : { events: historyEvents, through_position: 3 }
 }
 const requestedActions: RequestActionCommand[] = []
 const actions = {

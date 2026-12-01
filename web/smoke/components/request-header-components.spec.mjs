@@ -6,7 +6,7 @@ import { visualBaseline } from '../support/visual-baseline.mjs'
 const compareScreenshot = visualBaseline('request-header')
 
 test('request header keeps its state, facts, actions, and checks aligned across container widths', async (t) => {
-  const { base, browser, errors, page } = await openFixture(t, 'request-header', { tailwind: true })
+  const { base, browser, errors, page } = await openFixture(t, 'request-header', { page: { timezoneId: 'UTC' }, tailwind: true })
   await page.clock.setFixedTime(new Date('2026-11-06T12:00:00Z'))
   await page.goto(base, { waitUntil: 'domcontentloaded' })
   await page.evaluate(async () => {
@@ -115,6 +115,7 @@ test('request header keeps its state, facts, actions, and checks aligned across 
   const history = page.getByRole('dialog', { name: 'Request history' })
   const events = history.getByRole('list', { name: 'Request events, newest first' })
   await events.getByText('Auto-merge enabled', { exact: true }).waitFor()
+  assert.equal(await events.evaluate((element) => element === document.activeElement), true, 'opening History focuses its events')
   const order = await events.innerText()
   assert(
     order.indexOf('Auto-merge enabled') < order.indexOf('Revision pushed') &&
@@ -135,7 +136,9 @@ test('request header keeps its state, facts, actions, and checks aligned across 
   await historyFailure.getByText('History refresh failed.', { exact: true }).waitFor()
   await events.getByText('Auto-merge enabled', { exact: true }).waitFor()
   await historyFailure.getByRole('button', { name: 'Retry', exact: true }).click()
-  await historyFailure.waitFor({ state: 'detached' })
+  await events.getByText('Discussion resolved', { exact: true }).waitFor()
+  assert.equal(await historyFailure.count(), 0)
+  assert.equal(await events.evaluate((element) => element === document.activeElement), true, 'Retry keeps focus in History')
   await page.keyboard.press('Escape')
   await page.setViewportSize({ width: 390, height: 700 })
   await historyTrigger.click()

@@ -39,6 +39,7 @@ export function RequestMoreMenu({
   } = request.permissions
   const needsReason = Boolean(request.ask)
   const command = requestCloseCommand(draft, resolvedBy)
+  if (!canReadChange && !canClose) return null
 
   return (
     <>

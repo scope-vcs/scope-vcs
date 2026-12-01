@@ -174,7 +174,7 @@ export function requestPublicChecksNote(checks: RequestChecksResponse) {
     : null
 }
 
-export type RequestEventDetail = { code: string | null; text: string | null }
+type RequestEventDetail = { code: string | null; text: string | null }
 
 const NO_DETAIL: RequestEventDetail = { code: null, text: null }
 

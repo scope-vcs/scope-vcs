@@ -50,7 +50,7 @@ export function RequestDetailHeader({
       <div className="request-detail-header-state mt-4">
         <div className="flex min-w-0 items-center gap-2">
           <RequestStateMark mark={requestStateMark(request)} />
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5">
             <span className="text-[17px] font-semibold leading-6 tracking-[-0.012em]">
               {requestMergeabilityLabel(request)}
             </span>
@@ -71,7 +71,7 @@ export function RequestDetailHeader({
                 ? <FailedCheckLink checks={checks} params={params} />
                 : null}
             {activity}
-          </span>
+          </div>
         </div>
         <div className="request-detail-header-actions">{stateActions}</div>
       </div>

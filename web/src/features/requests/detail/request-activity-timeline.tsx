@@ -11,6 +11,7 @@ import { useHydrated } from '@/lib/use-hydrated'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
 import { ChevronDown, ChevronRight } from 'lucide-react'
+import { useCallback, useRef } from 'react'
 import { REQUEST_ACTIVITY_PAGE_SIZE } from '../discussion/request-discussion-api'
 import { actorHandle } from './request-actor'
 import { requestActivityResource, type RequestActivitySource } from './request-activity-resource'
@@ -55,6 +56,11 @@ function RequestActivityTimelinePanel({
   params: RequestRouteParams
 }) {
   const hydrated = useHydrated()
+  const list = useRef<HTMLOListElement | null>(null)
+  const focusList = useCallback((element: HTMLOListElement | null) => {
+    list.current = element
+    element?.focus({ preventScroll: true })
+  }, [])
   const resource = useCachedResource({
     fallbackError: 'Request history could not be loaded.',
     identity,
@@ -87,7 +93,16 @@ function RequestActivityTimelinePanel({
       {resource.error ? (
         <div className="flex items-center gap-3 border-b border-border px-3 py-2 text-danger-strong" role="alert">
           <span className="min-w-0 flex-1">{resource.error}</span>
-          <Button onClick={resource.retry} size="sm" variant="secondary">Retry</Button>
+          <Button
+            onClick={() => {
+              list.current?.focus({ preventScroll: true })
+              resource.retry()
+            }}
+            size="sm"
+            variant="secondary"
+          >
+            Retry
+          </Button>
         </div>
       ) : null}
       {events.length === 0 ? (
@@ -96,6 +111,7 @@ function RequestActivityTimelinePanel({
         <ol
           aria-label="Request events, newest first"
           className="max-h-[min(26rem,calc(100dvh-12rem))] overflow-y-auto px-3 py-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          ref={focusList}
           tabIndex={0}
         >
           {events.map((event, index) => {
