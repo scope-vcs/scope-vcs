@@ -9,21 +9,23 @@ import {
   githubRunImportView,
   parseRunImportCount,
 } from './repo-github-run-import-model'
-import { useSettingsAction } from './use-settings-action'
+import type { SettingsAction } from './use-settings-action'
 
 export function RepoGitHubRunImport({
+  action,
   connected,
   github,
   importNow,
   saveCount,
 }: {
+  action: SettingsAction<'save' | 'import'>
   connected: boolean
   github: GitHubConnectionResponse
   importNow: () => Promise<unknown>
   saveCount: (count: number) => Promise<unknown>
 }) {
   const [draft, setDraft] = useState(String(github.run_import_count))
-  const { act, errorAlert, pending } = useSettingsAction<'save' | 'import'>()
+  const { act, errorAlert, pending } = action
   const count = parseRunImportCount(draft)
   const view = githubRunImportView(github.run_import)
   const canSave = count !== null && count !== github.run_import_count && pending === null

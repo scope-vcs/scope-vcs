@@ -20,6 +20,7 @@ import { CiLedgerRow, CiPill } from './repo-ci-ledger'
 import {
   REVIEW_REQUEST_COMMENT_HINT,
   canListReviewBot,
+  pasteReviewBotInput,
   reviewBotLogins,
   reviewBotsSummary,
   reviewBotsWithAdded,
@@ -29,7 +30,7 @@ import {
   withReviewBotRequired,
   withoutReviewBot,
 } from './repo-review-bots-model'
-import { useSettingsAction } from './use-settings-action'
+import { useSettingsAction, type SettingsAction } from './use-settings-action'
 
 type ReviewBotsActions = {
   saveBots: (bots: GitHubReviewBotRequest[]) => Promise<GitHubConnectionResponse>
@@ -38,6 +39,7 @@ type ReviewBotsActions = {
 }
 
 export function RepoReviewBots({ github, ...actions }: ReviewBotsActions & { github: GitHubConnectionResponse }) {
+  const action = useSettingsAction<'toggle' | 'comment' | 'bots'>()
   const summary = reviewBotsSummary(github)
   return (
     <CiLedgerRow
@@ -47,7 +49,7 @@ export function RepoReviewBots({ github, ...actions }: ReviewBotsActions & { git
             <Button size="sm" type="button" variant="secondary">Configure</Button>
           </DialogTrigger>
           <DialogContent>
-            <ReviewBotsEditor github={github} {...actions} />
+            <ReviewBotsEditor action={action} github={github} {...actions} />
           </DialogContent>
         </Dialog>
       )}
@@ -66,12 +68,16 @@ export function RepoReviewBots({ github, ...actions }: ReviewBotsActions & { git
 }
 
 function ReviewBotsEditor({
+  action,
   github,
   saveBots,
   saveComment,
   setPullRequests,
-}: ReviewBotsActions & { github: GitHubConnectionResponse }) {
-  const { act, errorAlert, pending } = useSettingsAction<'toggle' | 'comment' | 'bots'>()
+}: ReviewBotsActions & {
+  action: SettingsAction<'toggle' | 'comment' | 'bots'>
+  github: GitHubConnectionResponse
+}) {
+  const { act, errorAlert, pending } = action
   const [addDraft, setAddDraft] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
   const switchId = useId()
@@ -184,6 +190,19 @@ function ReviewBotsEditor({
               disabled={busy || !canAdd}
               onChange={(event) => {
                 setAddDraft(event.target.value)
+                setProblem(null)
+              }}
+              onPaste={(event) => {
+                const pasted = event.clipboardData.getData('text')
+                if (!/[\r\n]/.test(pasted)) return
+                event.preventDefault()
+                const input = event.currentTarget
+                setAddDraft(pasteReviewBotInput(
+                  addDraft,
+                  input.selectionStart ?? addDraft.length,
+                  input.selectionEnd ?? addDraft.length,
+                  pasted,
+                ))
                 setProblem(null)
               }}
               placeholder="greptile-apps[bot]"

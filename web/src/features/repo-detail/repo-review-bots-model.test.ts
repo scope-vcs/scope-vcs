@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  pasteReviewBotInput,
   reviewBotLogins,
   reviewBotsProblem,
   reviewBotsWithAdded,
@@ -18,6 +19,10 @@ test('review bot logins are separated by commas, spaces, or lines', () => {
     ['greptile-apps[bot]', 'chatgpt-codex-connector[bot]', 'octo-reviewer[bot]'],
   )
   assert.deepEqual(reviewBotLogins('  '), [])
+  assert.equal(
+    pasteReviewBotInput('a[bot] ', 7, 7, 'greptile-apps[bot]\r\nchatgpt-codex-connector[bot]'),
+    'a[bot] greptile-apps[bot] chatgpt-codex-connector[bot]',
+  )
 })
 
 test('the field names the entry the server would refuse', () => {

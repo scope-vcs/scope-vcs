@@ -35,7 +35,23 @@ export function RepoRequiredChecks({
   github: GitHubConnectionResponse
   save: (names: string[]) => Promise<GitHubConnectionResponse>
 }) {
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const summary = requiredChecksSummary(github.required_checks, checks)
+
+  async function saveRequirements(names: string[]) {
+    setError(null)
+    setPending(true)
+    try {
+      return await save(names)
+    } catch (cause) {
+      setError(resourceErrorMessage(cause, 'Try again.'))
+      return null
+    } finally {
+      setPending(false)
+    }
+  }
+
   return (
     <CiLedgerRow
       action={(
@@ -44,7 +60,14 @@ export function RepoRequiredChecks({
             <Button size="sm" type="button" variant="secondary">Edit</Button>
           </DialogTrigger>
           <DialogContent>
-            <RequiredChecksEditor checks={checks} save={save} saved={github.required_checks} />
+            <RequiredChecksEditor
+              checks={checks}
+              clearError={() => setError(null)}
+              error={error}
+              pending={pending}
+              save={saveRequirements}
+              saved={github.required_checks}
+            />
           </DialogContent>
         </Dialog>
       )}
@@ -73,20 +96,24 @@ export function RepoRequiredChecks({
 
 function RequiredChecksEditor({
   checks,
+  clearError,
+  error,
+  pending,
   save,
   saved,
 }: {
   checks: GitHubChecksResponse | null
-  save: (names: string[]) => Promise<GitHubConnectionResponse>
+  clearError: () => void
+  error: string | null
+  pending: boolean
+  save: (names: string[]) => Promise<GitHubConnectionResponse | null>
   saved: string[]
 }) {
   const [selection, setSelection] = useState<RequiredChecksSelection>({ source: saved, names: saved, conflict: false })
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<RequiredChecksFilter>('all')
   const [draft, setDraft] = useState('')
-  const [pending, setPending] = useState(false)
   const [justSaved, setJustSaved] = useState<string[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const followed = followSavedRequirements(selection, saved)
   if (followed !== selection) setSelection(followed)
   const dirty = !sameCheckNames(selection.names, selection.source)
@@ -96,22 +123,15 @@ function RequiredChecksEditor({
 
   function select(next: string[]) {
     setSelection((current) => ({ ...current, names: next }))
-    setError(null)
+    clearError()
     setJustSaved(null)
   }
 
   async function update() {
-    setError(null)
-    setPending(true)
-    try {
-      const result = await save(selection.names)
-      setSelection({ source: result.required_checks, names: result.required_checks, conflict: false })
-      setJustSaved(result.required_checks)
-    } catch (cause) {
-      setError(resourceErrorMessage(cause, 'Try again.'))
-    } finally {
-      setPending(false)
-    }
+    const result = await save(selection.names)
+    if (!result) return
+    setSelection({ source: result.required_checks, names: result.required_checks, conflict: false })
+    setJustSaved(result.required_checks)
   }
 
   return (
@@ -212,7 +232,7 @@ function RequiredChecksEditor({
           {' '}<button className="underline" disabled={pending} onClick={() => {
             setSelection({ source: saved, names: saved, conflict: false })
             setJustSaved(null)
-            setError(null)
+            clearError()
           }} type="button">Use saved requirements</button>
         </p>
       )}

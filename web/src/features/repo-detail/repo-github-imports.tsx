@@ -13,6 +13,7 @@ import { CiLedgerRow, CiPill } from './repo-ci-ledger'
 import { RepoGitHubIssueImport } from './repo-github-issue-import'
 import { githubImportsSummary } from './repo-github-imports-model'
 import { RepoGitHubRunImport } from './repo-github-run-import'
+import { useSettingsAction } from './use-settings-action'
 
 export function RepoGitHubImports({
   connected,
@@ -29,6 +30,8 @@ export function RepoGitHubImports({
   saveRunCount: (count: number) => Promise<unknown>
   views: Pick<RepoViews, 'definitions' | 'name'>
 }) {
+  const runAction = useSettingsAction<'save' | 'import'>()
+  const issueAction = useSettingsAction<'import'>()
   const summary = githubImportsSummary(github)
   const issueView = connected ? github.issue_import_default_view : null
   return (
@@ -47,6 +50,7 @@ export function RepoGitHubImports({
             </DialogHeader>
             <div className="divide-y divide-border">
               <RepoGitHubRunImport
+                action={runAction}
                 connected={connected}
                 github={github}
                 importNow={importRuns}
@@ -55,6 +59,7 @@ export function RepoGitHubImports({
               />
               {issueView && (
                 <RepoGitHubIssueImport
+                  action={issueAction}
                   defaultView={issueView}
                   importInto={importIssuesInto}
                   issueImport={github.issue_import}
