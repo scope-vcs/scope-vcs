@@ -123,7 +123,14 @@ const historyEvents = [
   { id: 'event-pushed', position: 2, actor: { id: 'author', handle: 'adamblumoff' }, kind: 'RevisionPushed', payload: { RevisionPushed: { old_head_oid: 'c'.repeat(40), new_head_oid: 'a'.repeat(40), note: 'Check access before reading rows' } }, created_at_unix: 1793955600 },
   { id: 'event-auto-merge', position: 3, actor: { id: 'maya', handle: 'maya-maintainer' }, kind: 'AutoMergeEnabled', payload: { AutoMergeEnabled: { intent_id: 'intent', revision_id: 'revision', head_oid: 'a'.repeat(40) } }, created_at_unix: 1793965200 },
 ] satisfies RequestEventResponse[]
-const history = { identity: 'header-history', version: '1', load: async () => ({ events: historyEvents, through_position: 3 }) }
+let failNextHistoryLoad = false
+const loadHistory = async () => {
+  if (failNextHistoryLoad) {
+    failNextHistoryLoad = false
+    throw new Error('History refresh failed.')
+  }
+  return { events: historyEvents, through_position: 3 }
+}
 const requestedActions: RequestActionCommand[] = []
 const actions = {
   error: null,
@@ -145,9 +152,14 @@ function App() {
   const [name, setName] = useState(request.name)
   const [stateName, setStateName] = useState<keyof typeof STATES>('findings')
   const [authorRecord, setAuthorRecord] = useState<RequestAuthorRecordResponse | null>(null)
+  const [historyVersion, setHistoryVersion] = useState(1)
+  const failNextHistoryRefresh = () => {
+    failNextHistoryLoad = true
+    setHistoryVersion((version) => version + 1)
+  }
   const shown: (typeof STATES)[keyof typeof STATES] & { links?: RequestLinksResponse } = STATES[stateName]
   const { ask, permissions } = shown.request
-  Object.assign(window, { setBranch: setName, setState: setStateName, setAuthorRecord, requestedActions })
+  Object.assign(window, { setBranch: setName, setState: setStateName, setAuthorRecord, failNextHistoryRefresh, requestedActions })
   return <main>
     <RequestDetailHeader
       checks={shown.checks} params={params}
@@ -159,7 +171,7 @@ function App() {
         closer: shown.request.closed_at_unix === null ? null : { id: 'maya', handle: 'maya-maintainer' },
         links: shown.links ?? NO_LINKS,
       } as RequestDetailResponse}
-      activity={permissions.can_view_activity ? <RequestActivityTimeline activity={history} params={requestParams} /> : null}
+      activity={permissions.can_view_activity ? <RequestActivityTimeline activity={{ identity: 'header-history', load: loadHistory, version: String(historyVersion) }} params={requestParams} /> : null}
       backLink={<a href="#requests">Requests</a>}
       stateActions={
         <RequestLifecycleActions actions={actions} autoMerge={{ ...autoMerge, status: { ...autoMerge.status, can_enable: shown.canEnable } }} request={shown.request} viewerId="viewer"

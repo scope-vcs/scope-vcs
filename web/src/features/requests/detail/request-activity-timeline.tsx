@@ -82,34 +82,41 @@ function RequestActivityTimelinePanel({
     )
   }
   const events = [...resource.value.events].reverse()
-  if (events.length === 0) {
-    return <p className="px-4 py-6 text-center text-xs text-muted-foreground">No activity yet.</p>
-  }
   return (
     <div className="text-xs leading-[1.45]">
-      <ol
-        aria-label="Request events, newest first"
-        className="max-h-[min(26rem,calc(100dvh-12rem))] overflow-y-auto px-3 py-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-        tabIndex={0}
-      >
-        {events.map((event, index) => {
-          const previous = events[index - 1]
-          const startsDay = !previous ||
-            unixCalendarDay(previous.created_at_unix, hydrated) !== unixCalendarDay(event.created_at_unix, hydrated)
-          return (
-            <li className="group pb-3 last:pb-0" key={event.id}>
-              {startsDay ? (
-                <p className="pb-2 pl-5 text-[11px] text-muted-foreground">{formatUnixDayLabel(event.created_at_unix, hydrated)}</p>
-              ) : null}
-              <div className="relative pl-5">
-                <span aria-hidden="true" className="absolute top-3 -bottom-3 left-1 w-px bg-border-strong group-last:hidden" />
-                <span aria-hidden="true" className={cn('absolute top-1 left-0 size-[9px] rounded-full border-[1.5px]', eventDotClass(event.kind))} />
-                <TimelineEvent event={event} onNavigate={onNavigate} params={params} />
-              </div>
-            </li>
-          )
-        })}
-      </ol>
+      {resource.error ? (
+        <div className="flex items-center gap-3 border-b border-border px-3 py-2 text-danger-strong" role="alert">
+          <span className="min-w-0 flex-1">{resource.error}</span>
+          <Button onClick={resource.retry} size="sm" variant="secondary">Retry</Button>
+        </div>
+      ) : null}
+      {events.length === 0 ? (
+        <p className="px-4 py-6 text-center text-muted-foreground">No activity yet.</p>
+      ) : (
+        <ol
+          aria-label="Request events, newest first"
+          className="max-h-[min(26rem,calc(100dvh-12rem))] overflow-y-auto px-3 py-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          tabIndex={0}
+        >
+          {events.map((event, index) => {
+            const previous = events[index - 1]
+            const startsDay = !previous ||
+              unixCalendarDay(previous.created_at_unix, hydrated) !== unixCalendarDay(event.created_at_unix, hydrated)
+            return (
+              <li className="group pb-3 last:pb-0" key={event.id}>
+                {startsDay ? (
+                  <p className="pb-2 pl-5 text-[11px] text-muted-foreground">{formatUnixDayLabel(event.created_at_unix, hydrated)}</p>
+                ) : null}
+                <div className="relative pl-5">
+                  <span aria-hidden="true" className="absolute top-3 -bottom-3 left-1 w-px bg-border-strong group-last:hidden" />
+                  <span aria-hidden="true" className={cn('absolute top-1 left-0 size-[9px] rounded-full border-[1.5px]', eventDotClass(event.kind))} />
+                  <TimelineEvent event={event} onNavigate={onNavigate} params={params} />
+                </div>
+              </li>
+            )
+          })}
+        </ol>
+      )}
       {resource.value.events.length === REQUEST_ACTIVITY_PAGE_SIZE ? (
         <p className="border-t border-border px-3 py-2 text-muted-foreground">
           Showing the latest {REQUEST_ACTIVITY_PAGE_SIZE} events.
