@@ -277,7 +277,7 @@ impl RequestTransaction {
         &self,
         mutation: &RequestTimelineMutation,
         parent: Option<&Request>,
-        landed_parent_children: &[super::RequestStackChildFacts],
+        landed_parent: Option<&super::RequestStackChildFacts>,
         stack_children: &[super::RequestStackChildFacts],
         now_unix: u64,
     ) -> Result<Request, PostgresError> {
@@ -294,11 +294,14 @@ impl RequestTransaction {
                     super::request_checks::clear_current_evaluation(&self.tx, &request.id).await?;
                 }
                 ReopenedRequestEffect::MoveOntoMainAfterLandedParent => {
-                    if let Some(parent) = reopened_onto_landed_parent(&request, parent) {
-                        super::request_stack::retarget_children(
+                    if let (Some(parent), Some(fact)) =
+                        (reopened_onto_landed_parent(&request, parent), landed_parent)
+                    {
+                        super::request_stack::retarget_child(
                             &self.tx,
                             parent,
-                            landed_parent_children,
+                            request.clone(),
+                            fact,
                             now_unix,
                         )
                         .await?;

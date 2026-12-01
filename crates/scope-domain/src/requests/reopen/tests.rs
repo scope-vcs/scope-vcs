@@ -1,9 +1,9 @@
 use super::*;
 use crate::error::DomainErrorKind;
 use crate::repository::access::{RepositoryAccess, RepositoryActor};
-use crate::requests::fixtures::{access, asked_request, open_request};
+use crate::requests::fixtures::{access, asked_request, author_actor, open_request, owner_actor};
 use crate::requests::{
-    PUBLIC_WORKING_REQUEST_LIMIT, RequestActorRole, RequestBase, RequestCloseReason,
+    PUBLIC_WORKING_REQUEST_LIMIT, RequestActor, RequestActorRole, RequestBase, RequestCloseReason,
     RequestLifecycle, RequestStackStatus, RequestViewer, StoredRequest, request_policy,
 };
 use crate::views::{ViewId, Views};
@@ -47,13 +47,20 @@ fn readable(request: &Request) -> ReopenRequestFacts {
     }
 }
 
-fn reopen_input(actor: &str, actor_is_maintainer: bool) -> ReopenRequestInput {
+fn reopen_input(actor: &str) -> ReopenRequestInput {
     ReopenRequestInput {
         request_id: "request_1".to_string(),
         actor_user_id: actor.to_string(),
-        actor_is_maintainer,
         event_id: "event_reopened".to_string(),
         now_unix: 40,
+    }
+}
+
+fn acting(maintainer: bool) -> RequestActor<'static> {
+    if maintainer {
+        owner_actor()
+    } else {
+        author_actor()
     }
 }
 
@@ -108,7 +115,13 @@ fn reopen_permission_and_mutation_agree_for_closers_and_states() {
         .permissions
         .can_reopen;
         let facts = readable(&request);
-        let result = reopen_request(request, None, facts, reopen_input(actor, maintainer));
+        let result = reopen_request(
+            request,
+            acting(maintainer),
+            None,
+            facts,
+            reopen_input(actor),
+        );
         assert_eq!(can_reopen, refusal.is_none(), "{actor} {refusal:?}");
         match refusal {
             None => assert!(result.is_ok(), "{actor}"),
@@ -177,7 +190,13 @@ fn reopen_refusals_follow_the_working_limit_the_head_and_the_event_id() {
         ),
     ] {
         match (
-            reopen_request(closed.clone(), None, facts, reopen_input(actor, maintainer)),
+            reopen_request(
+                closed.clone(),
+                acting(maintainer),
+                None,
+                facts,
+                reopen_input(actor),
+            ),
             refusal,
         ) {
             (Ok(_), None) => {}
@@ -202,9 +221,10 @@ fn reopening_clears_the_close_and_records_the_head_it_returns_to() {
     ] {
         let RequestTimelineMutation { request, event } = reopen_request(
             closed.clone(),
+            acting(true),
             None,
             readable(&closed),
-            reopen_input("maintainer", true),
+            reopen_input("maintainer"),
         )
         .unwrap();
         assert_eq!(request.state(), state);
@@ -266,8 +286,13 @@ fn a_reopened_child_restacks_on_its_parent_as_it_is_now() {
         ),
         (
             &merged_parent,
-            readable(&closed_child),
-            Ok(RequestStackStatus::ParentClosed),
+            pin(&merged_parent, true),
+            Ok(RequestStackStatus::WaitingForParent),
+        ),
+        (
+            &merged_parent,
+            pin(&merged_parent, false),
+            Ok(RequestStackStatus::ParentRewritten),
         ),
         (
             &open_parent,
@@ -297,9 +322,10 @@ fn a_reopened_child_restacks_on_its_parent_as_it_is_now() {
     ] {
         let reopened = reopen_request(
             closed_child.clone(),
+            acting(true),
             Some(parent),
             facts,
-            reopen_input("maintainer", true),
+            reopen_input("maintainer"),
         );
         assert_eq!(
             reopened

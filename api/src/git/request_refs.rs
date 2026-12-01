@@ -47,7 +47,8 @@ pub(crate) use pool::{
     PoolInstall, PoolRepos, RequestObjectRepos, install_missing_request_packs, packs_to_catch_up,
 };
 pub(crate) use revision::{
-    MISSING_REVISION_OBJECTS, sweep_revision_jobs, with_request_revision_store_repo,
+    MISSING_REVISION_OBJECTS, head_content_readable, sweep_revision_jobs,
+    with_request_head_store_repo, with_request_revision_store_repo,
 };
 pub(crate) use seeding::{
     DeferredRequestObjects, attach_request_refs_from_pool, attach_view_request_refs_from_pool,

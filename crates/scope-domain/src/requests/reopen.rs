@@ -1,5 +1,5 @@
 use super::{
-    Request, RequestBase, RequestEvent, RequestEventKind, RequestEventPayload,
+    Request, RequestActor, RequestBase, RequestEvent, RequestEventKind, RequestEventPayload,
     RequestParentGitFacts, RequestStackStatus, RequestState, RequestTimelineMutation,
     advance_request_activity, ensure_event_id_available, ensure_request_matches,
     lifecycle::ensure_below_public_working_request_limit, refresh_request_stack, validate_required,
@@ -26,7 +26,6 @@ pub struct ReopenParentPin {
 pub struct ReopenRequestInput {
     pub request_id: String,
     pub actor_user_id: String,
-    pub actor_is_maintainer: bool,
     pub event_id: String,
     pub now_unix: u64,
 }
@@ -36,6 +35,7 @@ const UNREADABLE_REOPEN_HEAD_MESSAGE: &str =
 
 pub fn reopen_request(
     mut request: Request,
+    actor: RequestActor<'_>,
     parent: Option<&Request>,
     facts: ReopenRequestFacts,
     input: ReopenRequestInput,
@@ -44,7 +44,11 @@ pub fn reopen_request(
     validate_required("actor user id", &input.actor_user_id)?;
     validate_required("event id", &input.event_id)?;
     ensure_request_matches(&request, &input.request_id)?;
-    ensure_request_reopen_allowed(&request, &input.actor_user_id, input.actor_is_maintainer)?;
+    if !actor.policy(&request, &input.actor_user_id).exact_visible {
+        return Err(DomainError::not_found("request not found"));
+    }
+    let actor_is_maintainer = actor.access.is_maintainer();
+    ensure_request_reopen_allowed(&request, &input.actor_user_id, actor_is_maintainer)?;
     if request.head_oid != facts.expected_head_oid
         || request.base_version != facts.expected_base_version
     {
@@ -53,7 +57,7 @@ pub fn reopen_request(
         ));
     }
     ensure_event_id_available(facts.event_id_exists)?;
-    if !input.actor_is_maintainer {
+    if !actor_is_maintainer {
         ensure_below_public_working_request_limit(facts.public_working_request_count)?;
     }
     if !facts.head_readable {
@@ -87,9 +91,7 @@ fn restack_on_parent(
     parent_pin: Option<ReopenParentPin>,
     now_unix: u64,
 ) -> Result<Request, DomainError> {
-    if matches!(request.base, RequestBase::Main { .. })
-        || reopened_onto_landed_parent(&request, parent).is_some()
-    {
+    if matches!(request.base, RequestBase::Main { .. }) {
         return Ok(request);
     }
     let parent = parent.ok_or_else(|| DomainError::conflict("request parent is unavailable"))?;

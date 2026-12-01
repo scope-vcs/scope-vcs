@@ -2,8 +2,8 @@ use crate::after_commit::AfterCommit;
 use crate::{
     error::ApiError,
     git::request_refs::{
-        MISSING_REVISION_OBJECTS, create_request_receive_pack_staging_repo,
-        with_request_revision_store_repo,
+        MISSING_REVISION_OBJECTS, create_request_receive_pack_staging_repo, head_content_readable,
+        with_request_head_store_repo,
     },
     persistence::unix_now,
     persistence_ids::generate_prefixed_id,
@@ -76,7 +76,7 @@ pub(crate) async fn reopen_request(
 struct HeadGitFacts {
     head_readable: bool,
     parent_pin: Option<ReopenParentPin>,
-    landed_parent_children: Vec<RequestStackChildFacts>,
+    landed_parent: Option<RequestStackChildFacts>,
     stack_children: Vec<RequestStackChildFacts>,
 }
 
@@ -85,7 +85,7 @@ impl HeadGitFacts {
         Self {
             head_readable,
             parent_pin: None,
-            landed_parent_children: Vec::new(),
+            landed_parent: None,
             stack_children: Vec::new(),
         }
     }
@@ -118,12 +118,15 @@ async fn head_git_facts(
             .is_empty();
     let staging_state = state.clone();
     let staging_incarnation = incarnation.clone();
-    let staging = with_request_revision_store_repo(
+    let probe = with_request_head_store_repo(
         state,
         incarnation,
         request,
         &revision,
-        move |raw_repo, _| {
+        move |raw_repo, revision| {
+            if !head_content_readable(raw_repo, &revision.new_head_oid)? {
+                return Ok(None);
+            }
             needs_staging
                 .then(|| {
                     create_request_receive_pack_staging_repo(
@@ -133,11 +136,13 @@ async fn head_git_facts(
                     )
                 })
                 .transpose()
+                .map(Some)
         },
     )
     .await;
-    let staging = match staging {
-        Ok(staging) => staging,
+    let staging = match probe {
+        Ok(Some(staging)) => staging,
+        Ok(None) => return Ok(HeadGitFacts::unstacked(false)),
         Err(error) if error.operator_diagnostic() == MISSING_REVISION_OBJECTS => {
             return Ok(HeadGitFacts::unstacked(false));
         }
@@ -158,20 +163,20 @@ async fn stack_git_facts(
     parent: Option<&Request>,
     staging: &Path,
 ) -> Result<HeadGitFacts, ApiError> {
-    let landed_parent_children = match reopened_onto_landed_parent(request, parent) {
+    let landed_parent = match reopened_onto_landed_parent(request, parent) {
         Some(parent) => {
-            let mut children = state
-                .metadata
-                .requests()
-                .request_stack_children(&parent.id)
-                .await?;
-            children.push(request.clone());
-            landed_parent_stack_facts(state, incarnation, parent, children).await?
+            landed_parent_stack_facts(state, incarnation, parent, vec![request.clone()])
+                .await?
+                .pop()
         }
-        None => Vec::new(),
+        None => None,
     };
-    let parent_pin = match parent.filter(|parent| parent.state() == RequestState::Open) {
-        Some(parent) => {
+    let parent_pin = match (parent, &landed_parent) {
+        (_, Some(landed)) => Some(ReopenParentPin {
+            parent_head_oid: landed.parent_head_oid.clone(),
+            parent_contains_pin: landed.parent_contains_pin,
+        }),
+        (Some(parent), None) if parent.state() == RequestState::Open => {
             let revision = state
                 .metadata
                 .requests()
@@ -194,12 +199,12 @@ async fn stack_git_facts(
                 .await?,
             })
         }
-        None => None,
+        (_, None) => None,
     };
     Ok(HeadGitFacts {
         head_readable: true,
         parent_pin,
-        landed_parent_children,
+        landed_parent,
         stack_children: request_stack_child_publication_facts(
             state,
             incarnation,
@@ -228,13 +233,6 @@ async fn persist_reopen(
     let tx = store
         .begin_request_with_stack(&command.request_id, &command.actor_user_id)
         .await?;
-    if !tx
-        .actor()
-        .policy(tx.request(), &command.actor_user_id)
-        .exact_visible
-    {
-        return Err(PostgresError::not_found("request not found"));
-    }
     let facts = ReopenRequestFacts {
         event_id_exists: tx.event_id_exists(&command.event_id).await?,
         public_working_request_count: tx.public_working_request_count().await?,
@@ -246,12 +244,12 @@ async fn persist_reopen(
     let parent = tx.stack_parent().await?;
     let mut mutation = reopen(
         tx.request().clone(),
+        tx.actor(),
         parent.as_ref(),
         facts,
         ReopenRequestInput {
             request_id: command.request_id,
             actor_user_id: command.actor_user_id,
-            actor_is_maintainer: tx.repository().access.is_maintainer(),
             event_id: command.event_id,
             now_unix: command.now_unix,
         },
@@ -260,7 +258,7 @@ async fn persist_reopen(
         .save_reopen(
             &mutation,
             parent.as_ref(),
-            &command.git.landed_parent_children,
+            command.git.landed_parent.as_ref(),
             &command.git.stack_children,
             command.now_unix,
         )
