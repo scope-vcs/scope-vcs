@@ -39,7 +39,7 @@ smoke() {
   local smoke_repo="${SCOPE_SMOKE_REPO:-}"
   if [[ -z "$smoke_repo" ]]; then
     local handle
-    handle="$(read_dotenv_value "$ROOT/.env.local" "SCOPE_DEV_USER_HANDLE")"
+    handle="$(read_dotenv_value "$(dotenv_path "$ROOT" .env.local)" "SCOPE_DEV_USER_HANDLE")"
     if [[ -n "$handle" ]]; then
       smoke_repo="$handle/public-demo"
     fi

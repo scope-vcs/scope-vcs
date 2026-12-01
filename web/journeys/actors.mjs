@@ -30,7 +30,7 @@ function required(name) {
 }
 
 export async function provisionClerkUsers() {
-  process.loadEnvFile('.env.local')
+  if (!process.env.CLERK_SECRET_KEY || !process.env.VITE_CLERK_PUBLISHABLE_KEY) process.loadEnvFile('.env.local')
   const secretKey = process.env.CLERK_SECRET_KEY
   if (!secretKey?.startsWith('sk_test_')) {
     throw new Error('setup: CLERK_SECRET_KEY must be a Clerk development secret key (sk_test_*)')

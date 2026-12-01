@@ -24,3 +24,12 @@ read_dotenv_value() {
     }
   ' "$path"
 }
+
+dotenv_path() {
+  local path="$1/$2" common
+  if [[ ! -f "$path" ]] && common="$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" &&
+    [[ -f "$(dirname "$common")/$2" ]]; then
+    path="$(dirname "$common")/$2"
+  fi
+  printf '%s\n' "$path"
+}

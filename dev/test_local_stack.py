@@ -299,5 +299,44 @@ class LocalStackClaimTests(unittest.TestCase):
         self.assertFalse((third / ".tmp/local-dev/slot").exists())
 
 
+class DotenvPathTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="scope-dotenv-")
+        self.addCleanup(temp.cleanup)
+        self.primary = Path(temp.name).resolve() / "primary"
+        self.linked = Path(temp.name).resolve() / "linked"
+        self.primary.mkdir()
+        self.git("init", "--quiet")
+        self.git("commit", "--quiet", "--allow-empty", "--message", "base")
+        self.git("worktree", "add", "--quiet", "--detach", str(self.linked))
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.primary), "-c", "user.name=Scope", "-c", "user.email=scope@example.com",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    def dotenv_path(self, relative):
+        return subprocess.run(["bash", "-c", 'source "$1"; dotenv_path "$2" "$3"', "dotenv",
+                               str(ROOT / "dev/dotenv.sh"), str(self.linked), relative],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def write(self, root, relative):
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text("CLERK_SECRET_KEY=sk_test_scope\n")
+
+    def test_a_linked_worktree_falls_back_to_the_primary_checkouts_file(self):
+        self.write(self.primary, "web/.env.local")
+
+        self.assertEqual(self.dotenv_path("web/.env.local"), f"{self.primary}/web/.env.local")
+
+    def test_a_linked_worktree_prefers_its_own_file(self):
+        self.write(self.primary, ".env.local")
+        self.write(self.linked, ".env.local")
+
+        self.assertEqual(self.dotenv_path(".env.local"), f"{self.linked}/.env.local")
+
+    def test_a_missing_file_keeps_the_worktree_path(self):
+        self.assertEqual(self.dotenv_path(".env.local"), f"{self.linked}/.env.local")
+
+
 if __name__ == "__main__":
     unittest.main()
