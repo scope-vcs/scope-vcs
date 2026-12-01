@@ -184,7 +184,7 @@ function RequiredChecksEditor({
                       : selection.names.filter((existing) => existing !== row.name))}
                     type="checkbox"
                   />
-                  <span className="min-w-32 flex-1 break-words font-mono text-[13px] [overflow-wrap:anywhere]">{row.name}</span>
+                  <span className="min-w-32 flex-1 break-words font-mono text-xs [overflow-wrap:anywhere]">{row.name}</span>
                   {row.status && (
                     <span className={row.status.tone === 'warning' ? 'text-xs text-warning-strong' : 'text-xs text-muted-foreground'}>
                       {row.status.text}
@@ -214,7 +214,7 @@ function RequiredChecksEditor({
         >
           <Input
             aria-label="Exact result name"
-            className="h-8 min-w-0 font-mono text-[13px] md:text-[13px]"
+            className="h-8 min-w-0 font-mono"
             disabled={pending}
             onChange={(event) => setDraft(event.target.value)}
             placeholder="Exact result name, like ci / test"

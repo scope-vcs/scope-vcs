@@ -33,7 +33,7 @@ export function CiLedgerNote({
   return (
     <p
       className={cn(
-        'col-span-full break-words text-[13px] sm:col-start-2 leading-5 [overflow-wrap:anywhere]',
+        'col-span-full break-words text-xs sm:col-start-2 leading-5 [overflow-wrap:anywhere]',
         tone === 'danger' ? 'text-danger-strong' : 'text-muted-foreground',
         className,
       )}

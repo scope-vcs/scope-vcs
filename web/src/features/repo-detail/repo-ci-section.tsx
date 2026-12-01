@@ -97,7 +97,7 @@ function RepoCiSettings({
     </Button>
   )
   const repositoryLink = (name: string, url: string) => (
-    <a className="min-w-0 truncate font-semibold text-foreground underline-offset-4 hover:underline" href={url} rel="noreferrer" target="_blank">
+    <a className="min-w-0 truncate font-medium text-foreground underline-offset-4 hover:underline" href={url} rel="noreferrer" target="_blank">
       {name}
     </a>
   )
@@ -152,7 +152,7 @@ function RepoCiSettings({
             {visibility?.kind === 'public' && (
               <Badge title="Everything Scope pushes here is public." variant="neutral">Public</Badge>
             )}
-            {view.handle && <span className="text-[13px] text-muted-foreground" title={view.detail}>@{view.handle}</span>}
+            {view.handle && <span className="text-muted-foreground" title={view.detail}>@{view.handle}</span>}
           </CiHeader>
         )}
 
@@ -161,13 +161,13 @@ function RepoCiSettings({
             <span className="sr-only">Disconnected from</span>
             {repositoryLink(view.name, view.url)}
             <Badge variant="warning">Disconnected</Badge>
-            <span className="basis-full text-[13px] leading-5 text-muted-foreground">{view.reason}</span>
+            <span className="basis-full leading-5 text-muted-foreground">{view.reason}</span>
           </CiHeader>
         )}
 
         {visibility?.kind === 'unconfirmed' && (
           <CiStrip className="rounded-lg border border-warning-border bg-warning-soft px-3.5 py-2.5">
-            <p className="min-w-0 flex-1 text-[13px] leading-5 text-warning-strong" role="note">
+            <p className="min-w-0 flex-1 leading-5 text-warning-strong" role="note">
               This GitHub repository became public, so Scope stopped sending {githubWithheldRequestsText(views)} there.
               {visibility.canConfirm
                 ? ' Allowing them makes their changes and the files they show public on GitHub.'

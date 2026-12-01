@@ -33,7 +33,7 @@ export function RepoGitHubMainPublication({
       label="Publish main"
       value={(
         <span aria-live="polite" className="flex min-w-0 items-center gap-2">
-          {summary.commit && <span className="font-mono text-[12.5px] text-foreground">{summary.commit}</span>}
+          {summary.commit && <span className="font-mono text-xs text-foreground">{summary.commit}</span>}
           <span className={summary.failed ? 'text-danger-strong' : undefined}>{summary.text}</span>
         </span>
       )}

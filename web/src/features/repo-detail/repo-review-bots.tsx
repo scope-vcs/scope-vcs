@@ -145,7 +145,7 @@ function ReviewBotsEditor({
             <ul aria-labelledby={`${addId}-listed`} className="divide-y divide-border rounded-lg border border-border bg-background">
               {bots.map((bot) => (
                 <li className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 pr-1.5 pl-3" key={bot.login}>
-                  <span className="min-w-0 flex-1 break-words font-mono text-[13px] leading-5 [overflow-wrap:anywhere]">{bot.login}</span>
+                  <span className="min-w-0 flex-1 break-words font-mono text-xs leading-5 [overflow-wrap:anywhere]">{bot.login}</span>
                   <label className="flex min-h-8 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                     <input
                       aria-label={`Require ${bot.login}`}
@@ -186,7 +186,7 @@ function ReviewBotsEditor({
               aria-describedby={problem ? problemId : undefined}
               aria-invalid={problem ? true : undefined}
               aria-label="Add review bots"
-              className="h-8 min-w-0 font-mono text-[13px] md:text-[13px]"
+              className="h-8 min-w-0 font-mono"
               disabled={busy || !canAdd}
               onChange={(event) => {
                 setAddDraft(event.target.value)
@@ -231,7 +231,7 @@ function ReviewBotsEditor({
               {github.unlisted_review_bots.map((bot) => (
                 <li className="flex items-center gap-3 py-1.5 pr-1.5 pl-3" key={bot.login}>
                   <div className="min-w-0 flex-1">
-                    <p className="break-words font-mono text-[13px] leading-5 [overflow-wrap:anywhere]">{bot.login}</p>
+                    <p className="break-words font-mono text-xs leading-5 [overflow-wrap:anywhere]">{bot.login}</p>
                     <p className="text-xs leading-5 text-muted-foreground">
                       {skippedReviewsText(bot)}, most recently <RelativeTimestamp value={bot.last_skipped_at_unix} />
                     </p>

@@ -202,10 +202,10 @@ function WorkflowRow({
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-t border-border/70 py-1.5 first:border-t-0 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
       <span className="col-start-1 row-start-1 flex min-w-0 items-center gap-2">
         {showVerdict && <Icon aria-label={title} className={`size-3.5 shrink-0 ${tone}`} role="img" />}
-        <span className="font-mono text-[13px] leading-5 [overflow-wrap:anywhere]" title={workflow.path}>{fileName}</span>
+        <span className="font-mono text-xs leading-5 [overflow-wrap:anywhere]" title={workflow.path}>{fileName}</span>
         {workflow.name !== fileName && <span className="truncate leading-5 text-muted-foreground">{workflow.name}</span>}
       </span>
-      <span className="col-span-full row-start-2 text-[13px] leading-5 text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1">
+      <span className="col-span-full row-start-2 text-xs leading-5 text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1">
         {workflow.triggers.join(', ')}
       </span>
       <a
@@ -218,7 +218,7 @@ function WorkflowRow({
         <ExternalLink aria-hidden="true" className="size-3.5" />
       </a>
       {showVerdict && workflow.runs.reason && (
-        <span className={`col-span-full text-[13px] leading-5 [overflow-wrap:anywhere] ${workflow.runs.verdict === 'no' ? 'text-warning-strong' : 'text-muted-foreground'}`}>
+        <span className={`col-span-full text-xs leading-5 [overflow-wrap:anywhere] ${workflow.runs.verdict === 'no' ? 'text-warning-strong' : 'text-muted-foreground'}`}>
           {workflow.runs.reason}
         </span>
       )}
