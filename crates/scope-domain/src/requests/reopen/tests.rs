@@ -268,7 +268,6 @@ fn stack() -> (Request, Request) {
 fn a_reopened_child_restacks_on_its_parent_as_it_is_now() {
     let (open_parent, closed_child) = stack();
     let closed_parent = closed_by(&open_parent, "maintainer");
-    let merged_parent = merged(&open_parent);
     let mut moved_parent = open_parent.clone();
     moved_parent.head_oid = "c".repeat(40);
     let pin = |parent: &Request, parent_contains_pin| ReopenRequestFacts {
@@ -285,33 +284,18 @@ fn a_reopened_child_restacks_on_its_parent_as_it_is_now() {
             Ok(RequestStackStatus::ParentClosed),
         ),
         (
-            &merged_parent,
-            pin(&merged_parent, true),
-            Ok(RequestStackStatus::WaitingForParent),
-        ),
-        (
-            &merged_parent,
-            pin(&merged_parent, false),
-            Ok(RequestStackStatus::ParentRewritten),
-        ),
-        (
             &open_parent,
             pin(&open_parent, true),
             Ok(RequestStackStatus::WaitingForParent),
         ),
         (
-            &moved_parent,
-            pin(&moved_parent, true),
-            Ok(RequestStackStatus::ParentExtended),
-        ),
-        (
-            &moved_parent,
-            pin(&moved_parent, false),
+            &open_parent,
+            pin(&open_parent, false),
             Ok(RequestStackStatus::ParentRewritten),
         ),
         (
-            &moved_parent,
-            pin(&open_parent, true),
+            &open_parent,
+            pin(&moved_parent, true),
             Err("request parent changed while reopening; retry"),
         ),
         (

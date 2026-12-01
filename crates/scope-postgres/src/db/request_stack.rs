@@ -416,7 +416,7 @@ pub(super) async fn retarget_child(
     child: Request,
     fact: &RequestStackChildFacts,
     now_unix: u64,
-) -> Result<(), PostgresError> {
+) -> Result<Request, PostgresError> {
     if fact.head_oid != child.head_oid || fact.base_version != child.base_version {
         return Err(PostgresError::conflict(
             "request child changed during preparation",
@@ -428,7 +428,7 @@ pub(super) async fn retarget_child(
         ));
     }
     if !fact.parent_contains_pin {
-        return Ok(());
+        return Ok(child);
     }
     if !child.view.is_private() {
         let repo = super::request_access::repo_by_id(
@@ -489,7 +489,7 @@ pub(super) async fn retarget_child(
         "UPDATE scope_request_auto_merge_intents SET next_attempt_at_unix = $2 WHERE request_id = $1 AND status = 'Active'",
         [request.id.clone().into(), super::integer_columns::u64_to_i64(now_unix, "auto-merge wake time")?.into()])).await.map_err(PostgresError::internal)?;
     refresh_descendants(tx, &request, now_unix).await?;
-    Ok(())
+    Ok(request)
 }
 
 #[cfg(test)]

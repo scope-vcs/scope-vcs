@@ -323,29 +323,23 @@ async fn a_child_reopened_after_its_parent_landed_moves_onto_main() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_request_whose_head_content_is_gone_is_not_reopened() {
-    let fixture = PrivateStackFixture::create("private-stack-reopen-missing-content").await;
+async fn a_request_whose_head_objects_are_gone_is_not_reopened() {
+    let fixture = PrivateStackFixture::create("private-stack-reopen-missing-objects").await;
     close_request(&fixture, &fixture.child_id).await;
-    let blob = String::from_utf8(
-        std::process::Command::new("git")
-            .args(["rev-parse", &format!("{}:child.txt", fixture.child_head)])
-            .current_dir(&fixture.source)
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .trim()
-    .to_string();
-    for root in [
-        fixture.state.data_dir.as_path(),
-        fixture.state.repository_engine.cache_root(),
-    ] {
-        purge_object(root, &blob);
-    }
+    fixture
+        .state
+        .metadata
+        .admin()
+        .execute_for_tests(&format!(
+            "DELETE FROM scope_git_pool_packs WHERE request_id = '{}'",
+            fixture.child_id
+        ))
+        .await
+        .unwrap();
+    let replica = fixture.state.replica_for_tests();
 
     let refused = api_request(
-        router(fixture.state.clone()),
+        router(replica.clone()),
         "POST",
         &format!("/v1/repos/owner/repo/requests/{}/reopen", fixture.child_id),
         Some(&bearer_header()),
@@ -360,66 +354,9 @@ async fn a_request_whose_head_content_is_gone_is_not_reopened() {
             .contains("start a new request")
     );
     assert_eq!(
-        stack_request(&fixture.state, &fixture.child_id)
-            .await
-            .state(),
+        stack_request(&replica, &fixture.child_id).await.state(),
         scope_domain::requests::RequestState::Closed
     );
-}
-
-fn purge_object(root: &std::path::Path, oid: &str) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        if path.file_name().is_some_and(|name| name == "objects") && path.join("pack").is_dir() {
-            purge_object_from_store(&path, oid);
-        } else {
-            purge_object(&path, oid);
-        }
-    }
-}
-
-fn purge_object_from_store(objects: &std::path::Path, oid: &str) {
-    let git_dir = objects.parent().unwrap();
-    for entry in fs::read_dir(objects.join("pack")).unwrap().flatten() {
-        let index = entry.path();
-        if index.extension().is_none_or(|extension| extension != "idx") {
-            continue;
-        }
-        let listed = std::process::Command::new("git")
-            .arg("show-index")
-            .stdin(fs::File::open(&index).unwrap())
-            .output()
-            .unwrap();
-        if !String::from_utf8_lossy(&listed.stdout).contains(oid) {
-            continue;
-        }
-        let pack = index.with_extension("pack");
-        let held = tempfile::tempdir().unwrap();
-        let moved = held.path().join("held.pack");
-        fs::rename(&pack, &moved).unwrap();
-        fs::remove_file(&index).unwrap();
-        let unpacked = std::process::Command::new("git")
-            .args([
-                "--git-dir",
-                git_dir.to_str().unwrap(),
-                "unpack-objects",
-                "-q",
-            ])
-            .stdin(fs::File::open(&moved).unwrap())
-            .status()
-            .unwrap();
-        assert!(unpacked.success());
-    }
-    let loose = objects.join(&oid[..2]).join(&oid[2..]);
-    if loose.exists() {
-        fs::remove_file(loose).unwrap();
-    }
 }
 
 async fn close_request(fixture: &PrivateStackFixture, request_id: &str) {

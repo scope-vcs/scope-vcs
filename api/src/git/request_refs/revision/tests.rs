@@ -256,3 +256,18 @@ async fn full_view_revision_job_cannot_borrow_authored_shelf_objects() {
     assert!(readable);
     assert!(!leaked, "full-view shared job reached an author's draft");
 }
+
+#[test]
+fn head_content_needs_every_object_of_the_head_tree() {
+    let (source, revision) = fixture();
+    assert!(head_content_readable(source.path(), &revision.new_head_oid).unwrap());
+    let blob = source.oid(&format!("{}:file.txt", revision.new_head_oid));
+    fs::remove_file(
+        source
+            .join(".git/objects")
+            .join(&blob[..2])
+            .join(&blob[2..]),
+    )
+    .unwrap();
+    assert!(!head_content_readable(source.path(), &revision.new_head_oid).unwrap());
+}

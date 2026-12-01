@@ -1,6 +1,6 @@
 use super::{
-    actor_request, current_main_oid_for_context, current_main_oid_for_view, read_policy,
-    request_viewer, summary::request_response_for_viewer, visible_request,
+    actor_request, current_main_oid_for_view, read_policy, summary::request_mutation_response,
+    visible_request,
 };
 use crate::{
     auth::scope::require_scope_user, error::ApiError, persistence::unix_now, state::AppState,
@@ -12,12 +12,9 @@ use axum::{
     http::HeaderMap,
 };
 use scope_api_contract::{AttachRequestChangeRequest, RequestMutationResponse};
-use scope_domain::{
-    repository::access::RepositoryAccessContext,
-    requests::{
-        AttachRequestChangeInput, RequestReference, RequestTimelineMutation, RequestWorkInput,
-        ensure_named_requests_within_limit,
-    },
+use scope_domain::requests::{
+    AttachRequestChangeInput, RequestReference, RequestWorkInput,
+    ensure_named_requests_within_limit,
 };
 
 pub(crate) async fn start_request_work(
@@ -38,7 +35,7 @@ pub(crate) async fn start_request_work(
         },
     )
     .await?;
-    work_response(&state, &repo, &user.id, mutation).await
+    request_mutation_response(&state, &repo, &user.id, mutation.request).await
 }
 
 pub(crate) async fn release_request_work(
@@ -59,7 +56,7 @@ pub(crate) async fn release_request_work(
         },
     )
     .await?;
-    work_response(&state, &repo, &user.id, mutation).await
+    request_mutation_response(&state, &repo, &user.id, mutation.request).await
 }
 
 pub(crate) async fn attach_request_change(
@@ -92,7 +89,7 @@ pub(crate) async fn attach_request_change(
         },
     )
     .await?;
-    work_response(&state, &repo.context, &user.id, mutation).await
+    request_mutation_response(&state, &repo.context, &user.id, mutation.request).await
 }
 
 pub(super) async fn referenced_request_id(
@@ -122,30 +119,4 @@ pub(crate) async fn referenced_request_ids(
         request_ids.push(referenced_request_id(state, repo_id, reference).await?);
     }
     Ok(request_ids)
-}
-
-async fn work_response(
-    state: &AppState,
-    repo: &RepositoryAccessContext,
-    viewer_user_id: &str,
-    mutation: RequestTimelineMutation,
-) -> Result<Json<RequestMutationResponse>, ApiError> {
-    let current_main_oid = current_main_oid_for_context(state, repo).await?;
-    let viewer = request_viewer(
-        state,
-        &mutation.request.id,
-        repo.access.clone(),
-        Some(viewer_user_id),
-    )
-    .await?;
-    let request = request_response_for_viewer(
-        state,
-        mutation.request,
-        viewer,
-        &repo.views,
-        current_main_oid,
-        repo.record.lifecycle_state,
-    )
-    .await?;
-    Ok(Json(RequestMutationResponse { request }))
 }

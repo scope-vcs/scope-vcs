@@ -155,13 +155,21 @@ impl RequestTransaction {
         now_unix: u64,
     ) -> Result<(), PostgresError> {
         persist_lifecycle_mutation(&self.tx, &mutation.request, &mutation.events).await?;
-        if let Some(pushed_head) = latest_github_push(&self.tx, &mutation.request.id)
+        self.queue_carrier_for_delivered_head(&mutation.request.id, now_unix)
+            .await
+    }
+
+    async fn queue_carrier_for_delivered_head(
+        &self,
+        request_id: &str,
+        now_unix: u64,
+    ) -> Result<(), PostgresError> {
+        if let Some(pushed_head) = latest_github_push(&self.tx, request_id)
             .await?
             .as_ref()
             .and_then(GitHubPush::delivered_head)
         {
-            queue_carrier_for_pushed_head(&self.tx, &mutation.request.id, pushed_head, now_unix)
-                .await?;
+            queue_carrier_for_pushed_head(&self.tx, request_id, pushed_head, now_unix).await?;
         }
         Ok(())
     }
@@ -275,19 +283,14 @@ impl RequestTransaction {
 
     pub async fn save_reopen(
         &self,
-        mutation: &RequestTimelineMutation,
+        mut request: Request,
+        event: &RequestEvent,
         parent: Option<&Request>,
         landed_parent: Option<&super::RequestStackChildFacts>,
         stack_children: &[super::RequestStackChildFacts],
         now_unix: u64,
     ) -> Result<Request, PostgresError> {
-        persist_lifecycle_mutation(
-            &self.tx,
-            &mutation.request,
-            std::slice::from_ref(&mutation.event),
-        )
-        .await?;
-        let mut request = mutation.request.clone();
+        persist_lifecycle_mutation(&self.tx, &request, std::slice::from_ref(event)).await?;
         for effect in REOPENED_REQUEST_EFFECTS {
             match effect {
                 ReopenedRequestEffect::ReevaluateChecks => {
@@ -297,17 +300,10 @@ impl RequestTransaction {
                     if let (Some(parent), Some(fact)) =
                         (reopened_onto_landed_parent(&request, parent), landed_parent)
                     {
-                        super::request_stack::retarget_child(
-                            &self.tx,
-                            parent,
-                            request.clone(),
-                            fact,
-                            now_unix,
+                        request = super::request_stack::retarget_child(
+                            &self.tx, parent, request, fact, now_unix,
                         )
                         .await?;
-                        request = request_by_id(&self.tx, &request.id)
-                            .await?
-                            .ok_or_else(|| PostgresError::not_found("request not found"))?;
                     }
                 }
                 ReopenedRequestEffect::RefreshChildStacks => {
@@ -320,14 +316,8 @@ impl RequestTransaction {
                     .await?;
                 }
                 ReopenedRequestEffect::QueueCarrierForDeliveredHead => {
-                    if let Some(pushed_head) = latest_github_push(&self.tx, &request.id)
-                        .await?
-                        .as_ref()
-                        .and_then(GitHubPush::delivered_head)
-                    {
-                        queue_carrier_for_pushed_head(&self.tx, &request.id, pushed_head, now_unix)
-                            .await?;
-                    }
+                    self.queue_carrier_for_delivered_head(&request.id, now_unix)
+                        .await?;
                 }
             }
         }

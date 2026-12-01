@@ -19,19 +19,6 @@ pub(crate) async fn prepare_github_merge_stack_landing(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
     parent: &Request,
-) -> Result<Vec<RequestStackChildFacts>, ApiError> {
-    let children = state
-        .metadata
-        .requests()
-        .request_stack_children(&parent.id)
-        .await?;
-    landed_parent_stack_facts(state, incarnation, parent, children).await
-}
-
-pub(crate) async fn landed_parent_stack_facts(
-    state: &AppState,
-    incarnation: &RepositoryIncarnation,
-    parent: &Request,
     children: Vec<Request>,
 ) -> Result<Vec<RequestStackChildFacts>, ApiError> {
     if children.is_empty() {
@@ -63,7 +50,7 @@ pub(crate) async fn landed_parent_stack_facts(
         )
         .await?;
         let view_main = (!parent.view.is_private()).then_some(main.as_str());
-        stack_landing_facts(
+        prepare_stack_landing(
             state,
             incarnation,
             parent,
@@ -80,31 +67,6 @@ pub(crate) async fn landed_parent_stack_facts(
 }
 
 pub(crate) async fn prepare_stack_landing(
-    state: &AppState,
-    incarnation: &RepositoryIncarnation,
-    parent: &Request,
-    staging_repo: &Path,
-    main_oid: &str,
-    accepted_view_main_oid: Option<&str>,
-) -> Result<Vec<RequestStackChildFacts>, ApiError> {
-    let children = state
-        .metadata
-        .requests()
-        .request_stack_children(&parent.id)
-        .await?;
-    stack_landing_facts(
-        state,
-        incarnation,
-        parent,
-        children,
-        staging_repo,
-        main_oid,
-        accepted_view_main_oid,
-    )
-    .await
-}
-
-async fn stack_landing_facts(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
     parent: &Request,

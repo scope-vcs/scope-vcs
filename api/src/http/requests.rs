@@ -38,11 +38,9 @@ use scope_domain::{
 use scope_postgres::db::RepositoryReadPolicy;
 use serde::Deserialize;
 
-mod reopen;
 mod summary;
 mod work;
-pub(crate) use reopen::reopen_request;
-use summary::request_response_for_viewer;
+use summary::{request_mutation_response, request_response_for_viewer};
 pub(crate) use work::{
     attach_request_change, referenced_request_ids, release_request_work, start_request_work,
 };
@@ -202,25 +200,20 @@ pub(crate) async fn submit_request(
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let (user, repo, request) =
         actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
-    let current_main_oid = current_main_oid_for_context(&state, &repo).await?;
     let mutation = request_submit::submit_request(&state, &repo, &request, &user.id).await?;
-    let viewer = request_viewer(
-        &state,
-        &mutation.request.id,
-        repo.access.clone(),
-        Some(&user.id),
-    )
-    .await?;
-    let request = request_response_for_viewer(
-        &state,
-        mutation.request,
-        viewer,
-        &repo.views,
-        current_main_oid,
-        repo.record.lifecycle_state,
-    )
-    .await?;
-    Ok(Json(RequestMutationResponse { request }))
+    request_mutation_response(&state, &repo, &user.id, mutation.request).await
+}
+
+pub(crate) async fn reopen_request(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo_name, request_id)): Path<(String, String, String)>,
+) -> Result<Json<RequestMutationResponse>, ApiError> {
+    let (user, repo, request) =
+        actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    let mutation =
+        crate::use_cases::request_reopen::reopen_request(&state, &repo, &request, &user.id).await?;
+    request_mutation_response(&state, &repo, &user.id, mutation.request).await
 }
 
 pub(crate) async fn merge_request(
@@ -394,7 +387,6 @@ pub(crate) async fn edit_request_identity(
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let (user, repo, request) =
         actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
-    let current_main_oid = current_main_oid_for_context(&state, &repo).await?;
     let mutation = request_identity::edit_request_identity(
         &state,
         &repo,
@@ -411,23 +403,7 @@ pub(crate) async fn edit_request_identity(
         },
     )
     .await?;
-    let viewer = request_viewer(
-        &state,
-        &mutation.request.id,
-        repo.access.clone(),
-        Some(&user.id),
-    )
-    .await?;
-    let request = request_response_for_viewer(
-        &state,
-        mutation.request,
-        viewer,
-        &repo.views,
-        current_main_oid,
-        repo.record.lifecycle_state,
-    )
-    .await?;
-    Ok(Json(RequestMutationResponse { request }))
+    request_mutation_response(&state, &repo, &user.id, mutation.request).await
 }
 
 pub(crate) async fn add_request_invitee(

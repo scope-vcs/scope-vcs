@@ -1,51 +1,29 @@
-use super::{HeadGitFacts, ReopenRequestCommand, persist_reopen};
-use crate::use_cases::request_close::{CloseRequestCommand, persist_close};
+use super::{HeadGitFacts, persist_reopen};
 use crate::use_cases::request_test_fixtures::{
-    public_start_input, public_upload_input, seeded, start_public_request,
+    close_submitted_request, public_start_input, public_upload_input, seeded, start_public_request,
 };
 use scope_domain::requests::{
-    CloseRequestMutation, PUBLIC_WORKING_REQUEST_LIMIT, Request, RequestActorRole,
-    RequestEventKind, RequestState,
+    PUBLIC_WORKING_REQUEST_LIMIT, ReopenRequestInput, Request, RequestActorRole, RequestEventKind,
+    RequestState,
 };
 use scope_domain::views::ViewId;
-use scope_postgres::{db::RequestStore, error::PostgresErrorKind};
+use scope_postgres::error::PostgresErrorKind;
 
-fn reopen(request: &Request, actor: &str, event_id: &str) -> ReopenRequestCommand {
-    ReopenRequestCommand {
-        request_id: request.id.clone(),
-        actor_user_id: actor.into(),
-        expected_head_oid: request.head_oid.clone(),
-        expected_base_version: request.base_version,
-        git: HeadGitFacts::unstacked(true),
-        event_id: event_id.into(),
-        now_unix: 8,
-    }
-}
-
-async fn close_submitted_request(store: &RequestStore) -> Request {
-    store
-        .mutate_request_for_tests("req_1", |request| {
-            request.lifecycle.submitted_at_unix = Some(4);
-            request.updated_at_unix = 4;
-        })
-        .await
-        .unwrap();
-    let CloseRequestMutation::Closed { request, .. } = persist_close(
-        store,
-        CloseRequestCommand {
-            request_id: "req_1".into(),
-            actor_user_id: "user_public".into(),
-            reason: None,
-            named_request_id: None,
-            event_id: "event_closed".into(),
-            now_unix: 6,
+fn reopen(request: &Request, actor: &str, event_id: &str) -> (ReopenRequestInput, HeadGitFacts) {
+    (
+        ReopenRequestInput {
+            request_id: request.id.clone(),
+            actor_user_id: actor.into(),
+            event_id: event_id.into(),
+            now_unix: 8,
+        },
+        HeadGitFacts {
+            head_oid: request.head_oid.clone(),
+            base_version: request.base_version,
+            head_readable: true,
+            ..HeadGitFacts::default()
         },
     )
-    .await
-    .unwrap() else {
-        panic!("submitted request was deleted")
-    };
-    request
 }
 
 #[tokio::test]
@@ -53,7 +31,7 @@ async fn a_public_author_at_the_working_limit_waits_while_a_maintainer_reopens_f
     let state = seeded(false);
     let store = &state.metadata;
     start_public_request(store).await;
-    let request = close_submitted_request(&store.requests()).await;
+    let request = close_submitted_request(&store.requests(), "user_public").await;
     for index in 0..PUBLIC_WORKING_REQUEST_LIMIT {
         let mut draft = public_start_input();
         draft.id = format!("req_draft_{index}");
@@ -62,22 +40,16 @@ async fn a_public_author_at_the_working_limit_waits_while_a_maintainer_reopens_f
         store.requests().start_request(draft).await.unwrap();
     }
 
-    let refused = persist_reopen(
-        &store.requests(),
-        reopen(&request, "user_public", "event_refused"),
-    )
-    .await
-    .unwrap_err();
+    let (input, git) = reopen(&request, "user_public", "event_refused");
+    let refused = persist_reopen(&store.requests(), input, git)
+        .await
+        .unwrap_err();
     assert!(
         refused.to_string().contains("Working requests"),
         "{refused}"
     );
-    persist_reopen(
-        &store.requests(),
-        reopen(&request, "user_owner", "event_reopened"),
-    )
-    .await
-    .unwrap();
+    let (input, git) = reopen(&request, "user_owner", "event_reopened");
+    persist_reopen(&store.requests(), input, git).await.unwrap();
 
     let stored = store
         .requests()
@@ -118,8 +90,8 @@ async fn reopen_rechecks_visibility_after_the_closing_author_loses_membership() 
         .record_working_request_upload(public_upload_input())
         .await
         .unwrap();
-    let closed = close_submitted_request(&store).await;
-    let command = reopen(&closed, "user_public", "event_reopened");
+    let closed = close_submitted_request(&store, "user_public").await;
+    let (input, git) = reopen(&closed, "user_public", "event_reopened");
     state
         .metadata
         .repositories()
@@ -127,7 +99,7 @@ async fn reopen_rechecks_visibility_after_the_closing_author_loses_membership() 
         .await
         .unwrap();
 
-    let error = persist_reopen(&store, command).await.unwrap_err();
+    let error = persist_reopen(&store, input, git).await.unwrap_err();
     assert_eq!(error.kind, PostgresErrorKind::NotFound);
     assert_eq!(
         store

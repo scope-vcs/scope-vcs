@@ -190,6 +190,11 @@ async fn check_merge_against_main(
             state,
             &incarnation,
             &request,
+            state
+                .metadata
+                .requests()
+                .request_stack_children(&request.id)
+                .await?,
         )
         .await?
     } else {
