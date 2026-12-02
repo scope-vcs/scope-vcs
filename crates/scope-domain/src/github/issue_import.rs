@@ -22,6 +22,7 @@ pub struct GitHubIssueImport {
     pub view: ViewId,
     pub state: GitHubImportState,
     pub attempts: u32,
+    pub first_ask_number: u64,
     pub progress: GitHubIssueImportProgress,
     pub last_error: Option<String>,
     pub queued_at_unix: u64,
@@ -83,6 +84,7 @@ pub fn start_github_issue_import(
     connection: Option<&GitHubConnection>,
     current: Option<&GitHubIssueImport>,
     view: ViewId,
+    next_ask_number: u64,
     now_unix: u64,
 ) -> Result<GitHubIssueImport, DomainError> {
     if !access.is_maintainer() {
@@ -116,6 +118,7 @@ pub fn start_github_issue_import(
         view,
         state: GitHubImportState::Queued,
         attempts: 0,
+        first_ask_number: next_ask_number,
         progress: GitHubIssueImportProgress::default(),
         last_error: None,
         queued_at_unix: now_unix,
@@ -124,9 +127,9 @@ pub fn start_github_issue_import(
 }
 
 impl GitHubIssueImport {
-    pub fn record(&mut self, step: GitHubIssueImportStep, request_created_at_unix: Option<u64>) {
+    pub fn record(&mut self, step: GitHubIssueImportStep, request_ask_number: Option<u64>) {
         let counted_on_an_earlier_attempt = step == GitHubIssueImportStep::AlreadyImported
-            && request_created_at_unix.is_some_and(|created| created >= self.queued_at_unix);
+            && request_ask_number.is_some_and(|number| number >= self.first_ask_number);
         if !counted_on_an_earlier_attempt {
             self.progress.record(step);
         }

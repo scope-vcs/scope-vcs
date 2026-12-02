@@ -35,7 +35,8 @@ mod tests;
 const ISSUE_IMPORTS: GitHubImportQueue = GitHubImportQueue {
     table: "scope_github_issue_imports",
     columns: "repo_id, github_repository_id, view_id, state, attempts, imported_count, \
-        already_imported_count, skipped_count, last_error, queued_at_unix, finished_at_unix",
+        already_imported_count, skipped_count, first_ask_number, last_error, queued_at_unix, \
+        finished_at_unix",
     label: "GitHub issue import",
 };
 
@@ -49,6 +50,7 @@ struct ImportRow {
     imported_count: i32,
     already_imported_count: i32,
     skipped_count: i32,
+    first_ask_number: i64,
     last_error: Option<String>,
     queued_at_unix: i64,
     finished_at_unix: Option<i64>,
@@ -90,21 +92,23 @@ impl RepositoryStore {
             connection.as_ref(),
             current.as_ref(),
             view,
+            next_ask_number(&tx, repo_id).await?,
             now_unix,
         )?;
         tx.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "INSERT INTO scope_github_issue_imports (repo_id, github_repository_id, view_id,
                 state, attempts, imported_count, already_imported_count, skipped_count,
-                last_error, next_attempt_at_unix, lease_until_unix, claim_token, queued_at_unix,
-                finished_at_unix)
-             VALUES ($1, $2, $3, 'queued', 0, 0, 0, 0, NULL, $4, NULL, NULL, $4, NULL)
+                first_ask_number, last_error, next_attempt_at_unix, lease_until_unix,
+                claim_token, queued_at_unix, finished_at_unix)
+             VALUES ($1, $2, $3, 'queued', 0, 0, 0, 0, $5, NULL, $4, NULL, NULL, $4, NULL)
              ON CONFLICT (repo_id) DO UPDATE SET
                 github_repository_id = EXCLUDED.github_repository_id,
                 view_id = EXCLUDED.view_id, state = EXCLUDED.state,
                 attempts = EXCLUDED.attempts, imported_count = EXCLUDED.imported_count,
                 already_imported_count = EXCLUDED.already_imported_count,
                 skipped_count = EXCLUDED.skipped_count,
+                first_ask_number = EXCLUDED.first_ask_number,
                 last_error = EXCLUDED.last_error,
                 next_attempt_at_unix = EXCLUDED.next_attempt_at_unix,
                 lease_until_unix = EXCLUDED.lease_until_unix,
@@ -115,6 +119,7 @@ impl RepositoryStore {
                 u64_to_i64(import.github_repository_id, "GitHub repository id")?.into(),
                 import.view.as_str().into(),
                 u64_to_i64(import.queued_at_unix, "GitHub issue import time")?.into(),
+                u64_to_i64(import.first_ask_number, "ask number")?.into(),
             ],
         ))
         .await?;
@@ -220,13 +225,12 @@ impl RequestStore {
         let repo = repository_access(&tx, repo_id, None)
             .await?
             .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-        let request_created_at_unix =
-            request_by_github_issue_number(&tx, repo_id, command.issue.number)
-                .await?
-                .map(|request| request.created_at_unix);
+        let request_ask_number = request_by_github_issue_number(&tx, repo_id, command.issue.number)
+            .await?
+            .map(|request| request.ask.map(|ask| ask.number));
         let facts = OpenRequestFromAskFacts {
             request_id_exists: request_by_id(&tx, &command.request_id).await?.is_some(),
-            github_issue_has_request: request_created_at_unix.is_some(),
+            github_issue_has_request: request_ask_number.is_some(),
         };
         let discussion_ids = (0..command.comments.len())
             .map(|_| generate_id(GeneratedIdKind::RequestDiscussion))
@@ -254,7 +258,7 @@ impl RequestStore {
                 insert_discussion(&tx, discussion).await?;
             }
         }
-        import.record(result.step(), request_created_at_unix);
+        import.record(result.step(), request_ask_number.flatten());
         save_progress(&tx, repo_id, &import.progress, command.lease_until_unix).await?;
         tx.commit().await?;
         Ok(Some(result))
@@ -313,6 +317,7 @@ impl ImportRow {
             view: ViewId::parse(&self.view_id)?,
             state: decode_enum(self.state)?,
             attempts: i32_to_u32(self.attempts, "GitHub issue import attempts")?,
+            first_ask_number: i64_to_u64(self.first_ask_number, "ask number")?,
             progress: GitHubIssueImportProgress {
                 imported_count: i32_to_u32(self.imported_count, "GitHub issue import count")?,
                 already_imported_count: i32_to_u32(

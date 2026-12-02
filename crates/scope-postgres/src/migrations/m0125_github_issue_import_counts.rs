@@ -18,13 +18,20 @@ impl MigrationTrait for Migration {
                 r#"
                 ALTER TABLE scope_github_issue_imports
                     DROP CONSTRAINT scope_github_issue_import_values,
-                    ADD COLUMN skipped_count integer;
+                    ADD COLUMN skipped_count integer,
+                    ADD COLUMN first_ask_number bigint;
 
-                UPDATE scope_github_issue_imports
-                   SET skipped_count = jsonb_array_length(skipped_issues);
+                UPDATE scope_github_issue_imports import
+                   SET skipped_count = jsonb_array_length(import.skipped_issues),
+                       first_ask_number = COALESCE((
+                           SELECT max(request.ask_number)
+                             FROM scope_requests request
+                            WHERE request.repo_id = import.repo_id
+                       ), 0) + 1;
 
                 ALTER TABLE scope_github_issue_imports
                     ALTER COLUMN skipped_count SET NOT NULL,
+                    ALTER COLUMN first_ask_number SET NOT NULL,
                     DROP COLUMN skipped_issues,
                     DROP COLUMN read_through_created_at_unix,
                     DROP COLUMN read_through_issue_number,
@@ -41,6 +48,7 @@ impl MigrationTrait for Migration {
                         AND imported_count >= 0
                         AND already_imported_count >= 0
                         AND skipped_count >= 0
+                        AND first_ask_number > 0
                         AND next_attempt_at_unix >= 0
                         AND queued_at_unix >= 0
                         AND (finished_at_unix IS NULL OR finished_at_unix >= queued_at_unix)

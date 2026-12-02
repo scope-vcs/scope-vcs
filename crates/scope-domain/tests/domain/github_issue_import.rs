@@ -63,6 +63,7 @@ fn start(
         connection,
         current,
         ViewId::parse(view).unwrap(),
+        5,
         NOW + 10,
     )
 }
@@ -77,6 +78,7 @@ fn a_maintainer_imports_into_a_view_they_read_once_no_import_is_still_working() 
             queued.view.as_str(),
             queued.state,
             queued.attempts,
+            queued.first_ask_number,
             queued.progress,
             queued.queued_at_unix,
         ),
@@ -85,6 +87,7 @@ fn a_maintainer_imports_into_a_view_they_read_once_no_import_is_still_working() 
             "partners",
             GitHubImportState::Queued,
             0,
+            5,
             GitHubIssueImportProgress::default(),
             NOW + 10
         )
@@ -178,10 +181,9 @@ fn issues_go_to_the_full_view_unless_the_github_repository_is_public() {
 #[test]
 fn an_import_counts_each_issue_once_even_when_a_retry_reads_it_again() {
     let mut import = start(owner(), Some(&connected(42)), None, "partners").unwrap();
-    let queued_at = import.queued_at_unix;
     import.record(GitHubIssueImportStep::Imported, None);
-    import.record(GitHubIssueImportStep::AlreadyImported, Some(queued_at - 1));
-    import.record(GitHubIssueImportStep::AlreadyImported, Some(queued_at));
+    import.record(GitHubIssueImportStep::AlreadyImported, Some(4));
+    import.record(GitHubIssueImportStep::AlreadyImported, Some(5));
     import.record(GitHubIssueImportStep::Skipped, None);
     assert_eq!(
         import.progress,

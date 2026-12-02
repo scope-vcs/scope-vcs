@@ -184,10 +184,6 @@ async fn a_maintainer_imports_open_issues_once_as_requests_with_their_comments()
         ));
     }
     let comment_reads = fake.issues.comment_reads.load(Ordering::SeqCst);
-    let first_import_second = unix_now();
-    while unix_now() == first_import_second {
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
     started(&state).await;
     assert_eq!(import_pass(&state, unix_now()).await, 1);
     let again = issue_import(&state).await;
