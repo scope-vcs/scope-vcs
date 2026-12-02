@@ -67,7 +67,7 @@ test('the Files filter lists files without a query', () => {
   assert.deepEqual(rowIds(groups('files', '')[0]), ['file:/runner/Dockerfile', 'file:/README.md'])
 })
 
-test('a query lists open asks after requests, once each, and the Asks filter lists them without a query', () => {
+test('a query lists open asks after requests, once each, and the Asks filter lists every ask without a query', () => {
   const ask = (id: string) => ({ id, title: `Ask ${id}` }) as RequestBacklogItemResponse
   const search = (filter: RepositorySearchFilter, query: string) => repositorySearchGroups({
     files: [],
@@ -80,5 +80,6 @@ test('a query lists open asks after requests, once each, and the Asks filter lis
   assert.deepEqual(rowIds(requests), ['request:req_1'])
   assert.deepEqual([asks?.label, rowIds(asks), asks?.total], ['Asks', ['ask:req_ask'], 1])
   assert.equal(search('all', '').some((group) => group.id === 'asks'), false)
-  assert.deepEqual(search('asks', '').map((group) => group.id), ['asks'])
+  const [askOnly] = search('asks', '')
+  assert.deepEqual([askOnly?.id, rowIds(askOnly), askOnly?.total], ['asks', ['ask:req_1', 'ask:req_ask'], 2])
 })
