@@ -1,11 +1,11 @@
 use crate::db::{
-    CatalogFixture, CreateRepositoryInviteMutation, MetadataStore, RepositoryMutation,
-    projection_read_models::live_projection_read_model, test_support::fixtures,
+    CatalogFixture, CreateRepositoryInviteMutation, MetadataStore,
+    projection_read_models::live_projection_read_model,
+    test_support::{fixtures, read_budget::assert_round_trips},
 };
 use scope_domain::{
     account::UserAccount,
     policy::Policy,
-    repo_metadata::update_repo_metadata,
     repository::{Repository, collaboration::RepositoryMemberPermissions},
     views::ViewId,
 };
@@ -75,14 +75,18 @@ async fn invites_and_metadata_edits_keep_projections_and_history_current() {
         })
         .await
         .unwrap();
-    store
-        .repositories()
-        .mutate_repository("owner", "repo", NOW, |repo| {
-            update_repo_metadata(repo, "owner", Some("A description".into()), None)?;
-            Ok(RepositoryMutation::new(()))
-        })
-        .await
-        .unwrap();
+    assert_round_trips(
+        8,
+        store.repositories().update_repository_metadata(
+            "owner",
+            "repo",
+            "owner",
+            Some("A description".into()),
+            None,
+        ),
+    )
+    .await
+    .unwrap();
 
     let current = store
         .repositories()

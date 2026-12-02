@@ -16,9 +16,17 @@ use crate::{
 use scope_domain::repository::git::{GitHead, GitPoolPackStorage};
 use scope_git::DEFAULT_GIT_BRANCH;
 use scope_git::{PreparedGitPush, prepare_git_push};
-use scope_git_process::{ProcessLimits, StreamingProcessError, run_with_stdout};
-use scope_storage::{GitStorageError, StagedGitSegment};
-use std::{path::Path as FsPath, process::Command, time::Instant};
+use scope_git_process::{
+    ProcessCancellation, ProcessLimits, StreamingProcessError, run_with_stdout,
+};
+use scope_storage::{GitSegmentReservation, GitStorageError, StagedGitSegment};
+use std::{
+    io::Read,
+    path::Path as FsPath,
+    process::Command,
+    sync::{Arc, OnceLock},
+    time::Instant,
+};
 
 pub(super) struct PushedCommit {
     pub(super) message: String,
@@ -81,14 +89,32 @@ pub(crate) struct StagedGitPack {
     pub(crate) _upload_heartbeat: GitSegmentUploadHeartbeat,
 }
 
-pub(crate) async fn stage_git_pack(
+pub(crate) enum PackedRevisions {
+    Inline(Vec<u8>),
+    Segment(Box<StagedGitPack>),
+}
+
+enum PackStreamError {
+    Admission(ApiError),
+    Storage(GitStorageError),
+}
+
+pub(crate) async fn pack_revisions(
     state: &AppState,
     repository_id: &str,
     repo: &FsPath,
     revisions: &[String],
-) -> Result<StagedGitPack, ApiError> {
-    let ingest_permit = state.runtime_budgets.try_git_segment_ingest()?;
-    let storage_limits = state.runtime_budgets.git_storage_limits();
+    max_inline_bytes: u64,
+) -> Result<PackedRevisions, ApiError> {
+    let max_object_bytes = state
+        .runtime_budgets
+        .git_storage_limits()
+        .max_object_bytes() as u64;
+    let too_large = || {
+        ApiError::payload_too_large(format!(
+            "Git pack exceeds the {max_object_bytes} byte repository storage limit"
+        ))
+    };
     let revisions = revisions
         .iter()
         .map(|revision| format!("{revision}\n"))
@@ -98,32 +124,73 @@ pub(crate) async fn stage_git_pack(
         .current_dir(repo)
         .args(["pack-objects", "--revs", "--stdout"]);
     let git_span = prepare_git_subprocess(&mut command)?;
-    let (reservation, upload_heartbeat) = begin_git_segment_upload(state, repository_id).await?;
-    let segment_id = reservation.segment_id.clone();
-    let object_key = reservation.object_key.clone();
-    let segment_store = state.git_segment_store.clone();
-    let repository_id_for_ingest = repository_id.to_string();
+    let upload = Arc::new(OnceLock::<GitSegmentReservation>::new());
+    let consume = {
+        let state = state.clone();
+        let repository_id = repository_id.to_string();
+        let upload = Arc::clone(&upload);
+        let runtime = tokio::runtime::Handle::current();
+        move |mut stdout: Box<dyn Read + Send>, cancellation: ProcessCancellation| {
+            let mut prefix = Vec::new();
+            (&mut stdout)
+                .take(max_inline_bytes.min(max_object_bytes).saturating_add(1))
+                .read_to_end(&mut prefix)
+                .map_err(|error| PackStreamError::Storage(GitStorageError::Input(error)))?;
+            if prefix.len() as u64 > max_object_bytes {
+                return Err(PackStreamError::Storage(
+                    GitStorageError::PlaintextLimitExceeded {
+                        max_bytes: max_object_bytes,
+                    },
+                ));
+            }
+            if prefix.len() as u64 <= max_inline_bytes {
+                return Ok(PackedRevisions::Inline(prefix));
+            }
+            let _ingest_permit = state
+                .runtime_budgets
+                .try_git_segment_ingest()
+                .map_err(PackStreamError::Admission)?;
+            let reservation = state
+                .git_segment_store
+                .reserve(&repository_id)
+                .map_err(PackStreamError::Storage)?;
+            upload.set(reservation.clone()).ok();
+            let upload_heartbeat = runtime.block_on(async {
+                tokio::select! {
+                    started = begin_git_segment_upload(&state, &repository_id, &reservation) => {
+                        started.map_err(PackStreamError::Admission)
+                    }
+                    () = cancellation.cancelled() => {
+                        Err(PackStreamError::Storage(GitStorageError::Cancelled))
+                    }
+                }
+            })?;
+            let staged_segment = runtime
+                .block_on(state.git_segment_store.ingest_reserved_blocking_reader(
+                    &repository_id,
+                    reservation,
+                    std::io::Cursor::new(prefix).chain(stdout),
+                    max_object_bytes,
+                    Some(cancellation),
+                ))
+                .map_err(PackStreamError::Storage)?;
+            Ok(PackedRevisions::Segment(Box::new(StagedGitPack {
+                staged_segment,
+                _upload_heartbeat: upload_heartbeat,
+            })))
+        }
+    };
     let timeout = state.runtime_budgets.git_transfer_limits().pack_processing;
     let parent_span = tracing::Span::current();
     let output = tokio::task::spawn_blocking(move || {
         let _entered = parent_span.enter();
-        let _ingest_permit = ingest_permit;
-        let runtime = tokio::runtime::Handle::current();
         let _entered = git_span.enter();
         let output = run_with_stdout(
             &mut command,
             Some(revisions.into_bytes()),
             ProcessLimits::new(timeout),
-            "creating incremental Git pack",
-            move |stdout, cancellation| {
-                runtime.block_on(segment_store.ingest_reserved_blocking_reader(
-                    &repository_id_for_ingest,
-                    reservation,
-                    stdout,
-                    storage_limits.max_object_bytes() as u64,
-                    Some(cancellation),
-                ))
-            },
+            "creating Git pool pack",
+            consume,
         );
         if let Ok(output) = &output {
             record_git_exit(&git_span, output.status);
@@ -132,79 +199,71 @@ pub(crate) async fn stage_git_pack(
     })
     .await;
     let output = match output {
-        Ok(output) => output,
-        Err(error) => {
-            best_effort_delete_git_segment_identity(
-                state,
-                repository_id,
-                &segment_id,
-                &object_key,
-                RemoteCleanup::Attempt,
-            )
-            .await;
-            return Err(ApiError::internal(error));
-        }
-    };
-    let output = match output {
-        Ok(output) => output,
-        Err(error) => {
-            let remote_cleanup = if matches!(
-                &error,
-                StreamingProcessError::Process(error) if error.is_timeout()
-            ) {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(StreamingProcessError::Process(error))) => Err((
+            ApiError::infrastructure_unavailable(error.to_string()),
+            if error.is_timeout() {
                 RemoteCleanup::Deferred
             } else {
                 RemoteCleanup::Attempt
-            };
-            best_effort_delete_git_segment_identity(
-                state,
-                repository_id,
-                &segment_id,
-                &object_key,
-                remote_cleanup,
-            )
-            .await;
-            return Err(match error {
-                StreamingProcessError::Process(error) => {
-                    ApiError::infrastructure_unavailable(error.to_string())
-                }
-                StreamingProcessError::Consumer(GitStorageError::PlaintextLimitExceeded {
-                    ..
-                }) => ApiError::payload_too_large(format!(
-                    "Git pack exceeds the {} byte repository storage limit",
-                    storage_limits.max_object_bytes()
-                )),
-                StreamingProcessError::Consumer(error) => {
-                    ApiError::infrastructure_unavailable(error.to_string())
-                }
-            });
+            },
+        )),
+        Ok(Err(StreamingProcessError::Consumer(PackStreamError::Admission(error)))) => {
+            Err((error, RemoteCleanup::Attempt))
+        }
+        Ok(Err(StreamingProcessError::Consumer(PackStreamError::Storage(
+            GitStorageError::PlaintextLimitExceeded { .. },
+        )))) => Err((too_large(), RemoteCleanup::Attempt)),
+        Ok(Err(StreamingProcessError::Consumer(PackStreamError::Storage(error)))) => Err((
+            ApiError::infrastructure_unavailable(error.to_string()),
+            RemoteCleanup::Attempt,
+        )),
+        Err(error) => Err((ApiError::internal(error), RemoteCleanup::Attempt)),
+    };
+    let output = match output {
+        Ok(output) => output,
+        Err((error, remote_cleanup)) => {
+            if let Some(reservation) = upload.get() {
+                best_effort_delete_git_segment_identity(
+                    state,
+                    repository_id,
+                    &reservation.segment_id,
+                    &reservation.object_key,
+                    remote_cleanup,
+                )
+                .await;
+            }
+            return Err(error);
         }
     };
-    let staged_segment = output.value;
     if !output.status.success() {
-        best_effort_delete_staged_git_segment(state, repository_id, &staged_segment).await;
+        if let PackedRevisions::Segment(staged) = &output.value {
+            best_effort_delete_staged_git_segment(state, repository_id, &staged.staged_segment)
+                .await;
+        }
         return Err(ApiError::infrastructure_unavailable(format!(
-            "creating incremental Git pack: {}",
+            "creating Git pool pack: {}",
             truncated_git_stderr(&output.stderr).trim()
         )));
     }
+    let staged = match output.value {
+        PackedRevisions::Inline(pack) => return Ok(PackedRevisions::Inline(pack)),
+        PackedRevisions::Segment(staged) => staged,
+    };
     if let Err(error) = state
         .metadata
         .repositories()
         .mark_git_segment_upload_ready(
-            &staged_segment.segment,
-            staged_segment.encrypted_bytes,
+            &staged.staged_segment.segment,
+            staged.staged_segment.encrypted_bytes,
             crate::persistence::unix_now()?,
         )
         .await
     {
-        best_effort_delete_staged_git_segment(state, repository_id, &staged_segment).await;
+        best_effort_delete_staged_git_segment(state, repository_id, &staged.staged_segment).await;
         return Err(error.into());
     }
-    Ok(StagedGitPack {
-        staged_segment,
-        _upload_heartbeat: upload_heartbeat,
-    })
+    Ok(PackedRevisions::Segment(staged))
 }
 
 pub(crate) async fn git_push_from_repo(

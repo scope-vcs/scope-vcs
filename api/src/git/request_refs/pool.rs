@@ -10,6 +10,7 @@ use crate::{
             FetchedPack, install_chain, install_fetched, installable_packs, present_commits,
         },
         pool_pack::{LocalPoolPack, StagedPoolPack},
+        restore::install_verified_git_pack,
         staging::add_receive_pack_alternate,
         storage::request_objects_root,
     },
@@ -29,7 +30,6 @@ use scope_postgres::db::{PooledRequest, PooledRequestPack};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Path as FsPath, PathBuf},
 };
 
@@ -450,14 +450,19 @@ async fn install_staged_pool_pack(
         return Ok(());
     }
     let installed = match &pool_pack.local {
-        LocalPoolPack::Files(files) => {
-            let target = objects_repo.join("objects/pack");
-            let files = (
-                files.checksum.clone(),
-                files.pack.clone(),
-                files.index.clone(),
-            );
-            blocking::run(move || link_pack_files(&target, files)).await
+        LocalPoolPack::File(file) => {
+            let objects_repo = objects_repo.clone();
+            let pack = file.pack.clone();
+            let timeout = state.runtime_budgets.git_transfer_limits().pack_processing;
+            blocking::run(move || {
+                install_verified_git_pack(
+                    &objects_repo,
+                    &pack,
+                    timeout,
+                    &scope_git_process::ProcessCancellation::new(),
+                )
+            })
+            .await
         }
         LocalPoolPack::Segment(staged) => {
             let verified = state
@@ -478,26 +483,4 @@ async fn install_staged_pool_pack(
         consolidate_pool_repos(incarnation.repository_id(), vec![objects_repo]).await;
     }
     installed
-}
-
-fn link_pack_files(
-    pack_directory: &FsPath,
-    (checksum, pack, index): (String, PathBuf, PathBuf),
-) -> Result<(), ApiError> {
-    fs::create_dir_all(pack_directory).map_err(ApiError::internal)?;
-    for (source, extension) in [(pack, "pack"), (index, "idx")] {
-        let target = pack_directory.join(format!("pack-{checksum}.{extension}"));
-        if target.is_file() {
-            continue;
-        }
-        if fs::hard_link(&source, &target).is_err() {
-            let copied =
-                tempfile::NamedTempFile::new_in(pack_directory).map_err(ApiError::internal)?;
-            fs::copy(&source, copied.path()).map_err(ApiError::internal)?;
-            copied
-                .persist(&target)
-                .map_err(|error| ApiError::internal(error.error))?;
-        }
-    }
-    Ok(())
 }

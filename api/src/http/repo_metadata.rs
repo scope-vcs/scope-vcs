@@ -1,7 +1,7 @@
 use crate::after_commit::AfterCommit;
 use crate::{
-    auth::scope::require_scope_user, error::ApiError, persistence::unix_now,
-    repo_events::RepoChangeReason, state::AppState,
+    auth::scope::require_scope_user, error::ApiError, repo_events::RepoChangeReason,
+    state::AppState,
 };
 use axum::{
     Json,
@@ -9,8 +9,6 @@ use axum::{
     http::HeaderMap,
 };
 use scope_api_contract::{RepoSummaryResponse, UpdateRepoMetadataRequest};
-use scope_domain::repo_metadata::update_repo_metadata as update_metadata;
-use scope_postgres::db::RepositoryMutation;
 
 pub(crate) async fn update_repo_metadata(
     State(state): State<AppState>,
@@ -20,21 +18,21 @@ pub(crate) async fn update_repo_metadata(
 ) -> Result<Json<RepoSummaryResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
     crate::repo_access::find_read_access(&state, &owner, &repo_name, Some(&user.id)).await?;
-    let user_id = user.id.clone();
-    let now_unix = unix_now()?;
-    let tx = state
+    let update = state
         .metadata
         .repositories()
-        .begin_repository(&owner, &repo_name)
+        .update_repository_metadata(
+            &owner,
+            &repo_name,
+            &user.id,
+            input.description,
+            input.website_url,
+        )
         .await?;
-    let mut repo = tx.repository().clone();
-    let changed = update_metadata(&mut repo, &user_id, input.description, input.website_url)?;
-    let (incarnation, version) = (repo.incarnation(), repo.record.change_version);
-    tx.save(repo, RepositoryMutation::new(()), now_unix).await?;
-    if changed {
+    if update.changed {
         state.after_commit([AfterCommit::repo_change(
-            &incarnation,
-            version,
+            &update.record.incarnation(),
+            update.record.change_version,
             RepoChangeReason::MetadataUpdated,
         )]);
     }

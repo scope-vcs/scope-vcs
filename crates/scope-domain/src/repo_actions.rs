@@ -43,14 +43,6 @@ pub fn ensure_repo_owner(repo: &Repository, user_id: &str) -> Result<(), DomainE
     Ok(())
 }
 
-pub fn ensure_repo_member(repo: &Repository, user_id: &str) -> Result<(), DomainError> {
-    if repo.is_owner_user(user_id) || repo.member_for_user(user_id).is_some() {
-        Ok(())
-    } else {
-        Err(DomainError::forbidden("repo membership required"))
-    }
-}
-
 pub fn ensure_repo_delete_owner(
     repo: &Repository,
     user_id: &str,

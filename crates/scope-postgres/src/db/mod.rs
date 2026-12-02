@@ -56,6 +56,7 @@ mod repo_effects;
 mod repo_invite_emails;
 mod repo_invite_retention;
 mod repo_lifecycle;
+mod repo_metadata;
 mod repo_mutation;
 mod repo_reads;
 mod repository_access;
@@ -160,6 +161,7 @@ pub use repo_collaboration::{
 };
 pub use repo_invite_emails::{RepositoryInviteEmailDelivery, RequestRepositoryInviteEmailCommand};
 pub use repo_lifecycle::{CreateRepositoryCommand, RepositoryCreationError};
+pub use repo_metadata::RepositoryMetadataUpdate;
 pub use repo_mutation::{
     RepositoryMutation, RepositoryMutationError, RepositoryMutationResult, RepositoryTransaction,
 };
