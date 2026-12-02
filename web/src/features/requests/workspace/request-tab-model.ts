@@ -28,6 +28,7 @@ export type SharedRequestTab = RequestTabMetadata & {
   location: RequestTabLocation
   pinned: boolean
   openedAt: number
+  position: number
   updatedAt: number
 }
 
@@ -109,7 +110,8 @@ export function visitRequestTab(
   const updatedAt = contentChanged ? nextTimestamp(state, now) : existing.updatedAt
   const replacedPreview =
     !existing && !pinned ? [...state.tabs].reverse().find((current) => !current.pinned) : undefined
-  const openedAt = existing?.openedAt ?? replacedPreview?.openedAt ?? updatedAt
+  const openedAt = existing?.openedAt ?? updatedAt
+  const position = existing?.position ?? replacedPreview?.position ?? openedAt
   const pending = existing ? undefined : state.pendingMetadata.get(id)
   const pendingMetadata = pending
     ? withoutKey(state.pendingMetadata, id)
@@ -131,6 +133,7 @@ export function visitRequestTab(
         pinned,
         arrivedFromExternal: false,
         openedAt,
+        position,
         updatedAt,
       }
   if (existing && state.activeId === id && pinOnVisitId === state.pinOnVisitId && sameTab(existing, tab)) {
@@ -283,8 +286,8 @@ export function mergeSharedRequestTabs(
     const closed = closedAt[id] ?? 0
     const local = localById.get(id)
     const remote = incomingById.get(id)
-    const liveLocal = local && local.updatedAt > closed ? local : undefined
-    const liveRemote = remote && remote.updatedAt > closed ? remote : undefined
+    const liveLocal = local && local.openedAt > closed ? local : undefined
+    const liveRemote = remote && remote.openedAt > closed ? remote : undefined
     const picked = pickNewerTab(liveLocal, liveRemote)
     if (!picked) continue
     candidates.push({
@@ -296,7 +299,7 @@ export function mergeSharedRequestTabs(
   }
 
   const tabs = keepNewestPreview(candidates).sort(
-    (left, right) => left.openedAt - right.openedAt || left.id.localeCompare(right.id),
+    (left, right) => left.position - right.position || left.id.localeCompare(right.id),
   )
   const activeClosed = state.activeId !== null && !tabs.some((tab) => tab.id === state.activeId)
   let nextAfterClose: RequestTab | null = null
@@ -462,6 +465,7 @@ function pickNewerTab(local: RequestTab | undefined, remote: SharedRequestTab | 
 function tabOrderKey(tab: SharedRequestTab) {
   return JSON.stringify([
     tab.openedAt,
+    tab.position,
     tab.title,
     tab.handle,
     tab.stateMark,
@@ -507,7 +511,7 @@ function keepNewestPreview(tabs: readonly RequestTab[]) {
 
 function parseSharedRequestTab(value: unknown): SharedRequestTab | null {
   if (!isRecord(value)) return null
-  const { id, title, handle, stateMark, location, pinned, openedAt, updatedAt } = value
+  const { id, title, handle, stateMark, location, pinned, openedAt, position, updatedAt } = value
   if (
     typeof id !== 'string' ||
     !id ||
@@ -529,6 +533,9 @@ function parseSharedRequestTab(value: unknown): SharedRequestTab | null {
   const created = typeof openedAt === 'number' && Number.isFinite(openedAt) && openedAt > 0
     ? openedAt
     : timestamp
+  const slot = typeof position === 'number' && Number.isFinite(position) && position > 0
+    ? position
+    : created
   return {
     id,
     title,
@@ -537,6 +544,7 @@ function parseSharedRequestTab(value: unknown): SharedRequestTab | null {
     location: { pathname: location.pathname, search: location.search, hash: location.hash },
     pinned,
     openedAt: created,
+    position: slot,
     updatedAt: timestamp,
   }
 }
@@ -579,6 +587,7 @@ function sameTab(left: SharedRequestTab, right: SharedRequestTab) {
     left.stateMark === right.stateMark &&
     left.pinned === right.pinned &&
     left.openedAt === right.openedAt &&
+    left.position === right.position &&
     left.updatedAt === right.updatedAt &&
     sameLocation(left.location, right.location) &&
     (!('arrivedFromExternal' in left) ||
