@@ -307,3 +307,43 @@ fn manifest_rejects_a_materialized_file_under_a_symlink() {
         )]
     );
 }
+
+#[test]
+fn manifest_ignores_excluded_directories_just_like_directory_walks() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source");
+    fs::create_dir_all(source.join("src")).unwrap();
+    fs::create_dir_all(source.join("node_modules/pkg")).unwrap();
+    fs::create_dir_all(source.join(".hg")).unwrap();
+    let main = "import value from './value';\n";
+    let value = "export default 1;\n";
+    let ignored_dep = "import './missing';\n";
+    let ignored_cfg = "{not valid json";
+    fs::write(source.join("src/main.ts"), main).unwrap();
+    fs::write(source.join("src/value.ts"), value).unwrap();
+    fs::write(source.join("node_modules/pkg/index.js"), ignored_dep).unwrap();
+    fs::write(source.join("node_modules/pkg/tsconfig.json"), ignored_cfg).unwrap();
+    fs::write(source.join(".hg/ignored.ts"), ignored_dep).unwrap();
+
+    let walked = analyze_snapshot(&source);
+    write_manifest(
+        directory.path(),
+        &[
+            ("src/main.ts", main.len() as u64, true),
+            ("src/value.ts", value.len() as u64, true),
+            ("node_modules/pkg/index.js", ignored_dep.len() as u64, true),
+            (
+                "node_modules/pkg/tsconfig.json",
+                ignored_cfg.len() as u64,
+                true,
+            ),
+            (".hg/ignored.ts", ignored_dep.len() as u64, true),
+            (".svn/entries.py", 12, false),
+        ],
+    );
+    let manifested = analyze_snapshot(&source);
+    assert_eq!(manifested, walked);
+    assert_eq!(manifested.analyzed_files, ["src/main.ts", "src/value.ts"]);
+    assert!(manifested.unsupported_files.is_empty());
+    assert!(manifested.gaps.is_empty(), "{:?}", manifested.gaps);
+}

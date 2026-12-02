@@ -19,6 +19,9 @@ impl MigrationTrait for Migration {
                 ALTER TABLE scope_dependency_analysis_jobs
                     ADD COLUMN terminal_failure boolean NOT NULL DEFAULT FALSE;
 
+                DELETE FROM scope_dependency_reports
+                    WHERE NOT (report ? 'affected_source_count');
+
                 ALTER TABLE scope_dependency_analysis_jobs
                     DROP CONSTRAINT scope_dependency_analysis_jobs_values,
                     ADD CONSTRAINT scope_dependency_analysis_jobs_values CHECK (

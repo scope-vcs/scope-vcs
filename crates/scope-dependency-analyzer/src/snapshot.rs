@@ -113,7 +113,11 @@ pub(crate) fn inventory(requested_root: &Path) -> Result<Inventory, SnapshotErro
     let files = match read_manifest(&root)? {
         Some(manifest) => {
             validate_manifest(&root, &manifest, &mut directories)?;
-            manifest.files
+            manifest
+                .files
+                .into_iter()
+                .filter(|entry| !is_in_ignored_directory(&entry.path))
+                .collect()
         }
         None => walk(&root, &mut directories)?,
     };
@@ -216,6 +220,9 @@ fn validate_manifest(
                 "invalid snapshot manifest path: {path:?}"
             )));
         }
+        if is_in_ignored_directory(path) {
+            continue;
+        }
         for (index, _) in path.match_indices('/') {
             let parent = &path[..index];
             if !directories.contains(parent) {
@@ -253,6 +260,13 @@ fn valid_path_component(part: &str) -> bool {
         return false;
     }
     !part.is_empty() && !matches!(part, "." | "..") && !part.eq_ignore_ascii_case(".git")
+}
+
+fn is_in_ignored_directory(path: &str) -> bool {
+    path.split('/')
+        .rev()
+        .skip(1)
+        .any(|segment| IGNORED_DIRECTORY_NAMES.contains(&segment))
 }
 
 fn walk(

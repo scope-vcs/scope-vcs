@@ -191,17 +191,13 @@ fn validate_git_restore(
         return Ok(false);
     }
     if packs.len() > MAX_GIT_MAIN_PACKS {
-        return Err(deterministic_failure(format!(
-            "dependency snapshot exceeds {MAX_GIT_MAIN_PACKS} Git main packs"
-        )));
+        anyhow::bail!("dependency snapshot exceeds {MAX_GIT_MAIN_PACKS} Git main packs");
     }
     let bytes = packs.iter().try_fold(0_u64, |total, pack| {
         total.checked_add(pack.storage.stored_bytes())
     });
     if bytes.is_none_or(|bytes| bytes > MAX_GIT_PACK_BYTES) {
-        return Err(deterministic_failure(format!(
-            "dependency snapshot exceeds {MAX_GIT_PACK_BYTES} Git pack bytes"
-        )));
+        anyhow::bail!("dependency snapshot exceeds {MAX_GIT_PACK_BYTES} Git pack bytes");
     }
     Ok(true)
 }
@@ -566,8 +562,12 @@ mod tests {
         let exact_count = vec![main_pack(1); MAX_GIT_MAIN_PACKS];
         assert!(validate_git_restore(&[git_snapshot_file("src/main.ts")], &exact_count).unwrap());
         let over_count = vec![main_pack(1); MAX_GIT_MAIN_PACKS + 1];
-        assert_deterministic(
-            validate_git_restore(&[git_snapshot_file("src/main.ts")], &over_count).unwrap_err(),
+        let count_error =
+            validate_git_restore(&[git_snapshot_file("src/main.ts")], &over_count).unwrap_err();
+        assert!(
+            count_error
+                .chain()
+                .all(|cause| !cause.is::<DeterministicSnapshotError>())
         );
 
         assert!(
@@ -577,12 +577,15 @@ mod tests {
             )
             .unwrap()
         );
-        assert_deterministic(
-            validate_git_restore(
-                &[git_snapshot_file("src/main.ts")],
-                &[main_pack(MAX_GIT_PACK_BYTES + 1)],
-            )
-            .unwrap_err(),
+        let bytes_error = validate_git_restore(
+            &[git_snapshot_file("src/main.ts")],
+            &[main_pack(MAX_GIT_PACK_BYTES + 1)],
+        )
+        .unwrap_err();
+        assert!(
+            bytes_error
+                .chain()
+                .all(|cause| !cause.is::<DeterministicSnapshotError>())
         );
 
         assert!(
