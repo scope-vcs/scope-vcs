@@ -123,6 +123,23 @@ test('merging snapshots preserves concurrent opens, marks arrivals, and hands of
     mergeSharedRequestTabs(resolvedA.state, sharedRequestTabsSnapshot(resolvedB.state), null).needsRepublish,
     false,
   )
+
+  const previewBase = visitRequestTab(emptyRequestTabs, 'p', discussion('p'), 'preview', 10)
+  const pinnedWin = pinRequestTab(previewBase, 'p', 20)
+  const metadataWin = refreshRequestTabs(
+    previewBase,
+    [{ id: 'p', title: 'Fresh title', handle: '#7', stateMark: 'ready' }],
+    { now: 30 },
+  )
+  const mergedPin = mergeSharedRequestTabs(pinnedWin, sharedRequestTabsSnapshot(metadataWin), null)
+  const mergedMeta = mergeSharedRequestTabs(metadataWin, sharedRequestTabsSnapshot(pinnedWin), null)
+  assert.equal(mergedPin.state.tabs[0]?.pinned, true)
+  assert.equal(mergedPin.state.tabs[0].title, 'Fresh title')
+  assert.deepEqual(sharedRequestTabsSnapshot(mergedPin.state), sharedRequestTabsSnapshot(mergedMeta.state))
+  assert.equal(
+    mergeSharedRequestTabs(mergedPin.state, sharedRequestTabsSnapshot(mergedMeta.state), null).needsRepublish,
+    false,
+  )
 })
 
 test('an unavailable request cannot be recreated by route registration and detail metadata survives pre-visit refresh', () => {

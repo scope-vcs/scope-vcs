@@ -280,16 +280,18 @@ export function mergeSharedRequestTabs(
 
   const candidates: RequestTab[] = []
   for (const id of orderedIds) {
+    const closed = closedAt[id] ?? 0
     const local = localById.get(id)
     const remote = incomingById.get(id)
-    const picked = pickNewerTab(local, remote)
+    const liveLocal = local && local.updatedAt > closed ? local : undefined
+    const liveRemote = remote && remote.updatedAt > closed ? remote : undefined
+    const picked = pickNewerTab(liveLocal, liveRemote)
     if (!picked) continue
-    if (picked.updatedAt <= (closedAt[id] ?? 0)) continue
     candidates.push({
       ...picked,
       arrivedFromExternal:
         (id === arrivalId && id !== state.activeId) ||
-        (local?.arrivedFromExternal ?? false),
+        (liveLocal?.arrivedFromExternal ?? false),
     })
   }
 
@@ -436,15 +438,25 @@ function boundClosedAt(closedAt: Record<string, number>) {
   return Object.fromEntries(entries.slice(0, MAX_CLOSED_TOMBSTONES))
 }
 
-function pickNewerTab(local: RequestTab | undefined, remote: SharedRequestTab | undefined) {
+function pickNewerTab(local: RequestTab | undefined, remote: SharedRequestTab | undefined): SharedRequestTab | undefined {
   if (!local) return remote
   if (!remote) return local
-  if (remote.updatedAt > local.updatedAt) return remote
-  if (local.updatedAt > remote.updatedAt) return local
-  if (remote.pinned !== local.pinned) return remote.pinned ? remote : local
-  if (remote.title !== '' && local.title === '') return remote
-  if (local.title !== '' && remote.title === '') return local
-  return tabOrderKey(remote) > tabOrderKey(local) ? remote : local
+  const pinned = local.pinned || remote.pinned
+  const winner =
+    remote.updatedAt > local.updatedAt
+      ? remote
+      : local.updatedAt > remote.updatedAt
+        ? local
+        : remote.pinned !== local.pinned
+          ? remote.pinned ? remote : local
+          : remote.title !== '' && local.title === ''
+            ? remote
+            : local.title !== '' && remote.title === ''
+              ? local
+              : tabOrderKey(remote) > tabOrderKey(local)
+                ? remote
+                : local
+  return winner.pinned === pinned ? winner : { ...winner, pinned }
 }
 
 function tabOrderKey(tab: SharedRequestTab) {
