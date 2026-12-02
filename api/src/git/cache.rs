@@ -92,6 +92,16 @@ impl RepositoryGitCache {
         self: &Arc<Self>,
         path: PathBuf,
     ) -> Result<GitRepoHandle, ApiError> {
+        self.derived(&path)?;
+        lease_path(path)
+    }
+
+    pub(crate) fn evict_derived(&self, path: &Path) -> Result<bool, ApiError> {
+        self.derived(path)?;
+        evict_unleased(path, remove_dir_if_exists)
+    }
+
+    fn derived(&self, path: &Path) -> Result<(), ApiError> {
         let is_direct_child = path.parent() == Some(self.root.as_path());
         let is_git_repository = path
             .file_name()
@@ -102,7 +112,7 @@ impl RepositoryGitCache {
                 "derived Git cache path is outside the managed cache root",
             ));
         }
-        lease_path(path)
+        Ok(())
     }
 
     pub(crate) fn remove(&self, incarnation: &RepositoryIncarnation) -> Result<bool, ApiError> {

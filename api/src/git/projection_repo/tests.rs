@@ -1,4 +1,6 @@
 use super::*;
+use super::{build::git_object_field, index::ProjectionIndex};
+use crate::runtime_budgets::RuntimeBudgets;
 use scope_domain::views::ViewId;
 use scope_domain::{
     content::SourceBlob,
@@ -7,6 +9,7 @@ use scope_domain::{
     projection::{ProjectedChange, ProjectedCommit},
 };
 use scope_git::GitTreePath;
+use std::fs;
 use std::{
     collections::BTreeMap,
     time::{SystemTime, UNIX_EPOCH},
@@ -73,7 +76,7 @@ fn generated_projection_preserves_a_leading_quote_in_a_file_name() {
         &root,
         &test_incarnation(),
         &labels(&projection),
-        &projection,
+        &IdentifiedProjection::of(&projection).unwrap(),
         None,
         None,
         |blob| Ok(blob.sha256.as_bytes().to_vec()),
@@ -97,16 +100,7 @@ fn generated_projection_preserves_a_leading_quote_in_a_file_name() {
 }
 
 #[test]
-fn projection_identity_and_materializer_reject_the_same_reserved_path() {
-    let root = std::env::temp_dir().join(format!(
-        "scope-invalid-projection-path-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir_all(&root).unwrap();
+fn materializing_a_reserved_path_fails_at_its_projection_identity() {
     let projection = Projection {
         repo_id: "repo".to_string(),
         view_key: ViewId::parse("public").unwrap(),
@@ -125,16 +119,9 @@ fn projection_identity_and_materializer_reject_the_same_reserved_path() {
     let identity_error = scope_git::projection_head_oid(&projection)
         .unwrap_err()
         .to_string();
-    let materialization_error = projection_bare_repo_with_loader(
-        &root,
-        &test_incarnation(),
-        &labels(&projection),
-        &projection,
-        None,
-        None,
-        |_| panic!("invalid paths must fail before loading content"),
-    )
-    .unwrap_err();
+    let Err(materialization_error) = IdentifiedProjection::of(&projection) else {
+        panic!("a reserved path must not receive a projection identity");
+    };
 
     assert_eq!(materialization_error.operator_diagnostic(), identity_error);
     assert_eq!(
@@ -142,7 +129,6 @@ fn projection_identity_and_materializer_reject_the_same_reserved_path() {
         "Scope hit an internal error."
     );
     assert!(identity_error.contains("reserved .git component"));
-    crate::git::storage::remove_dir_if_exists(&root).unwrap();
 }
 
 #[tokio::test]
@@ -281,7 +267,7 @@ async fn native_commit_is_reused_exactly_and_tree_corruption_fails_closed() {
         &cache,
         &incarnation,
         &labels(&projection),
-        &projection,
+        &IdentifiedProjection::of(&projection).unwrap(),
         Some(&source),
         None,
         |blob| Ok(blob.sha256.as_bytes().to_vec()),
@@ -421,16 +407,21 @@ async fn native_commit_is_reused_exactly_and_tree_corruption_fails_closed() {
         changes: vec![projected_change("/request.txt", "after native\n")],
         materialization: ProjectionMaterialization::Generate,
     });
-    let prefix =
-        cached_projection_prefix(&engine, &incarnation, &labels(&extended), &extended, None)
-            .unwrap()
-            .unwrap();
+    let prefix = cached_projection_prefix(
+        &engine,
+        &incarnation,
+        &labels(&extended),
+        &IdentifiedProjection::of(&extended).unwrap(),
+        None,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(prefix.commits, projection.commits.len());
     let extended_repo = projection_bare_repo_with_loader(
         &cache,
         &incarnation,
         &labels(&extended),
-        &extended,
+        &IdentifiedProjection::of(&extended).unwrap(),
         None,
         Some(prefix),
         |blob| Ok(blob.sha256.as_bytes().to_vec()),
@@ -462,7 +453,7 @@ async fn native_commit_is_reused_exactly_and_tree_corruption_fails_closed() {
             &cache,
             &RepositoryIncarnation::new("repo", "repoi_side_parent").unwrap(),
             &labels(&side_parent),
-            &side_parent,
+            &IdentifiedProjection::of(&side_parent).unwrap(),
             Some(&source),
             None,
             |blob| Ok(blob.sha256.as_bytes().to_vec()),
@@ -486,16 +477,9 @@ async fn native_commit_is_reused_exactly_and_tree_corruption_fails_closed() {
         panic!("expected preserved commit")
     };
     *tree_oid = "0000000000000000000000000000000000000000".to_string();
-    let error = projection_bare_repo_with_loader(
-        &cache,
-        &RepositoryIncarnation::new("repo", "repoi_corrupted").unwrap(),
-        &labels(&corrupted),
-        &corrupted,
-        Some(&source),
-        None,
-        |blob| Ok(blob.sha256.as_bytes().to_vec()),
-    )
-    .unwrap_err();
+    let Err(error) = IdentifiedProjection::of(&corrupted) else {
+        panic!("a corrupted preserved tree must not receive a projection identity");
+    };
     assert!(error.operator_diagnostic().contains("tree does not match"));
     assert_eq!(error.public_message(), "Scope hit an internal error.");
 
@@ -574,14 +558,14 @@ fn projection_cache_key_uses_labels_and_logical_history() {
         .unwrap()
     );
     assert_ne!(
-        projection_cache_key(&test_incarnation(), &labels(&first), &first).unwrap(),
-        projection_cache_key(&test_incarnation(), &labels(&second), &second).unwrap()
+        projection_cache_keys(&test_incarnation(), &first, &labels(&first))
+            .unwrap()
+            .latest,
+        projection_cache_keys(&test_incarnation(), &second, &labels(&second))
+            .unwrap()
+            .latest
     );
     let keys = projection_cache_keys(&test_incarnation(), &second, &labels(&second)).unwrap();
-    assert_eq!(
-        projection_cache_key(&test_incarnation(), &labels(&second), &second).unwrap(),
-        keys.latest
-    );
     assert_eq!(keys.by_commit_count.last(), Some(&keys.latest));
 }
 
@@ -635,7 +619,7 @@ fn git_backed_projection_copies_only_its_own_blob_without_loading_it() {
         &cache,
         &test_incarnation(),
         &labels(&projection),
-        &projection,
+        &IdentifiedProjection::of(&projection).unwrap(),
         Some(&source),
         None,
         |_| panic!("Git-backed blob must be copied from the source repository"),
@@ -725,7 +709,7 @@ fn generated_projection_reuses_only_a_matching_history_prefix() {
         root.path(),
         &incarnation,
         &labels(&projection),
-        &projection,
+        &IdentifiedProjection::of(&projection).unwrap(),
         None,
         None,
         loader,
@@ -759,7 +743,7 @@ fn generated_projection_reuses_only_a_matching_history_prefix() {
         &engine,
         &incarnation,
         &labels(&projection),
-        &projection,
+        &IdentifiedProjection::of(&projection).unwrap(),
         None,
     )
     .unwrap()
@@ -772,7 +756,7 @@ fn generated_projection_reuses_only_a_matching_history_prefix() {
         root.path(),
         &incarnation,
         &labels(&projection),
-        &projection,
+        &IdentifiedProjection::of(&projection).unwrap(),
         None,
         Some(prefix),
         loader,
@@ -827,7 +811,7 @@ fn generated_projection_reuses_only_a_matching_history_prefix() {
         &engine,
         &incarnation,
         &labels(&projection),
-        &projection,
+        &IdentifiedProjection::of(&projection).unwrap(),
         None,
     )
     .unwrap()
@@ -837,7 +821,7 @@ fn generated_projection_reuses_only_a_matching_history_prefix() {
         root.path(),
         &incarnation,
         &labels(&projection),
-        &projection,
+        &IdentifiedProjection::of(&projection).unwrap(),
         None,
         Some(prefix),
         |_| panic!("mode-only append must reuse the verified blob"),
@@ -856,7 +840,7 @@ fn generated_projection_reuses_only_a_matching_history_prefix() {
             &engine,
             &incarnation,
             &labels(&projection),
-            &projection,
+            &IdentifiedProjection::of(&projection).unwrap(),
             None
         )
         .unwrap()
@@ -866,7 +850,7 @@ fn generated_projection_reuses_only_a_matching_history_prefix() {
         root.path(),
         &incarnation,
         &labels(&projection),
-        &projection,
+        &IdentifiedProjection::of(&projection).unwrap(),
         None,
         None,
         loader,
@@ -880,9 +864,15 @@ fn generated_projection_reuses_only_a_matching_history_prefix() {
     );
     let other = RepositoryIncarnation::new("owner/repo", "repoi_recreated").unwrap();
     assert!(
-        cached_projection_prefix(&engine, &other, &labels(&projection), &projection, None)
-            .unwrap()
-            .is_none()
+        cached_projection_prefix(
+            &engine,
+            &other,
+            &labels(&projection),
+            &IdentifiedProjection::of(&projection).unwrap(),
+            None
+        )
+        .unwrap()
+        .is_none()
     );
 }
 
@@ -934,7 +924,7 @@ fn incremental_index_handles_deletes_modes_and_directory_replacement() {
         root.path(),
         &test_incarnation(),
         &labels(&projection),
-        &projection,
+        &IdentifiedProjection::of(&projection).unwrap(),
         None,
         None,
         |b| Ok(b.sha256.as_bytes().to_vec()),

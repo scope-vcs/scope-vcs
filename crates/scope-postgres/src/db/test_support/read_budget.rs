@@ -52,6 +52,22 @@ pub(crate) async fn assert_round_trips<T>(
     expected: usize,
     read: impl Future<Output = Result<T, PostgresError>>,
 ) -> Result<T, PostgresError> {
+    let (round_trips, statements, result) = measure(read).await;
+    assert_eq!(
+        round_trips,
+        expected,
+        "{statements:?}, error: {:?}",
+        result.as_ref().err()
+    );
+    result
+}
+
+pub(crate) async fn round_trips<T>(read: impl Future<Output = T>) -> (usize, T) {
+    let (round_trips, _, result) = measure(read).await;
+    (round_trips, result)
+}
+
+async fn measure<T>(read: impl Future<Output = T>) -> (usize, Vec<&'static str>, T) {
     static SUBSCRIBER: Once = Once::new();
     SUBSCRIBER.call_once(|| {
         tracing::subscriber::set_global_default(ReadSubscriber::default()).unwrap();
@@ -59,23 +75,15 @@ pub(crate) async fn assert_round_trips<T>(
     STATEMENTS
         .scope(RefCell::default(), async {
             let result = read.await;
-            STATEMENTS.with(|statements| {
-                let statements = statements.borrow();
-                let round_trips: usize = statements
-                    .iter()
-                    .map(|name| match *name {
-                        "sea_orm.begin" => 2,
-                        _ => 1,
-                    })
-                    .sum();
-                assert_eq!(
-                    round_trips,
-                    expected,
-                    "{statements:?}, error: {:?}",
-                    result.as_ref().err()
-                );
-            });
-            result
+            let statements = STATEMENTS.with(|statements| statements.borrow().clone());
+            let round_trips = statements
+                .iter()
+                .map(|name| match *name {
+                    "sea_orm.begin" => 2,
+                    _ => 1,
+                })
+                .sum();
+            (round_trips, statements, result)
         })
         .await
 }

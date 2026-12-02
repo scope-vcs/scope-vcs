@@ -15,7 +15,7 @@ use scope_domain::{
     },
     repository::credentials::{FirstPushToken, GitPushToken},
     repository::git::{GitHead, GitSegmentUpload},
-    repository::{RepoLifecycleState, RepoRecord, Repository},
+    repository::{RepoLifecycleState, RepoRecord, Repository, main_tip::MainTip},
 };
 use scope_domain::{
     policy::{Policy, ScopePath},

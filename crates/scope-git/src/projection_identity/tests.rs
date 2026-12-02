@@ -307,6 +307,86 @@ fn a_head_resumed_from_ancestor_trees_names_the_same_commits_as_a_full_replay() 
 }
 
 #[test]
+fn a_head_loading_trees_between_deltas_keeps_its_own_edits_and_matches_a_full_replay() {
+    let readme = blob(b"readme", "100644");
+    let nested = blob(b"nested", "100644");
+    let edited = blob(b"edited", "100644");
+    let commits = vec![
+        generated_commit(
+            "base",
+            None,
+            "Base",
+            vec![
+                change("/README.md", Some(readme.clone())),
+                change("/src/lib/deep/mod.rs", Some(nested.clone())),
+                change("/src/lib/other.rs", Some(nested)),
+                change("/docs/guide/intro.md", Some(readme)),
+            ],
+        ),
+        generated_commit(
+            "first",
+            Some("base"),
+            "Edit src",
+            vec![change("/src/lib/deep/mod.rs", Some(edited.clone()))],
+        ),
+        generated_commit(
+            "second",
+            Some("first"),
+            "Edit src and docs",
+            vec![
+                change("/src/lib/other.rs", Some(edited.clone())),
+                change("/docs/guide/intro.md", Some(edited)),
+            ],
+        ),
+    ];
+    let full = ProjectionHead::default().apply_each(&commits).unwrap();
+    let mut base = ProjectionHead::default();
+    base.apply(&commits[..1]).unwrap();
+    let stored = base.directories().unwrap();
+    let root_tree_oid = base.root_tree_oid().unwrap();
+    let ancestors_of = |commit: &ProjectedCommit| {
+        projection_tree_ancestors(commit.changes.iter().map(|change| &change.path)).unwrap()
+    };
+    let rows_for = |directories: &BTreeSet<String>| {
+        stored
+            .iter()
+            .filter(|directory| directories.contains(&directory.path))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut head = ProjectionHead::resume(
+        base.oid.clone(),
+        Some(&root_tree_oid),
+        rows_for(&ancestors_of(&commits[1])),
+    )
+    .unwrap();
+    assert_eq!(head.apply_each(&commits[1..2]).unwrap(), full[1..2]);
+
+    let second = ancestors_of(&commits[2]);
+    let unloaded = head.unloaded_directories(&second);
+    assert_eq!(
+        unloaded,
+        BTreeSet::from(["docs".to_string(), "docs/guide".to_string()])
+    );
+    head.load(rows_for(&second)).unwrap();
+    assert_eq!(head.apply_each(&commits[2..]).unwrap(), full[2..]);
+    assert!(head.unloaded_directories(&second).is_empty());
+
+    let mut moved = ProjectionHead::resume(
+        base.oid.clone(),
+        Some(&root_tree_oid),
+        rows_for(&BTreeSet::from([String::new()])),
+    )
+    .unwrap();
+    let mut tampered = rows_for(&BTreeSet::from(["docs".to_string()]));
+    tampered[0].entries.push(0);
+    assert!(matches!(
+        moved.load(tampered),
+        Err(ProjectionIdentityError::StoredTreeMismatch { .. })
+    ));
+}
+
+#[test]
 fn a_resumed_head_rejects_a_root_tree_that_differs_from_the_recorded_root() {
     let commits = vec![generated_commit(
         "base",

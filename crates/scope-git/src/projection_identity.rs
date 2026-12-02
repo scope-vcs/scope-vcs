@@ -62,7 +62,7 @@ pub fn projection_commit_oids(
     ProjectionHead::default().apply_each(&projection.commits)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ProjectionHead {
     tree: Tree,
     pub oid: Option<String>,
@@ -105,16 +105,46 @@ impl ProjectionHead {
                 .ok_or_else(|| ProjectionIdentityError::StoredTreeNotLoaded {
                     path: String::new(),
                 })?;
-        let mut tree = Tree::parse("", &root)?;
+        let tree = Tree::parse("", &root)?;
         if tree.cached_oid != root_tree_oid.and_then(|oid| parse_oid(oid, "root tree").ok()) {
             return Err(ProjectionIdentityError::StoredTreeMismatch {
                 path: String::new(),
             });
         }
+        let mut head = Self { tree, oid };
+        head.load_sorted(directories)?;
+        Ok(head)
+    }
+
+    pub fn load(
+        &mut self,
+        directories: impl IntoIterator<Item = ProjectionTreeDirectory>,
+    ) -> Result<(), ProjectionIdentityError> {
+        self.load_sorted(
+            directories
+                .into_iter()
+                .filter(|directory| !directory.path.is_empty())
+                .map(|directory| (directory.path, directory.entries))
+                .collect(),
+        )
+    }
+
+    fn load_sorted(
+        &mut self,
+        directories: BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), ProjectionIdentityError> {
         for (path, entries) in directories {
-            tree.load(&path, &entries)?;
+            self.tree.load(&path, &entries)?;
         }
-        Ok(Self { tree, oid })
+        Ok(())
+    }
+
+    pub fn unloaded_directories(&self, directories: &BTreeSet<String>) -> BTreeSet<String> {
+        directories
+            .iter()
+            .filter(|path| !path.is_empty() && self.tree.reaches_stored(path))
+            .cloned()
+            .collect()
     }
 
     pub fn root_tree_oid(&mut self) -> Result<String, ProjectionIdentityError> {
@@ -299,12 +329,13 @@ struct TreeFile {
     oid: [u8; 20],
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Tree {
     entries: BTreeMap<String, TreeEntry>,
     cached_oid: Option<[u8; 20]>,
 }
 
+#[derive(Clone)]
 enum TreeEntry {
     File(TreeFile),
     Directory(Tree),
@@ -379,6 +410,17 @@ impl Tree {
         }
         *entry = TreeEntry::Directory(directory);
         Ok(())
+    }
+
+    fn reaches_stored(&self, path: &str) -> bool {
+        let (name, rest) = path.split_once('/').unwrap_or((path, ""));
+        match self.entries.get(name) {
+            Some(TreeEntry::Stored(_)) => true,
+            Some(TreeEntry::Directory(directory)) => {
+                !rest.is_empty() && directory.reaches_stored(rest)
+            }
+            Some(TreeEntry::File(_)) | None => false,
+        }
     }
 
     fn insert(&mut self, path: &str, file: TreeFile) -> Result<(), ProjectionIdentityError> {

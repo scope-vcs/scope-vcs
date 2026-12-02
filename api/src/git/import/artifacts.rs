@@ -18,7 +18,7 @@ use scope_domain::landing_file::{
 };
 use scope_domain::policy::ScopePath;
 use scope_domain::repo_config::RepoConfig;
-use scope_domain::repository::{RepoLifecycleState, Repository, git::GitHead};
+use scope_domain::repository::{RepoLifecycleState, git::GitHead};
 use scope_domain::reviewed_updates::content::ReviewedContentChange;
 use scope_git::git_blob_reference;
 use std::{path::Path as FsPath, time::Instant};
@@ -97,7 +97,7 @@ pub(crate) async fn reviewed_update_from_staging_repo(
 pub(crate) async fn reviewed_merge_update(
     state: &AppState,
     target: ReviewTarget<'_>,
-    base: &Repository,
+    base: &scope_domain::repository::main_tip::MainTip,
 ) -> Result<PreparedReceivePackUpdate, ApiError> {
     reviewed_update_on_base(
         state,

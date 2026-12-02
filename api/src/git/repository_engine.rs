@@ -122,6 +122,10 @@ impl RepositoryEngine {
         self.cache.lease_derived(path)
     }
 
+    pub(crate) fn evict_derived(&self, path: &Path) -> Result<bool, ApiError> {
+        self.cache.evict_derived(path)
+    }
+
     #[tracing::instrument(skip_all)]
     pub(crate) async fn materialize_derived<IsReady, Build, BuildFuture>(
         self: &Arc<Self>,

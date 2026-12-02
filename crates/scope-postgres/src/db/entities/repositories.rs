@@ -59,32 +59,49 @@ pub(crate) mod repository {
             collaboration: RepositoryCollaboration,
             history: crate::db::history_rows::RepositoryHistory,
         ) -> Result<Repository, PostgresError> {
-            let lifecycle_state = decode_enum::<RepoLifecycleState>(self.publication_state)?;
+            let repo_config = decode_json(self.repo_config.clone())?;
+            let policy =
+                decode_json::<Policy>(self.policy.clone())?.join_rules(history.live_files.rules);
             Ok(Repository {
-                record: RepoRecord {
-                    id: self.id.clone(),
-                    incarnation_id: self.incarnation_id,
-                    owner_handle: self.owner_handle,
-                    name: self.name,
-                    owner_user_id: self.owner_user_id,
-                    description: self.description,
-                    website_url: self.website_url,
-                    lifecycle_state,
-                    change_version: i64_to_u64(self.change_version, "repository change version")?,
-                    content_version: i64_to_u64(
-                        self.content_version,
-                        "repository content version",
-                    )?,
-                },
-                repo_config: decode_json(self.repo_config)?,
+                record: self.into_record()?,
+                repo_config,
                 first_push_token: facts.first_push_token,
                 git_push_token: facts.git_push_token,
-                policy: decode_json::<Policy>(self.policy)?.join_rules(history.live_files.rules),
+                policy,
                 graph: history.graph,
                 visibility_change_sets: history.visibility_change_sets,
                 live_files: history.live_files.files,
                 git_head: facts.git_head,
                 collaboration,
+            })
+        }
+
+        pub(crate) fn into_main_tip(
+            self,
+            git_head: Option<GitHead>,
+        ) -> Result<MainTip, PostgresError> {
+            let repo_config = decode_json(self.repo_config.clone())?;
+            let policy = decode_json::<Policy>(self.policy.clone())?;
+            Ok(MainTip::open(
+                self.into_record()?,
+                repo_config,
+                policy,
+                git_head,
+            ))
+        }
+
+        fn into_record(self) -> Result<RepoRecord, PostgresError> {
+            Ok(RepoRecord {
+                lifecycle_state: decode_enum::<RepoLifecycleState>(self.publication_state)?,
+                change_version: i64_to_u64(self.change_version, "repository change version")?,
+                content_version: i64_to_u64(self.content_version, "repository content version")?,
+                id: self.id,
+                incarnation_id: self.incarnation_id,
+                owner_handle: self.owner_handle,
+                name: self.name,
+                owner_user_id: self.owner_user_id,
+                description: self.description,
+                website_url: self.website_url,
             })
         }
     }

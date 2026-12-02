@@ -9,7 +9,7 @@ use crate::{
 use scope_domain::{
     policy::ScopePath,
     projection::Projection,
-    repository::{Repository, RepositoryIncarnation, git::GitHead},
+    repository::{RepositoryIncarnation, git::GitHead},
     requests::PathHistory,
     views::{ViewId, Views},
 };
@@ -55,11 +55,11 @@ impl RepositoryGit {
         })
     }
 
-    pub(crate) fn of_repository(repo: &Repository) -> Self {
+    pub(crate) fn of_main(main: &scope_domain::repository::main_tip::MainTip) -> Self {
         Self {
-            incarnation: repo.incarnation(),
-            content_version: repo.record.content_version,
-            git_head: repo.git_head.clone(),
+            incarnation: main.incarnation(),
+            content_version: main.record.content_version,
+            git_head: main.git_head.clone(),
         }
     }
 

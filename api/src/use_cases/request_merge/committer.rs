@@ -10,7 +10,7 @@ use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{error::ApiError, state::AppState};
 use persist::{Persisted, persist_batch};
 use scope_domain::{
-    repository::{Repository, RepositoryIncarnation},
+    repository::{RepositoryIncarnation, main_tip::MainTip},
     requests::Request,
 };
 use scope_postgres::db::RepositoryMergeTurn;
@@ -32,6 +32,10 @@ const BATCHES_PER_TURN: usize = 4;
 pub(crate) struct MergeCommitter {
     queues: Mutex<HashMap<String, RepositoryQueue>>,
     batches_per_turn: AtomicUsize,
+    #[cfg(test)]
+    submissions: tokio::sync::watch::Sender<usize>,
+    #[cfg(test)]
+    speculations: tokio::sync::watch::Sender<usize>,
 }
 
 impl Default for MergeCommitter {
@@ -39,6 +43,10 @@ impl Default for MergeCommitter {
         Self {
             queues: Mutex::default(),
             batches_per_turn: AtomicUsize::new(BATCHES_PER_TURN),
+            #[cfg(test)]
+            submissions: tokio::sync::watch::Sender::new(0),
+            #[cfg(test)]
+            speculations: tokio::sync::watch::Sender::new(0),
         }
     }
 }
@@ -113,6 +121,10 @@ impl MergeCommitter {
             #[cfg(test)]
             {
                 queue.submitted += 1;
+                state
+                    .merge_committer
+                    .submissions
+                    .send_modify(|count| *count += 1);
             }
             starts_leader
         };
@@ -136,6 +148,16 @@ impl MergeCommitter {
     #[cfg(test)]
     pub(crate) fn yield_turn_after(&self, batches: usize) {
         self.batches_per_turn.store(batches, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submissions(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.submissions.subscribe()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn speculations(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.speculations.subscribe()
     }
 
     #[cfg(test)]
@@ -265,7 +287,7 @@ async fn drain(
     let repo = match state
         .metadata
         .repositories()
-        .repository(&command.owner, &command.repo_name)
+        .merge_main(&command.owner, &command.repo_name)
         .await
     {
         Ok(Some(repo)) => repo,
@@ -313,6 +335,7 @@ async fn drain(
             }
             break retry;
         }
+        staging.landed(state, proposed.clone()).await;
         if last_in_turn {
             break Vec::new();
         }
@@ -322,7 +345,6 @@ async fn drain(
                 None => Vec::new(),
             };
         }
-        staging.landed(proposed.clone());
         prepared = match next {
             Some(next) => next,
             None => {
@@ -350,7 +372,7 @@ async fn persist_while_preparing(
     repository_id: &str,
     turn: &RepositoryMergeTurn,
     ready: Vec<(QueuedMerge, PreparedRequestMerge)>,
-    proposed: &Repository,
+    proposed: &MainTip,
     staging: &mut MergeStaging,
 ) -> (Persisted, Option<PreparedBatch>) {
     let arrivals = state.merge_committer.arrivals(repository_id);
@@ -399,7 +421,7 @@ fn stale_repository() -> ApiError {
 
 struct PreparedBatch {
     ready: Vec<(QueuedMerge, PreparedRequestMerge)>,
-    proposed: Repository,
+    proposed: MainTip,
     speculative: bool,
     stop: Option<BatchStop>,
     waiting: Vec<QueuedMerge>,
@@ -423,10 +445,10 @@ impl PreparedBatch {
     async fn settle(
         self,
         state: &AppState,
-        committed: &Repository,
+        committed: &MainTip,
     ) -> (
         Vec<(QueuedMerge, PreparedRequestMerge)>,
-        Repository,
+        MainTip,
         Vec<QueuedMerge>,
     ) {
         let mut requeue = Vec::new();
@@ -460,7 +482,7 @@ impl PreparedBatch {
 
 async fn prepare_batch(
     state: &AppState,
-    base: &Repository,
+    base: &MainTip,
     staging: &mut MergeStaging,
     batch: Vec<QueuedMerge>,
 ) -> PreparedBatch {
@@ -525,6 +547,13 @@ async fn prepare_batch(
             waiting,
         };
     }
+    #[cfg(test)]
+    if speculative && !ready.is_empty() {
+        state
+            .merge_committer
+            .speculations
+            .send_modify(|count| *count += 1);
+    }
     PreparedBatch {
         speculative,
         ready,
@@ -536,12 +565,12 @@ async fn prepare_batch(
 
 async fn settle_first_failure(
     state: &AppState,
-    committed: &Repository,
+    committed: &MainTip,
     mut merge: QueuedMerge,
     failure: RequestMergeFailure,
 ) -> Option<QueuedMerge> {
     if retries_preparation(&failure, merge.attempt)
-        && repository_moved_since(state, committed, &merge.submission.command).await
+        && repository_moved_since(state, committed).await
     {
         tracing::info!(
             attempt = merge.attempt,
@@ -567,19 +596,16 @@ async fn settle_first_failure(
     None
 }
 
-async fn repository_moved_since(
-    state: &AppState,
-    repo: &Repository,
-    command: &MergeRequestCommand,
-) -> bool {
-    state
+async fn repository_moved_since(state: &AppState, repo: &MainTip) -> bool {
+    match state
         .metadata
         .repositories()
-        .repository(&command.owner, &command.repo_name)
+        .repository_git_state(&repo.incarnation())
         .await
-        .ok()
-        .flatten()
-        .is_some_and(|latest| latest.record.content_version != repo.record.content_version)
+    {
+        Ok(latest) => latest.content_version != repo.record.content_version,
+        Err(error) => error.kind == scope_postgres::error::PostgresErrorKind::Conflict,
+    }
 }
 
 async fn discard_all(
