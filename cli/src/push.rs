@@ -63,11 +63,18 @@ pub fn run(explicit_remote: Option<&str>, no_review: bool) -> anyhow::Result<()>
             no_review,
         )
     } else {
-        through_view::push(progress, &api_url, &target, &reviewed_head_oid)
+        through_view::push(
+            progress,
+            &git_repo,
+            &api_url,
+            &target,
+            &reviewed_head_oid,
+            no_review,
+        )
     }
 }
 
-fn push_to_main(
+pub(super) fn push_to_main(
     mut progress: PreparationProgress,
     git_repo: &GitRepo,
     api_url: &str,

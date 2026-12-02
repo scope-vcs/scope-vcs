@@ -11,6 +11,7 @@ use crate::{
     display::short_oid,
     error::CliError,
     execution::emit,
+    git_repo::GitRepo,
     git_transport::ScopeRemote,
     login::session_from_cache_or_browser_with_progress,
     progress::PreparationProgress,
@@ -21,9 +22,11 @@ use serde_json::json;
 
 pub(super) fn push(
     mut progress: PreparationProgress,
+    git_repo: &GitRepo,
     api_url: &str,
     target: &ScopeRemote,
     head_oid: &str,
+    no_review: bool,
 ) -> anyhow::Result<()> {
     progress.set_stage("Verifying login…")?;
     let client = http_client()?;
@@ -35,6 +38,9 @@ pub(super) fn push(
     let views = repository_views(&repo.views)?;
     match main_push_mode(&repo.access, repo.lifecycle_state, &views) {
         MainPushMode::ThroughView(view) if view == target.view => {}
+        MainPushMode::Ready | MainPushMode::FirstPush if views.is_full(&target.view) => {
+            return super::push_to_main(progress, git_repo, api_url, target, head_oid, no_review);
+        }
         MainPushMode::Denied | MainPushMode::FirstPush => {
             return Err(main_push_denied(target, repo.lifecycle_state));
         }

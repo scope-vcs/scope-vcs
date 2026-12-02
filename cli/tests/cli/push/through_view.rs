@@ -20,6 +20,7 @@ use std::{
 #[derive(Clone)]
 struct FakeScope {
     git_root: PathBuf,
+    full_view: &'static str,
     access_view: &'static str,
     request_list_fails: bool,
     has_public_view: bool,
@@ -94,6 +95,39 @@ fn a_push_to_a_repository_without_a_public_view_says_nothing_about_public_commit
 
     assert_success(&output, "push main in a repository without a public view");
     assert_eq!(public_commit_metadata_notices(&output), 0);
+}
+
+#[test]
+fn a_plain_checkout_of_a_custom_full_view_switches_to_direct_main_push() {
+    let workspace = TempDir::new("custom-full-view-main-push");
+    let (scope, server) =
+        start_fake_scope_with_full(&workspace, "maintainer", "maintainer", false, true);
+    let checkout = checkout_with_new_commit(&workspace, &server, "maintainer");
+    let head = git_stdout(&checkout, ["rev-parse", "HEAD"]);
+
+    let output = server
+        .command(&checkout)
+        .args(["push", "--main", "--no-review"])
+        .output()
+        .unwrap();
+
+    assert_success(&output, "push main through custom full view");
+    let intents = scope.intents.lock().unwrap();
+    assert_eq!(intents.len(), 1);
+    assert_eq!(intents[0]["view"], "maintainer");
+    let seen = scope.seen.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|entry| entry == "POST /git/maintainer/owner/repo/git-receive-pack intent-token"),
+        "{seen:?}"
+    );
+    assert_eq!(
+        git_stdout(
+            &scope.git_root.join("owner/repo"),
+            ["rev-parse", "refs/heads/main"]
+        ),
+        head
+    );
 }
 
 fn public_commit_metadata_notices(output: &std::process::Output) -> usize {
@@ -222,12 +256,29 @@ fn start_fake_scope_with(
     request_list_fails: bool,
     has_public_view: bool,
 ) -> (FakeScope, TestServer) {
+    start_fake_scope_with_full(
+        workspace,
+        "private",
+        access_view,
+        request_list_fails,
+        has_public_view,
+    )
+}
+
+fn start_fake_scope_with_full(
+    workspace: &TempDir,
+    full_view: &'static str,
+    access_view: &'static str,
+    request_list_fails: bool,
+    has_public_view: bool,
+) -> (FakeScope, TestServer) {
     let git_root = workspace.path().join("server");
     let bare = git_root.join("owner/repo");
     std::fs::create_dir_all(&bare).unwrap();
     run_git(&bare, ["init", "--bare", "--initial-branch=main"]);
     let scope = FakeScope {
         git_root,
+        full_view,
         access_view,
         request_list_fails,
         has_public_view,
@@ -249,23 +300,12 @@ fn start_fake_scope_with(
                     Json(repository_response(json!({
                         "git_remote_url": format!("{api_url}/git/{}/owner/repo", scope.access_view),
                         "access": {"actor": "Member", "view": scope.access_view, "can_push": true},
-                        "views": if scope.has_public_view {
-                            json!([
-                                {"id": "public", "name": "Public", "includes": [], "readers": "anyone"},
-                                {"id": "private", "name": "Private", "includes": "all", "readers": "assigned"},
-                                {"id": "agent", "name": "Agent", "includes": ["public"], "readers": "assigned"},
-                            ])
-                        } else {
-                            json!([
-                                {"id": "private", "name": "Private", "includes": "all", "readers": "assigned"},
-                                {"id": "agent", "name": "Agent", "includes": [], "readers": "assigned"},
-                            ])
-                        },
+                        "views": fake_views(&scope),
                     })))
                     }
                 }),
             )
-            .route("/v1/repos/owner/repo/config", get(forbidden_config))
+            .route("/v1/repos/owner/repo/config", get(repo_config_response))
             .route("/v1/repos/owner/repo/push-intents", post(create_intent))
             .route("/v1/repos/owner/repo/requests", get(list_requests))
             .route("/git/{*path}", any(git_http_backend))
@@ -274,17 +314,60 @@ fn start_fake_scope_with(
     (scope, server)
 }
 
-async fn forbidden_config(State(scope): State<FakeScope>) -> Response {
+fn fake_views(scope: &FakeScope) -> Value {
+    let full_name = if scope.full_view == "private" {
+        "Private"
+    } else {
+        "Maintainer"
+    };
+    if scope.has_public_view {
+        json!([
+            {"id": "public", "name": "Public", "includes": [], "readers": "anyone"},
+            {"id": scope.full_view, "name": full_name, "includes": "all", "readers": "assigned"},
+            {"id": "agent", "name": "Agent", "includes": ["public"], "readers": "assigned"},
+        ])
+    } else {
+        json!([
+            {"id": scope.full_view, "name": full_name, "includes": "all", "readers": "assigned"},
+            {"id": "agent", "name": "Agent", "includes": [], "readers": "assigned"},
+        ])
+    }
+}
+
+async fn repo_config_response(State(scope): State<FakeScope>) -> Response {
     scope
         .seen
         .lock()
         .unwrap()
         .push("GET /v1/repos/owner/repo/config".into());
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({"code": "forbidden", "message": "the repository's full view is required"})),
+    if scope.access_view != scope.full_view {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"code": "forbidden", "message": "the repository's full view is required"})),
+        )
+            .into_response();
+    }
+    let config_json = json!({
+        "kind": "scope.repo-config",
+        "version": 4,
+        "views": fake_views(&scope),
+        "files": {"default": scope.full_view, "rules": []},
+        "history": {"rewrites": []},
+    });
+    let parsed = scope_domain::repo_config::RepoConfig::parse_json(
+        &serde_json::to_vec(&config_json).unwrap(),
     )
-        .into_response()
+    .unwrap();
+    let config_hash = scope_domain::repo_config::repo_config_fingerprint(&parsed).unwrap();
+    Json(json!({
+        "repo_id": "owner/repo",
+        "lifecycle_state": "Ready",
+        "change_version": 1,
+        "access": {"actor": "Member", "view": scope.access_view, "can_push": true, "can_change_file_visibility": false, "can_manage_members": false, "can_delete_repo": false},
+        "config": config_json,
+        "config_hash": config_hash,
+    }))
+    .into_response()
 }
 
 async fn create_intent(State(scope): State<FakeScope>, Json(body): Json<Value>) -> Json<Value> {
@@ -302,7 +385,7 @@ async fn create_intent(State(scope): State<FakeScope>, Json(body): Json<Value>) 
         "token": "intent-token",
         "base_head_oid": view_main,
         "expires_at_unix": expires_at_unix,
-        "lands_as_request": true,
+        "lands_as_request": scope.access_view != scope.full_view,
     }))
 }
 
