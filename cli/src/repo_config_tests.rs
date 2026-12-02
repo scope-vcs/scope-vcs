@@ -196,10 +196,15 @@ fn a_config_from_an_older_release_is_replaced_by_the_server_config() {
     .unwrap();
 
     assert_eq!(
+        worktree_views(dir.path()).unwrap(),
+        default_scope_repo_config().views
+    );
+    assert!(!paths.config.exists());
+    assert!(!paths.state.exists());
+    assert_eq!(
         worktree_scope_repo_config_presence(dir.path()).unwrap(),
         WorktreeRepoConfigPresence::Absent
     );
-    assert!(!paths.state.exists());
     assert_eq!(
         sync_missing_worktree_scope_repo_config(dir.path(), &server).unwrap(),
         WorktreeRepoConfigSync::Created

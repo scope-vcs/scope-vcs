@@ -230,11 +230,12 @@ pub fn default_scope_repo_config() -> RepoConfig {
 }
 
 pub fn worktree_views(git_root: &Path) -> anyhow::Result<Views> {
-    let path = repo_config_path(git_root)?;
-    if !path.exists() {
+    let paths = repo_state_paths(git_root)?;
+    discard_outdated_worktree_scope_repo_config(&paths)?;
+    if !paths.config.exists() {
         return Ok(default_scope_repo_config().views);
     }
-    Ok(read_repo_config(&path)?.views)
+    Ok(read_repo_config(&paths.config)?.views)
 }
 
 pub fn write_worktree_scope_repo_config(

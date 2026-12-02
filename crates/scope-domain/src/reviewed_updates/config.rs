@@ -1,6 +1,6 @@
 use super::{
     error::{ReviewedUpdateError, ReviewedUpdateResult},
-    history_rewrite::{HistoryRewriteInput, apply_history_rewrites},
+    history_rewrite::{HistoryRewriteInput, apply_history_rewrites, redacted_label},
     policy::{policy_from_config_for_tree, policy_matches_config},
     views::views_transition,
 };
@@ -57,9 +57,12 @@ pub fn apply_reviewed_config_to_repo(
         if old_label == new_label || baseline_paths.contains(path) {
             continue;
         }
-        if history_rewrite.redacted_paths.contains(path)
-            && update.config.views().narrows(&new_label, &old_label)
-        {
+        let old_label = if history_rewrite.redacted_paths.contains(path) {
+            redacted_label(update.config.views(), &history_rewrites, path, &old_label)
+        } else {
+            old_label
+        };
+        if old_label == new_label {
             continue;
         }
 

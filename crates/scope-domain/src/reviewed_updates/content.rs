@@ -202,9 +202,15 @@ pub fn apply_reviewed_update_to_repo(
         if baseline_paths.contains(path) {
             continue;
         }
-        if (history_rewrite.redacted_paths.contains(path) || !old_tree.contains_key(path))
-            && update.config.views().narrows(&new_label, &old_label)
-        {
+        if !old_tree.contains_key(path) && update.config.views().narrows(&new_label, &old_label) {
+            continue;
+        }
+        let old_label = if history_rewrite.redacted_paths.contains(path) {
+            redacted_label(update.config.views(), &history_rewrites, path, &old_label)
+        } else {
+            old_label
+        };
+        if old_label == new_label {
             continue;
         }
 
