@@ -2,6 +2,7 @@ mod clone;
 mod context;
 mod dependency_analysis;
 mod error_contract;
+mod git_credential;
 mod init;
 mod inspection;
 mod pull;

@@ -66,13 +66,24 @@ fn clone_json_keeps_git_output_off_stdout() {
     let response = crate::support::repository_response(serde_json::json!({
         "id": "repo_test", "owner_handle": "adam", "name": "sample", "git_remote_url": remote_url
     }));
-    let app = Router::new().route(
-        "/v1/repos/adam/sample",
-        get(move || {
-            let response = response.clone();
-            async { Json(response) }
-        }),
-    );
+    let app = Router::new()
+        .route(
+            "/v1/cli/session",
+            get(|| async {
+                Json(crate::support::session_response(
+                    "usr_test",
+                    "adam",
+                    "adam@example.test",
+                ))
+            }),
+        )
+        .route(
+            "/v1/repos/adam/sample",
+            get(move || {
+                let response = response.clone();
+                async { Json(response) }
+            }),
+        );
     let server = crate::support::TestServer::new(app);
     let output = server
         .command(destination.path())

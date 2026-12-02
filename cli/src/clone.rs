@@ -1,6 +1,6 @@
 use crate::{
     api::{Bearer, api_url, get_repo, http_client},
-    auth::StoredCliSession,
+    auth::cached_cli_session,
     git_repo::{clear_scope_push_address, clone_with_bearer, install_scope_fetch_auth},
     git_transport::ScopeRemote,
     repo_config::write_worktree_scope_repo_config_with_base,
@@ -25,8 +25,10 @@ pub fn clone_repo(
     let target = parse_repo_spec(repository)?;
     let api_url = api_url()?;
     let client = http_client()?;
-    let credentials = StoredCliSession::open(&client, &api_url);
-    credentials.current_token()?;
+    let Some(session) = cached_cli_session(&client, &api_url)? else {
+        return Err(CliError::authentication("not signed in; run scope login").into());
+    };
+    let credentials = session.credentials;
     let api = credentials.api();
     let repo = get_repo(api, &target.owner, &target.repo)?;
     let repo_config = reader_repo_config(api, &target.owner, &target.repo, &repo)?;
