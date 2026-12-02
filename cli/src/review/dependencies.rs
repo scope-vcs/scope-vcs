@@ -165,8 +165,13 @@ impl DependencyReview {
                     );
                     if report.anyone_crossing_count > 0 {
                         label.push_str(&format!(
-                            "; {} visible to anyone",
-                            report.anyone_crossing_count
+                            "; {} {} an open view",
+                            report.anyone_crossing_count,
+                            if report.anyone_crossing_count == 1 {
+                                "import breaks"
+                            } else {
+                                "imports break"
+                            },
                         ));
                     }
                     label

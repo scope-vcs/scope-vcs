@@ -4,6 +4,7 @@ use crate::{
 };
 use scope_dependency_analyzer::{
     SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
+    write_snapshot_manifest,
 };
 use scope_domain::{
     content::{SYMLINK_GIT_FILE_MODE, SourceBlob, is_supported_git_file_mode},
@@ -17,7 +18,6 @@ use scope_storage::{GitSegmentStore, ObjectStore, write_source_blob_to};
 use std::{
     collections::BTreeMap,
     fmt, fs,
-    io::{BufWriter, Write},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -49,12 +49,13 @@ fn deterministic_failure(reason: impl Into<String>) -> anyhow::Error {
 pub(super) struct Snapshot {
     directory: TempDir,
     pub(super) source: PathBuf,
+    pub(super) manifest: PathBuf,
 }
 
 impl Snapshot {
     fn freeze(&self) -> std::io::Result<()> {
         freeze_tree(&self.source)?;
-        freeze_tree(&self.directory.path().join(SNAPSHOT_MANIFEST_FILE))
+        freeze_tree(&self.manifest)
     }
 }
 
@@ -80,8 +81,13 @@ pub(super) async fn materialize(
         .prefix("snapshot-")
         .tempdir_in(scratch)?;
     let source = directory.path().join("source");
+    let manifest = directory.path().join(SNAPSHOT_MANIFEST_FILE);
     fs::create_dir(&source)?;
-    let snapshot = Snapshot { directory, source };
+    let snapshot = Snapshot {
+        directory,
+        source,
+        manifest,
+    };
     let bare = snapshot.directory.path().join("git");
     if validate_git_restore(&files, &claim.main_packs)? {
         let deadline = Instant::now() + GIT_TIMEOUT;
@@ -303,11 +309,7 @@ fn write_files(
         }
     }
     write_git_blobs(bare, &git_targets, cancellation)?;
-    let mut writer = BufWriter::new(fs::File::create(
-        snapshot.directory.path().join(SNAPSHOT_MANIFEST_FILE),
-    )?);
-    serde_json::to_writer(&mut writer, &manifest)?;
-    writer.flush()?;
+    write_snapshot_manifest(&snapshot.manifest, &manifest)?;
     Ok(stored)
 }
 
@@ -634,8 +636,13 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("source");
+        let manifest = directory.path().join(SNAPSHOT_MANIFEST_FILE);
         fs::create_dir(&source).unwrap();
-        let snapshot = Snapshot { directory, source };
+        let snapshot = Snapshot {
+            directory,
+            source,
+            manifest,
+        };
         let snapshot_root = snapshot.directory.path().to_path_buf();
 
         let cancellation = ProcessCancellation::new();

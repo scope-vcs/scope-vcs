@@ -189,7 +189,7 @@ fn bounded_gaps_match_collecting_everything_then_truncating() {
     assert_eq!(gaps, expected);
 }
 
-fn write_manifest(parent: &Path, files: &[(&str, u64, bool)]) {
+fn write_manifest(parent: &Path, files: &[(&str, u64, bool)]) -> PathBuf {
     let manifest = SnapshotManifest {
         files: files
             .iter()
@@ -200,11 +200,9 @@ fn write_manifest(parent: &Path, files: &[(&str, u64, bool)]) {
             })
             .collect(),
     };
-    fs::write(
-        parent.join(SNAPSHOT_MANIFEST_FILE),
-        serde_json::to_vec(&manifest).unwrap(),
-    )
-    .unwrap();
+    let path = parent.join(SNAPSHOT_MANIFEST_FILE);
+    write_snapshot_manifest(&path, &manifest).unwrap();
+    path
 }
 
 #[test]
@@ -216,7 +214,7 @@ fn manifest_paths_resolve_without_exposing_unmaterialized_bytes() {
     let value = "export default 42;\n";
     fs::write(source.join("src/main.ts"), main).unwrap();
     fs::write(source.join("src/value.ts"), value).unwrap();
-    write_manifest(
+    let manifest = write_manifest(
         directory.path(),
         &[
             ("src/value.ts", value.len() as u64, true),
@@ -226,7 +224,7 @@ fn manifest_paths_resolve_without_exposing_unmaterialized_bytes() {
         ],
     );
 
-    let output = analyze_snapshot(&source);
+    let output = analyze_snapshot_with_manifest(&source, &manifest);
     assert_eq!(output.analyzed_files, ["src/main.ts", "src/value.ts"]);
     assert_eq!(output.unsupported_files, ["tools/helper.py"]);
     assert_eq!(
@@ -238,7 +236,14 @@ fn manifest_paths_resolve_without_exposing_unmaterialized_bytes() {
     );
     assert!(output.gaps.is_empty(), "{:?}", output.gaps);
 
-    let inventory = snapshot::inventory(&source).map_err(String::from).unwrap();
+    let walked = analyze_snapshot(&source);
+    assert!(walked.unsupported_files.is_empty());
+    assert_eq!(walked.edges, [edge("src/main.ts", "src/value.ts")]);
+    assert_eq!(walked.gaps.len(), 1);
+
+    let inventory = snapshot::inventory(&source, Some(&manifest))
+        .map_err(String::from)
+        .unwrap();
     let file_system = SnapshotFileSystem::new(&inventory, vec![]);
     let asset = inventory.root.join("assets/logo.png");
     assert!(file_system.metadata(&asset).unwrap().is_file());
@@ -277,8 +282,8 @@ fn manifest_rejects_escaping_paths_and_incorrect_materialization() {
             "snapshot file does not match manifest type or size",
         ),
     ] {
-        write_manifest(directory.path(), &[entry]);
-        let output = analyze_snapshot(&source);
+        let manifest = write_manifest(directory.path(), &[entry]);
+        let output = analyze_snapshot_with_manifest(&source, &manifest);
         assert!(
             output.gaps[0].reason.contains(expected_gap),
             "{:?}",
@@ -297,9 +302,9 @@ fn manifest_rejects_a_materialized_file_under_a_symlink() {
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("escaped.ts"), "").unwrap();
     std::os::unix::fs::symlink(outside, source.join("linked")).unwrap();
-    write_manifest(directory.path(), &[("linked/escaped.ts", 0, true)]);
+    let manifest = write_manifest(directory.path(), &[("linked/escaped.ts", 0, true)]);
 
-    let output = analyze_snapshot(&source);
+    let output = analyze_snapshot_with_manifest(&source, &manifest);
     assert_eq!(
         output.gaps,
         [repository_gap(
@@ -326,7 +331,7 @@ fn manifest_ignores_excluded_directories_just_like_directory_walks() {
     fs::write(source.join(".hg/ignored.ts"), ignored_dep).unwrap();
 
     let walked = analyze_snapshot(&source);
-    write_manifest(
+    let manifest = write_manifest(
         directory.path(),
         &[
             ("src/main.ts", main.len() as u64, true),
@@ -341,7 +346,7 @@ fn manifest_ignores_excluded_directories_just_like_directory_walks() {
             (".svn/entries.py", 12, false),
         ],
     );
-    let manifested = analyze_snapshot(&source);
+    let manifested = analyze_snapshot_with_manifest(&source, &manifest);
     assert_eq!(manifested, walked);
     assert_eq!(manifested.analyzed_files, ["src/main.ts", "src/value.ts"]);
     assert!(manifested.unsupported_files.is_empty());

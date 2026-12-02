@@ -400,30 +400,20 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let analysis = StoredDependencyAnalysis::from_output(
-            "a".repeat(40),
-            AnalyzerOutput {
-                analyzer_version: DEPENDENCY_ANALYZER_VERSION.into(),
-                analyzed_files: Vec::new(),
-                unsupported_files: Vec::new(),
-                edges: vec![
-                    edge(
-                        "partners/b.ts",
-                        "contractors/c.ts",
-                        DependencyEdgeKind::Import,
-                    ),
-                    edge(
-                        "contractors/c.ts",
-                        "public/a.ts",
-                        DependencyEdgeKind::Import,
-                    ),
-                    edge(".scope/RULES.md", "public/a.ts", DependencyEdgeKind::Import),
-                    edge("public/a.ts", "partners/b.ts", DependencyEdgeKind::Import),
-                ],
-                gaps: Vec::new(),
-            },
-        )
-        .unwrap();
+        let analysis = analysis(vec![
+            edge(
+                "partners/b.ts",
+                "contractors/c.ts",
+                DependencyEdgeKind::Import,
+            ),
+            edge(
+                "contractors/c.ts",
+                "public/a.ts",
+                DependencyEdgeKind::Import,
+            ),
+            edge(".scope/RULES.md", "public/a.ts", DependencyEdgeKind::Import),
+            edge("public/a.ts", "partners/b.ts", DependencyEdgeKind::Import),
+        ]);
 
         let report = evaluate_dependency_analysis(&analysis, &config).unwrap();
 

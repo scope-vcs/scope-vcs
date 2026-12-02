@@ -6,7 +6,7 @@ use crate::{
     progress::{CancellationToken, run_cancellable},
 };
 use anyhow::{Context, bail};
-use scope_dependency_analyzer::{ANALYZE_COMMAND, MAX_OUTPUT_BYTES};
+use scope_dependency_analyzer::{ANALYZE_COMMAND, MANIFEST_FLAG, MAX_OUTPUT_BYTES};
 use scope_domain::dependency_analysis::{AnalyzerOutput, StoredDependencyAnalysis};
 use std::{
     path::Path,
@@ -76,7 +76,7 @@ fn analyze_cached(
     repo: &Path,
     commit: &str,
     cancellation: &CancellationToken,
-    analyze: impl FnOnce(&Path, &CancellationToken) -> anyhow::Result<AnalyzerOutput>,
+    analyze: impl FnOnce(&Path, &Path, &CancellationToken) -> anyhow::Result<AnalyzerOutput>,
 ) -> anyhow::Result<StoredDependencyAnalysis> {
     snapshot::validate_commit(commit)?;
     cancellation.check()?;
@@ -89,7 +89,7 @@ fn analyze_cached(
     }
     let snapshot = snapshot::materialize(repo, commit, cancellation)?;
     cancellation.check()?;
-    let output = analyze(snapshot.path(), cancellation)?;
+    let output = analyze(snapshot.path(), snapshot.manifest_path(), cancellation)?;
     let analysis = StoredDependencyAnalysis::from_output(commit, output)?;
     cancellation.check()?;
     if let Some(path) = cache_path {
@@ -100,15 +100,25 @@ fn analyze_cached(
 
 fn analyze_snapshot(
     snapshot: &Path,
+    manifest: &Path,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<AnalyzerOutput> {
     let executable = std::env::current_exe().context("Find the running Scope executable")?;
-    analyze_snapshot_with(&executable, snapshot, cancellation)
+    analyze_snapshot_with_manifest(&executable, snapshot, Some(manifest), cancellation)
 }
 
 pub fn analyze_snapshot_with(
     executable: &Path,
     snapshot: &Path,
+    cancellation: &CancellationToken,
+) -> anyhow::Result<AnalyzerOutput> {
+    analyze_snapshot_with_manifest(executable, snapshot, None, cancellation)
+}
+
+fn analyze_snapshot_with_manifest(
+    executable: &Path,
+    snapshot: &Path,
+    manifest: Option<&Path>,
     cancellation: &CancellationToken,
 ) -> anyhow::Result<AnalyzerOutput> {
     let mut command = Command::new(executable);
@@ -122,6 +132,9 @@ pub fn analyze_snapshot_with(
         .current_dir(snapshot)
         .arg(ANALYZE_COMMAND)
         .arg(snapshot);
+    if let Some(manifest) = manifest {
+        command.arg(MANIFEST_FLAG).arg(manifest);
+    }
     let output = run_cancellable(
         &mut command,
         None,

@@ -17,6 +17,7 @@ use scope_domain::dependency_analysis::{
 use serde::Serialize;
 pub use snapshot::{
     SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
+    write_snapshot_manifest,
 };
 use std::{
     ffi::OsString,
@@ -27,6 +28,7 @@ use std::{
 
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 pub const ANALYZE_COMMAND: &str = "__analyze-dependencies";
+pub const MANIFEST_FLAG: &str = "--manifest";
 const MAX_ANALYZER_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 const ANALYZER_THREADS: usize = 2;
 
@@ -52,9 +54,20 @@ fn run_analysis_command(
     mut arguments: impl Iterator<Item = OsString>,
     memory_limit_bytes: u64,
 ) -> Option<ExitCode> {
-    let snapshot = match (arguments.nth(1), arguments.next(), arguments.next()) {
-        (Some(command), Some(snapshot), None) if command == ANALYZE_COMMAND => {
-            PathBuf::from(snapshot)
+    let (snapshot, manifest) = match (
+        arguments.nth(1),
+        arguments.next(),
+        arguments.next(),
+        arguments.next(),
+        arguments.next(),
+    ) {
+        (Some(command), Some(snapshot), None, None, None) if command == ANALYZE_COMMAND => {
+            (PathBuf::from(snapshot), None)
+        }
+        (Some(command), Some(snapshot), Some(flag), Some(manifest), None)
+            if command == ANALYZE_COMMAND && flag == MANIFEST_FLAG =>
+        {
+            (PathBuf::from(snapshot), Some(PathBuf::from(manifest)))
         }
         _ => return None,
     };
@@ -69,7 +82,10 @@ fn run_analysis_command(
         eprintln!("cannot limit dependency analyzer threads: {error}");
         return Some(ExitCode::FAILURE);
     }
-    let output = analyze_snapshot(&snapshot);
+    let output = match manifest {
+        Some(manifest) => analyze_snapshot_with_manifest(&snapshot, &manifest),
+        None => analyze_snapshot(&snapshot),
+    };
     let written = serde_json::to_writer(std::io::stdout().lock(), &output)
         .map_err(std::io::Error::from)
         .and_then(|()| std::io::stdout().flush());
@@ -81,7 +97,15 @@ fn run_analysis_command(
 }
 
 pub fn analyze_snapshot(snapshot: &Path) -> AnalyzerOutput {
-    let output = match snapshot::inventory(snapshot) {
+    analyze_snapshot_inner(snapshot, None)
+}
+
+pub fn analyze_snapshot_with_manifest(snapshot: &Path, manifest: &Path) -> AnalyzerOutput {
+    analyze_snapshot_inner(snapshot, Some(manifest))
+}
+
+fn analyze_snapshot_inner(snapshot: &Path, manifest: Option<&Path>) -> AnalyzerOutput {
+    let output = match snapshot::inventory(snapshot, manifest) {
         Ok(inventory) => analyze_inventory(&inventory),
         Err(error) => incomplete(error.0),
     };

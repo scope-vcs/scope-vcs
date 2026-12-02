@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     fs,
-    io::{self, BufReader},
+    io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -38,6 +38,12 @@ pub struct SnapshotManifestEntry {
     pub path: String,
     pub size_bytes: u64,
     pub materialized: bool,
+}
+
+pub fn write_snapshot_manifest(path: &Path, manifest: &SnapshotManifest) -> io::Result<()> {
+    let mut writer = BufWriter::new(fs::File::create(path)?);
+    serde_json::to_writer(&mut writer, manifest).map_err(io::Error::other)?;
+    writer.flush()
 }
 
 pub(crate) struct SnapshotError(pub(crate) String);
@@ -102,7 +108,10 @@ pub(crate) fn absolute_snapshot_path(
     Ok(absolute)
 }
 
-pub(crate) fn inventory(requested_root: &Path) -> Result<Inventory, SnapshotError> {
+pub(crate) fn inventory(
+    requested_root: &Path,
+    manifest_path: Option<&Path>,
+) -> Result<Inventory, SnapshotError> {
     let root = fs::canonicalize(requested_root)
         .map_err(|error| SnapshotError(format!("cannot read snapshot directory: {error}")))?;
     if !root.is_dir() {
@@ -110,8 +119,9 @@ pub(crate) fn inventory(requested_root: &Path) -> Result<Inventory, SnapshotErro
     }
 
     let mut directories = HashSet::from([String::new()]);
-    let files = match read_manifest(&root)? {
-        Some(manifest) => {
+    let files = match manifest_path {
+        Some(manifest_path) => {
+            let manifest = read_manifest(manifest_path)?;
             validate_manifest(&root, &manifest, &mut directories)?;
             manifest
                 .files
@@ -184,16 +194,8 @@ pub(crate) fn inventory(requested_root: &Path) -> Result<Inventory, SnapshotErro
     })
 }
 
-fn read_manifest(root: &Path) -> Result<Option<SnapshotManifest>, SnapshotError> {
-    let Some(parent) = root.parent() else {
-        return Ok(None);
-    };
-    let path = parent.join(SNAPSHOT_MANIFEST_FILE);
-    let metadata = match fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(inventory_error(error)),
-    };
+fn read_manifest(path: &Path) -> Result<SnapshotManifest, SnapshotError> {
+    let metadata = fs::symlink_metadata(path).map_err(inventory_error)?;
     if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
         return Err(SnapshotError(
             "snapshot manifest is not a regular file within the size limit".into(),
@@ -201,7 +203,6 @@ fn read_manifest(root: &Path) -> Result<Option<SnapshotManifest>, SnapshotError>
     }
     let file = fs::File::open(path).map_err(inventory_error)?;
     serde_json::from_reader(BufReader::new(file))
-        .map(Some)
         .map_err(|error| SnapshotError(format!("cannot read snapshot manifest: {error}")))
 }
 
@@ -214,7 +215,6 @@ fn validate_manifest(
     let mut checked_directories = HashSet::new();
     for file in &manifest.files {
         let path = &file.path;
-        check_path_length(path)?;
         if !is_snapshot_manifest_path(path) {
             return Err(SnapshotError(format!(
                 "invalid snapshot manifest path: {path:?}"

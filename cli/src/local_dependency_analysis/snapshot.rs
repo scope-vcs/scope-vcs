@@ -2,12 +2,12 @@ use crate::progress::{CancellationToken, run_cancellable};
 use anyhow::{Context, bail, ensure};
 use scope_dependency_analyzer::{
     SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
+    write_snapshot_manifest,
 };
 use scope_domain::dependency_analysis::is_analyzer_input;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufWriter, Write},
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -30,11 +30,16 @@ struct File {
 pub(super) struct Snapshot {
     _directory: TempDir,
     source: PathBuf,
+    manifest: PathBuf,
 }
 
 impl Snapshot {
     pub(super) fn path(&self) -> &Path {
         &self.source
+    }
+
+    pub(super) fn manifest_path(&self) -> &Path {
+        &self.manifest
     }
 }
 
@@ -112,14 +117,12 @@ pub(super) fn materialize(
             materialized,
         });
     }
-    let mut writer = BufWriter::new(fs::File::create(
-        directory.path().join(SNAPSHOT_MANIFEST_FILE),
-    )?);
-    serde_json::to_writer(&mut writer, &manifest)?;
-    writer.flush()?;
+    let manifest_path = directory.path().join(SNAPSHOT_MANIFEST_FILE);
+    write_snapshot_manifest(&manifest_path, &manifest)?;
     Ok(Snapshot {
         _directory: directory,
         source,
+        manifest: manifest_path,
     })
 }
 

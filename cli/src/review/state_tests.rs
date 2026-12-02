@@ -565,7 +565,8 @@ fn incomplete_result_keeps_known_findings_and_coverage_gaps() {
     assert!(matches!(
         &rows[0],
         ReviewRow::DependencySummary(summary)
-            if summary.label == "1 file imports files some readers can't see; 1 visible to anyone"
+            if summary.label
+                == "1 file imports files some readers can't see; 1 import breaks an open view"
                 && summary.meta.as_deref() == Some("Check incomplete")
     ));
     assert!(

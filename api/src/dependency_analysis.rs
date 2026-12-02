@@ -6,7 +6,7 @@ use crate::{
     error::ApiError,
     state::AppState,
 };
-use scope_dependency_analyzer::{ANALYZE_COMMAND, MAX_OUTPUT_BYTES};
+use scope_dependency_analyzer::{ANALYZE_COMMAND, MANIFEST_FLAG, MAX_OUTPUT_BYTES};
 use scope_domain::dependency_analysis::{AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION};
 use scope_git_process::{ProcessCancellation, ProcessLimits, run_cancellable};
 use scope_postgres::db::{DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind};
@@ -25,7 +25,8 @@ const BACKFILL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKFILL_BATCH_SIZE: usize = 10;
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const RETRYABLE_FAILURE: &str = "Dependency check could not finish. It will retry automatically.";
-const TERMINAL_FAILURE: &str = "Dependency check cannot analyze this commit within its limits. It runs again when the repository changes.";
+const TERMINAL_FAILURE: &str =
+    "Dependency check cannot analyze this commit. It runs again when the repository changes.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PollOutcome {
@@ -245,7 +246,9 @@ async fn analyze(
         command
             .env_clear()
             .arg(ANALYZE_COMMAND)
-            .arg(&snapshot.source);
+            .arg(&snapshot.source)
+            .arg(MANIFEST_FLAG)
+            .arg(&snapshot.manifest);
         let output = run_cancellable(
             &mut command,
             None,
