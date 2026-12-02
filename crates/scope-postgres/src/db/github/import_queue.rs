@@ -132,21 +132,39 @@ impl GitHubImportQueue {
     ) -> Result<bool, PostgresError> {
         let Self { table, label, .. } = self;
         let now = u64_to_i64(now_unix, &format!("{label} time"))?;
-        let (state, error, retry_at, finished) = match outcome {
-            GitHubJobOutcome::Succeeded(_) => ("succeeded", None, None, Some(now)),
+        let retry_at = |at_unix: u64| u64_to_i64(at_unix, &format!("{label} retry time"));
+        let (state, error, retry_at, uncounted_attempts, finished) = match outcome {
+            GitHubJobOutcome::Succeeded(_) => ("succeeded", None, None, 0, Some(now)),
             GitHubJobOutcome::Failed {
                 error,
-                retry_at_unix: Some(retry_at),
+                retry_at_unix: Some(at_unix),
             } => (
                 "queued",
                 Some(github_import_error(error)),
-                Some(u64_to_i64(*retry_at, &format!("{label} retry time"))?),
+                Some(retry_at(*at_unix)?),
+                0,
+                None,
+            ),
+            GitHubJobOutcome::RateLimited {
+                error,
+                reset_at_unix,
+            } => (
+                "queued",
+                Some(github_import_error(error)),
+                Some(retry_at(*reset_at_unix)?),
+                1,
                 None,
             ),
             GitHubJobOutcome::Failed {
                 error,
                 retry_at_unix: None,
-            } => ("failed", Some(github_import_error(error)), None, Some(now)),
+            } => (
+                "failed",
+                Some(github_import_error(error)),
+                None,
+                0,
+                Some(now),
+            ),
         };
         let result = conn
             .execute_raw(Statement::from_sql_and_values(
@@ -155,6 +173,7 @@ impl GitHubImportQueue {
                     "UPDATE {table}
                         SET state = $3, last_error = $4,
                             next_attempt_at_unix = coalesce($5, next_attempt_at_unix),
+                            attempts = attempts - $7,
                             finished_at_unix = CASE WHEN $6::bigint IS NULL THEN NULL
                                                ELSE greatest($6, queued_at_unix) END,
                             lease_until_unix = NULL, claim_token = NULL
@@ -167,6 +186,7 @@ impl GitHubImportQueue {
                     error.into(),
                     retry_at.into(),
                     finished.into(),
+                    uncounted_attempts.into(),
                 ],
             ))
             .await?;

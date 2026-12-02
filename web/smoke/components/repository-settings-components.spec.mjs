@@ -513,20 +513,8 @@ test('repository components retain drafts, previews and pending actions across r
   await imports.getByText('Issue import failed', { exact: true }).waitFor()
   assert.equal(await importIssues.isDisabled(), false)
   await assertDialogFits('imports')
-  await issuesImported({
-    state: 'succeeded',
-    imported_count: 12,
-    skipped_issues: [
-      { number: 142, reason: 'A request named gh-142 already exists.' },
-      { number: 150, reason: 'GitHub no longer has this issue.' },
-    ],
-    error: null,
-  })
-  await dialog.getByText('12 issues imported. 30 issues already had a request. 2 issues could not be imported:').waitFor()
-  assert.deepEqual(await dialog.getByRole('listitem').filter({ hasText: /^#1\d\d/ }).allTextContents(), [
-    '#142A request named gh-142 already exists.',
-    '#150GitHub no longer has this issue.',
-  ])
+  await issuesImported({ state: 'succeeded', imported_count: 12, skipped_count: 2, error: null })
+  await dialog.getByText('12 issues imported. 30 issues already had a request. 2 issues could not be imported.').waitFor()
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [{ startGitHubIssueImport: 'public' }])
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'detached' })

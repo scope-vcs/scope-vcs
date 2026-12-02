@@ -83,7 +83,9 @@ async fn run_claimed(
     let Some(outcome) = job_outcome(result, retry_at_unix) else {
         return;
     };
-    if let GitHubJobOutcome::Failed { error, .. } = &outcome {
+    if let GitHubJobOutcome::Failed { error, .. } | GitHubJobOutcome::RateLimited { error, .. } =
+        &outcome
+    {
         tracing::warn!(
             request_id = carrier.request_id,
             attempts = carrier.attempts,
@@ -112,7 +114,7 @@ async fn run_claimed(
                 "could not land a request whose pull request merged on GitHub"
             );
             let outcome = match outcome {
-                GitHubJobOutcome::Failed { .. } => outcome,
+                GitHubJobOutcome::Failed { .. } | GitHubJobOutcome::RateLimited { .. } => outcome,
                 GitHubJobOutcome::Succeeded(()) => GitHubJobOutcome::Failed {
                     error: error.into_public_message(),
                     retry_at_unix,

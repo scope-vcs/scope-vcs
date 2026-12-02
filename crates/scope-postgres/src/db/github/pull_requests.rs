@@ -127,6 +127,10 @@ impl RequestStore {
             GitHubJobOutcome::Failed {
                 error,
                 retry_at_unix: Some(retry_at),
+            }
+            | GitHubJobOutcome::RateLimited {
+                error,
+                reset_at_unix: retry_at,
             } => (
                 "queued",
                 Some(u64_to_i64(retry_at, "GitHub pull request retry time")?),

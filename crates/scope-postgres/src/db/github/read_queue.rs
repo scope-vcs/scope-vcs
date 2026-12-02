@@ -18,6 +18,10 @@ pub enum GitHubJobOutcome<T = ()> {
         error: String,
         retry_at_unix: Option<u64>,
     },
+    RateLimited {
+        error: String,
+        reset_at_unix: u64,
+    },
 }
 
 pub(in crate::db) fn prefixed_columns(columns: &str, prefix: &str) -> String {

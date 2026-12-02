@@ -8,13 +8,13 @@ use scope_domain::{
         AttachRequestChangeFacts, AttachRequestChangeInput, CloseRequestInput,
         CloseRequestMutation, CreateRequestDiscussionInput, CreateRequestDiscussionReplyInput,
         EditRequestIdentityInput, EditRequestLinksInput, GitHubIssue, GitHubIssueComment,
-        GitHubIssueComments, GitHubIssueImportResult, ImportGitHubIssueInput, NamedRequest,
-        OpenNativeAskFacts, OpenNativeAskInput, OpenRequestFromAskFacts,
-        RecordWorkingRequestUploadInput, Request, RequestActor, RequestActorRole, RequestCloseAs,
-        RequestEvent, RequestWorkInput, attach_request_change, close_request,
-        create_request_discussion, create_request_discussion_reply, edit_request_identity,
-        edit_request_links, import_github_issue, open_native_ask_request,
-        record_working_request_upload, start_request_work,
+        GitHubIssueImportResult, ImportGitHubIssueInput, NamedRequest, OpenNativeAskFacts,
+        OpenNativeAskInput, OpenRequestFromAskFacts, RecordWorkingRequestUploadInput, Request,
+        RequestActor, RequestActorRole, RequestCloseAs, RequestEvent, RequestWorkInput,
+        attach_request_change, close_request, create_request_discussion,
+        create_request_discussion_reply, edit_request_identity, edit_request_links,
+        import_github_issue, open_native_ask_request, record_working_request_upload,
+        start_request_work,
     },
     views::{ViewId, Views},
 };
@@ -536,22 +536,18 @@ fn opened(
             source_url: source_url.clone(),
             created_at_unix: Some(ask.asked_at_unix),
         },
-        GitHubIssueComments::Read {
-            comments: ask
-                .comments
-                .iter()
-                .map(|comment| {
-                    Ok(GitHubIssueComment {
-                        id: comment.id,
-                        author: account(comment.author)?,
-                        body: comment.body.to_string(),
-                        source_url: format!("{source_url}#issuecomment-{}", comment.id),
-                        created_at_unix: Some(comment.created_at_unix),
-                    })
+        ask.comments
+            .iter()
+            .map(|comment| {
+                Ok(GitHubIssueComment {
+                    id: comment.id,
+                    author: account(comment.author)?,
+                    body: comment.body.to_string(),
+                    source_url: format!("{source_url}#issuecomment-{}", comment.id),
+                    created_at_unix: Some(comment.created_at_unix),
                 })
-                .collect::<Result<_, ApiError>>()?,
-            later_comments_unread: false,
-        },
+            })
+            .collect::<Result<_, ApiError>>()?,
         ImportGitHubIssueInput {
             request_id: ask.id.to_string(),
             repo_id: repo_id.to_string(),

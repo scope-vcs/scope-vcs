@@ -83,10 +83,7 @@ fn command(
         request_id: format!("req_issue_{}_{}", issue.number, issue.title.len()),
         started_event_id: format!("event_issue_{}_{}", issue.number, issue.title.len()),
         issue,
-        comments: GitHubIssueComments::Read {
-            comments,
-            later_comments_unread: false,
-        },
+        comments,
         now_unix: t,
         lease_until_unix: t + LEASE_SECS,
     }
@@ -103,7 +100,7 @@ async fn progress(store: &MetadataStore) -> GitHubIssueImportProgress {
 }
 
 #[tokio::test]
-async fn an_issue_is_stored_once_with_its_comments_and_every_issue_read_is_counted() {
+async fn an_issue_is_stored_once_with_its_comments_and_counted_once() {
     let store = postgres_store();
     let requests = store.requests();
     connect(&store).await;
@@ -172,7 +169,7 @@ async fn an_issue_is_stored_once_with_its_comments_and_every_issue_read_is_count
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(again.step(), Ok(GitHubIssueImportStep::AlreadyImported));
+    assert_eq!(again.step(), GitHubIssueImportStep::AlreadyImported);
     let second = requests
         .import_github_issue(command(
             "claim_1",
@@ -186,20 +183,6 @@ async fn an_issue_is_stored_once_with_its_comments_and_every_issue_read_is_count
         panic!("a second issue imports with the next ask number, got {second:?}");
     };
     assert_eq!(second.request.handle(), "r-2");
-    let gone = requests
-        .import_github_issue(ImportGitHubIssueCommand {
-            comments: GitHubIssueComments::IssueGone,
-            ..command("claim_1", issue(144, "Deleted since", 250), Vec::new())
-        })
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        gone,
-        GitHubIssueImportResult::Skipped {
-            reason: "GitHub no longer has this issue.".into()
-        }
-    );
 
     assert_eq!(
         requests
@@ -210,31 +193,18 @@ async fn an_issue_is_stored_once_with_its_comments_and_every_issue_read_is_count
         stored
     );
     assert_eq!(
-        requests
-            .request_by_github_issue_number(REPO, 144)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(
         progress(&store).await,
         GitHubIssueImportProgress {
             imported_count: 2,
-            already_imported_count: 1,
-            skipped: vec![GitHubSkippedIssue {
-                number: 144,
-                reason: "GitHub no longer has this issue.".into(),
-            },],
-            read_through: GitHubIssuePosition {
-                created_at_unix: 300,
-                number: 143,
-            },
+            already_imported_count: 0,
+            skipped_count: 0,
         }
     );
 }
 
 #[tokio::test]
-async fn a_retried_import_keeps_its_progress_and_a_new_one_starts_over() {
+async fn a_retried_import_keeps_its_progress_a_rate_limit_costs_no_attempt_and_a_new_one_starts_over()
+ {
     let store = postgres_store();
     let repositories = store.repositories();
     connect(&store).await;
@@ -275,22 +245,34 @@ async fn a_retried_import_keeps_its_progress_and_a_new_one_starts_over() {
         (
             retried.state,
             retried.attempts,
-            retried.progress.imported_count,
-            retried.progress.read_through,
+            retried.progress.imported_count
         ),
-        (
-            GitHubImportState::Running,
-            2,
-            1,
-            GitHubIssuePosition {
-                created_at_unix: 100,
-                number: 1,
-            }
-        )
+        (GitHubImportState::Running, 2, 1)
     );
     assert!(
         repositories
-            .finish_github_issue_import(REPO, "claim_2", GitHubJobOutcome::Succeeded(()), t + 40)
+            .finish_github_issue_import(
+                REPO,
+                "claim_2",
+                GitHubJobOutcome::RateLimited {
+                    error: "GitHub's API rate limit was reached.".into(),
+                    reset_at_unix: t + 35,
+                },
+                t + 31,
+            )
+            .await
+            .unwrap()
+    );
+    let after_the_reset = repositories
+        .claim_due_github_issue_imports("claim_3", t + 35, t + 35 + LEASE_SECS, 5)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(after_the_reset.attempts, 2);
+    assert!(
+        repositories
+            .finish_github_issue_import(REPO, "claim_3", GitHubJobOutcome::Succeeded(()), t + 40)
             .await
             .unwrap()
     );
@@ -363,41 +345,6 @@ async fn an_issue_is_stored_only_while_its_claim_holds_and_the_repository_stays_
             .unwrap(),
         None
     );
-}
-
-#[tokio::test]
-async fn an_import_into_a_view_the_repository_lost_is_refused_and_records_nothing() {
-    let store = postgres_store();
-    let requests = store.requests();
-    connect(&store).await;
-    claimed(&store, "claim_1", ViewId::private()).await;
-    store
-        .db
-        .execute_unprepared("UPDATE scope_github_issue_imports SET view_id = 'partners'")
-        .await
-        .unwrap();
-
-    let refused = requests
-        .import_github_issue(command("claim_1", issue(1, "First", 100), Vec::new()))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        refused,
-        GitHubIssueImportResult::Refused {
-            reason: "This repository no longer has the partners view. Choose another view and \
-                     import again."
-                .into()
-        }
-    );
-    assert_eq!(
-        requests
-            .request_by_github_issue_number(REPO, 1)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(progress(&store).await, GitHubIssueImportProgress::default());
 }
 
 #[tokio::test]

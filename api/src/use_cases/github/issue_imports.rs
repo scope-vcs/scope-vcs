@@ -2,7 +2,7 @@ use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness}
 use crate::{
     auth::tokens::random_token,
     error::ApiError,
-    github::{GitHubApp, GitHubIssuePage},
+    github::{GitHubApp, ListedIssue},
     persistence::unix_now,
     persistence_ids::generate_prefixed_id,
     state::AppState,
@@ -13,11 +13,8 @@ use crate::{
     },
 };
 use scope_domain::{
-    github::{
-        connection::GitHubConnection,
-        issue_import::{GitHubIssueImport, GitHubIssueImportStep},
-    },
-    requests::{GitHubIssue, GitHubIssueComments},
+    github::{connection::GitHubConnection, issue_import::GitHubIssueImport},
+    requests::GitHubIssueImportResult,
 };
 use scope_postgres::db::ImportGitHubIssueCommand;
 use std::time::Duration;
@@ -97,15 +94,8 @@ async fn import_issues(
     if let Some(refusal) = import.refusal(&repo.views, &installation) {
         return Err(JobFailure::GiveUp(refusal));
     }
-    let target = ImportTarget {
-        connection: &connection,
-        claim_token,
-    };
-    let mut progress = import.progress.clone();
     let mut read = 0;
-    let mut page = 1;
-    let mut listed = open_issues(app, &connection, page).await?;
-    loop {
+    for page in 1.. {
         if !repositories
             .renew_github_issue_import_lease(
                 repo_id,
@@ -116,89 +106,58 @@ async fn import_issues(
         {
             return Err(JobFailure::Stale);
         }
+        let listed = app
+            .open_issues(
+                connection.installation_id,
+                &connection.github_full_name,
+                page,
+            )
+            .await
+            .map_err(github_failure)?
+            .ok_or_else(|| JobFailure::GiveUp(REPOSITORY_UNREACHABLE.to_string()))?;
         for issue in listed.issues {
-            let (number, position) = (issue.number, issue.position());
-            if progress.has_read(position) {
-                continue;
-            }
-            let step = import_issue(state, app, &target, issue).await?;
-            progress.record(number, position, step);
+            import_issue(state, app, &connection, claim_token, issue).await?;
             read += 1;
             if read % ISSUES_PER_ANNOUNCEMENT == 0 {
                 announce_import_change(state, repo_id).await;
             }
         }
         if !listed.more {
-            return Ok(());
-        }
-        let reread = open_issues(app, &connection, page).await?;
-        if reread.last_listed_number == listed.last_listed_number {
-            page += 1;
-            listed = open_issues(app, &connection, page).await?;
-        } else {
-            listed = reread;
+            break;
         }
     }
-}
-
-struct ImportTarget<'a> {
-    connection: &'a GitHubConnection,
-    claim_token: &'a str,
-}
-
-async fn open_issues(
-    app: &GitHubApp,
-    connection: &GitHubConnection,
-    page: usize,
-) -> Result<GitHubIssuePage, JobFailure> {
-    app.open_issues(
-        connection.installation_id,
-        &connection.github_full_name,
-        page,
-    )
-    .await
-    .map_err(github_failure)?
-    .ok_or_else(|| JobFailure::GiveUp(REPOSITORY_UNREACHABLE.to_string()))
+    Ok(())
 }
 
 async fn import_issue(
     state: &AppState,
     app: &GitHubApp,
-    target: &ImportTarget<'_>,
-    issue: GitHubIssue,
-) -> Result<GitHubIssueImportStep, JobFailure> {
-    let ImportTarget {
-        connection,
-        claim_token,
-    } = *target;
+    connection: &GitHubConnection,
+    claim_token: &str,
+    ListedIssue {
+        issue,
+        has_comments,
+    }: ListedIssue,
+) -> Result<(), JobFailure> {
     let requests = state.metadata.requests();
     let repo_id = connection.repository_id.as_str();
     let issue_number = issue.number;
-    let comments = if requests
-        .request_by_github_issue_number(repo_id, issue_number)
-        .await?
-        .is_some()
+    let comments = if !has_comments
+        || requests
+            .request_by_github_issue_number(repo_id, issue_number)
+            .await?
+            .is_some()
     {
-        GitHubIssueComments::Read {
-            comments: Vec::new(),
-            later_comments_unread: false,
-        }
+        Vec::new()
     } else {
-        match app
-            .issue_comments(
-                connection.installation_id,
-                &connection.github_full_name,
-                issue_number,
-            )
-            .await
-            .map_err(github_failure)?
-        {
-            Some(comments) => comments,
-            None => {
-                open_issues(app, connection, 1).await?;
-                GitHubIssueComments::IssueGone
-            }
-        }
+        app.issue_comments(
+            connection.installation_id,
+            &connection.github_full_name,
+            issue_number,
+        )
+        .await
+        .map_err(github_failure)?
+        .ok_or_else(|| JobFailure::Retry(format!("GitHub could not find issue #{issue_number}.")))?
     };
     let now_unix = unix_now()?;
     let Some(result) = requests
@@ -216,8 +175,7 @@ async fn import_issue(
     else {
         return Err(JobFailure::Stale);
     };
-    let step = result.step().map_err(JobFailure::GiveUp)?;
-    if let GitHubIssueImportStep::Skipped { reason } = &step {
+    if let GitHubIssueImportResult::Skipped { reason } = &result {
         tracing::warn!(
             repo_id,
             issue_number,
@@ -225,7 +183,7 @@ async fn import_issue(
             "skipping a GitHub issue Scope cannot import"
         );
     }
-    Ok(step)
+    Ok(())
 }
 
 fn github_failure(error: ApiError) -> JobFailure {

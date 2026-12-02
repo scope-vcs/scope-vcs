@@ -28,67 +28,28 @@ pub struct GitHubIssueImport {
     pub finished_at_unix: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GitHubIssueImportProgress {
     pub imported_count: u32,
     pub already_imported_count: u32,
-    pub skipped: Vec<GitHubSkippedIssue>,
-    pub read_through: GitHubIssuePosition,
+    pub skipped_count: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GitHubSkippedIssue {
-    pub number: u64,
-    pub reason: String,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct GitHubIssuePosition {
-    pub created_at_unix: u64,
-    pub number: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitHubIssueImportStep {
     Imported,
     AlreadyImported,
-    Skipped { reason: String },
+    Skipped,
 }
 
 impl GitHubIssueImportProgress {
-    pub fn has_read(&self, issue: Option<GitHubIssuePosition>) -> bool {
-        issue.is_some_and(|issue| issue <= self.read_through)
-    }
-
-    pub fn record(
-        &mut self,
-        issue_number: u64,
-        issue: Option<GitHubIssuePosition>,
-        step: GitHubIssueImportStep,
-    ) {
-        match step {
-            GitHubIssueImportStep::Imported => {
-                self.imported_count = self.imported_count.saturating_add(1);
-            }
-            GitHubIssueImportStep::AlreadyImported => {
-                self.already_imported_count = self.already_imported_count.saturating_add(1);
-            }
-            GitHubIssueImportStep::Skipped { reason } => {
-                if !self
-                    .skipped
-                    .iter()
-                    .any(|skipped| skipped.number == issue_number)
-                {
-                    self.skipped.push(GitHubSkippedIssue {
-                        number: issue_number,
-                        reason,
-                    });
-                }
-            }
-        }
-        if let Some(issue) = issue {
-            self.read_through = self.read_through.max(issue);
-        }
+    pub fn record(&mut self, step: GitHubIssueImportStep) {
+        let count = match step {
+            GitHubIssueImportStep::Imported => &mut self.imported_count,
+            GitHubIssueImportStep::AlreadyImported => &mut self.already_imported_count,
+            GitHubIssueImportStep::Skipped => &mut self.skipped_count,
+        };
+        *count = count.saturating_add(1);
     }
 }
 
@@ -156,6 +117,14 @@ pub fn start_github_issue_import(
 }
 
 impl GitHubIssueImport {
+    pub fn record(&mut self, step: GitHubIssueImportStep, request_created_at_unix: Option<u64>) {
+        let counted_on_an_earlier_attempt = step == GitHubIssueImportStep::AlreadyImported
+            && request_created_at_unix.is_some_and(|created| created >= self.queued_at_unix);
+        if !counted_on_an_earlier_attempt {
+            self.progress.record(step);
+        }
+    }
+
     pub fn is_of(&self, connection: &GitHubConnection) -> bool {
         self.github_repository_id == connection.github_repository_id
     }
