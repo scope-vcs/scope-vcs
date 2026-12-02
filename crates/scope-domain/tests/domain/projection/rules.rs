@@ -81,10 +81,10 @@ fn public_projection_keeps_historical_rules_changes() {
     let graph = graph(vec![commit(
         "rv1",
         "add rules",
-        added("/.scope/RULES.md", crate::support::public(), ""),
+        added("/.scope/RULES.md", public(), ""),
     )]);
 
-    let projection = project_graph(&graph, &[], &Views::builtin(), &crate::support::public());
+    let projection = project_graph(&graph, &[], &Views::builtin(), &public());
 
     assert_eq!(projection.visible_paths(), vec!["/.scope/RULES.md"]);
 }
@@ -94,18 +94,15 @@ fn drifted_stored_labels_refuse_fast_content_updates_and_reconcile_on_reviewed_u
     let mut repo = published_repo_with_public_file("initial", "/Secrets/key.txt", "old-secret");
     repo.repo_config.files.rules = vec![scope_domain::repo_config::RepoConfigFileRule {
         path: "/secrets/**".to_string(),
-        view: crate::support::private(),
+        view: private(),
     }];
     repo.repo_config.validate().unwrap();
     let secret_path = ScopePath::parse("/Secrets/key.txt").unwrap();
     assert_eq!(
         repo.policy.label(&secret_path, repo.repo_config.views()),
-        crate::support::public()
+        public()
     );
-    assert_eq!(
-        repo.repo_config.label_for_path(&secret_path),
-        crate::support::private()
-    );
+    assert_eq!(repo.repo_config.label_for_path(&secret_path), private());
 
     let config = repo.repo_config.clone();
     let state = ContentPushState {
@@ -146,18 +143,18 @@ fn drifted_stored_labels_refuse_fast_content_updates_and_reconcile_on_reviewed_u
         pushed
             .policy
             .label(&secret_path, pushed.repo_config.views()),
-        crate::support::private()
+        private()
     );
     assert_eq!(
         pushed.graph.commits.last().unwrap().changes[0].label,
-        crate::support::private()
+        private()
     );
     assert!(
         project_graph(
             &pushed.graph,
             &pushed.visibility_change_sets,
             pushed.repo_config.views(),
-            &crate::support::public(),
+            &public(),
         )
         .visible_paths()
         .is_empty()
@@ -178,14 +175,14 @@ fn drifted_stored_labels_refuse_fast_content_updates_and_reconcile_on_reviewed_u
     assert!(changed);
     assert_eq!(
         saved.policy.label(&secret_path, saved.repo_config.views()),
-        crate::support::private()
+        private()
     );
     assert!(
         project_graph(
             &saved.graph,
             &saved.visibility_change_sets,
             saved.repo_config.views(),
-            &crate::support::public(),
+            &public(),
         )
         .visible_paths()
         .is_empty()

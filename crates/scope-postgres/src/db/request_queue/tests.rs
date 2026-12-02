@@ -166,32 +166,20 @@ async fn the_anonymous_queue_follows_the_anyone_view_whatever_its_id() {
     };
     let id = |value: &str| ViewId::parse(value).unwrap();
     let views = |anyone: &str| {
-        let readers = |view: &str| {
-            if view == anyone {
+        let view = |value: &str, includes| ViewDefinition {
+            id: id(value),
+            name: value.into(),
+            includes,
+            readers: if value == anyone {
                 ViewReaders::Anyone
             } else {
                 ViewReaders::Assigned
-            }
+            },
         };
         Views::new(vec![
-            ViewDefinition {
-                id: id("maintainer"),
-                name: "Maintainers".into(),
-                includes: ViewIncludes::All,
-                readers: ViewReaders::Assigned,
-            },
-            ViewDefinition {
-                id: id("community"),
-                name: "Community".into(),
-                includes: ViewIncludes::Some([].into()),
-                readers: readers("community"),
-            },
-            ViewDefinition {
-                id: id("partners"),
-                name: "Partners".into(),
-                includes: ViewIncludes::Some([id("community")].into()),
-                readers: readers("partners"),
-            },
+            view("maintainer", ViewIncludes::All),
+            view("community", ViewIncludes::Some([].into())),
+            view("partners", ViewIncludes::Some([id("community")].into())),
         ])
         .unwrap()
     };

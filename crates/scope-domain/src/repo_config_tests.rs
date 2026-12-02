@@ -361,22 +361,20 @@ fn history_rewrites_are_accepted_for_supported_actions() {
 
 #[test]
 fn object_generations_advance_for_every_non_full_view_on_any_history_rewrite() {
+    use crate::views::{ViewDefinition, ViewIncludes, ViewReaders};
     let agent = ViewId::parse("agent").unwrap();
-    let ops = ViewId::parse("ops").unwrap();
-    let views_with = |custom: &[(&ViewId, &str, &[ViewId])]| {
-        let mut definitions = Vec::<crate::views::ViewDefinition>::from(Views::builtin());
-        definitions.extend(custom.iter().map(|(id, name, includes)| {
-            crate::views::ViewDefinition {
-                id: (*id).clone(),
-                name: name.to_string(),
-                includes: crate::views::ViewIncludes::Some(includes.iter().cloned().collect()),
-                readers: crate::views::ViewReaders::Assigned,
-            }
+    let views_with = |custom: &[(&str, &str, &[ViewId])]| {
+        let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
+        definitions.extend(custom.iter().map(|(id, name, includes)| ViewDefinition {
+            id: ViewId::parse(id).unwrap(),
+            name: name.to_string(),
+            includes: ViewIncludes::Some(includes.iter().cloned().collect()),
+            readers: ViewReaders::Assigned,
         }));
         Views::new(definitions).unwrap()
     };
     let mut base = RepoConfig::with_default_view(ViewId::private());
-    base.views = views_with(&[(&agent, "Agent", &[ViewId::public()])]);
+    base.views = views_with(&[("agent", "Agent", &[ViewId::public()])]);
     let generations = |config: &RepoConfig| {
         [ViewId::public(), agent.clone(), ViewId::private()]
             .map(|view| config.object_generation_for_view(&view))
@@ -386,14 +384,14 @@ fn object_generations_advance_for_every_non_full_view_on_any_history_rewrite() {
     assert_ne!(public, agent_generation);
 
     let mut renamed = base.clone();
-    renamed.views = views_with(&[(&agent, "Agents", &[ViewId::public()])]);
+    renamed.views = views_with(&[("agent", "Agents", &[ViewId::public()])]);
     assert_eq!(
         generations(&renamed),
         [public.clone(), agent_generation.clone(), private.clone()]
     );
 
     let mut unrelated = base.clone();
-    unrelated.views = views_with(&[(&agent, "Agent", &[ViewId::public()]), (&ops, "Ops", &[])]);
+    unrelated.views = views_with(&[("agent", "Agent", &[ViewId::public()]), ("ops", "Ops", &[])]);
     assert_eq!(
         generations(&unrelated)[..2],
         [public.clone(), agent_generation.clone()]

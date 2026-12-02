@@ -18,10 +18,10 @@ fn agent_config() -> RepoConfig {
     definitions.push(ViewDefinition {
         id: agent(),
         name: "Agent".into(),
-        includes: ViewIncludes::Some([crate::support::public()].into()),
+        includes: ViewIncludes::Some([public()].into()),
         readers: ViewReaders::Assigned,
     });
-    let mut config = config(crate::support::public(), None, None);
+    let mut config = config(public(), None, None);
     config.views = Views::new(definitions).unwrap();
     config.files.rules = vec![
         RepoConfigFileRule {
@@ -30,7 +30,7 @@ fn agent_config() -> RepoConfig {
         },
         RepoConfigFileRule {
             path: "/ops/**".into(),
-            view: crate::support::private(),
+            view: private(),
         },
     ];
     config.validate().unwrap();
@@ -127,8 +127,8 @@ fn an_agent_request_merge_is_preserved_only_in_the_agent_projection() {
     );
 
     for (view, paths) in [
-        (crate::support::public(), vec!["/README.md"]),
-        (crate::support::private(), vec!["/README.md", "/src/lib.rs"]),
+        (public(), vec!["/README.md"]),
+        (private(), vec!["/README.md", "/src/lib.rs"]),
     ] {
         let projection = project(&view);
         assert!(!projection.preserves_git_commits(), "{view}");
@@ -175,7 +175,7 @@ fn a_request_merge_through_the_full_view_is_not_a_view_origin() {
     let mut repo = agent_repo();
     let mut origin = agent_origin(vec![native(HEAD, BASE, &["/src/lib.rs"])]);
     if let RequestMergeOrigin::View { view, .. } = &mut origin {
-        *view = crate::support::private();
+        *view = private();
     }
     assert!(
         merge(
@@ -189,8 +189,7 @@ fn a_request_merge_through_the_full_view_is_not_a_view_origin() {
 
 #[test]
 fn redacting_history_clears_preservation_only_for_views_that_lose_it() {
-    for (target, agent_keeps_preservation) in [(crate::support::private(), false), (agent(), true)]
-    {
+    for (target, agent_keeps_preservation) in [(private(), false), (agent(), true)] {
         let mut repo = agent_repo();
         merge(
             &mut repo,
@@ -228,7 +227,7 @@ fn redacting_history_clears_preservation_only_for_views_that_lose_it() {
                 &restored.changes[0].old_label,
                 &restored.changes[0].new_label
             ),
-            (&target, &crate::support::public())
+            (&target, &public())
         );
     }
 }

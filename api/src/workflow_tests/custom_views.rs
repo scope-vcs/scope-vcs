@@ -37,7 +37,7 @@ pub(super) fn custom_view(id: &str, name: &str, includes: &[&str]) -> ViewDefini
 }
 
 pub(super) fn config_with(custom: Vec<ViewDefinition>, rules: &[(&str, &str)]) -> RepoConfig {
-    let mut config = repo_config(ViewId::parse("private").unwrap());
+    let mut config = repo_config(view("private"));
     let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
     definitions.extend(custom);
     config.views = Views::new(definitions).unwrap();
@@ -102,9 +102,7 @@ async fn member_request(state: &AppState, method: &str, uri: &str) -> StatusCode
     .status()
 }
 
-pub(super) async fn fixture(label: &str) -> (AppState, String, TempGitRepo) {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
+async fn publish_files(state: &AppState, label: &str, config: RepoConfig) -> (String, TempGitRepo) {
     let source = temp_git_repo(label);
     for (path, content) in FILES {
         let path = source.join(path);
@@ -115,7 +113,14 @@ pub(super) async fn fixture(label: &str) -> (AppState, String, TempGitRepo) {
     commit_all(&source, "initial");
     let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
     let head = git_head_oid(&bare);
-    apply_first_push_from_staging_repo(&state, &bare, config_with(Vec::new(), &[])).await;
+    apply_first_push_from_staging_repo(state, &bare, config).await;
+    (head, source)
+}
+
+pub(super) async fn fixture(label: &str) -> (AppState, String, TempGitRepo) {
+    let state = test_state_with_repo();
+    cache_test_jwks(&state);
+    let (head, source) = publish_files(&state, label, config_with(Vec::new(), &[])).await;
     state
         .metadata
         .auth()
@@ -337,8 +342,8 @@ async fn a_member_on_a_narrower_view_cannot_read_or_push_through_the_full_view()
             author_user_id: test_owner_id(),
             title: None,
             author_role: RequestActorRole::Owner,
-            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
-            view: ViewId::parse("private").unwrap(),
+            author_view: view("private"),
+            view: view("private"),
             main_ancestor_oid: head.clone(),
             event_id: "event_req_private_views_started".to_string(),
             now_unix: 2,
@@ -582,32 +587,12 @@ async fn github_run_output_needs_the_full_view() {
 async fn the_full_and_open_views_work_under_any_ids() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let source = temp_git_repo("arbitrary-view-ids");
-    for (path, content) in FILES {
-        let path = source.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    run_git(Some(&source), &["add", "-A"], "add arbitrary view files").unwrap();
-    commit_all(&source, "initial");
-    let bare = clone_test_repo(&source, "arbitrary-view-ids-bare", true);
-    let head = git_head_oid(&bare);
+    let mut maintainer = custom_view("maintainer", "Maintainers", &[]);
+    maintainer.includes = ViewIncludes::All;
+    let mut community = custom_view("community", "Community", &[]);
+    community.readers = ViewReaders::Anyone;
     let mut config = repo_config(view("maintainer"));
-    config.views = Views::new(vec![
-        ViewDefinition {
-            id: view("maintainer"),
-            name: "Maintainers".to_string(),
-            includes: ViewIncludes::All,
-            readers: ViewReaders::Assigned,
-        },
-        ViewDefinition {
-            id: view("community"),
-            name: "Community".to_string(),
-            includes: ViewIncludes::Some(Default::default()),
-            readers: ViewReaders::Anyone,
-        },
-    ])
-    .unwrap();
+    config.views = Views::new(vec![maintainer, community]).unwrap();
     config.files.rules = vec![RepoConfigFileRule {
         path: "/README.md".to_string(),
         view: view("community"),
@@ -623,7 +608,7 @@ async fn the_full_and_open_views_work_under_any_ids() {
         })
         .await
         .unwrap();
-    apply_first_push_from_staging_repo(&state, &bare, config).await;
+    let (head, _source) = publish_files(&state, "arbitrary-view-ids", config).await;
 
     let summary = response_json(
         api_request(

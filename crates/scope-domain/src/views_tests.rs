@@ -61,6 +61,8 @@ fn custom_views_validate_ids_names_includes_and_readers() {
     let agent = custom("agent", "Agent", &["public"]);
     let views = Views::new(with(vec![agent.clone()])).unwrap();
     assert_eq!(views.get(&id("agent")), Some(&agent));
+    assert_eq!(views.display_name(&id("agent")), "Agent");
+    assert_eq!(views.display_name(&id("gone")), "gone");
     assert!(
         Views::new(vec![
             Vec::<ViewDefinition>::from(Views::builtin())[1].clone()
@@ -162,13 +164,14 @@ fn any_ids_may_name_the_full_and_open_views() {
     let mut open = custom("open", "Open", &[]);
     open.readers = ViewReaders::Anyone;
     let team = custom("team", "Team", &["open"]);
-    let views = Views::new(vec![team, everything, open]).unwrap();
+    let alpha = custom("alpha", "Alpha", &[]);
+    let views = Views::new(vec![team, everything, alpha, open]).unwrap();
     assert_eq!(
         views
             .iter()
             .map(|definition| definition.id.as_str())
             .collect::<Vec<_>>(),
-        ["open", "everything", "team"]
+        ["open", "everything", "team", "alpha"]
     );
     assert!(views.is_full(&id("everything")));
     assert!(views.is_anyone(&id("open")));
@@ -183,7 +186,7 @@ fn any_ids_may_name_the_full_and_open_views() {
     private_only.includes = ViewIncludes::All;
     let views = Views::new(vec![private_only]).unwrap();
     let rules = ScopePath::parse("/.scope/RULES.md").unwrap();
-    assert!(views.anyone().is_none());
+    assert!(views.readable_by(None).is_empty());
     assert!(views.shows(&id("vault"), &rules, &id("vault")));
     assert!(views.shows(&id("anyone-else"), &rules, &id("vault")));
 }
@@ -219,9 +222,17 @@ fn bitmasks_match_transitive_includes() {
         .map(|definition| definition.id.clone())
         .chain([id("gone")])
         .collect::<Vec<_>>();
+    assert_eq!(views.readable_by(None), [&ViewId::public()]);
     for reader in &ids {
         let expected = reference_labels(&views, reader);
         assert_eq!(views.labels(reader), expected, "{reader}");
+        assert_eq!(
+            views.readable_by(Some(reader)),
+            ids.iter()
+                .filter(|view| views.get(view).is_some() && expected.contains(view))
+                .collect::<Vec<_>>(),
+            "{reader}"
+        );
         for label in &ids {
             assert_eq!(
                 views.may_read(reader, label),
@@ -259,62 +270,10 @@ fn a_seventeenth_view_is_refused() {
 }
 
 #[test]
-fn built_in_views_come_first_and_custom_views_keep_their_order() {
-    let mut definitions = vec![
-        custom("zeta", "Zeta", &[]),
-        custom("agent", "Agent", &["public"]),
-    ];
-    definitions.extend(
-        Vec::<ViewDefinition>::from(Views::builtin())
-            .into_iter()
-            .rev(),
-    );
-    let views = Views::new(definitions).unwrap();
-    assert_eq!(
-        views
-            .iter()
-            .map(|definition| definition.id.as_str())
-            .collect::<Vec<_>>(),
-        ["public", "private", "zeta", "agent"]
-    );
-}
-
-#[test]
-fn readers_and_names_follow_the_definitions() {
-    let views = Views::new(with(vec![
-        custom("agent", "Agent", &["public"]),
-        custom("review", "Review", &["agent"]),
-    ]))
-    .unwrap();
-    assert_eq!(views.readable_by(None), [&ViewId::public()]);
-    assert_eq!(
-        views.readable_by(Some(&id("review"))),
-        [&ViewId::public(), &id("agent"), &id("review")]
-    );
-    assert_eq!(views.readable_by(Some(&ViewId::private())).len(), 4);
-    assert!(views.may_read(&id("review"), &ViewId::public()));
-    assert!(!views.may_read(&id("agent"), &id("review")));
-    assert_eq!(views.display_name(&id("agent")), "Agent");
-    assert_eq!(views.display_name(&id("gone")), "gone");
-    let private_only = Views::new(vec![
-        Vec::<ViewDefinition>::from(Views::builtin())[1].clone(),
-    ])
-    .unwrap();
-    assert!(private_only.readable_by(None).is_empty());
-}
-
-#[test]
-fn labels_and_read_access_follow_includes() {
+fn shows_follows_read_access_but_hides_control_paths_from_partial_views() {
     let views = Views::builtin();
     let public = ViewId::public();
     let private = ViewId::private();
-    assert_eq!(views.labels(&public), BTreeSet::from([public.clone()]));
-    assert_eq!(
-        views.labels(&private),
-        BTreeSet::from([public.clone(), private.clone()])
-    );
-    assert!(views.may_read(&private, &public));
-    assert!(!views.may_read(&public, &private));
     let control = ScopePath::parse("/.scope/secret").unwrap();
     let file = ScopePath::parse("/README.md").unwrap();
     assert!(!views.shows(&public, &control, &public));

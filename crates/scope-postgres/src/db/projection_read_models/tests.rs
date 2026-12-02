@@ -93,13 +93,7 @@ fn store_and_repo(member_view: &str) -> (MetadataStore, Repository) {
         email: "views@example.com".into(),
         email_verified: true,
     };
-    let mut repo = Repository::new(
-        &owner,
-        "views",
-        ViewId::parse("private").unwrap(),
-        "repoi_views",
-    )
-    .unwrap();
+    let mut repo = Repository::new(&owner, "views", view("private"), "repoi_views").unwrap();
     repo.record.lifecycle_state = RepoLifecycleState::Ready;
     repo.collaboration.members.push(RepositoryMember {
         repo_id: repo.record.id.clone(),
@@ -194,7 +188,7 @@ async fn an_include_change_folds_into_one_boundary_commit_on_top_of_the_resumed_
             agent_alone.clone(),
             vec![VisibilityChange {
                 path: ScopePath::parse("/src/main.rs").unwrap(),
-                old_label: ViewId::parse("private").unwrap(),
+                old_label: view("private"),
                 new_label: view("agent"),
                 current_content: Some(blob(2)),
             }],
@@ -233,11 +227,7 @@ async fn an_include_change_folds_into_one_boundary_commit_on_top_of_the_resumed_
 
     let agent = read_model(&store, &repo, &view("agent")).await.unwrap();
     assert_eq!(agent.projected_commits, folded.projected_commits + 2);
-    for id in [
-        ViewId::parse("private").unwrap(),
-        ViewId::parse("public").unwrap(),
-        view("agent"),
-    ] {
+    for id in [view("private"), view("public"), view("agent")] {
         let projection = project_graph(
             &repo.graph,
             &repo.visibility_change_sets,
@@ -362,7 +352,7 @@ async fn an_open_requests_view_keeps_its_main_through_a_history_rebuild() {
             author_user_id: "views_owner".into(),
             title: None,
             author_role: scope_domain::requests::RequestActorRole::Owner,
-            author_view: ViewId::parse("private").unwrap(),
+            author_view: view("private"),
             view: docs.clone(),
             base: scope_domain::requests::RequestBase::Main {
                 review_base_oid: contained_main.clone(),
@@ -373,7 +363,7 @@ async fn an_open_requests_view_keeps_its_main_through_a_history_rebuild() {
         })
         .await
         .unwrap();
-    repo.graph.commits[0].changes[1].label = ViewId::parse("private").unwrap();
+    repo.graph.commits[0].changes[1].label = view("private");
     record(
         &mut repo,
         vec![commit("c1", &[("/README.md", "public", Some(1), 3)])],
@@ -474,11 +464,7 @@ async fn unassigned_views_build_on_first_read_and_removed_views_lose_their_rows(
         .unwrap();
     fold(&store, &repo).await;
     assert_eq!(stored_views(&store, &repo).await, ["private", "public"]);
-    assert!(
-        read_model(&store, &repo, &ViewId::parse("private").unwrap())
-            .await
-            .is_some()
-    );
+    assert!(read_model(&store, &repo, &view("private")).await.is_some());
 }
 
 #[tokio::test]
