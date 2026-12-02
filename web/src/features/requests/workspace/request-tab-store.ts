@@ -3,25 +3,27 @@ import { useEffect, useSyncExternalStore } from 'react'
 import {
   closeRequestTab,
   emptyRequestTabs,
-  parseSharedRequestTabs,
+  markRequestTabUnavailable,
+  mergeSharedRequestTabs,
+  parseSharedRequestTabsSnapshot,
   pinRequestTab,
-  receiveRequestTabs,
   refreshRequestTabs,
   removeRequestTabs,
   requestTabMetadata,
-  sharedRequestTabs,
+  sharedRequestTabsSnapshot,
   visitRequestTab,
+  type RequestTab,
   type RequestTabLocation,
   type RequestTabMetadata,
   type RequestTabsState,
   type RequestTabVisit,
-  type SharedRequestTab,
+  type SharedRequestTabsSnapshot,
 } from './request-tab-model'
 
 const CHANNEL_NAME = 'scope:request-tabs'
 const STORAGE_PREFIX = 'scope:request-tabs:'
 
-type SharedRequestTabs = { tabs: SharedRequestTab[]; arrivalId: string | null }
+type SharedRequestTabsMessage = SharedRequestTabsSnapshot & { arrivalId: string | null }
 
 export type RequestTabChannel = Pick<
   BroadcastChannel,
@@ -39,52 +41,82 @@ export type RequestTabStore = ReturnType<typeof createRequestTabStore>
 export function createRequestTabStore(scope: string, environment: RequestTabEnvironment) {
   const key = `${STORAGE_PREFIX}${scope}`
   const listeners = new Set<() => void>()
-  let state = receiveRequestTabs(emptyRequestTabs, readStored()?.tabs ?? [], null)
+  const activeClosedListeners = new Set<(next: RequestTab | null) => void>()
+  const initialStored = readStored()
+  let state = initialStored
+    ? mergeSharedRequestTabs(emptyRequestTabs, initialStored, null).state
+    : emptyRequestTabs
 
   function readStored() {
     try {
       const value = environment.storage?.getItem(key)
-      return value ? parseShared(JSON.parse(value)) : null
+      return value ? parseMessage(JSON.parse(value)) : null
     } catch {
       return null
     }
   }
 
-  function publish(shared: SharedRequestTabs) {
+  function emit() {
+    for (const listener of listeners) listener()
+  }
+
+  function emitActiveClosed(next: RequestTab | null) {
+    for (const listener of activeClosedListeners) listener(next)
+  }
+
+  function publish(snapshot: SharedRequestTabsSnapshot, arrivalId: string | null) {
+    const payload: SharedRequestTabsMessage = { ...snapshot, arrivalId }
     try {
-      environment.storage?.setItem(key, JSON.stringify(shared))
+      environment.storage?.setItem(key, JSON.stringify(payload))
     } catch {}
-    environment.channel?.postMessage({ scope, ...shared })
+    environment.channel?.postMessage({ scope, ...payload })
   }
 
-  function update(next: RequestTabsState, arrivalId: string | null = null) {
-    if (next === state) return
-    const before = JSON.stringify(sharedRequestTabs(state))
-    state = next
-    const tabs = sharedRequestTabs(next)
-    if (arrivalId !== null || JSON.stringify(tabs) !== before) publish({ tabs, arrivalId })
-    for (const listener of listeners) listener()
+  function syncFromStorage() {
+    const stored = readStored()
+    if (!stored) return
+    const merged = mergeSharedRequestTabs(state, stored, null)
+    if (merged.changed) state = merged.state
   }
 
-  function receive(shared: SharedRequestTabs | null) {
-    if (!shared) return
-    const next = receiveRequestTabs(state, shared.tabs, shared.arrivalId)
+  function update(mutate: (current: RequestTabsState) => RequestTabsState, arrivalId: string | null = null) {
+    syncFromStorage()
+    const before = JSON.stringify(sharedRequestTabsSnapshot(state))
+    const next = mutate(state)
     if (next === state) return
     state = next
-    for (const listener of listeners) listener()
+    const snapshot = sharedRequestTabsSnapshot(next)
+    if (arrivalId !== null || JSON.stringify(snapshot) !== before) publish(snapshot, arrivalId)
+    emit()
+  }
+
+  function receive(incoming: SharedRequestTabsMessage | null) {
+    if (!incoming) return
+    const merged = mergeSharedRequestTabs(state, incoming, incoming.arrivalId)
+    if (!merged.changed && !merged.needsRepublish) return
+    if (merged.changed) {
+      state = merged.state
+      emit()
+    }
+    if (merged.needsRepublish) {
+      publish(sharedRequestTabsSnapshot(state), null)
+    }
+    if (merged.closedActive) {
+      emitActiveClosed(merged.nextAfterClose)
+    }
   }
 
   function onMessage(event: MessageEvent) {
     const data: unknown = event.data
     if (typeof data === 'object' && data !== null && 'scope' in data && data.scope === scope) {
-      receive(parseShared(data))
+      receive(parseMessage(data))
     }
   }
 
   function onStorage(event: StorageEvent) {
     if (event.key !== key || !event.newValue) return
     try {
-      receive(parseShared(JSON.parse(event.newValue)))
+      receive(parseMessage(JSON.parse(event.newValue)))
     } catch {}
   }
 
@@ -99,36 +131,52 @@ export function createRequestTabStore(scope: string, environment: RequestTabEnvi
         listeners.delete(listener)
       }
     },
+    onActiveClosed: (listener: (next: RequestTab | null) => void) => {
+      activeClosedListeners.add(listener)
+      return () => {
+        activeClosedListeners.delete(listener)
+      }
+    },
     visit(id: string | null, location: RequestTabLocation, visit: RequestTabVisit) {
-      update(visitRequestTab(state, id, location, visit), visit === 'arrival' ? id : null)
+      update((current) => visitRequestTab(current, id, location, visit), visit === 'arrival' ? id : null)
     },
     pin(id: string) {
-      update(pinRequestTab(state, id))
+      update((current) => pinRequestTab(current, id))
     },
     close(id: string) {
+      syncFromStorage()
       const closed = closeRequestTab(state, id)
-      update(closed.state)
+      if (closed.state !== state) {
+        state = closed.state
+        publish(sharedRequestTabsSnapshot(state), null)
+        emit()
+      }
       return closed
     },
-    refresh(metadata: readonly RequestTabMetadata[]) {
-      update(refreshRequestTabs(state, metadata))
+    refresh(metadata: readonly RequestTabMetadata[], options?: { fillMissingOnly?: boolean }) {
+      update((current) => refreshRequestTabs(current, metadata, options))
+    },
+    markUnavailable(id: string) {
+      update((current) => markRequestTabUnavailable(current, id))
     },
     remove(ids: ReadonlySet<string>) {
-      update(removeRequestTabs(state, ids))
+      update((current) => removeRequestTabs(current, ids))
     },
     dispose() {
       environment.channel?.removeEventListener('message', onMessage)
       environment.channel?.close()
       environment.storageEvents?.removeEventListener('storage', onStorage)
       listeners.clear()
+      activeClosedListeners.clear()
     },
   }
 }
 
-function parseShared(value: unknown): SharedRequestTabs | null {
-  if (typeof value !== 'object' || value === null || !('tabs' in value)) return null
+function parseMessage(value: unknown): SharedRequestTabsMessage | null {
+  const snapshot = parseSharedRequestTabsSnapshot(value)
+  if (!snapshot || typeof value !== 'object' || value === null) return null
   const arrivalId = 'arrivalId' in value && typeof value.arrivalId === 'string' ? value.arrivalId : null
-  return { tabs: parseSharedRequestTabs(value.tabs), arrivalId }
+  return { ...snapshot, arrivalId }
 }
 
 const stores = new Map<string, RequestTabStore>()
@@ -221,7 +269,7 @@ export function useRequestTabDetail(
   const store = useRequestTabStore(scope)
   useEffect(() => {
     if (!store) return
-    if (unavailable) store.remove(new Set([requestId]))
+    if (unavailable) store.markUnavailable(requestId)
     else if (request) store.refresh([requestTabMetadata(request)])
   }, [request, requestId, store, unavailable])
 }

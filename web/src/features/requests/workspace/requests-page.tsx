@@ -108,15 +108,21 @@ function RequestWorkspaceContent({
   const { tabs } = useRequestTabs(scope)
   const openTabIds = useMemo(() => new Set(tabs.map((tab) => tab.id)), [tabs])
   const askItems = asks.value?.requests
-  useEffect(() => {
-    if (!tabStore || tabs.length === 0) return
-    const metadata = [
+  const metadata = useMemo(
+    () => [
       ...queued.map(({ request }) => requestTabMetadata(request)),
       ...(askItems ?? []).map(requestAskTabMetadata),
-    ]
-    if (metadata.length === 0) return
+    ],
+    [askItems, queued],
+  )
+  useEffect(() => {
+    if (!tabStore || metadata.length === 0) return
     tabStore.refresh(metadata)
-  }, [askItems, queued, tabStore, tabs])
+  }, [metadata, tabStore])
+  useEffect(() => {
+    if (!tabStore || metadata.length === 0 || !tabs.some((tab) => tab.title === '')) return
+    tabStore.refresh(metadata, { fillMissingOnly: true })
+  }, [metadata, tabStore, tabs])
 
   function changeCollapsed(value: boolean) {
     setCollapsed(value)

@@ -3,11 +3,13 @@ import test from 'node:test'
 import {
   closeRequestTab,
   emptyRequestTabs,
+  markRequestTabUnavailable,
+  mergeSharedRequestTabs,
   parseSharedRequestTabs,
   pinRequestTab,
-  receiveRequestTabs,
+  refreshRequestTabs,
   requestTabIdFromPath,
-  sharedRequestTabs,
+  sharedRequestTabsSnapshot,
   visitRequestTab,
   type RequestTabsState,
 } from './request-tab-model'
@@ -65,33 +67,66 @@ test('closing the active tab hands activation to its right neighbor, then its le
   assert.deepEqual([only.next, summary(only.state)], [null, { tabs: [], activeId: null }])
 })
 
-test('tabs from another window keep this window active tab and mark only what arrived elsewhere', () => {
-  let local = visitRequestTab(emptyRequestTabs, 'a', discussion('a'), 'pinned')
-  local = visitRequestTab(local, 'b', discussion('b'), 'pinned')
-  let remote = visitRequestTab(local, 'c', discussion('c'), 'arrival')
+test('merging snapshots preserves concurrent opens, marks arrivals, and hands off a remotely closed active tab', () => {
+  let local = visitRequestTab(emptyRequestTabs, 'a', discussion('a'), 'pinned', 10)
+  local = visitRequestTab(local, 'b', discussion('b'), 'pinned', 20)
+  let remote = visitRequestTab(local, 'c', discussion('c'), 'arrival', 30)
 
-  local = receiveRequestTabs(local, sharedRequestTabs(remote), 'c')
+  local = mergeSharedRequestTabs(local, sharedRequestTabsSnapshot(remote), 'c').state
   assert.deepEqual(summary(local), { tabs: ['a', 'b', 'c!'], activeId: 'b' })
 
-  remote = visitRequestTab(remote, 'a', changes('a'), 'preview')
-  local = receiveRequestTabs(local, sharedRequestTabs(remote), null)
+  remote = visitRequestTab(remote, 'a', changes('a'), 'preview', 40)
+  local = mergeSharedRequestTabs(local, sharedRequestTabsSnapshot(remote), null).state
   assert.deepEqual(summary(local), { tabs: ['a', 'b', 'c!'], activeId: 'b' })
   assert.deepEqual(local.tabs[0]?.location, changes('a'))
 
-  local = visitRequestTab(local, 'c', discussion('c'), 'preview')
+  local = visitRequestTab(local, 'c', discussion('c'), 'preview', 50)
   assert.deepEqual(summary(local), { tabs: ['a', 'b', 'c'], activeId: 'c' })
-  assert.deepEqual(summary(receiveRequestTabs(local, sharedRequestTabs(remote), 'b')), {
-    tabs: ['a', 'b!', 'c'],
-    activeId: 'c',
+
+  const remoteClosed = closeRequestTab(remote, 'c', 60).state
+  const afterClose = mergeSharedRequestTabs(local, sharedRequestTabsSnapshot(remoteClosed), null)
+  assert.equal(afterClose.closedActive, true)
+  assert.equal(afterClose.nextAfterClose?.id, 'b')
+  assert.deepEqual(summary(afterClose.state), { tabs: ['a', 'b'], activeId: 'b' })
+
+  const left = visitRequestTab(emptyRequestTabs, 'one', discussion('one'), 'pinned', 100)
+  const right = visitRequestTab(emptyRequestTabs, 'two', discussion('two'), 'pinned', 101)
+  const mergedLeft = mergeSharedRequestTabs(left, sharedRequestTabsSnapshot(right), 'two')
+  const mergedRight = mergeSharedRequestTabs(right, sharedRequestTabsSnapshot(left), 'one')
+  assert.deepEqual(summary(mergedLeft.state), { tabs: ['one', 'two!'], activeId: 'one' })
+  assert.deepEqual(summary(mergedRight.state), { tabs: ['one!', 'two'], activeId: 'two' })
+  assert.equal(mergedLeft.needsRepublish, true)
+  assert.equal(mergedRight.needsRepublish, true)
+  assert.equal(
+    mergeSharedRequestTabs(mergedLeft.state, sharedRequestTabsSnapshot(mergedRight.state), null).needsRepublish,
+    false,
+  )
+})
+
+test('an unavailable request cannot be recreated by route registration and fillMissingOnly preserves remote metadata', () => {
+  let state = markRequestTabUnavailable(emptyRequestTabs, 'gone', 10)
+  state = visitRequestTab(state, 'gone', discussion('gone'), 'preview', 20)
+  assert.deepEqual(summary(state), { tabs: [], activeId: null })
+
+  state = refreshRequestTabs(state, [{ id: 'gone', title: 'Restored', handle: '#9', stateMark: 'ready' }], { now: 30 })
+  state = visitRequestTab(state, 'gone', discussion('gone'), 'preview', 40)
+  assert.deepEqual(summary(state), { tabs: ['gone?'], activeId: 'gone' })
+
+  state = refreshRequestTabs(state, [{ id: 'gone', title: 'Remote title', handle: '#9', stateMark: 'ready' }], {
+    fillMissingOnly: true,
+    now: 50,
   })
-  assert.deepEqual(summary(receiveRequestTabs(local, sharedRequestTabs(closeRequestTab(remote, 'c').state), null)), {
-    tabs: ['a', 'b'],
-    activeId: null,
-  })
+  assert.equal(state.tabs[0]?.title, 'Remote title')
+  const untouched = refreshRequestTabs(
+    state,
+    [{ id: 'gone', title: 'Stale local title', handle: '#9', stateMark: 'idle' }],
+    { fillMissingOnly: true, now: 60 },
+  )
+  assert.equal(untouched, state)
 })
 
 test('stored tabs keep only well-formed, unique entries', () => {
-  const valid = sharedRequestTabs(visitRequestTab(emptyRequestTabs, 'a', changes('a'), 'pinned'))
+  const valid = sharedRequestTabsSnapshot(visitRequestTab(emptyRequestTabs, 'a', changes('a'), 'pinned', 10)).tabs
   assert.deepEqual(
     parseSharedRequestTabs([
       ...valid,

@@ -1,4 +1,4 @@
-import { useLocation } from '@tanstack/react-router'
+import { useLocation, useRouter } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { requestTabIdFromPath } from './request-tab-model'
 import {
@@ -9,6 +9,7 @@ import {
 } from './request-tab-store'
 
 export function useRequestTabRoute(scope: string | null, requestsPath: string) {
+  const router = useRouter()
   const { hash, pathname, search } = useLocation()
   const store = useRequestTabStore(scope)
   const { activeId, tabs } = useRequestTabs(scope)
@@ -24,6 +25,21 @@ export function useRequestTabRoute(scope: string | null, requestsPath: string) {
       requestId ? takeRequestTabVisit(pathname) : 'preview',
     )
   }, [hash, inRequests, launches, pathname, requestId, search, store])
+
+  useEffect(() => {
+    if (!store || !inRequests) return
+    return store.onActiveClosed((next) => {
+      if (next) {
+        void router.navigate({
+          to: next.location.pathname,
+          search: next.location.search,
+          hash: next.location.hash,
+        })
+      } else {
+        void router.navigate({ to: requestsPath })
+      }
+    })
+  }, [inRequests, requestsPath, router, store])
 
   return tabs.find((tab) => tab.id === activeId)?.location ?? null
 }

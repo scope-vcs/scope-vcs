@@ -50,6 +50,7 @@ export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: 
   }, [open, tabs])
 
   if (!store || tabs.length === 0) return null
+  const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
 
   function close(id: string) {
     if (!store) return
@@ -140,19 +141,28 @@ export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: 
                 {tab.arrivedFromExternal && <span aria-hidden="true" className="request-tab-arrival" />}
               </button>
               <button
-                aria-hidden="true"
+                aria-label={`Close ${label}`}
                 className="request-tab-close"
                 onClick={() => close(tab.id)}
                 tabIndex={-1}
                 title={`Close ${label}`}
                 type="button"
               >
-                <X />
+                <X aria-hidden="true" />
               </button>
             </div>
           )
         })}
       </div>
+      {activeTab && (
+        <button
+          className="sr-only shrink-0 self-center rounded px-2 py-1 text-xs text-muted-foreground focus-visible:not-sr-only focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+          onClick={() => close(activeTab.id)}
+          type="button"
+        >
+          Close {requestTabLabel(activeTab)}
+        </button>
+      )}
       {hiddenTabs.length > 0 && (
         <TabOverflowMenu
           ariaLabel={`${hiddenTabs.length} more open ${hiddenTabs.length === 1 ? 'request' : 'requests'}`}

@@ -71,7 +71,7 @@ function Workspace() {
   const tabStore = useRequestTabStore(scope)
   const { tabs } = useRequestTabs(scope)
   useEffect(() => {
-    tabStore?.refresh(items.map(({ request }) => requestTabMetadata(request)))
+    tabStore?.refresh(items.map(({ request }) => requestTabMetadata(request)), { fillMissingOnly: true })
   }, [tabStore, tabs])
   Object.assign(window, { setQueue })
   return <RequestWorkspaceShell collapsed={collapsed || focus} focus={focus} detailOpenOnMobile={Boolean(requestId)}
