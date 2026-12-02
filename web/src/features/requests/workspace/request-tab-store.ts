@@ -162,7 +162,9 @@ export function createRequestTabStore(scope: string, environment: RequestTabEnvi
         publish(sharedRequestTabsSnapshot(state), null)
       }
       if (synced.changed || mutated) emit()
-      if (synced.closedActive && !mutated) emitActiveClosed(synced.nextAfterClose)
+      if (synced.closedActive && !closed.closedActive) {
+        emitActiveClosed(state.tabs.find((tab) => tab.id === state.activeId) ?? null)
+      }
       return closed
     },
     refresh(
