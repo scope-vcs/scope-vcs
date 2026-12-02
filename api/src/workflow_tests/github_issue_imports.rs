@@ -274,10 +274,10 @@ async fn issues_are_read_page_by_page_and_a_rate_limit_waits_for_its_reset() {
             CREATED + 101,
         )])
         .collect();
+    started(&state).await;
     let now = unix_now();
     let reset = now + 600;
     *fake.issues.list_rate_limited_until.lock().unwrap() = Some(reset);
-    started(&state).await;
 
     assert_eq!(import_pass(&state, now).await, 1);
     let limited = issue_import(&state).await;
