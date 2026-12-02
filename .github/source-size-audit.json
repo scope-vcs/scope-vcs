@@ -5,11 +5,6 @@
       "path": "crates/scope-domain/src/requests/attachments/rules.rs",
       "owner": "request attachment aggregate",
       "reason": "Upload, processing, binding, access, and media-manifest rules share source, derivative, and quota invariants; keeping these pure rules together preserves one policy owner independent of persistence and delivery."
-    },
-    {
-      "path": "crates/scope-git/src/projection_identity.rs",
-      "owner": "Git projection identity",
-      "reason": "Tree construction, native-range validation, deterministic object identity, and identity fixtures are one algorithm."
     }
   ]
 }

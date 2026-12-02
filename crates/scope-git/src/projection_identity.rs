@@ -35,6 +35,19 @@ pub enum ProjectionIdentityError {
     MissingPreservedCommitBase,
     #[error("preserved Git history does not descend from the current projected head")]
     PreservedHistoryNotDescendant,
+    #[error("stored projection tree {path} does not match its parent")]
+    StoredTreeMismatch { path: String },
+    #[error("stored projection tree {path} was not loaded")]
+    StoredTreeNotLoaded { path: String },
+}
+
+impl ProjectionIdentityError {
+    pub fn is_stored_tree_mismatch(&self) -> bool {
+        matches!(
+            self,
+            Self::StoredTreeMismatch { .. } | Self::StoredTreeNotLoaded { .. }
+        )
+    }
 }
 
 pub fn projection_head_oid(
@@ -55,17 +68,72 @@ pub struct ProjectionHead {
     pub oid: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectionTreeDirectory {
+    pub path: String,
+    pub entries: Vec<u8>,
+}
+
+pub fn projection_tree_ancestors<'a>(
+    paths: impl IntoIterator<Item = &'a ScopePath>,
+) -> Result<BTreeSet<String>, ProjectionIdentityError> {
+    let mut directories = BTreeSet::from([String::new()]);
+    for path in paths {
+        let path = GitTreePath::from_scope_path(path)?;
+        let path = path.as_str();
+        directories.extend(
+            path.match_indices('/')
+                .map(|(index, _)| path[..index].to_string()),
+        );
+    }
+    Ok(directories)
+}
+
 impl ProjectionHead {
-    pub fn resume<'a>(
+    pub fn resume(
         oid: Option<String>,
-        files: impl IntoIterator<Item = (&'a ScopePath, &'a SourceBlob)>,
+        root_tree_oid: Option<&str>,
+        directories: impl IntoIterator<Item = ProjectionTreeDirectory>,
     ) -> Result<Self, ProjectionIdentityError> {
-        let mut tree = Tree::default();
-        for (path, blob) in files {
-            let path = GitTreePath::from_scope_path(path)?;
-            tree.insert(path.as_str(), tree_file(path.as_str(), blob)?)?;
+        let mut directories = directories
+            .into_iter()
+            .map(|directory| (directory.path, directory.entries))
+            .collect::<BTreeMap<_, _>>();
+        let root =
+            directories
+                .remove("")
+                .ok_or_else(|| ProjectionIdentityError::StoredTreeNotLoaded {
+                    path: String::new(),
+                })?;
+        let mut tree = Tree::parse("", &root)?;
+        if tree.cached_oid != root_tree_oid.and_then(|oid| parse_oid(oid, "root tree").ok()) {
+            return Err(ProjectionIdentityError::StoredTreeMismatch {
+                path: String::new(),
+            });
+        }
+        for (path, entries) in directories {
+            tree.load(&path, &entries)?;
         }
         Ok(Self { tree, oid })
+    }
+
+    pub fn root_tree_oid(&mut self) -> Result<String, ProjectionIdentityError> {
+        Ok(hex::encode(self.tree.oid()?))
+    }
+
+    pub fn directories(&mut self) -> Result<Vec<ProjectionTreeDirectory>, ProjectionIdentityError> {
+        let mut directories = Vec::new();
+        self.tree
+            .collect_directories(String::new(), &mut directories)?;
+        Ok(directories)
+    }
+
+    pub fn top_level_paths(&self) -> Result<Vec<ScopePath>, ProjectionIdentityError> {
+        self.tree
+            .entries
+            .keys()
+            .map(|name| Ok(GitTreePath::parse(name.as_str())?.to_scope_path()))
+            .collect()
     }
 
     pub fn apply(&mut self, commits: &[ProjectedCommit]) -> Result<(), ProjectionIdentityError> {
@@ -104,7 +172,7 @@ impl ProjectionHead {
             }
             for (path, file) in &delta {
                 if file.is_none() {
-                    tree.remove(path.as_str());
+                    tree.remove(path.as_str())?;
                 }
             }
             for (path, file) in delta {
@@ -240,12 +308,85 @@ struct Tree {
 enum TreeEntry {
     File(TreeFile),
     Directory(Tree),
+    Stored([u8; 20]),
 }
 
+const DIRECTORY_MODE: &str = "40000";
+
 impl Tree {
+    fn parse(path: &str, payload: &[u8]) -> Result<Self, ProjectionIdentityError> {
+        let mismatch = || ProjectionIdentityError::StoredTreeMismatch {
+            path: path.to_string(),
+        };
+        let mut entries = BTreeMap::new();
+        let mut rest = payload;
+        while !rest.is_empty() {
+            let mode_end = rest
+                .iter()
+                .position(|byte| *byte == b' ')
+                .ok_or_else(mismatch)?;
+            let name_end = rest
+                .iter()
+                .position(|byte| *byte == 0)
+                .ok_or_else(mismatch)?;
+            let oid_end = name_end + 21;
+            if name_end < mode_end || rest.len() < oid_end {
+                return Err(mismatch());
+            }
+            let mode = std::str::from_utf8(&rest[..mode_end]).map_err(|_| mismatch())?;
+            let name =
+                std::str::from_utf8(&rest[mode_end + 1..name_end]).map_err(|_| mismatch())?;
+            let mut oid = [0_u8; 20];
+            oid.copy_from_slice(&rest[name_end + 1..oid_end]);
+            let entry = if mode == DIRECTORY_MODE {
+                TreeEntry::Stored(oid)
+            } else {
+                TreeEntry::File(TreeFile {
+                    mode: mode.to_string(),
+                    oid,
+                })
+            };
+            entries.insert(name.to_string(), entry);
+            rest = &rest[oid_end..];
+        }
+        Ok(Self {
+            entries,
+            cached_oid: Some(parse_oid(&git_object_oid("tree", payload), "tree")?),
+        })
+    }
+
+    fn load(&mut self, path: &str, payload: &[u8]) -> Result<(), ProjectionIdentityError> {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent =
+            parent
+                .split('/')
+                .filter(|name| !name.is_empty())
+                .try_fold(&mut *self, |tree, name| match tree.entries.get_mut(name) {
+                    Some(TreeEntry::Directory(directory)) => Some(directory),
+                    Some(TreeEntry::File(_) | TreeEntry::Stored(_)) | None => None,
+                });
+        let Some(entry) = parent.and_then(|parent| parent.entries.get_mut(name)) else {
+            return Ok(());
+        };
+        let TreeEntry::Stored(oid) = entry else {
+            return Ok(());
+        };
+        let directory = Self::parse(path, payload)?;
+        if directory.cached_oid != Some(*oid) {
+            return Err(ProjectionIdentityError::StoredTreeMismatch {
+                path: path.to_string(),
+            });
+        }
+        *entry = TreeEntry::Directory(directory);
+        Ok(())
+    }
+
     fn insert(&mut self, path: &str, file: TreeFile) -> Result<(), ProjectionIdentityError> {
         let Some((name, rest)) = path.split_once('/') else {
-            if matches!(self.entries.get(path), Some(TreeEntry::Directory(_))) {
+            if matches!(
+                self.entries.get(path),
+                Some(TreeEntry::Directory(_) | TreeEntry::Stored(_))
+            ) {
                 return Err(ProjectionIdentityError::PathConflict {
                     path: path.to_string(),
                 });
@@ -265,18 +406,26 @@ impl Tree {
                 self.cached_oid = None;
                 Ok(())
             }
+            TreeEntry::Stored(_) => Err(ProjectionIdentityError::StoredTreeNotLoaded {
+                path: path.to_string(),
+            }),
             TreeEntry::File(_) => Err(ProjectionIdentityError::PathConflict {
                 path: path.to_string(),
             }),
         }
     }
 
-    fn remove(&mut self, path: &str) -> bool {
+    fn remove(&mut self, path: &str) -> Result<bool, ProjectionIdentityError> {
         let changed = if let Some((name, rest)) = path.split_once('/') {
             let (changed, empty) = match self.entries.get_mut(name) {
                 Some(TreeEntry::Directory(directory)) => {
-                    let changed = directory.remove(rest);
+                    let changed = directory.remove(rest)?;
                     (changed, directory.entries.is_empty())
+                }
+                Some(TreeEntry::Stored(_)) => {
+                    return Err(ProjectionIdentityError::StoredTreeNotLoaded {
+                        path: path.to_string(),
+                    });
                 }
                 Some(TreeEntry::File(_)) | None => (false, false),
             };
@@ -293,13 +442,19 @@ impl Tree {
         if changed {
             self.cached_oid = None;
         }
-        changed
+        Ok(changed)
     }
 
     fn oid(&mut self) -> Result<[u8; 20], ProjectionIdentityError> {
         if let Some(oid) = self.cached_oid {
             return Ok(oid);
         }
+        let oid = parse_oid(&git_object_oid("tree", &self.payload()?), "tree")?;
+        self.cached_oid = Some(oid);
+        Ok(oid)
+    }
+
+    fn payload(&mut self) -> Result<Vec<u8>, ProjectionIdentityError> {
         let mut entries = self.entries.iter_mut().collect::<Vec<_>>();
         entries.sort_by(|(left_name, left_entry), (right_name, right_entry)| {
             git_tree_name_cmp(
@@ -314,7 +469,8 @@ impl Tree {
         for (name, entry) in entries {
             let (mode, oid) = match entry {
                 TreeEntry::File(file) => (file.mode.as_str(), file.oid),
-                TreeEntry::Directory(directory) => ("40000", directory.oid()?),
+                TreeEntry::Directory(directory) => (DIRECTORY_MODE, directory.oid()?),
+                TreeEntry::Stored(oid) => (DIRECTORY_MODE, *oid),
             };
             payload.extend_from_slice(mode.as_bytes());
             payload.push(b' ');
@@ -322,15 +478,35 @@ impl Tree {
             payload.push(0);
             payload.extend_from_slice(&oid);
         }
-        let oid = parse_oid(&git_object_oid("tree", &payload), "tree")?;
-        self.cached_oid = Some(oid);
-        Ok(oid)
+        Ok(payload)
+    }
+
+    fn collect_directories(
+        &mut self,
+        path: String,
+        directories: &mut Vec<ProjectionTreeDirectory>,
+    ) -> Result<(), ProjectionIdentityError> {
+        directories.push(ProjectionTreeDirectory {
+            entries: self.payload()?,
+            path: path.clone(),
+        });
+        for (name, entry) in &mut self.entries {
+            if let TreeEntry::Directory(directory) = entry {
+                let child = if path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{path}/{name}")
+                };
+                directory.collect_directories(child, directories)?;
+            }
+        }
+        Ok(())
     }
 }
 
 impl TreeEntry {
     fn is_directory(&self) -> bool {
-        matches!(self, Self::Directory(_))
+        matches!(self, Self::Directory(_) | Self::Stored(_))
     }
 }
 
@@ -354,576 +530,4 @@ fn git_tree_name_cmp(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use scope_domain::views::ViewId;
-    use scope_domain::{
-        content::SourceBlob,
-        content_ref::ContentRef,
-        policy::ScopePath,
-        projection::{ProjectedChange, ProjectedCommit},
-    };
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-        process::{Command, Stdio},
-        sync::atomic::{AtomicU64, Ordering},
-    };
-
-    static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(1);
-
-    #[test]
-    fn generated_projection_identity_matches_git_for_nested_modes_and_deletion() {
-        let readme = blob(b"readme", "100644");
-        let script = blob(b"#!/bin/sh\necho scope\n", "100755");
-        let replacement = blob(b"replacement", "100644");
-        let projection = Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![
-                generated_commit(
-                    "one",
-                    None,
-                    "Initial projection",
-                    vec![
-                        change("/README.md", Some(readme.clone())),
-                        change("/tools/run", Some(script.clone())),
-                    ],
-                ),
-                generated_commit(
-                    "two",
-                    Some("one"),
-                    "Update projection",
-                    vec![
-                        change("/README.md", None),
-                        change("/docs/guide.txt", Some(replacement.clone())),
-                    ],
-                ),
-            ],
-        };
-
-        let expected = materialize_with_git(
-            &projection,
-            &[
-                (&readme, b"readme"),
-                (&script, b"#!/bin/sh\necho scope\n"),
-                (&replacement, b"replacement"),
-            ],
-        );
-        assert_eq!(
-            projection_head_oid(&projection).unwrap(),
-            Some(expected.clone())
-        );
-        let private_projection = Projection {
-            view_key: ViewId::parse("private").unwrap(),
-            ..projection
-        };
-        assert_eq!(
-            projection_head_oid(&private_projection).unwrap(),
-            Some(expected)
-        );
-    }
-
-    #[test]
-    fn preserved_and_mixed_projection_identity_matches_git() {
-        let base_blob = blob(b"base", "100644");
-        let native_blob = blob(b"native", "100644");
-        let final_blob = blob(b"final", "100755");
-        let base = generated_commit(
-            "base",
-            None,
-            "Base projection",
-            vec![change("/file", Some(base_blob.clone()))],
-        );
-        let native_as_generated = generated_commit(
-            "native-generated",
-            Some("base"),
-            "Native projection",
-            vec![change("/file", Some(native_blob.clone()))],
-        );
-        let generated_native_projection = Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![base.clone(), native_as_generated],
-        };
-        let base_oid = projection_head_oid(&Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![base.clone()],
-        })
-        .unwrap()
-        .unwrap();
-        let native_oid = projection_head_oid(&generated_native_projection)
-            .unwrap()
-            .unwrap();
-        let native_tree_oid = tree_oid(&[("file", &native_blob)]);
-        let native = ProjectedCommit {
-            projected_id: native_oid.clone(),
-            logical_commit_id: "native".to_string(),
-            visibility_change_set_id: None,
-            parent_projected_id: Some("base".to_string()),
-            author: None,
-            message: "Native projection".to_string(),
-            changes: vec![change("/file", Some(native_blob.clone()))],
-            materialization: ProjectionMaterialization::PreserveGitCommit {
-                oid: native_oid.clone(),
-                parent_oids: vec![base_oid],
-                tree_oid: native_tree_oid,
-            },
-        };
-        let preserved = Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![base.clone(), native.clone()],
-        };
-        let blobs = [
-            (&base_blob, b"base".as_slice()),
-            (&native_blob, b"native".as_slice()),
-            (&final_blob, b"final".as_slice()),
-        ];
-
-        assert_eq!(
-            projection_head_oid(&preserved).unwrap(),
-            Some(materialize_with_git(&preserved, &blobs))
-        );
-
-        let mixed = Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![
-                base,
-                native,
-                generated_commit(
-                    "final",
-                    Some("native"),
-                    "Final projection",
-                    vec![change("/bin/run", Some(final_blob.clone()))],
-                ),
-            ],
-        };
-        assert_eq!(
-            projection_head_oid(&mixed).unwrap(),
-            Some(materialize_with_git(&mixed, &blobs))
-        );
-        let commit_oids = projection_commit_oids(&mixed).unwrap();
-        assert_eq!(
-            commit_oids[..2],
-            projection_commit_oids(&preserved).unwrap()
-        );
-        assert_eq!(commit_oids[1], native_oid);
-        assert_eq!(
-            commit_oids.last().cloned(),
-            projection_head_oid(&mixed).unwrap()
-        );
-    }
-
-    #[test]
-    fn file_directory_transitions_validate_the_complete_commit_delta() {
-        let nested = blob(b"nested", "100644");
-        let flat = blob(b"flat", "100644");
-        let replacement = blob(b"replacement", "100644");
-        let projection = Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![
-                generated_commit(
-                    "base",
-                    None,
-                    "Base",
-                    vec![change("/a/file", Some(nested.clone()))],
-                ),
-                generated_commit(
-                    "to-file",
-                    Some("base"),
-                    "Directory to file",
-                    vec![change("/a", Some(flat.clone())), change("/a/file", None)],
-                ),
-                generated_commit(
-                    "to-directory",
-                    Some("to-file"),
-                    "File to directory",
-                    vec![
-                        change("/a/file", Some(replacement.clone())),
-                        change("/a", None),
-                    ],
-                ),
-            ],
-        };
-        let blobs = [
-            (&nested, b"nested".as_slice()),
-            (&flat, b"flat".as_slice()),
-            (&replacement, b"replacement".as_slice()),
-        ];
-
-        assert_eq!(
-            projection_head_oid(&projection).unwrap(),
-            Some(materialize_with_git(&projection, &blobs))
-        );
-    }
-
-    #[test]
-    fn preserved_merge_allows_a_side_parent_outside_the_projection_sequence() {
-        let content = blob(b"content", "100644");
-        let base = generated_commit(
-            "base",
-            None,
-            "Base",
-            vec![change("/file", Some(content.clone()))],
-        );
-        let base_oid = projection_head_oid(&Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![base.clone()],
-        })
-        .unwrap()
-        .unwrap();
-        let merge_oid = "1111111111111111111111111111111111111111";
-        let projection = Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![
-                base,
-                ProjectedCommit {
-                    projected_id: merge_oid.to_string(),
-                    logical_commit_id: "native-merge".to_string(),
-                    visibility_change_set_id: None,
-                    parent_projected_id: Some(base_oid.clone()),
-                    author: None,
-                    message: "Native merge".to_string(),
-                    changes: Vec::new(),
-                    materialization: ProjectionMaterialization::PreserveGitCommit {
-                        oid: merge_oid.to_string(),
-                        parent_oids: vec![
-                            base_oid,
-                            "2222222222222222222222222222222222222222".to_string(),
-                        ],
-                        tree_oid: tree_oid(&[("file", &content)]),
-                    },
-                },
-            ],
-        };
-
-        assert_eq!(
-            projection_head_oid(&projection).unwrap(),
-            Some(merge_oid.to_string())
-        );
-    }
-
-    #[test]
-    fn empty_projection_has_no_canonical_head() {
-        let projection = Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: Vec::new(),
-        };
-
-        assert_eq!(projection_head_oid(&projection).unwrap(), None);
-    }
-
-    #[test]
-    fn preserved_commit_must_match_the_projected_tree() {
-        let content = blob(b"content", "100644");
-        let base = generated_commit("base", None, "Base", vec![change("/file", Some(content))]);
-        let base_oid = projection_head_oid(&Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![base.clone()],
-        })
-        .unwrap()
-        .unwrap();
-        let projection = Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![
-                base,
-                ProjectedCommit {
-                    projected_id: "1111111111111111111111111111111111111111".to_string(),
-                    logical_commit_id: "native".to_string(),
-                    visibility_change_set_id: None,
-                    parent_projected_id: Some("base".to_string()),
-                    author: None,
-                    message: "Native".to_string(),
-                    changes: Vec::new(),
-                    materialization: ProjectionMaterialization::PreserveGitCommit {
-                        oid: "1111111111111111111111111111111111111111".to_string(),
-                        parent_oids: vec![base_oid],
-                        tree_oid: "2222222222222222222222222222222222222222".to_string(),
-                    },
-                },
-            ],
-        };
-
-        assert_eq!(
-            projection_head_oid(&projection).unwrap_err(),
-            ProjectionIdentityError::PreservedCommitTreeMismatch
-        );
-    }
-
-    #[test]
-    fn preserved_history_cannot_skip_the_current_projected_head() {
-        let content = blob(b"content", "100644");
-        let first = generated_commit(
-            "first",
-            None,
-            "First",
-            vec![change("/file", Some(content.clone()))],
-        );
-        let second = generated_commit("second", Some("first"), "Second", Vec::new());
-        let first_oid = projection_head_oid(&Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![first.clone()],
-        })
-        .unwrap()
-        .unwrap();
-        let skipped_head = "3333333333333333333333333333333333333333";
-        let projection = Projection {
-            repo_id: "owner/repo".to_string(),
-            view_key: ViewId::parse("public").unwrap(),
-            commits: vec![
-                first,
-                second,
-                ProjectedCommit {
-                    projected_id: skipped_head.to_string(),
-                    logical_commit_id: "native".to_string(),
-                    visibility_change_set_id: None,
-                    parent_projected_id: Some("second".to_string()),
-                    author: None,
-                    message: "Native".to_string(),
-                    changes: Vec::new(),
-                    materialization: ProjectionMaterialization::PreserveGitCommit {
-                        oid: skipped_head.to_string(),
-                        parent_oids: vec![first_oid],
-                        tree_oid: tree_oid(&[("file", &content)]),
-                    },
-                },
-            ],
-        };
-
-        assert_eq!(
-            projection_head_oid(&projection).unwrap_err(),
-            ProjectionIdentityError::PreservedHistoryNotDescendant
-        );
-    }
-
-    fn blob(bytes: &[u8], mode: &str) -> SourceBlob {
-        let oid = git_object_oid("blob", bytes);
-        SourceBlob {
-            content_ref: ContentRef::blob_sha256(format!("sha-{oid}")),
-            sha256: format!("sha-{oid}"),
-            git_oid: oid,
-            git_file_mode: mode.to_string(),
-            size_bytes: bytes.len() as u64,
-        }
-    }
-
-    fn change(path: &str, new_content: Option<SourceBlob>) -> ProjectedChange {
-        ProjectedChange {
-            path: ScopePath::parse(path).unwrap(),
-            new_content,
-            label: ViewId::parse("public").unwrap(),
-        }
-    }
-
-    fn generated_commit(
-        id: &str,
-        parent: Option<&str>,
-        message: &str,
-        changes: Vec<ProjectedChange>,
-    ) -> ProjectedCommit {
-        ProjectedCommit {
-            projected_id: id.to_string(),
-            logical_commit_id: id.to_string(),
-            visibility_change_set_id: None,
-            parent_projected_id: parent.map(str::to_string),
-            author: None,
-            message: message.to_string(),
-            changes,
-            materialization: ProjectionMaterialization::Generate,
-        }
-    }
-
-    fn tree_oid(files: &[(&str, &SourceBlob)]) -> String {
-        let mut tree = Tree::default();
-        for (path, blob) in files {
-            tree.insert(
-                path,
-                TreeFile {
-                    mode: blob.git_file_mode.clone(),
-                    oid: parse_oid(&blob.git_oid, "test blob").unwrap(),
-                },
-            )
-            .unwrap();
-        }
-        hex::encode(tree.oid().unwrap())
-    }
-
-    fn materialize_with_git(projection: &Projection, blobs: &[(&SourceBlob, &[u8])]) -> String {
-        let root = fixture_root();
-        let repo = root.join("repo.git");
-        let index = root.join("index");
-        run(
-            Command::new("git").arg("init").arg("--bare").arg(&repo),
-            None,
-        );
-
-        let content_by_oid = blobs
-            .iter()
-            .map(|(blob, bytes)| (blob.git_oid.clone(), *bytes))
-            .collect::<BTreeMap<_, _>>();
-        for (oid, bytes) in &content_by_oid {
-            let actual = output(
-                Command::new("git")
-                    .arg("--git-dir")
-                    .arg(&repo)
-                    .arg("hash-object")
-                    .arg("-w")
-                    .arg("--stdin"),
-                Some(bytes),
-                None,
-            );
-            assert_eq!(actual.trim(), oid);
-        }
-
-        let mut visible = BTreeMap::<String, SourceBlob>::new();
-        let mut parent: Option<String> = None;
-        for commit in &projection.commits {
-            for change in &commit.changes {
-                let path = change.path.as_str().trim_start_matches('/').to_string();
-                match &change.new_content {
-                    Some(blob) => {
-                        visible.insert(path, blob.clone());
-                    }
-                    None => {
-                        visible.remove(&path);
-                    }
-                }
-            }
-            run(
-                Command::new("git")
-                    .arg("--git-dir")
-                    .arg(&repo)
-                    .arg("read-tree")
-                    .arg("--empty"),
-                Some(&index),
-            );
-            for (path, blob) in &visible {
-                run(
-                    Command::new("git")
-                        .arg("--git-dir")
-                        .arg(&repo)
-                        .arg("update-index")
-                        .arg("--add")
-                        .arg("--cacheinfo")
-                        .arg(format!("{},{},{}", blob.git_file_mode, blob.git_oid, path)),
-                    Some(&index),
-                );
-            }
-            let tree = output(
-                Command::new("git")
-                    .arg("--git-dir")
-                    .arg(&repo)
-                    .arg("write-tree"),
-                None,
-                Some(&index),
-            );
-            let mut command = Command::new("git");
-            command
-                .arg("--git-dir")
-                .arg(&repo)
-                .arg("commit-tree")
-                .arg(tree.trim())
-                .env("GIT_AUTHOR_NAME", GENERATED_COMMIT_NAME)
-                .env("GIT_AUTHOR_EMAIL", GENERATED_COMMIT_EMAIL)
-                .env("GIT_AUTHOR_DATE", "2000-01-01T00:00:00Z")
-                .env("GIT_COMMITTER_NAME", GENERATED_COMMIT_NAME)
-                .env("GIT_COMMITTER_EMAIL", GENERATED_COMMIT_EMAIL)
-                .env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z");
-            match &commit.materialization {
-                ProjectionMaterialization::Generate => {
-                    if let Some(parent) = &parent {
-                        command.arg("-p").arg(parent.trim());
-                    }
-                }
-                ProjectionMaterialization::PreserveGitCommit {
-                    oid,
-                    parent_oids,
-                    tree_oid,
-                } => {
-                    assert_eq!(tree.trim(), tree_oid);
-                    for parent_oid in parent_oids {
-                        command.arg("-p").arg(parent_oid);
-                    }
-                    let actual = output(
-                        &mut command,
-                        Some(format!("{}\n", commit.message).as_bytes()),
-                        None,
-                    );
-                    assert_eq!(actual.trim(), oid);
-                    parent = Some(actual);
-                    continue;
-                }
-            }
-            parent = Some(output(
-                &mut command,
-                Some(format!("{}\n", commit.message).as_bytes()),
-                None,
-            ));
-        }
-        let head = parent.unwrap().trim().to_string();
-        fs::remove_dir_all(root).unwrap();
-        head
-    }
-
-    fn fixture_root() -> PathBuf {
-        let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "scope-git-projection-identity-{}-{sequence}",
-            std::process::id()
-        ));
-        if root.exists() {
-            fs::remove_dir_all(&root).unwrap();
-        }
-        fs::create_dir_all(&root).unwrap();
-        root
-    }
-
-    fn run(command: &mut Command, index: Option<&Path>) {
-        let output = command_output(command, None, index);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    fn output(command: &mut Command, input: Option<&[u8]>, index: Option<&Path>) -> String {
-        let output = command_output(command, input, index);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap()
-    }
-
-    fn command_output(
-        command: &mut Command,
-        input: Option<&[u8]>,
-        index: Option<&Path>,
-    ) -> std::process::Output {
-        if let Some(index) = index {
-            command.env("GIT_INDEX_FILE", index);
-        }
-        if input.is_some() {
-            command.stdin(Stdio::piped());
-        }
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn().unwrap();
-        if let Some(input) = input {
-            use std::io::Write;
-            child.stdin.take().unwrap().write_all(input).unwrap();
-        }
-        child.wait_with_output().unwrap()
-    }
-}
+mod tests;

@@ -75,7 +75,7 @@ pub(super) use history::{
 pub(super) use jobs::{
     git_compaction_job, metadata_lock, repo_storage_cleanup_job, source_blob_cleanup_job,
 };
-pub(super) use read_models::{projection_file, projection_read_model};
+pub(super) use read_models::{projection_file, projection_read_model, projection_tree};
 pub(super) use repositories::{
     git_head, git_segment_upload, repository, repository_first_push_token,
     repository_git_push_token, repository_landing_file,

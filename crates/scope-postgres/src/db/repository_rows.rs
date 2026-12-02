@@ -10,11 +10,14 @@ use super::{
         RepositoryHistoryDelta, insert_repository_history, insert_repository_live_files,
         load_repository_histories, save_repository_history_delta,
     },
-    projection_read_models::fold_live_projection_read_models,
+    integer_columns::i64_to_u64,
+    projection_read_models::{
+        eager_projection_read_models_missing, fold_live_projection_read_models, repository_views,
+    },
 };
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel,
-    QueryFilter, QueryOrder,
+    QueryFilter, QueryOrder, QuerySelect,
 };
 use std::collections::BTreeMap;
 use {crate::error::PostgresError, scope_domain::repository::Repository};
@@ -339,7 +342,39 @@ where
         )
         .map_err(scope_domain::repo_actions::reviewed_update_domain_error)?;
         if changed {
-            save_repository_delta(conn, &before, &repo, now_u64).await?;
+            save_repository_rows(conn, &before, &repo).await?;
+            enqueue_dependency_analysis_for_repository(conn, &repo, now_u64).await?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn fold_stale_projection_read_models<C>(conn: &C) -> Result<(), PostgresError>
+where
+    C: ConnectionTrait,
+{
+    let repositories = entities::repository::Entity::find()
+        .select_only()
+        .column(entities::repository::Column::Id)
+        .column(entities::repository::Column::ContentVersion)
+        .filter(sea_orm::sea_query::Expr::cust(
+            "EXISTS (SELECT 1 FROM scope_projection_read_models projection \
+                WHERE projection.repo_id = scope_repositories.id \
+                AND projection.repo_version < scope_repositories.content_version) \
+             OR (NOT EXISTS (SELECT 1 FROM scope_projection_read_models projection \
+                WHERE projection.repo_id = scope_repositories.id) \
+                AND EXISTS (SELECT 1 FROM scope_logical_commits commit \
+                WHERE commit.repo_id = scope_repositories.id))",
+        ))
+        .order_by_asc(entities::repository::Column::Id)
+        .into_tuple::<(String, i64)>()
+        .all(conn)
+        .await?;
+    for (repo_id, content_version) in repositories {
+        let content_version = i64_to_u64(content_version, "repository content version")?;
+        let views = repository_views(conn, &repo_id).await?;
+        if eager_projection_read_models_missing(conn, &repo_id, content_version, &views).await? {
+            fold_live_projection_read_models(conn, &repo_id, content_version).await?;
         }
     }
     Ok(())

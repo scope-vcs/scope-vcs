@@ -3,6 +3,7 @@ use super::{
     content_push_transactions::accept_and_persist_request_merge,
     entities,
     generated_ids::generate_id,
+    integer_columns::i64_to_u64,
     repository_access::repository_access,
     request_auto_merge::{
         StoredIntent, automatic_event_id, lock_active_intent_for_request,
@@ -24,7 +25,7 @@ use {
             ExpectedAutoMergeClaim, GitHubMergeLanding, MainAdvanceKind, MergeAutoMerge,
             MergeCommitFacts, MergeDecision, MergeFacts, MergeGitHead, MergeReadinessFacts,
             MergeRefusal, MergeRequestInput, MergeRequestLanding, MergeStep, RequestActor,
-            RequestLifecycleMutation, RequestMainPushCompletion, RequestViewer,
+            RequestLifecycleMutation, RequestMainPushCompletion, RequestViewMains, RequestViewer,
             StoppedAutoMergeIntent, StoredAutoMergeClaim, decide_merge, fulfill_request_auto_merge,
             lands_with_main, merge_request, request_checks_outcome, request_main_push_completion,
         },
@@ -97,6 +98,17 @@ impl RequestStore {
         &self,
         commands: Vec<MergeRequestContentCommand>,
     ) -> Result<MergeRequestContentsOutcome, PostgresError> {
+        let started = std::time::Instant::now();
+        self.merge_request_contents_with_clock(commands, || started.elapsed().as_secs(), || {})
+            .await
+    }
+
+    async fn merge_request_contents_with_clock(
+        &self,
+        commands: Vec<MergeRequestContentCommand>,
+        elapsed_secs: impl Fn() -> u64,
+        on_projection_fold: impl Fn(),
+    ) -> Result<MergeRequestContentsOutcome, PostgresError> {
         let Some(first) = commands.first() else {
             return Ok(MergeRequestContentsOutcome {
                 landed: Vec::new(),
@@ -112,7 +124,6 @@ impl RequestStore {
                 "merged requests belong to different repositories",
             ));
         }
-        let started = std::time::Instant::now();
         let commit_unix = first.now_unix;
         let tx = self.db.begin().await?;
         acquire_aggregate_lock(&tx, "repository", &repo_id).await?;
@@ -120,10 +131,12 @@ impl RequestStore {
         let mut rejected = None;
         let mut rejected_auto_merge_stop = None;
         let mut keeps_writes = false;
+        let mut projections = BatchProjections::default();
         for (index, command) in commands.into_iter().enumerate() {
             tx.execute_unprepared(&format!("SAVEPOINT merge_{index}"))
                 .await?;
-            match merge_one_request(&tx, &repo_id, command, started).await {
+            projections.save();
+            match merge_one_request(&tx, &repo_id, command, &elapsed_secs, &mut projections).await {
                 Ok(merge) => {
                     landed.push(merge);
                     keeps_writes = true;
@@ -135,31 +148,39 @@ impl RequestStore {
                     } else {
                         tx.execute_unprepared(&format!("ROLLBACK TO SAVEPOINT merge_{index}"))
                             .await?;
+                        projections.restore(index);
                     }
                     rejected = Some(rejection.error);
                     break;
                 }
             }
         }
-        let committed_at = commit_unix.saturating_add(started.elapsed().as_secs());
-        if let Some((expired, error)) = landed.iter().enumerate().find_map(|(index, merge)| {
-            merge
-                .checks
-                .ensure_fresh(committed_at)
-                .err()
-                .map(|error| (index, error))
-        }) {
-            tx.execute_unprepared(&format!("ROLLBACK TO SAVEPOINT merge_{expired}"))
-                .await?;
-            landed.truncate(expired);
-            rejected = Some(error);
-            rejected_auto_merge_stop = None;
-            keeps_writes = expired > 0;
-        }
-        if keeps_writes {
-            tx.commit().await?;
-        } else {
-            tx.rollback().await?;
+        loop {
+            let committed_at = commit_unix.saturating_add(elapsed_secs());
+            if let Some((expired, error)) = landed.iter().enumerate().find_map(|(index, merge)| {
+                merge
+                    .checks
+                    .ensure_fresh(committed_at)
+                    .err()
+                    .map(|error| (index, error))
+            }) {
+                tx.execute_unprepared(&format!("ROLLBACK TO SAVEPOINT merge_{expired}"))
+                    .await?;
+                projections.restore(expired);
+                landed.truncate(expired);
+                rejected = Some(error);
+                rejected_auto_merge_stop = None;
+                keeps_writes = expired > 0;
+            }
+            if !keeps_writes {
+                tx.rollback().await?;
+                break;
+            }
+            if !projections.refresh(&tx, &repo_id).await? {
+                tx.commit().await?;
+                break;
+            }
+            on_projection_fold();
         }
         let stopped_auto_merges = landed
             .iter()
@@ -174,11 +195,56 @@ impl RequestStore {
     }
 }
 
+#[derive(Default)]
+struct BatchProjections {
+    stale: bool,
+    stale_at_savepoints: Vec<bool>,
+}
+
+impl BatchProjections {
+    fn save(&mut self) {
+        self.stale_at_savepoints.push(self.stale);
+    }
+
+    fn restore(&mut self, savepoint: usize) {
+        self.stale = self.stale_at_savepoints[savepoint];
+    }
+
+    fn landed(&mut self) {
+        self.stale = true;
+    }
+
+    async fn refresh(
+        &mut self,
+        tx: &DatabaseTransaction,
+        repo_id: &str,
+    ) -> Result<bool, PostgresError> {
+        if !std::mem::take(&mut self.stale) {
+            return Ok(false);
+        }
+        let content_version = entities::repository::Entity::find_by_id(repo_id)
+            .select_only()
+            .column(entities::repository::Column::ContentVersion)
+            .into_tuple::<i64>()
+            .one(tx)
+            .await?
+            .ok_or_else(|| PostgresError::not_found("repository not found"))?;
+        super::projection_read_models::fold_live_projection_read_models(
+            tx,
+            repo_id,
+            i64_to_u64(content_version, "repository content version")?,
+        )
+        .await?;
+        Ok(true)
+    }
+}
+
 async fn merge_one_request(
     tx: &DatabaseTransaction,
     repo_id: &str,
     command: MergeRequestContentCommand,
-    started: std::time::Instant,
+    elapsed_secs: &impl Fn() -> u64,
+    projections: &mut BatchProjections,
 ) -> Result<LandedMerge, RejectedMerge> {
     let MergeRequestContentCommand {
         stack_children,
@@ -236,18 +302,24 @@ async fn merge_one_request(
         tx,
         &request,
         &expected_merge_evidence,
-        now_unix.saturating_add(started.elapsed().as_secs()),
+        now_unix.saturating_add(elapsed_secs()),
     )
     .await;
+    let view_mains = if checks.is_ok() && request.reads_view_main(&context.views) {
+        projections.refresh(tx, repo_id).await?;
+        super::projection_read_models::request_view_mains(
+            tx,
+            &request.repo_id,
+            context.record.content_version,
+            &context.views,
+        )
+        .await?
+    } else {
+        RequestViewMains::default()
+    };
     let readiness = match &checks {
         Ok(checks) => Some((
-            super::projection_read_models::request_view_mains(
-                tx,
-                &request.repo_id,
-                context.record.content_version,
-                &context.views,
-            )
-            .await?,
+            view_mains,
             request_checks_outcome(
                 &request.id,
                 &request.change()?.head_oid,
@@ -353,6 +425,7 @@ async fn merge_one_request(
         now_unix,
     )
     .await?;
+    projections.landed();
     let git_head = persisted.git_head;
 
     persist_lifecycle_mutation(tx, &outcome.request.request, &outcome.request.events).await?;
@@ -388,6 +461,9 @@ async fn merge_one_request(
         _ => outcome.request,
     };
     let mut stopped_auto_merges = Vec::new();
+    if !stack_children.is_empty() {
+        projections.refresh(tx, repo_id).await?;
+    }
     super::request_stack::retarget_children(
         tx,
         &request_mutation.request,
@@ -397,7 +473,7 @@ async fn merge_one_request(
         &mut stopped_auto_merges,
     )
     .await?;
-    checks.ensure_fresh(now_unix.saturating_add(started.elapsed().as_secs()))?;
+    checks.ensure_fresh(now_unix.saturating_add(elapsed_secs()))?;
     Ok(LandedMerge {
         mutation: MergeRequestContentMutation {
             request: request_mutation,

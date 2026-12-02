@@ -3,8 +3,8 @@ mod snapshot;
 mod tree_path;
 
 pub use projection_identity::{
-    PROJECTION_IDENTITY_VERSION, ProjectionHead, ProjectionIdentityError, projection_commit_oids,
-    projection_head_oid,
+    PROJECTION_IDENTITY_VERSION, ProjectionHead, ProjectionIdentityError, ProjectionTreeDirectory,
+    projection_commit_oids, projection_head_oid, projection_tree_ancestors,
 };
 pub use snapshot::{PreparedGitPush, prepare_git_push};
 pub use tree_path::{GitTreePath, GitTreePathError};

@@ -178,4 +178,17 @@ async fn migration_reconciles_drifted_visibility_labels_and_updates_projections(
         .map(|row| row.try_get::<String>("", "path").unwrap())
         .collect::<Vec<_>>();
     assert_eq!(public_files, vec!["/README.md".to_string()]);
+    let behind = db
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "SELECT count(*) AS behind FROM scope_projection_read_models projection \
+             JOIN scope_repositories repo ON repo.id = projection.repo_id \
+             WHERE projection.repo_version < repo.content_version OR projection.root_tree_oid IS NULL",
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<i64>("", "behind")
+        .unwrap();
+    assert_eq!(behind, 0);
 }

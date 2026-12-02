@@ -1,7 +1,7 @@
 use super::integer_columns::{self, usize_to_i64};
 use super::projection_read_models::{
-    build_projection_read_model, eager_views, fold_live_projection_read_models,
-    live_projection_read_model,
+    build_projection_read_model, eager_projection_read_models_missing,
+    fold_live_projection_read_models, live_projection_read_model,
 };
 use super::{RepositoryStore, acquire_aggregate_lock, begin_metadata_read_snapshot, entities};
 use crate::error::PostgresError;
@@ -36,13 +36,7 @@ pub(super) async fn ensure_live_projection_read_models(
     if views.get(view).is_none() {
         return Err(PostgresError::not_found("repository view not found"));
     }
-    let mut eager_missing = false;
-    for eager in eager_views(&tx, &row.id, &views).await? {
-        eager_missing |= live_projection_read_model(&tx, &row.id, version, &eager)
-            .await?
-            .is_none();
-    }
-    if eager_missing {
+    if eager_projection_read_models_missing(&tx, &row.id, version, &views).await? {
         fold_live_projection_read_models(&tx, &row.id, version).await?;
     }
     if live_projection_read_model(&tx, &row.id, version, view)
