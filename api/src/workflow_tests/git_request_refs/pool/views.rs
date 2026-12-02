@@ -28,7 +28,10 @@ async fn restricted_revisions_use_isolated_view_shelves_across_replicas_and_gene
         .unwrap();
     assert_eq!(packs.len(), 2);
     for pack in &packs {
-        assert_eq!(pack.scope, RequestPackScope::View(ViewId::public()));
+        assert_eq!(
+            pack.scope,
+            RequestPackScope::View(ViewId::parse("public").unwrap())
+        );
         assert!(pack.prerequisites.contains(&old_head));
     }
     assert!(
@@ -168,7 +171,7 @@ async fn restricted_revisions_use_isolated_view_shelves_across_replicas_and_gene
     let fetch = fetch_folder(
         &fetch_replica,
         &authorization_headers(bearer_header_for(PUBLIC_SUBJECT, PUBLIC_EMAIL)),
-        &ViewId::public(),
+        &ViewId::parse("public").unwrap(),
     )
     .await;
     assert_eq!(ref_head(&fetch, REQUEST_REF), revision.new_head_oid);
@@ -206,7 +209,7 @@ async fn restricted_revisions_use_isolated_view_shelves_across_replicas_and_gene
     let mut definitions = next.views.iter().cloned().collect::<Vec<_>>();
     definitions
         .iter_mut()
-        .find(|definition| definition.id == ViewId::public())
+        .find(|definition| definition.id == ViewId::parse("public").unwrap())
         .unwrap()
         .name = "Outside".to_string();
     next.views = scope_domain::views::Views::new(definitions).unwrap();
@@ -221,6 +224,45 @@ async fn restricted_revisions_use_isolated_view_shelves_across_replicas_and_gene
         &format!("/v1/repos/{TEST_REPO_ID}/push-intents"),
         Some(&bearer_header()),
         Some(&body),
+    )
+    .await;
+    assert_eq!(
+        changed.status(),
+        StatusCode::OK,
+        "{}",
+        response_json(changed).await
+    );
+    let renamed_shelf = view_shelf(&state).await;
+    assert_eq!(first_shelf.as_ref(), renamed_shelf.as_ref());
+
+    let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
+        .await
+        .unwrap();
+    let mut widened = repo.repo_config.clone();
+    let mut definitions = widened.views.iter().cloned().collect::<Vec<_>>();
+    definitions.push(scope_domain::views::ViewDefinition {
+        id: ViewId::parse("partner").unwrap(),
+        name: "Partner".to_string(),
+        includes: scope_domain::views::ViewIncludes::Some(Default::default()),
+        readers: scope_domain::views::ViewReaders::Assigned,
+    });
+    definitions
+        .iter_mut()
+        .find(|definition| definition.id == ViewId::parse("public").unwrap())
+        .unwrap()
+        .includes =
+        scope_domain::views::ViewIncludes::Some([ViewId::parse("partner").unwrap()].into());
+    widened.views = scope_domain::views::Views::new(definitions).unwrap();
+    let changed = api_request(
+        router(state.clone()),
+        "POST",
+        &format!("/v1/repos/{TEST_REPO_ID}/push-intents"),
+        Some(&bearer_header()),
+        Some(&push_intent_request_json_with_base(
+            &repo.git_head.as_ref().unwrap().head_oid,
+            repo_config_fingerprint(&repo.repo_config).unwrap(),
+            widened,
+        )),
     )
     .await;
     assert_eq!(
@@ -370,7 +412,7 @@ async fn view_shelf(state: &AppState) -> crate::git::cache::GitRepoHandle {
         state,
         &repo.incarnation(),
         &repo.repo_config,
-        &ViewId::public(),
+        &ViewId::parse("public").unwrap(),
     )
     .await
     .unwrap()

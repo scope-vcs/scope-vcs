@@ -98,7 +98,12 @@ async fn the_check_list_reads_workflows_from_scope_main_and_requirements_from_gi
     run_git(Some(&source), &["add", "-A"], "add workflows").unwrap();
     commit_all(&source, "initial");
     let bare = clone_test_repo(&source, "github-check-list-bare", true);
-    apply_first_push_from_staging_repo(&state, &bare, repo_config(ViewId::public())).await;
+    apply_first_push_from_staging_repo(
+        &state,
+        &bare,
+        repo_config(ViewId::parse("public").unwrap()),
+    )
+    .await;
     let fake = connect_github(&mut state, &[]).await;
     let github_main = git_head_oid(&source);
     run_git(

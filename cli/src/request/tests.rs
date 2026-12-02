@@ -279,7 +279,7 @@ fn request_summary(
 fn access(actor: RepositoryActor, view: &str) -> crate::api::RepositoryAccessResponse {
     crate::api::RepositoryAccessResponse {
         actor,
-        view: ViewId::parse(view).unwrap(),
+        view: Some(ViewId::parse(view).unwrap()),
         can_push: false,
         can_change_file_visibility: false,
         can_manage_members: false,

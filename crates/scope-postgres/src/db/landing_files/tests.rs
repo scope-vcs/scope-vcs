@@ -17,7 +17,13 @@ fn fixture() -> MetadataStore {
         email: "landing@scope.test".into(),
         email_verified: true,
     };
-    let repo = Repository::new(&owner, "repo", ViewId::private(), "repoi_landing").unwrap();
+    let repo = Repository::new(
+        &owner,
+        "repo",
+        ViewId::parse("private").unwrap(),
+        "repoi_landing",
+    )
+    .unwrap();
     let mut catalog = CatalogFixture::default();
     catalog.users.insert(owner.id.clone(), owner);
     catalog.repositories.insert(repo.record.id.clone(), repo);

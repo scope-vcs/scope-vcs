@@ -93,7 +93,7 @@ fn store_and_repo(member_view: &str) -> (MetadataStore, Repository) {
         email: "views@example.com".into(),
         email_verified: true,
     };
-    let mut repo = Repository::new(&owner, "views", ViewId::private(), "repoi_views").unwrap();
+    let mut repo = Repository::new(&owner, "views", view("private"), "repoi_views").unwrap();
     repo.record.lifecycle_state = RepoLifecycleState::Ready;
     repo.collaboration.members.push(RepositoryMember {
         repo_id: repo.record.id.clone(),
@@ -188,7 +188,7 @@ async fn an_include_change_folds_into_one_boundary_commit_on_top_of_the_resumed_
             agent_alone.clone(),
             vec![VisibilityChange {
                 path: ScopePath::parse("/src/main.rs").unwrap(),
-                old_label: ViewId::private(),
+                old_label: view("private"),
                 new_label: view("agent"),
                 current_content: Some(blob(2)),
             }],
@@ -227,7 +227,7 @@ async fn an_include_change_folds_into_one_boundary_commit_on_top_of_the_resumed_
 
     let agent = read_model(&store, &repo, &view("agent")).await.unwrap();
     assert_eq!(agent.projected_commits, folded.projected_commits + 2);
-    for id in [ViewId::private(), ViewId::public(), view("agent")] {
+    for id in [view("private"), view("public"), view("agent")] {
         let projection = project_graph(
             &repo.graph,
             &repo.visibility_change_sets,
@@ -352,7 +352,7 @@ async fn an_open_requests_view_keeps_its_main_through_a_history_rebuild() {
             author_user_id: "views_owner".into(),
             title: None,
             author_role: scope_domain::requests::RequestActorRole::Owner,
-            author_view: ViewId::private(),
+            author_view: view("private"),
             view: docs.clone(),
             base: scope_domain::requests::RequestBase::Main {
                 review_base_oid: contained_main.clone(),
@@ -363,7 +363,7 @@ async fn an_open_requests_view_keeps_its_main_through_a_history_rebuild() {
         })
         .await
         .unwrap();
-    repo.graph.commits[0].changes[1].label = ViewId::private();
+    repo.graph.commits[0].changes[1].label = view("private");
     record(
         &mut repo,
         vec![commit("c1", &[("/README.md", "public", Some(1), 3)])],
@@ -464,9 +464,67 @@ async fn unassigned_views_build_on_first_read_and_removed_views_lose_their_rows(
         .unwrap();
     fold(&store, &repo).await;
     assert_eq!(stored_views(&store, &repo).await, ["private", "public"]);
-    assert!(
-        read_model(&store, &repo, &ViewId::private())
-            .await
-            .is_some()
+    assert!(read_model(&store, &repo, &view("private")).await.is_some());
+}
+
+#[tokio::test]
+async fn every_view_reads_the_repository_rules_whatever_their_label() {
+    let (store, mut repo) = store_and_repo("agent");
+    repo.repo_config.views = views_with(&[("agent", &["public"])]);
+    record(
+        &mut repo,
+        vec![commit(
+            "c0",
+            &[
+                ("/.scope/RULES.md", "private", None, 1),
+                ("/.scope/config.json", "private", None, 2),
+                ("/README.md", "public", None, 3),
+                ("/notes.md", "private", None, 4),
+            ],
+        )],
+        Vec::new(),
     );
+    store
+        .repositories()
+        .replace_repository_for_tests(repo.clone())
+        .await
+        .unwrap();
+    fold(&store, &repo).await;
+    store
+        .repositories()
+        .ensure_live_projection_read_models(&repo.incarnation(), &view("agent"))
+        .await
+        .unwrap();
+
+    for (id, expected) in [
+        ("public", &["/.scope/RULES.md", "/README.md"][..]),
+        ("agent", &["/.scope/RULES.md", "/README.md"][..]),
+        (
+            "private",
+            &[
+                "/.scope/RULES.md",
+                "/.scope/config.json",
+                "/README.md",
+                "/notes.md",
+            ][..],
+        ),
+    ] {
+        let files = load_live_projection_files_for_view(
+            store.db.as_ref(),
+            &repo.record.id,
+            repo.record.content_version,
+            &view(id),
+        )
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("{id} read model should match its rows"));
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected.iter().copied().collect(),
+            "{id}"
+        );
+    }
 }

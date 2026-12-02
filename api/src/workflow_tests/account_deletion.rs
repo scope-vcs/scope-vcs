@@ -93,7 +93,9 @@ async fn a_repository_other_members_use_blocks_deletion() {
             repo.collaboration.members.push(RepositoryMember {
                 repo_id: TEST_REPO_ID.into(),
                 user_id: member.id.clone(),
-                permissions: RepositoryMemberPermissions::default(),
+                permissions: RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                ),
                 created_at_unix: 1,
                 updated_at_unix: 1,
             });

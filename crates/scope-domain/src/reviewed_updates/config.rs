@@ -57,10 +57,12 @@ pub fn apply_reviewed_config_to_repo(
         if old_label == new_label || baseline_paths.contains(path) {
             continue;
         }
-        if history_rewrite.redacted_paths.contains(path)
-            && old_label == ViewId::public()
-            && new_label == ViewId::private()
-        {
+        let old_label = history_rewrite
+            .history_labels
+            .get(path)
+            .cloned()
+            .unwrap_or(old_label);
+        if old_label == new_label {
             continue;
         }
 

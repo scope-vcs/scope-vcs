@@ -17,6 +17,14 @@ pub struct RepositoryMemberPermissions {
 }
 
 impl RepositoryMemberPermissions {
+    pub fn read_only(view: ViewId) -> Self {
+        Self {
+            can_push: false,
+            can_change_file_visibility: false,
+            view,
+        }
+    }
+
     pub fn validate(&self, views: &Views) -> Result<(), DomainError> {
         if views.get(&self.view).is_none() {
             return Err(DomainError::invalid_input(format!(
@@ -31,16 +39,6 @@ impl RepositoryMemberPermissions {
             )));
         }
         Ok(())
-    }
-}
-
-impl Default for RepositoryMemberPermissions {
-    fn default() -> Self {
-        Self {
-            can_push: false,
-            can_change_file_visibility: false,
-            view: ViewId::private(),
-        }
     }
 }
 
@@ -141,6 +139,7 @@ impl CollaborationState {
             self.member_for_user(user_id)
                 .map(|member| member.permissions.clone()),
             user_id,
+            &self.views,
         )
     }
 }

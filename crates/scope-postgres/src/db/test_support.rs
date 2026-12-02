@@ -410,7 +410,10 @@ impl RepositoryStore {
 #[cfg(any(test, feature = "test-support"))]
 impl RequestStore {
     pub async fn insert_request_for_tests(&self, request: Request) -> Result<(), PostgresError> {
-        insert_request_row(self.db.as_ref(), &request).await
+        let views =
+            super::projection_read_models::repository_views(self.db.as_ref(), &request.repo_id)
+                .await?;
+        insert_request_row(self.db.as_ref(), &request, &views).await
     }
 
     pub async fn forget_request_check_evaluations_for_tests(
@@ -603,7 +606,12 @@ async fn seed_catalog_rows(
         .values()
         .partition(|request| request.close_named_request_id().is_some());
     for request in named.into_iter().chain(naming) {
-        insert_request_row(tx, request).await?;
+        let views = catalog
+            .repositories
+            .get(&request.repo_id)
+            .map(|repo| repo.repo_config.views().clone())
+            .ok_or_else(|| PostgresError::internal_message("seeded request has no repository"))?;
+        insert_request_row(tx, request, &views).await?;
     }
     super::request_links::save_links(
         tx,

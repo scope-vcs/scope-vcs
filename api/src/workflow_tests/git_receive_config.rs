@@ -61,20 +61,29 @@ async fn rejected_config_push(
 #[tokio::test]
 async fn push_only_member_cannot_publish_private_path_via_config() {
     let state = test_state_with_repo();
-    let existing_config = config_with_rules(ViewId::private(), &[("/README.md", ViewId::public())]);
+    let existing_config = config_with_rules(
+        ViewId::parse("private").unwrap(),
+        &[("/README.md", ViewId::parse("public").unwrap())],
+    );
     let mut repo = repo_with_readme(&state);
     repo.repo_config = existing_config;
-    repo.policy = Policy::new(ViewId::private());
+    repo.policy = Policy::new(ViewId::parse("private").unwrap());
     repo.policy
-        .add_rule(LabelRule::public(ScopePath::parse("/README.md").unwrap()))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse("/README.md").unwrap(),
+                view: scope_domain::views::ViewId::parse("public").unwrap(),
+            },
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     install_push_only_repo(&state, repo).await;
 
     let config = config_with_rules(
-        ViewId::private(),
+        ViewId::parse("private").unwrap(),
         &[
-            ("/README.md", ViewId::public()),
-            ("/secret.txt", ViewId::public()),
+            ("/README.md", ViewId::parse("public").unwrap()),
+            ("/secret.txt", ViewId::parse("public").unwrap()),
         ],
     );
 
@@ -96,30 +105,33 @@ async fn push_only_member_cannot_restore_stale_public_config_after_visibility_ch
         scope_domain::reviewed_updates::config::ReviewedConfigUpdateInput {
             author_id: test_owner_id(),
             occurred_at_unix: 10,
-            config: config_with_rules(ViewId::public(), &[("/README.md", ViewId::private())]),
+            config: config_with_rules(
+                ViewId::parse("public").unwrap(),
+                &[("/README.md", ViewId::parse("private").unwrap())],
+            ),
             open_requests_by_view: Default::default(),
         },
     )
     .unwrap();
     assert_eq!(
         repo.repo_config.label_for_path(&readme_path),
-        ViewId::private()
+        ViewId::parse("private").unwrap()
     );
     install_push_only_repo(&state, repo).await;
 
     let repo = rejected_config_push(
         &state,
         vec![("/README.md", Some("member update"))],
-        repo_config(ViewId::public()),
+        repo_config(ViewId::parse("public").unwrap()),
     )
     .await;
     assert_eq!(
         repo.policy.label(&readme_path, repo.repo_config.views()),
-        ViewId::private()
+        ViewId::parse("private").unwrap()
     );
     assert_eq!(
         repo.repo_config.label_for_path(&readme_path),
-        ViewId::private()
+        ViewId::parse("private").unwrap()
     );
 }
 
@@ -131,7 +143,13 @@ async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_la
     let blob = source_blob(&state, "old-secret");
     repo.live_files.insert(secret_path.clone(), blob.clone());
     repo.policy
-        .add_rule(LabelRule::public(secret_path.clone()))
+        .add_rule(
+            LabelRule {
+                path: secret_path.clone(),
+                view: scope_domain::views::ViewId::parse("public").unwrap(),
+            },
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     repo.graph
         .commits
@@ -142,9 +160,12 @@ async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_la
             path: secret_path.clone(),
             old_content: None,
             new_content: Some(blob),
-            label: ViewId::public(),
+            label: ViewId::parse("public").unwrap(),
         });
-    repo.repo_config = config_with_rules(ViewId::public(), &[("/secrets/**", ViewId::private())]);
+    repo.repo_config = config_with_rules(
+        ViewId::parse("public").unwrap(),
+        &[("/secrets/**", ViewId::parse("private").unwrap())],
+    );
     replace_test_repo(&state, repo).await;
 
     let stored_repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
@@ -175,7 +196,7 @@ async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_la
         updated
             .policy
             .label(&secret_path, updated.repo_config.views()),
-        ViewId::private()
+        ViewId::parse("private").unwrap()
     );
     assert_eq!(
         updated
@@ -188,7 +209,7 @@ async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_la
             .find(|change| change.path == secret_path)
             .unwrap()
             .label,
-        ViewId::private()
+        ViewId::parse("private").unwrap()
     );
     assert_eq!(
         updated.visibility_change_sets.last().unwrap().changes[0].path,
@@ -196,7 +217,7 @@ async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_la
     );
     assert_eq!(
         updated.visibility_change_sets.last().unwrap().changes[0].new_label,
-        ViewId::private()
+        ViewId::parse("private").unwrap()
     );
     assert!(
         !state

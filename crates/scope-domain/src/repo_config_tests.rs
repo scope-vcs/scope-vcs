@@ -15,7 +15,7 @@ fn config_default_and_rules_determine_visibility() {
     let config = RepoConfig::parse_json(
         br#"{
             "kind": "scope.repo-config",
-            "version": 3,
+            "version": 4,
             "views":[{"id":"public","name":"Public","includes":[],"readers":"anyone"},{"id":"private","name":"Private","includes":"all","readers":"assigned"}],
             "files": {
                 "default": "private",
@@ -65,7 +65,9 @@ fn restrictive_rules_match_across_case_and_unicode_while_public_rules_stay_exact
     .collect();
     config.history.rewrites = vec![HistoryRewriteRequest {
         path: "/Secrets/**".to_string(),
-        action: HistoryRewriteAction::RedactPublicHistory,
+        action: HistoryRewriteAction::RedactHistory {
+            to: ViewId::private(),
+        },
     }];
     config.validate().unwrap();
 
@@ -222,7 +224,7 @@ fn scope_controls_are_private_except_for_canonical_rules() {
     let config = RepoConfig::parse_json(
         br#"{
             "kind": "scope.repo-config",
-            "version": 3,
+            "version": 4,
             "views":[{"id":"public","name":"Public","includes":[],"readers":"anyone"},{"id":"private","name":"Private","includes":"all","readers":"assigned"}],
             "files": {
                 "default": "public",
@@ -252,6 +254,17 @@ fn scope_controls_are_private_except_for_canonical_rules() {
         private_config.label_for_path(&ScopePath::parse("/.scope/RULES.md").unwrap()),
         ViewId::public()
     );
+    private_config.views = Views::new(
+        Vec::<crate::views::ViewDefinition>::from(Views::builtin())
+            .into_iter()
+            .filter(|definition| definition.id == ViewId::private())
+            .collect(),
+    )
+    .unwrap();
+    assert_eq!(
+        private_config.label_for_path(&ScopePath::parse("/.scope/RULES.md").unwrap()),
+        ViewId::private()
+    );
 }
 
 #[test]
@@ -265,7 +278,7 @@ fn scope_control_rules_and_rewrites_are_rejected() {
         let json = format!(
             r#"{{
                 "kind": "scope.repo-config",
-                "version": 3,
+                "version": 4,
                 "views":{views_json},
                 "files": {{
                     "default": "private",
@@ -278,9 +291,9 @@ fn scope_control_rules_and_rewrites_are_rejected() {
     }
     let error = RepoConfig::parse_json(
         br#"{
-            "kind":"scope.repo-config","version":3,"views":[{"id":"public","name":"Public","includes":[],"readers":"anyone"},{"id":"private","name":"Private","includes":"all","readers":"assigned"}],
+            "kind":"scope.repo-config","version":4,"views":[{"id":"public","name":"Public","includes":[],"readers":"anyone"},{"id":"private","name":"Private","includes":"all","readers":"assigned"}],
             "files":{"default":"private","rules":[]},
-            "history":{"rewrites":[{"path":"/.scope/RULES.md","action":"redact-public-history"}]}
+            "history":{"rewrites":[{"path":"/.scope/RULES.md","action":{"kind":"redact-history","to":"private"}}]}
         }"#,
     )
     .unwrap_err();
@@ -293,12 +306,12 @@ fn non_canonical_paths_are_rejected_in_rules_and_rewrites() {
         for section in [
             format!(r#""rules":[{{"path":"{path}","view":"private"}}]"#),
             format!(
-                r#""rules":[]}},"history":{{"rewrites":[{{"path":"{path}","action":"redact-public-history"}}]"#
+                r#""rules":[]}},"history":{{"rewrites":[{{"path":"{path}","action":{{"kind":"redact-history","to":"private"}}}}]"#
             ),
         ] {
             let views_json = serde_json::to_string(&Views::builtin()).unwrap();
             let json = format!(
-                r#"{{"kind":"scope.repo-config","version":3,"views":{views_json},"files":{{"default":"public",{section}}}}}"#
+                r#"{{"kind":"scope.repo-config","version":4,"views":{views_json},"files":{{"default":"public",{section}}}}}"#
             );
             let error = RepoConfig::parse_json(json.as_bytes()).unwrap_err();
             assert!(
@@ -317,7 +330,7 @@ fn history_rewrites_are_accepted_for_supported_actions() {
     let config = RepoConfig::parse_json(
         br#"{
             "kind": "scope.repo-config",
-            "version": 3,
+            "version": 4,
             "views":[{"id":"public","name":"Public","includes":[],"readers":"anyone"},{"id":"private","name":"Private","includes":"all","readers":"assigned"}],
             "files": {
                 "default": "private",
@@ -327,7 +340,7 @@ fn history_rewrites_are_accepted_for_supported_actions() {
                 "rewrites": [
                     {
                         "path": "/secret.md",
-                        "action": "redact-public-history"
+                        "action": {"kind": "redact-history", "to": "private"}
                     }
                 ]
             }
@@ -336,7 +349,94 @@ fn history_rewrites_are_accepted_for_supported_actions() {
     .unwrap();
 
     let rewrite = &config.history.rewrites[0];
-    assert_eq!(rewrite.action, HistoryRewriteAction::RedactPublicHistory);
+    assert_eq!(
+        rewrite.action,
+        HistoryRewriteAction::RedactHistory {
+            to: ViewId::private()
+        }
+    );
     assert!(rewrite.matches_path(&ScopePath::parse("/secret.md").unwrap()));
     assert!(!rewrite.matches_path(&ScopePath::parse("/public.md").unwrap()));
+}
+
+#[test]
+fn object_generations_advance_for_every_non_full_view_on_any_history_rewrite() {
+    use crate::views::{ViewDefinition, ViewIncludes, ViewReaders};
+    let agent = ViewId::parse("agent").unwrap();
+    let views_with = |custom: &[(&str, &str, &[ViewId])]| {
+        let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
+        definitions.extend(custom.iter().map(|(id, name, includes)| ViewDefinition {
+            id: ViewId::parse(id).unwrap(),
+            name: name.to_string(),
+            includes: ViewIncludes::Some(includes.iter().cloned().collect()),
+            readers: ViewReaders::Assigned,
+        }));
+        Views::new(definitions).unwrap()
+    };
+    let mut base = RepoConfig::with_default_view(ViewId::private());
+    base.views = views_with(&[("agent", "Agent", &[ViewId::public()])]);
+    let generations = |config: &RepoConfig| {
+        [ViewId::public(), agent.clone(), ViewId::private()]
+            .map(|view| config.object_generation_for_view(&view))
+    };
+    let [public, agent_generation, private] = generations(&base);
+    assert_ne!(public, private);
+    assert_ne!(public, agent_generation);
+
+    let mut renamed = base.clone();
+    renamed.views = views_with(&[("agent", "Agents", &[ViewId::public()])]);
+    assert_eq!(
+        generations(&renamed),
+        [public.clone(), agent_generation.clone(), private.clone()]
+    );
+
+    let mut unrelated = base.clone();
+    unrelated.views = views_with(&[("agent", "Agent", &[ViewId::public()]), ("ops", "Ops", &[])]);
+    assert_eq!(
+        generations(&unrelated)[..2],
+        [public.clone(), agent_generation.clone()]
+    );
+
+    let mut redacted = base;
+    redacted.history.rewrites.push(HistoryRewriteRequest {
+        path: "/secret.md".into(),
+        action: HistoryRewriteAction::RedactHistory {
+            to: ViewId::public(),
+        },
+    });
+    let [redacted_public, redacted_agent, redacted_private] = generations(&redacted);
+    assert_ne!(redacted_public, public);
+    assert_ne!(redacted_agent, agent_generation);
+    assert_eq!(redacted_private, private);
+}
+
+#[test]
+fn include_cycles_are_rejected_in_new_configs() {
+    let cyclic = |includes: serde_json::Value| {
+        serde_json::json!({
+            "kind": "scope.repo-config",
+            "version": 4,
+            "views": [
+                {"id":"public","name":"Public","includes":[],"readers":"anyone"},
+                {"id":"private","name":"Private","includes":"all","readers":"assigned"},
+                {"id":"agent","name":"Agent","includes":includes,"readers":"assigned"},
+                {"id":"review","name":"Review","includes":["agent"],"readers":"assigned"}
+            ],
+            "files": {"default": "private", "rules": []}
+        })
+    };
+
+    let json = serde_json::to_vec(&cyclic(serde_json::json!(["review"]))).unwrap();
+    assert!(matches!(
+        RepoConfig::parse_json(&json),
+        Err(RepoConfigError::InvalidViews(error)) if error.message == "view agent includes itself"
+    ));
+    let legacy: RepoConfig = serde_json::from_slice(&json).unwrap();
+    assert!(matches!(
+        legacy.validate(),
+        Err(RepoConfigError::InvalidViews(_))
+    ));
+
+    let acyclic = serde_json::to_vec(&cyclic(serde_json::json!(["public"]))).unwrap();
+    assert!(RepoConfig::parse_json(&acyclic).is_ok());
 }

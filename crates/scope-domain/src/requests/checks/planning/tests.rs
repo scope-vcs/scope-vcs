@@ -402,14 +402,14 @@ fn a_check_commit_carries_private_code_and_a_public_head_does_not() {
     .evaluation;
     assert!(check_commit.tests_check_commit());
     assert_eq!(
-        check_commit.tested_code_view(ViewId::public()),
+        check_commit.tested_code_view(&crate::views::Views::builtin(), ViewId::public()),
         ViewId::private()
     );
     let public_head = RequestCheckPlan::without_github(&request, &context(&request), 30)
         .unwrap()
         .evaluation;
     assert_eq!(
-        public_head.tested_code_view(ViewId::public()),
+        public_head.tested_code_view(&crate::views::Views::builtin(), ViewId::public()),
         ViewId::public()
     );
     let private_head = RequestCheckPlan::evaluate_github(
@@ -427,7 +427,7 @@ fn a_check_commit_carries_private_code_and_a_public_head_does_not() {
     .unwrap()
     .evaluation;
     assert_eq!(
-        private_head.tested_code_view(ViewId::private()),
+        private_head.tested_code_view(&crate::views::Views::builtin(), ViewId::private()),
         ViewId::private()
     );
 }

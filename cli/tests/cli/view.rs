@@ -10,7 +10,7 @@ use serde_json::Value;
 fn view_edits_change_only_the_local_config_until_publish() {
     let dir = TempDir::new("view-edits");
     create_repo_with_head(dir.path());
-    let published = RepoConfig::with_default_view(ViewId::private());
+    let published = RepoConfig::with_default_view(ViewId::parse("private").unwrap());
     write_worktree_scope_repo_config_with_base(dir.path(), &published).unwrap();
     let base = load_worktree_scope_repo_config_base_hash(dir.path()).unwrap();
 

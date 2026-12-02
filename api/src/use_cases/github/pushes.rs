@@ -12,7 +12,6 @@ use crate::{
     use_cases::{github::pull_requests::call_failure, view_check_commits::with_check_commit},
 };
 use scope_domain::requests::main_publication_contains_merge;
-use scope_domain::views::ViewId;
 use scope_domain::{
     github::connection::{GitHubConnection, PRIVATE_REQUESTS_WITHHELD_MESSAGE},
     requests::{
@@ -166,7 +165,7 @@ async fn ensure_current(
     state: &AppState,
     push: &GitHubPush,
     claim_token: &str,
-    view: Option<ViewId>,
+    carries_private_code: bool,
 ) -> Result<(), JobFailure> {
     let requests = state.metadata.requests();
     match requests.github_push_standing(&push.id, claim_token).await? {
@@ -194,13 +193,13 @@ async fn ensure_current(
                     .to_string(),
             )
         })?;
-    ensure_may_receive(&connection, &push.branch, view)
+    ensure_may_receive(&connection, &push.branch, carries_private_code)
 }
 
 fn ensure_may_receive(
     connection: &GitHubConnection,
     branch: &GitHubBranch,
-    view: Option<ViewId>,
+    carries_private_code: bool,
 ) -> Result<(), JobFailure> {
     if *branch == GitHubBranch::Main {
         return match connection.main_publication_refusal() {
@@ -208,9 +207,7 @@ fn ensure_may_receive(
             None => Ok(()),
         };
     }
-    if view.as_ref().is_some_and(|view| !view.is_public())
-        && !connection.may_receive_private_requests()
-    {
+    if carries_private_code && !connection.may_receive_private_requests() {
         return Err(JobFailure::GiveUp(
             PRIVATE_REQUESTS_WITHHELD_MESSAGE.to_string(),
         ));
@@ -259,7 +256,7 @@ async fn send(
     })?;
     let destination = &push.destination;
     let Some(target_oid) = push.target_oid.clone() else {
-        ensure_current(state, push, claim_token, None).await?;
+        ensure_current(state, push, claim_token, false).await?;
         let token = installation_token(&app, destination.installation_id).await?;
         wait_for_pull_requests_based_on(state, &app, push, claim_token, now_unix).await?;
         let remote = app.push_remote(&destination.github_full_name, &token);
@@ -281,17 +278,20 @@ async fn send(
         }
         GitHubBranch::Main => None,
     };
-    let view = Some(
-        tested
-            .as_ref()
-            .map_or(ViewId::private(), |(request, evaluation)| {
-                evaluation.tested_code_view(request.view.clone())
-            }),
+    let views = state
+        .metadata
+        .repositories()
+        .current_repository_views(&push.repo_id)
+        .await?;
+    let tested_view = tested.as_ref().map_or_else(
+        || views.full().clone(),
+        |(request, evaluation)| evaluation.tested_code_view(&views, request.view.clone()),
     );
-    ensure_current(state, push, claim_token, view.clone()).await?;
-    let github_full_name = if view.as_ref().is_some_and(|view| !view.is_public()) {
+    let carries_private_code = !views.is_anyone(&tested_view);
+    ensure_current(state, push, claim_token, carries_private_code).await?;
+    let github_full_name = if carries_private_code {
         let live = live_destination(state, push).await?;
-        ensure_may_receive(&live, &push.branch, view.clone())?;
+        ensure_may_receive(&live, &push.branch, carries_private_code)?;
         live.github_full_name
     } else {
         destination.github_full_name.clone()
@@ -315,7 +315,7 @@ async fn send(
             &check_state,
             &check_push,
             &check_claim,
-            view,
+            carries_private_code,
         ))
         .and_then(|()| {
             if owned_by_scope {

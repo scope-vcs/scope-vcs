@@ -1,5 +1,4 @@
-import type { RepoContent, RepoParams } from '@/api/types'
-import type { RepoSummaryResponse } from '@/api/types.generated'
+import type { ReadableRepoSummary, RepoContent, RepoParams } from '@/api/types'
 import { WorkbenchBar, WorkbenchPane } from '@/components/page-header'
 import { Button } from '@/components/ui/button'
 import { useWorkspaceTabs } from '@/components/use-workspace-tabs'
@@ -30,7 +29,7 @@ export function RepoCodePage({
   file: CachedResource<RepoFile>
   onSelectFilePath: (path: string) => void
   params: RepoParams
-  repo: RepoSummaryResponse
+  repo: ReadableRepoSummary
   selectedPath: string | null
   version: RepositoryVersion
 }) {

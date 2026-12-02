@@ -64,6 +64,7 @@ fn containing_main_lands_conflicted_child_after_parent_retarget_without_changing
             contained_main_oid: Some(contained_child_head),
             contained_main_descends_from_ancestor: true,
         },
+        &crate::views::Views::builtin(),
     )
     .unwrap();
     assert!(matches!(

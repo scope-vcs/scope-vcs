@@ -115,10 +115,13 @@ impl RequestStore {
     ) -> Result<RequestBacklogPage, PostgresError> {
         let matching = BACKLOG_MATCH_SQL.replace(
             "{backlog_membership}",
-            &request_visibility_sql(&restricted_to_request_views(
-                request_backlog_predicate(input.viewer, input.views),
-                input.request_views.as_deref(),
-            )),
+            &request_visibility_sql(
+                &restricted_to_request_views(
+                    request_backlog_predicate(input.viewer, input.views),
+                    input.request_views.as_deref(),
+                ),
+                input.views,
+            ),
         );
         let matched_by: [Value; 7] = [
             input.repo_id.into(),
@@ -285,11 +288,10 @@ async fn resolution_rollups<'a, C: sea_orm::ConnectionTrait>(
     }
     let sql = RESOLUTION_SQL.replace(
         "{resolving_visibility}",
-        &request_visibility_sql(&request_list_predicate(
-            viewer.access.clone(),
-            viewer.user_id,
+        &request_visibility_sql(
+            &request_list_predicate(viewer.access.clone(), viewer.user_id, views),
             views,
-        )),
+        ),
     );
     ResolutionModel::find_by_statement(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,

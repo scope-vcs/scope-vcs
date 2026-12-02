@@ -1,4 +1,8 @@
-use crate::{error::DomainError, policy::ScopePath, repo_control::is_private_control_path};
+use crate::{
+    error::DomainError,
+    policy::ScopePath,
+    repo_control::{is_private_control_path, is_repo_rules_path},
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{collections::BTreeSet, fmt};
 
@@ -7,19 +11,10 @@ use std::{collections::BTreeSet, fmt};
 pub struct ViewId(String);
 
 const RESERVED_LEGACY_ADDRESS: &str = "permissioned";
+const BUILTIN_OPEN_VIEW: &str = "public";
+const BUILTIN_FULL_VIEW: &str = "private";
 
 impl ViewId {
-    pub const PUBLIC: &str = "public";
-    pub const PRIVATE: &str = "private";
-
-    pub fn public() -> Self {
-        Self(Self::PUBLIC.into())
-    }
-
-    pub fn private() -> Self {
-        Self(Self::PRIVATE.into())
-    }
-
     pub fn parse(value: &str) -> Result<Self, DomainError> {
         let bytes = value.as_bytes();
         if bytes.is_empty()
@@ -39,13 +34,16 @@ impl ViewId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
 
-    pub fn is_public(&self) -> bool {
-        self.0 == Self::PUBLIC
+#[cfg(test)]
+impl ViewId {
+    pub(crate) fn public() -> Self {
+        Self(BUILTIN_OPEN_VIEW.into())
     }
 
-    pub fn is_private(&self) -> bool {
-        self.0 == Self::PRIVATE
+    pub(crate) fn private() -> Self {
+        Self(BUILTIN_FULL_VIEW.into())
     }
 }
 
@@ -128,27 +126,27 @@ pub enum ViewReaders {
 pub struct Views {
     definitions: Vec<ViewDefinition>,
     full: usize,
+    anyone: Option<usize>,
+    included_labels: Vec<u16>,
+    readers_by_label: Vec<u16>,
 }
 
 impl Views {
     pub fn builtin() -> Self {
-        Self {
-            full: 1,
-            definitions: vec![
-                ViewDefinition {
-                    id: ViewId::public(),
-                    name: "Public".into(),
-                    includes: ViewIncludes::Some(BTreeSet::new()),
-                    readers: ViewReaders::Anyone,
-                },
-                ViewDefinition {
-                    id: ViewId::private(),
-                    name: "Private".into(),
-                    includes: ViewIncludes::All,
-                    readers: ViewReaders::Assigned,
-                },
-            ],
-        }
+        Self::indexed(vec![
+            ViewDefinition {
+                id: ViewId(BUILTIN_OPEN_VIEW.into()),
+                name: "Public".into(),
+                includes: ViewIncludes::Some(BTreeSet::new()),
+                readers: ViewReaders::Anyone,
+            },
+            ViewDefinition {
+                id: ViewId(BUILTIN_FULL_VIEW.into()),
+                name: "Private".into(),
+                includes: ViewIncludes::All,
+                readers: ViewReaders::Assigned,
+            },
+        ])
     }
 
     pub const MAX_VIEWS: usize = 16;
@@ -192,11 +190,17 @@ impl Views {
             .iter()
             .filter(|definition| definition.includes == ViewIncludes::All)
             .collect::<Vec<_>>();
-        if full.len() != 1 || !full[0].id.is_private() {
+        let [full] = full.as_slice() else {
             return Err(DomainError::invalid_input(
-                "exactly one view must include all labels and its id must be private",
+                "exactly one view must include all labels",
+            ));
+        };
+        if full.readers == ViewReaders::Anyone {
+            return Err(DomainError::invalid_input(
+                "the full view cannot have anyone readers",
             ));
         }
+        let full = full.id.clone();
         if definitions
             .iter()
             .filter(|definition| definition.readers == ViewReaders::Anyone)
@@ -207,14 +211,6 @@ impl Views {
                 "at most one view may have anyone readers",
             ));
         }
-        if let Some(definition) = definitions.iter().find(|definition| {
-            definition.id.is_public() != (definition.readers == ViewReaders::Anyone)
-        }) {
-            return Err(DomainError::invalid_input(format!(
-                "view {} cannot change the readers of the built-in public view",
-                definition.id
-            )));
-        }
         for definition in &definitions {
             if let ViewIncludes::Some(included) = &definition.includes {
                 if let Some(missing) = included.iter().find(|id| !ids.contains(id)) {
@@ -223,7 +219,7 @@ impl Views {
                         definition.id
                     )));
                 }
-                if included.iter().any(ViewId::is_private) {
+                if included.contains(&full) {
                     return Err(DomainError::invalid_input(format!(
                         "view {} cannot include the full view",
                         definition.id
@@ -231,24 +227,86 @@ impl Views {
                 }
             }
         }
-        let (builtin, custom): (Vec<_>, Vec<_>) = definitions
-            .into_iter()
-            .partition(|definition| definition.id.is_public() || definition.id.is_private());
-        let mut ordered = builtin;
-        ordered.sort_by_key(|definition| definition.id.is_private());
+        let (mut ordered, custom): (Vec<_>, Vec<_>) =
+            definitions.into_iter().partition(|definition| {
+                definition.includes == ViewIncludes::All
+                    || definition.readers == ViewReaders::Anyone
+            });
+        ordered.sort_by_key(|definition| definition.readers != ViewReaders::Anyone);
         ordered.extend(custom);
-        let full = ordered
+        Ok(Self::indexed(ordered))
+    }
+
+    pub fn validate_acyclic(&self) -> Result<(), DomainError> {
+        match include_cycle(&self.definitions) {
+            Some(cycle) => Err(DomainError::invalid_input(format!(
+                "view {cycle} includes itself"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    fn indexed(definitions: Vec<ViewDefinition>) -> Self {
+        let position = |id: &ViewId| {
+            definitions
+                .iter()
+                .position(|definition| &definition.id == id)
+        };
+        let full = definitions
             .iter()
             .position(|definition| definition.includes == ViewIncludes::All)
-            .ok_or_else(|| {
-                DomainError::invalid_input(
-                    "exactly one view must include all labels and its id must be private",
-                )
-            })?;
-        Ok(Self {
-            definitions: ordered,
+            .unwrap_or_default();
+        let anyone = definitions
+            .iter()
+            .position(|definition| definition.readers == ViewReaders::Anyone);
+        let all = u16::MAX >> (u16::BITS as usize - definitions.len());
+        let mut included_labels = definitions
+            .iter()
+            .enumerate()
+            .map(|(index, definition)| match &definition.includes {
+                ViewIncludes::All => all,
+                ViewIncludes::Some(included) => included
+                    .iter()
+                    .filter_map(position)
+                    .fold(bit(index), |mask, index| mask | bit(index)),
+            })
+            .collect::<Vec<_>>();
+        loop {
+            let closed = included_labels
+                .iter()
+                .map(|mask| {
+                    views_in(*mask)
+                        .map(|index| included_labels[index])
+                        .fold(*mask, |closed, included| closed | included)
+                })
+                .collect::<Vec<_>>();
+            if closed == included_labels {
+                break;
+            }
+            included_labels = closed;
+        }
+        let readers_by_label = (0..definitions.len())
+            .map(|label| {
+                included_labels
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, mask)| *mask & bit(label) != 0)
+                    .fold(0, |readers, (view, _)| readers | bit(view))
+            })
+            .collect();
+        Self {
+            definitions,
             full,
-        })
+            anyone,
+            included_labels,
+            readers_by_label,
+        }
+    }
+
+    fn index(&self, id: &ViewId) -> Option<usize> {
+        self.definitions
+            .iter()
+            .position(|definition| &definition.id == id)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &ViewDefinition> {
@@ -256,9 +314,7 @@ impl Views {
     }
 
     pub fn get(&self, id: &ViewId) -> Option<&ViewDefinition> {
-        self.definitions
-            .iter()
-            .find(|definition| &definition.id == id)
+        self.index(id).map(|index| &self.definitions[index])
     }
 
     pub fn full(&self) -> &ViewId {
@@ -266,52 +322,134 @@ impl Views {
     }
 
     pub fn anyone(&self) -> Option<&ViewId> {
-        self.definitions
-            .iter()
-            .find(|definition| definition.readers == ViewReaders::Anyone)
+        self.anyone.map(|index| &self.definitions[index].id)
+    }
+
+    pub fn is_full(&self, id: &ViewId) -> bool {
+        self.full() == id
+    }
+
+    pub fn is_anyone(&self, id: &ViewId) -> bool {
+        self.anyone() == Some(id)
+    }
+
+    pub fn view_mask(&self, id: &ViewId) -> u16 {
+        self.index(id).map_or(0, bit)
+    }
+
+    fn label_mask(&self, view: &ViewId) -> u16 {
+        self.index(view)
+            .map_or(0, |index| self.included_labels[index])
+    }
+
+    pub fn reader_mask(&self, label: &ViewId) -> u16 {
+        self.index(label)
+            .map_or(0, |index| self.readers_by_label[index])
+    }
+
+    pub fn exposed_views_mask(&self, source_label: &ViewId, target_label: &ViewId) -> u16 {
+        self.reader_mask(source_label) & !self.reader_mask(target_label)
+    }
+
+    pub fn views_in_mask(&self, mask: u16) -> Vec<&ViewId> {
+        views_in(mask)
+            .filter_map(|index| self.definitions.get(index))
             .map(|definition| &definition.id)
+            .collect()
+    }
+
+    pub fn narrows(&self, narrower: &ViewId, wider: &ViewId) -> bool {
+        narrower == wider || self.reader_mask(narrower) & !self.reader_mask(wider) == 0
+    }
+
+    pub fn narrow_view(&self, left: &ViewId, right: &ViewId) -> ViewId {
+        if left == right {
+            return left.clone();
+        }
+        match (self.narrows(right, left), self.narrows(left, right)) {
+            (true, false) => right.clone(),
+            (false, true) => left.clone(),
+            (true, true) | (false, false) => self.full().clone(),
+        }
     }
 
     pub fn labels(&self, view: &ViewId) -> BTreeSet<ViewId> {
-        let mut labels = BTreeSet::new();
-        let mut pending = vec![view.clone()];
-        while let Some(id) = pending.pop() {
-            if !labels.insert(id.clone()) {
-                continue;
-            }
-            if let Some(definition) = self.get(&id) {
-                match &definition.includes {
-                    ViewIncludes::All => pending.extend(self.iter().map(|item| item.id.clone())),
-                    ViewIncludes::Some(included) => pending.extend(included.iter().cloned()),
-                }
-            }
-        }
+        let mut labels = self
+            .views_in_mask(self.label_mask(view))
+            .into_iter()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        labels.insert(view.clone());
         labels
     }
 
     pub fn shows(&self, view: &ViewId, path: &ScopePath, label: &ViewId) -> bool {
-        view == self.full() || (self.labels(view).contains(label) && !is_private_control_path(path))
+        is_repo_rules_path(path)
+            || self.is_full(view)
+            || (self.may_read(view, label) && !is_private_control_path(path))
     }
 
     pub fn may_read(&self, reader: &ViewId, target: &ViewId) -> bool {
-        self.labels(reader).contains(target)
+        reader == target
+            || self
+                .index(target)
+                .is_some_and(|target| self.label_mask(reader) & bit(target) != 0)
     }
 
     pub fn readable_by(&self, reader: Option<&ViewId>) -> Vec<&ViewId> {
         let Some(reader) = reader else {
             return self.anyone().into_iter().collect();
         };
-        let labels = self.labels(reader);
-        self.iter()
-            .map(|definition| &definition.id)
-            .filter(|id| labels.contains(*id))
-            .collect()
+        self.views_in_mask(self.label_mask(reader))
     }
 
     pub fn display_name<'a>(&'a self, id: &'a ViewId) -> &'a str {
         self.get(id)
             .map_or(id.as_str(), |definition| definition.name.as_str())
     }
+}
+
+fn bit(index: usize) -> u16 {
+    1 << index
+}
+
+fn views_in(mask: u16) -> impl Iterator<Item = usize> {
+    (0..u16::BITS as usize).filter(move |index| mask & bit(*index) != 0)
+}
+
+fn include_cycle(definitions: &[ViewDefinition]) -> Option<&ViewId> {
+    fn visits_cycle<'a>(
+        definitions: &'a [ViewDefinition],
+        id: &'a ViewId,
+        path: &mut Vec<&'a ViewId>,
+        done: &mut BTreeSet<&'a ViewId>,
+    ) -> Option<&'a ViewId> {
+        if path.contains(&id) {
+            return Some(id);
+        }
+        if done.contains(id) {
+            return None;
+        }
+        path.push(id);
+        if let Some(ViewIncludes::Some(included)) = definitions
+            .iter()
+            .find(|definition| &definition.id == id)
+            .map(|definition| &definition.includes)
+        {
+            for next in included {
+                if let Some(cycle) = visits_cycle(definitions, next, path, done) {
+                    return Some(cycle);
+                }
+            }
+        }
+        path.pop();
+        done.insert(id);
+        None
+    }
+    let mut done = BTreeSet::new();
+    definitions.iter().find_map(|definition| {
+        visits_cycle(definitions, &definition.id, &mut Vec::new(), &mut done)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,202 +473,5 @@ impl From<Views> for Vec<ViewDefinition> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn view_id_parsing_and_json() {
-        for valid in ["a", "public", "a_1-z", &"a".repeat(32)] {
-            let id = ViewId::parse(valid).unwrap();
-            assert_eq!(id.as_str(), valid);
-            assert_eq!(
-                serde_json::from_str::<ViewId>(&serde_json::to_string(&id).unwrap()).unwrap(),
-                id
-            );
-        }
-        for invalid in ["", "1a", "A", "a.b", "a/b", &"a".repeat(33)] {
-            assert!(ViewId::parse(invalid).is_err());
-        }
-    }
-
-    fn id(value: &str) -> ViewId {
-        ViewId::parse(value).unwrap()
-    }
-
-    fn custom(value: &str, name: &str, includes: &[&str]) -> ViewDefinition {
-        ViewDefinition {
-            id: id(value),
-            name: name.into(),
-            includes: ViewIncludes::Some(includes.iter().map(|value| id(value)).collect()),
-            readers: ViewReaders::Assigned,
-        }
-    }
-
-    fn with(extra: Vec<ViewDefinition>) -> Vec<ViewDefinition> {
-        let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
-        definitions.extend(extra);
-        definitions
-    }
-
-    #[test]
-    fn builtins_serialize_and_validate_as_one_contract() {
-        let views = Views::builtin();
-        assert_eq!(
-            serde_json::to_value(&views).unwrap(),
-            serde_json::json!([
-                {"id":"public","name":"Public","includes":[],"readers":"anyone"},
-                {"id":"private","name":"Private","includes":"all","readers":"assigned"}
-            ])
-        );
-        assert_eq!(
-            serde_json::from_value::<Views>(serde_json::to_value(&views).unwrap()).unwrap(),
-            views
-        );
-        assert!(
-            serde_json::from_value::<Views>(serde_json::json!([
-                {"id":"private","name":"Private","includes":"all","readers":"members"}
-            ]))
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn custom_views_validate_ids_names_includes_and_readers() {
-        let agent = custom("agent", "Agent", &["public"]);
-        let views = Views::new(with(vec![agent.clone()])).unwrap();
-        assert_eq!(views.get(&id("agent")), Some(&agent));
-        assert!(
-            Views::new(vec![
-                Vec::<ViewDefinition>::from(Views::builtin())[1].clone()
-            ])
-            .is_ok()
-        );
-        assert!(Views::new(Vec::new()).is_err());
-
-        let rejected = [
-            ("duplicate id", with(vec![custom("public", "Other", &[])])),
-            ("empty name", with(vec![custom("agent", "  ", &[])])),
-            (
-                "duplicate name",
-                with(vec![custom("agent", " public ", &[])]),
-            ),
-            (
-                "unknown include",
-                with(vec![custom("agent", "Agent", &["missing"])]),
-            ),
-            (
-                "includes the full view",
-                with(vec![custom("agent", "Agent", &["private"])]),
-            ),
-            (
-                "reserved legacy address",
-                with(vec![custom("permissioned", "Legacy", &[])]),
-            ),
-            ("second full view", {
-                let mut extra = custom("agent", "Agent", &[]);
-                extra.includes = ViewIncludes::All;
-                with(vec![extra])
-            }),
-            ("second anyone view", {
-                let mut extra = custom("agent", "Agent", &[]);
-                extra.readers = ViewReaders::Anyone;
-                with(vec![extra])
-            }),
-            ("full view not private", {
-                let mut definitions = with(vec![]);
-                definitions[1].includes = ViewIncludes::Some(BTreeSet::new());
-                let mut full = custom("everything", "Everything", &[]);
-                full.includes = ViewIncludes::All;
-                definitions.push(full);
-                definitions
-            }),
-            ("public view with assigned readers", {
-                let mut definitions = with(vec![]);
-                definitions[0].readers = ViewReaders::Assigned;
-                definitions
-            }),
-        ];
-        for (reason, definitions) in rejected {
-            assert!(Views::new(definitions).is_err(), "{reason}");
-        }
-    }
-
-    #[test]
-    fn a_seventeenth_view_is_refused() {
-        let extra = |count: usize| {
-            (0..count)
-                .map(|index| custom(&format!("view{index}"), &format!("View {index}"), &[]))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            Views::new(with(extra(14))).unwrap().iter().count(),
-            Views::MAX_VIEWS
-        );
-        assert!(Views::new(with(extra(15))).is_err());
-    }
-
-    #[test]
-    fn built_in_views_come_first_and_custom_views_keep_their_order() {
-        let mut definitions = vec![
-            custom("zeta", "Zeta", &[]),
-            custom("agent", "Agent", &["public"]),
-        ];
-        definitions.extend(
-            Vec::<ViewDefinition>::from(Views::builtin())
-                .into_iter()
-                .rev(),
-        );
-        let views = Views::new(definitions).unwrap();
-        assert_eq!(
-            views
-                .iter()
-                .map(|definition| definition.id.as_str())
-                .collect::<Vec<_>>(),
-            ["public", "private", "zeta", "agent"]
-        );
-    }
-
-    #[test]
-    fn readers_and_names_follow_the_definitions() {
-        let views = Views::new(with(vec![
-            custom("agent", "Agent", &["public"]),
-            custom("review", "Review", &["agent"]),
-        ]))
-        .unwrap();
-        assert_eq!(views.readable_by(None), [&ViewId::public()]);
-        assert_eq!(
-            views.readable_by(Some(&id("review"))),
-            [&ViewId::public(), &id("agent"), &id("review")]
-        );
-        assert_eq!(views.readable_by(Some(&ViewId::private())).len(), 4);
-        assert!(views.may_read(&id("review"), &ViewId::public()));
-        assert!(!views.may_read(&id("agent"), &id("review")));
-        assert_eq!(views.display_name(&id("agent")), "Agent");
-        assert_eq!(views.display_name(&id("gone")), "gone");
-        let private_only = Views::new(vec![
-            Vec::<ViewDefinition>::from(Views::builtin())[1].clone(),
-        ])
-        .unwrap();
-        assert!(private_only.readable_by(None).is_empty());
-    }
-
-    #[test]
-    fn labels_and_read_access_follow_includes() {
-        let views = Views::builtin();
-        let public = ViewId::public();
-        let private = ViewId::private();
-        assert_eq!(views.labels(&public), BTreeSet::from([public.clone()]));
-        assert_eq!(
-            views.labels(&private),
-            BTreeSet::from([public.clone(), private.clone()])
-        );
-        assert!(views.may_read(&private, &public));
-        assert!(!views.may_read(&public, &private));
-        let control = ScopePath::parse("/.scope/secret").unwrap();
-        let file = ScopePath::parse("/README.md").unwrap();
-        assert!(!views.shows(&public, &control, &public));
-        assert!(views.shows(&private, &control, &public));
-        assert!(views.shows(&public, &file, &public));
-        assert!(!views.shows(&public, &file, &private));
-    }
-}
+#[path = "views_tests.rs"]
+mod tests;

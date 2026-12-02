@@ -54,7 +54,7 @@ async fn view_repos(
     let key = format!(
         "{}-{}-view-{}",
         repository_storage_key(incarnation),
-        config.object_generation(),
+        config.object_generation_for_view(view),
         hex::encode(&Sha256::digest(view.as_str().as_bytes())[..16])
     );
     let shelf_key = reader

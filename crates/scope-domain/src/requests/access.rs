@@ -137,7 +137,7 @@ fn readable_requests<'a>(
     if access.is_maintainer() {
         visible.extend(
             views
-                .readable_by(Some(&access.view))
+                .readable_by(access.view.as_ref())
                 .into_iter()
                 .filter(|view| Some(*view) != anyone)
                 .map(|view| RequestListPredicate::View(view.clone())),
@@ -197,7 +197,10 @@ pub fn request_change_visible(
     } else {
         viewer.access.is_maintainer()
             && views.get(subject.view).is_some()
-            && views.may_read(&viewer.access.view, subject.view)
+            && viewer
+                .access
+                .reader_view()
+                .is_some_and(|reader| views.may_read(reader, subject.view))
     }
 }
 
@@ -215,7 +218,7 @@ pub fn request_policy(
     let anyone_view = views.anyone() == Some(&request.view);
     let full_view = &request.view == views.full();
     let reads_request_view =
-        views.get(&request.view).is_some() && views.may_read(&viewer.access.view, &request.view);
+        views.get(&request.view).is_some() && viewer.access.can_read_view(views, &request.view);
     let merges_into_canonical_main = request_merger(
         &viewer,
         request.author_user_id.as_deref(),
@@ -304,8 +307,10 @@ pub(super) fn request_merger(
 ) -> bool {
     let author = viewer.user_id.is_some() && viewer.user_id == author_user_id;
     viewer.access.is_maintainer()
-        && (views.may_read(&viewer.access.view, views.full())
-            || (author && viewer.access.can_push && &viewer.access.view == request_view))
+        && (viewer.access.reads_full_view(views)
+            || (author
+                && viewer.access.can_push
+                && viewer.access.reader_view() == Some(request_view)))
 }
 
 pub fn request_list_mergeability(

@@ -60,7 +60,11 @@ pub(crate) async fn ensure_ready_receive_pack_staging_repo(
             .await?
     } else {
         RepositoryGit::of_push_state(repo)
-            .view_repo(state, repo.repo_config.views(), &repo.access.view)
+            .view_repo(
+                state,
+                repo.repo_config.views(),
+                repo.access.required_reader_view()?,
+            )
             .await?
     };
     let known_head = repo.git_head.as_ref().map(|head| head.head_oid.clone());

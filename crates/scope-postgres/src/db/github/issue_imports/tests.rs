@@ -104,7 +104,7 @@ async fn an_issue_is_stored_once_with_its_comments_and_counted_once() {
     let store = postgres_store();
     let requests = store.requests();
     connect(&store).await;
-    claimed(&store, "claim_1", ViewId::public()).await;
+    claimed(&store, "claim_1", ViewId::parse("public").unwrap()).await;
 
     let comment = GitHubIssueComment {
         id: 31,
@@ -131,7 +131,7 @@ async fn an_issue_is_stored_once_with_its_comments_and_counted_once() {
         .unwrap()
         .unwrap();
     assert_eq!(stored, imported.request);
-    assert_eq!(stored.view, ViewId::public());
+    assert_eq!(stored.view, ViewId::parse("public").unwrap());
     assert_eq!(
         requests.request_asker(&stored).await.unwrap(),
         Some(account(7, "tomasz-k"))
@@ -208,7 +208,7 @@ async fn a_retried_import_keeps_its_progress_a_rate_limit_costs_no_attempt_and_a
     let store = postgres_store();
     let repositories = store.repositories();
     connect(&store).await;
-    let t = claimed(&store, "claim_1", ViewId::private()).await;
+    let t = claimed(&store, "claim_1", ViewId::parse("private").unwrap()).await;
     store
         .requests()
         .import_github_issue(command("claim_1", issue(1, "First", 100), Vec::new()))
@@ -216,7 +216,7 @@ async fn a_retried_import_keeps_its_progress_a_rate_limit_costs_no_attempt_and_a
         .unwrap()
         .unwrap();
     let working = repositories
-        .start_github_issue_import(REPO, OWNER, ViewId::private(), t)
+        .start_github_issue_import(REPO, OWNER, ViewId::parse("private").unwrap(), t)
         .await
         .unwrap_err();
     assert_eq!(working.kind, PostgresErrorKind::Conflict);
@@ -291,7 +291,7 @@ async fn a_retried_import_keeps_its_progress_a_rate_limit_costs_no_attempt_and_a
     );
 
     let (restarted, _) = repositories
-        .start_github_issue_import(REPO, OWNER, ViewId::public(), t + 50)
+        .start_github_issue_import(REPO, OWNER, ViewId::parse("public").unwrap(), t + 50)
         .await
         .unwrap();
     assert_eq!(
@@ -300,7 +300,10 @@ async fn a_retried_import_keeps_its_progress_a_rate_limit_costs_no_attempt_and_a
     );
     assert_eq!(
         (restarted.view, restarted.progress),
-        (ViewId::public(), GitHubIssueImportProgress::default())
+        (
+            ViewId::parse("public").unwrap(),
+            GitHubIssueImportProgress::default()
+        )
     );
 }
 
@@ -309,7 +312,7 @@ async fn an_issue_is_stored_only_while_its_claim_holds_and_the_repository_stays_
     let store = postgres_store();
     let requests = store.requests();
     connect(&store).await;
-    claimed(&store, "claim_1", ViewId::private()).await;
+    claimed(&store, "claim_1", ViewId::parse("private").unwrap()).await;
 
     assert_eq!(
         requests
@@ -352,7 +355,7 @@ async fn only_the_worker_holding_the_claim_extends_its_lease() {
     let store = postgres_store();
     let repositories = store.repositories();
     connect(&store).await;
-    let t = claimed(&store, "claim_1", ViewId::private()).await;
+    let t = claimed(&store, "claim_1", ViewId::parse("private").unwrap()).await;
     let lapsed = t + LEASE_SECS;
 
     assert!(

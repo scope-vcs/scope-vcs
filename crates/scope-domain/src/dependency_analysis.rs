@@ -1,7 +1,9 @@
-use crate::views::ViewId;
-use crate::{policy::ScopePath, repo_config::RepoConfig};
+use crate::{policy::ScopePath, repo_config::RepoConfig, views::ViewId};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::Path,
+};
 use thiserror::Error;
 
 pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-5";
@@ -167,12 +169,24 @@ pub fn evaluate_dependency_analysis(
     analysis: &StoredDependencyAnalysis,
     config: &RepoConfig,
 ) -> Result<DependencyReport, DependencyAnalysisError> {
+    let views = config.views();
+    let anyone = views.anyone().map_or(0, |anyone| views.view_mask(anyone));
+    let mut labels = HashMap::<&str, ViewId>::new();
+    for path in analysis
+        .edges
+        .iter()
+        .flat_map(|edge| [edge.source_path.as_str(), edge.target_path.as_str()])
+    {
+        if !labels.contains_key(path) {
+            labels.insert(path, config.label_for_path(&dependency_scope_path(path)?));
+        }
+    }
     let mut findings = BTreeSet::new();
     for edge in &analysis.edges {
-        let source = dependency_scope_path(&edge.source_path)?;
-        let target = dependency_scope_path(&edge.target_path)?;
-        if config.label_for_path(&source) == ViewId::public()
-            && config.label_for_path(&target) == ViewId::private()
+        if let (Some(source), Some(target)) = (
+            labels.get(edge.source_path.as_str()),
+            labels.get(edge.target_path.as_str()),
+        ) && views.exposed_views_mask(source, target) & anyone != 0
         {
             findings.insert(DependencyFinding {
                 source_path: edge.source_path.clone(),

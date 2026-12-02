@@ -357,7 +357,7 @@ mod tests {
         let query = request_list_select(&RequestListPageQuery {
             repo_id: "repo-1",
             viewer_user_id: Some("viewer-1"),
-            access: RepositoryAccess::public(),
+            access: RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
             views: &Views::builtin(),
             after_id: None,
             name: None,

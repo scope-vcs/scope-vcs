@@ -10,10 +10,13 @@ pub(super) fn policy_from_config_for_tree<'a>(
 ) -> ReviewedUpdateResult<Policy> {
     let mut policy = Policy::new(config.files.default_view());
     policy
-        .add_rules(paths.into_iter().map(|path| LabelRule {
-            path: path.clone(),
-            view: config.label_for_path(path),
-        }))
+        .add_rules(
+            paths.into_iter().map(|path| LabelRule {
+                path: path.clone(),
+                view: config.label_for_path(path),
+            }),
+            config.views(),
+        )
         .map_err(ReviewedUpdateError::InvalidPolicy)?;
     Ok(policy)
 }

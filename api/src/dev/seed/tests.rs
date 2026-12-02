@@ -69,7 +69,7 @@ async fn seed_catalog_preserves_request_revision_and_merge_invariants() {
                 &ScopePath::parse("/internal/example.ts").unwrap(),
                 repository.repo_config.views()
             ),
-            ViewId::private()
+            ViewId::parse("private").unwrap()
         );
         assert_eq!(
             repository.graph.commits[0].changes.len(),

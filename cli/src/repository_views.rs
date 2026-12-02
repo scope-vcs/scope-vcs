@@ -3,7 +3,10 @@ use crate::{
     repo_config::default_scope_repo_config,
 };
 use anyhow::Context;
-use scope_domain::{repo_config::RepoConfig, views::Views};
+use scope_domain::{
+    repo_config::{RepoConfig, RepoConfigFiles},
+    views::Views,
+};
 
 pub fn repository_views(definitions: &[ViewDefinition]) -> anyhow::Result<Views> {
     serde_json::to_value(definitions)
@@ -13,7 +16,11 @@ pub fn repository_views(definitions: &[ViewDefinition]) -> anyhow::Result<Views>
 
 pub fn reads_full_view(summary: &RepoSummaryResponse) -> anyhow::Result<bool> {
     let views = repository_views(&summary.views)?;
-    Ok(views.may_read(&summary.access.view.clone().into(), views.full()))
+    Ok(summary
+        .access
+        .view
+        .clone()
+        .is_some_and(|view| views.may_read(&view.into(), views.full())))
 }
 
 pub fn reader_repo_config(
@@ -29,8 +36,13 @@ pub fn reader_repo_config(
 }
 
 pub fn summary_repo_config(views: Views) -> RepoConfig {
+    let default = views.full().clone();
     RepoConfig {
         views,
+        files: RepoConfigFiles {
+            default,
+            rules: Vec::new(),
+        },
         ..default_scope_repo_config()
     }
 }
@@ -77,5 +89,14 @@ mod tests {
         assert!(reads_full_view(&summary("private", agent_views())).unwrap());
         assert!(!reads_full_view(&summary("agent", agent_views())).unwrap());
         assert!(!reads_full_view(&summary("public", agent_views())).unwrap());
+
+        let custom: Views = serde_json::from_value(serde_json::json!([
+            {"id": "community", "name": "Community", "includes": [], "readers": "anyone"},
+            {"id": "maintainer", "name": "Maintainer", "includes": "all", "readers": "assigned"},
+        ]))
+        .unwrap();
+        let synthesized = summary_repo_config(custom);
+        assert_eq!(synthesized.files.default.as_str(), "maintainer");
+        assert!(synthesized.validate().is_ok());
     }
 }

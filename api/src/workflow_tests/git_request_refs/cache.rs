@@ -9,10 +9,19 @@ async fn fetch_folders_keep_draft_visibility_separate() {
     let author = authorization_headers(bearer_header_for(PUBLIC_SUBJECT, PUBLIC_EMAIL));
     let contributor =
         authorization_headers(bearer_header_for(CONTRIBUTOR_SUBJECT, CONTRIBUTOR_EMAIL));
-    let author_view = fetch_folder(&state, &author, &scope_domain::views::ViewId::public()).await;
-    let contributor_view =
-        fetch_folder(&state, &contributor, &scope_domain::views::ViewId::public()).await;
-    let repeat = fetch_folder(&state, &author, &ViewId::public()).await;
+    let author_view = fetch_folder(
+        &state,
+        &author,
+        &scope_domain::views::ViewId::parse("public").unwrap(),
+    )
+    .await;
+    let contributor_view = fetch_folder(
+        &state,
+        &contributor,
+        &scope_domain::views::ViewId::parse("public").unwrap(),
+    )
+    .await;
+    let repeat = fetch_folder(&state, &author, &ViewId::parse("public").unwrap()).await;
     assert_ne!(author_view.as_ref(), repeat.as_ref());
     assert_eq!(
         git_stdout_text(&author_view, &["show-ref"], "first fetch refs").unwrap(),
@@ -66,7 +75,7 @@ async fn fetch_folders_keep_draft_visibility_separate() {
             .await
             .unwrap()
             .repo_config
-            .object_generation(),
+            .object_generation_for_view(&scope_domain::views::ViewId::parse("private").unwrap()),
         &test_owner_id(),
     )
     .unwrap()
@@ -79,7 +88,7 @@ async fn fetch_folders_keep_draft_visibility_separate() {
         &contributor,
         TEST_REPO_OWNER,
         TEST_REPO_NAME,
-        &ViewId::public(),
+        &ViewId::parse("public").unwrap(),
         &scope_domain::requests::GitFetchAsk::Advertisement,
     )
     .await
@@ -136,7 +145,9 @@ async fn fetch_omits_an_unreadable_pool_pack() {
                 id: "broken-fetch-pack".to_string(),
                 owner: scope_domain::repository::git::GitPoolPackOwner::Request {
                     request_id: legacy.id.clone(),
-                    scope: scope_domain::repository::git::RequestPackScope::View(ViewId::public()),
+                    scope: scope_domain::repository::git::RequestPackScope::View(
+                        ViewId::parse("public").unwrap(),
+                    ),
                 },
                 head_oid: legacy.change().unwrap().head_oid.clone(),
                 prerequisites: Vec::new(),
@@ -149,8 +160,9 @@ async fn fetch_omits_an_unreadable_pool_pack() {
         .unwrap();
     let state = state.replica_for_tests();
     let author = &authorization_headers(bearer_header_for(PUBLIC_SUBJECT, PUBLIC_EMAIL));
-    let read =
-        |state: AppState| async move { fetch_folder(&state, author, &ViewId::public()).await };
+    let read = |state: AppState| async move {
+        fetch_folder(&state, author, &ViewId::parse("public").unwrap()).await
+    };
 
     let degraded = read(state.clone()).await;
     assert!(

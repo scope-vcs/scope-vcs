@@ -38,8 +38,8 @@ fn commit_paths_use_the_first_parent_of_a_wide_merge() {
 
     let (paths, hidden) = request_commit_visible_paths(
         fixture.directory.path(),
-        &Policy::new(ViewId::public()),
-        RepositoryAccess::public(),
+        &Policy::new(ViewId::parse("public").unwrap()),
+        RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
         &fixture.commit,
     )
     .unwrap();
@@ -72,13 +72,13 @@ fn visible_commit_paths_requires_revision_membership_and_full_visibility() {
         rewrote_history: false,
         created_at_unix: 1,
     };
-    let public_policy = Policy::new(ViewId::public());
+    let public_policy = Policy::new(ViewId::parse("public").unwrap());
 
     let paths = visible_commit_paths(
         fixture.directory.path(),
         &public_policy,
         &Views::builtin(),
-        RepositoryAccess::public(),
+        RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
         &revision,
         &fixture.commit,
     )
@@ -96,7 +96,7 @@ fn visible_commit_paths_requires_revision_membership_and_full_visibility() {
             fixture.directory.path(),
             &public_policy,
             &Views::builtin(),
-            RepositoryAccess::public(),
+            RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
             &revision,
             &fixture.outsider,
         )
@@ -104,16 +104,22 @@ fn visible_commit_paths_requires_revision_membership_and_full_visibility() {
         .unwrap(),
     );
 
-    let mut private_policy = Policy::new(ViewId::public());
+    let mut private_policy = Policy::new(ViewId::parse("public").unwrap());
     private_policy
-        .add_rule(LabelRule::private(ScopePath::parse("/public.txt").unwrap()))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse("/public.txt").unwrap(),
+                view: scope_domain::views::ViewId::parse("private").unwrap(),
+            },
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     assert_not_found(
         visible_commit_paths(
             fixture.directory.path(),
             &private_policy,
             &Views::builtin(),
-            RepositoryAccess::public(),
+            RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
             &revision,
             &fixture.commit,
         )

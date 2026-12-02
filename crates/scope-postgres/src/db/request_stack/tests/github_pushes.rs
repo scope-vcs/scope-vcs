@@ -13,7 +13,7 @@ async fn github_push_claim_obeys_stack_gate_without_delaying_recovery() {
             2,
         )
         .await;
-        request.view = ViewId::public();
+        request.view = ViewId::parse("public").unwrap();
         let blocked = match status {
             RequestStackStatus::Main
             | RequestStackStatus::WaitingForParent

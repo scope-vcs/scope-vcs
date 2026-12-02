@@ -85,7 +85,7 @@ async fn request_push_intent(state: AppState, authorization: &str, head_oid: &st
         Some(authorization),
         Some(&push_intent_request_json(
             head_oid,
-            repo_config(ViewId::public()),
+            repo_config(ViewId::parse("public").unwrap()),
         )),
     )
     .await
@@ -258,7 +258,10 @@ async fn real_git_first_push_over_http_applies_immediately() {
         ["repository:repository_initialize"]
     );
     let live_tree = &repo.live_files;
-    assert_eq!(repo.repo_config, repo_config(ViewId::public()));
+    assert_eq!(
+        repo.repo_config,
+        repo_config(ViewId::parse("public").unwrap())
+    );
     assert_eq!(
         live_tree
             .get(&ScopePath::parse("/script.sh").unwrap())

@@ -27,7 +27,7 @@ async fn create_invite(state: &AppState) -> (String, String) {
         Some(&bearer_header()),
         Some(serde_json::json!({
             "email": INVITED_EMAIL,
-            "permissions": RepositoryMemberPermissions::default(),
+            "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
         })),
     )
     .await;
@@ -213,7 +213,7 @@ async fn every_issued_link_works_until_the_invite_is_revoked() {
         Some(&bearer_header()),
         Some(serde_json::json!({
             "email": INVITED_EMAIL,
-            "permissions": RepositoryMemberPermissions::default(),
+            "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
         })),
     )
     .await;
@@ -255,7 +255,9 @@ async fn an_expired_invite_reads_as_expired_everywhere_and_can_be_replaced() {
         repo_id: TEST_REPO_ID.into(),
         invited_email: INVITED_EMAIL.into(),
         invited_email_normalized: INVITED_EMAIL.into(),
-        permissions: RepositoryMemberPermissions::default(),
+        permissions: RepositoryMemberPermissions::read_only(
+            scope_domain::views::ViewId::parse("private").unwrap(),
+        ),
         invited_by_user_id: test_owner_id(),
         link_hashes: vec![token_hash(token)],
         created_at_unix: now - 700,
@@ -482,7 +484,7 @@ async fn an_owner_out_of_daily_emails_still_gets_an_invite_to_copy() {
                 Some(&bearer_header()),
                 Some(serde_json::json!({
                     "email": email,
-                    "permissions": RepositoryMemberPermissions::default(),
+                    "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
                 })),
             )
             .await

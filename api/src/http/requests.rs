@@ -327,9 +327,10 @@ pub(crate) async fn start_request(
     let repo = read_policy(&state, &owner, &repo_name, Some(&user.id)).await?;
     let access = repo.context.access.clone();
     let view: ViewId = input.view.into();
+    let author_view = access.required_reader_view()?.clone();
     validate_start_request_view(
         request_actor_role(access.clone()),
-        &access.view,
+        &author_view,
         &view,
         &repo.context.views,
     )
@@ -365,7 +366,7 @@ pub(crate) async fn start_request(
             author_user_id: user.id.clone(),
             title: input.title,
             author_role: request_actor_role(access.clone()),
-            author_view: access.view.clone(),
+            author_view,
             view,
             base,
             main_ancestor_oid,

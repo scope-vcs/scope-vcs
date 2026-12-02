@@ -165,7 +165,7 @@ async fn create_canonical_push_intent(
         user_id,
         &head_oid,
         PushIntentTarget::Canonical {
-            config: input_config,
+            config: Box::new(input_config),
             base_config_hash: intent_base_config_hash,
             base_git_frontier,
         },

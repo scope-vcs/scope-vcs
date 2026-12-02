@@ -22,7 +22,10 @@ fn owner() -> RepositoryAccess {
 
 fn record(request: AuthoredRequest<'_>, totals: AuthorRecordTotals) -> Option<AuthorRecord> {
     author_record_subject(request, &owner(), actor_views())?
-        .record(&RepositoryAccess::public(), totals)
+        .record(
+            &RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+            totals,
+        )
         .unwrap()
 }
 
@@ -37,7 +40,7 @@ fn history(request: AuthoredRequest<'_>, totals: AuthorRecordTotals) -> AuthorHi
 fn readers_of_the_full_view_see_the_record_of_authors_who_do_not_read_it() {
     let full_view_member = access(RepositoryActor::Member, ViewId::private(), true);
     let off_the_full_view = [
-        RepositoryAccess::public(),
+        RepositoryAccess::anonymous(&crate::views::Views::builtin()),
         access(RepositoryActor::Member, agent(), true),
         access(RepositoryActor::Member, ViewId::public(), false),
     ];
@@ -120,7 +123,7 @@ fn a_rating_needs_possible_totals() {
         author_record_subject(OPEN, &owner(), actor_views())
             .unwrap()
             .record(
-                &RepositoryAccess::public(),
+                &RepositoryAccess::anonymous(&crate::views::Views::builtin()),
                 AuthorRecordTotals {
                     open: 1,
                     rating_score_sum,

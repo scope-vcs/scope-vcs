@@ -2,7 +2,10 @@ use super::{
     Request, RequestBase, RequestEvent, RequestEventKind, RequestEventPayload, RequestRevision,
     RequestState, advance_request_activity,
 };
-use crate::{error::DomainError, views::ViewId};
+use crate::{
+    error::DomainError,
+    views::{ViewId, Views},
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,8 +54,21 @@ impl RequestStackStatus {
         }
     }
 
-    pub fn containing_view_main(self, view: &ViewId, contains_view_main: bool) -> Self {
-        if self == Self::Main && !view.is_private() && !contains_view_main {
+    pub fn containing_view_main(
+        self,
+        views: &Views,
+        view: &ViewId,
+        contains_view_main: bool,
+    ) -> Self {
+        if views.is_full(view) {
+            self
+        } else {
+            self.containing_restricted_main(contains_view_main)
+        }
+    }
+
+    fn containing_restricted_main(self, contains_view_main: bool) -> Self {
+        if self == Self::Main && !contains_view_main {
             Self::NeedsMainUpdate
         } else {
             self
@@ -91,8 +107,13 @@ impl RequestStackStatus {
 pub struct RequestViewMains(BTreeMap<ViewId, String>);
 
 impl RequestViewMains {
-    pub fn new(main_oids: impl IntoIterator<Item = (ViewId, String)>) -> Self {
-        Self(main_oids.into_iter().collect())
+    pub fn new(views: &Views, main_oids: impl IntoIterator<Item = (ViewId, String)>) -> Self {
+        Self(
+            main_oids
+                .into_iter()
+                .filter(|(view, _)| !views.is_full(view))
+                .collect(),
+        )
     }
 
     pub fn stack_status(
@@ -109,7 +130,7 @@ impl RequestViewMains {
             .0
             .get(view)
             .is_none_or(|main_oid| main_oid == contained_main_oid);
-        recorded.containing_view_main(view, contains_view_main)
+        recorded.containing_restricted_main(contains_view_main)
     }
 }
 
@@ -379,6 +400,7 @@ pub fn retarget_request_after_parent_merge(
     mut child: Request,
     parent: &Request,
     input: RetargetRequestAfterParentMergeInput,
+    views: &Views,
 ) -> Result<RequestRetargetMutation, DomainError> {
     let RequestBase::Request {
         request_id,
@@ -401,7 +423,7 @@ pub fn retarget_request_after_parent_merge(
         ));
     }
     super::validate_required("retarget event id", &input.event_id)?;
-    let needs_main_update = if child.view.is_private() {
+    let needs_main_update = if views.is_full(&child.view) {
         !input.main_contains_pin
     } else {
         let accepted_view_main_oid = input.accepted_view_main_oid.as_deref().ok_or_else(|| {

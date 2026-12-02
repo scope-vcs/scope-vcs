@@ -109,7 +109,7 @@ async fn upload_pack_accepts_gzip_encoded_request_body() {
         &HeaderMap::new(),
         TEST_REPO_OWNER,
         TEST_REPO_NAME,
-        &scope_domain::views::ViewId::public(),
+        &scope_domain::views::ViewId::parse("public").unwrap(),
         &scope_domain::requests::GitFetchAsk::Advertisement,
     )
     .await

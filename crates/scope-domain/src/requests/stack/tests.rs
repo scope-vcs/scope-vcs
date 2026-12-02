@@ -249,9 +249,22 @@ fn containing_landing_preserves_child_evidence_and_separate_main_ancestor() {
     };
     let mut mismatched = input.clone();
     mismatched.parent_head_oid = "other-parent-head".into();
-    assert!(retarget_request_after_parent_merge(child.clone(), &parent, mismatched).is_err());
-    let result =
-        retarget_request_after_parent_merge(child.clone(), &parent, input.clone()).unwrap();
+    assert!(
+        retarget_request_after_parent_merge(
+            child.clone(),
+            &parent,
+            mismatched,
+            &crate::views::Views::builtin()
+        )
+        .is_err()
+    );
+    let result = retarget_request_after_parent_merge(
+        child.clone(),
+        &parent,
+        input.clone(),
+        &crate::views::Views::builtin(),
+    )
+    .unwrap();
     assert_eq!(
         result.request.change().unwrap().base.review_base_oid(),
         child.change().unwrap().base.review_base_oid()
@@ -289,6 +302,7 @@ fn containing_landing_preserves_child_evidence_and_separate_main_ancestor() {
             main_contains_pin: false,
             ..input
         },
+        &crate::views::Views::builtin(),
     )
     .unwrap();
     assert_eq!(
@@ -640,9 +654,13 @@ fn restricted_parent_landing_requires_current_view_main_and_preserves_saved_laye
                     contained_main_oid: contained_main.map(str::to_string),
                     contained_main_descends_from_ancestor: monotonic,
                 };
-                let result =
-                    retarget_request_after_parent_merge(child.clone(), &parent, input.clone())
-                        .unwrap();
+                let result = retarget_request_after_parent_merge(
+                    child.clone(),
+                    &parent,
+                    input.clone(),
+                    &crate::views::Views::builtin(),
+                )
+                .unwrap();
                 assert_eq!(
                     result.request.change().unwrap().stack_status,
                     expected_status
@@ -688,7 +706,8 @@ fn restricted_parent_landing_requires_current_view_main_and_preserves_saved_laye
                         RetargetRequestAfterParentMergeInput {
                             accepted_view_main_oid: None,
                             ..input
-                        }
+                        },
+                        &crate::views::Views::builtin()
                     )
                     .unwrap_err()
                     .message,

@@ -24,10 +24,10 @@ pub(super) async fn private_file_repository(
     run_git(Some(&source), &["add", "."], "add files").unwrap();
     commit_all(&source, "initial");
     let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
-    let mut config = repo_config(ViewId::public());
+    let mut config = repo_config(ViewId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
         path: format!("/{PRIVATE_FILE}"),
-        view: ViewId::private(),
+        view: ViewId::parse("private").unwrap(),
     });
     apply_first_push_from_staging_repo(&state, &bare, config).await;
     state

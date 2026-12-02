@@ -1,8 +1,9 @@
+use crate::support::{private, private_rule, public};
 use scope_domain::views::{ViewId, Views};
 use scope_domain::{
     account::UserAccount,
     content::SourceBlob,
-    policy::{LabelRule, ScopePath},
+    policy::ScopePath,
     projection::{
         FileChange, LogicalCommit, ProjectionMaterialization, SourceGraph, project_graph,
     },
@@ -98,10 +99,10 @@ fn visibility_event(
         author_id: "owner".to_string(),
         changes: vec![VisibilityChange {
             path: path(path_value),
-            old_label: if new_label.is_public() {
-                ViewId::private()
+            old_label: if new_label == public() {
+                private()
             } else {
-                ViewId::public()
+                public()
             },
             new_label,
             current_content: Some(current_content),
@@ -148,7 +149,7 @@ fn project_timeline(
             )
         })
         .collect::<Vec<_>>();
-    project_graph(&graph, &events, &Views::builtin(), &ViewId::public())
+    project_graph(&graph, &events, &Views::builtin(), &public())
 }
 
 fn published_test_repo(default_visibility: ViewId) -> Repository {
@@ -164,12 +165,12 @@ fn published_test_repo(default_visibility: ViewId) -> Repository {
 }
 
 fn published_repo_with_public_file(message: &str, path: &str, content: &str) -> Repository {
-    let mut repo = published_test_repo(ViewId::public());
+    let mut repo = published_test_repo(public());
     let content = blob(content);
     repo.graph.commits.push(commit(
         "rv1",
         message,
-        change(path, ViewId::public(), None, Some(content.clone())),
+        change(path, public(), None, Some(content.clone())),
     ));
     repo.live_files.insert(self::path(path), content);
     repo
@@ -188,7 +189,7 @@ fn config(default: ViewId, rule: Option<(&str, ViewId)>, rewrite_path: Option<&s
         .into_iter()
         .map(|path| HistoryRewriteRequest {
             path: path.to_string(),
-            action: HistoryRewriteAction::RedactPublicHistory,
+            action: HistoryRewriteAction::RedactHistory { to: private() },
         })
         .collect();
     config.validate().unwrap();
@@ -209,11 +210,11 @@ fn built_in_view_ids_keep_existing_projected_commit_ids() {
     let source = graph(vec![commit(
         "rv1",
         "Initial update",
-        added("/README.md", ViewId::public(), "readme"),
+        added("/README.md", public(), "readme"),
     )]);
     for (view, expected) in [
-        (ViewId::public(), "pv_public_rv1_1"),
-        (ViewId::private(), "pv_private_rv1_1"),
+        (public(), "pv_public_rv1_1"),
+        (private(), "pv_private_rv1_1"),
     ] {
         let projection = project_graph(&source, &[], &Views::builtin(), &view);
         assert_eq!(projection.commits[0].projected_id, expected);
@@ -222,15 +223,13 @@ fn built_in_view_ids_keep_existing_projected_commit_ids() {
 
 #[test]
 fn preview_commit_labels_are_relative_to_the_requested_view() {
-    let mut repo = published_test_repo(ViewId::private());
+    let mut repo = published_test_repo(private());
     let mut mixed = commit(
         "rv1",
         "Mixed update",
-        added("/README.md", ViewId::public(), "readme"),
+        added("/README.md", public(), "readme"),
     );
-    mixed
-        .changes
-        .push(added("/secret.md", ViewId::private(), "secret"));
+    mixed.changes.push(added("/secret.md", private(), "secret"));
     repo.graph.commits.push(mixed);
     let views = Views::builtin();
     let native = std::collections::BTreeMap::new();
@@ -240,8 +239,8 @@ fn preview_commit_labels_are_relative_to_the_requested_view() {
         graph: &repo.graph,
         visibility_change_sets: &repo.visibility_change_sets,
     };
-    let public = projection_preview(source(), &views, &ViewId::public(), true, &native).unwrap();
-    let private = projection_preview(source(), &views, &ViewId::private(), false, &native).unwrap();
+    let public = projection_preview(source(), &views, &public(), true, &native).unwrap();
+    let private = projection_preview(source(), &views, &private(), false, &native).unwrap();
     assert_eq!(
         public.commits[0].visibility,
         ProjectionPreviewCommitVisibility::SomeInView
@@ -365,11 +364,7 @@ fn reviewed_push_rejects_a_main_pack_that_does_not_advance_the_current_head() {
 #[test]
 fn content_push_command_returns_normalized_effects_without_previous_config() {
     let repo = published_repo_with_public_file("initial", "/README.md", "hello");
-    let config = config(
-        ViewId::public(),
-        Some(("/secret.txt", ViewId::private())),
-        None,
-    );
+    let config = config(public(), Some(("/secret.txt", private())), None);
     let accepted = accept_content_push(
         ContentPushState {
             change_version: repo.record.change_version,
@@ -402,7 +397,7 @@ fn content_push_command_returns_normalized_effects_without_previous_config() {
         accepted
             .policy
             .label(&path("/secret.txt"), &Views::builtin()),
-        ViewId::private()
+        private()
     );
     assert_eq!(repo.record.change_version, 1);
     assert_eq!(repo.graph.commits.len(), 1);
@@ -446,7 +441,7 @@ fn request_merge_requires_an_ordered_native_range_inside_its_view() {
     ];
     let origin = RequestMergeOrigin::View {
         request_id: "request-1".to_string(),
-        view: ViewId::public(),
+        view: public(),
         base_oid: "0000000000000000000000000000000000000000".to_string(),
         parent_oids: vec![
             "0000000000000000000000000000000000000000".to_string(),
@@ -461,7 +456,7 @@ fn request_merge_requires_an_ordered_native_range_inside_its_view() {
         accepted.logical_commit.origin,
         LogicalCommitOrigin::RequestMerge {
             request_id: "request-1".to_string(),
-            view: ViewId::public(),
+            view: public(),
             base_oid: "0000000000000000000000000000000000000000".to_string(),
             parent_oids: vec![
                 "0000000000000000000000000000000000000000".to_string(),
@@ -481,7 +476,7 @@ fn request_merge_requires_an_ordered_native_range_inside_its_view() {
             update.clone(),
             RequestMergeOrigin::View {
                 request_id: "request-1".to_string(),
-                view: ViewId::public(),
+                view: public(),
                 base_oid: "0000000000000000000000000000000000000000".to_string(),
                 parent_oids: vec![
                     "0000000000000000000000000000000000000000".to_string(),
@@ -503,7 +498,7 @@ fn request_merge_requires_an_ordered_native_range_inside_its_view() {
             update,
             RequestMergeOrigin::View {
                 request_id: "request-1".to_string(),
-                view: ViewId::public(),
+                view: public(),
                 base_oid: "0000000000000000000000000000000000000000".to_string(),
                 parent_oids: vec![
                     "0000000000000000000000000000000000000000".to_string(),
@@ -521,11 +516,7 @@ fn request_merge_requires_an_ordered_native_range_inside_its_view() {
 #[test]
 fn content_only_updates_keep_policy_and_commit_identity_in_sync() {
     let mut repo = published_repo_with_public_file("initial", "/README.md", "hello");
-    let config = config(
-        ViewId::public(),
-        Some(("/secret.txt", ViewId::private())),
-        None,
-    );
+    let config = config(public(), Some(("/secret.txt", private())), None);
     repo.repo_config = config.clone();
 
     apply_update_with_head(
@@ -547,7 +538,7 @@ fn content_only_updates_keep_policy_and_commit_identity_in_sync() {
 
     assert_eq!(
         repo.policy.label(&path("/secret.txt"), &Views::builtin()),
-        ViewId::private()
+        private()
     );
     assert_eq!(
         repo.graph.commits[repo.graph.commits.len() - 2].id,
@@ -562,13 +553,9 @@ fn content_only_updates_keep_policy_and_commit_identity_in_sync() {
 #[test]
 fn content_only_update_preserves_matching_visibility_rule_without_change_set() {
     let mut repo = published_repo_with_public_file("initial", "/README.md", "hello");
-    repo.repo_config = config(
-        ViewId::public(),
-        Some(("/README.md", ViewId::private())),
-        None,
-    );
+    repo.repo_config = config(public(), Some(("/README.md", private())), None);
     repo.policy
-        .add_rule(LabelRule::private(path("/README.md")))
+        .add_rule(private_rule(path("/README.md")), &Views::builtin())
         .unwrap();
     let config = repo.repo_config.clone();
 
@@ -582,22 +569,22 @@ fn content_only_update_preserves_matching_visibility_rule_without_change_set() {
 
     assert_eq!(
         repo.policy.label(&path("/README.md"), &Views::builtin()),
-        ViewId::private()
+        private()
     );
     assert_eq!(
         repo.graph.commits.last().unwrap().changes[0].label,
-        ViewId::private()
+        private()
     );
     assert!(repo.visibility_change_sets.is_empty());
 }
 
 #[test]
 fn config_only_update_changes_policy_without_content_commit() {
-    let mut repo = published_test_repo(ViewId::private());
+    let mut repo = published_test_repo(private());
     repo.graph.commits.push(commit(
         "rv1",
         "initial",
-        added("/README.md", ViewId::private(), "hello"),
+        added("/README.md", private(), "hello"),
     ));
     repo.live_files.insert(path("/README.md"), blob("hello"));
 
@@ -607,11 +594,7 @@ fn config_only_update_changes_policy_without_content_commit() {
             occurred_at_unix: 1_788_700_000,
             author_id: "owner".to_string(),
             open_requests_by_view: Default::default(),
-            config: config(
-                ViewId::private(),
-                Some(("/README.md", ViewId::public())),
-                None,
-            ),
+            config: config(private(), Some(("/README.md", public())), None),
         },
     )
     .unwrap();
@@ -620,7 +603,7 @@ fn config_only_update_changes_policy_without_content_commit() {
     assert_eq!(repo.graph.commits.len(), 1);
     assert_eq!(
         repo.policy.label(&path("/README.md"), &Views::builtin()),
-        ViewId::public()
+        public()
     );
     assert_eq!(repo.visibility_change_sets.len(), 1);
     assert_eq!(repo.visibility_change_sets[0].source_update_id, None);
@@ -630,23 +613,19 @@ fn config_only_update_changes_policy_without_content_commit() {
     );
     assert_eq!(
         repo.repo_config.label_for_path(&path("/README.md")),
-        ViewId::public()
+        public()
     );
 }
 
 #[test]
 fn public_projection_contains_only_visible_paths_from_mixed_commit() {
-    let mut mixed = commit(
-        "rv1",
-        "mixed",
-        added("/README.md", ViewId::public(), "hello"),
-    );
+    let mut mixed = commit("rv1", "mixed", added("/README.md", public(), "hello"));
     mixed
         .changes
-        .push(added("/internal/model.rs", ViewId::private(), "secret"));
+        .push(added("/internal/model.rs", private(), "secret"));
     let graph = graph(vec![mixed]);
 
-    let projection = project_graph(&graph, &[], &Views::builtin(), &ViewId::public());
+    let projection = project_graph(&graph, &[], &Views::builtin(), &public());
 
     assert_eq!(projection.commits.len(), 1);
     assert_eq!(projection.visible_paths(), vec!["/README.md"]);
@@ -659,11 +638,11 @@ fn public_request_origin_expands_to_exact_native_commits_only_in_public_view() {
     let mut request_merge = commit(
         "rv_merge_canonical",
         "merge public request",
-        added("/README.md", ViewId::public(), "contributor version"),
+        added("/README.md", public(), "contributor version"),
     );
     request_merge.origin = LogicalCommitOrigin::RequestMerge {
         request_id: "request-1".to_string(),
-        view: ViewId::public(),
+        view: public(),
         base_oid: "base".to_string(),
         parent_oids: vec!["base".to_string()],
         request_head_oid: "r2".to_string(),
@@ -684,30 +663,30 @@ fn public_request_origin_expands_to_exact_native_commits_only_in_public_view() {
         ],
     };
     let graph = graph(vec![request_merge]);
-    let public = project_graph(&graph, &[], &Views::builtin(), &ViewId::public());
+    let public_projection = project_graph(&graph, &[], &Views::builtin(), &public());
     assert_eq!(
-        public
+        public_projection
             .commits
             .iter()
             .map(|commit| commit.projected_id.as_str())
             .collect::<Vec<_>>(),
         ["r1", "r2"]
     );
-    assert!(public.commits[0].changes.is_empty());
-    assert_eq!(public.commits[1].changes.len(), 1);
+    assert!(public_projection.commits[0].changes.is_empty());
+    assert_eq!(public_projection.commits[1].changes.len(), 1);
     assert!(matches!(
-        &public.commits[0].materialization,
+        &public_projection.commits[0].materialization,
         ProjectionMaterialization::PreserveGitCommit { oid, .. } if oid == "r1"
     ));
     assert!(matches!(
-        &public.commits[1].materialization,
+        &public_projection.commits[1].materialization,
         ProjectionMaterialization::PreserveGitCommit { oid, .. } if oid == "r2"
     ));
 
-    let private = project_graph(&graph, &[], &Views::builtin(), &ViewId::private());
-    assert_eq!(private.commits.len(), 1);
+    let private_projection = project_graph(&graph, &[], &Views::builtin(), &private());
+    assert_eq!(private_projection.commits.len(), 1);
     assert_eq!(
-        private.commits[0].materialization,
+        private_projection.commits[0].materialization,
         ProjectionMaterialization::Generate
     );
 
@@ -715,7 +694,7 @@ fn public_request_origin_expands_to_exact_native_commits_only_in_public_view() {
     definitions.push(scope_domain::views::ViewDefinition {
         id: ViewId::parse("agent").unwrap(),
         name: "Agent".into(),
-        includes: scope_domain::views::ViewIncludes::Some([ViewId::public()].into()),
+        includes: scope_domain::views::ViewIncludes::Some([public()].into()),
         readers: scope_domain::views::ViewReaders::Assigned,
     });
     let with_agent = Views::new(definitions).unwrap();
@@ -734,21 +713,21 @@ fn public_projection_keeps_public_history_when_a_later_edit_is_private() {
         commit(
             "rv1",
             "public readme",
-            added("/README.md", ViewId::public(), "public readme"),
+            added("/README.md", public(), "public readme"),
         ),
         commit(
             "rv2",
             "private readme",
             change(
                 "/README.md",
-                ViewId::private(),
+                private(),
                 Some(blob("public readme")),
                 Some(blob("private readme")),
             ),
         ),
     ]);
 
-    let projection = project_graph(&graph, &[], &Views::builtin(), &ViewId::public());
+    let projection = project_graph(&graph, &[], &Views::builtin(), &public());
 
     assert_eq!(projection.commits.len(), 1);
     assert_eq!(projection.commits[0].logical_commit_id, "rv1");
@@ -760,10 +739,10 @@ fn public_projection_never_contains_tracked_workflow_definitions() {
     let graph = graph(vec![commit(
         "rv1",
         "add workflow",
-        added("/.scope/runs/test.yml", ViewId::public(), "name: Test"),
+        added("/.scope/runs/test.yml", public(), "name: Test"),
     )]);
 
-    let projection = project_graph(&graph, &[], &Views::builtin(), &ViewId::public());
+    let projection = project_graph(&graph, &[], &Views::builtin(), &public());
 
     assert!(projection.visible_paths().is_empty());
 }
@@ -774,11 +753,11 @@ fn redacting_intermediate_native_path_invalidates_descendant_commit_preservation
     let mut request_merge = commit(
         "rv_request_merge",
         "merge public request",
-        added("/kept.txt", ViewId::public(), "kept"),
+        added("/kept.txt", public(), "kept"),
     );
     request_merge.origin = LogicalCommitOrigin::RequestMerge {
         request_id: "request-1".to_string(),
-        view: ViewId::public(),
+        view: public(),
         base_oid: "base".to_string(),
         parent_oids: vec!["base".to_string()],
         request_head_oid: "request-head".to_string(),
@@ -798,11 +777,11 @@ fn redacting_intermediate_native_path_invalidates_descendant_commit_preservation
     let mut later_request_merge = commit(
         "rv_later_request_merge",
         "merge later public request",
-        added("/later.txt", ViewId::public(), "later"),
+        added("/later.txt", public(), "later"),
     );
     later_request_merge.origin = LogicalCommitOrigin::RequestMerge {
         request_id: "request-2".to_string(),
-        view: ViewId::public(),
+        view: public(),
         base_oid: "request-head".to_string(),
         parent_oids: vec!["request-head".to_string()],
         request_head_oid: "later-request-head".to_string(),
@@ -822,10 +801,10 @@ fn redacting_intermediate_native_path_invalidates_descendant_commit_preservation
         "redact transient path",
         vec![reviewed_change("/.scope/runs/test.yml", Some("name: Test"))],
         None,
-        config(ViewId::public(), None, Some("/transient-leak.txt")),
+        config(public(), None, Some("/transient-leak.txt")),
     );
 
-    let projection = project_repo(&repo, ViewId::public());
+    let projection = project_repo(&repo, public());
     assert!(
         projection
             .commits
@@ -854,7 +833,7 @@ fn redacting_intermediate_native_path_invalidates_descendant_commit_preservation
 
 #[test]
 fn unchanged_history_rewrite_is_not_reapplied_on_later_push() {
-    let config = config(ViewId::public(), None, Some("/leaked.txt"));
+    let config = config(public(), None, Some("/leaked.txt"));
     let mut repo = published_repo_with_public_file(
         "existing public history",
         "/leaked.txt",
@@ -869,7 +848,7 @@ fn unchanged_history_rewrite_is_not_reapplied_on_later_push() {
         config,
     );
 
-    let public_projection = project_repo(&repo, ViewId::public());
+    let public_projection = project_repo(&repo, public());
 
     assert_eq!(public_projection.commits.len(), 1);
     assert_eq!(public_projection.commits[0].logical_commit_id, "rv1");
@@ -880,35 +859,32 @@ fn unchanged_history_rewrite_is_not_reapplied_on_later_push() {
 fn public_projection_handles_reveal_and_private_gap_timelines() {
     let cases = [
         (
-            vec![
-                ("rv1", ViewId::private(), "draft"),
-                ("rv2", ViewId::public(), "release"),
-            ],
+            vec![("rv1", private(), "draft"), ("rv2", public(), "release")],
             vec![],
             vec!["rv2"],
         ),
         (
-            vec![("rv1", ViewId::private(), "draft")],
-            vec![("vis_1", Some("rv1"), None, ViewId::public(), "draft")],
+            vec![("rv1", private(), "draft")],
+            vec![("vis_1", Some("rv1"), None, public(), "draft")],
             vec!["vis_1"],
         ),
         (
             vec![
-                ("rv1", ViewId::public(), "v1"),
-                ("rv2", ViewId::private(), "v2"),
-                ("rv3", ViewId::public(), "v3"),
+                ("rv1", public(), "v1"),
+                ("rv2", private(), "v2"),
+                ("rv3", public(), "v3"),
             ],
             vec![
-                ("vis_1", Some("rv1"), Some("rv2"), ViewId::private(), "v2"),
-                ("vis_2", None, Some("rv3"), ViewId::public(), "v3"),
+                ("vis_1", Some("rv1"), Some("rv2"), private(), "v2"),
+                ("vis_2", None, Some("rv3"), public(), "v3"),
             ],
             vec!["rv1", "rv2", "rv3"],
         ),
         (
-            vec![("rv1", ViewId::public(), "readme")],
+            vec![("rv1", public(), "readme")],
             vec![
-                ("vis_1", Some("rv1"), None, ViewId::private(), "readme"),
-                ("vis_2", Some("rv1"), None, ViewId::public(), "readme"),
+                ("vis_1", Some("rv1"), None, private(), "readme"),
+                ("vis_2", Some("rv1"), None, public(), "readme"),
             ],
             vec!["rv1", "vis_1", "vis_2"],
         ),

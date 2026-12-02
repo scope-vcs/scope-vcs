@@ -57,7 +57,9 @@ impl PoolInstall<'_> {
             let repos = request_object_repos(
                 state,
                 self.incarnation,
-                &self.config.object_generation(),
+                &self
+                    .config
+                    .object_generation_for_view(self.config.views.full()),
                 request.object_author_id(),
             )?;
             {

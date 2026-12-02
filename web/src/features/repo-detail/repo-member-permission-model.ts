@@ -3,10 +3,12 @@ import type { RepoViews } from '../../api/repo-views'
 
 type MemberPermissionKey = 'can_change_file_visibility' | 'can_push'
 
-export const defaultPermissions: RepositoryMemberPermissions = {
-  can_change_file_visibility: false,
-  can_push: false,
-  view: 'private',
+export function defaultPermissions(fullView: ViewId): RepositoryMemberPermissions {
+  return {
+    can_change_file_visibility: false,
+    can_push: false,
+    view: fullView,
+  }
 }
 
 export const permissionLabels = [

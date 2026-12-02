@@ -19,7 +19,7 @@ pub(super) fn read_policy(repo: &Repository) -> RepositoryReadPolicy {
     RepositoryReadPolicy {
         context: RepositoryAccessContext {
             record: repo.record.clone(),
-            access: RepositoryAccess::public(),
+            access: RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
             views: repo.repo_config.views().clone(),
         },
         policy: repo.policy.clone(),
@@ -105,7 +105,13 @@ fn revision_response_keeps_oversized_commit_identity_and_prioritizes_selection()
         email: "owner@example.test".to_string(),
         email_verified: true,
     };
-    let repo = Repository::new(&owner, "repo", ViewId::public(), "repoi_test").unwrap();
+    let repo = Repository::new(
+        &owner,
+        "repo",
+        ViewId::parse("public").unwrap(),
+        "repoi_test",
+    )
+    .unwrap();
     let access = repo.access_for_user_id(&owner.id);
 
     let default = request_revision_commits(
@@ -199,7 +205,13 @@ fn revision_response_keeps_changed_and_empty_identities_without_a_file_budget() 
         email: "owner@example.test".to_string(),
         email_verified: true,
     };
-    let mut repo = Repository::new(&owner, "repo", ViewId::public(), "repoi_test").unwrap();
+    let mut repo = Repository::new(
+        &owner,
+        "repo",
+        ViewId::parse("public").unwrap(),
+        "repoi_test",
+    )
+    .unwrap();
 
     let response = request_revision_commits(
         directory.path(),
@@ -220,12 +232,18 @@ fn revision_response_keeps_changed_and_empty_identities_without_a_file_budget() 
     assert!(!response.visible[1].files_truncated);
 
     repo.policy
-        .add_rule(LabelRule::private(ScopePath::parse("/file.txt").unwrap()))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse("/file.txt").unwrap(),
+                view: scope_domain::views::ViewId::parse("private").unwrap(),
+            },
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     let public_response = request_revision_commits(
         directory.path(),
         &read_policy(&repo),
-        RepositoryAccess::public(),
+        RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
         &revision,
         None,
         100,
@@ -300,7 +318,13 @@ fn unrelated_root_revision_is_reviewable_and_anchor_visibility_agrees() {
         email: "owner@example.test".to_string(),
         email_verified: true,
     };
-    let mut repo = Repository::new(&owner, "repo", ViewId::public(), "repoi_test").unwrap();
+    let mut repo = Repository::new(
+        &owner,
+        "repo",
+        ViewId::parse("public").unwrap(),
+        "repoi_test",
+    )
+    .unwrap();
     let owner_access = repo.access_for_user_id(&owner.id);
     for file_budget in [0, 100] {
         let listing = request_revision_commits(
@@ -340,14 +364,20 @@ fn unrelated_root_revision_is_reviewable_and_anchor_visibility_agrees() {
     assert_eq!(file.old_oid, None);
     assert_eq!(file.new_oid.as_deref(), Some(blob.as_str()));
     assert_eq!(file.kind, FileChangeKind::Added);
-    let public = RepositoryAccess::public();
+    let public = RepositoryAccess::anonymous(&scope_domain::views::Views::builtin());
     assert_eq!(
         select(&repo.policy, &public).unwrap().unwrap().path,
         "root.txt"
     );
 
     repo.policy
-        .add_rule(LabelRule::private(ScopePath::parse("/root.txt").unwrap()))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse("/root.txt").unwrap(),
+                view: scope_domain::views::ViewId::parse("private").unwrap(),
+            },
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     for file_budget in [0, 100] {
         let listing = request_revision_commits(

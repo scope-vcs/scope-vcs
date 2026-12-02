@@ -100,7 +100,7 @@ async fn main_push_retargets_public_and_custom_children_against_the_accepted_pro
                 .rules
                 .push(scope_domain::repo_config::RepoConfigFileRule {
                     path: "/secret.md".to_string(),
-                    view: scope_domain::views::ViewId::public(),
+                    view: scope_domain::views::ViewId::parse("public").unwrap(),
                 });
         }
         let intent = state
@@ -110,7 +110,7 @@ async fn main_push_retargets_public_and_custom_children_against_the_accepted_pro
                 &main_head,
                 PushIntentTarget::Canonical {
                     base_config_hash: repo_config_fingerprint(&current.repo_config).unwrap(),
-                    config: config.clone(),
+                    config: Box::new(config.clone()),
                     base_git_frontier: current.git_head.as_ref().map(|head| head.frontier()),
                 },
             )

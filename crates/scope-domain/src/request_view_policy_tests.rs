@@ -30,8 +30,14 @@ fn policy(
 fn agent_requests_are_visible_only_to_members_who_read_the_agent_view() {
     let request = agent_request();
     for (access, user_id) in [
-        (RepositoryAccess::public(), None),
-        (RepositoryAccess::public(), Some("visitor")),
+        (
+            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+            None,
+        ),
+        (
+            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+            Some("visitor"),
+        ),
         (
             access(RepositoryActor::Member, ViewId::public(), true),
             Some("public-member"),
@@ -154,7 +160,10 @@ fn members_list_every_view_they_read_and_the_anyone_view_by_its_participation_ru
         ]),
     ]);
     for (access, listed) in [
-        (RepositoryAccess::public(), vec![]),
+        (
+            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+            vec![],
+        ),
         (
             access(RepositoryActor::Member, ViewId::public(), false),
             vec![],
@@ -312,8 +321,16 @@ fn branch_mutable_lifecycles_match_requests_any_actor_can_edit() {
                         continue;
                     };
                     let editable = [
-                        RequestViewer::new(RepositoryAccess::public(), Some("author"), false),
-                        RequestViewer::new(RepositoryAccess::public(), Some("invitee"), true),
+                        RequestViewer::new(
+                            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+                            Some("author"),
+                            false,
+                        ),
+                        RequestViewer::new(
+                            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+                            Some("invitee"),
+                            true,
+                        ),
                         RequestViewer::new(
                             access(RepositoryActor::Member, ViewId::private(), false),
                             Some("maintainer"),

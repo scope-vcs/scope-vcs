@@ -330,7 +330,7 @@ pub(crate) fn repo_summary_for_access(
         website_url: record.website_url.clone(),
         git_remote_url: repository_git_remote_url(
             git_origin,
-            &access.view,
+            access.reader_view().unwrap_or_else(|| views.full()),
             &record.owner_handle,
             &record.name,
         ),
@@ -346,7 +346,7 @@ pub(crate) fn repo_summary_for_access(
 pub(crate) fn repository_access_response(access: RepositoryAccess) -> RepositoryAccessResponse {
     RepositoryAccessResponse {
         actor: access.actor.into(),
-        view: access.view.clone().into(),
+        view: access.view.clone().map(Into::into),
         can_push: access.can_push,
         can_change_file_visibility: access.can_change_file_visibility,
         can_manage_members: access.can_manage_members,

@@ -107,7 +107,7 @@ fn linked_worktrees_get_distinct_scope_state_directories() {
 fn server_config_initializes_only_absent_worktree_state() {
     let dir = TempDir::git_repo("sync-missing-state", "main");
     let mut server = default_scope_repo_config();
-    server.files.default = ViewId::public();
+    server.files.default = scope_domain::views::ViewId::parse("public").unwrap();
     assert_eq!(
         worktree_scope_repo_config_presence(dir.path()).unwrap(),
         WorktreeRepoConfigPresence::Absent
@@ -139,7 +139,7 @@ fn server_config_initializes_only_absent_worktree_state() {
 fn partial_worktree_state_recovers_only_when_local_matches_server() {
     let dir = TempDir::git_repo("partial-state", "main");
     let mut server = default_scope_repo_config();
-    server.files.default = ViewId::public();
+    server.files.default = scope_domain::views::ViewId::parse("public").unwrap();
     write_worktree_scope_repo_config(dir.path(), &server).unwrap();
     assert_eq!(
         sync_missing_worktree_scope_repo_config(dir.path(), &server).unwrap(),
@@ -195,14 +195,47 @@ fn a_config_from_an_older_release_is_replaced_by_the_server_config() {
     )
     .unwrap();
 
+    let outdated = fs::read(&paths.config).unwrap();
+    let state = fs::read(&paths.state).unwrap();
+
     assert_eq!(
-        worktree_scope_repo_config_presence(dir.path()).unwrap(),
-        WorktreeRepoConfigPresence::Absent
+        worktree_views(dir.path()).unwrap(),
+        default_scope_repo_config().views
     );
-    assert!(!paths.state.exists());
+    assert_eq!(fs::read(&paths.config).unwrap(), outdated);
+    assert_eq!(fs::read(&paths.state).unwrap(), state);
     assert_eq!(
         sync_missing_worktree_scope_repo_config(dir.path(), &server).unwrap(),
         WorktreeRepoConfigSync::Created
     );
     assert_eq!(load_worktree_scope_repo_config(dir.path()).unwrap(), server);
+}
+
+#[test]
+fn worktree_views_read_custom_views_from_an_older_release_without_touching_disk() {
+    let dir = TempDir::git_repo("outdated-views", "main");
+    write_worktree_scope_repo_config_with_base(dir.path(), &default_scope_repo_config()).unwrap();
+    let paths = repo_state_paths(dir.path()).unwrap();
+    let views = serde_json::json!([
+        {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
+        {"id":"community","name":"Community","includes":[],"readers":"anyone"},
+        {"id":"agent","name":"Agent","includes":["community"],"readers":"assigned"}
+    ]);
+    let outdated = serde_json::to_vec(&serde_json::json!({
+        "kind": "scope.repo-config",
+        "version": 3,
+        "views": views,
+        "files": {"rules": []},
+        "history": {"rewrites": [{"path": "/secrets/**", "action": "redact-public-history"}]}
+    }))
+    .unwrap();
+    fs::write(&paths.config, &outdated).unwrap();
+    let state = fs::read(&paths.state).unwrap();
+
+    assert_eq!(
+        worktree_views(dir.path()).unwrap(),
+        serde_json::from_value::<Views>(views).unwrap()
+    );
+    assert_eq!(fs::read(&paths.config).unwrap(), outdated);
+    assert_eq!(fs::read(&paths.state).unwrap(), state);
 }

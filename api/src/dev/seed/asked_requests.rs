@@ -159,7 +159,7 @@ pub(super) fn seed(
             id: "req_demo_asked_native_private",
             asker_user_id: &owner.id,
             asker_role: RequestActorRole::Owner,
-            view: ViewId::private(),
+            view: super::full_view(),
             title: "Rotate the staging signing key before the next release",
             text_markdown: "The staging signing key is older than our rotation policy allows.",
             now_unix: 1_790_000_605,
@@ -449,7 +449,7 @@ fn backlog(catalog: &mut CatalogFixture, repo_id: &str) -> Result<(), ApiError> 
                     id: &format!("req_demo_backlog_{index}"),
                     asker_user_id: super::request_discussions::CONTRIBUTOR_ID,
                     asker_role: RequestActorRole::Public,
-                    view: ViewId::public(),
+                    view: super::open_view()?,
                     title: &title,
                     text_markdown: &text_markdown,
                     now_unix: 1_770_000_000 + index * 250_000,
@@ -493,8 +493,8 @@ fn asked_natively(
     ask: SeedNativeAsk<'_>,
 ) -> Result<Request, ApiError> {
     let asker_view = match ask.asker_role {
-        RequestActorRole::Public => ViewId::public(),
-        RequestActorRole::Member | RequestActorRole::Owner => ViewId::private(),
+        RequestActorRole::Public => super::open_view()?,
+        RequestActorRole::Member | RequestActorRole::Owner => super::full_view(),
     };
     let opened = open_native_ask_request(
         OpenNativeAskFacts::default(),
@@ -551,7 +551,7 @@ fn opened(
         ImportGitHubIssueInput {
             request_id: ask.id.to_string(),
             repo_id: repo_id.to_string(),
-            view: ViewId::public(),
+            view: super::open_view()?,
             ask_number: next_ask_number(catalog, repo_id),
             started_event_id: format!("event_{}_started", ask.id),
             discussion_ids: ask

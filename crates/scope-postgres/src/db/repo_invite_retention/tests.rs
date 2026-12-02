@@ -28,7 +28,9 @@ fn invite(id: &str, ended: Ended) -> RepositoryInvite {
         repo_id: REPO_ID.to_string(),
         invited_email: email.clone(),
         invited_email_normalized: email,
-        permissions: RepositoryMemberPermissions::default(),
+        permissions: RepositoryMemberPermissions::read_only(
+            scope_domain::views::ViewId::parse("private").unwrap(),
+        ),
         invited_by_user_id: "user_owner".to_string(),
         link_hashes: vec![format!("sha256:{id}")],
         created_at_unix,
@@ -62,7 +64,9 @@ async fn retention_deletes_invites_over_for_thirty_days_with_their_links_and_ema
     let member = RepositoryMember {
         repo_id: REPO_ID.to_string(),
         user_id: "user_public".to_string(),
-        permissions: RepositoryMemberPermissions::default(),
+        permissions: RepositoryMemberPermissions::read_only(
+            scope_domain::views::ViewId::parse("private").unwrap(),
+        ),
         created_at_unix: CUTOFF,
         updated_at_unix: CUTOFF,
     };

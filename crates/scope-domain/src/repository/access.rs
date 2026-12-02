@@ -15,7 +15,7 @@ pub enum RepositoryActor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryAccess {
     pub actor: RepositoryActor,
-    pub view: ViewId,
+    pub view: Option<ViewId>,
     pub can_push: bool,
     pub can_change_file_visibility: bool,
     pub can_manage_members: bool,
@@ -116,12 +116,12 @@ impl RepositoryAccess {
             || !self.is_maintainer()
         {
             MainPushMode::Denied
-        } else if &self.view == views.full() {
-            MainPushMode::Ready
-        } else if views.get(&self.view).is_some() {
-            MainPushMode::ThroughView(self.view.clone())
         } else {
-            MainPushMode::Denied
+            match &self.view {
+                Some(view) if views.is_full(view) => MainPushMode::Ready,
+                Some(view) if views.get(view).is_some() => MainPushMode::ThroughView(view.clone()),
+                Some(_) | None => MainPushMode::Denied,
+            }
         }
     }
 
@@ -137,17 +137,19 @@ impl RepositoryAccess {
         }
     }
 
-    pub fn reader_view<'a>(&'a self, views: &'a Views) -> Option<&'a ViewId> {
-        match self.actor {
-            RepositoryActor::Public => views.anyone(),
-            RepositoryActor::Member | RepositoryActor::Owner => Some(&self.view),
-        }
+    pub fn reader_view(&self) -> Option<&ViewId> {
+        self.view.as_ref()
+    }
+
+    pub fn required_reader_view(&self) -> Result<&ViewId, crate::error::DomainError> {
+        self.reader_view()
+            .ok_or_else(|| crate::error::DomainError::forbidden("view access required"))
     }
 
     pub fn can_read_view(&self, views: &Views, view: &ViewId) -> bool {
         views.get(view).is_some()
             && self
-                .reader_view(views)
+                .reader_view()
                 .is_some_and(|reader| views.may_read(reader, view))
     }
 
@@ -168,7 +170,7 @@ impl RepositoryAccess {
     pub fn full_view_reader(views: &Views) -> Self {
         Self {
             actor: RepositoryActor::Member,
-            view: views.full().clone(),
+            view: Some(views.full().clone()),
             can_push: false,
             can_change_file_visibility: false,
             can_manage_members: false,
@@ -176,10 +178,10 @@ impl RepositoryAccess {
         }
     }
 
-    pub fn public() -> Self {
+    pub fn anonymous(views: &Views) -> Self {
         Self {
             actor: RepositoryActor::Public,
-            view: ViewId::public(),
+            view: views.anyone().cloned(),
             can_push: false,
             can_change_file_visibility: false,
             can_manage_members: false,
@@ -193,12 +195,13 @@ pub fn repository_access_for_user_id(
     lifecycle_state: RepoLifecycleState,
     member_permissions: Option<RepositoryMemberPermissions>,
     user_id: &str,
+    views: &Views,
 ) -> RepositoryAccess {
     let ready = lifecycle_state == RepoLifecycleState::Ready;
     if owner_user_id == user_id {
         return RepositoryAccess {
             actor: RepositoryActor::Owner,
-            view: Views::builtin().full().clone(),
+            view: Some(views.full().clone()),
             can_push: ready,
             can_change_file_visibility: true,
             can_manage_members: ready,
@@ -207,11 +210,11 @@ pub fn repository_access_for_user_id(
     }
 
     let Some(permissions) = member_permissions else {
-        return RepositoryAccess::public();
+        return RepositoryAccess::anonymous(views);
     };
     RepositoryAccess {
         actor: RepositoryActor::Member,
-        view: permissions.view,
+        view: Some(permissions.view),
         can_push: ready && permissions.can_push,
         can_change_file_visibility: ready && permissions.can_change_file_visibility,
         can_manage_members: false,
@@ -226,8 +229,13 @@ pub fn repository_push_policy_for_user_id(
     user_id: &str,
     views: &Views,
 ) -> RepositoryPushPolicy {
-    let access =
-        repository_access_for_user_id(owner_user_id, lifecycle_state, member_permissions, user_id);
+    let access = repository_access_for_user_id(
+        owner_user_id,
+        lifecycle_state,
+        member_permissions,
+        user_id,
+        views,
+    );
     let mode = access.main_push_mode(lifecycle_state, views);
     RepositoryPushPolicy { access, mode }
 }
@@ -240,6 +248,7 @@ impl Repository {
             self.member_for_user(user_id)
                 .map(|member| member.permissions.clone()),
             user_id,
+            self.repo_config.views(),
         )
     }
 
@@ -265,35 +274,45 @@ mod tests {
 
     #[test]
     fn public_viewers_never_see_the_change_version() {
-        assert_eq!(RepositoryAccess::public().visible_version(7), 0);
-        let owner =
-            repository_access_for_user_id("owner", RepoLifecycleState::Ready, None, "owner");
+        assert_eq!(
+            RepositoryAccess::anonymous(&crate::views::Views::builtin()).visible_version(7),
+            0
+        );
+        let owner = repository_access_for_user_id(
+            "owner",
+            RepoLifecycleState::Ready,
+            None,
+            "owner",
+            &crate::views::Views::builtin(),
+        );
         assert_eq!(owner.visible_version(7), 7);
-        assert_eq!(owner.view, Views::builtin().full().clone());
+        assert_eq!(owner.view, Some(Views::builtin().full().clone()));
         let member = repository_access_for_user_id(
             "owner",
             RepoLifecycleState::Ready,
-            Some(RepositoryMemberPermissions::default()),
+            Some(RepositoryMemberPermissions::read_only(ViewId::private())),
             "member",
+            &crate::views::Views::builtin(),
         );
         assert_eq!(member.visible_version(7), 7);
-        assert_eq!(member.view, ViewId::private());
+        assert_eq!(member.view, Some(ViewId::private()));
         let public_member = repository_access_for_user_id(
             "owner",
             RepoLifecycleState::Ready,
             Some(RepositoryMemberPermissions {
                 view: ViewId::public(),
-                ..RepositoryMemberPermissions::default()
+                ..RepositoryMemberPermissions::read_only(ViewId::private())
             }),
             "member",
+            &crate::views::Views::builtin(),
         );
-        assert_eq!(public_member.view, ViewId::public());
+        assert_eq!(public_member.view, Some(ViewId::public()));
     }
 
     #[test]
     fn anonymous_readers_read_the_anyone_view_or_nothing() {
         let views = Views::builtin();
-        let public = RepositoryAccess::public();
+        let public = RepositoryAccess::anonymous(&crate::views::Views::builtin());
         assert!(public.can_read_view(&views, &ViewId::public()));
         assert!(!public.can_read_view(&views, &ViewId::private()));
         let private_only = Views::new(vec![
@@ -301,21 +320,32 @@ mod tests {
         ])
         .unwrap();
         assert!(!public.can_read_view(&private_only, &ViewId::public()));
-        let owner =
-            repository_access_for_user_id("owner", RepoLifecycleState::Ready, None, "owner");
+        let owner = repository_access_for_user_id(
+            "owner",
+            RepoLifecycleState::Ready,
+            None,
+            "owner",
+            &crate::views::Views::builtin(),
+        );
         assert!(owner.can_read_view(&private_only, &ViewId::private()));
         assert!(!owner.can_read_view(&private_only, &ViewId::public()));
     }
 
     #[test]
     fn repository_readability_follows_actor_and_lifecycle() {
-        let owner =
-            repository_access_for_user_id("owner", RepoLifecycleState::Ready, None, "owner");
+        let owner = repository_access_for_user_id(
+            "owner",
+            RepoLifecycleState::Ready,
+            None,
+            "owner",
+            &crate::views::Views::builtin(),
+        );
         let member = repository_access_for_user_id(
             "owner",
             RepoLifecycleState::Ready,
-            Some(RepositoryMemberPermissions::default()),
+            Some(RepositoryMemberPermissions::read_only(ViewId::private())),
             "member",
+            &crate::views::Views::builtin(),
         );
         for state in [
             RepoLifecycleState::AwaitingFirstPush,
@@ -333,7 +363,7 @@ mod tests {
             &member,
             true
         ));
-        let public = RepositoryAccess::public();
+        let public = RepositoryAccess::anonymous(&crate::views::Views::builtin());
         assert!(can_read_repository(
             RepoLifecycleState::Ready,
             &public,

@@ -552,8 +552,8 @@ mod tests {
                 author_user_id: "user_author".to_string(),
                 title: None,
                 author_role: RequestActorRole::Public,
-                author_view: ViewId::public(),
-                view: ViewId::public(),
+                author_view: ViewId::parse("public").unwrap(),
+                view: ViewId::parse("public").unwrap(),
                 base: scope_domain::requests::RequestBase::Main {
                     review_base_oid: "base".to_string(),
                 },

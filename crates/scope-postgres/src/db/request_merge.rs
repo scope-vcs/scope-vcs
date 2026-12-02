@@ -231,6 +231,7 @@ async fn merge_one_request(
                 tx,
                 &request.repo_id,
                 context.record.content_version,
+                &context.views,
             )
             .await?,
             request_checks_outcome(
@@ -373,6 +374,7 @@ async fn merge_one_request(
         tx,
         &request_mutation.request,
         &stack_children,
+        &context.views,
         now_unix,
     )
     .await?;
@@ -610,6 +612,7 @@ pub(super) async fn complete_landed_requests(
             tx,
             &mutation.request,
             &candidate.stack_children,
+            &repo.views,
             now_unix,
         )
         .await?;

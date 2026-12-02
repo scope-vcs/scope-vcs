@@ -53,7 +53,7 @@ fn invite(repo: &mut CollaborationState, link_hash: &str, now_unix: u64) -> Resu
             owner: &owner(),
             invited_email: " invitee@example.com ".to_string(),
             invitee: None,
-            permissions: RepositoryMemberPermissions::default(),
+            permissions: RepositoryMemberPermissions::read_only(crate::support::private()),
             now_unix,
         },
     )
@@ -64,7 +64,8 @@ fn invite(repo: &mut CollaborationState, link_hash: &str, now_unix: u64) -> Resu
 }
 
 fn repo_with_invite() -> CollaborationState {
-    let created = Repository::new(&owner(), "repo", ViewId::private(), "repoi_test").unwrap();
+    let created =
+        Repository::new(&owner(), "repo", crate::support::private(), "repoi_test").unwrap();
     let mut repo = CollaborationState {
         record: created.record,
         views: created.repo_config.views,
@@ -334,7 +335,7 @@ fn invites_to_a_custom_view_accept_only_while_the_view_exists() {
     let agent = ViewDefinition {
         id: ViewId::parse("agent").unwrap(),
         name: "Agent".into(),
-        includes: ViewIncludes::Some([ViewId::public()].into()),
+        includes: ViewIncludes::Some([crate::support::public()].into()),
         readers: ViewReaders::Assigned,
     };
     let mut definitions: Vec<ViewDefinition> = Views::builtin().into();
@@ -350,7 +351,7 @@ fn invites_to_a_custom_view_accept_only_while_the_view_exists() {
             invitee: None,
             permissions: RepositoryMemberPermissions {
                 view: agent.id.clone(),
-                ..RepositoryMemberPermissions::default()
+                ..RepositoryMemberPermissions::read_only(crate::support::private())
             },
             now_unix: CREATED_AT,
         },

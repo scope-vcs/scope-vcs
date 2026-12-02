@@ -35,13 +35,18 @@ fn repository() -> Repository {
         email: "dependency-owner@scope.test".into(),
         email_verified: true,
     };
-    let mut repository =
-        Repository::new(&owner, "repo", ViewId::public(), "repoi_dependency_test").unwrap();
+    let mut repository = Repository::new(
+        &owner,
+        "repo",
+        ViewId::parse("public").unwrap(),
+        "repoi_dependency_test",
+    )
+    .unwrap();
     repository.record.lifecycle_state = RepoLifecycleState::Ready;
     repository.git_head = Some(GitHead::new("a".repeat(40), 1, 1));
     repository.repo_config.files.rules.push(RepoConfigFileRule {
         path: "/private.ts".into(),
-        view: ViewId::private(),
+        view: ViewId::parse("private").unwrap(),
     });
     repository
 }

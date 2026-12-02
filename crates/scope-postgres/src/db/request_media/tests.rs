@@ -42,8 +42,13 @@ fn seeded_fixture(store: MetadataStore) -> Fixture {
         email: "media-owner@example.com".to_string(),
         email_verified: true,
     };
-    let mut repository =
-        Repository::new(&owner, "media", ViewId::public(), "repoi_media_tests").unwrap();
+    let mut repository = Repository::new(
+        &owner,
+        "media",
+        ViewId::parse("public").unwrap(),
+        "repoi_media_tests",
+    )
+    .unwrap();
     repository.record.lifecycle_state = RepoLifecycleState::Ready;
     let repository_id = repository.record.id.clone();
     let mut catalog = CatalogFixture::default();
@@ -78,8 +83,8 @@ async fn start_request(fixture: &Fixture, request_id: &str, name: &str, now_unix
             author_user_id: OWNER_ID.to_string(),
             title: Some(format!("Request {name}")),
             author_role: RequestActorRole::Owner,
-            author_view: ViewId::private(),
-            view: ViewId::public(),
+            author_view: ViewId::parse("private").unwrap(),
+            view: ViewId::parse("public").unwrap(),
             base: scope_domain::requests::RequestBase::Main {
                 review_base_oid: "base".to_string(),
             },

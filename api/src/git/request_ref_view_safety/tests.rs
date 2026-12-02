@@ -129,9 +129,14 @@ fn merge_validation_rejects_request_without_current_view_head() {
     .unwrap();
 
     assert_eq!(
-        ensure_view_head_is_request_ancestor(&ViewId::public(), &repo, &request_head)
-            .unwrap_err()
-            .public_message(),
+        ensure_view_head_is_request_ancestor(
+            &Views::builtin(),
+            &ViewId::parse("public").unwrap(),
+            &repo,
+            &request_head
+        )
+        .unwrap_err()
+        .public_message(),
         "Request view main moved. Run scope request restack, then scope request push."
     );
 }

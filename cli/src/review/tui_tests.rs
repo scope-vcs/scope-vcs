@@ -38,14 +38,18 @@ fn tree_rows_use_web_visibility_icons_and_stay_within_terminal_width() {
     };
 
     let public_line = row_line(
-        &row(ReviewLabel::View(scope_domain::views::ViewId::public())),
+        &row(ReviewLabel::View(
+            scope_domain::views::ViewId::parse("public").unwrap(),
+        )),
         false,
         80,
         &crate::repo_config::default_scope_repo_config(),
     )
     .to_string();
     let private_line = row_line(
-        &row(ReviewLabel::View(scope_domain::views::ViewId::private())),
+        &row(ReviewLabel::View(
+            scope_domain::views::ViewId::parse("private").unwrap(),
+        )),
         false,
         80,
         &crate::repo_config::default_scope_repo_config(),
@@ -66,7 +70,7 @@ fn custom_view_rows_show_their_escaped_names() {
         id: scope_domain::views::ViewId::parse("agent").unwrap(),
         name: "Ag\u{1b}[31ment".into(),
         includes: scope_domain::views::ViewIncludes::Some(
-            [scope_domain::views::ViewId::public()].into(),
+            [scope_domain::views::ViewId::parse("public").unwrap()].into(),
         ),
         readers: scope_domain::views::ViewReaders::Assigned,
     });

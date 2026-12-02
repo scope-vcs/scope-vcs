@@ -19,6 +19,7 @@ import type {
   ViewId,
   RepoFileResponse,
   RepoSummaryResponse,
+  RepositoryAccessResponse,
   RepositoryMemberPermissions,
   ReviewFileDiffResponse,
   UpdateRepoMetadataRequest,
@@ -83,12 +84,16 @@ export type RepoContent = {
   files: RepoFileResponse[]
 }
 
+export type ReadableRepoSummary = RepoSummaryResponse & {
+  access: RepositoryAccessResponse & { view: ViewId }
+}
+
 export type RepoLiveState = {
   api_url: string
   clerk_token_template: string
   event_stream_url: string
   loaded_at_unix_ms: number
-  repo: RepoSummaryResponse
+  repo: ReadableRepoSummary
 }
 
 export type RepoParams = {

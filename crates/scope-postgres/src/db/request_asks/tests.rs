@@ -32,7 +32,7 @@ fn command() -> OpenRequestFromAskCommand {
                 text_markdown: "Sign-in gives up before the server answers.".to_string(),
                 asked_at_unix: 1,
             },
-            view: ViewId::public(),
+            view: ViewId::parse("public").unwrap(),
             event_id: "event_asked".to_string(),
             now_unix: 5,
         },
@@ -105,7 +105,7 @@ async fn an_asked_request_is_listed_for_every_reader_and_queued_only_for_its_wor
         .request_list_page(RequestListPageQuery {
             repo_id: "owner/repo",
             viewer_user_id: None,
-            access: RepositoryAccess::public(),
+            access: RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
             views: &Views::builtin(),
             after_id: None,
             name: None,
@@ -320,7 +320,7 @@ async fn native_asks_share_one_repo_numbering_and_count_against_their_public_ask
         asker_user_id: "user_public".to_string(),
         title: format!("Native ask {index}"),
         text_markdown: "Please.".to_string(),
-        view: Some(ViewId::public()),
+        view: Some(ViewId::parse("public").unwrap()),
         event_id: format!("event_native_{index}"),
         now_unix: 6,
     };
@@ -368,7 +368,7 @@ async fn native_asks_share_one_repo_numbering_and_count_against_their_public_ask
     );
 
     let mut private_for_public = ask(10);
-    private_for_public.view = Some(ViewId::private());
+    private_for_public.view = Some(ViewId::parse("private").unwrap());
     let error = requests
         .open_native_ask_request(private_for_public)
         .await

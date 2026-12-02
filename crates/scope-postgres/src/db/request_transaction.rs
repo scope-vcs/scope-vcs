@@ -315,7 +315,12 @@ impl RequestTransaction {
                         (reopened_onto_landed_parent(&request, parent), landed_parent)
                     {
                         request = super::request_stack::retarget_child(
-                            &self.tx, parent, request, fact, now_unix,
+                            &self.tx,
+                            parent,
+                            request,
+                            fact,
+                            &self.repository.views,
+                            now_unix,
                         )
                         .await?;
                     }

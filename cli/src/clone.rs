@@ -145,7 +145,7 @@ mod tests {
         let reader = "https://git.scope.example/git/public/adam/repo";
         assert_eq!(clone_url(reader, &config, None).unwrap(), reader);
         assert_eq!(
-            clone_url(reader, &config, Some(&ViewId::private())).unwrap(),
+            clone_url(reader, &config, Some(&ViewId::parse("private").unwrap())).unwrap(),
             "https://git.scope.example/git/private/adam/repo"
         );
         let error = clone_url(reader, &config, Some(&ViewId::parse("agent").unwrap()))

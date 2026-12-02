@@ -404,7 +404,7 @@ fn reply_wait_capability_requires_a_maintainer_and_an_open_request() {
             RepositoryActor::Member,
             RepositoryActor::Public,
         ] {
-            let mut access = RepositoryAccess::public();
+            let mut access = RepositoryAccess::anonymous(&crate::views::Views::builtin());
             access.actor = actor;
             let permissions = request_policy(
                 &request,

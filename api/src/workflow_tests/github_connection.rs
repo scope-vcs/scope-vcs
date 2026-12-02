@@ -88,7 +88,9 @@ async fn add_member(state: &AppState) -> String {
             repo.collaboration.members.push(test_repository_member(
                 TEST_REPO_ID,
                 id,
-                RepositoryMemberPermissions::default(),
+                RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                ),
             ));
         })
         .await

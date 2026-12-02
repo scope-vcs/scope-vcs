@@ -18,10 +18,10 @@ fn agent_config() -> RepoConfig {
     definitions.push(ViewDefinition {
         id: agent(),
         name: "Agent".into(),
-        includes: ViewIncludes::Some([ViewId::public()].into()),
+        includes: ViewIncludes::Some([public()].into()),
         readers: ViewReaders::Assigned,
     });
-    let mut config = config(ViewId::public(), None, None);
+    let mut config = config(public(), None, None);
     config.views = Views::new(definitions).unwrap();
     config.files.rules = vec![
         RepoConfigFileRule {
@@ -30,7 +30,7 @@ fn agent_config() -> RepoConfig {
         },
         RepoConfigFileRule {
             path: "/ops/**".into(),
-            view: ViewId::private(),
+            view: private(),
         },
     ];
     config.validate().unwrap();
@@ -127,8 +127,8 @@ fn an_agent_request_merge_is_preserved_only_in_the_agent_projection() {
     );
 
     for (view, paths) in [
-        (ViewId::public(), vec!["/README.md"]),
-        (ViewId::private(), vec!["/README.md", "/src/lib.rs"]),
+        (public(), vec!["/README.md"]),
+        (private(), vec!["/README.md", "/src/lib.rs"]),
     ] {
         let projection = project(&view);
         assert!(!projection.preserves_git_commits(), "{view}");
@@ -175,7 +175,7 @@ fn a_request_merge_through_the_full_view_is_not_a_view_origin() {
     let mut repo = agent_repo();
     let mut origin = agent_origin(vec![native(HEAD, BASE, &["/src/lib.rs"])]);
     if let RequestMergeOrigin::View { view, .. } = &mut origin {
-        *view = ViewId::private();
+        *view = private();
     }
     assert!(
         merge(
@@ -188,32 +188,46 @@ fn a_request_merge_through_the_full_view_is_not_a_view_origin() {
 }
 
 #[test]
-fn redacting_public_history_clears_preservation_for_later_merges_in_any_view() {
-    let mut repo = agent_repo();
-    merge(
-        &mut repo,
-        vec![reviewed_change("/src/lib.rs", Some("agent code"))],
-        agent_origin(vec![native(HEAD, BASE, &["/src/lib.rs"])]),
-    )
-    .unwrap();
-    let mut config = repo.repo_config.clone();
-    config.history.rewrites = vec![HistoryRewriteRequest {
-        path: "/README.md".into(),
-        action: HistoryRewriteAction::RedactPublicHistory,
-    }];
-    apply_update_with_head(
-        &mut repo,
-        "4444444444444444444444444444444444444444",
-        "redact readme",
-        vec![reviewed_change("/.scope/runs/test.yml", Some("name: Test"))],
-        None,
-        config,
-    );
-    assert!(matches!(
-        &repo.graph.commits[1].origin,
-        LogicalCommitOrigin::RequestMerge {
-            preserve_commits: false,
-            ..
-        }
-    ));
+fn redacting_history_clears_preservation_only_for_views_that_lose_it() {
+    for (target, agent_keeps_preservation) in [(private(), false), (agent(), true)] {
+        let mut repo = agent_repo();
+        merge(
+            &mut repo,
+            vec![reviewed_change("/src/lib.rs", Some("agent code"))],
+            agent_origin(vec![native(HEAD, BASE, &["/src/lib.rs"])]),
+        )
+        .unwrap();
+        let mut config = repo.repo_config.clone();
+        config.history.rewrites = vec![HistoryRewriteRequest {
+            path: "/README.md".into(),
+            action: HistoryRewriteAction::RedactHistory { to: target.clone() },
+        }];
+        apply_update_with_head(
+            &mut repo,
+            "4444444444444444444444444444444444444444",
+            "redact readme",
+            vec![reviewed_change("/.scope/runs/test.yml", Some("name: Test"))],
+            None,
+            config,
+        );
+        assert!(
+            matches!(
+                &repo.graph.commits[1].origin,
+                LogicalCommitOrigin::RequestMerge {
+                    preserve_commits,
+                    ..
+                } if *preserve_commits == agent_keeps_preservation
+            ),
+            "{target}"
+        );
+        assert_eq!(repo.graph.commits[0].changes[0].label, target);
+        let restored = repo.visibility_change_sets.last().unwrap();
+        assert_eq!(
+            (
+                &restored.changes[0].old_label,
+                &restored.changes[0].new_label
+            ),
+            (&target, &public())
+        );
+    }
 }

@@ -77,7 +77,6 @@ impl From<&domain_views::ViewsTransition> for ViewsTransition {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RepoConfigFiles {
-    #[serde(default = "default_private_view")]
     pub default: ViewId,
     #[serde(default)]
     pub rules: Vec<RepoConfigFileRule>,
@@ -104,13 +103,30 @@ pub struct HistoryRewriteRequest {
     pub action: HistoryRewriteAction,
 }
 
-wire_enum!(
-    #[serde(rename_all = "kebab-case")]
-    HistoryRewriteAction => DomainHistoryRewriteAction { RedactPublicHistory }
-);
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(tag = "kind", rename_all = "kebab-case"))]
+pub enum HistoryRewriteAction {
+    RedactHistory { to: ViewId },
+}
 
-fn default_private_view() -> ViewId {
-    ViewId::private()
+impl From<DomainHistoryRewriteAction> for HistoryRewriteAction {
+    fn from(value: DomainHistoryRewriteAction) -> Self {
+        match value {
+            DomainHistoryRewriteAction::RedactHistory { to } => {
+                Self::RedactHistory { to: to.into() }
+            }
+        }
+    }
+}
+
+impl From<HistoryRewriteAction> for DomainHistoryRewriteAction {
+    fn from(value: HistoryRewriteAction) -> Self {
+        match value {
+            HistoryRewriteAction::RedactHistory { to } => Self::RedactHistory { to: to.into() },
+        }
+    }
 }
 
 impl From<domain::RepoConfig> for RepoConfig {
@@ -177,14 +193,17 @@ mod tests {
 
     #[test]
     fn runtime_wire_config_is_json_identical_to_domain_config() {
-        let mut domain = domain::RepoConfig::with_default_view(domain_views::ViewId::private());
+        let views = domain_views::Views::builtin();
+        let mut domain = domain::RepoConfig::with_default_view(views.full().clone());
         domain.files.rules.push(domain::RepoConfigFileRule {
             path: "/README.md".to_string(),
-            view: domain_views::ViewId::public(),
+            view: views.anyone().unwrap().clone(),
         });
         domain.history.rewrites.push(domain::HistoryRewriteRequest {
             path: "/secrets/**".to_string(),
-            action: domain::HistoryRewriteAction::RedactPublicHistory,
+            action: domain::HistoryRewriteAction::RedactHistory {
+                to: views.full().clone(),
+            },
         });
         let domain_json = serde_json::to_value(&domain).unwrap();
         let wire = RepoConfig::from(domain.clone());
@@ -198,7 +217,9 @@ mod tests {
         after.push(domain_views::ViewDefinition {
             id: domain_views::ViewId::parse("agent").unwrap(),
             name: "Agent".to_string(),
-            includes: domain_views::ViewIncludes::Some([domain_views::ViewId::public()].into()),
+            includes: domain_views::ViewIncludes::Some(
+                [domain_views::ViewId::parse("public").unwrap()].into(),
+            ),
             readers: domain_views::ViewReaders::Assigned,
         });
         let transition = domain_views::ViewsTransition {

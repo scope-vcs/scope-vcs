@@ -14,6 +14,7 @@ pub(crate) struct Model {
     pub author_user_id: Option<String>,
     pub author_role: String,
     pub audience: String,
+    pub is_open_audience: bool,
     pub base_kind: Option<String>,
     pub review_base_oid: Option<String>,
     pub parent_request_id: Option<String>,
@@ -244,7 +245,17 @@ impl AskColumns {
 }
 
 impl Model {
-    pub(crate) fn from_domain(request: &Request) -> Result<Self, PostgresError> {
+    pub(crate) fn from_domain(
+        request: &Request,
+        views: &scope_domain::views::Views,
+    ) -> Result<Self, PostgresError> {
+        Ok(Self {
+            is_open_audience: views.is_anyone(&request.view),
+            ..Self::saved_columns(request)?
+        })
+    }
+
+    pub(crate) fn saved_columns(request: &Request) -> Result<Self, PostgresError> {
         request.validate_facts()?;
         let change = ChangeColumns::from_domain(request.change.as_ref())?;
         let ask = AskColumns::from_domain(request.ask.as_ref())?;
@@ -255,6 +266,7 @@ impl Model {
             author_user_id: request.author_user_id.clone(),
             author_role: encode_enum(request.author_role)?,
             audience: request.view.as_str().to_string(),
+            is_open_audience: false,
             base_kind: change.base_kind,
             review_base_oid: change.review_base_oid,
             parent_request_id: change.parent_request_id,

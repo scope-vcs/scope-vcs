@@ -34,13 +34,15 @@ before(async () => {
 })
 
 afterEach(async (t) => {
-  if (t.passed) return
-  const failures = join('.tmp/journey', t.name.replace(/\W+/g, '-'))
-  await mkdir(failures, { recursive: true })
-  for (const [role, { page }] of Object.entries(web)) {
-    await page.screenshot({ path: join(failures, `${role}.png`), fullPage: true })
-    await writeFile(join(failures, `${role}.aria.yml`), `${page.url()}\n${await page.locator('body').ariaSnapshot()}`)
+  if (!t.passed) {
+    const failures = join('.tmp/journey', t.name.replace(/\W+/g, '-'))
+    await mkdir(failures, { recursive: true })
+    for (const [role, { page }] of Object.entries(web)) {
+      await page.screenshot({ path: join(failures, `${role}.png`), fullPage: true })
+      await writeFile(join(failures, `${role}.aria.yml`), `${page.url()}\n${await page.locator('body').ariaSnapshot()}`)
+    }
   }
+  await web.maintainer?.page.setViewportSize({ width: 1280, height: 900 })
 })
 
 after(async () => {
@@ -284,8 +286,8 @@ test('the sign-in form signs a collaborator in with a Clerk test code', async ()
 test('review controls and completion states fit a narrow screen', async () => {
   const { id } = await submitRequest(`journey-narrow-${runId}`, `journey-narrow-${runId}.txt`, 'narrow\n')
   const viewport = { width: 390, height: 844 }
-  const context = await browser.newContext({ storageState: await web.maintainer.context.storageState(), viewport })
-  const page = await context.newPage()
+  const { page } = web.maintainer
+  await page.setViewportSize(viewport)
   await openRequest(page, id)
   const merge = page.getByRole('button', { name: 'Merge', exact: true })
   await merge.waitFor()
@@ -300,5 +302,4 @@ test('review controls and completion states fit a narrow screen', async () => {
     await waitForLifecycleBadge(page, label)
     await assertNoHorizontalOverflow(page)
   }
-  await context.close()
 })

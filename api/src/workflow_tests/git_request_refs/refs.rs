@@ -128,7 +128,7 @@ async fn public_request_receive_pack_requires_current_repo_read() {
         .metadata
         .repositories()
         .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.policy = Policy::new(ViewId::private());
+            repo.policy = Policy::new(ViewId::parse("private").unwrap());
             repo.graph.commits.clear();
             repo.bump_content_version();
         })
@@ -154,7 +154,7 @@ async fn request_ref_completion_cannot_cross_repository_recreation() {
         ReceivePackAccess::RequestContributor {
             author_id: public_user_id(),
             incarnation: test_repo_incarnation(),
-            view: scope_domain::views::ViewId::public(),
+            view: scope_domain::views::ViewId::parse("public").unwrap(),
         },
         git_receive_use_case::RequestRefSeeding::Pushed(&[REQUEST_REF.to_string()]),
     )
@@ -370,14 +370,20 @@ async fn draft_push_records_revision_activity_without_touching_main() {
         .repositories()
         .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
             repo.policy
-                .add_rule(LabelRule::private(private_path.clone()))
+                .add_rule(
+                    LabelRule {
+                        path: private_path.clone(),
+                        view: scope_domain::views::ViewId::parse("private").unwrap(),
+                    },
+                    &scope_domain::views::Views::builtin(),
+                )
                 .unwrap();
             repo.repo_config
                 .files
                 .rules
                 .push(scope_domain::repo_config::RepoConfigFileRule {
                     path: private_path.as_str().to_string(),
-                    view: ViewId::private(),
+                    view: ViewId::parse("private").unwrap(),
                 });
             repo.bump_content_version();
         })
@@ -664,7 +670,7 @@ async fn restricted_view_push_staging_borrows_no_objects() {
             .await
             .unwrap()
             .repo_config
-            .object_generation(),
+            .object_generation_for_view(&scope_domain::views::ViewId::parse("private").unwrap()),
         &public_user_id(),
     )
     .unwrap();
@@ -675,7 +681,7 @@ async fn restricted_view_push_staging_borrows_no_objects() {
         ReceivePackAccess::RequestContributor {
             author_id: public_user_id(),
             incarnation: test_repo_incarnation(),
-            view: ViewId::public(),
+            view: ViewId::parse("public").unwrap(),
         },
         git_receive_use_case::RequestRefSeeding::Pushed(&[REQUEST_REF.to_string()]),
     )

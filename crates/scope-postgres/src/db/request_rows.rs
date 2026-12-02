@@ -1,12 +1,12 @@
 use super::entities;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait,
-    QueryFilter, QueryOrder, QuerySelect, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, IntoActiveModel,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement, sea_query::Expr,
 };
 use {
     crate::error::PostgresError,
     scope_domain::requests::{Request, RequestActorRole, RequestEvent},
-    scope_domain::views::ViewId,
+    scope_domain::views::{ViewId, Views},
     std::collections::BTreeMap,
 };
 
@@ -207,14 +207,41 @@ where
         .transpose()
 }
 
-pub(super) async fn insert_request_row<C>(conn: &C, request: &Request) -> Result<(), PostgresError>
+pub(super) async fn insert_request_row<C>(
+    conn: &C,
+    request: &Request,
+    views: &Views,
+) -> Result<(), PostgresError>
 where
     C: ConnectionTrait,
 {
-    entities::request::Model::from_domain(request)?
+    entities::request::Model::from_domain(request, views)?
         .into_active_model()
         .insert(conn)
         .await?;
+    Ok(())
+}
+
+pub(super) async fn sync_open_audience<C>(
+    conn: &C,
+    repo_id: &str,
+    views: &Views,
+) -> Result<(), PostgresError>
+where
+    C: ConnectionTrait,
+{
+    conn.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "UPDATE scope_requests
+         SET is_open_audience = audience IS NOT DISTINCT FROM $2
+         WHERE repo_id = $1
+           AND is_open_audience IS DISTINCT FROM (audience IS NOT DISTINCT FROM $2)",
+        [
+            repo_id.into(),
+            views.anyone().map(|view| view.as_str().to_string()).into(),
+        ],
+    ))
+    .await?;
     Ok(())
 }
 
@@ -240,7 +267,7 @@ pub(super) async fn save_request_row<C>(conn: &C, request: &Request) -> Result<(
 where
     C: ConnectionTrait,
 {
-    let row = entities::request::Model::from_domain(request)?;
+    let row = entities::request::Model::saved_columns(request)?;
     let result = entities::request::Entity::update_many()
         .filter(entities::request::Column::Id.eq(row.id))
         .col_expr(entities::request::Column::Name, Expr::value(row.name))

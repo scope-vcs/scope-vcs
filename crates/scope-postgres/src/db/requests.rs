@@ -17,6 +17,7 @@ use super::{
 use sea_orm::{EntityTrait, QuerySelect, TransactionTrait};
 use {
     crate::error::PostgresError,
+    scope_domain::repository::git::{GitPoolPackOwner, RequestPackScope},
     scope_domain::requests::{
         RecordRequestRevisionInput, RecordWorkingRequestUploadInput, Request,
         RequestAutoMergeStopReason, RequestEvent, RequestRevisionMutation, StartRequestFacts,
@@ -142,7 +143,7 @@ impl RequestStore {
             )?
             .request;
         }
-        insert_request_row(&tx, &mutation.request).await?;
+        insert_request_row(&tx, &mutation.request, &repo.views).await?;
         insert_request_event_row(&tx, &mutation.event).await?;
         super::request_links::link_started_request(
             &tx,
@@ -282,7 +283,7 @@ impl RequestStore {
             .ok_or_else(|| PostgresError::not_found("request not found"))?;
         let repo = repo_by_id(&tx, &request.repo_id, &input.actor_user_id).await?;
         if let Some(pushed) = &pushed {
-            ensure_object_generation(&tx, &request.repo_id, &pushed.object_generation).await?;
+            ensure_object_generation(&tx, &request.repo_id, pushed).await?;
         }
         let request =
             super::request_stack::lock_graph(&tx, &request, input.new_base.as_ref()).await?;
@@ -401,7 +402,7 @@ pub struct PushedRevisionObjects {
 pub(super) async fn ensure_object_generation<C: sea_orm::ConnectionTrait>(
     tx: &C,
     repo_id: &str,
-    expected: &str,
+    objects: &PushedRevisionObjects,
 ) -> Result<(), PostgresError> {
     let config = super::entities::repository::Entity::find_by_id(repo_id)
         .select_only()
@@ -412,7 +413,18 @@ pub(super) async fn ensure_object_generation<C: sea_orm::ConnectionTrait>(
         .ok_or_else(|| PostgresError::not_found("repo not found"))?;
     let config: scope_domain::repo_config::RepoConfig =
         serde_json::from_value(config).map_err(PostgresError::internal)?;
-    if config.object_generation() == expected {
+    let view = match &objects.pool_pack.owner {
+        GitPoolPackOwner::Request {
+            scope: RequestPackScope::View(view),
+            ..
+        } => view,
+        GitPoolPackOwner::Request {
+            scope: RequestPackScope::Full,
+            ..
+        }
+        | GitPoolPackOwner::Main { .. } => config.views.full(),
+    };
+    if config.object_generation_for_view(view) == objects.object_generation {
         Ok(())
     } else {
         Err(PostgresError::conflict(

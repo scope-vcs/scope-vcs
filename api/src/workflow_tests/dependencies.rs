@@ -23,10 +23,10 @@ async fn dependency_fixture() -> AppState {
     run_git(Some(&source), &["add", "."], "stage dependency fixture").unwrap();
     commit_all(&source, "add dependency fixture");
     let bare = clone_test_repo(&source, "dependency-report-access-bare", true);
-    let mut config = repo_config(ViewId::public());
+    let mut config = repo_config(ViewId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
         path: "/internal/**".to_string(),
-        view: ViewId::private(),
+        view: ViewId::parse("private").unwrap(),
     });
     apply_first_push_from_staging_repo(&state, &bare, config).await;
     state
@@ -79,7 +79,9 @@ async fn dependency_report_is_persisted_and_maintainer_only() {
             repo.collaboration.members.push(test_repository_member(
                 TEST_REPO_ID,
                 &member_id,
-                RepositoryMemberPermissions::default(),
+                RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                ),
             ));
         })
         .await

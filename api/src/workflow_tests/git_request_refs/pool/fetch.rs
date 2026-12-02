@@ -69,7 +69,7 @@ async fn cold_fetch_advertises_and_installs_only_active_request_heads() {
     let folder = fetch_folder_for(
         &replica,
         &authorization_headers(bearer_header()),
-        &ViewId::private(),
+        &ViewId::parse("private").unwrap(),
         &GitFetchAsk::Advertisement,
     )
     .await;
@@ -267,7 +267,7 @@ async fn an_unpushed_child_of_a_closed_parent_keeps_its_ref_without_the_parents(
     let reader = scope_postgres::db::GitFetchReader {
         repo_id: &parent.repo_id,
         visibility_fingerprint: "shared-head",
-        view: &ViewId::private(),
+        view: &ViewId::parse("private").unwrap(),
         user_id: None,
     };
     let repositories = state.metadata.repositories();
@@ -305,7 +305,7 @@ async fn an_unpushed_child_of_a_closed_parent_keeps_its_ref_without_the_parents(
     let folder = fetch_folder_for(
         &replica,
         &authorization_headers(bearer_header()),
-        &ViewId::private(),
+        &ViewId::parse("private").unwrap(),
         &GitFetchAsk::Advertisement,
     )
     .await;
@@ -328,7 +328,7 @@ async fn a_cached_copy_whose_head_names_an_unborn_branch_still_advertises_main()
         super::super::super::push_intent_completion::published_git_fixture("fetch-unborn-head")
             .await;
     let headers = authorization_headers(bearer_header());
-    drop(fetch_folder(&state, &headers, &ViewId::private()).await);
+    drop(fetch_folder(&state, &headers, &ViewId::parse("private").unwrap()).await);
     let canonical = state
         .repository_engine
         .repository_path(&test_repo_incarnation());
@@ -339,7 +339,7 @@ async fn a_cached_copy_whose_head_names_an_unborn_branch_still_advertises_main()
     )
     .unwrap();
 
-    let folder = fetch_folder(&state, &headers, &ViewId::private()).await;
+    let folder = fetch_folder(&state, &headers, &ViewId::parse("private").unwrap()).await;
 
     assert_eq!(ref_head(&folder, "refs/heads/main"), head);
 }
@@ -383,7 +383,9 @@ async fn a_listing_prepares_no_pushed_request_and_a_transfer_only_the_wanted_one
         let replica = replica.clone();
         let headers = headers.clone();
         async move {
-            let folder = fetch_folder_for(&replica, &headers, &ViewId::private(), &ask).await;
+            let folder =
+                fetch_folder_for(&replica, &headers, &ViewId::parse("private").unwrap(), &ask)
+                    .await;
             let refs = git_stdout_text(
                 &folder,
                 &["for-each-ref", "--format=%(refname)", "refs/heads"],

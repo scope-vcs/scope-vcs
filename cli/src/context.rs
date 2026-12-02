@@ -5,6 +5,7 @@ use crate::{
     request::REQUEST_REMOTE_KEY,
 };
 use anyhow::Context;
+use scope_domain::views::Views;
 use std::{env, path::PathBuf, process::Command};
 
 pub fn explicit_repository() -> Option<&'static str> {
@@ -86,7 +87,7 @@ pub fn resolve_repository(
         api_url,
         explicit_remote,
         explicit_repository(),
-        false,
+        None,
     )
 }
 
@@ -94,7 +95,7 @@ pub(crate) fn select_scope_remote(
     checkout: &GitSnapshot,
     api_url: &str,
     explicit_remote: Option<&str>,
-    push: bool,
+    push: Option<&Views>,
 ) -> anyhow::Result<ScopeRemote> {
     let target = resolve(
         Some(checkout),
@@ -117,9 +118,10 @@ fn resolve(
     api_url: &str,
     explicit_remote: Option<&str>,
     explicit_repo: Option<&str>,
-    push: bool,
+    push_views: Option<&Views>,
 ) -> anyhow::Result<ScopeRemote> {
     validate_api_url(api_url)?;
+    let push = push_views.is_some();
     let selected = explicit_repo
         .map(crate::clone::parse_repo_spec)
         .transpose()?;
@@ -235,7 +237,7 @@ fn resolve(
     }
     candidates.sort_by_key(|target| {
         (
-            push && !target.view.is_private(),
+            push_views.is_some_and(|views| !views.is_full(&target.view)),
             match target.remote.as_str() {
                 DEFAULT_SCOPE_REMOTE => 0,
                 "origin" => 1,
@@ -250,7 +252,7 @@ fn target_for_repository(api_url: &str, owner: &str, repo: &str) -> anyhow::Resu
     let mut origin = reqwest::Url::parse(api_url)?;
     origin.set_path("");
     let url = origin.join(&scope_api_contract::routes::git_repo(
-        scope_domain::views::ViewId::PRIVATE,
+        Views::builtin().full().as_str(),
         owner,
         repo,
     ))?;
@@ -321,7 +323,7 @@ mod tests {
             "origin",
             "https://scope.example/git/private/owner/two",
         ]);
-        for push in [false, true] {
+        for push in [None, Some(&Views::builtin())] {
             let error = resolve(
                 Some(&snapshot(&repo)),
                 "https://scope.example",
@@ -355,7 +357,7 @@ mod tests {
             "https://api.scope.example",
             None,
             None,
-            false,
+            None,
         )
         .unwrap_err()
         .to_string();
@@ -386,7 +388,7 @@ mod tests {
                 "https://scope.example",
                 None,
                 None,
-                false
+                None
             )
             .unwrap()
             .repo,
@@ -398,7 +400,7 @@ mod tests {
                 "https://scope.example",
                 None,
                 Some("owner/one"),
-                false
+                None
             )
             .unwrap()
             .repo,
@@ -410,7 +412,7 @@ mod tests {
                 "https://scope.example",
                 Some("origin"),
                 Some("owner/one"),
-                false
+                None
             )
             .is_err()
         );
@@ -423,7 +425,7 @@ mod tests {
             "https://api.scope.example",
             None,
             Some("owner/repo"),
-            false,
+            None,
         )
         .unwrap();
         assert_eq!(target.owner, "owner");
@@ -434,7 +436,7 @@ mod tests {
                 "https://api.scope.example",
                 Some("scope"),
                 Some("owner/repo"),
-                false
+                None
             )
             .is_err()
         );
@@ -457,7 +459,7 @@ mod tests {
                 "https://api.production.example",
                 None,
                 None,
-                false
+                None
             )
             .is_err()
         );
@@ -467,7 +469,7 @@ mod tests {
                 "https://api.staging.example",
                 None,
                 None,
-                false
+                None
             )
             .is_ok()
         );

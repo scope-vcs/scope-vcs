@@ -30,7 +30,7 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
     let api_url = api_url()?;
     let snapshot = GitSnapshot::read(&repo)?;
     let configured =
-        crate::context::select_scope_remote(&snapshot, &api_url, explicit_remote, false)?;
+        crate::context::select_scope_remote(&snapshot, &api_url, explicit_remote, None)?;
     let remote = configured.remote.clone();
     let client = http_client()?;
     let session = session_from_cache_or_browser(&client, &api_url)?;

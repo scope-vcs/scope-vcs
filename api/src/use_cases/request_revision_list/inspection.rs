@@ -167,7 +167,7 @@ fn inspect_request_commit_with_identity(
     Ok(InspectedRequestCommit {
         commit: Some(RequestRevisionCommitResponse {
             oid: commit_oid.to_string(),
-            parent_oids: if &access.view == views.full() {
+            parent_oids: if access.reads_full_view(views) {
                 identity.parent_oids
             } else {
                 Vec::new()
@@ -213,7 +213,7 @@ pub(super) fn inspect_request_commits_identity_only(
             Ok(InspectedRequestCommit {
                 commit: Some(RequestRevisionCommitResponse {
                     oid: commit_oid.clone(),
-                    parent_oids: if &access.view == views.full() {
+                    parent_oids: if access.reads_full_view(views) {
                         identity.parent_oids
                     } else {
                         Vec::new()
@@ -259,6 +259,7 @@ fn request_commit_change_summaries(
     let expected = commit_oids.iter().cloned().collect::<BTreeSet<_>>();
     let policy = policy.clone();
     let views = views.clone();
+    let reader_view = access.required_reader_view()?.clone();
     let mut input = commit_oids.join("\n").into_bytes();
     input.push(b'\n');
     stream_request_diff(
@@ -278,7 +279,7 @@ fn request_commit_change_summaries(
         Some(input),
         "reading bounded request commit identities",
         move |reader| {
-            parse_request_commit_change_summaries(reader, &policy, &views, &access.view, &expected)
+            parse_request_commit_change_summaries(reader, &policy, &views, &reader_view, &expected)
         },
     )
 }
@@ -558,18 +559,24 @@ mod tests {
             ],
             None,
         );
-        let mut policy = Policy::new(ViewId::public());
+        let mut policy = Policy::new(ViewId::parse("public").unwrap());
         policy
-            .add_rule(LabelRule::private(ScopePath::parse("/hidden.txt").unwrap()))
+            .add_rule(
+                LabelRule {
+                    path: ScopePath::parse("/hidden.txt").unwrap(),
+                    view: scope_domain::views::ViewId::parse("private").unwrap(),
+                },
+                &scope_domain::views::Views::builtin(),
+            )
             .unwrap();
         for full_view in [false, true] {
             let access = RepositoryAccess {
-                view: if full_view {
-                    ViewId::private()
+                view: Some(if full_view {
+                    ViewId::parse("private").unwrap()
                 } else {
-                    ViewId::public()
-                },
-                ..RepositoryAccess::public()
+                    ViewId::parse("public").unwrap()
+                }),
+                ..RepositoryAccess::anonymous(&scope_domain::views::Views::builtin())
             };
             let inspected =
                 inspect_request_commit(repo, &policy, &Views::builtin(), access, &merge).unwrap();
@@ -589,7 +596,7 @@ mod tests {
             repo,
             &policy,
             &Views::builtin(),
-            RepositoryAccess::public(),
+            RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
             &base,
         )
         .unwrap()

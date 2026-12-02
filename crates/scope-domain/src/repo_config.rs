@@ -11,7 +11,7 @@ use thiserror::Error;
 use unicase::UniCase;
 
 pub const REPO_CONFIG_KIND: &str = "scope.repo-config";
-pub const REPO_CONFIG_VERSION: u64 = 3;
+pub const REPO_CONFIG_VERSION: u64 = 4;
 
 #[derive(Debug, Error)]
 pub enum RepoConfigError {
@@ -44,11 +44,23 @@ pub struct RepoConfig {
 }
 
 impl RepoConfig {
-    pub fn object_generation(&self) -> String {
-        #[expect(clippy::expect_used)]
-        let visibility = serde_json::to_vec(&(&self.views, &self.history))
-            .expect("repository views and history serialize to JSON");
-        hex::encode(&Sha256::digest(visibility)[..16])
+    pub fn object_generation_for_view(&self, view: &ViewId) -> String {
+        let mut digest = Sha256::new();
+        for label in self.views.labels(view) {
+            digest.update(label.as_str());
+            digest.update([0]);
+        }
+        digest.update([1]);
+        if !self.views.is_full(view) {
+            for rewrite in &self.history.rewrites {
+                let HistoryRewriteAction::RedactHistory { to } = &rewrite.action;
+                digest.update(rewrite.path.as_str());
+                digest.update([0]);
+                digest.update(to.as_str());
+                digest.update([0]);
+            }
+        }
+        hex::encode(&digest.finalize()[..16])
     }
 
     pub fn with_default_view(default: ViewId) -> Self {
@@ -77,7 +89,9 @@ impl RepoConfig {
         if self.version != REPO_CONFIG_VERSION {
             return Err(RepoConfigError::InvalidVersion);
         }
-        Views::new(self.views.iter().cloned().collect()).map_err(RepoConfigError::InvalidViews)?;
+        self.views
+            .validate_acyclic()
+            .map_err(RepoConfigError::InvalidViews)?;
         if self.views.get(&self.files.default).is_none() {
             return Err(RepoConfigError::UnknownView(self.files.default.clone()));
         }
@@ -91,6 +105,10 @@ impl RepoConfig {
             }
         }
         for rewrite in &self.history.rewrites {
+            let HistoryRewriteAction::RedactHistory { to } = &rewrite.action;
+            if self.views.get(to).is_none() {
+                return Err(RepoConfigError::UnknownView(to.clone()));
+            }
             validate_config_pattern(&rewrite.path)?;
             if is_repo_control_pattern(&rewrite.path) {
                 return Err(RepoConfigError::ReservedControlPath(rewrite.path.clone()));
@@ -129,7 +147,13 @@ impl RepoConfig {
         skipped_rule: Option<usize>,
     ) -> (ViewId, Option<&'a RepoConfigFileRule>) {
         if is_repo_rules_path(path) {
-            return (ViewId::public(), None);
+            return (
+                self.views
+                    .anyone()
+                    .unwrap_or_else(|| self.views.full())
+                    .clone(),
+                None,
+            );
         }
         if is_private_control_path(path) {
             return (self.views.full().clone(), None);
@@ -154,7 +178,9 @@ impl RepoConfig {
         let mut cross_spelling_matches = Vec::new();
         let mut selected_view = exact_view.clone();
         for rule in &active_rules {
-            if rule.view.is_public() || exact_pattern_matches_path(&rule.path, path.as_str()) {
+            if self.views.narrows(&exact_view, &rule.view)
+                || exact_pattern_matches_path(&rule.path, path.as_str())
+            {
                 continue;
             }
             let Some(specificity) =
@@ -165,7 +191,7 @@ impl RepoConfig {
             if specificity <= exact_specificity {
                 continue;
             }
-            selected_view = narrow_view(&self.views, &selected_view, &rule.view);
+            selected_view = self.views.narrow_view(&selected_view, &rule.view);
             cross_spelling_matches.push((specificity, *rule));
         }
 
@@ -211,7 +237,6 @@ impl RepoConfig {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoConfigFiles {
-    #[serde(default = "default_private_view")]
     pub default: ViewId,
     #[serde(default)]
     pub rules: Vec<RepoConfigFileRule>,
@@ -247,10 +272,35 @@ impl HistoryRewriteRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum HistoryRewriteAction {
-    RedactPublicHistory,
+    RedactHistory { to: ViewId },
+}
+
+impl HistoryRewriteAction {
+    pub fn redacted_label(&self, historical: &Views, current: &Views, label: &ViewId) -> ViewId {
+        let Self::RedactHistory { to } = self;
+        let readers = |target: &ViewId| {
+            historical
+                .iter()
+                .map(|definition| &definition.id)
+                .filter(|view| historical.may_read(view, target))
+                .collect::<Vec<_>>()
+        };
+        let permitted = |view: &ViewId| current.may_read(view, to);
+        if readers(label).into_iter().all(permitted) {
+            label.clone()
+        } else if historical.get(to).is_some()
+            && readers(to)
+                .into_iter()
+                .all(|view| historical.may_read(view, label) && permitted(view))
+        {
+            to.clone()
+        } else {
+            historical.full().clone()
+        }
+    }
 }
 
 pub fn validate_config_path(path: &str) -> Result<ScopePath, RepoConfigError> {
@@ -343,31 +393,8 @@ fn caseless_normalized(value: &str) -> Cow<'_, str> {
     Cow::Owned(decomposing.normalize_iter(folded.chars()).collect())
 }
 
-fn narrow_view(views: &Views, left: &ViewId, right: &ViewId) -> ViewId {
-    if left == right {
-        return left.clone();
-    }
-    let right_narrows_left = readers_include(views, right, left);
-    let left_narrows_right = readers_include(views, left, right);
-    match (right_narrows_left, left_narrows_right) {
-        (true, false) => right.clone(),
-        (false, true) => left.clone(),
-        (true, true) | (false, false) => views.full().clone(),
-    }
-}
-
-fn readers_include(views: &Views, subset_label: &ViewId, superset_label: &ViewId) -> bool {
-    views.iter().all(|view| {
-        !views.may_read(&view.id, subset_label) || views.may_read(&view.id, superset_label)
-    })
-}
-
 pub(crate) fn pattern_base_path(pattern: &str) -> &str {
     pattern.strip_suffix("/**").unwrap_or(pattern)
-}
-
-fn default_private_view() -> ViewId {
-    ViewId::private()
 }
 
 #[cfg(test)]

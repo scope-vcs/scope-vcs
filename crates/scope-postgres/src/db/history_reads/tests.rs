@@ -27,12 +27,12 @@ fn history_view(
 
 fn fixture(commits: usize) -> (MetadataStore, Repository) {
     let owner = fixtures::user("history_owner", "owner");
-    let mut repo = fixtures::repository(&owner, "history", ViewId::public());
+    let mut repo = fixtures::repository(&owner, "history", ViewId::parse("public").unwrap());
     for index in 0..commits {
         let label = if index % 2 == 0 {
-            ViewId::public()
+            ViewId::parse("public").unwrap()
         } else {
-            ViewId::private()
+            ViewId::parse("private").unwrap()
         };
         repo.graph.commits.push(fixtures::canonical_commit(
             &owner.id,
@@ -66,14 +66,14 @@ async fn history_pages_match_domain_projection_and_do_not_read_history_when_warm
     let expected_private = history_view(
         &hydrated.graph,
         &hydrated.visibility_change_sets,
-        ViewId::private(),
+        ViewId::parse("private").unwrap(),
     );
     let first = store
         .repositories()
         .repository_history_page(RepositoryHistoryQuery {
             incarnation: &repo.incarnation(),
             change_version: repo.record.change_version,
-            view: &ViewId::private(),
+            view: &ViewId::parse("private").unwrap(),
             feed: HistoryFeed::All,
             before: None,
             entry_source_id: None,
@@ -98,7 +98,7 @@ async fn history_pages_match_domain_projection_and_do_not_read_history_when_warm
             .repository_history_page(RepositoryHistoryQuery {
                 incarnation: &repo.incarnation(),
                 change_version: repo.record.change_version,
-                view: &ViewId::private(),
+                view: &ViewId::parse("private").unwrap(),
                 feed: HistoryFeed::All,
                 before: first.next_boundary.as_ref(),
                 entry_source_id: None,
@@ -120,13 +120,17 @@ async fn history_pages_match_domain_projection_and_do_not_read_history_when_warm
     .expect("public access must reuse current projection facts")
     .unwrap()
     .unwrap();
-    let expected_public = history_view(&repo.graph, &repo.visibility_change_sets, ViewId::public());
+    let expected_public = history_view(
+        &repo.graph,
+        &repo.visibility_change_sets,
+        ViewId::parse("public").unwrap(),
+    );
     let public = store
         .repositories()
         .repository_history_page(RepositoryHistoryQuery {
             incarnation: &public_access.incarnation(),
             change_version: public_access.record.change_version,
-            view: &public_access.access.view,
+            view: public_access.access.reader_view().unwrap(),
             feed: HistoryFeed::All,
             before: None,
             entry_source_id: None,
@@ -145,7 +149,7 @@ async fn history_pages_match_domain_projection_and_do_not_read_history_when_warm
         .repository_history_page(RepositoryHistoryQuery {
             incarnation: &repo.incarnation(),
             change_version: repo.record.change_version,
-            view: &ViewId::public(),
+            view: &ViewId::parse("public").unwrap(),
             feed: HistoryFeed::All,
             before: None,
             entry_source_id: Some(&public.view.entries[10].source_id),
@@ -171,8 +175,8 @@ async fn actions_group_repeated_projection_sources_and_page_by_exact_position() 
             "history_owner".into(),
             vec![VisibilityChange {
                 path: repo.graph.commits[0].changes[0].path.clone(),
-                old_label: ViewId::public(),
-                new_label: ViewId::private(),
+                old_label: ViewId::parse("public").unwrap(),
+                new_label: ViewId::parse("private").unwrap(),
                 current_content: repo.graph.commits[0].changes[0].new_content.clone(),
             }],
             None,
@@ -180,7 +184,11 @@ async fn actions_group_repeated_projection_sources_and_page_by_exact_position() 
         .unwrap(),
     );
     repo.bump_content_version();
-    let expected = history_view(&repo.graph, &repo.visibility_change_sets, ViewId::public());
+    let expected = history_view(
+        &repo.graph,
+        &repo.visibility_change_sets,
+        ViewId::parse("public").unwrap(),
+    );
     assert_eq!(
         expected
             .entries
@@ -201,7 +209,7 @@ async fn actions_group_repeated_projection_sources_and_page_by_exact_position() 
             store.db.as_ref(),
             &repo.record.id,
             repo.record.content_version,
-            &ViewId::public(),
+            &ViewId::parse("public").unwrap(),
         )
         .await
         .unwrap()
@@ -221,7 +229,7 @@ async fn actions_group_repeated_projection_sources_and_page_by_exact_position() 
             .repository_history_page(RepositoryHistoryQuery {
                 incarnation: &repo.incarnation(),
                 change_version: repo.record.change_version,
-                view: &ViewId::public(),
+                view: &ViewId::parse("public").unwrap(),
                 feed: HistoryFeed::All,
                 before: before.as_ref(),
                 entry_source_id: None,
@@ -249,7 +257,7 @@ async fn actions_group_repeated_projection_sources_and_page_by_exact_position() 
         .repository_history_page(RepositoryHistoryQuery {
             incarnation: &repo.incarnation(),
             change_version: repo.record.change_version,
-            view: &ViewId::public(),
+            view: &ViewId::parse("public").unwrap(),
             feed: HistoryFeed::All,
             before: None,
             entry_source_id: Some("logical_4"),
@@ -276,7 +284,7 @@ async fn actions_group_repeated_projection_sources_and_page_by_exact_position() 
         .repository_history_page(RepositoryHistoryQuery {
             incarnation: &repo.incarnation(),
             change_version: repo.record.change_version,
-            view: &ViewId::public(),
+            view: &ViewId::parse("public").unwrap(),
             feed: HistoryFeed::All,
             before: first_boundary.as_ref(),
             entry_source_id: None,
@@ -298,7 +306,7 @@ async fn history_reads_reject_changed_frontiers_and_deleted_boundaries() {
     let (store, repo) = fixture(4);
     store
         .repositories()
-        .ensure_live_projection_read_models(&repo.incarnation(), &ViewId::private())
+        .ensure_live_projection_read_models(&repo.incarnation(), &ViewId::parse("private").unwrap())
         .await
         .unwrap();
     store
@@ -308,7 +316,7 @@ async fn history_reads_reject_changed_frontiers_and_deleted_boundaries() {
         .unwrap();
     store
         .repositories()
-        .ensure_live_projection_read_models(&repo.incarnation(), &ViewId::private())
+        .ensure_live_projection_read_models(&repo.incarnation(), &ViewId::parse("private").unwrap())
         .await
         .unwrap();
     assert!(
@@ -316,7 +324,7 @@ async fn history_reads_reject_changed_frontiers_and_deleted_boundaries() {
             store.db.as_ref(),
             &repo.record.id,
             repo.record.content_version,
-            &ViewId::private()
+            &ViewId::parse("private").unwrap()
         )
         .await
         .unwrap()
@@ -327,12 +335,16 @@ async fn history_reads_reject_changed_frontiers_and_deleted_boundaries() {
         .repository_history_page(RepositoryHistoryQuery {
             incarnation: &repo.incarnation(),
             change_version: repo.record.change_version,
-            view: &ViewId::private(),
+            view: &ViewId::parse("private").unwrap(),
             feed: HistoryFeed::All,
             before: Some(&RepositoryHistoryBoundary {
                 generation: HistoryFeed::All.generation(
-                    &history_view(&repo.graph, &repo.visibility_change_sets, ViewId::private())
-                        .generation,
+                    &history_view(
+                        &repo.graph,
+                        &repo.visibility_change_sets,
+                        ViewId::parse("private").unwrap(),
+                    )
+                    .generation,
                     &repo.record.id,
                     "private",
                 ),
@@ -370,7 +382,7 @@ async fn history_reads_reject_changed_frontiers_and_deleted_boundaries() {
             .repository_history_page(RepositoryHistoryQuery {
                 incarnation: &repo.incarnation(),
                 change_version: repo.record.change_version,
-                view: &ViewId::private(),
+                view: &ViewId::parse("private").unwrap(),
                 feed: HistoryFeed::All,
                 before: None,
                 entry_source_id: None,
@@ -411,9 +423,15 @@ async fn narrow_access_preserves_membership_lifecycle_and_public_root_capabiliti
     };
     let (store, mut repo) = fixture(4);
     repo.bump_content_version();
-    repo.policy = Policy::new(ViewId::private());
+    repo.policy = Policy::new(ViewId::parse("private").unwrap());
     repo.policy
-        .add_rule(LabelRule::public(ScopePath::parse("/file-0.txt").unwrap()))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse("/file-0.txt").unwrap(),
+                view: scope_domain::views::ViewId::parse("public").unwrap(),
+            },
+            repo.repo_config.views(),
+        )
         .unwrap();
     repo.collaboration.members.push(RepositoryMember {
         repo_id: repo.record.id.clone(),
@@ -421,7 +439,7 @@ async fn narrow_access_preserves_membership_lifecycle_and_public_root_capabiliti
         permissions: RepositoryMemberPermissions {
             can_push: true,
             can_change_file_visibility: false,
-            view: ViewId::private(),
+            view: ViewId::parse("private").unwrap(),
         },
         created_at_unix: 1,
         updated_at_unix: 1,
@@ -429,7 +447,7 @@ async fn narrow_access_preserves_membership_lifecycle_and_public_root_capabiliti
     repo.collaboration.members.push(RepositoryMember {
         user_id: "restricted".into(),
         permissions: RepositoryMemberPermissions {
-            view: ViewId::public(),
+            view: ViewId::parse("public").unwrap(),
             ..repo.collaboration.members[0].permissions.clone()
         },
         ..repo.collaboration.members[0].clone()
@@ -457,7 +475,11 @@ async fn narrow_access_preserves_membership_lifecycle_and_public_root_capabiliti
         .unwrap();
         let expected = user
             .map(|user| repo.access_for_user_id(user))
-            .unwrap_or_else(scope_domain::repository::access::RepositoryAccess::public);
+            .unwrap_or_else(|| {
+                scope_domain::repository::access::RepositoryAccess::anonymous(
+                    repo.repo_config.views(),
+                )
+            });
         assert_eq!(narrow.access, expected);
         let unrestricted = crate::db::test_support::read_budget::assert_round_trips(
             1,
@@ -477,7 +499,7 @@ async fn narrow_access_preserves_membership_lifecycle_and_public_root_capabiliti
                 .repository_history_page(RepositoryHistoryQuery {
                     incarnation: &narrow.incarnation(),
                     change_version: narrow.record.change_version,
-                    view: &narrow.access.view,
+                    view: narrow.access.reader_view().unwrap(),
                     feed: HistoryFeed::All,
                     before: None,
                     entry_source_id: None,
@@ -488,11 +510,21 @@ async fn narrow_access_preserves_membership_lifecycle_and_public_root_capabiliti
                 .unwrap();
             assert_eq!(
                 public.view.entries,
-                history_view(&repo.graph, &repo.visibility_change_sets, ViewId::public()).entries
+                history_view(
+                    &repo.graph,
+                    &repo.visibility_change_sets,
+                    ViewId::parse("public").unwrap()
+                )
+                .entries
             );
             assert_ne!(
                 public.view.entries,
-                history_view(&repo.graph, &repo.visibility_change_sets, ViewId::private()).entries
+                history_view(
+                    &repo.graph,
+                    &repo.visibility_change_sets,
+                    ViewId::parse("private").unwrap()
+                )
+                .entries
             );
         }
     }
@@ -536,7 +568,7 @@ async fn narrow_access_preserves_membership_lifecycle_and_public_root_capabiliti
         scope_domain::projection_views::has_visible_projected_non_control_files(
             &repo,
             repo.repo_config.views(),
-            &ViewId::public()
+            &ViewId::parse("public").unwrap()
         )
     );
     store.db.execute_unprepared("UPDATE scope_repositories SET publication_state='AwaitingFirstPush', change_version=change_version+1 WHERE id='owner/history'").await.unwrap();
@@ -599,9 +631,15 @@ async fn feed_filters_before_limit_and_binds_boundaries() {
     let (store, mut repo) = fixture(55);
     for index in 0..60 {
         let (old_visibility, new_visibility) = if index % 2 == 0 {
-            (ViewId::public(), ViewId::private())
+            (
+                ViewId::parse("public").unwrap(),
+                ViewId::parse("private").unwrap(),
+            )
         } else {
-            (ViewId::private(), ViewId::public())
+            (
+                ViewId::parse("private").unwrap(),
+                ViewId::parse("public").unwrap(),
+            )
         };
         repo.visibility_change_sets.push(
             VisibilityChangeSet::new(
@@ -627,7 +665,7 @@ async fn feed_filters_before_limit_and_binds_boundaries() {
         .await
         .unwrap();
     let incarnation = repo.incarnation();
-    let private_view = ViewId::private();
+    let private_view = ViewId::parse("private").unwrap();
     let query = |feed, before| RepositoryHistoryQuery {
         incarnation: &incarnation,
         change_version: repo.record.change_version,
@@ -712,8 +750,12 @@ async fn feed_filters_before_limit_and_binds_boundaries() {
 #[tokio::test]
 async fn a_push_folds_only_its_own_commits_onto_the_read_models() {
     let (store, mut repo) = fixture(300);
-    let mut pushed =
-        fixtures::canonical_commit("history_owner", 300, "/file-0.txt", ViewId::public());
+    let mut pushed = fixtures::canonical_commit(
+        "history_owner",
+        300,
+        "/file-0.txt",
+        ViewId::parse("public").unwrap(),
+    );
     pushed.occurred_at_unix = Some(1_700_000_001);
     pushed.changes[0].old_content = repo.graph.commits[288].changes[0].new_content.clone();
     repo.graph.commits.push(pushed.clone());
@@ -740,7 +782,10 @@ async fn a_push_folds_only_its_own_commits_onto_the_read_models() {
     .await
     .unwrap();
 
-    for view_key in [ViewId::private(), ViewId::public()] {
+    for view_key in [
+        ViewId::parse("private").unwrap(),
+        ViewId::parse("public").unwrap(),
+    ] {
         let expected = history_view(&repo.graph, &repo.visibility_change_sets, view_key.clone());
         let page = store
             .repositories()
@@ -776,7 +821,7 @@ async fn a_push_folds_only_its_own_commits_onto_the_read_models() {
             .repo_live_files(
                 "owner",
                 "history",
-                (view_key == ViewId::private()).then_some("history_owner"),
+                (view_key == ViewId::parse("private").unwrap()).then_some("history_owner"),
                 None,
             )
             .await
@@ -804,7 +849,7 @@ async fn a_push_folds_only_its_own_commits_onto_the_read_models() {
         );
         assert_eq!(
             files.len(),
-            if view_key == ViewId::private() {
+            if view_key == ViewId::parse("private").unwrap() {
                 32
             } else {
                 16

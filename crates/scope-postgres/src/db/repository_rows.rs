@@ -112,6 +112,10 @@ where
     if row_changed {
         active.update(conn).await?;
     }
+    if before.repo_config.views() != after.repo_config.views() {
+        super::request_rows::sync_open_audience(conn, &after.record.id, after.repo_config.views())
+            .await?;
+    }
 
     save_repository_fact_delta(conn, before, after).await?;
     save_repository_history_delta(

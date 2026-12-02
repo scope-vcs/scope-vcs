@@ -208,7 +208,7 @@ async fn merge_route_persists_git_content_once() {
         &repo.graph,
         &repo.visibility_change_sets,
         repo.repo_config.views(),
-        &ViewId::public(),
+        &ViewId::parse("public").unwrap(),
     );
     let public_repo = projection_bare_repo_for_state(
         &state,
@@ -334,7 +334,7 @@ async fn merge_route_persists_git_content_once() {
             commits,
             ..
         } => {
-            assert_eq!(view, &scope_domain::views::ViewId::public());
+            assert_eq!(view, &scope_domain::views::ViewId::parse("public").unwrap());
             assert_eq!(request_id, REQUEST_ID);
             assert_eq!(request_head_oid, &request_head);
             assert_eq!(
@@ -411,7 +411,7 @@ async fn public_merge_rejects_path_made_private_after_request_push() {
                 .rules
                 .push(scope_domain::repo_config::RepoConfigFileRule {
                     path: private_path.as_str().to_string(),
-                    view: ViewId::private(),
+                    view: ViewId::parse("private").unwrap(),
                 });
             repo.bump_content_version();
         })

@@ -40,7 +40,7 @@ pub(super) async fn install_objects(
     if full {
         let shelf_state = state.clone();
         let incarnation = git.incarnation.clone();
-        let generation = config.object_generation();
+        let generation = config.object_generation_for_view(view);
         let author = user.unwrap_or_default().to_string();
         let repos = blocking::run(move || {
             request_object_repos(&shelf_state, &incarnation, &generation, &author)

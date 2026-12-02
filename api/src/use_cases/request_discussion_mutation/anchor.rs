@@ -96,7 +96,7 @@ pub(super) async fn ensure_target(
                     let policy = crate::use_cases::request_inspection_policy::resolve_commit(
                         &inspection_state,
                         &repo,
-                        &access.view,
+                        access.required_reader_view()?,
                         raw_repo,
                         commit_oid,
                     )?;

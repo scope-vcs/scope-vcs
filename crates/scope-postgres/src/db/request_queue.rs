@@ -220,7 +220,7 @@ async fn load_author_records<C: ConnectionTrait>(
         let standing = standings
             .get(subject.user_id)
             .ok_or_else(|| PostgresError::internal_message("author standing is missing"))?;
-        let author = standing.access(&repository.record, subject.user_id);
+        let author = standing.access(&repository.record, &repository.views, subject.user_id);
         *record = subject.record(&author, standing.totals)?;
     }
     Ok(())
@@ -356,7 +356,10 @@ fn queue_sql(
         request_views,
     );
     QUEUE_SQL
-        .replace("{request_visibility}", &request_visibility_sql(&predicate))
+        .replace(
+            "{request_visibility}",
+            &request_visibility_sql(&predicate, views),
+        )
         .replace("{queue_placement}", &queue_placement_sql())
 }
 
@@ -379,10 +382,18 @@ pub(super) fn restricted_to_request_views<'a>(
     }
 }
 
-pub(super) fn request_visibility_sql(predicate: &RequestListPredicate<'_>) -> String {
+pub(super) fn request_visibility_sql(
+    predicate: &RequestListPredicate<'_>,
+    views: &Views,
+) -> String {
     match predicate {
-        RequestListPredicate::All(predicates) => join_sql_predicates(predicates, " AND ", "TRUE"),
-        RequestListPredicate::Any(predicates) => join_sql_predicates(predicates, " OR ", "FALSE"),
+        RequestListPredicate::All(predicates) => {
+            join_sql_predicates(predicates, views, " AND ", "TRUE")
+        }
+        RequestListPredicate::Any(predicates) => {
+            join_sql_predicates(predicates, views, " OR ", "FALSE")
+        }
+        RequestListPredicate::View(view) if views.is_anyone(view) => "r.is_open_audience".into(),
         RequestListPredicate::View(view) => format!("r.audience = '{}'", view.as_str()),
         RequestListPredicate::Submitted => "r.submitted_at_unix IS NOT NULL".into(),
         RequestListPredicate::Unsubmitted => "(r.submitted_at_unix IS NULL \
@@ -401,6 +412,7 @@ pub(super) fn request_visibility_sql(predicate: &RequestListPredicate<'_>) -> St
 
 fn join_sql_predicates(
     predicates: &[RequestListPredicate<'_>],
+    views: &Views,
     operator: &str,
     identity: &str,
 ) -> String {
@@ -409,7 +421,7 @@ fn join_sql_predicates(
     }
     let predicates = predicates
         .iter()
-        .map(request_visibility_sql)
+        .map(|predicate| request_visibility_sql(predicate, views))
         .collect::<Vec<_>>();
     format!("({})", predicates.join(operator))
 }

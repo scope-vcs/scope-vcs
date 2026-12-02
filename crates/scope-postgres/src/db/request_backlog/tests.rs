@@ -57,7 +57,7 @@ async fn seeded() -> MetadataStore {
                         text_markdown: text_markdown.to_string(),
                         asked_at_unix,
                     },
-                    view: ViewId::public(),
+                    view: ViewId::parse("public").unwrap(),
                     event_id: format!("event_{id}"),
                     now_unix: 40,
                 },
@@ -71,7 +71,7 @@ async fn seeded() -> MetadataStore {
         .execute_unprepared(
             "UPDATE scope_requests SET author_user_id = 'user_owner', author_role = 'Owner'
                  WHERE id = 'req_login';
-             UPDATE scope_requests SET audience = 'private' WHERE id = 'req_private';
+             UPDATE scope_requests SET audience = 'private', is_open_audience = FALSE WHERE id = 'req_private';
              UPDATE scope_requests SET closed_at_unix = 40, close_reason = 'duplicate'
                  WHERE id = 'req_closed';
              UPDATE scope_requests
@@ -132,7 +132,11 @@ async fn page(store: &MetadataStore, ask: Ask<'_>) -> RequestBacklogPage {
         .await
         .unwrap();
     let viewer = if ask.signed_out {
-        RequestViewer::new(RepositoryAccess::public(), None, false)
+        RequestViewer::new(
+            RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
+            None,
+            false,
+        )
     } else {
         RequestViewer::new(repo.access, Some("user_owner"), false)
     };
@@ -177,7 +181,7 @@ async fn the_backlog_query_pages_searches_filters_and_sorts_what_the_viewer_read
             handle: "r-2".to_string(),
             ask_number: 2,
             title: "Export drops the header row".to_string(),
-            view: ViewId::public(),
+            view: ViewId::parse("public").unwrap(),
             origin: RequestAskOrigin::GitHubIssue {
                 github_account_id: 7,
                 github_issue_number: 151,

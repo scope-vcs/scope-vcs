@@ -10,7 +10,6 @@ use scope_domain::{
         record_invite_email_attempt, request_repository_invite_email,
     },
     repository::{RepoLifecycleState, Repository, collaboration::CollaborationState},
-    views::ViewId,
 };
 
 const OWNER_ID: &str = "user_owner";
@@ -24,7 +23,7 @@ fn repo_with_invite() -> CollaborationState {
         email: "owner@example.com".to_string(),
         email_verified: true,
     };
-    let created = Repository::new(&owner, "repo", ViewId::private(), "repoi_test").unwrap();
+    let created = Repository::new(&owner, "repo", crate::support::private(), "repoi_test").unwrap();
     let mut repo = CollaborationState {
         record: created.record,
         views: created.repo_config.views,
@@ -38,7 +37,10 @@ fn repo_with_invite() -> CollaborationState {
             owner: &owner,
             invited_email: "invitee@example.com".to_string(),
             invitee: None,
-            permissions: Default::default(),
+            permissions:
+                scope_domain::repository::collaboration::RepositoryMemberPermissions::read_only(
+                    crate::support::private(),
+                ),
             now_unix: NOW,
         },
     )

@@ -49,8 +49,8 @@ async fn draft_full_view_request(store: &MetadataStore, id: &str) -> Request {
             author_user_id: OWNER.to_string(),
             title: Some("Carry me".to_string()),
             author_role: RequestActorRole::Owner,
-            author_view: ViewId::private(),
-            view: ViewId::private(),
+            author_view: ViewId::parse("private").unwrap(),
+            view: ViewId::parse("private").unwrap(),
             base: RequestBase::Main {
                 review_base_oid: "base".to_string(),
             },

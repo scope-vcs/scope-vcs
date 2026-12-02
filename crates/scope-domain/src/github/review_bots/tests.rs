@@ -6,7 +6,7 @@ use crate::views::Views;
 fn maintainer() -> RepositoryAccess {
     RepositoryAccess {
         actor: RepositoryActor::Owner,
-        view: Views::builtin().full().clone(),
+        view: Some(Views::builtin().full().clone()),
         can_push: true,
         can_change_file_visibility: true,
         can_manage_members: true,
@@ -131,7 +131,7 @@ fn review_bots_are_github_bot_logins_listed_once_by_maintainers() {
     );
     assert_eq!(
         set_github_review_bots(
-            RepositoryAccess::public(),
+            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
             Some(&connection()),
             inputs(&["greptile-apps[bot]"])
         )

@@ -101,7 +101,7 @@ mod tests {
                     path: ScopePath::parse(&path).unwrap(),
                     oid: "1111111111111111111111111111111111111111".to_string(),
                     tracked: true,
-                    label: ViewId::public(),
+                    label: ViewId::parse("public").unwrap(),
                 },
                 blob: SourceBlob {
                     content_ref: scope_domain::content_ref::ContentRef::blob_sha256("sha256"),
@@ -134,7 +134,7 @@ mod tests {
                 path: ScopePath::parse("/README.md").unwrap(),
                 oid: "1111111111111111111111111111111111111111".to_string(),
                 tracked: true,
-                label: ViewId::public(),
+                label: ViewId::parse("public").unwrap(),
             },
             blob: SourceBlob {
                 content_ref: scope_domain::content_ref::ContentRef::blob_sha256("sha256"),

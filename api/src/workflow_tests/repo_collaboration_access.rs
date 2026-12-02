@@ -14,11 +14,11 @@ fn outsider_header() -> String {
 fn collaboration_routes(repo: &str) -> Vec<(&'static str, String, Option<String>)> {
     let invite = serde_json::json!({
         "email": "new@example.com",
-        "permissions": RepositoryMemberPermissions::default(),
+        "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
     })
     .to_string();
     let permissions =
-        serde_json::json!({"permissions": RepositoryMemberPermissions::default()}).to_string();
+        serde_json::json!({"permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap())}).to_string();
     vec![
         ("GET", format!("/v1/repos/{repo}/members"), None),
         ("POST", format!("/v1/repos/{repo}/invites"), Some(invite)),
@@ -54,7 +54,9 @@ async fn state_with(readme: bool, lifecycle: RepoLifecycleState) -> AppState {
     repo.collaboration.members.push(test_repository_member(
         TEST_REPO_ID,
         scope_postgres::db::scope_user_id_for_auth_identity("clerk", MEMBER_CLERK_ID),
-        RepositoryMemberPermissions::default(),
+        RepositoryMemberPermissions::read_only(
+            scope_domain::views::ViewId::parse("private").unwrap(),
+        ),
     ));
     replace_test_repo(&state, repo).await;
     state

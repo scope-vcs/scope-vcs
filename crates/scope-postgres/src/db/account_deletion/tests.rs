@@ -17,7 +17,10 @@ fn member(repo: &str, user_id: &str) -> RepositoryMember {
     RepositoryMember {
         repo_id: repo.into(),
         user_id: user_id.into(),
-        permissions: Default::default(),
+        permissions:
+            scope_domain::repository::collaboration::RepositoryMemberPermissions::read_only(
+                scope_domain::views::ViewId::parse("private").unwrap(),
+            ),
         created_at_unix: 1,
         updated_at_unix: 1,
     }
@@ -94,13 +97,16 @@ const CONTRIBUTIONS: &str = r#"
 async fn deleting_an_account_keeps_its_work_in_other_repositories() {
     let owner = user("owner", "owner");
     let leaver = user("leaver", "leaver");
-    let mut shared = repository(&owner, "shared", ViewId::private());
+    let mut shared = repository(&owner, "shared", ViewId::parse("private").unwrap());
     shared.collaboration.members = vec![
         member("owner/shared", "leaver"),
         member("owner/shared", "guest"),
     ];
     let shared_version = shared.record.change_version;
-    let store = store_with_repositories([shared, repository(&leaver, "solo", ViewId::private())]);
+    let store = store_with_repositories([
+        shared,
+        repository(&leaver, "solo", ViewId::parse("private").unwrap()),
+    ]);
     store.db.execute_unprepared(CONTRIBUTIONS).await.unwrap();
 
     let deleted = store.auth().delete_account("leaver", 10).await.unwrap();
@@ -225,9 +231,9 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
     let owner = user("owner", "owner");
     let leaver = user("leaver", "leaver");
     let store = store_with_repositories([
-        repository(&owner, "public", ViewId::public()),
-        repository(&owner, "linked", ViewId::private()),
-        repository(&leaver, "solo", ViewId::private()),
+        repository(&owner, "public", ViewId::parse("public").unwrap()),
+        repository(&owner, "linked", ViewId::parse("private").unwrap()),
+        repository(&leaver, "solo", ViewId::parse("private").unwrap()),
     ]);
     store
         .db
@@ -354,9 +360,12 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
 #[tokio::test]
 async fn owning_a_repository_with_another_member_blocks_deletion() {
     let leaver = user("leaver", "leaver");
-    let mut team = repository(&leaver, "team", ViewId::private());
+    let mut team = repository(&leaver, "team", ViewId::parse("private").unwrap());
     team.collaboration.members = vec![member("leaver/team", "friend")];
-    let store = store_with_repositories([team, repository(&leaver, "solo", ViewId::private())]);
+    let store = store_with_repositories([
+        team,
+        repository(&leaver, "solo", ViewId::parse("private").unwrap()),
+    ]);
 
     let refused = store.auth().delete_account("leaver", 10).await.unwrap_err();
 

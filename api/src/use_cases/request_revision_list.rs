@@ -131,7 +131,7 @@ pub(crate) async fn list_request_revisions(
                         match crate::use_cases::request_inspection_policy::resolve_comparison(
                             &inspection_state,
                             &repo_for_inspection,
-                            &inspection_access.view,
+                            inspection_access.required_reader_view()?,
                             raw_repo,
                             &selected,
                         )? {
@@ -157,7 +157,7 @@ pub(crate) async fn list_request_revisions(
                         crate::use_cases::request_inspection_policy::resolve_revision(
                             &inspection_state,
                             &repo_for_inspection,
-                            &inspection_access.view,
+                            inspection_access.required_reader_view()?,
                             raw_repo,
                             revision,
                             selected_commit.as_deref(),
@@ -209,7 +209,7 @@ pub(crate) async fn list_request_revisions(
             }
             (Vec::new(), RequestRevisionInspectionState::Unavailable)
         };
-        let (old_head_oid, new_head_oid) = if access.view.is_private() {
+        let (old_head_oid, new_head_oid) = if access.reads_full_view(&repo.context.views) {
             (
                 Some(revision.old_head_oid.clone()),
                 Some(revision.new_head_oid.clone()),
@@ -286,7 +286,7 @@ fn request_revision_commits(
     limit: usize,
     file_limit: usize,
 ) -> Result<InspectedRequestCommits, ApiError> {
-    let comparison = RequestComparison::push(revision, access.view.clone());
+    let comparison = RequestComparison::push(revision, access.required_reader_view()?.clone());
     let mut commit_oids = request_revision_commit_oids(raw_repo, &comparison, limit)?;
     let mut inspection_incomplete = commit_oids.len() > limit;
     if inspection_incomplete {

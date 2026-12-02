@@ -57,7 +57,7 @@ fn absent_twin(value: &str) -> String {
 }
 
 fn isolation_config() -> RepoConfig {
-    let mut config = repo_config(ViewId::private());
+    let mut config = repo_config(ViewId::parse("private").unwrap());
     let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
     definitions.extend([
         custom_view("agent", "Agent", &[]),
@@ -232,10 +232,7 @@ pub(super) async fn repo_a() -> RepoA {
             repo.collaboration.members.push(test_repository_member(
                 TEST_REPO_ID,
                 member_id(),
-                RepositoryMemberPermissions {
-                    view: view("agent"),
-                    ..Default::default()
-                },
+                RepositoryMemberPermissions::read_only(view("agent")),
             ));
         })
         .await
@@ -304,7 +301,7 @@ pub(super) async fn repo_a() -> RepoA {
         Some(
             serde_json::json!({
                 "email": INVITE_EMAIL,
-                "permissions": RepositoryMemberPermissions::default(),
+                "permissions": RepositoryMemberPermissions::read_only(scope_domain::views::ViewId::parse("private").unwrap()),
             })
             .to_string(),
         ),

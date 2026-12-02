@@ -168,7 +168,9 @@ async fn metadata_editing_requires_membership_but_no_member_capabilities() {
             repo.collaboration.members.push(test_repository_member(
                 TEST_REPO_ID,
                 member_id,
-                RepositoryMemberPermissions::default(),
+                RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                ),
             ));
         })
         .await

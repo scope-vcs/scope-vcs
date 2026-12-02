@@ -316,7 +316,7 @@ fn close_permission_and_mutation_agree_for_roles_and_terminal_states() {
                     if maintainer {
                         access(RepositoryActor::Member, ViewId::private(), true)
                     } else {
-                        RepositoryAccess::public()
+                        RepositoryAccess::anonymous(&crate::views::Views::builtin())
                     },
                     Some(actor),
                     false,
@@ -419,7 +419,9 @@ enum ViewerKind {
 fn policy_for(request: &Request, viewer: ViewerKind) -> RequestPolicyDecision {
     let access = match viewer {
         ViewerKind::Maintainer => access(RepositoryActor::Member, ViewId::private(), true),
-        ViewerKind::Anonymous | ViewerKind::Author => RepositoryAccess::public(),
+        ViewerKind::Anonymous | ViewerKind::Author => {
+            RepositoryAccess::anonymous(&crate::views::Views::builtin())
+        }
     };
     let user_id = match viewer {
         ViewerKind::Anonymous => None,
@@ -453,7 +455,7 @@ fn public_view_member_cannot_read_private_request_metadata() {
     let mut request = open_request();
     request.view = ViewId::private();
     let mut access = access(RepositoryActor::Member, ViewId::private(), true);
-    access.view = ViewId::public();
+    access.view = Some(ViewId::public());
     let decision = request_policy(
         &request,
         RequestViewer::new(access, Some("maintainer"), false),

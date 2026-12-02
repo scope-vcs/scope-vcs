@@ -1,5 +1,4 @@
-import type { RepoParams } from '@/api/types'
-import type { RepoSummaryResponse } from '@/api/types.generated'
+import type { ReadableRepoSummary, RepoParams } from '@/api/types'
 import { SectionRow, SectionRows } from '@/components/section-rows'
 import { displayRouteFilePath } from '@/lib/route-file'
 import { useCachedResource } from '@/lib/use-cached-resource'
@@ -17,7 +16,7 @@ import {
 } from './repository-dependency-resource'
 import { viewingAsSearch } from './viewing-as'
 
-export function RepositoryDependencySection({ params, repo }: { params: RepoParams; repo: RepoSummaryResponse }) {
+export function RepositoryDependencySection({ params, repo }: { params: RepoParams; repo: ReadableRepoSummary }) {
   const presentation = useRepositoryDependencyCheck({ params, repo })
   const views = useRepoViews()
   const navigate = useNavigate()
@@ -57,7 +56,7 @@ function useRepositoryDependencyCheck({
   repo,
 }: {
   params: RepoParams
-  repo: RepoSummaryResponse
+  repo: ReadableRepoSummary
 }): DependencyCheckPresentation {
   const { isLoaded, userId } = useAuth()
   const views = useRepoViews()

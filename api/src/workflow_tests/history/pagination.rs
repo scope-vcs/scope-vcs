@@ -104,8 +104,8 @@ async fn history_cursor_restarts_after_reprojection_while_entry_urls_remain_stab
             author_id: test_owner_id(),
             changes: vec![scope_domain::visibility_changes::VisibilityChange {
                 path: ScopePath::parse("/README.md").unwrap(),
-                old_label: ViewId::public(),
-                new_label: ViewId::private(),
+                old_label: ViewId::parse("public").unwrap(),
+                new_label: ViewId::parse("private").unwrap(),
                 current_content: Some(source_blob(&state, "version 1")),
             }],
         });

@@ -9,7 +9,7 @@ use crate::views::{ViewDefinition, ViewId, ViewIncludes, ViewReaders, Views};
 pub(crate) fn access(actor: RepositoryActor, view: ViewId, can_push: bool) -> RepositoryAccess {
     RepositoryAccess {
         actor,
-        view,
+        view: Some(view),
         can_push,
         can_change_file_visibility: false,
         can_manage_members: false,
@@ -19,7 +19,7 @@ pub(crate) fn access(actor: RepositoryActor, view: ViewId, can_push: bool) -> Re
 
 static VIEWS: std::sync::LazyLock<Views> = std::sync::LazyLock::new(views_with_agent);
 static PUBLIC_ACCESS: std::sync::LazyLock<RepositoryAccess> =
-    std::sync::LazyLock::new(RepositoryAccess::public);
+    std::sync::LazyLock::new(|| RepositoryAccess::anonymous(&Views::builtin()));
 static OWNER_ACCESS: std::sync::LazyLock<RepositoryAccess> =
     std::sync::LazyLock::new(|| access(RepositoryActor::Owner, ViewId::private(), true));
 

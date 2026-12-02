@@ -217,7 +217,8 @@ fn each_side_of_a_link_shows_only_the_requests_its_viewer_may_see() {
             .collect::<Vec<_>>()
     };
     let maintainer = access(RepositoryActor::Member, ViewId::private(), true);
-    let public = crate::repository::access::RepositoryAccess::public();
+    let public =
+        crate::repository::access::RepositoryAccess::anonymous(&crate::views::Views::builtin());
     for (viewer_access, user_id, resolved_by, resolves) in [
         (&public, None, vec!["request_submitted"], vec!["request_1"]),
         (

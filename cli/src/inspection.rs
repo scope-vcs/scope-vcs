@@ -265,8 +265,10 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
                     None,
                 );
                 if let Some((snapshot, repo)) = &checkout {
-                    main_push_remote =
-                        context::select_scope_remote(snapshot, &endpoint, remote, true).ok();
+                    let views = crate::repo_config::worktree_views(&repo.root).ok();
+                    main_push_remote = views.as_ref().and_then(|views| {
+                        context::select_scope_remote(snapshot, &endpoint, remote, Some(views)).ok()
+                    });
                     comparison_main_remote = Some(
                         main_push_remote
                             .as_ref()
@@ -274,7 +276,11 @@ fn inspect(remote: Option<&str>, offline: bool) -> Report {
                     );
                     report.main_push_target = main_push_remote
                         .as_ref()
-                        .filter(|push| push.view.is_private())
+                        .filter(|push| {
+                            views
+                                .as_ref()
+                                .is_some_and(|views| views.is_full(&push.view))
+                        })
                         .map(main_push_target);
                     check_fetch_auth(&mut report, repo, &target);
                 }

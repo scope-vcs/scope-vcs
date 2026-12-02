@@ -288,7 +288,7 @@ async fn provisional_request(
                 author_user_id: push.author_id.clone(),
                 title: Some(main_push_request_title(provisional.pusher_handle)),
                 author_role: request_actor_role(access.clone()),
-                author_view: access.view.clone(),
+                author_view: access.required_reader_view()?.clone(),
                 view: push.view.clone(),
                 main_ancestor_oid: provisional.view_main_oid.to_string(),
                 event_id: generate_prefixed_id("event_request_started")?,

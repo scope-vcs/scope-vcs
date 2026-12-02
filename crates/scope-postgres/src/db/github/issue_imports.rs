@@ -252,7 +252,7 @@ impl RequestStore {
         )?;
         if let GitHubIssueImportResult::Imported(imported) = &result {
             save_github_accounts(&tx, &imported.accounts, command.now_unix).await?;
-            insert_request_row(&tx, &imported.request).await?;
+            insert_request_row(&tx, &imported.request, &repo.views).await?;
             insert_request_event_row(&tx, &imported.started).await?;
             for discussion in &imported.discussions {
                 insert_discussion(&tx, discussion).await?;

@@ -20,8 +20,8 @@ pub enum ScopePathError {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PolicyError {
-    #[error("public rule at {child} cannot live under private parent {parent}")]
-    PublicIsland { child: ScopePath, parent: ScopePath },
+    #[error("rule at {child} is visible to views that cannot read its parent {parent}")]
+    VisibilityIsland { child: ScopePath, parent: ScopePath },
 }
 
 pub fn without_hfs_ignored_characters(component: &str) -> String {
@@ -106,22 +106,6 @@ pub struct LabelRule {
     pub view: ViewId,
 }
 
-impl LabelRule {
-    pub fn public(path: ScopePath) -> Self {
-        Self {
-            path,
-            view: ViewId::public(),
-        }
-    }
-
-    pub fn private(path: ScopePath) -> Self {
-        Self {
-            path,
-            view: ViewId::private(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
     default: ViewId,
@@ -153,13 +137,14 @@ impl Policy {
         }
     }
 
-    pub fn add_rule(&mut self, rule: LabelRule) -> Result<(), PolicyError> {
-        self.add_rules([rule])
+    pub fn add_rule(&mut self, rule: LabelRule, views: &Views) -> Result<(), PolicyError> {
+        self.add_rules([rule], views)
     }
 
     pub fn add_rules(
         &mut self,
         rules: impl IntoIterator<Item = LabelRule>,
+        views: &Views,
     ) -> Result<(), PolicyError> {
         let mut additions = rules.into_iter().peekable();
         if additions.peek().is_none() {
@@ -173,18 +158,19 @@ impl Policy {
             .map(|rule| (rule.path, rule.view))
             .collect::<BTreeMap<_, _>>();
         for (path, view) in &rules {
-            if !view.is_public() {
-                continue;
-            }
+            let readers = views.reader_mask(view);
             for (separator, _) in path.as_str().match_indices('/') {
                 let ancestor = if separator == 0 {
                     "/"
                 } else {
                     &path.as_str()[..separator]
                 };
-                if ancestor != path.as_str() && rules.get(ancestor).is_some_and(ViewId::is_private)
+                if ancestor != path.as_str()
+                    && rules
+                        .get(ancestor)
+                        .is_some_and(|parent| readers & !views.reader_mask(parent) != 0)
                 {
-                    return Err(PolicyError::PublicIsland {
+                    return Err(PolicyError::VisibilityIsland {
                         child: path.clone(),
                         parent: ScopePath(ancestor.to_string()),
                     });
@@ -212,7 +198,7 @@ impl Policy {
 
     pub fn label(&self, path: &ScopePath, views: &Views) -> ViewId {
         if is_repo_rules_path(path) {
-            return ViewId::public();
+            return views.anyone().unwrap_or_else(|| views.full()).clone();
         }
         if is_private_control_path(path) {
             return views.full().clone();

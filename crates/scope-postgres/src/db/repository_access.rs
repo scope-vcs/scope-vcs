@@ -204,7 +204,7 @@ impl RepositoryStore {
         &self,
         context: &RepositoryAccessContext,
     ) -> Result<Option<String>, PostgresError> {
-        self.repository_main_oid_for_view(context, &context.access.view)
+        self.repository_main_oid_for_view(context, context.access.required_reader_view()?)
             .await
     }
 
@@ -275,6 +275,7 @@ impl RepositoryAccessRead {
         super::projection_read_models::live_request_view_mains(
             &self.projections,
             self.context.record.content_version,
+            &self.context.views,
         )
     }
 
@@ -380,16 +381,20 @@ fn access_context(
     } else {
         None
     };
-    let access = viewer_user_id.map_or_else(RepositoryAccess::public, |user_id| {
-        repository_access_for_user_id(
-            &record.owner_user_id,
-            record.lifecycle_state,
-            permissions,
-            user_id,
-        )
-    });
     let config: scope_domain::repo_config::RepoConfig =
         super::decode_json(row.try_get("", "repo_config")?)?;
+    let access = viewer_user_id.map_or_else(
+        || RepositoryAccess::anonymous(config.views()),
+        |user_id| {
+            repository_access_for_user_id(
+                &record.owner_user_id,
+                record.lifecycle_state,
+                permissions,
+                user_id,
+                config.views(),
+            )
+        },
+    );
     Ok(RepositoryAccessContext {
         record,
         access,

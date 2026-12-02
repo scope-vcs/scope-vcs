@@ -1,6 +1,6 @@
 use super::{Request, RequestState, limits::validate_required};
 use crate::requests::validate_git_oid;
-use crate::views::ViewId;
+use crate::views::{ViewId, Views};
 use crate::{error::DomainError, github::connection::PRIVATE_REQUESTS_WITHHELD_MESSAGE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -181,9 +181,9 @@ impl RequestCheckEvaluation {
             && !self.check_commit_is_current(canonical_main_oid)
     }
 
-    pub fn tested_code_view(&self, request_view: ViewId) -> ViewId {
+    pub fn tested_code_view(&self, views: &Views, request_view: ViewId) -> ViewId {
         if self.tests_check_commit() {
-            ViewId::private()
+            views.full().clone()
         } else {
             request_view
         }

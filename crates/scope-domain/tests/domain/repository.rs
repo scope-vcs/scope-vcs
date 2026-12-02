@@ -35,7 +35,7 @@ fn add_pushing_member(repo: &mut Repository, user_id: &str) {
         user_id: user_id.to_string(),
         permissions: RepositoryMemberPermissions {
             can_push: true,
-            ..RepositoryMemberPermissions::default()
+            ..RepositoryMemberPermissions::read_only(crate::support::private())
         },
         created_at_unix: 1,
         updated_at_unix: 1,
@@ -45,7 +45,13 @@ fn add_pushing_member(repo: &mut Repository, user_id: &str) {
 #[test]
 fn create_repository_makes_private_owner_repo_pending_first_push() {
     let owner = test_owner();
-    let repo = Repository::new(&owner, "Draft.Repo", ViewId::private(), "repoi_test").unwrap();
+    let repo = Repository::new(
+        &owner,
+        "Draft.Repo",
+        crate::support::private(),
+        "repoi_test",
+    )
+    .unwrap();
 
     assert_eq!(repo.record.id, "owner/draft.repo");
     assert_eq!(
@@ -53,17 +59,20 @@ fn create_repository_makes_private_owner_repo_pending_first_push() {
         RepositoryIncarnation::new("owner/draft.repo", "repoi_test").unwrap()
     );
     assert_eq!(repo.record.lifecycle_state, AwaitingFirstPush);
-    assert_eq!(repo.repo_config.files.default_view(), ViewId::private());
+    assert_eq!(
+        repo.repo_config.files.default_view(),
+        crate::support::private()
+    );
     assert!(repo.graph.commits.is_empty());
     let root = ScopePath::root();
     assert_eq!(
         repo.policy.label(&root, &Views::builtin()),
-        ViewId::private()
+        crate::support::private()
     );
 
     let root_view = repo.policy.label(&root, repo.repo_config.views());
     assert!(repo.can_read_view(&repo.access_for_user_id(TEST_OWNER_ID), &root_view));
-    assert!(!repo.can_read_view(&RepositoryAccess::public(), &root_view));
+    assert!(!repo.can_read_view(&RepositoryAccess::anonymous(&Views::builtin()), &root_view));
 }
 
 #[test]
@@ -74,7 +83,7 @@ fn repository_incarnation_requires_both_durable_identity_parts() {
 
 #[test]
 fn published_push_policy_uses_repository_member_permissions() {
-    let mut repo = test_repo(ViewId::public());
+    let mut repo = test_repo(crate::support::public());
     add_pushing_member(&mut repo, "user_member");
 
     assert_eq!(
@@ -107,7 +116,7 @@ fn first_push_token_reports_active_expired_and_used_shape() {
 
 #[test]
 fn pending_invite_does_not_grant_private_access() {
-    let mut repo = test_repo(ViewId::private());
+    let mut repo = test_repo(crate::support::private());
     let mut collaboration = CollaborationState {
         record: repo.record.clone(),
         views: repo.repo_config.views.clone(),
@@ -120,7 +129,7 @@ fn pending_invite_does_not_grant_private_access() {
             invited_email: "invited@example.com".to_string(),
             invitee: None,
             owner: &test_owner(),
-            permissions: RepositoryMemberPermissions::default(),
+            permissions: RepositoryMemberPermissions::read_only(crate::support::private()),
             now_unix: 1,
         },
     )
@@ -129,5 +138,5 @@ fn pending_invite_does_not_grant_private_access() {
     let access = repo.access_for_user_id("user_invited");
 
     assert_eq!(access.actor, RepositoryActor::Public);
-    assert!(!repo.can_read_view(&access, &ViewId::private()));
+    assert!(!repo.can_read_view(&access, &crate::support::private()));
 }

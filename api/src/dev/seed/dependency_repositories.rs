@@ -76,11 +76,11 @@ impl SeedFile {
         format!("/{}", self.path)
     }
 
-    fn label(self) -> ViewId {
+    fn label(self) -> Result<ViewId, ApiError> {
         if self.path.starts_with("internal/") {
-            ViewId::private()
+            Ok(super::full_view())
         } else {
-            ViewId::public()
+            super::open_view()
         }
     }
 }
@@ -250,12 +250,16 @@ fn dependency_repository(
     name: &str,
     files: &[SeedFile],
 ) -> Result<(Repository, SeedPoolPack), ApiError> {
-    let mut repository = repo(owner, name, ViewId::public())?;
+    let mut repository = repo(owner, name, super::open_view()?)?;
     repository
         .policy
-        .add_rule(LabelRule::private(
-            ScopePath::parse("/internal").map_err(ApiError::internal)?,
-        ))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse("/internal").map_err(ApiError::internal)?,
+                view: super::full_view(),
+            },
+            repository.repo_config.views(),
+        )
         .map_err(ApiError::internal)?;
     repository
         .repo_config
@@ -263,7 +267,7 @@ fn dependency_repository(
         .rules
         .push(scope_domain::repo_config::RepoConfigFileRule {
             path: "/internal/**".into(),
-            view: ViewId::private(),
+            view: super::full_view(),
         });
 
     let changes = files
@@ -272,7 +276,7 @@ fn dependency_repository(
             add_change(
                 &file.scope_path(),
                 blob(object_store, file.content),
-                file.label(),
+                file.label()?,
             )
         })
         .collect::<Result<Vec<_>, ApiError>>()?;

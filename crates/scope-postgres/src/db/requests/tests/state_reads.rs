@@ -19,19 +19,16 @@ async fn state_reads_preserve_viewer_visibility_and_bound_round_trips() {
         "user_owner",
         0,
         "/public.txt",
-        ViewId::public(),
+        ViewId::parse("public").unwrap(),
     ));
     for (user_id, view) in [
-        ("member", ViewId::private()),
-        ("restricted", ViewId::public()),
+        ("member", ViewId::parse("private").unwrap()),
+        ("restricted", ViewId::parse("public").unwrap()),
     ] {
         repo.collaboration.members.push(RepositoryMember {
             repo_id: repo.record.id.clone(),
             user_id: user_id.into(),
-            permissions: RepositoryMemberPermissions {
-                view,
-                ..Default::default()
-            },
+            permissions: RepositoryMemberPermissions::read_only(view),
             created_at_unix: 1,
             updated_at_unix: 1,
         });
@@ -96,7 +93,11 @@ async fn state_reads_preserve_viewer_visibility_and_bound_round_trips() {
             snapshot.repository.access,
             viewer
                 .map(|id| repo.access_for_user_id(id))
-                .unwrap_or_else(scope_domain::repository::access::RepositoryAccess::public)
+                .unwrap_or_else(
+                    || scope_domain::repository::access::RepositoryAccess::anonymous(
+                        repo.repo_config.views()
+                    )
+                )
         );
         assert_eq!(snapshot.viewer_user_id.as_deref(), viewer);
         assert_eq!(
@@ -124,8 +125,8 @@ async fn state_reads_preserve_viewer_visibility_and_bound_round_trips() {
     private.name = "private".into();
     private.author_user_id = "user_owner".into();
     private.author_role = RequestActorRole::Owner;
-    private.author_view = ViewId::private();
-    private.view = ViewId::private();
+    private.author_view = ViewId::parse("private").unwrap();
+    private.view = ViewId::parse("private").unwrap();
     private.event_id = "private_started".into();
     requests.start_request(private).await.unwrap();
     for viewer in [
@@ -148,10 +149,10 @@ async fn state_reads_preserve_viewer_visibility_and_bound_round_trips() {
     }
     for (author_view, record) in [
         (
-            ViewId::public(),
+            ViewId::parse("public").unwrap(),
             Some(scope_domain::requests::AuthorRecord::FirstRequest),
         ),
-        (ViewId::private(), None),
+        (ViewId::parse("private").unwrap(), None),
     ] {
         use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel};
         crate::db::entities::repository_member::Entity::delete_by_id((
@@ -164,10 +165,7 @@ async fn state_reads_preserve_viewer_visibility_and_bound_round_trips() {
         crate::db::entities::repository_member::Model::from_domain(&RepositoryMember {
             repo_id: repo.record.id.clone(),
             user_id: "user_public".into(),
-            permissions: RepositoryMemberPermissions {
-                view: author_view.clone(),
-                ..Default::default()
-            },
+            permissions: RepositoryMemberPermissions::read_only(author_view.clone()),
             created_at_unix: 6,
             updated_at_unix: 6,
         })

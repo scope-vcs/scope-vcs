@@ -56,7 +56,7 @@ fn generated_projection_preserves_a_leading_quote_in_a_file_name() {
     fs::create_dir_all(&root).unwrap();
     let projection = Projection {
         repo_id: "repo".to_string(),
-        view_key: ViewId::public(),
+        view_key: ViewId::parse("public").unwrap(),
         commits: vec![ProjectedCommit {
             projected_id: "generated-base".to_string(),
             logical_commit_id: "logical-base".to_string(),
@@ -109,7 +109,7 @@ fn projection_identity_and_materializer_reject_the_same_reserved_path() {
     fs::create_dir_all(&root).unwrap();
     let projection = Projection {
         repo_id: "repo".to_string(),
-        view_key: ViewId::public(),
+        view_key: ViewId::parse("public").unwrap(),
         commits: vec![ProjectedCommit {
             projected_id: "generated-base".to_string(),
             logical_commit_id: "logical-base".to_string(),
@@ -267,7 +267,7 @@ async fn native_commit_is_reused_exactly_and_tree_corruption_fails_closed() {
     };
     let projection = Projection {
         repo_id: "repo".to_string(),
-        view_key: ViewId::public(),
+        view_key: ViewId::parse("public").unwrap(),
         commits: vec![generated, preserved],
     };
 
@@ -534,7 +534,7 @@ fn projected_change(path: &str, content: &str) -> ProjectedChange {
             git_file_mode: "100644".to_string(),
             size_bytes: content.len() as u64,
         }),
-        label: ViewId::public(),
+        label: ViewId::parse("public").unwrap(),
     }
 }
 
@@ -542,7 +542,7 @@ fn projected_change(path: &str, content: &str) -> ProjectedChange {
 fn projection_cache_key_uses_labels_and_logical_history() {
     let first = Projection {
         repo_id: "repo".into(),
-        view_key: ViewId::public(),
+        view_key: ViewId::parse("public").unwrap(),
         commits: vec![ProjectedCommit {
             projected_id: "pv_public_logical_1".into(),
             logical_commit_id: "logical".into(),
@@ -555,18 +555,34 @@ fn projection_cache_key_uses_labels_and_logical_history() {
         }],
     };
     let mut second = first.clone();
-    second.view_key = ViewId::private();
+    second.view_key = ViewId::parse("private").unwrap();
     second.commits[0].projected_id = "pv_private_logical_1".into();
     second.commits[0].parent_projected_id = Some("pv_private_parent_0".into());
 
     assert_eq!(
-        projection_cache_keys(&test_incarnation(), &first, &[ViewId::public()]).unwrap(),
-        projection_cache_keys(&test_incarnation(), &second, &[ViewId::public()]).unwrap()
+        projection_cache_keys(
+            &test_incarnation(),
+            &first,
+            &[ViewId::parse("public").unwrap()]
+        )
+        .unwrap(),
+        projection_cache_keys(
+            &test_incarnation(),
+            &second,
+            &[ViewId::parse("public").unwrap()]
+        )
+        .unwrap()
     );
     assert_ne!(
         projection_cache_key(&test_incarnation(), &labels(&first), &first).unwrap(),
         projection_cache_key(&test_incarnation(), &labels(&second), &second).unwrap()
     );
+    let keys = projection_cache_keys(&test_incarnation(), &second, &labels(&second)).unwrap();
+    assert_eq!(
+        projection_cache_key(&test_incarnation(), &labels(&second), &second).unwrap(),
+        keys.latest
+    );
+    assert_eq!(keys.by_commit_count.last(), Some(&keys.latest));
 }
 
 #[test]
@@ -603,7 +619,7 @@ fn git_backed_projection_copies_only_its_own_blob_without_loading_it() {
     let hidden = String::from_utf8(hidden).unwrap().trim().to_string();
     let projection = Projection {
         repo_id: "repo".into(),
-        view_key: ViewId::public(),
+        view_key: ViewId::parse("public").unwrap(),
         commits: vec![ProjectedCommit {
             projected_id: "view-logical-1".into(),
             logical_commit_id: "logical".into(),
@@ -671,7 +687,7 @@ fn generated_projection_reuses_only_a_matching_history_prefix() {
     let incarnation = RepositoryIncarnation::new("owner/repo", "repoi_original").unwrap();
     let mut projection = Projection {
         repo_id: "owner/repo".into(),
-        view_key: ViewId::public(),
+        view_key: ViewId::parse("public").unwrap(),
         commits: vec![ProjectedCommit {
             projected_id: "initial".into(),
             logical_commit_id: "initial".into(),
@@ -883,7 +899,7 @@ fn incremental_index_handles_deletes_modes_and_directory_replacement() {
             ProjectedChange {
                 path: ScopePath::parse("/path").unwrap(),
                 new_content: None,
-                label: ViewId::public(),
+                label: ViewId::parse("public").unwrap(),
             },
             projected_change("/path/child", "child"),
         ],
@@ -891,14 +907,14 @@ fn incremental_index_handles_deletes_modes_and_directory_replacement() {
             ProjectedChange {
                 path: ScopePath::parse("/path/child").unwrap(),
                 new_content: None,
-                label: ViewId::public(),
+                label: ViewId::parse("public").unwrap(),
             },
             projected_change("/path", "replacement"),
         ],
     ];
     let projection = Projection {
         repo_id: "repo".into(),
-        view_key: ViewId::public(),
+        view_key: ViewId::parse("public").unwrap(),
         commits: changes
             .into_iter()
             .enumerate()

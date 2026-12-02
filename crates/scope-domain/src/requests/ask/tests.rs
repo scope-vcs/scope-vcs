@@ -78,8 +78,14 @@ fn an_ask_makes_a_request_visible_and_discussable_without_submitting_it() {
     let request = asked_request();
     assert_eq!(request.state(), RequestState::Asked);
     for (viewer_access, user_id) in [
-        (RepositoryAccess::public(), None),
-        (RepositoryAccess::public(), Some("visitor")),
+        (
+            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+            None,
+        ),
+        (
+            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+            Some("visitor"),
+        ),
         (maintainer(), Some("dana")),
     ] {
         let decision = request_policy(
@@ -109,8 +115,16 @@ fn an_ask_makes_a_request_visible_and_discussable_without_submitting_it() {
     .request;
     let draft = pushed(attached, &priya, "priya");
     for (viewer_access, user_id, reads_change) in [
-        (RepositoryAccess::public(), None, false),
-        (RepositoryAccess::public(), Some("visitor"), false),
+        (
+            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+            None,
+            false,
+        ),
+        (
+            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+            Some("visitor"),
+            false,
+        ),
         (maintainer(), Some("dana"), false),
         (maintainer(), Some("priya"), true),
     ] {
@@ -135,7 +149,11 @@ fn an_ask_makes_a_request_visible_and_discussable_without_submitting_it() {
         );
     }
 
-    let invited = RequestViewer::new(RepositoryAccess::public(), Some("visitor"), true);
+    let invited = RequestViewer::new(
+        RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+        Some("visitor"),
+        true,
+    );
     assert!(
         request_change_predicate(invited.access.clone(), invited.user_id, actor_views())
             .matches(&draft, true)
@@ -147,7 +165,11 @@ fn an_ask_makes_a_request_visible_and_discussable_without_submitting_it() {
     assert!(
         !request_policy(
             &without_ask,
-            RequestViewer::new(RepositoryAccess::public(), Some("visitor"), false),
+            RequestViewer::new(
+                RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+                Some("visitor"),
+                false
+            ),
             actor_views(),
         )
         .exact_visible
@@ -333,7 +355,10 @@ fn an_ask_links_only_to_an_https_source() {
 
 #[test]
 fn a_request_with_no_change_reads_no_change_yet_and_has_no_git_branch() {
-    let moved_main = RequestViewMains::new([(ViewId::public(), "newer-main".to_string())]);
+    let moved_main = RequestViewMains::new(
+        &crate::views::Views::builtin(),
+        [(ViewId::public(), "newer-main".to_string())],
+    );
     let viewer = RequestViewer::new(maintainer(), Some("dana"), false);
     let status = |request: &Request| {
         request_mergeability(
@@ -582,8 +607,12 @@ fn closing_an_asked_request_keeps_it_and_records_the_reason() {
     assert!(!closed.is_submitted());
     assert!(in_review_queue(&closed, "priya"));
     assert!(
-        request_queue_visibility_predicate(RepositoryAccess::public(), None, actor_views())
-            .matches(&closed, false)
+        request_queue_visibility_predicate(
+            RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+            None,
+            actor_views()
+        )
+        .matches(&closed, false)
     );
 
     let priya = maintainer();

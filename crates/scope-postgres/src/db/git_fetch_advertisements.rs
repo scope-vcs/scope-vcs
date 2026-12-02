@@ -141,7 +141,7 @@ mod tests {
     #[tokio::test]
     async fn advertisements_expire_and_skip_undecodable_request_heads() {
         let owner = fixtures::user("owner", "owner");
-        let repo = fixtures::repository(&owner, "repo", ViewId::public());
+        let repo = fixtures::repository(&owner, "repo", ViewId::parse("public").unwrap());
         let mut catalog = CatalogFixture::default();
         catalog.users.insert(owner.id.clone(), owner);
         catalog
@@ -149,7 +149,7 @@ mod tests {
             .insert(repo.record.id.clone(), repo.clone());
         let store = fixtures::seeded_store(catalog);
         let repositories = store.repositories();
-        let view = ViewId::public();
+        let view = ViewId::parse("public").unwrap();
         let reader = GitFetchReader {
             repo_id: &repo.record.id,
             visibility_fingerprint: "visibility",
@@ -190,7 +190,7 @@ mod tests {
     #[tokio::test]
     async fn an_unchanged_advertisement_is_rewritten_only_when_its_expiry_advances() {
         let owner = fixtures::user("owner", "owner");
-        let repo = fixtures::repository(&owner, "repo", ViewId::public());
+        let repo = fixtures::repository(&owner, "repo", ViewId::parse("public").unwrap());
         let mut catalog = CatalogFixture::default();
         catalog.users.insert(owner.id.clone(), owner);
         catalog
@@ -198,7 +198,7 @@ mod tests {
             .insert(repo.record.id.clone(), repo.clone());
         let store = fixtures::seeded_store(catalog);
         let repositories = store.repositories();
-        let view = ViewId::public();
+        let view = ViewId::parse("public").unwrap();
         let reader = GitFetchReader {
             repo_id: &repo.record.id,
             visibility_fingerprint: "visibility",
@@ -251,7 +251,7 @@ mod tests {
         first.change_mut().unwrap().head_oid = "f".repeat(40);
         second.change_mut().unwrap().head_oid = first.change().unwrap().head_oid.clone();
         let repositories = store.repositories();
-        let view = ViewId::private();
+        let view = ViewId::parse("private").unwrap();
         let reader = GitFetchReader {
             repo_id: REPO,
             visibility_fingerprint: "visibility",
@@ -297,7 +297,7 @@ mod tests {
             .unwrap();
         assert_eq!(version().await, both);
 
-        second.view = ViewId::public();
+        second.view = ViewId::parse("public").unwrap();
         repositories
             .record_git_fetch_advertisement(&reader, "main", std::slice::from_ref(&second), 121)
             .await
@@ -306,8 +306,8 @@ mod tests {
         assert_eq!(
             advertised().await,
             [
-                ("req_first".to_string(), ViewId::private()),
-                ("req_second".to_string(), ViewId::public()),
+                ("req_first".to_string(), ViewId::parse("private").unwrap()),
+                ("req_second".to_string(), ViewId::parse("public").unwrap()),
             ]
             .into_iter()
             .collect()

@@ -15,7 +15,7 @@ import {
 } from './repo-settings-sections'
 import { VIEW_ROW_CLASS, ViewsSection } from './repo-views-section'
 
-const PENDING_VIEW_ROWS = ['public', 'private']
+const PENDING_VIEW_ROWS = ['first-view', 'second-view']
 
 export function RepoSettingsPending() {
   const { owner } = useParams({ from: '/$owner/$repo' })

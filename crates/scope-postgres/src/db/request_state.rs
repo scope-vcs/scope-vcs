@@ -111,18 +111,23 @@ impl RequestStore {
                 super::repository_access::load_access(&tx, &repo_id(owner, name), viewer_user_id)
                     .await?
                     .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-            let projection = read.projection(&read.context.access.view).cloned();
+            let reader_view = read.context.access.reader_view().cloned();
+            let projection = reader_view
+                .as_ref()
+                .and_then(|view| read.projection(view))
+                .cloned();
             let view_mains = read.request_view_mains();
             let repository = read.context;
-            if projection.is_none()
+            if let Some(view) = reader_view.as_ref()
+                && projection.is_none()
                 && repository.record.lifecycle_state == RepoLifecycleState::Ready
-                && repository.can_read_view(&repository.access.view)
+                && repository.can_read_view(view)
             {
                 tx.commit().await?;
                 super::history_reads::ensure_live_projection_read_models(
                     self.db.as_ref(),
                     &repository.incarnation(),
-                    &repository.access.view,
+                    view,
                 )
                 .await?;
                 continue;
@@ -199,7 +204,7 @@ async fn read_request_state(
                     .await?
                     .remove(subject.user_id)
                     .ok_or_else(|| PostgresError::internal_message("author standing is missing"))?;
-            let author = standing.access(&repository.record, subject.user_id);
+            let author = standing.access(&repository.record, &repository.views, subject.user_id);
             subject.record(&author, standing.totals)?
         }
         None => None,
@@ -307,7 +312,7 @@ async fn read_request_state(
         .collect(),
         None => HashMap::new(),
     };
-    let current_main_oid = if &repository.access.view == repository.views.full() {
+    let current_main_oid = if repository.reads_full_view() {
         row.canonical_main_oid()?
             .or_else(|| projection.and_then(|projection| projection.head_oid))
     } else {

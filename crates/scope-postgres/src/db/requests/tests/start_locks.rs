@@ -81,9 +81,13 @@ async fn a_start_that_waited_for_another_start_counts_its_draft() {
     let mut third = first;
     third.id = "req_third".into();
     third.change_mut().unwrap().branch_name = "req-third".into();
-    crate::db::request_rows::insert_request_row(&held, &third)
-        .await
-        .unwrap();
+    crate::db::request_rows::insert_request_row(
+        &held,
+        &third,
+        &scope_domain::views::Views::builtin(),
+    )
+    .await
+    .unwrap();
 
     let starting_store = store.clone();
     let starting = tokio::spawn(async move {

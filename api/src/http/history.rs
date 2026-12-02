@@ -224,9 +224,10 @@ pub(crate) async fn repo_and_view(
     requested_view: Option<scope_api_contract::ViewId>,
 ) -> Result<(RepositoryAccessContext, ViewId), ApiError> {
     let repo = find_read_access(state, owner, repo_name, viewer.user_id()).await?;
-    let view = requested_view
-        .map(Into::into)
-        .unwrap_or_else(|| repo.access.view.clone());
+    let view = match requested_view {
+        Some(view) => view.into(),
+        None => repo.access.required_reader_view()?.clone(),
+    };
     if !repo.can_read_view(&view) {
         return Err(ApiError::forbidden("view access required"));
     }
@@ -337,7 +338,7 @@ mod tests {
         };
         let encoded = encode_history_cursor(
             "owner/repo",
-            &ViewId::public(),
+            &ViewId::parse("public").unwrap(),
             HistoryFeed::Updates,
             &boundary,
         )
@@ -347,7 +348,7 @@ mod tests {
             parse_history_cursor(
                 &encoded,
                 "owner/repo",
-                &ViewId::public(),
+                &ViewId::parse("public").unwrap(),
                 HistoryFeed::Updates
             )
             .unwrap(),
@@ -357,7 +358,7 @@ mod tests {
             parse_history_cursor(
                 &encoded,
                 "owner/repo",
-                &ViewId::private(),
+                &ViewId::parse("private").unwrap(),
                 HistoryFeed::Updates
             )
             .is_err()
@@ -366,7 +367,7 @@ mod tests {
             parse_history_cursor(
                 &encoded,
                 "owner/other",
-                &ViewId::public(),
+                &ViewId::parse("public").unwrap(),
                 HistoryFeed::Updates
             )
             .is_err()
@@ -375,22 +376,32 @@ mod tests {
             parse_history_cursor(
                 "not-a-cursor",
                 "owner/repo",
-                &ViewId::public(),
+                &ViewId::parse("public").unwrap(),
                 HistoryFeed::Updates,
             )
             .is_err()
         );
         assert!(
-            parse_history_cursor(&encoded, "owner/repo", &ViewId::public(), HistoryFeed::All)
-                .is_err()
+            parse_history_cursor(
+                &encoded,
+                "owner/repo",
+                &ViewId::parse("public").unwrap(),
+                HistoryFeed::All
+            )
+            .is_err()
         );
         let mut cursor: HistoryCursor =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&encoded).unwrap()).unwrap();
         cursor.version = HISTORY_CURSOR_VERSION - 1;
         let old = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).unwrap());
         assert!(
-            parse_history_cursor(&old, "owner/repo", &ViewId::public(), HistoryFeed::Updates)
-                .is_err()
+            parse_history_cursor(
+                &old,
+                "owner/repo",
+                &ViewId::parse("public").unwrap(),
+                HistoryFeed::Updates
+            )
+            .is_err()
         );
         cursor.version = HISTORY_CURSOR_VERSION;
         cursor.boundary_position = u64::MAX;
@@ -399,7 +410,7 @@ mod tests {
             parse_history_cursor(
                 &overflow,
                 "owner/repo",
-                &ViewId::public(),
+                &ViewId::parse("public").unwrap(),
                 HistoryFeed::Updates
             )
             .is_err()

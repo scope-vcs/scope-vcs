@@ -2,7 +2,6 @@ use scope_domain::{
     account::UserAccount,
     repository::Repository,
     repository::collaboration::{RepositoryMember, RepositoryMemberPermissions},
-    views::ViewId,
 };
 
 pub(super) const CONTRIBUTOR_ID: &str = "scope_usr_dev_contributor";
@@ -36,7 +35,7 @@ pub(super) fn add_maintainer(repo: &mut Repository) {
         permissions: RepositoryMemberPermissions {
             can_push: true,
             can_change_file_visibility: true,
-            view: ViewId::private(),
+            view: super::full_view(),
         },
         created_at_unix: 1_800_000_000,
         updated_at_unix: 1_800_000_000,

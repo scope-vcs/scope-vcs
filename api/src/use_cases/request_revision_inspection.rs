@@ -207,7 +207,8 @@ pub(crate) fn inspect_raw_request_change(
     }
     let kind = request_change_kind(columns[4].as_bytes())?;
     let (path, scope_path) = request_change_path(raw.path)?;
-    let readable = |path: &ScopePath| policy.can_read(path, &access.view, views);
+    let reader = access.required_reader_view()?;
+    let readable = |path: &ScopePath| policy.can_read(path, reader, views);
     let change = |path: String, scope_path: &ScopePath, kind, old_path| RequestChange {
         path,
         old_path,

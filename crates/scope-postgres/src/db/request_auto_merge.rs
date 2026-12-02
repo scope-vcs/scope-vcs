@@ -107,6 +107,7 @@ impl RequestStore {
                     &tx,
                     &request.repo_id,
                     repo.record.content_version,
+                    &repo.views,
                 )
                 .await?,
             ),

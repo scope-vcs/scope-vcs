@@ -129,7 +129,7 @@ fn reopen_permission_and_mutation_agree_for_closers_and_states() {
         let viewer_access = if maintainer {
             access(RepositoryActor::Member, ViewId::private(), true)
         } else {
-            RepositoryAccess::public()
+            RepositoryAccess::anonymous(&crate::views::Views::builtin())
         };
         let can_reopen = request_policy(
             &request,

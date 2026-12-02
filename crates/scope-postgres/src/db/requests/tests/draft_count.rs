@@ -57,9 +57,13 @@ async fn draft_admission_counts_only_public_actor_drafts() {
                 })
                 .unwrap();
         }
-        crate::db::request_rows::insert_request_row(store.db.as_ref(), &request)
-            .await
-            .unwrap();
+        crate::db::request_rows::insert_request_row(
+            store.db.as_ref(),
+            &request,
+            &scope_domain::views::Views::builtin(),
+        )
+        .await
+        .unwrap();
     }
     for (repo, user, expected) in [
         ("owner/repo", "user_public", 2),

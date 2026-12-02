@@ -45,7 +45,7 @@ fn views_with_partners() -> Views {
     definitions.push(ViewDefinition {
         id: ViewId::parse("partners").unwrap(),
         name: "Partners".into(),
-        includes: ViewIncludes::Some(BTreeSet::from([ViewId::public()])),
+        includes: ViewIncludes::Some(BTreeSet::from([crate::support::public()])),
         readers: ViewReaders::Assigned,
     });
     Views::new(definitions).unwrap()
@@ -101,7 +101,7 @@ fn a_maintainer_imports_into_a_view_they_read_once_no_import_is_still_working() 
         ..connection.clone()
     };
     let partner = RepositoryAccess {
-        view: ViewId::parse("partners").unwrap(),
+        view: Some(ViewId::parse("partners").unwrap()),
         ..member()
     };
     let running = GitHubIssueImport {
@@ -164,7 +164,7 @@ fn issues_go_to_the_full_view_unless_the_github_repository_is_public() {
     let private = connected(42);
     assert_eq!(
         default_github_issue_import_view(&private, &views),
-        ViewId::private()
+        crate::support::private()
     );
     for acknowledged in [true, false] {
         let public = GitHubConnection {
@@ -173,7 +173,7 @@ fn issues_go_to_the_full_view_unless_the_github_repository_is_public() {
         };
         assert_eq!(
             default_github_issue_import_view(&public, &views),
-            ViewId::public()
+            crate::support::public()
         );
     }
 }

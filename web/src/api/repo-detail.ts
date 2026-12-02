@@ -7,7 +7,7 @@ import { highlightRepoFile } from '@/features/code-render/code-render-server'
 import { arrayOf, stripTrailingSlash } from './http'
 import { repoRoute } from './paths'
 import type { RepositoryVersionSearch } from '../features/repo-detail/repository-version'
-import type { RepoContent, RepoLiveState, RepoParams } from './types'
+import type { ReadableRepoSummary, RepoContent, RepoLiveState, RepoParams } from './types'
 import type {
   RepoLanguageResponse,
   RepoSummaryResponse,
@@ -107,6 +107,14 @@ function repoLiveState(data: RepoParams, repo: RepoSummaryResponse, loadedAtUnix
     clerk_token_template: clerkApiTokenTemplate(),
     event_stream_url: `${publicApi}${repoRoute(ApiRouteTemplates.repoEvents, data)}`,
     loaded_at_unix_ms: loadedAtUnixMs,
-    repo,
+    repo: readableRepoSummary(repo),
   }
+}
+
+function readableRepoSummary(repo: RepoSummaryResponse): ReadableRepoSummary {
+  const { view } = repo.access
+  if (view === null) {
+    throw new Error(`Repository ${repo.owner_handle}/${repo.name} has no view this reader may open`)
+  }
+  return { ...repo, access: { ...repo.access, view } }
 }

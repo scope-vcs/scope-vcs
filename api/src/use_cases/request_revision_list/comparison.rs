@@ -25,9 +25,11 @@ pub(super) fn resolve_comparison(
     selected_commit: Option<&str>,
 ) -> Result<RequestComparison, ApiError> {
     let comparison = match mode {
-        RequestComparisonMode::Request => RequestComparison::request(revision, access.view.clone()),
+        RequestComparisonMode::Request => {
+            RequestComparison::request(revision, access.required_reader_view()?.clone())
+        }
         RequestComparisonMode::Push | RequestComparisonMode::Commit => {
-            RequestComparison::push(revision, access.view.clone())
+            RequestComparison::push(revision, access.required_reader_view()?.clone())
         }
     };
     if mode != RequestComparisonMode::Commit {

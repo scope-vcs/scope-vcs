@@ -49,7 +49,7 @@ async fn assert_restored_request_head(state: &AppState, expected: &str) -> PathB
         TEST_REPO_NAME,
         crate::use_cases::git_receive::request_ref::RequestPusher {
             actor_user_id: &public_user_id(),
-            address_view: &scope_domain::views::ViewId::public(),
+            address_view: &scope_domain::views::ViewId::parse("public").unwrap(),
         },
         crate::use_cases::git_receive::request_ref::RequestStagingKind::RequestRefsOnly,
         crate::use_cases::git_receive::RequestRefSeeding::Pushed(&[REQUEST_REF.to_string()]),
@@ -120,7 +120,7 @@ async fn start_request_for_author(
         &repo.graph,
         &repo.visibility_change_sets,
         repo.repo_config.views(),
-        &ViewId::public(),
+        &ViewId::parse("public").unwrap(),
     );
     let projection_repo = projection_bare_repo_for_state(
         state,
@@ -153,8 +153,8 @@ async fn start_request_for_author(
             author_user_id,
             title: Some("Request branch".to_string()),
             author_role,
-            author_view: scope_domain::views::ViewId::private(),
-            view: ViewId::public(),
+            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
+            view: ViewId::parse("public").unwrap(),
             main_ancestor_oid,
             event_id: "event_request_branch_started".to_string(),
             now_unix: 2,
@@ -173,7 +173,7 @@ async fn insert_private_request_for_public_user(state: &AppState) {
                 repo_id: TEST_REPO_ID.to_string(),
                 author_user_id: Some(public_user_id()),
                 author_role: RequestActorRole::Member,
-                view: ViewId::private(),
+                view: ViewId::parse("private").unwrap(),
                 change: Some(scope_domain::requests::RequestChange {
                     branch_name: "private-request".to_string(),
                     base: scope_domain::requests::RequestBase::Main {
@@ -214,7 +214,9 @@ async fn insert_member_user(state: &AppState) {
             repo.collaboration.members.push(test_repository_member(
                 TEST_REPO_ID,
                 member_user_id(),
-                RepositoryMemberPermissions::default(),
+                RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                ),
             ));
         })
         .await

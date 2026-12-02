@@ -85,7 +85,7 @@ pub(crate) async fn project_anchors<'a>(
     } else {
         None
     };
-    let full_view = repo.access.view == *repo.views.full();
+    let full_view = repo.reads_full_view();
     let (mut projections, inspections) = plan_inspections(
         anchored,
         &visible_commits,
@@ -386,7 +386,7 @@ async fn visible_commits<'a>(
     if commits_by_revision.is_empty() {
         return BTreeSet::new();
     }
-    if repo.access.view == *repo.views.full() {
+    if repo.reads_full_view() {
         return flatten(commits_by_revision);
     }
     let policy = match state
@@ -487,7 +487,7 @@ async fn visible_commits_in_revision(
             let resolved = crate::use_cases::request_inspection_policy::resolve_commits(
                 &inspection_state,
                 &reader,
-                &reader.context.access.view,
+                reader.context.access.required_reader_view()?,
                 raw_repo,
                 &valid_commits,
             )?;

@@ -15,15 +15,15 @@ fn fixture() -> (TempDir, RepoConfig) {
     fs::write(dir.path().join("docs/guide.md"), "guide").unwrap();
     fs::write(dir.path().join("docs/private/key"), "private").unwrap();
     fs::write(dir.path().join(".scope/runs/check.yml"), "workflow").unwrap();
-    let mut config = RepoConfig::with_default_view(ViewId::private());
+    let mut config = RepoConfig::with_default_view(ViewId::parse("private").unwrap());
     config.files.rules = vec![
         RepoConfigFileRule {
             path: "/docs/**".to_string(),
-            view: ViewId::public(),
+            view: ViewId::parse("public").unwrap(),
         },
         RepoConfigFileRule {
             path: "/docs/private/**".to_string(),
-            view: ViewId::private(),
+            view: ViewId::parse("private").unwrap(),
         },
     ];
     write_worktree_scope_repo_config_with_base(dir.path(), &config).unwrap();
@@ -109,7 +109,9 @@ fn views_appear_by_name_and_removed_view_labels_are_refused() {
     definitions.push(scope_domain::views::ViewDefinition {
         id: agent.clone(),
         name: "Agent".into(),
-        includes: scope_domain::views::ViewIncludes::Some([ViewId::public()].into()),
+        includes: scope_domain::views::ViewIncludes::Some(
+            [ViewId::parse("public").unwrap()].into(),
+        ),
         readers: scope_domain::views::ViewReaders::Assigned,
     });
     config.views = scope_domain::views::Views::new(definitions).unwrap();
@@ -147,7 +149,7 @@ fn views_appear_by_name_and_removed_view_labels_are_refused() {
 #[test]
 fn preview_compares_proposed_policy_without_saving_or_changing_managed_paths() {
     let (dir, mut candidate) = fixture();
-    candidate.files.default = ViewId::public();
+    candidate.files.default = ViewId::parse("public").unwrap();
     let candidate_dir = TempDir::new("visibility-proposal");
     let candidate_path = candidate_dir.path().join("repo.json");
     fs::write(&candidate_path, serde_json::to_vec(&candidate).unwrap()).unwrap();

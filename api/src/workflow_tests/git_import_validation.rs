@@ -131,7 +131,7 @@ async fn receive_pack_rejects_nested_windows_device_path_before_durable_side_eff
         TEST_REPO_NAME,
         &repo,
         &test_owner_id(),
-        repo_config(ViewId::public()),
+        repo_config(ViewId::parse("public").unwrap()),
         ReviewedUpdateMode::ReadyPush,
     )
     .await
@@ -175,7 +175,7 @@ async fn receive_pack_rejects_windows_device_path_removed_before_the_new_head() 
         TEST_REPO_NAME,
         &repo,
         &test_owner_id(),
-        repo_config(ViewId::public()),
+        repo_config(ViewId::parse("public").unwrap()),
         ReviewedUpdateMode::ReadyPush,
     )
     .await
@@ -267,7 +267,7 @@ async fn pushed_delta_does_not_cap_total_changed_bytes() {
         TEST_REPO_NAME,
         &staging_repo,
         &test_owner_id(),
-        repo_config(ViewId::public()),
+        repo_config(ViewId::parse("public").unwrap()),
         ReviewedUpdateMode::ReadyPush,
     )
     .await
