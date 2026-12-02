@@ -97,7 +97,7 @@ impl MainPushRequestName {
                 if !request.is_terminal()
                     && request.author_user_id.as_deref() == Some(pusher_user_id)
                     && &request.view == view
-                    && request.head_oid == head_oid =>
+                    && request.head_oid() == Some(head_oid) =>
             {
                 Self::AlreadyOpen
             }

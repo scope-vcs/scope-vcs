@@ -77,6 +77,7 @@ mod m0121_request_links;
 mod m0122_github_issue_imports;
 #[expect(unreachable_pub)]
 mod m0123_reconcile_visibility_labels;
+mod m0124_native_request_asks;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -153,6 +154,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0121_request_links::Migration),
         Box::new(m0122_github_issue_imports::Migration),
         Box::new(m0123_reconcile_visibility_labels::Migration),
+        Box::new(m0124_native_request_asks::Migration),
     ]
 }
 

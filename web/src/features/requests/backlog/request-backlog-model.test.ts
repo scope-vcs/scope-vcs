@@ -1,42 +1,29 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {
-  closeBacklogRequests,
-  requestBacklogQuery,
-  requestBacklogQueryFor,
-  requestBacklogRouteSearch,
-} from './request-backlog-model'
+import { REQUEST_ASKS_SIDEBAR_FOLDED, requestAsksShown, requestBacklogSource } from './request-backlog-model'
 
-test('closing several requests reports each one that failed and finishes the rest', async () => {
-  const attempted: string[] = []
-  const failures = await closeBacklogRequests(['a', 'b', 'c', 'd', 'e'], async (id) => {
-    attempted.push(id)
-    if (id === 'b') throw new Error('request is already closed')
-    if (id === 'd') throw new Error(' ')
-  }, 2)
-  assert.deepEqual([...attempted].sort(), ['a', 'b', 'c', 'd', 'e'])
-  assert.deepEqual([...failures], [
-    ['b', 'request is already closed'],
-    ['d', 'Could not close this request.'],
-  ])
+const native = {
+  handle: 'r-3',
+  asker: { kind: 'user', user: { id: 'scope_usr_devon', handle: 'devon' } },
+  origin: { kind: 'native' },
+} as const
+const imported = {
+  handle: 'r-7',
+  asker: { kind: 'github', account: { github_user_id: 1, login: 'octocat', account_type: 'user', avatar_url: null } },
+  origin: { kind: 'github_issue', github_issue_number: 142, source_url: 'https://github.com/acme/demo/issues/142' },
+} as const
+
+test('an ask in search names its handle and asker, and adds the GitHub issue it came from', () => {
+  assert.equal(requestBacklogSource(native), 'r-3 · devon')
+  assert.equal(requestBacklogSource(imported), 'r-7 · octocat · GitHub #142')
+  assert.equal(requestBacklogSource({ ...native, asker: null }), 'r-3')
 })
 
-test('the backlog link keeps only the search, filter, and sort that differ from the defaults', () => {
-  assert.deepEqual(
-    requestBacklogRouteSearch(requestBacklogQuery({ q: ' #142 ', working: 'me', sort: 'newest' })),
-    { q: '#142', working: 'me', sort: 'newest' },
-  )
-  assert.equal(requestBacklogQuery({ q: 142 }).search, '142')
-  assert.deepEqual(
-    requestBacklogRouteSearch(requestBacklogQuery({ q: '  ', working: 'everyone', sort: 'oldest' })),
-    { q: undefined, working: undefined, sort: undefined },
-  )
-})
-
-test('a signed-out visitor asking for their own work gets everyone\'s, with the rest of the query kept', () => {
-  const mine = requestBacklogQuery({ q: 'login', working: 'me', sort: 'newest' })
-  assert.deepEqual(requestBacklogQueryFor(mine, true), { search: 'login', working: 'anyone', sort: 'newest' })
-  assert.equal(requestBacklogQueryFor(mine, false), mine)
-  const untaken = requestBacklogQuery({ working: 'nobody' })
-  assert.equal(requestBacklogQueryFor(untaken, true), untaken)
+test('the sidebar shows the first few asks until expanded, and always reaches the open ask', () => {
+  const items = Array.from({ length: 12 }, (_, index) => ({ id: `req_${index}` }))
+  assert.equal(requestAsksShown(items, false, undefined), REQUEST_ASKS_SIDEBAR_FOLDED)
+  assert.equal(requestAsksShown(items.slice(0, 3), false, undefined), 3)
+  assert.equal(requestAsksShown(items, false, 'req_8'), 9)
+  assert.equal(requestAsksShown(items, false, 'req_2'), REQUEST_ASKS_SIDEBAR_FOLDED)
+  assert.equal(requestAsksShown(items, true, undefined), 12)
 })

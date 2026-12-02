@@ -5,7 +5,10 @@ import { parseLoadRequestBacklogInput, type RequestBacklogQuery } from '@/api/re
 import { parseLoadRequestQueueInput } from '@/api/request-queue-input'
 import type { RepoParams } from '@/api/types'
 import type { ViewId } from '@/api/types.generated'
-import { DEFAULT_REQUEST_BACKLOG_QUERY } from '@/features/requests/backlog/request-backlog-model'
+import {
+  REQUEST_ASKS_SIDEBAR_PAGE_SIZE,
+  REQUEST_ASKS_SIDEBAR_QUERY,
+} from '@/features/requests/backlog/request-backlog-model'
 import type { LoadRequestBacklogPage } from '@/features/requests/backlog/request-backlog-resource'
 import type { LoadRequestQueuePage } from '@/features/requests/workspace/request-queue-cache'
 import { createServerFn } from '@tanstack/react-start'
@@ -41,6 +44,6 @@ export function requestBacklogPageLoader(
   })
 }
 
-export function requestBacklogTotalLoader(params: RepoParams, view: ViewId) {
-  return requestBacklogPageLoader(params, view, DEFAULT_REQUEST_BACKLOG_QUERY, 1)
+export function requestAsksSidebarLoader(params: RepoParams, view: ViewId) {
+  return requestBacklogPageLoader(params, view, REQUEST_ASKS_SIDEBAR_QUERY, REQUEST_ASKS_SIDEBAR_PAGE_SIZE)
 }

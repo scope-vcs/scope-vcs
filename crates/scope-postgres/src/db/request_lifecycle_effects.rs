@@ -1,6 +1,5 @@
 use super::request_rows::{
-    delete_request_rows, insert_request_event_row, request_event_by_id,
-    save_request_branch_and_author, save_request_row,
+    delete_request_rows, insert_request_event_row, request_event_by_id, save_request_row,
 };
 use crate::error::PostgresError;
 use scope_domain::requests::{
@@ -151,6 +150,6 @@ pub(super) async fn persist_discarded_change<C: ConnectionTrait>(
             }
         }
     }
-    save_request_branch_and_author(tx, request).await?;
+    save_request_row(tx, request).await?;
     insert_request_event_row(tx, &mutation.event).await
 }

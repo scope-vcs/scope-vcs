@@ -137,7 +137,7 @@ pub struct RequestComparisonResponse {
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RequestStackNodeResponse {
     pub id: String,
-    pub name: String,
+    pub handle: String,
     pub title: String,
     pub state: crate::RequestState,
     pub stack_status: RequestStackStatus,

@@ -9,8 +9,8 @@ fn parent() -> Request {
     request.id = "parent".into();
     request.view = ViewId::private();
     request.author_role = RequestActorRole::Owner;
-    request.head_oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
-    request.pushed_at_unix = Some(1);
+    request.change_mut().unwrap().head_oid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into();
+    request.change_mut().unwrap().pushed_at_unix = Some(1);
     request
 }
 
@@ -22,9 +22,9 @@ fn revision(parent: &Request) -> RequestRevision {
         position: 2,
         actor_user_id: Some("author".into()),
         old_head_oid: "old".into(),
-        new_head_oid: parent.head_oid.clone(),
-        base: parent.base.clone(),
-        main_ancestor_oid: parent.main_ancestor_oid.clone(),
+        new_head_oid: parent.change().unwrap().head_oid.clone(),
+        base: parent.change().unwrap().base.clone(),
+        main_ancestor_oid: parent.change().unwrap().main_ancestor_oid.clone(),
         rewrote_history: false,
         created_at_unix: parent.updated_at_unix,
     }
@@ -33,15 +33,15 @@ fn revision(parent: &Request) -> RequestRevision {
 fn child(parent: &Request) -> Request {
     let mut child = parent.clone();
     child.id = "child".into();
-    child.base = RequestBase::Request {
+    child.change_mut().unwrap().base = RequestBase::Request {
         request_id: parent.id.clone(),
         revision_id: "parent-revision".into(),
-        head_oid: parent.head_oid.clone(),
+        head_oid: parent.change().unwrap().head_oid.clone(),
     };
-    child.stack_depth = 2;
-    child.stack_status = RequestStackStatus::WaitingForParent;
-    child.head_oid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into();
-    child.pushed_at_unix = Some(1);
+    child.change_mut().unwrap().stack_depth = 2;
+    child.change_mut().unwrap().stack_status = RequestStackStatus::WaitingForParent;
+    child.change_mut().unwrap().head_oid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into();
+    child.change_mut().unwrap().pushed_at_unix = Some(1);
     child
 }
 
@@ -51,11 +51,11 @@ fn publication_input(request: &Request) -> RecordRequestRevisionInput {
         new_base_stack_depth: None,
         request_id: request.id.clone(),
         actor_user_id: "author".into(),
-        expected_old_head_oid: Some(request.head_oid.clone()),
-        new_head_oid: request.head_oid.clone(),
+        expected_old_head_oid: Some(request.change().unwrap().head_oid.clone()),
+        new_head_oid: request.change().unwrap().head_oid.clone(),
         git_facts: RequestRevisionGitFacts {
             contains_old_head: true,
-            contained_main_oid: Some(request.main_ancestor_oid.clone()),
+            contained_main_oid: Some(request.change().unwrap().main_ancestor_oid.clone()),
             contained_main_descends_from_base: true,
         },
         event_id: "publication".into(),
@@ -74,7 +74,7 @@ fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
             &child.id,
             &child.repo_id,
             &child.view,
-            &child.base,
+            &child.change().unwrap().base,
             std::slice::from_ref(&parent),
             Some(&revision)
         )
@@ -89,7 +89,7 @@ fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
                 &child.id,
                 &child.repo_id,
                 &view,
-                &child.base,
+                &child.change().unwrap().base,
                 std::slice::from_ref(&same_view_parent),
                 Some(&revision)
             )
@@ -101,7 +101,7 @@ fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
                 &child.id,
                 &child.repo_id,
                 &child.view,
-                &child.base,
+                &child.change().unwrap().base,
                 std::slice::from_ref(&same_view_parent),
                 Some(&revision)
             )
@@ -114,7 +114,7 @@ fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
             &child.id,
             &child.repo_id,
             &child.view,
-            &child.base,
+            &child.change().unwrap().base,
             std::slice::from_ref(&parent),
             Some(&revision)
         )
@@ -126,24 +126,24 @@ fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
             &child.id,
             &child.repo_id,
             &ViewId::public(),
-            &child.base,
+            &child.change().unwrap().base,
             std::slice::from_ref(&parent),
             Some(&revision)
         )
         .is_err()
     );
     let mut cycle = parent.clone();
-    cycle.base = RequestBase::Request {
+    cycle.change_mut().unwrap().base = RequestBase::Request {
         request_id: child.id.clone(),
         revision_id: "child-revision".into(),
-        head_oid: child.head_oid.clone(),
+        head_oid: child.change().unwrap().head_oid.clone(),
     };
     assert!(
         validate_request_stack_base(
             &child.id,
             &child.repo_id,
             &child.view,
-            &child.base,
+            &child.change().unwrap().base,
             &[cycle, child.clone()],
             Some(&revision)
         )
@@ -158,14 +158,15 @@ fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
                 } else {
                     format!("ancestor-{index}")
                 };
-                ancestor.stack_depth = (count - index) as u32;
+                ancestor.change_mut().unwrap().stack_depth = (count - index) as u32;
                 if index + 1 < count {
-                    ancestor.base = RequestBase::Request {
+                    ancestor.change_mut().unwrap().base = RequestBase::Request {
                         request_id: format!("ancestor-{}", index + 1),
                         revision_id: "saved-ancestor-revision".into(),
-                        head_oid: parent.head_oid.clone(),
+                        head_oid: parent.change().unwrap().head_oid.clone(),
                     };
-                    ancestor.stack_status = RequestStackStatus::WaitingForParent;
+                    ancestor.change_mut().unwrap().stack_status =
+                        RequestStackStatus::WaitingForParent;
                 }
                 ancestor
             })
@@ -176,7 +177,7 @@ fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
             &child.id,
             &child.repo_id,
             &child.view,
-            &child.base,
+            &child.change().unwrap().base,
             &ancestry(32),
             Some(&revision)
         )
@@ -188,7 +189,7 @@ fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
             &child.id,
             &child.repo_id,
             &child.view,
-            &child.base,
+            &child.change().unwrap().base,
             &ancestry(33),
             Some(&revision)
         )
@@ -206,22 +207,22 @@ fn extension_keeps_review_pin_but_rewrite_and_close_block() {
         integration_conflict: false,
     };
     assert_eq!(
-        classify_request_stack(&child.base, Some(&parent), facts).unwrap(),
+        classify_request_stack(&child.change().unwrap().base, Some(&parent), facts).unwrap(),
         RequestStackStatus::WaitingForParent
     );
-    parent.head_oid = "extended".into();
+    parent.change_mut().unwrap().head_oid = "extended".into();
     assert_eq!(
-        classify_request_stack(&child.base, Some(&parent), facts).unwrap(),
+        classify_request_stack(&child.change().unwrap().base, Some(&parent), facts).unwrap(),
         RequestStackStatus::ParentExtended
     );
     facts.parent_contains_pin = false;
     assert_eq!(
-        classify_request_stack(&child.base, Some(&parent), facts).unwrap(),
+        classify_request_stack(&child.change().unwrap().base, Some(&parent), facts).unwrap(),
         RequestStackStatus::ParentRewritten
     );
     parent.lifecycle.closed_at_unix = Some(parent.updated_at_unix);
     assert_eq!(
-        classify_request_stack(&child.base, Some(&parent), facts).unwrap(),
+        classify_request_stack(&child.change().unwrap().base, Some(&parent), facts).unwrap(),
         RequestStackStatus::ParentClosed
     );
 }
@@ -252,14 +253,29 @@ fn containing_landing_preserves_child_evidence_and_separate_main_ancestor() {
     let result =
         retarget_request_after_parent_merge(child.clone(), &parent, input.clone()).unwrap();
     assert_eq!(
-        result.request.base.review_base_oid(),
-        child.base.review_base_oid()
+        result.request.change().unwrap().base.review_base_oid(),
+        child.change().unwrap().base.review_base_oid()
     );
-    assert_eq!(result.request.head_oid, child.head_oid);
-    assert_eq!(result.request.main_ancestor_oid, child.main_ancestor_oid);
-    assert_eq!(result.request.pushed_at_unix, child.pushed_at_unix);
-    assert_eq!(result.request.base_version, child.base_version + 1);
-    assert_eq!(result.request.stack_status, RequestStackStatus::Main);
+    assert_eq!(
+        result.request.change().unwrap().head_oid,
+        child.change().unwrap().head_oid
+    );
+    assert_eq!(
+        result.request.change().unwrap().main_ancestor_oid,
+        child.change().unwrap().main_ancestor_oid
+    );
+    assert_eq!(
+        result.request.change().unwrap().pushed_at_unix,
+        child.change().unwrap().pushed_at_unix
+    );
+    assert_eq!(
+        result.request.change().unwrap().base_version,
+        child.change().unwrap().base_version + 1
+    );
+    assert_eq!(
+        result.request.change().unwrap().stack_status,
+        RequestStackStatus::Main
+    );
     let rebound = RequestCheckContext::for_revision(&result.request, &saved).unwrap();
     assert_eq!(rebound.revision_id, original_context.revision_id);
     assert_eq!(rebound.review_base_oid, original_context.review_base_oid);
@@ -276,16 +292,16 @@ fn containing_landing_preserves_child_evidence_and_separate_main_ancestor() {
     )
     .unwrap();
     assert_eq!(
-        squashed.request.stack_status,
+        squashed.request.change().unwrap().stack_status,
         RequestStackStatus::NeedsMainUpdate
     );
     assert_eq!(
-        squashed.request.base,
+        squashed.request.change().unwrap().base,
         RequestBase::Main {
-            review_base_oid: child.base.review_base_oid().to_string()
+            review_base_oid: child.change().unwrap().base.review_base_oid().to_string()
         }
     );
-    assert_eq!(squashed.request.stack_depth, 1);
+    assert_eq!(squashed.request.change().unwrap().stack_depth, 1);
     assert!(!squashed.effects.preserve_auto_merge_intent);
 }
 
@@ -302,8 +318,11 @@ fn ordinary_child_push_retains_pin_and_explicit_repin_records_same_head() {
         input.clone(),
     )
     .unwrap();
-    assert_eq!(push.request.base, child.base);
-    assert_eq!(push.request.main_ancestor_oid, "new-main");
+    assert_eq!(
+        push.request.change().unwrap().base,
+        child.change().unwrap().base
+    );
+    assert_eq!(push.request.change().unwrap().main_ancestor_oid, "new-main");
     let new_base = RequestBase::Request {
         request_id: parent.id,
         revision_id: "new-parent-revision".into(),
@@ -321,10 +340,22 @@ fn ordinary_child_push_retains_pin_and_explicit_repin_records_same_head() {
     )
     .unwrap();
     assert_eq!(repin.revision.base, new_base);
-    assert_eq!(repin.revision.new_head_oid, child.head_oid);
-    assert_eq!(repin.request.base_version, child.base_version + 1);
-    assert_eq!(repin.revision.base_version, child.base_version + 1);
-    assert_eq!(push.revision.base_version, child.base_version);
+    assert_eq!(
+        repin.revision.new_head_oid,
+        child.change().unwrap().head_oid
+    );
+    assert_eq!(
+        repin.request.change().unwrap().base_version,
+        child.change().unwrap().base_version + 1
+    );
+    assert_eq!(
+        repin.revision.base_version,
+        child.change().unwrap().base_version + 1
+    );
+    assert_eq!(
+        push.revision.base_version,
+        child.change().unwrap().base_version
+    );
 }
 
 #[test]
@@ -345,7 +376,7 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
     .unwrap();
     assert_eq!(unchanged.request.updated_at_unix, child.updated_at_unix);
     assert!(!unchanged.effects.reactivate_attention);
-    parent.head_oid = "extension".into();
+    parent.change_mut().unwrap().head_oid = "extension".into();
     let extension = refresh_request_stack(
         child.clone(),
         Some(&parent),
@@ -354,10 +385,13 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
     )
     .unwrap();
     assert_eq!(
-        extension.request.stack_status,
+        extension.request.change().unwrap().stack_status,
         RequestStackStatus::ParentExtended
     );
-    assert_eq!(extension.request.base, child.base);
+    assert_eq!(
+        extension.request.change().unwrap().base,
+        child.change().unwrap().base
+    );
     assert_eq!(extension.effects.stop_auto_merge, None);
     assert!(!extension.effects.reactivate_attention);
     for (facts, expected, stop_reason) in [
@@ -393,7 +427,7 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
             child.updated_at_unix + 20,
         )
         .unwrap();
-        assert_eq!(blocked.request.stack_status, expected);
+        assert_eq!(blocked.request.change().unwrap().stack_status, expected);
         assert_eq!(blocked.effects.stop_auto_merge, Some(stop_reason));
         assert!(blocked.effects.reactivate_attention);
         assert_eq!(
@@ -412,7 +446,7 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
         assert!(!repaired.effects.reactivate_attention);
         assert_eq!(repaired.request.activity_version, blocked_activity_version);
     }
-    parent.stack_depth = 2;
+    parent.change_mut().unwrap().stack_depth = 2;
     let deeper = refresh_request_stack(
         extension.request.clone(),
         Some(&parent),
@@ -420,7 +454,7 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
         child.updated_at_unix + 35,
     )
     .unwrap();
-    assert_eq!(deeper.request.stack_depth, 3);
+    assert_eq!(deeper.request.change().unwrap().stack_depth, 3);
     assert!(!deeper.effects.reactivate_attention);
     assert_eq!(
         deeper.request.activity_version,
@@ -435,7 +469,7 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
     )
     .unwrap();
     assert_eq!(
-        closed.request.stack_status,
+        closed.request.change().unwrap().stack_status,
         RequestStackStatus::ParentClosed
     );
     assert_eq!(
@@ -443,7 +477,7 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
         Some(crate::requests::RequestAutoMergeStopReason::ParentClosed)
     );
     assert!(closed.effects.reactivate_attention);
-    parent.stack_depth = REQUEST_STACK_MAX_DEPTH;
+    parent.change_mut().unwrap().stack_depth = REQUEST_STACK_MAX_DEPTH;
     assert!(
         refresh_request_stack(child, Some(&parent), clean, parent.updated_at_unix + 40).is_err()
     );
@@ -456,16 +490,19 @@ fn integration_conflict_preserves_review_evidence_until_a_changed_publication() 
     public.view = ViewId::public();
     let public_conflict = mark_request_integration_conflict(
         public.clone(),
-        &public.head_oid,
-        public.base_version,
+        &public.change().unwrap().head_oid,
+        public.change().unwrap().base_version,
         public.updated_at_unix + 1,
     )
     .unwrap();
     assert_eq!(
-        public_conflict.request.stack_status,
+        public_conflict.request.change().unwrap().stack_status,
         RequestStackStatus::IntegrationConflict
     );
-    assert_eq!(public_conflict.request.head_oid, public.head_oid);
+    assert_eq!(
+        public_conflict.request.change().unwrap().head_oid,
+        public.change().unwrap().head_oid
+    );
     assert_eq!(
         public_conflict.effects.stop_auto_merge,
         Some(crate::requests::RequestAutoMergeStopReason::MergeConflict)
@@ -474,19 +511,31 @@ fn integration_conflict_preserves_review_evidence_until_a_changed_publication() 
     let original = revision(&request);
     let marked = mark_request_integration_conflict(
         request.clone(),
-        &request.head_oid,
-        request.base_version,
+        &request.change().unwrap().head_oid,
+        request.change().unwrap().base_version,
         request.updated_at_unix + 1,
     )
     .unwrap();
     assert_eq!(
-        marked.request.stack_status,
+        marked.request.change().unwrap().stack_status,
         RequestStackStatus::IntegrationConflict
     );
-    assert_eq!(marked.request.base, request.base);
-    assert_eq!(marked.request.head_oid, request.head_oid);
-    assert_eq!(marked.request.pushed_at_unix, request.pushed_at_unix);
-    assert_eq!(marked.request.base_version, original.base_version);
+    assert_eq!(
+        marked.request.change().unwrap().base,
+        request.change().unwrap().base
+    );
+    assert_eq!(
+        marked.request.change().unwrap().head_oid,
+        request.change().unwrap().head_oid
+    );
+    assert_eq!(
+        marked.request.change().unwrap().pushed_at_unix,
+        request.change().unwrap().pushed_at_unix
+    );
+    assert_eq!(
+        marked.request.change().unwrap().base_version,
+        original.base_version
+    );
     assert_eq!(
         marked.effects.stop_auto_merge,
         Some(crate::requests::RequestAutoMergeStopReason::MergeConflict)
@@ -500,7 +549,7 @@ fn integration_conflict_preserves_review_evidence_until_a_changed_publication() 
         mark_request_integration_conflict(
             request.clone(),
             "stale",
-            request.base_version,
+            request.change().unwrap().base_version,
             request.updated_at_unix + 1,
         )
         .is_err()
@@ -508,8 +557,8 @@ fn integration_conflict_preserves_review_evidence_until_a_changed_publication() 
     assert!(
         mark_request_integration_conflict(
             request.clone(),
-            &request.head_oid,
-            request.base_version + 1,
+            &request.change().unwrap().head_oid,
+            request.change().unwrap().base_version + 1,
             request.updated_at_unix + 1,
         )
         .is_err()
@@ -523,7 +572,7 @@ fn integration_conflict_preserves_review_evidence_until_a_changed_publication() 
     )
     .unwrap();
     assert_eq!(
-        unchanged.request.stack_status,
+        unchanged.request.change().unwrap().stack_status,
         RequestStackStatus::IntegrationConflict
     );
     let new_head = "cccccccccccccccccccccccccccccccccccccccc";
@@ -540,7 +589,10 @@ fn integration_conflict_preserves_review_evidence_until_a_changed_publication() 
         },
     )
     .unwrap();
-    assert_eq!(repaired.request.stack_status, RequestStackStatus::Main);
+    assert_eq!(
+        repaired.request.change().unwrap().stack_status,
+        RequestStackStatus::Main
+    );
     assert_eq!(repaired.revision.new_head_oid, new_head);
 }
 
@@ -572,7 +624,7 @@ fn restricted_parent_landing_requires_current_view_main_and_preserves_saved_laye
                 let landed_head = if parent_extended {
                     "extended-parent"
                 } else {
-                    &parent.head_oid
+                    &parent.change().unwrap().head_oid
                 }
                 .to_string();
                 parent.lifecycle.merged_at_unix = Some(parent.updated_at_unix);
@@ -591,15 +643,27 @@ fn restricted_parent_landing_requires_current_view_main_and_preserves_saved_laye
                 let result =
                     retarget_request_after_parent_merge(child.clone(), &parent, input.clone())
                         .unwrap();
-                assert_eq!(result.request.stack_status, expected_status);
-                assert_eq!(result.request.stack_depth, 1);
                 assert_eq!(
-                    result.request.base.review_base_oid(),
-                    child.base.review_base_oid()
+                    result.request.change().unwrap().stack_status,
+                    expected_status
                 );
-                assert_eq!(result.request.head_oid, child.head_oid);
-                assert_eq!(result.request.pushed_at_unix, child.pushed_at_unix);
-                assert_eq!(result.request.base_version, child.base_version + 1);
+                assert_eq!(result.request.change().unwrap().stack_depth, 1);
+                assert_eq!(
+                    result.request.change().unwrap().base.review_base_oid(),
+                    child.change().unwrap().base.review_base_oid()
+                );
+                assert_eq!(
+                    result.request.change().unwrap().head_oid,
+                    child.change().unwrap().head_oid
+                );
+                assert_eq!(
+                    result.request.change().unwrap().pushed_at_unix,
+                    child.change().unwrap().pushed_at_unix
+                );
+                assert_eq!(
+                    result.request.change().unwrap().base_version,
+                    child.change().unwrap().base_version + 1
+                );
                 assert_eq!(result.request.activity_version, child.activity_version + 1);
                 assert_eq!(
                     result.effects.preserve_auto_merge_intent,
@@ -610,11 +674,11 @@ fn restricted_parent_landing_requires_current_view_main_and_preserves_saved_laye
                 assert_eq!(rebound.revision_id, saved.id);
                 assert_eq!(rebound.review_base_oid, original_context.review_base_oid);
                 assert_eq!(
-                    result.request.main_ancestor_oid,
+                    result.request.change().unwrap().main_ancestor_oid,
                     if monotonic {
-                        contained_main.unwrap_or(&child.main_ancestor_oid)
+                        contained_main.unwrap_or(&child.change().unwrap().main_ancestor_oid)
                     } else {
-                        &child.main_ancestor_oid
+                        &child.change().unwrap().main_ancestor_oid
                     }
                 );
                 assert_eq!(
@@ -640,7 +704,7 @@ fn main_update_block_survives_unchanged_publication_and_clears_on_repaired_head(
     for view in [ViewId::public(), crate::requests::fixtures::agent()] {
         let mut request = parent();
         request.view = view;
-        request.stack_status = RequestStackStatus::NeedsMainUpdate;
+        request.change_mut().unwrap().stack_status = RequestStackStatus::NeedsMainUpdate;
         let input = publication_input(&request);
         let unchanged = record_request_revision(
             request.clone(),
@@ -650,7 +714,7 @@ fn main_update_block_survives_unchanged_publication_and_clears_on_repaired_head(
         )
         .unwrap();
         assert_eq!(
-            unchanged.request.stack_status,
+            unchanged.request.change().unwrap().stack_status,
             RequestStackStatus::NeedsMainUpdate
         );
         let repaired = record_request_revision(
@@ -668,13 +732,19 @@ fn main_update_block_survives_unchanged_publication_and_clears_on_repaired_head(
             },
         )
         .unwrap();
-        assert_eq!(repaired.request.stack_status, RequestStackStatus::Main);
-        assert_eq!(repaired.request.main_ancestor_oid, "accepted-view-main");
         assert_eq!(
-            repaired.request.base.review_base_oid(),
+            repaired.request.change().unwrap().stack_status,
+            RequestStackStatus::Main
+        );
+        assert_eq!(
+            repaired.request.change().unwrap().main_ancestor_oid,
             "accepted-view-main"
         );
-        assert_eq!(repaired.request.head_oid, "repaired-head");
+        assert_eq!(
+            repaired.request.change().unwrap().base.review_base_oid(),
+            "accepted-view-main"
+        );
+        assert_eq!(repaired.request.change().unwrap().head_oid, "repaired-head");
         assert_eq!(repaired.revision.new_head_oid, "repaired-head");
     }
 }

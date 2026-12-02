@@ -30,7 +30,13 @@ impl RequestStore {
     ) -> Result<BTreeMap<String, RequestStackParent>, PostgresError> {
         let ids = rows
             .iter()
-            .filter_map(|row| row.base.parent_request_id().map(str::to_string))
+            .filter_map(|row| {
+                row.change
+                    .as_ref()?
+                    .base
+                    .parent_request_id()
+                    .map(str::to_string)
+            })
             .collect::<BTreeSet<_>>();
         let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
         let parents = authorized_nodes(&tx, repository, viewer_user_id, &ids).await?;
@@ -38,7 +44,7 @@ impl RequestStore {
         Ok(rows
             .iter()
             .filter_map(|row| {
-                let id = row.base.parent_request_id()?;
+                let id = row.change.as_ref()?.base.parent_request_id()?;
                 let parent = parents
                     .get(id)
                     .filter(|(_, _, view)| view == &row.view)
@@ -119,18 +125,19 @@ async fn nodes_for_rows<C: ConnectionTrait>(
     let revisions = super::request_revision_rows::current_revision_ids(conn, &request_ids).await?;
     Ok(rows
         .into_iter()
-        .map(|row| {
+        .filter_map(|row| {
+            let change = row.change?;
             let node = RequestStackNode {
                 current_revision_id: revisions.get(&row.id).cloned(),
                 id: row.id.clone(),
-                name: row.name,
+                handle: row.handle,
                 title: row.title,
                 state: row.state,
-                stack_status: row.stack_status,
-                stack_depth: row.stack_depth,
-                head_oid: row.head_oid,
+                stack_status: change.stack_status,
+                stack_depth: change.stack_depth,
+                head_oid: change.head_oid,
             };
-            (row.id, (node, row.base, row.view))
+            Some((row.id, (node, change.base, row.view)))
         })
         .collect())
 }
@@ -144,7 +151,11 @@ pub(super) async fn navigation<C: ConnectionTrait>(
     children_after_id: Option<&str>,
     children_limit: usize,
 ) -> Result<(RequestStackNavigation, RequestChildrenPage), PostgresError> {
-    let ancestors = match request.base.parent_request_id() {
+    let parent_request_id = request
+        .change
+        .as_ref()
+        .and_then(|change| change.base.parent_request_id());
+    let ancestors = match parent_request_id {
         Some(parent_id) => {
             let ids = AncestorId::find_by_statement(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
@@ -159,7 +170,7 @@ pub(super) async fn navigation<C: ConnectionTrait>(
         }
         None => BTreeMap::new(),
     };
-    let navigation = request_stack_navigation(&request.id, &request.base, &ancestors);
+    let navigation = request_stack_navigation(&request.id, parent_request_id, &ancestors);
     let children = children_page(
         conn,
         repository,

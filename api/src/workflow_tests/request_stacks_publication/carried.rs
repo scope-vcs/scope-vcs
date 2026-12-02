@@ -153,16 +153,22 @@ async fn main_push_retargets_public_and_custom_children_against_the_accepted_pro
         .to_string();
         let child = stack_request(&state, &child_id).await;
         assert_eq!(child.state(), scope_domain::requests::RequestState::Open);
-        assert_eq!(child.head_oid, child_head);
+        assert_eq!(child.change().unwrap().head_oid, child_head);
         assert_eq!(
-            child.base,
+            child.change().unwrap().base,
             RequestBase::Main {
                 review_base_oid: parent_head
             }
         );
-        assert_eq!(child.base_version, child_before.base_version + 1);
-        assert_eq!(child.main_ancestor_oid, contained_main);
-        assert_eq!(child.stack_status, RequestStackStatus::NeedsMainUpdate);
+        assert_eq!(
+            child.change().unwrap().base_version,
+            child_before.change().unwrap().base_version + 1
+        );
+        assert_eq!(child.change().unwrap().main_ancestor_oid, contained_main);
+        assert_eq!(
+            child.change().unwrap().stack_status,
+            RequestStackStatus::NeedsMainUpdate
+        );
         assert_eq!(
             state
                 .metadata
@@ -224,7 +230,10 @@ async fn main_carrying_a_child_defers_completion_until_extended_parent_lands() {
     let parent_head = fixture.extend_parent();
     let parent = stack_request(&fixture.state, &fixture.parent_id).await;
     let child = stack_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(child.stack_status, RequestStackStatus::ParentExtended);
+    assert_eq!(
+        child.change().unwrap().stack_status,
+        RequestStackStatus::ParentExtended
+    );
 
     reset_stack_source(&fixture.source, &fixture.child_head);
     let intent =
@@ -282,9 +291,15 @@ async fn main_carrying_a_child_defers_completion_until_extended_parent_lands() {
         assert_eq!(landed.merged_main_oid(), Some(combined_head.as_str()));
     }
     let landed = stack_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(landed.head_oid, fixture.child_head);
-    assert_eq!(landed.main_ancestor_oid, fixture.child_head);
-    assert_eq!(landed.base.review_base_oid(), fixture.parent_pin);
+    assert_eq!(landed.change().unwrap().head_oid, fixture.child_head);
+    assert_eq!(
+        landed.change().unwrap().main_ancestor_oid,
+        fixture.child_head
+    );
+    assert_eq!(
+        landed.change().unwrap().base.review_base_oid(),
+        fixture.parent_pin
+    );
     assert_eq!(fixture.latest_child_revision().await, reviewed);
     assert_eq!(
         live_file_content(&fixture.state, "/parent-fixup.txt")

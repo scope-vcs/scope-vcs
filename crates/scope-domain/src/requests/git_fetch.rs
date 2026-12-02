@@ -18,10 +18,13 @@ pub enum GitFetchAsk {
 
 impl GitFetchAsk {
     pub fn includes(&self, request: &Request, user: Option<&str>, invitee: bool) -> bool {
+        let Some(change) = &request.change else {
+            return false;
+        };
         match self {
             Self::Advertisement => invitee || user.is_some_and(|user| request.is_author(user)),
             Self::Listing { named_refs } => {
-                let name = canonical_request_ref(&request.name);
+                let name = canonical_request_ref(&change.branch_name);
                 if invitee || user.is_some_and(|user| request.is_author(user)) {
                     named_refs.is_empty()
                         || named_refs.iter().any(|prefix| name.starts_with(prefix))
@@ -29,12 +32,12 @@ impl GitFetchAsk {
                     named_refs.contains(&name)
                 }
             }
-            Self::Transfer { wants, shallow } => *shallow || wants.contains(&request.head_oid),
+            Self::Transfer { wants, shallow } => *shallow || wants.contains(&change.head_oid),
         }
     }
 
     pub fn lists_without_preparing(&self, request: &Request, full_view: bool) -> bool {
-        full_view && matches!(self, Self::Listing { .. }) && request.pushed_at_unix.is_some()
+        full_view && matches!(self, Self::Listing { .. }) && request.has_pushed_change()
     }
 
     pub fn is_listing(&self) -> bool {
@@ -87,21 +90,24 @@ pub enum GitFetchCandidates {
 
 impl GitFetchCandidates {
     pub fn admits(&self, request: &Request, own: bool) -> bool {
+        let Some(change) = &request.change else {
+            return false;
+        };
         match self {
             Self::Every => true,
             Self::Listing {
                 own_name_prefixes,
                 names,
             } => {
-                names.contains(&request.name)
+                names.contains(&change.branch_name)
                     || own
                         && own_name_prefixes.as_ref().is_none_or(|prefixes| {
                             prefixes
                                 .iter()
-                                .any(|prefix| request.name.starts_with(prefix.as_str()))
+                                .any(|prefix| change.branch_name.starts_with(prefix.as_str()))
                         })
             }
-            Self::Heads(heads) => heads.contains(&request.head_oid),
+            Self::Heads(heads) => heads.contains(&change.head_oid),
         }
     }
 }
@@ -144,10 +150,17 @@ pub fn retain_git_fetch_heads(
             let Some(current) = current.get(&(old.id, old.view)) else {
                 continue;
             };
+            let Some(mut change) = current.change.clone() else {
+                continue;
+            };
             readable = true;
-            if !requests.iter().any(|request| request.head_oid == oid) {
+            if !requests
+                .iter()
+                .any(|request| request.head_oid() == Some(oid.as_str()))
+            {
+                change.head_oid = oid.clone();
                 let mut current = current.clone();
-                current.head_oid = oid.clone();
+                current.change = Some(change);
                 requests.push(current);
             }
         }
@@ -171,7 +184,7 @@ mod tests {
         let old = open_request();
         for change in ["rewrite", "view", "closed", "revoked", "shared-head"] {
             let mut current = old.clone();
-            current.head_oid = "rewritten".into();
+            current.change.as_mut().unwrap().head_oid = "rewritten".into();
             let mut requests = match change {
                 "view" => {
                     current.view = ViewId::private();
@@ -197,17 +210,18 @@ mod tests {
                 });
             }
             let readable = requests.clone();
+            let old_head_oid = old.head_oid().unwrap().to_string();
             let retained = retain_git_fetch_heads(
                 &readable,
                 &mut requests,
-                vec![(old.head_oid.clone(), GitFetchHead::Requests(saved))],
+                vec![(old_head_oid.clone(), GitFetchHead::Requests(saved))],
             );
             let allowed = matches!(change, "rewrite" | "shared-head");
-            assert_eq!(retained.contains(&old.head_oid), allowed, "{change}");
+            assert_eq!(retained.contains(&old_head_oid), allowed, "{change}");
             assert_eq!(
                 requests
                     .iter()
-                    .any(|request| request.head_oid == old.head_oid),
+                    .any(|request| request.head_oid() == Some(old_head_oid.as_str())),
                 allowed,
                 "{change}"
             );
@@ -217,11 +231,12 @@ mod tests {
     #[test]
     fn listings_offer_own_requests_under_asked_prefixes_and_transfers_only_wanted_heads() {
         let request = open_request();
+        let branch_name = request.branch_name().unwrap();
         let named = GitFetchAsk::Listing {
-            named_refs: [canonical_request_ref(&request.name)].into(),
+            named_refs: [canonical_request_ref(branch_name)].into(),
         };
         let wanted = GitFetchAsk::Transfer {
-            wants: vec![request.head_oid.clone()],
+            wants: vec![request.head_oid().unwrap().to_string()],
             shallow: false,
         };
         let other_ref = GitFetchAsk::Listing {
@@ -239,10 +254,7 @@ mod tests {
             named_refs: ["refs/heads/other".to_string(), "refs/tags/".to_string()].into(),
         };
         let partial_prefix = GitFetchAsk::Listing {
-            named_refs: [canonical_request_ref(
-                &request.name[..request.name.len() - 1],
-            )]
-            .into(),
+            named_refs: [canonical_request_ref(&branch_name[..branch_name.len() - 1])].into(),
         };
         for (ask, user, invitee, expected) in [
             (&GitFetchAsk::Advertisement, Some("author"), false, true),
@@ -276,12 +288,13 @@ mod tests {
     fn only_full_view_v2_listings_list_pushed_requests_without_preparing_them() {
         let pushed = open_request();
         let mut unpushed = pushed.clone();
-        unpushed.pushed_at_unix = None;
+        unpushed.change.as_mut().unwrap().pushed_at_unix = None;
         let listing = GitFetchAsk::Listing {
             named_refs: ["refs/heads/".to_string()].into(),
         };
         let transfer = GitFetchAsk::Transfer {
-            wants: vec![pushed.head_oid.clone()],
+            wants: vec![pushed.head_oid().unwrap().to_string()],
+
             shallow: false,
         };
         for (ask, request, full_view, expected) in [
@@ -302,7 +315,7 @@ mod tests {
     #[test]
     fn candidates_admit_every_request_a_fetch_includes() {
         let request = open_request();
-        let name = canonical_request_ref(&request.name);
+        let name = canonical_request_ref(request.branch_name().unwrap());
         let asks = [
             GitFetchAsk::Advertisement,
             GitFetchAsk::Listing {
@@ -327,7 +340,7 @@ mod tests {
                 named_refs: ["refs/heads/other".to_string(), "refs/remotes/".to_string()].into(),
             },
             GitFetchAsk::Transfer {
-                wants: vec![request.head_oid.clone()],
+                wants: vec![request.change().unwrap().head_oid.clone()],
                 shallow: false,
             },
             GitFetchAsk::Transfer {

@@ -3,8 +3,13 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use scope_api_contract::{RequestDetailResponse, RequestLinksResponse, RequestStateResponse};
-use scope_domain::requests::{DiffStat, RequestViewer, request_policy};
+use scope_api_contract::{
+    RequestAskerResponse, RequestDetailResponse, RequestLinksResponse,
+    RequestResolutionRollupResponse, RequestStateResponse, RequestSummaryResponse,
+};
+use scope_domain::requests::{
+    DiffStat, RequestAskOrigin, RequestResolutionRollup, RequestViewer, request_policy,
+};
 use scope_postgres::db::RequestStateSnapshot;
 
 pub(crate) async fn get(
@@ -76,9 +81,52 @@ pub(crate) async fn full_detail_response(
     detail_response(
         snapshot,
         viewer(snapshot),
-        diff_stat(state, snapshot).await?,
-        super::request_links::response(state, snapshot).await?,
+        DetailFacts {
+            asker: asker_response(snapshot)?,
+            diff_stat: diff_stat(state, snapshot).await?,
+            links: super::request_links::response(state, snapshot).await?,
+        },
     )
+}
+
+pub(crate) struct DetailFacts {
+    asker: Option<RequestAskerResponse>,
+    diff_stat: Option<DiffStat>,
+    links: RequestLinksResponse,
+}
+
+fn asker_response(
+    snapshot: &RequestStateSnapshot,
+) -> Result<Option<RequestAskerResponse>, ApiError> {
+    match snapshot.request.ask.as_ref().map(|ask| &ask.origin) {
+        None
+        | Some(RequestAskOrigin::Native {
+            asker_user_id: None,
+        }) => Ok(None),
+        Some(RequestAskOrigin::Native {
+            asker_user_id: Some(asker_user_id),
+        }) => Ok(Some(RequestAskerResponse::User {
+            user: super::responses::request_actor_summary_response(asker_user_id, &snapshot.users)?,
+        })),
+        Some(RequestAskOrigin::GitHubIssue { .. }) => {
+            Ok(snapshot
+                .asker
+                .as_ref()
+                .map(|account| RequestAskerResponse::GitHub {
+                    account: super::responses::github_account_response(account),
+                }))
+        }
+    }
+}
+
+pub(crate) fn resolution_rollup_response(
+    rollup: RequestResolutionRollup,
+) -> RequestResolutionRollupResponse {
+    RequestResolutionRollupResponse {
+        total: rollup.total,
+        merged: rollup.merged,
+        open: rollup.open,
+    }
 }
 
 pub(crate) fn viewer(snapshot: &RequestStateSnapshot) -> RequestViewer<'_> {
@@ -89,13 +137,11 @@ pub(crate) fn viewer(snapshot: &RequestStateSnapshot) -> RequestViewer<'_> {
     )
 }
 
-pub(crate) fn detail_response(
+fn detail_response(
     snapshot: &RequestStateSnapshot,
     viewer: RequestViewer<'_>,
-    diff_stat: Option<DiffStat>,
-    links: RequestLinksResponse,
+    facts: DetailFacts,
 ) -> Result<RequestDetailResponse, ApiError> {
-    let checks = snapshot.checks_outcome();
     Ok(RequestDetailResponse {
         author: super::responses::recorded_actor_response(
             snapshot.request.author_user_id.as_deref(),
@@ -112,12 +158,16 @@ pub(crate) fn detail_response(
             snapshot.request.closed_by_user_id(),
             &snapshot.users,
         )?,
-        asker: snapshot
-            .asker
-            .as_ref()
-            .map(super::responses::github_account_response),
-        diff_stat: diff_stat.map(super::responses::diff_stat_response),
-        links,
+        asker: facts.asker,
+        diff_stat: facts.diff_stat.map(super::responses::diff_stat_response),
+        resolution_rollup: resolution_rollup_response(RequestResolutionRollup::of(
+            snapshot
+                .links
+                .resolved_by
+                .iter()
+                .map(|linked| linked.request.state()),
+        )),
+        links: facts.links,
         stack_navigation: scope_api_contract::RequestStackNavigationResponse {
             parent: snapshot
                 .stack_navigation
@@ -135,25 +185,33 @@ pub(crate) fn detail_response(
             ancestors_unavailable: snapshot.stack_navigation.ancestors_unavailable,
             children: super::responses::request_children_page_response(&snapshot.children)?,
         },
-        request: super::responses::request_response(
-            snapshot.request.clone(),
-            viewer,
-            &snapshot.repository.views,
-            super::responses::RequestMains {
-                viewer_main_oid: snapshot.current_main_oid.as_deref(),
-                view_mains: &snapshot.view_mains,
-            },
-            snapshot
-                .invitees
-                .iter()
-                .cloned()
-                .map(super::requests::request_invitee_response)
-                .collect(),
-            super::responses::RequestGateOutcomes {
-                checks,
-                reviews: snapshot.reviews_outcome(),
-            },
-            snapshot.repository.record.lifecycle_state,
-        )?,
+        request: summary_response(snapshot, viewer)?,
     })
+}
+
+pub(crate) fn summary_response(
+    snapshot: &RequestStateSnapshot,
+    viewer: RequestViewer<'_>,
+) -> Result<RequestSummaryResponse, ApiError> {
+    let checks = snapshot.checks_outcome();
+    super::responses::request_response(
+        snapshot.request.clone(),
+        viewer,
+        &snapshot.repository.views,
+        super::responses::RequestMains {
+            viewer_main_oid: snapshot.current_main_oid.as_deref(),
+            view_mains: &snapshot.view_mains,
+        },
+        snapshot
+            .invitees
+            .iter()
+            .cloned()
+            .map(super::requests::request_invitee_response)
+            .collect(),
+        super::responses::RequestGateOutcomes {
+            checks,
+            reviews: snapshot.reviews_outcome(),
+        },
+        snapshot.repository.record.lifecycle_state,
+    )
 }

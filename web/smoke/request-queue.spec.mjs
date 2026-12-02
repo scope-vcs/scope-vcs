@@ -29,6 +29,7 @@ test('request queue rows are keyboard reachable and mobile rows do not overflow'
       })
       await readyRow.waitFor()
       await page.getByRole('link', { name: 'Requests', exact: true }).getByText(/^\d+$/).waitFor()
+      await page.getByRole('region', { name: /^Asks/ }).locator('.request-workspace-ask').first().waitFor()
       await readyRow.focus()
       assert.equal(
         await readyRow.evaluate(
@@ -97,25 +98,46 @@ test('requests sidebar resizes, collapses, and pins again by dragging or keyboar
   })
 })
 
-test('a signed-out visitor searches the Backlog on a phone without selection or overflow', async () => {
+test('the requests sidebar lists the newest asks, shows more on request, and keeps the open ask in view', async () => {
   await withPage(
     `${requestRepoPath}/requests`,
     async (page) => {
-      await page.getByRole('navigation', { name: 'Backlog' }).getByRole('link').click()
-      await page.getByRole('heading', { level: 1, name: 'Backlog' }).waitFor()
-      await page.getByRole('searchbox').fill('#142')
-      await page.getByText('Showing 1 of 1.').waitFor()
-      await page.getByRole('link', { name: 'Login times out after 30 seconds on slow connections' }).waitFor()
-      assert.equal(await page.getByRole('checkbox').count(), 0)
-      assert.equal(
-        await page.evaluate(
-          () =>
-            document.documentElement.scrollWidth <=
-            document.documentElement.clientWidth,
-        ),
-        true,
-      )
+      const asks = page.getByRole('region', { name: /^Asks/ })
+      const rows = asks.locator('.request-workspace-ask')
+      await rows.first().waitFor()
+      const total = Number(await asks.getByRole('heading').locator('.tabular-nums').textContent())
+      assert.ok(total > 5)
+      assert.equal(await rows.count(), 5)
+      await asks.getByRole('button', { name: `Show ${total - 5} more` }).click()
+      await page.waitForFunction(() => document.querySelectorAll('.request-workspace-ask').length > 5)
+
+      const eighth = rows.nth(7).locator('.request-workspace-row-link')
+      const title = await eighth.locator('.request-workspace-row-title').textContent()
+      await eighth.click()
+      await page.getByRole('heading', { level: 1, name: title, exact: true }).waitFor()
+      assert.equal(await eighth.getAttribute('aria-current'), 'page')
+
+      await page.reload()
+      const current = asks.locator('.request-workspace-row-link[aria-current="page"]')
+      await current.waitFor()
+      assert.equal(await current.locator('.request-workspace-row-title').textContent(), title)
+      assert.equal(await rows.count(), 8)
     },
-    { viewport: { height: 844, width: 390 } },
+    { viewport: { height: 800, width: 1280 } },
   )
+})
+
+test('global search finds open asks by handle and by text', async () => {
+  await withPage(`${requestRepoPath}/requests`, async (page) => {
+    const search = page.getByRole('combobox', { name: 'Search requests, history and files' })
+    const asks = page.getByRole('group', { name: /^Asks/ })
+    await search.fill('r-1')
+    await asks.getByRole('option', { name: /Login times out after 30 seconds on slow connections/ }).waitFor()
+    await search.fill('slow connections')
+    await asks.getByRole('option', { name: /Login times out after 30 seconds on slow connections/ }).click()
+    await page.waitForURL(/\/requests\/req_demo_asked$/)
+    await search.fill('r-61')
+    await page.getByRole('group', { name: /^Requests/ }).getByRole('option', { name: /Billing settings stay light in dark mode/ }).click()
+    await page.waitForURL(/\/requests\/req_demo_asked_duplicate$/)
+  })
 })

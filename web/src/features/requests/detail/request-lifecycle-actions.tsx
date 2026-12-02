@@ -34,7 +34,7 @@ export function RequestLifecycleActions({
   viewerId: string
 }) {
   const [dialog, setDialog] = useState<Dialog>(null)
-  const [mergeHead, setMergeHead] = useState(request.head_oid)
+  const [mergeHead, setMergeHead] = useState(request.change?.head_oid ?? null)
   const [autoMergeDialogOpen, setAutoMergeDialogOpen] = useState(false)
   const busy = actions.pending !== null || autoMerge.pending !== null
   const permissions = request.permissions
@@ -56,7 +56,7 @@ export function RequestLifecycleActions({
         {permissions.can_start_work ? (
           <Button disabled={busy} onClick={() => void actions.run({ action: 'start_work' })} size="sm" type="button">
             <GitBranch />
-            Work on this
+            I’ll make the change
           </Button>
         ) : null}
         {permissions.can_release_work ? (
@@ -76,9 +76,9 @@ export function RequestLifecycleActions({
             {submitLabel}
           </Button>
         ) : null}
-        {canMerge ? (
+        {canMerge && request.change ? (
           <Button disabled={busy} onClick={() => {
-            setMergeHead(request.head_oid)
+            setMergeHead(request.change?.head_oid ?? null)
             setDialog('merge')
           }} size="sm" type="button" variant="success">
             Merge
@@ -115,7 +115,9 @@ export function RequestLifecycleActions({
       </RequestConfirmDialog>
       <RequestConfirmDialog
         confirmLabel="Merge request"
+        confirmDisabled={mergeHead === null}
         onConfirm={async () => {
+          if (mergeHead === null) return false
           const merged = await actions.run({ action: 'merge', expected_head_oid: mergeHead })
           if (!merged) setDialog(null)
           return merged
@@ -127,7 +129,7 @@ export function RequestLifecycleActions({
       >
         <p>This completes “{request.title}” and merges its current head into main.</p>
         <p className="font-mono text-xs">
-          {shortOid(mergeHead)} → main
+          {mergeHead ? shortOid(mergeHead) : null} → main
         </p>
       </RequestConfirmDialog>
     </>

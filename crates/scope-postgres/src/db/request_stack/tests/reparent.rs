@@ -19,7 +19,12 @@ async fn reparenting_main_request_commits_revision_and_ends_evidence_and_intent(
         publication.git_facts.contained_main_descends_from_base = true;
         let child = store
             .requests()
-            .record_request_revision_with_stack(publication, child.base_version, None, Vec::new())
+            .record_request_revision_with_stack(
+                publication,
+                child.change().unwrap().base_version,
+                None,
+                Vec::new(),
+            )
             .await
             .unwrap()
             .request;
@@ -36,7 +41,7 @@ async fn reparenting_main_request_commits_revision_and_ends_evidence_and_intent(
                 request_id: child.id.clone(),
                 actor_user_id: "user_owner".into(),
                 expected_revision_id: original.id.clone(),
-                expected_head_oid: child.head_oid.clone(),
+                expected_head_oid: child.change().unwrap().head_oid.clone(),
                 intent_id: "before_reparent".into(),
                 event_id: "enable_before_reparent".into(),
                 now_unix: 11,
@@ -49,7 +54,7 @@ async fn reparenting_main_request_commits_revision_and_ends_evidence_and_intent(
         let mut publication = input(
             &child,
             if same_head {
-                &child.head_oid
+                &child.change().unwrap().head_oid
             } else {
                 "reparented_head"
             },
@@ -60,17 +65,20 @@ async fn reparenting_main_request_commits_revision_and_ends_evidence_and_intent(
         let accepted = publish(&store, &child, publication, facts, same_head)
             .await
             .unwrap();
-        assert_eq!(accepted.request.base, base);
-        assert_eq!(accepted.request.base_version, child.base_version + 1);
-        assert_eq!(accepted.request.stack_depth, 2);
+        assert_eq!(accepted.request.change().unwrap().base, base);
         assert_eq!(
-            accepted.request.stack_status,
+            accepted.request.change().unwrap().base_version,
+            child.change().unwrap().base_version + 1
+        );
+        assert_eq!(accepted.request.change().unwrap().stack_depth, 2);
+        assert_eq!(
+            accepted.request.change().unwrap().stack_status,
             RequestStackStatus::WaitingForParent
         );
         assert_eq!(accepted.revision.base, base);
         assert_eq!(
             accepted.revision.base_version,
-            accepted.request.base_version
+            accepted.request.change().unwrap().base_version
         );
         assert_ne!(accepted.revision.id, original.id);
         let saved = store
@@ -151,13 +159,18 @@ async fn reparenting_recovers_from_closed_or_rewritten_parent_to_main_or_other_p
             let child_facts = vec![fact(&rewritten.new_head_oid, &child, false)];
             store
                 .requests()
-                .record_request_revision_with_stack(rewritten, old.base_version, None, child_facts)
+                .record_request_revision_with_stack(
+                    rewritten,
+                    old.change().unwrap().base_version,
+                    None,
+                    child_facts,
+                )
                 .await
                 .unwrap();
         }
         let child = load(&store, &child.id).await;
         assert_eq!(
-            child.stack_status,
+            child.change().unwrap().stack_status,
             if close_old {
                 RequestStackStatus::ParentClosed
             } else {
@@ -191,7 +204,7 @@ async fn reparenting_recovers_from_closed_or_rewritten_parent_to_main_or_other_p
         let mut publication = input(
             &child,
             if same_head {
-                &child.head_oid
+                &child.change().unwrap().head_oid
             } else {
                 "recovered_head"
             },
@@ -218,26 +231,32 @@ async fn reparenting_recovers_from_closed_or_rewritten_parent_to_main_or_other_p
                 .requests()
                 .record_request_revision_with_stack(
                     publication,
-                    child.base_version,
+                    child.change().unwrap().base_version,
                     facts,
                     child_facts,
                 )
                 .await
                 .unwrap()
         };
-        assert_eq!(accepted.request.base, base);
-        assert_eq!(accepted.request.base_version, child.base_version + 1);
+        assert_eq!(accepted.request.change().unwrap().base, base);
         assert_eq!(
-            accepted.request.stack_depth,
+            accepted.request.change().unwrap().base_version,
+            child.change().unwrap().base_version + 1
+        );
+        assert_eq!(
+            accepted.request.change().unwrap().stack_depth,
             if select_main { 1 } else { 3 }
         );
         if select_main {
-            assert_eq!(accepted.request.main_ancestor_oid, main);
+            assert_eq!(accepted.request.change().unwrap().main_ancestor_oid, main);
         }
         let descendant = load(&store, &grandchild.id).await;
-        assert_eq!(descendant.stack_depth, if select_main { 2 } else { 4 });
         assert_eq!(
-            descendant.stack_status,
+            descendant.change().unwrap().stack_depth,
+            if select_main { 2 } else { 4 }
+        );
+        assert_eq!(
+            descendant.change().unwrap().stack_status,
             if same_head {
                 RequestStackStatus::WaitingForParent
             } else {
@@ -267,7 +286,7 @@ async fn explicit_main_publication_rejects_stale_or_incomplete_main_evidence() {
         let mut publication = input(
             &child,
             if same_head {
-                &child.head_oid
+                &child.change().unwrap().head_oid
             } else {
                 "main_rebased_head"
             },
@@ -348,7 +367,10 @@ async fn explicit_main_publication_rejects_stale_or_incomplete_main_evidence() {
         let accepted = publish(&store, &child, publication, facts, same_head)
             .await
             .unwrap();
-        assert_eq!(accepted.request.base.review_base_oid(), selected);
+        assert_eq!(
+            accepted.request.change().unwrap().base.review_base_oid(),
+            selected
+        );
     }
 }
 
@@ -391,7 +413,7 @@ async fn reparenting_rejects_changed_parent_and_cycles_without_committing() {
             .requests()
             .record_request_revision_with_stack(
                 publication,
-                child.base_version,
+                child.change().unwrap().base_version,
                 Some(facts),
                 child_facts,
             )
@@ -417,7 +439,7 @@ async fn reparenting_rejects_changed_parent_and_cycles_without_committing() {
         .requests()
         .record_request_revision_with_stack(
             publication,
-            child.base_version,
+            child.change().unwrap().base_version,
             Some(facts),
             child_facts,
         )
@@ -445,7 +467,12 @@ async fn deeper_reparenting_rolls_back_revision_receipt_and_descendant_depth_ove
     let base = pin(&store, &parent).await;
     let facts = selected_parent_facts(&store, &child, &base).await;
     let context = context_for(&store, &child, base.clone(), facts.as_ref(), "too-deep").await;
-    let mut publication = input(&child, &child.head_oid, "too_deep_event", 108);
+    let mut publication = input(
+        &child,
+        &child.change().unwrap().head_oid,
+        "too_deep_event",
+        108,
+    );
     publication.new_base = Some(base);
     let events = store.requests().request_events_for_tests().await.unwrap();
     let original = store
@@ -460,7 +487,7 @@ async fn deeper_reparenting_rolls_back_revision_receipt_and_descendant_depth_ove
             publication,
             context.clone(),
             facts,
-            vec![fact(&child.head_oid, &descendant, true)],
+            vec![fact(&child.change().unwrap().head_oid, &descendant, true)],
         )
         .await
         .unwrap_err();
@@ -498,7 +525,12 @@ async fn context_receipt_replays_after_main_reparent_and_requires_current_edit_r
     let base = pin(&store, &parent).await;
     let facts = selected_parent_facts(&store, &child, &base).await;
     let context = context_for(&store, &child, base.clone(), facts.as_ref(), "reparent").await;
-    let mut publication = input(&child, &child.head_oid, "reparent_event", 10);
+    let mut publication = input(
+        &child,
+        &child.change().unwrap().head_oid,
+        "reparent_event",
+        10,
+    );
     publication.new_base = Some(base);
     let accepted = store
         .requests()
@@ -507,7 +539,12 @@ async fn context_receipt_replays_after_main_reparent_and_requires_current_edit_r
         .unwrap();
     let main = "e".repeat(40);
     set_main(&store, &main).await;
-    let mut detach = input(&accepted.request, &child.head_oid, "detach_event", 11);
+    let mut detach = input(
+        &accepted.request,
+        &child.change().unwrap().head_oid,
+        "detach_event",
+        11,
+    );
     detach.new_base = Some(RequestBase::Main {
         review_base_oid: main.clone(),
     });
@@ -625,7 +662,12 @@ async fn context_publication_rejects_mismatched_base_and_parent_version_shape() 
         let mut context =
             context_for(&store, &child, base.clone(), facts.as_ref(), "wrong-shape").await;
         context.expected_parent_base_version = if select_main { Some(1) } else { None };
-        let mut publication = input(&child, &child.head_oid, "wrong_shape_event", 10);
+        let mut publication = input(
+            &child,
+            &child.change().unwrap().head_oid,
+            "wrong_shape_event",
+            10,
+        );
         publication.new_base = Some(base);
         publication.git_facts.contained_main_oid = Some(main.clone());
         publication.git_facts.contained_main_descends_from_base = true;

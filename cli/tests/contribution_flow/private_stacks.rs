@@ -14,16 +14,19 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
     run_git(&maintainer.repo, ["add", &parent_path]);
     commit_all(&maintainer.repo, "Exercise private parent request");
     let parent_push = maintainer.json(["request", "push"]);
-    let parent_head = string_at(&parent_push, "/result/request/head_oid");
+    let parent_head = string_at(&parent_push, "/result/request/change/head_oid");
     maintainer.json(["request", "submit", "--yes"]);
     let parent_diff = maintainer.json(["request", "diff"]);
     let parent_revision = string_at(&parent_diff, "/result/revisions/comparison/revision_id");
 
     let child = maintainer.json(["request", "start", &child_name, "--base", &parent_id]);
     let child_id = string_at(&child, "/result/request/id");
-    assert_eq!(child["result"]["request"]["base"]["request_id"], parent_id);
     assert_eq!(
-        child["result"]["request"]["base"]["revision_id"],
+        child["result"]["request"]["change"]["base"]["request_id"],
+        parent_id
+    );
+    assert_eq!(
+        child["result"]["request"]["change"]["base"]["revision_id"],
         parent_revision
     );
     assert_eq!(child["result"]["base_oid"], parent_head);
@@ -46,10 +49,13 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
     );
     assert_eq!(files[0]["diff"]["new_content"]["text"], "child layer\n");
     let shown = maintainer.json(["request", "show", "--request", &child_id]);
-    assert_eq!(shown["result"]["request"]["base"]["head_oid"], parent_head);
-    assert_eq!(shown["result"]["request"]["stack_depth"], 2);
     assert_eq!(
-        shown["result"]["request"]["stack_status"],
+        shown["result"]["request"]["change"]["base"]["head_oid"],
+        parent_head
+    );
+    assert_eq!(shown["result"]["request"]["change"]["stack_depth"], 2);
+    assert_eq!(
+        shown["result"]["request"]["change"]["stack_status"],
         "waiting_for_parent"
     );
     assert_eq!(
@@ -76,14 +82,14 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
     let blocked = maintainer.json(["request", "show", "--request", &child_id]);
     assert_eq!(blocked["result"]["request"]["state"], "Open");
     assert_eq!(
-        blocked["result"]["request"]["stack_status"],
+        blocked["result"]["request"]["change"]["stack_status"],
         "parent_closed"
     );
     assert_eq!(
         blocked["result"]["request"]["mergeability"]["status"],
         "ParentClosed"
     );
-    let original_head = string_at(&blocked, "/result/request/head_oid");
+    let original_head = string_at(&blocked, "/result/request/change/head_oid");
     let restacked = maintainer.json(["request", "restack", "--onto", "main"]);
     assert_eq!(restacked["result"]["status"], "ready_to_publish");
     assert_eq!(restacked["result"]["request_id"], child_id);
@@ -101,8 +107,11 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
     );
     let published = maintainer.json(["request", "push"]);
     assert_eq!(published["result"]["request"]["id"], child_id);
-    assert_eq!(published["result"]["request"]["base"]["kind"], "main");
-    assert_eq!(published["result"]["request"]["stack_depth"], 1);
+    assert_eq!(
+        published["result"]["request"]["change"]["base"]["kind"],
+        "main"
+    );
+    assert_eq!(published["result"]["request"]["change"]["stack_depth"], 1);
     let recovered_diff = maintainer.json(["request", "diff"]);
     let recovered_files = recovered_diff["result"]["files"].as_array().unwrap();
     assert_eq!(

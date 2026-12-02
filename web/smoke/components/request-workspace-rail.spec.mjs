@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fixtureClerk, fixtureRepositorySearch, openFixture } from '../support/fixture-server.mjs'
 
-const parent = (id) => ({ kind: 'available', request: { id, name: id, title: id, state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' } })
+const parent = (id) => ({ kind: 'available', request: { id, handle: id, title: id, state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' } })
 
 function row(id, nextStep, status, { parentId = null, diff = true, reason = 'authored' } = {}) {
   return {

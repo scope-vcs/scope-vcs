@@ -80,14 +80,22 @@ async fn dependencies_preserve_claims_and_future_snoozes_and_only_wake_on_hard_b
         .collect();
     let extended = store
         .requests()
-        .record_request_revision_with_stack(publication, parent.base_version, None, facts)
+        .record_request_revision_with_stack(
+            publication,
+            parent.change().unwrap().base_version,
+            None,
+            facts,
+        )
         .await
         .unwrap()
         .request;
     for (child, before) in &children {
         assert_eq!(snapshot(&store, &child.id).await, *before);
         let refreshed = load(&store, &child.id).await;
-        assert_eq!(refreshed.stack_status, RequestStackStatus::ParentExtended);
+        assert_eq!(
+            refreshed.change().unwrap().stack_status,
+            RequestStackStatus::ParentExtended
+        );
         assert_eq!(refreshed.activity_version, child.activity_version);
     }
     let mut publication = input(&extended, "rewrite", "parent_rewrite", 15);
@@ -98,14 +106,22 @@ async fn dependencies_preserve_claims_and_future_snoozes_and_only_wake_on_hard_b
         .collect();
     store
         .requests()
-        .record_request_revision_with_stack(publication, extended.base_version, None, facts)
+        .record_request_revision_with_stack(
+            publication,
+            extended.change().unwrap().base_version,
+            None,
+            facts,
+        )
         .await
         .unwrap();
     for (child, (before, claim)) in children {
         let (after, retained_claim) = snapshot(&store, &child.id).await;
         assert_eq!(retained_claim, claim);
         let refreshed = load(&store, &child.id).await;
-        assert_eq!(refreshed.stack_status, RequestStackStatus::ParentRewritten);
+        assert_eq!(
+            refreshed.change().unwrap().stack_status,
+            RequestStackStatus::ParentRewritten
+        );
         if child.id == "future" || child.id == "active" {
             assert_eq!(after, before);
         } else {

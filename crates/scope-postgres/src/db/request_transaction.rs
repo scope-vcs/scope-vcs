@@ -16,8 +16,7 @@ use super::{
     request_revision_rows::revisions_for_request_ids,
     request_rows::{
         insert_request_event_row, public_draft_count, request_by_id, request_by_name,
-        request_event_by_id, request_events_by_request_id, save_request_branch_and_author,
-        save_request_row,
+        request_event_by_id, request_events_by_request_id, save_request_row,
     },
 };
 use crate::error::PostgresError;
@@ -210,7 +209,7 @@ impl RequestTransaction {
         &self,
         mutation: &RequestTimelineMutation,
     ) -> Result<(), PostgresError> {
-        save_request_branch_and_author(&self.tx, &mutation.request).await?;
+        save_request_row(&self.tx, &mutation.request).await?;
         insert_request_event_row(&self.tx, &mutation.event).await
     }
 
@@ -268,7 +267,10 @@ impl RequestTransaction {
     }
 
     pub async fn stack_parent(&self) -> Result<Option<Request>, PostgresError> {
-        Ok(super::request_stack::ancestry(&self.tx, &self.request.base)
+        let Some(change) = self.request.change.as_ref() else {
+            return Ok(None);
+        };
+        Ok(super::request_stack::ancestry(&self.tx, &change.base)
             .await?
             .into_iter()
             .next())
@@ -278,6 +280,18 @@ impl RequestTransaction {
         match self.request.author_user_id.as_deref() {
             Some(author) => public_draft_count(&self.tx, &self.request.repo_id, author).await,
             None => Ok(0),
+        }
+    }
+
+    pub async fn public_open_ask_count(&self) -> Result<usize, PostgresError> {
+        match self.request.ask.as_ref().map(|ask| &ask.origin) {
+            Some(scope_domain::requests::RequestAskOrigin::Native {
+                asker_user_id: Some(asker),
+            }) => {
+                super::request_asks::open_asks_by_asker(&self.tx, &self.request.repo_id, asker)
+                    .await
+            }
+            _ => Ok(0),
         }
     }
 

@@ -126,7 +126,7 @@ impl RequestStore {
         };
         let author_user_id = input.author_user_id.clone();
         let mut mutation = start_request(facts, input, &repo.views)?;
-        if let Some(parent) = super::request_stack::ancestry(&tx, &mutation.request.base)
+        if let Some(parent) = super::request_stack::ancestry(&tx, &mutation.request.change()?.base)
             .await?
             .first()
         {
@@ -135,7 +135,7 @@ impl RequestStore {
                 Some(parent),
                 scope_domain::requests::RequestParentGitFacts {
                     parent_contains_pin: true,
-                    ancestor_blocked: parent.stack_status.requires_restack(),
+                    ancestor_blocked: parent.change()?.stack_status.requires_restack(),
                     integration_conflict: false,
                 },
                 mutation.event.created_at_unix,
@@ -182,7 +182,7 @@ impl RequestStore {
             input,
             ObservedRevisionBase {
                 repo_id: &observed.repo_id,
-                base_version: observed.base_version,
+                base_version: observed.change()?.base_version,
             },
             None,
             Vec::new(),
@@ -226,7 +226,7 @@ impl RequestStore {
             input,
             ObservedRevisionBase {
                 repo_id: &observed.repo_id,
-                base_version: observed.base_version,
+                base_version: observed.change()?.base_version,
             },
             facts,
             children,
@@ -331,8 +331,8 @@ impl RequestStore {
         let actor_user_id = input.actor_user_id.clone();
         let mut mutation = record_request_revision(request, actor, event_id_exists, input)?;
         if let Some(parent) = publication.parent.as_ref() {
-            let evidence = parent.stack_status.requires_restack();
-            let integration_conflict = mutation.request.stack_status
+            let evidence = parent.change()?.stack_status.requires_restack();
+            let integration_conflict = mutation.request.change()?.stack_status
                 == scope_domain::requests::RequestStackStatus::IntegrationConflict;
             let refreshed = scope_domain::requests::refresh_request_stack(
                 mutation.request,

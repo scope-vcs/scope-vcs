@@ -93,7 +93,7 @@ fn child_start_and_adoption_use_the_parent_pin_and_preserve_existing_upstreams()
         let value = success(command.output().unwrap());
         assert_eq!(value["result"]["base_oid"], parent_head);
         assert_eq!(
-            value["result"]["request"]["base"]["revision_id"],
+            value["result"]["request"]["change"]["base"]["revision_id"],
             "rev_parent"
         );
         assert_eq!(git_stdout(dir.path(), ["rev-parse", "HEAD"]), parent_head);
@@ -215,7 +215,10 @@ fn same_head_repin_recovers_after_lost_response_or_definitive_rejection() {
             assert_eq!(recovered.status.code(), Some(5), "{recovered:?}");
             let error: Value = serde_json::from_slice(&recovered.stderr).unwrap();
             assert_eq!(error["code"], "conflict");
-            assert_eq!(error["recovery"]["request"]["head_oid"], advanced_head);
+            assert_eq!(
+                error["recovery"]["request"]["change"]["head_oid"],
+                advanced_head
+            );
             assert_eq!(
                 git_stdout(dir.path(), ["rev-parse", "refs/remotes/scope/child"]),
                 advanced_head,
@@ -237,12 +240,18 @@ fn same_head_repin_recovers_after_lost_response_or_definitive_rejection() {
             "rev_parent_retry"
         }));
         if mode == ContextResponse::LostResponse {
-            assert_eq!(second["result"]["request"]["base"]["kind"], "main");
+            assert_eq!(
+                second["result"]["request"]["change"]["base"]["kind"],
+                "main"
+            );
             let repeated = success(push("rev_parent"));
-            assert_eq!(repeated["result"]["request"]["base"]["kind"], "main");
+            assert_eq!(
+                repeated["result"]["request"]["change"]["base"]["kind"],
+                "main"
+            );
         } else {
             assert_eq!(
-                second["result"]["request"]["base"]["revision_id"],
+                second["result"]["request"]["change"]["base"]["revision_id"],
                 "rev_parent_retry"
             );
         }
@@ -330,7 +339,7 @@ fn explicit_existing_pin_push_keeps_base_version_and_targeted_source_tracking() 
         .output()
         .unwrap();
     let result = success(result);
-    assert_eq!(result["result"]["request"]["base_version"], 1);
+    assert_eq!(result["result"]["request"]["change"]["base_version"], 1);
     let captured = fs::read_to_string(&headers).unwrap();
     assert!(captured.contains("Scope-Request-Base: request:req_parent@rev_parent"));
     assert!(captured.contains("Scope-Request-Base-Version: 1"));
@@ -491,14 +500,14 @@ fn same_head_explicit_reparent_publishes_main_or_another_request_without_changin
                 .unwrap(),
         );
         assert_eq!(
-            value["result"]["request"]["base"]["kind"],
+            value["result"]["request"]["change"]["base"]["kind"],
             if selector == "main" {
                 "main"
             } else {
                 "request"
             }
         );
-        assert_eq!(value["result"]["request"]["base_version"], 2);
+        assert_eq!(value["result"]["request"]["change"]["base_version"], 2);
         let bodies = bodies.lock().unwrap();
         assert_eq!(bodies.len(), 1);
         if selector == "main" {
@@ -611,7 +620,7 @@ fn changed_head_explicit_main_publication_sends_only_main_base_headers() {
     assert_eq!(rejected.status.code(), Some(5), "{rejected:?}");
     let error: Value = serde_json::from_slice(&rejected.stderr).unwrap();
     assert_eq!(error["code"], "conflict");
-    assert_eq!(error["recovery"]["request"]["head_oid"], head);
+    assert_eq!(error["recovery"]["request"]["change"]["head_oid"], head);
     assert_eq!(error["recovery"]["selected_base"]["kind"], "main");
     assert_eq!(error["recovery"]["intended_head_oid"], attempted);
     assert!(

@@ -8,6 +8,7 @@ import { useState, type ReactNode } from 'react'
 import { requestChecksSummary, requestFailedCheck } from '../checks/request-check-rows'
 import { actorHandle } from './request-actor'
 import { authorRecordSummary } from './request-author-record-model'
+import { requestAskerName, requestAskOriginLabel } from './request-detail-model'
 import { FACT_LINK_CLASS, LinkedRequestLink } from './request-fact-link'
 import { RequestAuthorRecordSummary } from './request-author-record'
 import {
@@ -80,16 +81,19 @@ export function RequestDetailHeader({
           {request.ask ? (
             <>
               <span className="flex flex-wrap items-baseline gap-x-1.5">
-                <span className="font-medium text-foreground">{asker?.login}</span>
-                <span>opened</span>
+                <span className="font-mono text-foreground">{request.handle}</span>
+                {asker ? <span className="font-medium text-foreground">{requestAskerName(asker)}</span> : null}
+                <span>asked</span>
                 <RelativeTimestamp value={request.ask.asked_at_unix} />
               </span>
-              <span>
-                from{' '}
-                <a className={FACT_LINK_CLASS} href={request.ask.source_url} rel="noreferrer" target="_blank">
-                  GitHub #{request.ask.github_issue_number}
-                </a>
-              </span>
+              {request.ask.origin.kind === 'github_issue' ? (
+                <span>
+                  from{' '}
+                  <a className={FACT_LINK_CLASS} href={request.ask.origin.source_url} rel="noreferrer" target="_blank">
+                    {requestAskOriginLabel(request.ask.origin)}
+                  </a>
+                </span>
+              ) : null}
               {author ? <span>working on it: <span className="text-foreground">{author.handle}</span></span> : null}
               {claimer ? <span>reviewing: <span className="text-foreground">{claimer.handle}</span></span> : null}
             </>
@@ -118,8 +122,8 @@ export function RequestDetailHeader({
               <LinkedRequestLink className="request-detail-header-branch truncate" params={params} request={resolved} />
             </span>
           ))}
-          {request.branch_name && !closed ? (
-            <span className="request-detail-header-branch truncate font-mono" title={request.branch_name}>{request.branch_name}</span>
+          {request.change && !closed ? (
+            <span className="request-detail-header-branch truncate font-mono" title={request.change.branch_name}>{request.change.branch_name}</span>
           ) : null}
           {publicNote ? <PublicChecksLabel note={publicNote} /> : null}
         </div>

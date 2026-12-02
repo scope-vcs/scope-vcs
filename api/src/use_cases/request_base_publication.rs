@@ -35,14 +35,15 @@ pub(crate) async fn prepare_request_base_publication(
     new_head_oid: &str,
     expected_repo_change_version: u64,
 ) -> Result<RequestBasePublicationFacts, ApiError> {
+    let change = request.change()?;
     if let Some(headers) = headers
-        && headers.expected_base_version != request.base_version
+        && headers.expected_base_version != change.base_version
     {
         return Err(ApiError::conflict(
             "request base publication context changed; refresh and retry",
         ));
     }
-    let selected_base = headers.map_or(&request.base, |headers| &headers.base);
+    let selected_base = headers.map_or(&change.base, |headers| &headers.base);
     let RequestBase::Request {
         request_id,
         head_oid,
@@ -105,19 +106,20 @@ pub(crate) async fn prepare_request_base_publication(
         .latest_request_revision(&parent.id)
         .await?
         .ok_or_else(|| ApiError::conflict("parent request has no current revision"))?;
+    let parent_change = parent.change()?.clone();
     let current_base = RequestBase::Request {
         request_id: parent.id.clone(),
         revision_id: revision.id.clone(),
-        head_oid: parent.head_oid.clone(),
+        head_oid: parent_change.head_oid.clone(),
     };
-    if revision.new_head_oid != parent.head_oid {
+    if revision.new_head_oid != parent_change.head_oid {
         return Err(ApiError::conflict(
             "parent request revision changed; retry publication",
         ));
     }
     if let Some(headers) = headers
         && (headers.base != current_base
-            || headers.expected_parent_base_version != Some(parent.base_version))
+            || headers.expected_parent_base_version != Some(parent_change.base_version))
     {
         return Err(ApiError::conflict(
             "request base publication context changed; refresh and retry",
@@ -128,7 +130,7 @@ pub(crate) async fn prepare_request_base_publication(
         restore_request_pin(state, incarnation, request, staging_repo).await?;
     }
     let pin = head_oid.clone();
-    let parent_head = parent.head_oid.clone();
+    let parent_head = parent_change.head_oid.clone();
     let path = staging_repo.to_path_buf();
     let new_head = new_head_oid.to_string();
     let (parent_contains_pin, child_contains_pin) = blocking::run(move || {
@@ -152,8 +154,8 @@ pub(crate) async fn prepare_request_base_publication(
         RequestParentPublicationFacts {
             request_id: parent.id,
             revision_id: revision.id,
-            head_oid: parent.head_oid,
-            base_version: parent.base_version,
+            head_oid: parent_change.head_oid,
+            base_version: parent_change.base_version,
             parent_contains_pin,
             child_contains_pin,
             expected_repo_change_version,
@@ -257,11 +259,12 @@ pub(crate) async fn request_stack_child_publication_facts(
         let parent_contains_pin =
             parent_contains_child_pin(state, incarnation, &child, staging_repo, new_head_oid)
                 .await?;
+        let child_change = child.change()?.clone();
         facts.push(RequestStackChildFacts {
             parent_head_oid: new_head_oid.to_string(),
             request_id: child.id,
-            head_oid: child.head_oid,
-            base_version: child.base_version,
+            head_oid: child_change.head_oid,
+            base_version: child_change.base_version,
             parent_contains_pin,
             main_contains_pin: false,
             contained_main_oid: None,
@@ -280,7 +283,7 @@ pub(crate) async fn parent_contains_child_pin(
     parent_head_oid: &str,
 ) -> Result<bool, ApiError> {
     restore_request_pin(state, incarnation, child, staging_repo).await?;
-    let pin = child.base.review_base_oid().to_string();
+    let pin = child.change()?.base.review_base_oid().to_string();
     let head = parent_head_oid.to_string();
     let path = staging_repo.to_path_buf();
     blocking::run(move || git_is_ancestor(&path, &pin, &head, "classifying child parent ancestry"))
@@ -295,7 +298,7 @@ pub(crate) async fn restore_request_objects(
     staging_repo: &Path,
 ) -> Result<(), ApiError> {
     let path = staging_repo.to_path_buf();
-    let source_ref = canonical_request_ref(&request.name);
+    let source_ref = canonical_request_ref(&request.change()?.branch_name);
     with_request_revision_store_repo(state, incarnation, request, revision, move |source, _| {
         let refspec = format!("+{source_ref}:refs/scope/internal/stack-publication");
         run_git(
@@ -323,11 +326,11 @@ async fn restore_request_pin(
     request: &Request,
     staging_repo: &Path,
 ) -> Result<(), ApiError> {
-    let RequestBase::Request {
+    let Some(RequestBase::Request {
         request_id,
         revision_id,
         ..
-    } = &request.base
+    }) = request.change.as_ref().map(|change| &change.base)
     else {
         return Ok(());
     };

@@ -37,29 +37,32 @@ pub(crate) fn stack_server_with_base(
 ) -> (FixtureServer, Arc<Mutex<Vec<Value>>>) {
     let mut parent = request();
     parent["id"] = "req_parent".into();
-    parent["name"] = "parent".into();
+    parent["handle"] = "parent".into();
+    parent["change"]["branch_name"] = "parent".into();
     parent["state"] = if parent_open { "Open" } else { "Closed" }.into();
     parent["view"] = view.into();
-    parent["head_oid"] = parent_head.into();
-    parent["main_ancestor_oid"] = main.into();
-    parent["base"]["review_base_oid"] = main.into();
+    parent["change"]["head_oid"] = parent_head.into();
+    parent["change"]["main_ancestor_oid"] = main.into();
+    parent["change"]["base"]["review_base_oid"] = main.into();
     let pin = json!({"kind":"request","request_id":"req_parent","revision_id":"rev_parent","head_oid":parent_head});
     let mut child = parent.clone();
     child["id"] = "req_child".into();
-    child["name"] = "child".into();
+    child["handle"] = "child".into();
+    child["change"]["branch_name"] = "child".into();
     child["state"] = "Draft".into();
-    child["base"] = pin;
-    child["stack_status"] = "waiting_for_parent".into();
-    child["stack_depth"] = 2.into();
+    child["change"]["base"] = pin;
+    child["change"]["stack_status"] = "waiting_for_parent".into();
+    child["change"]["stack_depth"] = 2.into();
     if context_response != ContextResponse::None {
-        child["base"]["revision_id"] = "rev_previous".into();
+        child["change"]["base"]["revision_id"] = "rev_previous".into();
     }
     if let Some(base) = child_base {
-        child["base"] = base;
+        child["change"]["base"] = base;
     }
     let mut other = parent.clone();
     other["id"] = "req_other".into();
-    other["name"] = "other".into();
+    other["handle"] = "other".into();
+    other["change"]["branch_name"] = "other".into();
     other["state"] = "Open".into();
     let child = Arc::new(Mutex::new(child));
     let bodies = Arc::new(Mutex::new(Vec::new()));
@@ -88,16 +91,16 @@ pub(crate) fn stack_server_with_base(
     let app = Router::new()
         .route("/v1/session", get(|| async { Json(crate::support::session_response("usr_test", "owner", "test@example.test")) }))
         .route("/v1/repos/owner/repo", get(move || { let repo=repo.clone(); async move { Json(repo) } }))
-        .route("/v1/repos/owner/repo/requests/req_other", get(move || { let other=other.clone(); async move { Json(json!({"request":other,"links":{"resolves":[],"resolved_by":[],"close_named":null},"stack_navigation":json!({"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}})})) } }))
+        .route("/v1/repos/owner/repo/requests/req_other", get(move || { let other=other.clone(); async move { Json(json!({"request":other,"links":{"resolves":[],"resolved_by":[],"close_named":null},"resolution_rollup":{"total":0,"merged":0,"open":0},"stack_navigation":json!({"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}})})) } }))
         .route("/v1/repos/owner/repo/requests/req_other/changes", get(|| async { Json(json!({"comparison":null,"review_revision_id":"rev_parent","revisions":[],"has_earlier_revisions":false})) }))
-        .route("/v1/repos/owner/repo/requests/req_parent", get(move || { let parent=parent.clone(); async move { Json(json!({"request":parent,"links":{"resolves":[],"resolved_by":[],"close_named":null},"stack_navigation":json!({"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}})})) } }))
+        .route("/v1/repos/owner/repo/requests/req_parent", get(move || { let parent=parent.clone(); async move { Json(json!({"request":parent,"links":{"resolves":[],"resolved_by":[],"close_named":null},"resolution_rollup":{"total":0,"merged":0,"open":0},"stack_navigation":json!({"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}})})) } }))
         .route("/v1/repos/owner/repo/requests/req_parent/changes", get(move || { let revision=parent_revision_read.clone(); async move { Json(json!({"comparison":null,"review_revision_id":revision.lock().unwrap().clone(),"revisions":[],"has_earlier_revisions":false})) } }))
         .route("/v1/repos/owner/repo/requests", post(move |Json(body):Json<Value>| { let bodies=start_bodies.clone(); let child=start_child.clone(); async move { bodies.lock().unwrap().push(body); Json(json!({"request":child.lock().unwrap().clone()})) } }))
         .route("/v1/repos/owner/repo/requests/req_child", get(move || { let child=show_child.clone(); let bare=show_bare.clone(); async move {
             let mut request=child.lock().unwrap().clone();
             let head=Command::new("git").arg("--git-dir").arg(bare).args(["rev-parse","refs/heads/child"]).output().unwrap();
-            request["head_oid"]=String::from_utf8_lossy(&head.stdout).trim().into();
-            Json(json!({"request":request,"links":{"resolves":[],"resolved_by":[],"close_named":null},"stack_navigation":json!({"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}})}))
+            request["change"]["head_oid"]=String::from_utf8_lossy(&head.stdout).trim().into();
+            Json(json!({"request":request,"links":{"resolves":[],"resolved_by":[],"close_named":null},"resolution_rollup":{"total":0,"merged":0,"open":0},"stack_navigation":json!({"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}})}))
         } }))
         .route("/v1/repos/owner/repo/requests/req_child/checks", get(|| async { Json(checks_evaluation("started", None)) }))
         .route("/v1/repos/owner/repo/requests/req_child/changes", get(move |Query(query):Query<HashMap<String,String>>| { let child=history_child.clone(); let accepted=accepted_read.clone(); let bare=bare.clone(); let revisions=revisions.clone(); async move {
@@ -113,7 +116,7 @@ pub(crate) fn stack_server_with_base(
             if revisions.last().is_none_or(|revision| revision["new_head_oid"] != head) {
                 let position=revisions.len()+1;
                 let old_head=revisions.last().map(|revision| revision["new_head_oid"].clone());
-                revisions.push(json!({"id":format!("rev_child_{position}"),"position":position,"actor":null,"base":child["base"],"base_version":child["base_version"],"old_head_oid":old_head,"new_head_oid":head,"commits":[],"inspection":"Complete","created_at_unix":position}));
+                revisions.push(json!({"id":format!("rev_child_{position}"),"position":position,"actor":null,"base":child["change"]["base"],"base_version":child["change"]["base_version"],"old_head_oid":old_head,"new_head_oid":head,"commits":[],"inspection":"Complete","created_at_unix":position}));
             }
             Json(json!({"comparison":null,"review_revision_id":revisions.last().unwrap()["id"],"revisions":revisions.clone(),"has_earlier_revisions":false}))
         } }))
@@ -128,13 +131,13 @@ pub(crate) fn stack_server_with_base(
             if accepted.lock().unwrap().is_none() {
                 *accepted.lock().unwrap()=Some(json!({"id":"rev_context","position":2,"actor":null,"base":body["base"],"base_version":2,"old_head_oid":body["expected_head_oid"],"new_head_oid":body["expected_head_oid"],"commits":[],"inspection":"Complete","created_at_unix":2}));
                 if matches!(context_response, ContextResponse::LostResponse | ContextResponse::LostResponseAdvanced) {
-                    child["base"]=json!({"kind":"main","review_base_oid":body["base"]["head_oid"]});
-                    child["base_version"]=3.into();
-                    child["stack_status"]="main".into();
-                    child["stack_depth"]=1.into();
+                    child["change"]["base"]=json!({"kind":"main","review_base_oid":body["base"]["head_oid"]});
+                    child["change"]["base_version"]=3.into();
+                    child["change"]["stack_status"]="main".into();
+                    child["change"]["stack_depth"]=1.into();
                 } else {
-                    child["base"]=body["base"].clone();
-                    child["base_version"]=2.into();
+                    child["change"]["base"]=body["base"].clone();
+                    child["change"]["base_version"]=2.into();
                 }
             }
             if matches!(context_response, ContextResponse::LostResponse | ContextResponse::LostResponseAdvanced) && bodies.len()==1 {

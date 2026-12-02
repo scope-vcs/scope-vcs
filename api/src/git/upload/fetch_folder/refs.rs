@@ -24,22 +24,25 @@ pub(super) async fn attach_refs(
         let FetchRequests { requests, retained } = selection;
         let mut present = present_commits(
             &folder,
-            requests.iter().map(|request| request.head_oid.as_str())
+            requests.iter().filter_map(Request::head_oid)
                 .chain(retained.iter().map(String::as_str)),
         )?;
-        for request in requests.iter().filter(|request| request.pushed_at_unix.is_none()) {
-            if present.contains(&request.head_oid) {
+        for request in &requests {
+            let Some(change) = request.change.as_ref().filter(|change| !change.is_pushed()) else {
+                continue;
+            };
+            if present.contains(&change.head_oid) {
                 continue;
             }
             match attach_visible_request_refs(std::slice::from_ref(request), &folder, &bases, &BTreeSet::new()) {
                 Ok(()) => {
-                    if request_ref_head(&folder, &canonical_request_ref(&request.name))?.as_deref()
-                        == Some(request.head_oid.as_str()) {
-                        present.insert(request.head_oid.clone());
+                    if request_ref_head(&folder, &canonical_request_ref(&change.branch_name))?.as_deref()
+                        == Some(change.head_oid.as_str()) {
+                        present.insert(change.head_oid.clone());
 
                     }
                 }
-                Err(error) => tracing::warn!(request_id = request.id, request_name = request.name,
+                Err(error) => tracing::warn!(request_id = request.id, request_name = change.branch_name,
                     error = %error.operator_diagnostic(), "omitting unreadable request from Git fetch"),
             }
         }
@@ -52,12 +55,15 @@ pub(super) async fn attach_refs(
         let attached = requests
             .into_iter()
             .filter(|request| {
-                if present.contains(&request.head_oid) {
+                if request
+                    .head_oid()
+                    .is_some_and(|head| present.contains(head))
+                {
                     true
                 } else {
                     tracing::warn!(
                         request_id = request.id,
-                        request_name = request.name,
+                        request_handle = request.handle(),
                         "omitting unavailable request from Git fetch"
                     );
                     false
@@ -66,10 +72,13 @@ pub(super) async fn attach_refs(
             .collect::<Vec<_>>();
         let mut refs = format!("update refs/heads/main {main_oid}\n");
         let mut named = BTreeSet::new();
-        for request in &attached {
-            let name = canonical_request_ref(&request.name);
+        for change in attached
+            .iter()
+            .filter_map(|request| request.change.as_ref())
+        {
+            let name = canonical_request_ref(&change.branch_name);
             if named.insert(name.clone()) {
-                refs.push_str(&format!("update {name} {}\n", request.head_oid));
+                refs.push_str(&format!("update {name} {}\n", change.head_oid));
             }
         }
         for (name, _) in git_ref_listing(&folder, &["refs/heads"], "reading restored fetch refs")? {

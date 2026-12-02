@@ -18,9 +18,9 @@ fn request_start_metadata_failure_can_retry_push_without_creating_another_reques
         ],
     );
     let mut detail = request();
-    detail["main_ancestor_oid"] = head.clone().into();
-    detail["base"]["review_base_oid"] = head.clone().into();
-    detail["head_oid"] = head.clone().into();
+    detail["change"]["main_ancestor_oid"] = head.clone().into();
+    detail["change"]["base"]["review_base_oid"] = head.clone().into();
+    detail["change"]["head_oid"] = head.clone().into();
     detail["mergeability"]["current_main_oid"] = head.clone().into();
     detail["mergeability"]["request_head_oid"] = head.clone().into();
     detail["permissions"]["can_pull_branch"] = true.into();

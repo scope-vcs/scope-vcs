@@ -25,9 +25,11 @@ impl RequestStore {
         let request = request_by_id(&tx, request_id)
             .await?
             .filter(|request| {
-                request.head_oid == head_oid
-                    && request.base_version == base_version
-                    && request.base.review_base_oid() == review_base_oid
+                request.change.as_ref().is_some_and(|change| {
+                    change.head_oid == head_oid
+                        && change.base_version == base_version
+                        && change.base.review_base_oid() == review_base_oid
+                })
             })
             .ok_or_else(|| {
                 PostgresError::conflict("request changed while confirming merge evidence")
@@ -39,7 +41,7 @@ impl RequestStore {
         let evaluation = evaluation_for_head(&tx, request_id, head_oid).await?;
         let expected = ExpectedRequestMergeEvidence {
             revision_id: revision.id,
-            base_version: request.base_version,
+            base_version: request.change()?.base_version,
             evaluation: match evaluation.as_ref() {
                 Some(evaluation) => Some(
                     expected_evaluation(&tx, &request, evaluation, false)
@@ -85,8 +87,8 @@ pub(super) async fn locked_merge_checks(
         .await?
         .ok_or_else(|| PostgresError::conflict("request has no current revision"))?;
     if revision.id != expected.revision_id
-        || revision.new_head_oid != request.head_oid
-        || request.base_version != expected.base_version
+        || revision.new_head_oid != request.change()?.head_oid
+        || request.change()?.base_version != expected.base_version
     {
         return Err(stale_evidence());
     }
@@ -97,7 +99,7 @@ pub(super) async fn locked_merge_checks(
     ))
     .await
     .map_err(PostgresError::internal)?;
-    let evaluation = evaluation_for_head(tx, &request.id, &request.head_oid).await?;
+    let evaluation = evaluation_for_head(tx, &request.id, &request.change()?.head_oid).await?;
     let (actual, github_read) = match evaluation.as_ref() {
         Some(evaluation) => {
             if evaluation.revision_id != revision.id || !evaluation.matches_request(request) {

@@ -5,9 +5,9 @@ use crate::{
 use scope_domain::{
     repository::access::RepositoryAccess,
     requests::{
-        REQUEST_LIST_MAX_PAGE_SIZE, RequestActorRole, RequestBase, RequestChangePlacement,
-        RequestChangeSubject, RequestListPredicate, RequestStackStatus, RequestState,
-        RequestViewer, request_change_visible, request_list_predicate,
+        REQUEST_LIST_MAX_PAGE_SIZE, RequestActorRole, RequestChange, RequestChangeSubject,
+        RequestListPredicate, RequestState, RequestViewer, request_ask_handle,
+        request_change_visible, request_list_predicate,
     },
     views::{ViewId, Views},
 };
@@ -20,17 +20,13 @@ use sea_orm::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestListRow {
     pub id: String,
-    pub name: String,
+    pub handle: String,
+    pub ask_number: Option<u64>,
     pub title: String,
     pub author_user_id: Option<String>,
     pub author_role: RequestActorRole,
     pub view: ViewId,
-    pub head_oid: String,
-    pub base: RequestBase,
-    pub base_version: u64,
-    pub main_ancestor_oid: String,
-    pub stack_status: RequestStackStatus,
-    pub stack_depth: u32,
+    pub change: Option<RequestChange>,
     pub state: RequestState,
     pub submitted_at_unix: Option<u64>,
     pub closed_at_unix: Option<u64>,
@@ -63,21 +59,23 @@ pub struct RequestListPageQuery<'a> {
 #[derive(Clone, Debug, FromQueryResult)]
 pub(in crate::db) struct RequestListModel {
     pub(in crate::db) id: String,
-    name: String,
+    name: Option<String>,
+    ask_number: Option<i64>,
     title: String,
     author_user_id: Option<String>,
     author_role: String,
     audience: String,
-    head_oid: String,
-    base_kind: String,
-    review_base_oid: String,
+    head_oid: Option<String>,
+    base_kind: Option<String>,
+    review_base_oid: Option<String>,
     parent_request_id: Option<String>,
     parent_revision_id: Option<String>,
     parent_head_oid: Option<String>,
-    base_version: i64,
-    main_ancestor_oid: String,
-    stack_status: String,
-    stack_depth: i32,
+    base_version: Option<i64>,
+    main_ancestor_oid: Option<String>,
+    stack_status: Option<String>,
+    stack_depth: Option<i32>,
+    pushed_at_unix: Option<i64>,
     submitted_at_unix: Option<i64>,
     closed_at_unix: Option<i64>,
     merged_at_unix: Option<i64>,
@@ -119,44 +117,56 @@ impl RequestListModel {
             ),
             reader.views,
         );
-        let change = if viewer_reads_change {
-            RequestChangePlacement {
-                head_oid: self.head_oid,
-                base: entities::request::BaseColumns {
-                    kind: self.base_kind,
-                    review_base_oid: self.review_base_oid,
-                    parent_request_id: self.parent_request_id,
-                    parent_revision_id: self.parent_revision_id,
-                    parent_head_oid: self.parent_head_oid,
-                }
-                .try_into_domain()?,
-                base_version: integer_columns::i64_to_u64(
-                    self.base_version,
-                    "request base version",
-                )?,
-                stack_status: entities::decode_enum(self.stack_status)?,
-                stack_depth: self
-                    .stack_depth
-                    .try_into()
-                    .map_err(PostgresError::internal)?,
+        let change = entities::request::ChangeColumns {
+            name: self.name,
+            base_kind: self.base_kind,
+            review_base_oid: self.review_base_oid,
+            parent_request_id: self.parent_request_id,
+            parent_revision_id: self.parent_revision_id,
+            parent_head_oid: self.parent_head_oid,
+            base_version: self.base_version,
+            stack_status: self.stack_status,
+            stack_depth: self.stack_depth,
+            main_ancestor_oid: self.main_ancestor_oid,
+            head_oid: self.head_oid,
+            pushed_at_unix: self.pushed_at_unix,
+        }
+        .try_into_domain()?
+        .map(|change| {
+            if viewer_reads_change {
+                change
+            } else {
+                change.with_placement_hidden()
             }
-        } else {
-            RequestChangePlacement::hidden(&self.main_ancestor_oid)
+        });
+        let ask_number = self
+            .ask_number
+            .map(|number| integer_columns::i64_to_u64(number, "request ask number"))
+            .transpose()?;
+        let handle = match (ask_number, &change) {
+            (Some(number), _) => request_ask_handle(number),
+            (None, Some(change)) => change.branch_name.clone(),
+            (None, None) => {
+                return Err(PostgresError::internal_message(
+                    "a listed request needs an ask or a change",
+                ));
+            }
         };
         Ok(RequestListRow {
             id: self.id,
-            name: self.name,
+            handle,
+            ask_number,
             title: self.title,
             author_user_id: self.author_user_id,
             author_role: entities::decode_enum(self.author_role)?,
             view,
-            head_oid: change.head_oid,
-            base: change.base,
-            base_version: change.base_version,
-            main_ancestor_oid: self.main_ancestor_oid,
-            stack_status: change.stack_status,
-            stack_depth: change.stack_depth,
-            state: RequestState::from_timestamps(merged_at_unix, closed_at_unix, submitted_at_unix),
+            change,
+            state: RequestState::from_timestamps(
+                merged_at_unix,
+                closed_at_unix,
+                submitted_at_unix,
+                ask_number.is_some(),
+            ),
             submitted_at_unix,
             closed_at_unix,
             merged_at_unix,
@@ -256,12 +266,12 @@ pub(in crate::db) fn request_list_condition(
         RequestListPredicate::Submitted => {
             Ok(Condition::all().add(entities::request::Column::SubmittedAtUnix.is_not_null()))
         }
-        RequestListPredicate::Draft => Ok(Condition::all()
+        RequestListPredicate::Unsubmitted => Ok(Condition::all()
             .add(entities::request::Column::SubmittedAtUnix.is_null())
             .add(entities::request::Column::ClosedAtUnix.is_null())
             .add(entities::request::Column::MergedAtUnix.is_null())),
         RequestListPredicate::Asked => {
-            Ok(Condition::all().add(entities::request::Column::GithubIssueNumber.is_not_null()))
+            Ok(Condition::all().add(entities::request::Column::AskNumber.is_not_null()))
         }
         RequestListPredicate::Closed => {
             Ok(Condition::all().add(entities::request::Column::ClosedAtUnix.is_not_null()))
@@ -297,6 +307,7 @@ pub(in crate::db) fn request_list_projection(
         .select_only()
         .column(entities::request::Column::Id)
         .column(entities::request::Column::Name)
+        .column(entities::request::Column::AskNumber)
         .column(entities::request::Column::Title)
         .column(entities::request::Column::AuthorUserId)
         .column(entities::request::Column::AuthorRole)
@@ -311,6 +322,7 @@ pub(in crate::db) fn request_list_projection(
         .column(entities::request::Column::MainAncestorOid)
         .column(entities::request::Column::StackStatus)
         .column(entities::request::Column::StackDepth)
+        .column(entities::request::Column::PushedAtUnix)
         .column(entities::request::Column::SubmittedAtUnix)
         .column(entities::request::Column::ClosedAtUnix)
         .column(entities::request::Column::MergedAtUnix)
@@ -321,7 +333,7 @@ pub(in crate::db) fn request_list_projection(
             "has_pushed_head",
         )
         .expr_as(
-            Expr::col(entities::request::Column::GithubIssueNumber)
+            Expr::col(entities::request::Column::AskNumber)
                 .is_not_null()
                 .and(Expr::col(entities::request::Column::PushedAtUnix).is_null()),
             "awaits_change",
@@ -356,7 +368,7 @@ mod tests {
         let projection = sql.split(" FROM ").next().unwrap();
 
         assert!(!projection.contains("description_markdown"));
-        assert_eq!(projection.matches("\"pushed_at_unix\"").count(), 2);
+        assert_eq!(projection.matches("\"pushed_at_unix\"").count(), 3);
         assert!(projection.contains("pushed_at_unix\" IS NOT NULL"));
     }
 }

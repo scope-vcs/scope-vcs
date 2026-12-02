@@ -78,7 +78,7 @@ pub(super) async fn assert_readable_without_private_oids(
         }
         if path == request_path {
             assert_eq!(body["request"]["id"], request_id);
-            assert_eq!(body["request"]["head_oid"], head);
+            assert_eq!(body["request"]["change"]["head_oid"], head);
             assert!(body["request"]["merged_main_oid"].is_null());
         }
     }

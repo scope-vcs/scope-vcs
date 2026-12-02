@@ -65,7 +65,7 @@ async fn stack_migration_preserves_main_and_enforces_parent_pins_and_receipt_ide
         open_parent.state(),
         scope_domain::requests::RequestState::Open
     );
-    assert_eq!(open_parent.head_oid, "b".repeat(40));
+    assert_eq!(open_parent.change().unwrap().head_oid, "b".repeat(40));
     db.execute_unprepared(
         r#"
         UPDATE scope_requests SET base_kind = 'Request', parent_request_id = 'parent',

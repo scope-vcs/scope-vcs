@@ -3,27 +3,31 @@ import type { LinkedRequestResponse, RequestSummaryResponse } from '@/api/types.
 import { Button } from '@/components/ui/button'
 import { Popover } from '@/components/ui/popover'
 import { Link } from '@tanstack/react-router'
-import { Code, Ellipsis } from 'lucide-react'
+import { Code, Copy, Ellipsis } from 'lucide-react'
 import { useRef, useState } from 'react'
+import { copyCommand } from './copy-command'
 import { RequestConfirmDialog } from './request-confirm-dialog'
 import { requestCloseCommand, requestCloseDraft } from './request-close-model'
 import { RequestCloseReasonField } from './request-close-reason-field'
+import type { RequestChangeCommands } from './request-detail-model'
 import { RequestOutcomeIcon } from './request-outcome-icon'
 import type { RequestActionController } from './use-request-actions'
 
 const ITEM_CLASS = 'flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-45 [&_svg]:size-3.5'
-const MENU_WIDTH_PX = 160
+const MENU_WIDTH_PX = 240
 const VIEWPORT_EDGE_MARGIN_PX = 8
 const MENU_CLEARANCE_PX = MENU_WIDTH_PX + VIEWPORT_EDGE_MARGIN_PX
 
 export function RequestMoreMenu({
   actions,
+  changeCommands,
   disabled,
   params,
   request,
   resolvedBy,
 }: {
   actions: RequestActionController
+  changeCommands: RequestChangeCommands | null
   disabled: boolean
   params: RepoParams
   request: RequestSummaryResponse
@@ -39,16 +43,22 @@ export function RequestMoreMenu({
   } = request.permissions
   const needsReason = Boolean(request.ask)
   const command = requestCloseCommand(draft, resolvedBy)
-  if (!canReadChange && !canClose) return null
+  if (!canReadChange && !canClose && !changeCommands) return null
 
   return (
     <>
       <Popover
         align={align}
-        className="w-40 rounded-md p-1"
+        className="w-60 rounded-md p-1"
         label="More request actions"
         renderPanel={(close) => (
           <>
+            {changeCommands?.attach ? (
+              <CopyCommandItem command={changeCommands.attach} label="Copy command to add a change" onCopy={close} />
+            ) : null}
+            {changeCommands ? (
+              <CopyCommandItem command={changeCommands.resolve} label="Copy start command" onCopy={close} />
+            ) : null}
             {canReadChange ? (
               <Link
                 className={ITEM_CLASS}
@@ -129,5 +139,22 @@ export function RequestMoreMenu({
         )}
       </RequestConfirmDialog>
     </>
+  )
+}
+
+function CopyCommandItem({ command, label, onCopy }: { command: string; label: string; onCopy: () => void }) {
+  return (
+    <button
+      className={ITEM_CLASS}
+      onClick={() => {
+        onCopy()
+        void copyCommand(command)
+      }}
+      title={command}
+      type="button"
+    >
+      <Copy aria-hidden="true" />
+      {label}
+    </button>
   )
 }

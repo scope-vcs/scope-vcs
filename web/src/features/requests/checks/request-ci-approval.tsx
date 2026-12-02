@@ -7,16 +7,17 @@ import { requestChecksWorkflowWarning, requestPublicChecksNote } from '../detail
 import type { RequestChecksController } from './use-request-checks'
 
 export function RequestCiApproval({ controller }: { controller: RequestChecksController }) {
-  const [reviewed, setReviewed] = useState<RequestChecksResponse | null>(null)
+  const [reviewed, setReviewed] = useState<RequestChecksResponse & { head_oid: string } | null>(null)
+  const head = controller.checks.head_oid
   const warning = reviewed && requestChecksWorkflowWarning(reviewed)
   const publicNote = reviewed && requestPublicChecksNote(reviewed)
 
   return (
     <>
-      {controller.checks.can_approve ? (
+      {controller.checks.can_approve && head ? (
         <Button
           disabled={controller.approving}
-          onClick={() => setReviewed(controller.checks)}
+          onClick={() => setReviewed({ ...controller.checks, head_oid: head })}
           size="sm"
           type="button"
           variant="secondary"

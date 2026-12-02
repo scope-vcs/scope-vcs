@@ -121,7 +121,11 @@ async fn a_revision_pushed_to_one_replica_reaches_another_through_the_object_poo
     .unwrap();
 
     assert_eq!(
-        stored_request(&state, &request_id).await.head_oid,
+        stored_request(&state, &request_id)
+            .await
+            .change()
+            .unwrap()
+            .head_oid,
         git_head_oid(&source)
     );
     assert_eq!(
@@ -327,7 +331,11 @@ async fn a_push_restores_another_requests_objects_only_when_its_pack_needs_them(
     .unwrap();
 
     assert_eq!(
-        stored_request(&state, &follow_up_id).await.head_oid,
+        stored_request(&state, &follow_up_id)
+            .await
+            .change()
+            .unwrap()
+            .head_oid,
         git_head_oid(&source)
     );
     assert!(has_commit(
@@ -368,7 +376,12 @@ async fn a_push_without_report_status_still_restores_another_requests_objects() 
     run_git(Some(&source), &["add", "-A"], "stage quiet change").unwrap();
     commit_all(&source, "quiet revision");
     let quiet_head = git_head_oid(&source);
-    let old = stored_request(&state, &quiet_id).await.head_oid;
+    let old = stored_request(&state, &quiet_id)
+        .await
+        .change()
+        .unwrap()
+        .head_oid
+        .clone();
     let command = format!("{old} {quiet_head} refs/heads/quiet\n");
     let mut payload = format!("{:04x}{command}0000", command.len() + 4).into_bytes();
     let mut pack = std::process::Command::new("git");
@@ -397,7 +410,14 @@ async fn a_push_without_report_status_still_restores_another_requests_objects() 
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(stored_request(&state, &quiet_id).await.head_oid, quiet_head);
+    assert_eq!(
+        stored_request(&state, &quiet_id)
+            .await
+            .change()
+            .unwrap()
+            .head_oid,
+        quiet_head
+    );
 }
 
 async fn start_request(state: &AppState, name: &str) -> String {
@@ -674,7 +694,12 @@ async fn assert_removed_view_pool_isolation(prepare_before_removal: bool) {
     let staging = prepare_owner_push(&replica, "refs/heads/other").await;
     assert!(!has_commit(&staging, &hidden_head));
     fs::remove_dir_all(staging).unwrap();
-    let old = stored_request(&replica, &other_id).await.head_oid;
+    let old = stored_request(&replica, &other_id)
+        .await
+        .change()
+        .unwrap()
+        .head_oid
+        .clone();
     let tree = git_stdout_text(
         &_main_source,
         &["rev-parse", "HEAD^{tree}"],
@@ -791,7 +816,11 @@ async fn assert_removed_view_pool_isolation(prepare_before_removal: bool) {
         String::from_utf8_lossy(&bytes)
     );
     assert_ne!(
-        stored_request(&replica, &other_id).await.head_oid,
+        stored_request(&replica, &other_id)
+            .await
+            .change()
+            .unwrap()
+            .head_oid,
         graft,
         "a one-object push copied an unreadable request into an authorized branch"
     );

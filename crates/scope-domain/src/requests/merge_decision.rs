@@ -183,7 +183,7 @@ fn authorize(facts: MergeFacts<'_>, expected_head_oid: Option<&str>) -> Result<(
             },
         );
     }
-    if expected_head_oid.is_some_and(|expected| expected != facts.request.head_oid) {
+    if expected_head_oid.is_some_and(|expected| facts.request.head_oid() != Some(expected)) {
         return Err(DomainError::conflict(
             "request has a new revision; review it before merging",
         ));
@@ -271,10 +271,12 @@ fn commit_merge(
         commit.latest_revision.is_some_and(|revision| {
             revision.id == intent.revision_id
                 && revision.new_head_oid == intent.head_oid
-                && request.head_oid == intent.head_oid
+                && request.head_oid() == Some(intent.head_oid.as_str())
         })
     });
-    if request.head_oid != commit.prepared_request_head_oid || !authorized_revision_is_current {
+    if request.head_oid() != Some(commit.prepared_request_head_oid)
+        || !authorized_revision_is_current
+    {
         let changed =
             DomainError::conflict("request changed since merge was prepared; retry merge");
         return Err(if claim.is_some() || !authorized_revision_is_current {

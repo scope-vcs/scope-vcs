@@ -97,18 +97,9 @@ async fn import_issues(
     if let Some(refusal) = import.refusal(&repo.views, &installation) {
         return Err(JobFailure::GiveUp(refusal));
     }
-    let Some(main_oid) = repositories
-        .repository_main_oid_for_view(&repo, &import.view)
-        .await?
-    else {
-        return Err(JobFailure::GiveUp(
-            "This repository has no main yet. Push to it, then import again.".to_string(),
-        ));
-    };
     let target = ImportTarget {
         connection: &connection,
         claim_token,
-        main_oid: &main_oid,
     };
     let mut progress = import.progress.clone();
     let mut read = 0;
@@ -153,7 +144,6 @@ async fn import_issues(
 struct ImportTarget<'a> {
     connection: &'a GitHubConnection,
     claim_token: &'a str,
-    main_oid: &'a str,
 }
 
 async fn open_issues(
@@ -180,7 +170,6 @@ async fn import_issue(
     let ImportTarget {
         connection,
         claim_token,
-        main_oid,
     } = *target;
     let requests = state.metadata.requests();
     let repo_id = connection.repository_id.as_str();
@@ -218,7 +207,6 @@ async fn import_issue(
             claim_token: claim_token.to_string(),
             issue,
             comments,
-            main_oid: main_oid.to_string(),
             request_id: generate_prefixed_id("req")?,
             started_event_id: generate_prefixed_id("event_request_started")?,
             now_unix,

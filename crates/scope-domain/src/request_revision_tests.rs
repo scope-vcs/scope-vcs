@@ -83,10 +83,16 @@ fn revision_records_snapshot_without_manufacturing_a_discussion() {
 fn revision_moves_the_base_to_newer_main_the_head_contains() {
     let mutation = revise(extending_facts(Some("main-2"), true));
 
-    assert_eq!(mutation.request.main_ancestor_oid, "main-2");
+    assert_eq!(
+        mutation.request.change().unwrap().main_ancestor_oid,
+        "main-2"
+    );
     assert_eq!(mutation.revision.main_ancestor_oid, "main-2");
-    assert_eq!(mutation.request.base_version, 2);
-    assert_eq!(mutation.request.base.review_base_oid(), "main-2");
+    assert_eq!(mutation.request.change().unwrap().base_version, 2);
+    assert_eq!(
+        mutation.request.change().unwrap().base.review_base_oid(),
+        "main-2"
+    );
     assert_eq!(mutation.revision.base.review_base_oid(), "main-2");
 }
 
@@ -98,9 +104,9 @@ fn revision_keeps_the_base_when_contained_main_does_not_descend_from_it() {
     ] {
         let mutation = revise(facts);
 
-        assert_eq!(mutation.request.main_ancestor_oid, "base");
+        assert_eq!(mutation.request.change().unwrap().main_ancestor_oid, "base");
         assert_eq!(mutation.revision.main_ancestor_oid, "base");
-        assert_eq!(mutation.request.base_version, 1);
+        assert_eq!(mutation.request.change().unwrap().base_version, 1);
         assert_eq!(mutation.revision.base.review_base_oid(), "base");
     }
 }

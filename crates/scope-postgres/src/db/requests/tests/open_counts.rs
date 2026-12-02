@@ -22,7 +22,7 @@ async fn open_request_counts_group_unfinished_requests_by_view() {
     ] {
         let mut request = initial.stored();
         request.id = format!("count_{name}");
-        request.name = name.to_string();
+        request.change.as_mut().unwrap().branch_name = name.to_string();
         request.view = view;
         request.lifecycle.submitted_at_unix = finish.map(|_| 3);
         if finish == Some("closed") {
@@ -75,7 +75,7 @@ async fn a_repository_mutation_counts_requests_started_while_it_waited_for_the_l
     assert!(!mutation.is_finished());
     let mut started = initial.clone();
     started.id = "req_started_meanwhile".into();
-    started.name = "started-meanwhile".into();
+    started.change_mut().unwrap().branch_name = "started-meanwhile".into();
     started.view = ViewId::parse("agent").unwrap();
     crate::db::request_rows::insert_request_row(&starting, &started)
         .await

@@ -26,12 +26,14 @@ export function RequestStackContext({ detail, params, childrenLoading = false, c
   onLoadChildren?: () => void
 }) {
   const { request, stack_navigation: navigation } = detail
-  const status = request.stack_status === 'main' ? null : STATUS[request.stack_status]
+  const change = request.change
+  if (!change) return null
+  const status = change.stack_status === 'main' ? null : STATUS[change.stack_status]
   const children = navigation.children.requests
-  if (request.base.kind === 'main' && !status && !children.length && !navigation.children.next_cursor) return null
+  if (change.base.kind === 'main' && !status && !children.length && !navigation.children.next_cursor) return null
   const parent = navigation.parent?.kind === 'available' ? navigation.parent.request : null
-  const pin = request.base.kind === 'request'
-    ? `Pinned at ${shortOid(request.base.head_oid)}${parent ? ` · parent now at ${shortOid(parent.head_oid)}` : ''}`
+  const pin = change.base.kind === 'request'
+    ? `Pinned at ${shortOid(change.base.head_oid)}${parent ? ` · parent now at ${shortOid(parent.head_oid)}` : ''}`
     : null
   const reason = request.mergeability.status === 'Ready' ? null : request.mergeability.reason
   return (
@@ -51,7 +53,7 @@ export function RequestStackContext({ detail, params, childrenLoading = false, c
               <StackLink node={node} params={params} />
             </StackStep>
           ))}
-          <StackStep dashed={request.base.kind === 'request' && !parent} dot="current">
+          <StackStep dashed={change.base.kind === 'request' && !parent} dot="current">
             <span aria-current="page" className="min-w-0 max-w-[18rem] truncate font-medium text-foreground" title={request.title}>{request.title}</span>
           </StackStep>
           {children.map((node, index) => (

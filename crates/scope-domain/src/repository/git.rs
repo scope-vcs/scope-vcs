@@ -80,7 +80,7 @@ pub struct GitPoolPack {
 
 impl GitPoolPack {
     pub fn belongs_to_request(&self, request: &crate::requests::Request) -> bool {
-        self.head_oid == request.head_oid
+        request.head_oid() == Some(self.head_oid.as_str())
             && matches!(
                 &self.owner,
                 GitPoolPackOwner::Request { request_id, scope }

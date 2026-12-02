@@ -126,7 +126,7 @@ export function requestMergeabilityTone(request: RequestLabelSource): BadgeVaria
 }
 
 export type RequestOutcome = 'merged' | 'closed'
-export type RequestStateMark = RequestOutcome | 'ready' | 'failed' | 'attention' | 'waiting' | 'idle'
+export type RequestStateMark = RequestOutcome | 'ask' | 'ready' | 'failed' | 'attention' | 'waiting' | 'idle'
 
 export function requestOutcome(state: RequestState | RequestMergeabilityStatus): RequestOutcome | null {
   if (state === 'Merged') return 'merged'
@@ -144,6 +144,7 @@ const STATE_MARKS = {
 } as const satisfies Record<BadgeVariant, RequestStateMark>
 
 export function requestStatusMark(status: RequestMergeabilityStatus): RequestStateMark {
+  if (status === 'NoChangeYet') return 'ask'
   return requestOutcome(status) ?? STATE_MARKS[MERGEABILITY[status].tone]
 }
 

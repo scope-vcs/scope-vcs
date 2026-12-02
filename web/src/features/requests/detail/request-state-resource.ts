@@ -96,8 +96,8 @@ export function reconcileRequestState(
   if (!state) return false
   const next = update(state)
   const requestId = state.detail.request.id
-  const head = state.detail.request.head_oid
+  const head = state.detail.request.change?.head_oid ?? null
   if (next.detail.request.id !== requestId || next.checks.request_id !== requestId || next.auto_merge.request_id !== requestId) return false
-  if (next.detail.request.head_oid !== head || next.checks.head_oid !== head || next.auto_merge.head_oid !== head) return false
+  if ((next.detail.request.change?.head_oid ?? null) !== head || next.checks.head_oid !== head || next.auto_merge.head_oid !== head) return false
   return requestStateResource.writeIfUnchanged(identity, snapshot, { ...snapshot.value, state: next })
 }

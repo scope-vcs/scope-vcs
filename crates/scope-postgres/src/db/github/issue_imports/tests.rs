@@ -1,8 +1,5 @@
 use super::*;
-use crate::db::{
-    MetadataStore,
-    requests::tests::{postgres_store, public_start_input},
-};
+use crate::db::{MetadataStore, requests::tests::postgres_store};
 use crate::error::PostgresErrorKind;
 use scope_domain::{
     github::account::{GitHubAccount, GitHubAccountType},
@@ -83,7 +80,6 @@ fn command(
     ImportGitHubIssueCommand {
         repo_id: REPO.into(),
         claim_token: claim_token.into(),
-        main_oid: "main-oid".into(),
         request_id: format!("req_issue_{}_{}", issue.number, issue.title.len()),
         started_event_id: format!("event_issue_{}_{}", issue.number, issue.title.len()),
         issue,
@@ -177,13 +173,7 @@ async fn an_issue_is_stored_once_with_its_comments_and_every_issue_read_is_count
         .unwrap()
         .unwrap();
     assert_eq!(again.step(), Ok(GitHubIssueImportStep::AlreadyImported));
-    requests.start_request(public_start_input()).await.unwrap();
-    store
-        .db
-        .execute_unprepared("UPDATE scope_requests SET name = 'gh-143' WHERE name = 'fix-parser'")
-        .await
-        .unwrap();
-    let name_taken = requests
+    let second = requests
         .import_github_issue(command(
             "claim_1",
             issue(143, "Export fails", 300),
@@ -192,12 +182,10 @@ async fn an_issue_is_stored_once_with_its_comments_and_every_issue_read_is_count
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        name_taken,
-        GitHubIssueImportResult::Skipped {
-            reason: "A request named gh-143 already exists.".into()
-        }
-    );
+    let GitHubIssueImportResult::Imported(second) = second else {
+        panic!("a second issue imports with the next ask number, got {second:?}");
+    };
+    assert_eq!(second.request.handle(), "r-2");
     let gone = requests
         .import_github_issue(ImportGitHubIssueCommand {
             comments: GitHubIssueComments::IssueGone,
@@ -221,30 +209,22 @@ async fn an_issue_is_stored_once_with_its_comments_and_every_issue_read_is_count
             .unwrap(),
         stored
     );
-    for skipped in [143, 144] {
-        assert_eq!(
-            requests
-                .request_by_github_issue_number(REPO, skipped)
-                .await
-                .unwrap(),
-            None
-        );
-    }
+    assert_eq!(
+        requests
+            .request_by_github_issue_number(REPO, 144)
+            .await
+            .unwrap(),
+        None
+    );
     assert_eq!(
         progress(&store).await,
         GitHubIssueImportProgress {
-            imported_count: 1,
+            imported_count: 2,
             already_imported_count: 1,
-            skipped: vec![
-                GitHubSkippedIssue {
-                    number: 143,
-                    reason: "A request named gh-143 already exists.".into(),
-                },
-                GitHubSkippedIssue {
-                    number: 144,
-                    reason: "GitHub no longer has this issue.".into(),
-                },
-            ],
+            skipped: vec![GitHubSkippedIssue {
+                number: 144,
+                reason: "GitHub no longer has this issue.".into(),
+            },],
             read_through: GitHubIssuePosition {
                 created_at_unix: 300,
                 number: 143,

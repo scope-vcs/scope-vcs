@@ -38,12 +38,13 @@ impl RepositoryStore {
             .await?;
         let mut refs = std::collections::BTreeMap::<&str, Vec<GitFetchRequest>>::new();
         for request in requests {
-            refs.entry(request.head_oid.as_str())
-                .or_default()
-                .push(GitFetchRequest {
-                    id: request.id.clone(),
-                    view: request.view.clone(),
-                });
+            let Some(head_oid) = request.head_oid() else {
+                continue;
+            };
+            refs.entry(head_oid).or_default().push(GitFetchRequest {
+                id: request.id.clone(),
+                view: request.view.clone(),
+            });
         }
         refs.entry(main_oid).or_default();
         let refs = refs
@@ -247,8 +248,8 @@ mod tests {
         let store = crate::db::requests::tests::postgres_store();
         let mut first = submitted_full_view_request(&store, "req_first").await;
         let mut second = submitted_full_view_request(&store, "req_second").await;
-        first.head_oid = "f".repeat(40);
-        second.head_oid = first.head_oid.clone();
+        first.change_mut().unwrap().head_oid = "f".repeat(40);
+        second.change_mut().unwrap().head_oid = first.change().unwrap().head_oid.clone();
         let repositories = store.repositories();
         let view = ViewId::private();
         let reader = GitFetchReader {

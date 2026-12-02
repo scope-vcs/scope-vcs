@@ -8,7 +8,7 @@ pub(in crate::request) fn links_lines(detail: &RequestDetailResponse) -> Vec<Str
         let mut line = format!(
             "  {label}: {} ({})",
             terminal_text(&linked.title),
-            terminal_text(&linked.id)
+            terminal_text(&linked.handle)
         );
         if let Some(author) = &linked.author {
             line.push_str(&format!(" · @{}", terminal_text(&author.handle)));

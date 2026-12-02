@@ -50,7 +50,10 @@ async fn revisions_of_independent_requests_do_not_wait_for_each_other() {
     .expect("a revision must not wait for another request in the same repository")
     .unwrap();
 
-    assert_eq!(revised.request.head_oid, "independent_head");
+    assert_eq!(
+        revised.request.change().unwrap().head_oid,
+        "independent_head"
+    );
     held.rollback().await.unwrap();
 }
 
@@ -75,7 +78,10 @@ async fn revisions_wait_for_an_exclusive_repository_mutation() {
     held.commit().await.unwrap();
 
     let revised = revising.await.unwrap().unwrap();
-    assert_eq!(revised.request.head_oid, "independent_head");
+    assert_eq!(
+        revised.request.change().unwrap().head_oid,
+        "independent_head"
+    );
 }
 
 #[tokio::test]

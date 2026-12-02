@@ -101,7 +101,8 @@ function RequestChangesRoute() {
     () => requestChangesQuery({ comparison: search.comparison, commit: search.commit, revision: search.revision }),
     [search.comparison, search.commit, search.revision],
   )
-  const identity = scope
+  const awaitsChange = page.state?.detail.request.change === null
+  const identity = scope && !awaitsChange
     ? requestChangesSelectionIdentity(scope, requestId, query.revision_id, query.commit_oid, query.comparison)
     : null
   const load = useCallback(
@@ -141,6 +142,29 @@ function RequestChangesRoute() {
   }, [navigate, params, pin, requestId, revisions, scope, query.comparison])
 
   if (!page.state) return null
+  if (awaitsChange) {
+    return (
+      <RequestChangesScreen
+        params={params}
+        revisions={null}
+        selectedRevisionId={null}
+        title={page.state.detail.request.title}
+      >
+        <EmptyState
+          action={(
+            <Button asChild variant="secondary">
+              <Link params={params} to="/$owner/$repo/requests/$requestId">
+                Back to discussion
+              </Link>
+            </Button>
+          )}
+          description="Changes appear here once someone starts a branch for this request."
+          icon={<GitCommit />}
+          title="No change yet"
+        />
+      </RequestChangesScreen>
+    )
+  }
 
   return (
     <RequestChangesScreen

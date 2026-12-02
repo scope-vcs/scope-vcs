@@ -84,8 +84,8 @@ async fn contributor_rebases_past_moved_public_main_then_amends_and_merges() {
     let rebased_head = git_head_oid(&source);
     lease_push(&source, &remote, REQUEST_REF, &first_head);
     let request = stored_request(&state, REQUEST_ID).await;
-    assert_eq!(request.head_oid, rebased_head);
-    assert_eq!(request.main_ancestor_oid, public_main);
+    assert_eq!(request.change().unwrap().head_oid, rebased_head);
+    assert_eq!(request.change().unwrap().main_ancestor_oid, public_main);
     assert_eq!(
         get_json(&app, &route, &member).await["request"]["mergeability"]["status"],
         "Ready"
@@ -135,7 +135,11 @@ async fn contributor_rebases_past_moved_public_main_then_amends_and_merges() {
     let amended_head = git_head_oid(&source);
     lease_push(&source, &remote, REQUEST_REF, &rebased_head);
     assert_eq!(
-        stored_request(&state, REQUEST_ID).await.head_oid,
+        stored_request(&state, REQUEST_ID)
+            .await
+            .change()
+            .unwrap()
+            .head_oid,
         amended_head
     );
     let changes = get_json(&app, &format!("{route}/changes"), &contributor).await;
@@ -249,8 +253,8 @@ async fn maintainer_rebases_and_amends_a_private_request() {
     let rebased_head = git_head_oid(&source);
     lease_push(&source, &remote, "refs/heads/rebased", &first_head);
     let request = stored_request(&state, &request_id).await;
-    assert_eq!(request.head_oid, rebased_head);
-    assert_eq!(request.main_ancestor_oid, main_head);
+    assert_eq!(request.change().unwrap().head_oid, rebased_head);
+    assert_eq!(request.change().unwrap().main_ancestor_oid, main_head);
     let route = format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}");
     let changes = get_json(&app, &format!("{route}/changes"), &bearer).await;
     assert_eq!(
@@ -266,8 +270,8 @@ async fn maintainer_rebases_and_amends_a_private_request() {
     let amended_head = git_head_oid(&source);
     lease_push(&source, &remote, "refs/heads/rebased", &rebased_head);
     let request = stored_request(&state, &request_id).await;
-    assert_eq!(request.head_oid, amended_head);
-    assert_eq!(request.main_ancestor_oid, main_head);
+    assert_eq!(request.change().unwrap().head_oid, amended_head);
+    assert_eq!(request.change().unwrap().main_ancestor_oid, main_head);
     let changes = get_json(&app, &format!("{route}/changes"), &bearer).await;
     assert_eq!(
         commit_oids(changes["revisions"].as_array().unwrap().last().unwrap()),

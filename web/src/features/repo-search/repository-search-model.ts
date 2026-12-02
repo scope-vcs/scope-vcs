@@ -1,11 +1,19 @@
-import type { HistoryEntrySummaryResponse, HistoryFeed, RepoFileResponse, RequestQueueItemResponse } from '../../api/types.generated'
+import type {
+  HistoryEntrySummaryResponse,
+  HistoryFeed,
+  RepoFileResponse,
+  RequestBacklogItemResponse,
+  RequestQueueItemResponse,
+} from '../../api/types.generated'
 import { displayRouteFilePath } from '../../lib/route-file'
 import { matchingRepositoryFiles } from '../repo-detail/repository-file-navigation'
 import type { RepositoryVersion } from '../repo-detail/repository-version'
 
-export type RepositorySearchFilter = 'all' | 'requests' | 'updates' | 'visibility' | 'files'
+export type RepositorySearchFilter = 'all' | 'requests' | 'asks' | 'updates' | 'visibility' | 'files'
 
 export type RepositorySearchResults = {
+  asks: RequestBacklogItemResponse[]
+  asksTotal: number
   history: HistoryEntrySummaryResponse[]
   requests: RequestQueueItemResponse[]
 }
@@ -13,6 +21,7 @@ export type RepositorySearchResults = {
 export type RepositorySearchRow =
   | { id: string; kind: 'main' }
   | { id: string; kind: 'request'; item: RequestQueueItemResponse }
+  | { id: string; kind: 'ask'; item: RequestBacklogItemResponse }
   | { id: string; kind: 'history'; entry: HistoryEntrySummaryResponse }
   | { id: string; kind: 'file'; path: string }
 
@@ -28,6 +37,10 @@ const FILTERED_LIMIT = 30
 
 export function historyEntryOpensCode(entry: Pick<HistoryEntrySummaryResponse, 'kind'>) {
   return entry.kind === 'push' || entry.kind === 'merged_request'
+}
+
+export function repositorySearchIncludesAsks(filter: RepositorySearchFilter, query: string) {
+  return filter === 'asks' || (filter === 'all' && query.trim() !== '')
 }
 
 export function repositorySearchFeed(filter: RepositorySearchFilter): HistoryFeed {
@@ -73,6 +86,16 @@ export function repositorySearchGroups({
         ...(filter === 'all' ? requests.slice(0, limit) : requests),
       ],
       total: requests.length + (showsMain ? 1 : 0),
+    })
+  }
+  if (repositorySearchIncludesAsks(filter, needle)) {
+    const listed = new Set(filter === 'all' ? results.requests.slice(0, limit).map((item) => item.request.id) : [])
+    const asks = results.asks.filter((item) => !listed.has(item.id))
+    groups.push({
+      id: 'asks',
+      label: 'Asks',
+      rows: (filter === 'all' ? asks.slice(0, limit) : asks).map((item) => ({ id: `ask:${item.id}`, item, kind: 'ask' })),
+      total: Math.max(0, results.asksTotal - (results.asks.length - asks.length)),
     })
   }
   if (filter === 'all' || filter === 'updates' || filter === 'visibility') {

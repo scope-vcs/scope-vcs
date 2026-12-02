@@ -1,14 +1,15 @@
 use crate::api::{
-    GitHubCheckConclusion, GitHubCheckStatus, LeaveRequestResponse, RepoSummaryResponse,
-    RepositoryActor, RequestActivityPageResponse, RequestCheckEvaluationState,
-    RequestCheckResponse, RequestChecksOutcome, RequestChecksResponse, RequestCloseResponse,
-    RequestDiscussionMutationResponse, RequestDiscussionReplyMutationResponse, RequestEventPayload,
-    RequestGitHubPullRequestResponse, RequestGitHubPullRequestState, RequestGitHubPushResponse,
-    RequestGitHubPushState, RequestInviteeMutationResponse, RequestMergeabilityResponse,
-    RequestMergeabilityStatus, RequestMutationResponse, RequestPermissionsResponse, RequestState,
-    RequestSummaryResponse, ViewId,
+    LeaveRequestResponse, RepoSummaryResponse, RepositoryActor, RequestActivityPageResponse,
+    RequestCloseResponse, RequestDiscussionMutationResponse,
+    RequestDiscussionReplyMutationResponse, RequestEventPayload, RequestInviteeMutationResponse,
+    RequestMergeabilityResponse, RequestMergeabilityStatus, RequestMutationResponse,
+    RequestPermissionsResponse, RequestState, RequestSummaryResponse, ViewId,
 };
 use crate::display::{short_oid, terminal_text};
+use scope_api_contract::{
+    RequestAskOriginResponse, RequestAskerResponse, RequestDetailResponse,
+    RequestResolutionRollupResponse,
+};
 use scope_api_contract::{
     RequestDiffSide, RequestDiscussionAuthorResponse, RequestDiscussionLatestPosition,
     RequestDiscussionSummaryResponse,
@@ -16,6 +17,7 @@ use scope_api_contract::{
 use scope_domain::views::Views;
 
 mod auto_merge;
+mod checks;
 mod discussions;
 mod links;
 mod navigation;
@@ -24,6 +26,7 @@ use auto_merge::activity_line as auto_merge_activity_line;
 pub(super) use auto_merge::{
     receipt_lines as auto_merge_receipt_lines, status_lines as auto_merge_status_lines,
 };
+pub(super) use checks::{github_delivery_lines, request_checks_lines};
 pub(super) use discussions::list_lines as discussion_list_lines;
 pub(super) use links::links_lines;
 pub(super) use navigation::parent_label;
@@ -62,7 +65,7 @@ pub(super) fn invitee_added_receipt(response: &RequestInviteeMutationResponse) -
     format!(
         "Invited @{} · can now push request {}",
         terminal_text(&response.invitee.user.handle),
-        response.request.name
+        terminal_text(&response.request.handle)
     )
 }
 
@@ -70,7 +73,7 @@ pub(super) fn invitee_removed_receipt(response: &RequestInviteeMutationResponse)
     format!(
         "Removed @{} from request {}",
         terminal_text(&response.invitee.user.handle),
-        response.request.name
+        terminal_text(&response.request.handle)
     )
 }
 
@@ -86,7 +89,10 @@ pub(super) fn close_receipt(request_id: &str, response: &RequestCloseResponse) -
     if response.deleted {
         format!("Closed and removed draft request {request_id}")
     } else if let Some(request) = response.request.as_ref() {
-        format!("Closed request {} · remains in history", request.name)
+        format!(
+            "Closed request {} · remains in history",
+            terminal_text(&request.handle)
+        )
     } else {
         format!("Closed request {request_id}")
     }
@@ -200,14 +206,17 @@ fn github_origin(discussion: &RequestDiscussionSummaryResponse) -> String {
 }
 
 pub(super) fn request_line(request: &RequestSummaryResponse) -> String {
-    format!(
-        "{:<9}  {} ({}) — {} · head {}",
+    let mut line = format!(
+        "{:<9}  {} ({}) — {}",
         state_label(request.state),
-        terminal_text(&request.name),
+        terminal_text(&request.handle),
         terminal_text(&request.id),
         terminal_text(&request.title),
-        short_oid(&request.head_oid)
-    )
+    );
+    if let Some(change) = &request.change {
+        line.push_str(&format!(" · head {}", short_oid(&change.head_oid)));
+    }
+    line
 }
 
 pub(super) fn wait_label(submitted_at_unix: u64, now_unix: u64) -> String {
@@ -223,10 +232,7 @@ pub(super) fn wait_label(submitted_at_unix: u64, now_unix: u64) -> String {
     }
 }
 
-pub(super) fn request_detail_lines(
-    detail: &scope_api_contract::RequestDetailResponse,
-    views: &Views,
-) -> Vec<String> {
+pub(super) fn request_detail_lines(detail: &RequestDetailResponse, views: &Views) -> Vec<String> {
     let request = &detail.request;
     let mut lines = vec![
         request_line(request),
@@ -239,25 +245,39 @@ pub(super) fn request_detail_lines(
                 "not yet submitted"
             }
         ),
-        format!(
-            "  branch: {} · base {} {} · head {}",
-            request.name,
-            view_label(views, &request.view),
-            short_oid(&request.main_ancestor_oid),
-            short_oid(&request.head_oid)
-        ),
     ];
-    lines.extend(
-        detail
-            .diff_stat
-            .as_ref()
-            .map(super::line_counts::detail_line),
-    );
-    lines.push(format!(
-        "  stack: depth {} · {:?}",
-        request.stack_depth, request.stack_status
-    ));
-    lines.extend(navigation::lines(request, &detail.stack_navigation));
+    lines.extend(ask_lines(detail));
+    match &request.change {
+        Some(change) => {
+            lines.push(format!(
+                "  branch: {} · base {} {} · head {}",
+                terminal_text(&change.branch_name),
+                view_label(views, &request.view),
+                short_oid(&change.main_ancestor_oid),
+                short_oid(&change.head_oid)
+            ));
+            lines.extend(
+                detail
+                    .diff_stat
+                    .as_ref()
+                    .map(super::line_counts::detail_line),
+            );
+            lines.push(format!(
+                "  stack: depth {} · {:?}",
+                change.stack_depth, change.stack_status
+            ));
+            lines.extend(navigation::lines(
+                &request.handle,
+                change,
+                &detail.stack_navigation,
+            ));
+        }
+        None => lines.push(format!(
+            "  change: none yet · {} view · start one with `{}`",
+            view_name(views, &request.view),
+            super::change::start_for_command(request)
+        )),
+    }
     if !request.description_markdown.trim().is_empty() {
         lines.push(format!(
             "  description: {}",
@@ -278,6 +298,7 @@ pub(super) fn request_detail_lines(
         )
     });
     lines.extend(links_lines(detail));
+    lines.extend(resolution_line(detail.resolution_rollup));
     lines.push(format!(
         "  capabilities: {}",
         capabilities_label(&request.permissions)
@@ -292,8 +313,12 @@ pub(super) fn request_detail_lines(
             request
                 .merged_head_oid
                 .as_deref()
+                .or(request
+                    .change
+                    .as_ref()
+                    .map(|change| change.head_oid.as_str()))
                 .map(short_oid)
-                .unwrap_or_else(|| short_oid(&request.head_oid)),
+                .unwrap_or("unknown"),
             request
                 .merged_main_oid
                 .as_deref()
@@ -302,6 +327,57 @@ pub(super) fn request_detail_lines(
         ));
     }
     lines
+}
+
+fn ask_lines(detail: &RequestDetailResponse) -> Vec<String> {
+    let Some(ask) = &detail.request.ask else {
+        return Vec::new();
+    };
+    let mut line = format!("  ask: {}", terminal_text(&ask.handle));
+    if let RequestAskOriginResponse::GitHubIssue {
+        github_issue_number,
+        source_url,
+    } = &ask.origin
+    {
+        line.push_str(&format!(
+            " · GitHub issue #{github_issue_number} ({})",
+            terminal_text(source_url)
+        ));
+    }
+    match &detail.asker {
+        Some(RequestAskerResponse::User { user }) => {
+            line.push_str(&format!(" · asked by @{}", terminal_text(&user.handle)));
+        }
+        Some(RequestAskerResponse::GitHub { account }) => {
+            line.push_str(&format!(
+                " · asked by {} on GitHub",
+                terminal_text(&account.login)
+            ));
+        }
+        None => {}
+    }
+    let mut lines = vec![line];
+    if !ask.text_markdown.trim().is_empty() {
+        lines.push(format!(
+            "  ask text: {}",
+            terminal_text(ask.text_markdown.trim())
+        ));
+    }
+    lines
+}
+
+fn resolution_line(rollup: RequestResolutionRollupResponse) -> Option<String> {
+    if rollup.total == 0 {
+        return None;
+    }
+    let mut line = format!(
+        "  resolution: {} of {} resolving requests merged",
+        rollup.merged, rollup.total
+    );
+    if rollup.open > 0 {
+        line.push_str(&format!(" · {} open", rollup.open));
+    }
+    Some(line)
 }
 
 fn landed_activity_line(action: &str, head_oid: &str, main_oid: Option<&str>) -> String {
@@ -345,12 +421,14 @@ fn request_activity_lines(activity: &RequestActivityPageResponse) -> Vec<String>
             RequestEventPayload::Merged { head_oid, main_oid } => {
                 landed_activity_line("Merged", head_oid, main_oid.as_deref())
             }
-            RequestEventPayload::Closed { head_oid } => {
-                format!("Closed · head {}", short_oid(head_oid))
-            }
-            RequestEventPayload::Reopened { head_oid } => {
-                format!("Reopened · head {}", short_oid(head_oid))
-            }
+            RequestEventPayload::Closed { head_oid } => match head_oid {
+                Some(head_oid) => format!("Closed · head {}", short_oid(head_oid)),
+                None => "Closed".to_string(),
+            },
+            RequestEventPayload::Reopened { head_oid } => match head_oid {
+                Some(head_oid) => format!("Reopened · head {}", short_oid(head_oid)),
+                None => "Reopened".to_string(),
+            },
             RequestEventPayload::IdentityEdited { .. } => "Edited title or description".to_string(),
             RequestEventPayload::WorkStarted {} => "Started working on it".to_string(),
             RequestEventPayload::WorkReleased {} => "Released it".to_string(),
@@ -394,191 +472,6 @@ fn capabilities_label(permissions: &RequestPermissionsResponse) -> String {
         "view only".to_string()
     } else {
         capabilities.join(", ")
-    }
-}
-
-pub(super) fn request_checks_lines(checks: &RequestChecksResponse) -> Vec<String> {
-    let mut lines = vec![
-        format!(
-            "Request {}, head {}",
-            terminal_text(&checks.request_id),
-            short_oid(checks.head_oid.as_str())
-        ),
-        format!("CI: {}", checks_outcome_label(checks)),
-    ];
-    if let Some(message) = &checks.message {
-        lines.push(format!("  {}", terminal_text(message)));
-    }
-    if checks.state == Some(RequestCheckEvaluationState::NoChecks) {
-        lines.push("  No CI is required for this revision.".to_string());
-    }
-    for check in &checks.checks {
-        lines.push(check_line(check));
-    }
-    if let Some(push) = &checks.github_push {
-        lines.push(github_push_line(push));
-    }
-    if let Some(pull_request) = &checks.github_pull_request {
-        lines.push(github_pull_request_line(pull_request));
-    }
-    lines.extend(review_bots::checks_lines(checks));
-    if checks.private_request_on_public_github {
-        lines.push(
-            "GitHub: CI runs in a public GitHub repository, so this request is public there."
-                .to_string(),
-        );
-    }
-    lines.push(format!(
-        "Mergeability: {}",
-        mergeability_label(&checks.mergeability)
-    ));
-    if checks.can_approve {
-        if checks.changes_github_workflows {
-            lines.push(
-                "This request changes GitHub workflow files. Approving runs them with your repository's secrets."
-                    .to_string(),
-            );
-        }
-        let command = format!(
-            "`scope request ci --approve --head {}`",
-            checks.head_oid.as_str()
-        );
-        lines.push(if checks.github_push.is_some() {
-            format!("Send this revision to GitHub Actions with {command}.")
-        } else {
-            format!("Allow CI for this revision with {command}.")
-        });
-    }
-    lines
-}
-
-pub(super) fn github_delivery_lines(checks: &RequestChecksResponse) -> Vec<String> {
-    let Some(push) = &checks.github_push else {
-        return Vec::new();
-    };
-    let watch = "Watch it with `scope request ci`.";
-    let head = short_oid(checks.head_oid.as_str());
-    let branch = terminal_text(&push.branch);
-    let queued = match (push.state, push.error.as_deref().map(terminal_text)) {
-        (RequestGitHubPushState::Sending, None) => {
-            format!("GitHub: head {head} is queued for {branch}; its checks start once it arrives.")
-        }
-        (RequestGitHubPushState::Sending, Some(error)) => format!(
-            "GitHub: head {head} is queued for {branch}; its checks start once it arrives. The last attempt failed: {error}"
-        ),
-        (RequestGitHubPushState::AwaitingApproval, _) => format!(
-            "GitHub: head {head} waits for maintainer approval before going to {branch}; its checks start once it arrives."
-        ),
-        _ => github_push_line(push),
-    };
-    vec![queued, watch.to_string()]
-}
-
-fn github_push_line(push: &RequestGitHubPushResponse) -> String {
-    let branch = terminal_text(&push.branch);
-    let error = push.error.as_deref().map(terminal_text);
-    match (push.state, error) {
-        (RequestGitHubPushState::AwaitingApproval, _) => {
-            format!("GitHub: waits for approval before going to {branch}")
-        }
-        (RequestGitHubPushState::Sending, None) => format!("GitHub: sending to {branch}"),
-        (RequestGitHubPushState::Sending, Some(error)) => {
-            format!("GitHub: sending to {branch} again; the last attempt failed: {error}")
-        }
-        (RequestGitHubPushState::Sent, _) => format!("GitHub: sent to {branch}"),
-        (RequestGitHubPushState::Failed, None) => format!("GitHub: sending to {branch} failed"),
-        (RequestGitHubPushState::Failed, Some(error)) => {
-            format!("GitHub: sending to {branch} failed: {error}")
-        }
-    }
-}
-
-fn github_pull_request_line(pull_request: &RequestGitHubPullRequestResponse) -> String {
-    let named = match (pull_request.number, pull_request.url.as_deref()) {
-        (Some(number), Some(url)) => format!("pull request #{number} ({})", terminal_text(url)),
-        _ => "pull request".to_string(),
-    };
-    let error = pull_request.error.as_deref().map(terminal_text);
-    match (pull_request.state, error) {
-        (RequestGitHubPullRequestState::Opening, None) => format!("GitHub: opening a {named}"),
-        (RequestGitHubPullRequestState::Opening, Some(error)) => {
-            format!("GitHub: opening a {named} again; the last attempt failed: {error}")
-        }
-        (RequestGitHubPullRequestState::Open, _) => format!("GitHub: {named} for review bots"),
-        (RequestGitHubPullRequestState::Closed, _) => format!("GitHub: {named} closed"),
-        (RequestGitHubPullRequestState::ClosedOnGitHub, _) => {
-            format!("GitHub: {named} was closed on GitHub")
-        }
-        (RequestGitHubPullRequestState::Merged, _) => {
-            format!("GitHub: {named} was merged on GitHub")
-        }
-        (RequestGitHubPullRequestState::Failed, None) => {
-            format!("GitHub: keeping the {named} in step failed")
-        }
-        (RequestGitHubPullRequestState::Failed, Some(error)) => {
-            format!("GitHub: keeping the {named} in step failed: {error}")
-        }
-    }
-}
-
-fn checks_outcome_label(checks: &RequestChecksResponse) -> &'static str {
-    match checks.outcome {
-        RequestChecksOutcome::NotEvaluated => "not evaluated for this commit yet",
-        RequestChecksOutcome::AwaitingApproval => "waiting for maintainer approval",
-        RequestChecksOutcome::ConfigurationError => "configuration error",
-        RequestChecksOutcome::Clear
-            if checks.state == Some(RequestCheckEvaluationState::NoChecks) =>
-        {
-            "not required"
-        }
-        RequestChecksOutcome::Clear => "passed",
-        RequestChecksOutcome::Failed => "failed",
-        RequestChecksOutcome::Pending => match checks.github_push.as_ref().map(|push| push.state) {
-            Some(RequestGitHubPushState::Failed) => "couldn't start",
-            Some(RequestGitHubPushState::Sending) => "starting",
-            _ => "running",
-        },
-    }
-}
-
-fn check_line(check: &RequestCheckResponse) -> String {
-    let state = match (check.status, check.conclusion) {
-        (None, _) => "no run yet",
-        (Some(_), Some(conclusion)) => github_conclusion_label(conclusion),
-        (Some(status), None) => github_status_label(status),
-    };
-    match &check.details_url {
-        Some(url) => format!(
-            "  {} · GitHub · {state} ({})",
-            terminal_text(&check.name),
-            terminal_text(url)
-        ),
-        None => format!("  {} · GitHub · {state}", terminal_text(&check.name)),
-    }
-}
-
-fn github_status_label(status: GitHubCheckStatus) -> &'static str {
-    match status {
-        GitHubCheckStatus::Queued => "queued",
-        GitHubCheckStatus::InProgress => "in progress",
-        GitHubCheckStatus::Completed => "completed",
-        GitHubCheckStatus::Waiting => "waiting",
-        GitHubCheckStatus::Requested => "requested",
-        GitHubCheckStatus::Pending => "pending",
-    }
-}
-
-fn github_conclusion_label(conclusion: GitHubCheckConclusion) -> &'static str {
-    match conclusion {
-        GitHubCheckConclusion::Success => "succeeded",
-        GitHubCheckConclusion::Neutral => "neutral",
-        GitHubCheckConclusion::Skipped => "skipped",
-        GitHubCheckConclusion::Failure => "failed",
-        GitHubCheckConclusion::Cancelled => "cancelled",
-        GitHubCheckConclusion::TimedOut => "timed out",
-        GitHubCheckConclusion::ActionRequired => "action required",
-        GitHubCheckConclusion::Stale => "stale",
-        GitHubCheckConclusion::StartupFailure => "startup failure",
     }
 }
 
@@ -634,14 +527,16 @@ fn access_label(actor: RepositoryActor) -> &'static str {
 }
 
 pub(super) fn view_label(views: &Views, view: &ViewId) -> String {
-    format!(
-        "{} main",
-        terminal_text(views.display_name(&view.clone().into()))
-    )
+    format!("{} main", view_name(views, view))
+}
+
+pub(super) fn view_name(views: &Views, view: &ViewId) -> String {
+    terminal_text(views.display_name(&view.clone().into()))
 }
 
 fn state_label(state: RequestState) -> &'static str {
     match state {
+        RequestState::Asked => "asked",
         RequestState::Draft => "draft",
         RequestState::Open => "open",
         RequestState::Closed => "closed",

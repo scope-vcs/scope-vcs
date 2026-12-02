@@ -1,5 +1,4 @@
 use super::entities;
-use super::integer_columns;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait,
     QueryFilter, QueryOrder, QuerySelect, sea_query::Expr,
@@ -57,14 +56,12 @@ pub(super) async fn request_by_github_issue_number<C>(
 where
     C: ConnectionTrait,
 {
+    let Ok(github_issue_number) = i64::try_from(github_issue_number) else {
+        return Ok(None);
+    };
     entities::request::Entity::find()
         .filter(entities::request::Column::RepoId.eq(repo_id))
-        .filter(
-            entities::request::Column::GithubIssueNumber.eq(integer_columns::u64_to_i64(
-                github_issue_number,
-                "GitHub issue number",
-            )?),
-        )
+        .filter(entities::request::Column::GithubIssueNumber.eq(github_issue_number))
         .one(conn)
         .await?
         .map(entities::request::Model::try_into_domain)
@@ -246,6 +243,15 @@ where
     let row = entities::request::Model::from_domain(request)?;
     let result = entities::request::Entity::update_many()
         .filter(entities::request::Column::Id.eq(row.id))
+        .col_expr(entities::request::Column::Name, Expr::value(row.name))
+        .col_expr(
+            entities::request::Column::AuthorUserId,
+            Expr::value(row.author_user_id),
+        )
+        .col_expr(
+            entities::request::Column::AuthorRole,
+            Expr::value(row.author_role),
+        )
         .col_expr(entities::request::Column::Title, Expr::value(row.title))
         .col_expr(
             entities::request::Column::DescriptionMarkdown,
@@ -348,30 +354,6 @@ where
         ));
     }
     Ok(())
-}
-
-pub(super) async fn save_request_branch_and_author<C>(
-    conn: &C,
-    request: &Request,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    let row = entities::request::Model::from_domain(request)?;
-    entities::request::Entity::update_many()
-        .filter(entities::request::Column::Id.eq(row.id))
-        .col_expr(entities::request::Column::Name, Expr::value(row.name))
-        .col_expr(
-            entities::request::Column::AuthorUserId,
-            Expr::value(row.author_user_id),
-        )
-        .col_expr(
-            entities::request::Column::AuthorRole,
-            Expr::value(row.author_role),
-        )
-        .exec(conn)
-        .await?;
-    save_request_row(conn, request).await
 }
 
 pub(super) async fn insert_request_event_row<C>(

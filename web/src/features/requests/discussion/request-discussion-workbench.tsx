@@ -72,7 +72,7 @@ function RetainedRequestDiscussion({
     actor,
     cacheKey,
     params,
-    requestHead: request.head_oid,
+    requestHead: request.change?.head_oid ?? null,
     state,
   })
   const [activeComposer, setActiveComposer] = useState<string | null>(null)

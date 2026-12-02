@@ -79,7 +79,7 @@ pub(super) async fn landed_request_candidates(
             .request_by_id(&candidate.request_id)
             .await?
             .ok_or_else(|| ApiError::conflict("landed request changed during preparation"))?;
-        if parent.head_oid != candidate.head_oid {
+        if parent.head_oid() != Some(candidate.head_oid.as_str()) {
             return Err(ApiError::conflict(
                 "landed request changed during preparation",
             ));
@@ -155,12 +155,12 @@ fn requests_carried_by(
 ) -> Result<Vec<LandedRequestCandidate>, ApiError> {
     let mut landed = Vec::new();
     for (request, merge_commit_oid) in candidates {
+        let Some(head_oid) = request.head_oid().map(str::to_string) else {
+            continue;
+        };
         let carries =
             |commit: &str, action: &str| git_contains_commit(repo, commit, main_oid, action);
-        let main_contains = if carries(
-            &request.head_oid,
-            "checking whether main carries a request head",
-        )? {
+        let main_contains = if carries(&head_oid, "checking whether main carries a request head")? {
             MainContains::RequestHead
         } else {
             match merge_commit_oid {
@@ -177,7 +177,7 @@ fn requests_carried_by(
         };
         landed.push(LandedRequestCandidate {
             request_id: request.id,
-            head_oid: request.head_oid,
+            head_oid,
             stack_children: Vec::new(),
             main_contains,
         });

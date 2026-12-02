@@ -538,7 +538,7 @@ async fn open_carrier_and_merge(store: &MetadataStore, id: &str, number: u64, at
         lifecycle: scope_domain::requests::RequestLifecycle {
             merged_at_unix: Some(at + 10),
             merged_by_user_id: Some(OWNER.into()),
-            merged_head_oid: Some(request.head_oid.clone()),
+            merged_head_oid: Some(request.change().unwrap().head_oid.clone()),
             merged_main_oid: Some(oid('m')),
             ..request.lifecycle().clone()
         },
@@ -653,7 +653,7 @@ async fn ended_requests_whose_branches_github_still_has_are_listed_and_released_
             lifecycle: scope_domain::requests::RequestLifecycle {
                 merged_at_unix: Some(33),
                 merged_by_user_id: Some(OWNER.into()),
-                merged_head_oid: Some(never_pushed.head_oid.clone()),
+                merged_head_oid: Some(never_pushed.change().unwrap().head_oid.clone()),
                 merged_main_oid: Some(oid('n')),
                 ..never_pushed.lifecycle().clone()
             },
@@ -689,7 +689,7 @@ async fn ended_requests_whose_branches_github_still_has_are_listed_and_released_
             lifecycle: scope_domain::requests::RequestLifecycle {
                 merged_at_unix: Some(35),
                 merged_by_user_id: Some(OWNER.into()),
-                merged_head_oid: Some(pushed_elsewhere.head_oid.clone()),
+                merged_head_oid: Some(pushed_elsewhere.change().unwrap().head_oid.clone()),
                 merged_main_oid: Some(oid('m')),
                 ..pushed_elsewhere.lifecycle().clone()
             },

@@ -115,7 +115,7 @@ async fn queue_placement_sql_matches_domain_for_fact_combinations() {
 
 fn state_columns(state: RequestState) -> (&'static str, &'static str, &'static str) {
     match state {
-        RequestState::Draft => ("NULL", "NULL", "NULL"),
+        RequestState::Asked | RequestState::Draft => ("NULL", "NULL", "NULL"),
         RequestState::Open => ("1", "NULL", "NULL"),
         RequestState::Closed => ("1", "2", "NULL"),
         RequestState::Merged => ("1", "NULL", "2"),

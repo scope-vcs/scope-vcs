@@ -1,5 +1,13 @@
-use super::{Request, RequestActor, RequestViewer, request_policy, validate_required};
-use crate::{error::DomainError, repository::access::RepositoryAccess, views::Views};
+use super::{
+    Request, RequestActor, RequestCloseReason, RequestEvent, RequestEventKind, RequestEventPayload,
+    RequestState, RequestTimelineMutation, RequestViewer, advance_request_activity,
+    ensure_event_id_available, request_policy, validate_required,
+};
+use crate::{
+    error::DomainError,
+    repository::access::RepositoryAccess,
+    views::{ViewId, Views},
+};
 use std::collections::BTreeMap;
 
 pub const REQUEST_RESOLVES_LIMIT: usize = 20;
@@ -27,7 +35,7 @@ pub struct RequestLink {
 pub struct NamedRequest {
     id: String,
     repo_id: String,
-    name: String,
+    handle: String,
 }
 
 impl NamedRequest {
@@ -42,7 +50,7 @@ impl NamedRequest {
         Ok(Self {
             id: request.id.clone(),
             repo_id: request.repo_id.clone(),
-            name: request.name.clone(),
+            handle: request.handle(),
         })
     }
 
@@ -103,7 +111,7 @@ pub fn edit_request_links(
             .find(|link| link.resolved_request_id == resolved_id)
             .filter(|link| !mutation.removed.contains(link))
             .ok_or_else(|| {
-                DomainError::conflict(format!("this request does not resolve {}", named.name))
+                DomainError::conflict(format!("this request does not resolve {}", named.handle))
             })?;
         mutation.removed.push(link.clone());
     }
@@ -116,7 +124,7 @@ pub fn edit_request_links(
         {
             return Err(DomainError::conflict(format!(
                 "this request already resolves {}",
-                named.name
+                named.handle
             )));
         }
         mutation.added.push(RequestLink {
@@ -237,6 +245,127 @@ impl StoredRequestLinks {
         }
         links
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RequestResolutionRollup {
+    pub total: u64,
+    pub merged: u64,
+    pub open: u64,
+}
+
+impl RequestResolutionRollup {
+    pub fn of(resolving_states: impl IntoIterator<Item = RequestState>) -> Self {
+        resolving_states
+            .into_iter()
+            .fold(Self::default(), |mut rollup, state| {
+                rollup.total += 1;
+                match state {
+                    RequestState::Merged => rollup.merged += 1,
+                    RequestState::Closed => {}
+                    RequestState::Asked | RequestState::Draft | RequestState::Open => {
+                        rollup.open += 1;
+                    }
+                }
+                rollup
+            })
+    }
+
+    pub fn is_fulfilled(self) -> bool {
+        self.open == 0 && self.merged > 0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvingRequestSummary {
+    pub id: String,
+    pub repo_id: String,
+    pub view: ViewId,
+    pub state: RequestState,
+    pub merged_by_user_id: Option<String>,
+}
+
+impl ResolvingRequestSummary {
+    pub fn from_request(request: &Request) -> Self {
+        Self {
+            id: request.id.clone(),
+            repo_id: request.repo_id.clone(),
+            view: request.view.clone(),
+            state: request.state(),
+            merged_by_user_id: request.merged_by_user_id().map(str::to_string),
+        }
+    }
+}
+
+pub fn can_close_resolved_by_merge(resolved: &Request, merged: &Request, views: &Views) -> bool {
+    resolved.state() == RequestState::Asked
+        && resolved.change.is_none()
+        && resolved.repo_id == merged.repo_id
+        && views.may_read(&resolved.view, &merged.view)
+}
+
+#[derive(Clone, Debug)]
+pub struct CloseResolvedRequestInput {
+    pub merged_request_id: String,
+    pub event_id: String,
+    pub event_id_exists: bool,
+    pub now_unix: u64,
+}
+
+pub fn close_request_resolved_by_merge(
+    mut resolved: Request,
+    resolving: &[ResolvingRequestSummary],
+    views: &Views,
+    input: CloseResolvedRequestInput,
+) -> Result<Option<RequestTimelineMutation>, DomainError> {
+    validate_required("event id", &input.event_id)?;
+    let Some(merged) = resolving
+        .iter()
+        .find(|request| request.id == input.merged_request_id)
+        .filter(|request| request.state == RequestState::Merged)
+    else {
+        return Err(DomainError::conflict(
+            "only a merged resolving request closes what it resolves",
+        ));
+    };
+    if resolved.state() != RequestState::Asked
+        || resolved.change.is_some()
+        || !views.may_read(&resolved.view, &merged.view)
+        || resolving
+            .iter()
+            .any(|request| request.repo_id != resolved.repo_id)
+        || !RequestResolutionRollup::of(
+            resolving
+                .iter()
+                .filter(|request| views.may_read(&resolved.view, &request.view))
+                .map(|request| request.state),
+        )
+        .is_fulfilled()
+    {
+        return Ok(None);
+    }
+    ensure_event_id_available(input.event_id_exists)?;
+    let closed_by_user_id = merged.merged_by_user_id.clone();
+    resolved.lifecycle.closed_at_unix = Some(input.now_unix);
+    resolved.lifecycle.closed_by_user_id = closed_by_user_id.clone();
+    resolved.lifecycle.close_reason = Some(RequestCloseReason::Completed);
+    resolved.lifecycle.close_named_request_id = Some(merged.id.clone());
+    resolved.updated_at_unix = resolved.updated_at_unix.max(input.now_unix);
+    let position = advance_request_activity(&mut resolved)?;
+    resolved.validate_facts()?;
+    let event = RequestEvent {
+        id: input.event_id,
+        request_id: resolved.id.clone(),
+        actor_user_id: closed_by_user_id,
+        kind: RequestEventKind::Closed,
+        position,
+        payload: RequestEventPayload::Closed { head_oid: None },
+        created_at_unix: input.now_unix,
+    };
+    Ok(Some(RequestTimelineMutation {
+        request: resolved,
+        event,
+    }))
 }
 
 #[cfg(test)]

@@ -59,7 +59,12 @@ impl CarrierContext {
     }
 
     async fn base<C: ConnectionTrait>(&self, conn: &C) -> Result<Option<String>, PostgresError> {
-        let (parent, parent_carrier) = match self.request.base.parent_request_id() {
+        let parent_request_id = self
+            .request
+            .change
+            .as_ref()
+            .and_then(|change| change.base.parent_request_id());
+        let (parent, parent_carrier) = match parent_request_id {
             Some(parent_id) => (
                 request_by_id(conn, parent_id).await?,
                 github_pull_request(conn, parent_id).await?,

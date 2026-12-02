@@ -101,14 +101,14 @@ fn a_stacked_request_targets_its_parent_branch_until_the_parent_or_its_pull_requ
         id: "request_parent".into(),
         ..full_view_request()
     };
-    let child = Request {
+    let mut child = Request {
         id: "request_child".into(),
-        base: RequestBase::Request {
-            request_id: parent.id.clone(),
-            revision_id: "revision".into(),
-            head_oid: "parent-head".into(),
-        },
         ..full_view_request()
+    };
+    child.change_mut().unwrap().base = RequestBase::Request {
+        request_id: parent.id.clone(),
+        revision_id: "revision".into(),
+        head_oid: "parent-head".into(),
     };
     let base = |parent: &Request, parent_carrier: Option<&GitHubPullRequest>| {
         carrier_pull_request_base(
@@ -692,7 +692,7 @@ fn a_request_lands_only_when_main_holds_the_merge_commit_of_a_pull_request_merge
         RequestState, merge_request, request_main_push_completion,
     };
     let mut request = full_view_request();
-    request.head_oid = HEAD.into();
+    request.change_mut().unwrap().head_oid = HEAD.into();
     let merged = opened_carrier(GitHubPullRequestState::Merged(merge(HEAD)));
     let connected = connection();
     let landing = |pull_request, commit_in_main| GitHubMergeLanding {
@@ -739,7 +739,7 @@ fn a_request_lands_only_when_main_holds_the_merge_commit_of_a_pull_request_merge
             actor_user_id: "maintainer".into(),
             actor_is_maintainer: true,
             landing: MergeRequestLanding::GitHubMerge(lands),
-            merged_head_oid: request.head_oid.clone(),
+            merged_head_oid: request.change().unwrap().head_oid.clone(),
             merged_main_oid: "main-with-squash".into(),
             merged_event_id: "merged".into(),
             now_unix: request.updated_at_unix + 1,

@@ -4,7 +4,7 @@ import { RequestDiscussionMarkdown } from '../discussion/request-discussion-mark
 
 const FOLDED_MAX_HEIGHT_PX = 168
 
-export function RequestOriginalAsk({ login, text }: { login: string; text: string }) {
+export function RequestOriginalAsk({ asker, text }: { asker: string | null; text: string }) {
   const body = useRef<HTMLDivElement>(null)
   const bodyId = useId()
   const [overflows, setOverflows] = useState(false)
@@ -25,8 +25,8 @@ export function RequestOriginalAsk({ login, text }: { login: string; text: strin
   return (
     <section className="mt-6 border-l-2 border-border-strong pl-4">
       <h2 className="text-sm leading-6">
-        <span className="font-semibold">Original request</span>{' '}
-        <span className="text-muted-foreground">by {login}</span>
+        <span className="font-semibold">Original request</span>
+        {asker ? <span className="text-muted-foreground"> by {asker}</span> : null}
       </h2>
       <div
         className={cn('relative overflow-hidden', folded && 'request-original-ask-folded')}

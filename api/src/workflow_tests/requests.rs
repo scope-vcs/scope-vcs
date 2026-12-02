@@ -708,7 +708,9 @@ async fn starting_a_request_succeeds_when_the_repository_changes_as_it_is_create
             .await
             .unwrap()
             .unwrap()
-            .name,
+            .change()
+            .unwrap()
+            .branch_name,
         "concurrent-change"
     );
 }

@@ -17,7 +17,7 @@ use scope_domain::{
         AuthorRecord, AuthoredRequest, REQUEST_LIST_MAX_PAGE_SIZE, REQUEST_QUEUE_RULES,
         RequestAttention, RequestAttentionReason, RequestAttentionState, RequestClaim,
         RequestListPredicate, RequestQueueClassification, RequestQueueFacts, RequestQueuePredicate,
-        RequestQueuePredicateAtom, RequestQueueSection, author_record_subject,
+        RequestQueuePredicateAtom, RequestQueueSection, RequestSearch, author_record_subject,
         author_record_viewer_can_read, classify_request_queue_item,
         request_queue_visibility_predicate,
     },
@@ -44,7 +44,7 @@ pub struct RequestQueuePageQuery<'a> {
     pub access: RepositoryAccess,
     pub views: &'a Views,
     pub request_views: Option<Vec<scope_domain::views::ViewId>>,
-    pub search: Option<&'a str>,
+    pub search: Option<&'a RequestSearch>,
     pub after: Option<&'a RequestQueueCursor>,
     pub limit: u64,
     pub now_unix: u64,
@@ -89,7 +89,12 @@ impl RequestStore {
         input: RequestQueuePageQuery<'_>,
     ) -> Result<RequestQueuePage, PostgresError> {
         let viewer = input.viewer_user_id.map(str::to_string);
-        let search = input.search.map(escaped_search_pattern);
+        let search_text = input
+            .search
+            .and_then(|search| search.text.as_deref())
+            .map(escaped_search_pattern);
+        let search_number =
+            |number: Option<u64>| number.and_then(|number| i64::try_from(number).ok());
         let after_time = input
             .after
             .map(|cursor| u64_to_i64(cursor.updated_at_unix, "queue cursor time"))
@@ -110,7 +115,7 @@ impl RequestStore {
                 input.repo_id.into(),
                 viewer.clone().into(),
                 input.access.is_maintainer().into(),
-                search.into(),
+                search_text.into(),
                 input.section.as_str().into(),
                 u64_to_i64(input.now_unix, "queue time")?.into(),
                 after_time.into(),
@@ -118,6 +123,9 @@ impl RequestStore {
                 i64::try_from(limit)
                     .map_err(PostgresError::internal)?
                     .into(),
+                input.search.is_some().into(),
+                search_number(input.search.and_then(|search| search.ask_number)).into(),
+                search_number(input.search.and_then(|search| search.github_issue_number)).into(),
             ],
         ))
         .all(&snapshot)
@@ -377,10 +385,10 @@ pub(super) fn request_visibility_sql(predicate: &RequestListPredicate<'_>) -> St
         RequestListPredicate::Any(predicates) => join_sql_predicates(predicates, " OR ", "FALSE"),
         RequestListPredicate::View(view) => format!("r.audience = '{}'", view.as_str()),
         RequestListPredicate::Submitted => "r.submitted_at_unix IS NOT NULL".into(),
-        RequestListPredicate::Draft => "(r.submitted_at_unix IS NULL \
+        RequestListPredicate::Unsubmitted => "(r.submitted_at_unix IS NULL \
             AND r.closed_at_unix IS NULL AND r.merged_at_unix IS NULL)"
             .into(),
-        RequestListPredicate::Asked => "r.github_issue_number IS NOT NULL".into(),
+        RequestListPredicate::Asked => "r.ask_number IS NOT NULL".into(),
         RequestListPredicate::Closed => "r.closed_at_unix IS NOT NULL".into(),
         RequestListPredicate::Author(_) => "r.author_user_id = $2".into(),
         RequestListPredicate::Invitee(_) => "EXISTS (
@@ -498,10 +506,10 @@ async fn next_snooze_expiry<C: ConnectionTrait>(
 
 const QUEUE_SQL: &str = r#"
 WITH facts AS (
-    SELECT r.id, r.name, r.title, r.author_user_id, r.author_role, r.audience,
-        r.head_oid, r.base_kind, r.review_base_oid, r.parent_request_id, r.parent_revision_id, r.parent_head_oid, r.base_version, r.main_ancestor_oid, r.stack_status, r.stack_depth, r.submitted_at_unix, r.closed_at_unix, r.merged_at_unix,
+    SELECT r.id, r.name, r.ask_number, r.title, r.author_user_id, r.author_role, r.audience,
+        r.head_oid, r.base_kind, r.review_base_oid, r.parent_request_id, r.parent_revision_id, r.parent_head_oid, r.base_version, r.main_ancestor_oid, r.stack_status, r.stack_depth, r.pushed_at_unix, r.submitted_at_unix, r.closed_at_unix, r.merged_at_unix,
         r.updated_at_unix, r.activity_version, r.pushed_at_unix IS NOT NULL AS has_pushed_head,
-        r.github_issue_number IS NOT NULL AND r.pushed_at_unix IS NULL AS awaits_change,
+        r.ask_number IS NOT NULL AND r.pushed_at_unix IS NULL AS awaits_change,
         GREATEST(r.updated_at_unix,
             CASE WHEN $3 THEN COALESCE(a.updated_at_unix, 0) ELSE 0 END,
             CASE WHEN $3 AND a.state = 'snoozed' AND a.snoozed_until_unix <= $6
@@ -523,13 +531,20 @@ WITH facts AS (
     LEFT JOIN scope_request_claims c ON c.request_id = r.id
     WHERE r.repo_id = $1
       AND {request_visibility}
-      AND ($4::text IS NULL OR r.title ILIKE $4 ESCAPE '\' OR r.description_markdown ILIKE $4 ESCAPE '\')
+      AND (
+        NOT $10::boolean
+        OR r.ask_number = $11::bigint
+        OR r.github_issue_number = $12::bigint
+        OR r.title ILIKE $4::text ESCAPE '\'
+        OR r.description_markdown ILIKE $4::text ESCAPE '\'
+        OR r.ask_text_markdown ILIKE $4::text ESCAPE '\'
+      )
 ), classified AS (
     SELECT facts.*, {queue_placement} AS queue_section
     FROM facts
 )
-SELECT id, name, title, author_user_id, author_role, audience, head_oid, base_kind, review_base_oid, parent_request_id, parent_revision_id, parent_head_oid, base_version, main_ancestor_oid, stack_status, stack_depth,
-    submitted_at_unix, closed_at_unix, merged_at_unix, updated_at_unix,
+SELECT id, name, ask_number, title, author_user_id, author_role, audience, head_oid, base_kind, review_base_oid, parent_request_id, parent_revision_id, parent_head_oid, base_version, main_ancestor_oid, stack_status, stack_depth,
+    pushed_at_unix, submitted_at_unix, closed_at_unix, merged_at_unix, updated_at_unix,
     activity_version, attention_at_unix, has_pushed_head, awaits_change, viewer_is_invitee,
     attention_state,
     attention_reason, through_activity_version, snoozed_until_unix,

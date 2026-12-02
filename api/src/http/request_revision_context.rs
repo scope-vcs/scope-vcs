@@ -50,6 +50,7 @@ pub(crate) async fn publish(
     )
     .await?;
     let request = &snapshot.request;
+    let change = request.change()?;
     let incarnation = snapshot.repository.incarnation();
     let event_id = generate_prefixed_id("event_request_revision_context")?;
     let mutation = if let Some(receipt) = state
@@ -92,7 +93,7 @@ pub(crate) async fn publish(
                 request,
                 Some(&publication_headers),
                 &staging,
-                &request.head_oid,
+                &change.head_oid,
                 snapshot.repository.record.change_version,
             )
             .await?;
@@ -122,13 +123,13 @@ pub(crate) async fn publish(
                     &repo_config,
                     &state,
                     &staging,
-                    &request.head_oid,
+                    &change.head_oid,
                 )
                 .await?;
             }
             let path = staging.clone();
-            let old_main = request.main_ancestor_oid.clone();
-            let head = request.head_oid.clone();
+            let old_main = change.main_ancestor_oid.clone();
+            let head = change.head_oid.clone();
             let git_facts = crate::git::blocking::run(move || {
                 request_revision_git_facts(&path, &old_main, &head, &head, Some(&main))
             })
@@ -138,7 +139,7 @@ pub(crate) async fn publish(
                 &incarnation,
                 request,
                 &staging,
-                &request.head_oid,
+                &change.head_oid,
             )
             .await?;
             state
@@ -207,13 +208,10 @@ pub(crate) async fn publish(
     )
     .await?;
     Ok(Json(RequestRevisionContextResponse {
-        request: super::request_state::detail_response(
+        request: super::request_state::summary_response(
             &accepted,
             super::request_state::viewer(&accepted),
-            None,
-            Default::default(),
-        )?
-        .request,
+        )?,
         revision_id: mutation.revision.id,
     }))
 }

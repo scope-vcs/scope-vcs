@@ -49,7 +49,7 @@ fn import_into(
             request_id: "req_1".to_string(),
             repo_id: "owner/repo".to_string(),
             view: ViewId::parse(view).unwrap(),
-            main_oid: "main".to_string(),
+            ask_number: 3,
             started_event_id: "event_started".to_string(),
             discussion_ids: (1..=4).map(|index| format!("discussion_{index}")).collect(),
             now_unix: 500,
@@ -90,16 +90,20 @@ fn an_issue_becomes_a_request_asked_by_its_author_with_its_comments_oldest_first
 
     let request = &imported.request;
     assert_eq!(request.title, "Login times out on slow connections");
-    assert_eq!(request.name, "gh-142");
+    assert_eq!(request.handle(), "r-3");
+    assert_eq!(request.change, None);
     assert_eq!(request.view, ViewId::private());
     assert_eq!(request.author_user_id, None);
     assert_eq!(request.created_at_unix, 500);
     assert_eq!(
         request.ask,
         Some(RequestAsk {
-            github_account_id: 7,
-            github_issue_number: 142,
-            source_url: ISSUE_URL.to_string(),
+            number: 3,
+            origin: RequestAskOrigin::GitHubIssue {
+                github_account_id: 7,
+                github_issue_number: 142,
+                source_url: ISSUE_URL.to_string(),
+            },
             text_markdown: "Sign-in gives up before the server answers.".to_string(),
             asked_at_unix: 100,
         })
@@ -164,7 +168,6 @@ fn an_issue_that_already_has_a_request_is_left_alone() {
         "private",
         OpenRequestFromAskFacts {
             github_issue_has_request: true,
-            request_name_exists: true,
             ..OpenRequestFromAskFacts::default()
         },
         GitHubIssue {
@@ -250,10 +253,6 @@ fn text_over_a_cap_is_cut_and_ends_with_a_line_linking_the_original() {
 
 #[test]
 fn an_issue_scope_cannot_hold_is_skipped_with_a_reason_to_show() {
-    let name_taken = OpenRequestFromAskFacts {
-        request_name_exists: true,
-        ..OpenRequestFromAskFacts::default()
-    };
     let none = OpenRequestFromAskFacts::default();
     for (facts, unimportable, comments, expected) in [
         (
@@ -282,12 +281,6 @@ fn an_issue_scope_cannot_hold_is_skipped_with_a_reason_to_show() {
             },
             read(Vec::new()),
             "Scope cannot hold this issue: an ask's source must be an https URL.",
-        ),
-        (
-            name_taken,
-            issue(),
-            read(Vec::new()),
-            "A request named gh-142 already exists.",
         ),
         (
             none,

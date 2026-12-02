@@ -106,7 +106,7 @@ async fn fetch_omits_an_unreadable_pool_pack() {
     let (_source, _remote, _server, _head) =
         request_checkout(&state, "read-view-unreadable-snapshot").await;
     let mut legacy = stored_request(&state, REQUEST_ID).await;
-    legacy.name = "legacy".to_string();
+    legacy.change_mut().unwrap().branch_name = "legacy".to_string();
     state
         .metadata
         .requests()
@@ -138,7 +138,7 @@ async fn fetch_omits_an_unreadable_pool_pack() {
                     request_id: legacy.id.clone(),
                     scope: scope_domain::repository::git::RequestPackScope::View(ViewId::public()),
                 },
-                head_oid: legacy.head_oid.clone(),
+                head_oid: legacy.change().unwrap().head_oid.clone(),
                 prerequisites: Vec::new(),
                 storage: scope_domain::repository::git::GitPoolPackStorage::Inline {
                     sealed: vec![0],

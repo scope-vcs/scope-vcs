@@ -68,7 +68,7 @@ impl RequestStore {
         }
 
         if request.is_terminal()
-            || request.head_oid != command.head_oid
+            || request.change()?.head_oid != command.head_oid
             || evaluation.id != command.expected_evaluation_id
             || evaluation.tested_oid != command.replaced_tested_oid
             || !evaluation.needs_new_check_commit(canonical_main.as_deref())

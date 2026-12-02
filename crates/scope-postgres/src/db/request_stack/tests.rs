@@ -58,7 +58,7 @@ fn input(request: &Request, head: &str, event: &str, now: u64) -> RecordRequestR
         new_base_stack_depth: None,
         request_id: request.id.clone(),
         actor_user_id: "user_owner".into(),
-        expected_old_head_oid: Some(request.head_oid.clone()),
+        expected_old_head_oid: Some(request.change().unwrap().head_oid.clone()),
         new_head_oid: head.into(),
         git_facts: RequestRevisionGitFacts {
             contains_old_head: true,
@@ -75,7 +75,7 @@ async fn parent_facts(
     store: &MetadataStore,
     request: &Request,
 ) -> Option<RequestBasePublicationFacts> {
-    let RequestBase::Request { request_id, .. } = &request.base else {
+    let RequestBase::Request { request_id, .. } = &request.change().unwrap().base else {
         return None;
     };
     let parent = load(store, request_id).await;
@@ -87,10 +87,10 @@ async fn parent_facts(
         .unwrap();
     Some(RequestBasePublicationFacts::Request(
         RequestParentPublicationFacts {
-            request_id: parent.id,
+            request_id: parent.id.clone(),
             revision_id: revision.id,
-            head_oid: parent.head_oid,
-            base_version: parent.base_version,
+            head_oid: parent.change().unwrap().head_oid.clone(),
+            base_version: parent.change().unwrap().base_version,
             parent_contains_pin: true,
             child_contains_pin: true,
             expected_repo_change_version: store
@@ -133,7 +133,7 @@ async fn start(store: &MetadataStore, id: &str, base: RequestBase, now: u64) -> 
                 &format!("revision_{id}"),
                 now + 1,
             ),
-            request.base_version,
+            request.change().unwrap().base_version,
             parent_facts(store, &request).await,
             Vec::new(),
         )
@@ -162,7 +162,7 @@ async fn pin(store: &MetadataStore, parent: &Request) -> RequestBase {
             .unwrap()
             .unwrap()
             .id,
-        head_oid: parent.head_oid.clone(),
+        head_oid: parent.change().unwrap().head_oid.clone(),
     }
 }
 
@@ -170,8 +170,8 @@ fn fact(parent_head_oid: &str, child: &Request, contains: bool) -> RequestStackC
     RequestStackChildFacts {
         parent_head_oid: parent_head_oid.to_string(),
         request_id: child.id.clone(),
-        head_oid: child.head_oid.clone(),
-        base_version: child.base_version,
+        head_oid: child.change().unwrap().head_oid.clone(),
+        base_version: child.change().unwrap().base_version,
         parent_contains_pin: contains,
         main_contains_pin: true,
         contained_main_oid: None,
@@ -204,24 +204,38 @@ async fn parent_publication_requires_complete_child_evidence_and_preserves_exten
         .requests()
         .record_request_revision_with_stack(
             input(&parent, "parent_extended", "extend", 10),
-            parent.base_version,
+            parent.change().unwrap().base_version,
             None,
             Vec::new(),
         )
         .await
         .unwrap_err();
     assert_eq!(error.kind, crate::error::PostgresErrorKind::Conflict);
-    assert_eq!(load(&store, "parent").await.head_oid, parent.head_oid);
+    assert_eq!(
+        load(&store, "parent").await.change().unwrap().head_oid,
+        parent.change().unwrap().head_oid
+    );
     let publication = input(&parent, "parent_extended", "extend", 10);
     let child_facts = vec![fact(&publication.new_head_oid, &child, true)];
     store
         .requests()
-        .record_request_revision_with_stack(publication, parent.base_version, None, child_facts)
+        .record_request_revision_with_stack(
+            publication,
+            parent.change().unwrap().base_version,
+            None,
+            child_facts,
+        )
         .await
         .unwrap();
     let extended = load(&store, "child").await;
-    assert_eq!(extended.stack_status, RequestStackStatus::ParentExtended);
-    assert_eq!(extended.base, child.base);
+    assert_eq!(
+        extended.change().unwrap().stack_status,
+        RequestStackStatus::ParentExtended
+    );
+    assert_eq!(
+        extended.change().unwrap().base,
+        child.change().unwrap().base
+    );
     assert_eq!(
         store
             .requests()
@@ -231,15 +245,15 @@ async fn parent_publication_requires_complete_child_evidence_and_preserves_exten
             .unwrap(),
         revision
     );
-    let mut stale_repin = input(&child, &child.head_oid, "stale_repin", 12);
-    stale_repin.new_base = Some(child.base.clone());
+    let mut stale_repin = input(&child, &child.change().unwrap().head_oid, "stale_repin", 12);
+    stale_repin.new_base = Some(child.change().unwrap().base.clone());
     let stale_error = store
         .requests()
         .record_request_revision_with_stack(
             stale_repin,
-            child.base_version,
+            child.change().unwrap().base_version,
             parent_facts(&store, &child).await,
-            vec![fact(&child.head_oid, &grandchild, true)],
+            vec![fact(&child.change().unwrap().head_oid, &grandchild, true)],
         )
         .await
         .unwrap_err();
@@ -260,18 +274,22 @@ async fn parent_publication_requires_complete_child_evidence_and_preserves_exten
         .requests()
         .record_request_revision_with_stack(
             publication,
-            current_parent.base_version,
+            current_parent.change().unwrap().base_version,
             None,
             child_facts,
         )
         .await
         .unwrap();
     assert_eq!(
-        load(&store, &child.id).await.stack_status,
+        load(&store, &child.id).await.change().unwrap().stack_status,
         RequestStackStatus::ParentRewritten
     );
     assert_eq!(
-        load(&store, &grandchild.id).await.stack_status,
+        load(&store, &grandchild.id)
+            .await
+            .change()
+            .unwrap()
+            .stack_status,
         RequestStackStatus::AncestorBlocked
     );
     let blocked_base = pin(&store, &child).await;
@@ -294,7 +312,7 @@ async fn parent_publication_requires_complete_child_evidence_and_preserves_exten
         .await
         .unwrap();
     assert_eq!(
-        blocked.request.stack_status,
+        blocked.request.change().unwrap().stack_status,
         RequestStackStatus::AncestorBlocked
     );
     crate::db::test_support::request_fixtures::closed(
@@ -302,7 +320,7 @@ async fn parent_publication_requires_complete_child_evidence_and_preserves_exten
         scope_domain::requests::CloseRequestInput {
             actor_is_maintainer: true,
             reason: None,
-            request_id: parent.id,
+            request_id: parent.id.clone(),
             actor_user_id: "user_owner".into(),
             event_id: "close".into(),
             now_unix: 15,
@@ -310,8 +328,11 @@ async fn parent_publication_requires_complete_child_evidence_and_preserves_exten
     )
     .await;
     let closed = load(&store, "child").await;
-    assert_eq!(closed.stack_status, RequestStackStatus::ParentClosed);
-    assert_eq!(closed.base, child.base);
+    assert_eq!(
+        closed.change().unwrap().stack_status,
+        RequestStackStatus::ParentClosed
+    );
+    assert_eq!(closed.change().unwrap().base, child.change().unwrap().base);
 }
 
 #[tokio::test]
@@ -331,7 +352,12 @@ async fn committed_context_receipt_survives_parent_close_and_rejects_changed_pay
     let child_facts = vec![fact(&publication.new_head_oid, &child, true)];
     let parent = store
         .requests()
-        .record_request_revision_with_stack(publication, parent.base_version, None, child_facts)
+        .record_request_revision_with_stack(
+            publication,
+            parent.change().unwrap().base_version,
+            None,
+            child_facts,
+        )
         .await
         .unwrap()
         .request;
@@ -344,12 +370,12 @@ async fn committed_context_receipt_survives_parent_close_and_rejects_changed_pay
     let context = RequestRevisionContextPublication {
         operation_key: "repin".into(),
         expected_revision_id: revision.id,
-        expected_head_oid: child.head_oid.clone(),
-        expected_base_version: child.base_version,
+        expected_head_oid: child.change().unwrap().head_oid.clone(),
+        expected_base_version: child.change().unwrap().base_version,
         base: pin(&store, &parent).await,
-        expected_parent_base_version: Some(parent.base_version),
+        expected_parent_base_version: Some(parent.change().unwrap().base_version),
     };
-    let mut publication = input(&child, &child.head_oid, "repin_event", 11);
+    let mut publication = input(&child, &child.change().unwrap().head_oid, "repin_event", 11);
     publication.new_base = Some(context.base.clone());
     let accepted = store
         .requests()
@@ -368,7 +394,7 @@ async fn committed_context_receipt_survives_parent_close_and_rejects_changed_pay
         scope_domain::requests::CloseRequestInput {
             actor_is_maintainer: true,
             reason: None,
-            request_id: parent.id,
+            request_id: parent.id.clone(),
             actor_user_id: "user_owner".into(),
             event_id: "close".into(),
             now_unix: 12,
@@ -383,7 +409,7 @@ async fn committed_context_receipt_survives_parent_close_and_rejects_changed_pay
         .unwrap();
     assert_eq!(receipt.revision, accepted.revision);
     assert_eq!(
-        receipt.request.stack_status,
+        receipt.request.change().unwrap().stack_status,
         RequestStackStatus::ParentClosed
     );
     let mut changed = context;
@@ -449,7 +475,7 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
             actor_user_id: "user_owner".into(),
             actor_is_maintainer: true,
             landing: scope_domain::requests::MergeRequestLanding::NativeMerge,
-            merged_head_oid: parent.head_oid.clone(),
+            merged_head_oid: parent.change().unwrap().head_oid.clone(),
             merged_main_oid: "landed_main".into(),
             merged_event_id: "merge".into(),
             now_unix: 14,
@@ -468,7 +494,7 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
     )
     .await
     .unwrap();
-    let mut stale = fact(&parent.head_oid, &child, true);
+    let mut stale = fact(&parent.change().unwrap().head_oid, &child, true);
     stale.base_version += 1;
     assert!(
         retarget_children(&tx, &merged.request, &[stale], 14)
@@ -495,7 +521,7 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
     retarget_children(
         &tx,
         &merged.request,
-        &[fact(&parent.head_oid, &child, true)],
+        &[fact(&parent.change().unwrap().head_oid, &child, true)],
         14,
     )
     .await
@@ -504,26 +530,42 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
     attention::assert_landing_attention(&store, attention).await;
     let retargeted = load(&store, "child").await;
     assert_eq!(
-        retargeted.base,
+        retargeted.change().unwrap().base,
         RequestBase::Main {
-            review_base_oid: parent.head_oid
+            review_base_oid: parent.change().unwrap().head_oid.clone()
         }
     );
-    assert_eq!(retargeted.base_version, child.base_version + 1);
-    assert_eq!(retargeted.head_oid, child.head_oid);
-    assert_eq!(retargeted.stack_depth, 1);
+    assert_eq!(
+        retargeted.change().unwrap().base_version,
+        child.change().unwrap().base_version + 1
+    );
+    assert_eq!(
+        retargeted.change().unwrap().head_oid,
+        child.change().unwrap().head_oid
+    );
+    assert_eq!(retargeted.change().unwrap().stack_depth, 1);
     let retained = store
         .requests()
-        .request_check_evaluation(&child.id, &child.head_oid)
+        .request_check_evaluation(&child.id, &child.change().unwrap().head_oid)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(retained.id, evaluation.id);
     assert_eq!(retained.revision_id, evaluation.revision_id);
     assert_eq!(retained.tested_oid, evaluation.tested_oid);
-    assert_eq!(retained.base_version, retargeted.base_version);
+    assert_eq!(
+        retained.base_version,
+        retargeted.change().unwrap().base_version
+    );
     assert!(retained.matches_request(&retargeted));
-    assert_eq!(load(&store, &grandchild.id).await.stack_depth, 2);
+    assert_eq!(
+        load(&store, &grandchild.id)
+            .await
+            .change()
+            .unwrap()
+            .stack_depth,
+        2
+    );
     assert_eq!(
         store
             .requests()

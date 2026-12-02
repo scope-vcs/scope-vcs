@@ -647,7 +647,8 @@ async fn blocked_request_push(
     acquire_aggregate_lock(tx, "request", &request_id).await?;
     Ok(super::super::request_rows::request_by_id(tx, &request_id)
         .await?
-        .is_some_and(|request| request.stack_status.requires_restack()))
+        .and_then(|request| request.change)
+        .is_some_and(|change| change.stack_status.requires_restack()))
 }
 
 fn due_push_selection(now: u8, limit: u8, statuses: u8, ids: Option<u8>, lock: bool) -> String {

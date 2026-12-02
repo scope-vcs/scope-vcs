@@ -252,11 +252,11 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
             INSERT INTO scope_requests (id, repo_id, name, author_user_id, author_role, audience,
                 base_kind, review_base_oid, base_version, stack_status, stack_depth,
                 main_ancestor_oid, head_oid, pushed_at_unix, title, description_markdown,
-                activity_version, asker_github_user_id, github_issue_number, ask_source_url,
-                ask_text_markdown, asked_at_unix, created_at_unix, updated_at_unix)
+                activity_version, ask_number, asker_github_user_id, github_issue_number,
+                ask_source_url, ask_text_markdown, asked_at_unix, created_at_unix, updated_at_unix)
             VALUES ('asked', 'owner/public', 'fix-thing', 'leaver', 'Member', 'public', 'Main',
                 repeat('a', 40), 1, 'main', 1, repeat('a', 40), repeat('b', 40), 1, 'Asked', '',
-                1, 7, 7, 'https://github.com/octo/public/issues/7', '', 1, 1, 1);
+                1, 1, 7, 7, 'https://github.com/octo/public/issues/7', '', 1, 1, 1);
             INSERT INTO scope_request_events (id, request_id, actor_user_id, kind, position,
                 payload, created_at_unix)
             VALUES ('pushed', 'asked', 'leaver', 'RevisionPushed', 1,
@@ -272,15 +272,13 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
             INSERT INTO scope_git_pool_packs (id, repo_id, request_id, head_oid, prerequisites,
                 sealed_pack, created_at_unix)
             VALUES ('pack', 'owner/public', 'asked', repeat('b', 40), '{}', '\\x00', 1);
-            INSERT INTO scope_requests (id, repo_id, name, author_role, audience, base_kind,
-                review_base_oid, base_version, stack_status, stack_depth, main_ancestor_oid,
-                head_oid, title, description_markdown, activity_version, asker_github_user_id,
+            INSERT INTO scope_requests (id, repo_id, author_role, audience, title,
+                description_markdown, activity_version, ask_number, asker_github_user_id,
                 github_issue_number, ask_source_url, ask_text_markdown, asked_at_unix,
                 closed_at_unix, close_reason, close_named_request_id, created_at_unix,
                 updated_at_unix)
-            VALUES ('duplicate', 'owner/public', 'gh-8', 'Public', 'public', 'Main',
-                repeat('a', 40), 1, 'main', 1, repeat('a', 40), repeat('a', 40), 'Duplicate', '',
-                1, 7, 8, 'https://github.com/octo/public/issues/8', '', 1, 2, 'duplicate',
+            VALUES ('duplicate', 'owner/public', 'Public', 'public', 'Duplicate', '',
+                1, 2, 7, 8, 'https://github.com/octo/public/issues/8', '', 1, 2, 'duplicate',
                 'asked', 1, 2);
             INSERT INTO scope_request_links VALUES
                 ('asked', 'submitted', 1), ('submitted', 'asked', 1), ('draft', 'asked', 1)",
@@ -331,7 +329,7 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
     assert_eq!(
         query_json(
             &store,
-            "SELECT jsonb_build_array(name, pushed_at_unix, head_oid = main_ancestor_oid,
+            "SELECT jsonb_build_array(name IS NULL AND head_oid IS NULL AND pushed_at_unix IS NULL,
                 (SELECT jsonb_agg(kind) FROM scope_request_events WHERE request_id = 'asked'),
                 (SELECT count(*) FROM scope_request_revisions WHERE request_id = 'asked')
                     + (SELECT count(*) FROM scope_request_invitees WHERE request_id = 'asked')
@@ -339,7 +337,7 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
                FROM scope_requests WHERE id = 'asked'"
         )
         .await,
-        json!(["gh-7", null, true, ["WorkReleased"], 0])
+        json!([true, ["WorkReleased"], 0])
     );
     let asked = store
         .requests()

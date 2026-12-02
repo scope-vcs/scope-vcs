@@ -99,6 +99,12 @@ pub(super) async fn referenced_request_id(
 ) -> Result<String, ApiError> {
     match RequestReference::parse(reference) {
         RequestReference::Id(request_id) => Ok(request_id),
+        RequestReference::AskNumber(number) => Ok(state
+            .metadata
+            .requests()
+            .request_by_ask_number(repo_id, number)
+            .await?
+            .map_or_else(|| reference.to_string(), |request| request.id)),
         RequestReference::GitHubIssue(number) => Ok(state
             .metadata
             .requests()

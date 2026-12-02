@@ -160,6 +160,8 @@ async fn exact_public_parent_landing_preserves_child_review_and_worker_renews_ap
     assert!(
         stored_request(&fixture.state, &fixture.child_id)
             .await
+            .change()
+            .unwrap()
             .pushed_at_unix
             .is_some()
     );
@@ -217,15 +219,18 @@ async fn exact_public_parent_landing_preserves_child_review_and_worker_renews_ap
     let actual_view_main = fixture.fetch_main();
     assert_eq!(actual_view_main, fixture.parent_head);
     let child = stored_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(child.head_oid, fixture.child_head);
+    assert_eq!(child.change().unwrap().head_oid, fixture.child_head);
     assert_eq!(
-        child.base,
+        child.change().unwrap().base,
         RequestBase::Main {
             review_base_oid: fixture.parent_head.clone()
         }
     );
-    assert_eq!(child.main_ancestor_oid, actual_view_main);
-    assert_eq!(child.stack_status, RequestStackStatus::Main);
+    assert_eq!(child.change().unwrap().main_ancestor_oid, actual_view_main);
+    assert_eq!(
+        child.change().unwrap().stack_status,
+        RequestStackStatus::Main
+    );
     assert_eq!(fixture.revision().await, original);
     assert_eq!(fixture.comparison(None).await, comparison);
     let mut cursor = Default::default();
@@ -405,7 +410,10 @@ async fn anonymous_readers_page_real_public_stack_children_without_losing_parent
             detail["stack_navigation"]["parent"]["request"]["id"],
             REQUEST_ID
         );
-        assert_eq!(detail["request"]["base"]["head_oid"], fixture.parent_head);
+        assert_eq!(
+            detail["request"]["change"]["base"]["head_oid"],
+            fixture.parent_head
+        );
     }
 }
 
@@ -472,9 +480,15 @@ async fn extended_public_parent_requires_explicit_main_restack_and_keeps_prior_c
     expect_json(merge(&fixture.state, REQUEST_ID).await, StatusCode::OK).await;
     let view_main = fixture.fetch_main();
     let child = stored_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(child.stack_status, RequestStackStatus::NeedsMainUpdate);
-    assert_eq!(child.head_oid, fixture.child_head);
-    assert_eq!(child.base.review_base_oid(), fixture.parent_head);
+    assert_eq!(
+        child.change().unwrap().stack_status,
+        RequestStackStatus::NeedsMainUpdate
+    );
+    assert_eq!(child.change().unwrap().head_oid, fixture.child_head);
+    assert_eq!(
+        child.change().unwrap().base.review_base_oid(),
+        fixture.parent_head
+    );
     assert_eq!(fixture.revision().await, original);
     assert_eq!(fixture.comparison(None).await, comparison);
     let stopped = expect_json(
@@ -563,7 +577,10 @@ async fn extended_public_parent_requires_explicit_main_restack_and_keeps_prior_c
     .unwrap();
     let headers = [
         format!("Scope-Request-Base: main:{view_main}"),
-        format!("Scope-Request-Base-Version: {}", child.base_version),
+        format!(
+            "Scope-Request-Base-Version: {}",
+            child.change().unwrap().base_version
+        ),
     ];
     let mut args = vec![
         "-c".to_string(),
@@ -595,8 +612,14 @@ async fn extended_public_parent_requires_explicit_main_restack_and_keeps_prior_c
     )
     .unwrap();
     let restacked = stored_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(restacked.stack_status, RequestStackStatus::Main);
-    assert_eq!(restacked.base.review_base_oid(), view_main);
+    assert_eq!(
+        restacked.change().unwrap().stack_status,
+        RequestStackStatus::Main
+    );
+    assert_eq!(
+        restacked.change().unwrap().base.review_base_oid(),
+        view_main
+    );
     assert_ne!(fixture.revision().await.id, original.id);
     assert_eq!(fixture.comparison(Some(&original.id)).await, comparison);
     assert_eq!(
@@ -610,7 +633,7 @@ async fn extended_public_parent_requires_explicit_main_restack_and_keeps_prior_c
     );
     fixture.approve_child().await;
     let child_checks = fixture
-        .evaluation(&fixture.child_id, &restacked.head_oid)
+        .evaluation(&fixture.child_id, &restacked.change().unwrap().head_oid)
         .await;
     assert!(push_pass(&fixture.state, unix_now()).await >= 1);
     assert_eq!(

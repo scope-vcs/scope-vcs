@@ -128,20 +128,25 @@ pub use discussions::{
 mod ask;
 pub use ask::{
     AttachRequestChangeFacts, AttachRequestChangeInput, DiscardRequestChangeInput,
-    GITHUB_ISSUE_REQUEST_NAME_PREFIX, OpenRequestFromAskFacts, OpenRequestFromAskInput, RequestAsk,
-    RequestReference, RequestWorkInput, attach_request_change, discard_unsubmitted_change,
-    github_issue_request_name, open_request_from_ask, release_request_work, start_request_work,
+    GITHUB_ISSUE_REQUEST_NAME_PREFIX, NATIVE_ASK_REQUEST_NAME_PREFIX, OpenNativeAskFacts,
+    OpenNativeAskInput, OpenRequestFromAskFacts, OpenRequestFromAskInput, RequestAsk,
+    RequestAskOrigin, RequestReference, RequestWorkInput, attach_request_change,
+    discard_unsubmitted_change, open_native_ask_request, open_request_from_ask,
+    release_request_work, request_ask_handle, start_request_work,
 };
 mod backlog;
 pub use backlog::{
-    RequestBacklogSearch, RequestBacklogSort, RequestBacklogWorking, backlog_request_closable,
-    request_backlog_predicate,
+    RequestBacklogSort, RequestBacklogWorking, backlog_request_closable, request_backlog_predicate,
 };
+mod search;
+pub use search::RequestSearch;
 mod links;
 pub use links::{
-    EditRequestLinksInput, LinkedRequest, NAMED_REQUEST_NOT_FOUND, NamedRequest,
-    REQUEST_RESOLVES_LIMIT, RequestLink, RequestLinks, RequestLinksMutation, StoredRequestLinks,
-    VisibleLinkedRequest, edit_request_links, ensure_named_requests_within_limit,
+    CloseResolvedRequestInput, EditRequestLinksInput, LinkedRequest, NAMED_REQUEST_NOT_FOUND,
+    NamedRequest, REQUEST_RESOLVES_LIMIT, RequestLink, RequestLinks, RequestLinksMutation,
+    RequestResolutionRollup, ResolvingRequestSummary, StoredRequestLinks, VisibleLinkedRequest,
+    can_close_resolved_by_merge, close_request_resolved_by_merge, edit_request_links,
+    ensure_named_requests_within_limit,
 };
 mod lifecycle;
 pub use lifecycle::{
@@ -177,17 +182,17 @@ pub use main_push::{
 };
 mod limits;
 pub use limits::{
-    PUBLIC_WORKING_REQUEST_LIMIT, REQUEST_ACTIVITY_PAGE_MAX_EVENTS, REQUEST_ASK_TEXT_MAX_BYTES,
-    REQUEST_DESCRIPTION_MAX_BYTES, REQUEST_DISCUSSION_BODY_MAX_BYTES,
+    PUBLIC_OPEN_ASK_LIMIT, PUBLIC_WORKING_REQUEST_LIMIT, REQUEST_ACTIVITY_PAGE_MAX_EVENTS,
+    REQUEST_ASK_TEXT_MAX_BYTES, REQUEST_DESCRIPTION_MAX_BYTES, REQUEST_DISCUSSION_BODY_MAX_BYTES,
     REQUEST_DISCUSSION_CLIENT_ID_MAX_BYTES, REQUEST_LIST_DEFAULT_PAGE_SIZE,
     REQUEST_LIST_MAX_PAGE_SIZE, REQUEST_TITLE_MAX_BYTES,
 };
 pub(super) use limits::{validate_body_size, validate_git_oid, validate_required};
 mod model;
 pub use model::{
-    Request, RequestActorRole, RequestChangePlacement, RequestCloseReason, RequestEvent,
-    RequestEventKind, RequestEventPayload, RequestIdentityAuditFact, RequestInvitee,
-    RequestLifecycle, RequestState, RequestTimelineMutation, StoredRequest, validate_request_facts,
+    Request, RequestActorRole, RequestChange, RequestCloseReason, RequestEvent, RequestEventKind,
+    RequestEventPayload, RequestIdentityAuditFact, RequestInvitee, RequestLifecycle, RequestState,
+    RequestTimelineMutation, StoredRequest, validate_request_facts,
 };
 mod queue;
 pub use queue::{

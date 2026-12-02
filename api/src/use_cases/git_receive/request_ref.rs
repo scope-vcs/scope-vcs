@@ -259,7 +259,8 @@ async fn seed_editable_request_refs_for_repo(
             return Ok(SeededRequestRefs {
                 advertised: requests
                     .into_iter()
-                    .map(|request| (canonical_request_ref(&request.name), request.head_oid))
+                    .filter_map(|request| request.change)
+                    .map(|change| (canonical_request_ref(&change.branch_name), change.head_oid))
                     .collect(),
                 ..Default::default()
             });
@@ -326,7 +327,11 @@ async fn seed_editable_request_refs_for_repo(
 fn pushed_request_ids_with_bases(requests: &[Request], pushed_refs: &[String]) -> BTreeSet<String> {
     let mut selected = requests
         .iter()
-        .filter(|request| pushed_refs.contains(&canonical_request_ref(&request.name)))
+        .filter(|request| {
+            request
+                .branch_name()
+                .is_some_and(|name| pushed_refs.contains(&canonical_request_ref(name)))
+        })
         .map(|request| request.id.clone())
         .collect::<BTreeSet<_>>();
     let mut pending = selected.iter().cloned().collect::<Vec<_>>();
@@ -334,7 +339,8 @@ fn pushed_request_ids_with_bases(requests: &[Request], pushed_refs: &[String]) -
         let parent = requests
             .iter()
             .find(|request| request.id == id)
-            .and_then(|request| request.base.parent_request_id());
+            .and_then(|request| request.change.as_ref())
+            .and_then(|change| change.base.parent_request_id());
         if let Some(parent) = parent
             && selected.insert(parent.to_string())
         {
@@ -422,14 +428,14 @@ pub(super) async fn persist_request_ref_revision(
         .await?;
     let mut published_request = request.clone();
     if let Some(headers) = &base_publication {
-        published_request.base = headers.base.clone();
+        published_request.change_mut()?.base = headers.base.clone();
     }
     let request_view = request.view.clone();
     let now_unix = unix_now()?;
     let expected_old_head_oid = update
         .old_head_oid
         .clone()
-        .or_else(|| Some(request.head_oid.clone()));
+        .or_else(|| request.head_oid().map(str::to_string));
     let scope = if full_view {
         RequestPackScope::Full
     } else {

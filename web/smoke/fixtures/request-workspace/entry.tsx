@@ -26,7 +26,7 @@ const diffStats = [
 ]
 const mergeability = ['ReviewsPending', 'ChecksFailed', 'Ready'] as const
 const items = titles.map((title, index) => ({
-  request: { id: `request-${index}`, title, base: { kind: 'main', review_base_oid: 'a'.repeat(40) }, base_version: 1, stack_status: 'main', stack_depth: 1, diff_stat: diffStats[index], mergeability: { status: mergeability[index], current_main_oid: null, request_head_oid: 'head', reason: null } },
+  request: { id: `request-${index}`, handle: `request-${index}`, title, change: { branch_name: `request-${index}`, base: { kind: 'main', review_base_oid: 'a'.repeat(40) }, base_version: 1, stack_status: 'main', stack_depth: 1, main_ancestor_oid: 'a'.repeat(40), head_oid: 'head', pushed_at_unix: 1 }, diff_stat: diffStats[index], mergeability: { status: mergeability[index], current_main_oid: null, request_head_oid: 'head', reason: null } },
   author: { handle: 'adam' },
   attention: { group: 'needs_you', stack_group: 'needs_you', reason: 'authored', can_set_aside: index < 2 },
   attention_at_unix: Math.floor(Date.now() / 1000) - index * 480,

@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils'
+import { MessageCircleQuestion } from 'lucide-react'
 import type { RequestStateMark as Mark } from './request-labels'
 import { RequestOutcomeIcon } from './request-outcome-icon'
 
@@ -18,6 +19,11 @@ const RINGS = {
 export function RequestStateMark({ className = 'size-5', mark }: { className?: string; mark: Mark }) {
   if (mark === 'merged' || mark === 'closed') {
     return <RequestOutcomeIcon className={cn('shrink-0', className)} data-mark={mark} outcome={mark} />
+  }
+  if (mark === 'ask') {
+    return (
+      <MessageCircleQuestion aria-hidden="true" className={cn('shrink-0 text-warning', className)} data-mark={mark} strokeWidth={1.75} />
+    )
   }
   return (
     <svg aria-hidden="true" className={cn('shrink-0', className)} data-mark={mark} viewBox="0 0 20 20">

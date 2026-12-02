@@ -6,8 +6,8 @@ use super::{
 use crate::repository::access::{RepositoryAccess, RepositoryActor};
 use crate::views::{ViewId, Views};
 
-pub const REQUEST_BRANCH_MUTABLE_STATES: [RequestState; 2] =
-    [RequestState::Draft, RequestState::Open];
+pub const REQUEST_BRANCH_MUTABLE_STATES: [RequestState; 3] =
+    [RequestState::Asked, RequestState::Draft, RequestState::Open];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestViewer<'a> {
@@ -89,7 +89,7 @@ pub enum RequestListPredicate<'a> {
     Any(Vec<RequestListPredicate<'a>>),
     View(ViewId),
     Submitted,
-    Draft,
+    Unsubmitted,
     Asked,
     Closed,
     Author(&'a str),
@@ -157,7 +157,8 @@ impl RequestListPredicate<'_> {
                 .any(|predicate| predicate.matches(request, viewer_is_invitee)),
             Self::View(view) => request.view == *view,
             Self::Submitted => request.is_submitted(),
-            Self::Draft => request.state() == RequestState::Draft,
+            Self::Unsubmitted => request.state().is_unsubmitted(),
+
             Self::Asked => request.ask.is_some(),
             Self::Closed => request.state() == RequestState::Closed,
             Self::Author(viewer_user_id) => request.is_author(viewer_user_id),

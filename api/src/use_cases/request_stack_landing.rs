@@ -75,8 +75,10 @@ pub(crate) async fn prepare_stack_landing(
     main_oid: &str,
     accepted_view_main_oid: Option<&str>,
 ) -> Result<Vec<RequestStackChildFacts>, ApiError> {
+    let parent_head = parent.change()?.head_oid.clone();
     let mut facts = Vec::with_capacity(children.len());
     for child in children {
+        let child_change = child.change()?.clone();
         let (revision_request, revision) = match state
             .metadata
             .requests()
@@ -85,7 +87,7 @@ pub(crate) async fn prepare_stack_landing(
         {
             Some(revision) => (child.clone(), revision),
             None => {
-                let RequestBase::Request { revision_id, .. } = &child.base else {
+                let RequestBase::Request { revision_id, .. } = &child_change.base else {
                     return Err(ApiError::conflict("child no longer has its parent pin"));
                 };
                 let revision = state
@@ -98,14 +100,14 @@ pub(crate) async fn prepare_stack_landing(
             }
         };
         let staging = staging_repo.to_path_buf();
-        let child_head = child.head_oid.clone();
-        let parent_head = parent.head_oid.clone();
+        let child_head = child_change.head_oid.clone();
+        let parent_head = parent_head.clone();
         let main = accepted_view_main_oid.unwrap_or(main_oid).to_string();
         let accepted_view_main_oid = accepted_view_main_oid.map(str::to_string);
-        let review_base = child.base.review_base_oid().to_string();
-        let ancestor = child.main_ancestor_oid.clone();
+        let review_base = child_change.base.review_base_oid().to_string();
+        let ancestor = child_change.main_ancestor_oid.clone();
         let child_id = child.id.clone();
-        let base_version = child.base_version;
+        let base_version = child_change.base_version;
         let fact = with_request_revision_store_repo(
             state,
             incarnation,

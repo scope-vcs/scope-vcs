@@ -147,7 +147,7 @@ impl CheckStaging {
         let fetched = match initialized {
             Ok(()) => {
                 let path = staging.path.clone();
-                let request_ref = canonical_request_ref(&request.name);
+                let request_ref = canonical_request_ref(&request.change()?.branch_name);
                 with_request_revision_store_repo(
                     state,
                     incarnation,

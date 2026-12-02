@@ -56,7 +56,7 @@ export type HistoryRewriteAction = "redact-public-history";
 
 export type RequestActorRole = "Public" | "Member" | "Owner";
 
-export type RequestState = "Draft" | "Open" | "Closed" | "Merged";
+export type RequestState = "Asked" | "Draft" | "Open" | "Closed" | "Merged";
 
 export type RequestAttachmentTargetKind = "Description" | "Discussion" | "Reply";
 
@@ -360,13 +360,13 @@ export type RequestBacklogWorking = "anyone" | "nobody" | "me";
 
 export type RequestBacklogSort = "oldest" | "newest";
 
-export type RequestBacklogItemResponse = { id: string, title: string, github_issue_number: number, asker_login: string, asked_at_unix: number, worker: RequestActorSummaryResponse | null, message_count: number, can_close: boolean, };
+export type RequestBacklogItemResponse = { id: string, handle: string, title: string, view: ViewId, origin: RequestAskOriginResponse, asker: RequestAskerResponse | null, asked_at_unix: number, worker: RequestActorSummaryResponse | null, message_count: number, resolving_total: number, resolving_merged: number, can_close: boolean, };
 
 export type RequestBacklogPageResponse = { requests: Array<RequestBacklogItemResponse>, next_cursor: string | null, total: number, };
 
 export type RequestListResponse = { requests: Array<RequestListItemResponse>, next_cursor: string | null, };
 
-export type RequestDetailResponse = { stack_navigation: RequestStackNavigationResponse, request: RequestSummaryResponse, author: RequestActorSummaryResponse | null, author_record: RequestAuthorRecordResponse | null, claimer: RequestActorSummaryResponse | null, closer: RequestActorSummaryResponse | null, asker: GitHubAccountResponse | null, diff_stat: RequestDiffStatResponse | null, links: RequestLinksResponse, };
+export type RequestDetailResponse = { stack_navigation: RequestStackNavigationResponse, request: RequestSummaryResponse, author: RequestActorSummaryResponse | null, author_record: RequestAuthorRecordResponse | null, claimer: RequestActorSummaryResponse | null, closer: RequestActorSummaryResponse | null, asker: RequestAskerResponse | null, diff_stat: RequestDiffStatResponse | null, links: RequestLinksResponse, resolution_rollup: RequestResolutionRollupResponse, };
 
 export type RequestDiffStatResponse = { additions: number, deletions: number, changed_files: number, };
 
@@ -384,13 +384,13 @@ export type RequestRatingsResponse = { ratings: Array<RequestRatingResponse>, el
 
 export type RequestMutationResponse = { request: RequestSummaryResponse, };
 
-export type RequestListItemResponse = { stack_parent: RequestStackParentResponse | null, base: RequestBase, base_version: number, stack_status: RequestStackStatus, stack_depth: number, id: string, name: string, title: string, author_user_id: string | null, author_role: RequestActorRole, view: ViewId, head_oid: GitOid, state: RequestState, submitted_at_unix: number | null, updated_at_unix: number, mergeability: RequestMergeabilityResponse, diff_stat: RequestDiffStatResponse | null, };
+export type RequestListItemResponse = { stack_parent: RequestStackParentResponse | null, id: string, handle: string, title: string, author_user_id: string | null, author_role: RequestActorRole, view: ViewId, change: RequestChangeResponse | null, state: RequestState, submitted_at_unix: number | null, updated_at_unix: number, mergeability: RequestMergeabilityResponse, diff_stat: RequestDiffStatResponse | null, };
 
 export type RequestBase = { "kind": "main", review_base_oid: GitOid, } | { "kind": "request", request_id: string, revision_id: string, head_oid: GitOid, };
 
 export type RequestStackStatus = "main" | "waiting_for_parent" | "parent_extended" | "parent_rewritten" | "parent_closed" | "ancestor_blocked" | "integration_conflict" | "needs_main_update";
 
-export type RequestStackNodeResponse = { id: string, name: string, title: string, state: RequestState, stack_status: RequestStackStatus, stack_depth: number, head_oid: GitOid, current_revision_id: string | null, };
+export type RequestStackNodeResponse = { id: string, handle: string, title: string, state: RequestState, stack_status: RequestStackStatus, stack_depth: number, head_oid: GitOid, current_revision_id: string | null, };
 
 export type RequestStackParentResponse = { "kind": "available", request: RequestStackNodeResponse, } | { "kind": "unavailable" };
 
@@ -408,13 +408,21 @@ export type RequestRevisionContextResponse = { request: RequestSummaryResponse, 
 
 export type RequestCloseReason = "completed" | "not_planned" | "duplicate";
 
-export type RequestAskResponse = { handle: string, github_issue_number: number, source_url: string, text_markdown: string, asked_at_unix: number, suggested_branch_name: string, };
+export type RequestAskOriginResponse = { "kind": "native" } | { "kind": "github_issue", github_issue_number: number, source_url: string, };
 
-export type LinkedRequestResponse = { id: string, name: string, title: string, author: RequestActorSummaryResponse | null, status: RequestMergeabilityStatus, };
+export type RequestAskerResponse = { "kind": "user", user: RequestActorSummaryResponse, } | { "kind": "github", account: GitHubAccountResponse, };
+
+export type RequestAskResponse = { handle: string, number: number, origin: RequestAskOriginResponse, text_markdown: string, asked_at_unix: number, suggested_branch_name: string, };
+
+export type RequestChangeResponse = { branch_name: string, base: RequestBase, base_version: number, stack_status: RequestStackStatus, stack_depth: number, main_ancestor_oid: GitOid, head_oid: GitOid, pushed_at_unix: number | null, };
+
+export type RequestResolutionRollupResponse = { total: number, merged: number, open: number, };
+
+export type LinkedRequestResponse = { id: string, handle: string, title: string, author: RequestActorSummaryResponse | null, status: RequestMergeabilityStatus, };
 
 export type RequestLinksResponse = { resolves: Array<LinkedRequestResponse>, resolved_by: Array<LinkedRequestResponse>, close_named: LinkedRequestResponse | null, };
 
-export type RequestSummaryResponse = { id: string, name: string, branch_name: string | null, title: string, description_markdown: string, ask: RequestAskResponse | null, author_user_id: string | null, author_role: RequestActorRole, view: ViewId, base: RequestBase, base_version: number, stack_status: RequestStackStatus, stack_depth: number, main_ancestor_oid: GitOid, head_oid: GitOid, state: RequestState, activity_version: number, submitted_at_unix: number | null, closed_at_unix: number | null, closed_by_user_id: string | null, close_reason: RequestCloseReason | null, merged_at_unix: number | null, merged_by_user_id: string | null, merged_head_oid: GitOid | null, merged_main_oid: GitOid | null, created_at_unix: number, updated_at_unix: number, invitees: Array<RequestInviteeResponse>, permissions: RequestPermissionsResponse, mergeability: RequestMergeabilityResponse, };
+export type RequestSummaryResponse = { id: string, handle: string, title: string, description_markdown: string, ask: RequestAskResponse | null, change: RequestChangeResponse | null, author_user_id: string | null, author_role: RequestActorRole, view: ViewId, state: RequestState, activity_version: number, submitted_at_unix: number | null, closed_at_unix: number | null, closed_by_user_id: string | null, close_reason: RequestCloseReason | null, merged_at_unix: number | null, merged_by_user_id: string | null, merged_head_oid: GitOid | null, merged_main_oid: GitOid | null, created_at_unix: number, updated_at_unix: number, invitees: Array<RequestInviteeResponse>, permissions: RequestPermissionsResponse, mergeability: RequestMergeabilityResponse, };
 
 export type RequestInviteeResponse = { user: RequestActorSummaryResponse, invited_by_user_id: string | null, created_at_unix: number, };
 
@@ -430,7 +438,7 @@ export type RequestPermissionsResponse = { can_view_activity: boolean, can_open_
 
 export type RequestMergeabilityStatus = "WaitingForParent" | "ParentRewritten" | "ParentClosed" | "AncestorBlocked" | "IntegrationConflict" | "NeedsMainUpdate" | "Ready" | "RepositoryNotReady" | "NoChangeYet" | "Draft" | "Closed" | "Merged" | "NotMaintainer" | "MissingRequestBranch" | "ChecksNotEvaluated" | "ChecksAwaitingApproval" | "ChecksPending" | "ChecksFailed" | "ChecksConfigurationError" | "ReviewsPending" | "ReviewFindingsOpen";
 
-export type RequestMergeabilityResponse = { status: RequestMergeabilityStatus, current_main_oid: GitOid | null, request_head_oid: GitOid, reason: string | null, };
+export type RequestMergeabilityResponse = { status: RequestMergeabilityStatus, current_main_oid: GitOid | null, request_head_oid: GitOid | null, reason: string | null, };
 
 export type RequestCheckEvaluationState = "no-checks" | "awaiting-approval" | "started" | "configuration-error";
 
@@ -446,7 +454,7 @@ export type CancelRequestAutoMergeRequest = { expected_intent_id: string, };
 
 export type RequestAutoMergeIntentResponse = { id: string, revision_id: string, head_oid: GitOid, actor: RequestActorSummaryResponse, status: RequestAutoMergeIntentStatus, reason: RequestAutoMergeStopReason | null, created_at_unix: number, updated_at_unix: number, };
 
-export type RequestAutoMergeResponse = { request_id: string, revision_id: string | null, head_oid: GitOid, intent: RequestAutoMergeIntentResponse | null, waiting_reason: string | null, can_enable: boolean, can_cancel: boolean, };
+export type RequestAutoMergeResponse = { request_id: string, revision_id: string | null, head_oid: GitOid | null, intent: RequestAutoMergeIntentResponse | null, waiting_reason: string | null, can_enable: boolean, can_cancel: boolean, };
 
 export type GitHubCheckStatus = "queued" | "in_progress" | "completed" | "waiting" | "requested" | "pending";
 
@@ -468,11 +476,11 @@ export type RequestCheckResponse = { name: string, status: GitHubCheckStatus | n
 
 export type RequestCheckRunResponse = { run_id: string, workflow_name: string, job_id: string, };
 
-export type RequestChecksResponse = { request_id: string, head_oid: GitOid, state: RequestCheckEvaluationState | null, outcome: RequestChecksOutcome, message: string | null, checks: Array<RequestCheckResponse>, can_approve: boolean, github_push: RequestGitHubPushResponse | null, github_pull_request: RequestGitHubPullRequestResponse | null, review_bots: Array<RequestReviewBotResponse>, review_bots_enforced: boolean, changes_github_workflows: boolean, private_request_on_public_github: boolean, mergeability: RequestMergeabilityResponse, };
+export type RequestChecksResponse = { request_id: string, head_oid: GitOid | null, state: RequestCheckEvaluationState | null, outcome: RequestChecksOutcome, message: string | null, checks: Array<RequestCheckResponse>, can_approve: boolean, github_push: RequestGitHubPushResponse | null, github_pull_request: RequestGitHubPullRequestResponse | null, review_bots: Array<RequestReviewBotResponse>, review_bots_enforced: boolean, changes_github_workflows: boolean, private_request_on_public_github: boolean, mergeability: RequestMergeabilityResponse, };
 
 export type RequestEventResponse = { id: string, position: number, actor: RequestActorSummaryResponse | null, kind: RequestEventKind, payload: RequestEventPayload, created_at_unix: number, };
 
-export type RequestEventPayload = { "BaseRetargeted": { old_base: RequestBase, landed_head_oid: string, main_oid: string | null, } } | { "Started": { identity: RequestIdentityAuditFact, } } | { "Submitted": { head_oid: string, } } | { "RevisionPushed": { old_head_oid: string, new_head_oid: string, note: string | null, } } | { "Merged": { head_oid: string, main_oid: string | null, } } | { "Closed": { head_oid: string, } } | { "Reopened": { head_oid: string, } } | { "IdentityEdited": { before: RequestIdentityAuditFact, after: RequestIdentityAuditFact, } } | { "WorkStarted": Record<symbol, never> } | { "WorkReleased": Record<symbol, never> } | { "ChangeAttached": { branch_name: string, } } | { "DiscussionResolved": { discussion_id: string, } } | { "DiscussionReopened": { discussion_id: string, } } | { "AutoMergeEnabled": { intent_id: string, revision_id: string, head_oid: string, } } | { "AutoMergeCancelled": { intent_id: string, revision_id: string, head_oid: string, } } | { "AutoMergeStopped": { intent_id: string, revision_id: string, head_oid: string, reason: RequestAutoMergeStopReason, } } | { "AutoMergeFulfilled": { intent_id: string, revision_id: string, head_oid: string, main_oid: string | null, } };
+export type RequestEventPayload = { "BaseRetargeted": { old_base: RequestBase, landed_head_oid: string, main_oid: string | null, } } | { "Started": { identity: RequestIdentityAuditFact, } } | { "Submitted": { head_oid: string, } } | { "RevisionPushed": { old_head_oid: string, new_head_oid: string, note: string | null, } } | { "Merged": { head_oid: string, main_oid: string | null, } } | { "Closed": { head_oid: string | null, } } | { "Reopened": { head_oid: string | null, } } | { "IdentityEdited": { before: RequestIdentityAuditFact, after: RequestIdentityAuditFact, } } | { "WorkStarted": Record<symbol, never> } | { "WorkReleased": Record<symbol, never> } | { "ChangeAttached": { branch_name: string, } } | { "DiscussionResolved": { discussion_id: string, } } | { "DiscussionReopened": { discussion_id: string, } } | { "AutoMergeEnabled": { intent_id: string, revision_id: string, head_oid: string, } } | { "AutoMergeCancelled": { intent_id: string, revision_id: string, head_oid: string, } } | { "AutoMergeStopped": { intent_id: string, revision_id: string, head_oid: string, reason: RequestAutoMergeStopReason, } } | { "AutoMergeFulfilled": { intent_id: string, revision_id: string, head_oid: string, main_oid: string | null, } };
 
 export type RequestIdentityAuditFact = { title_sha256: string, title_byte_count: number, description_sha256: string, description_byte_count: number, };
 
@@ -530,6 +538,8 @@ export type RequestCloseResponse = { deleted: boolean, request: RequestSummaryRe
 
 export type StartRequestRequest = { base: RequestBase | null, name: string, title: string | null, view: ViewId, resolves: Array<string>, };
 
+export type CreateRequestAskRequest = { title: string, text_markdown: string, view: ViewId | null, };
+
 export type AttachRequestChangeRequest = { name: string, };
 
 export type EditRequestLinksRequest = { resolve: Array<string>, stop_resolving: Array<string>, };
@@ -585,6 +595,7 @@ export const ApiRouteTemplates = {
   repoRequests: "/v1/repos/{owner}/{repo}/requests",
   repoRequestQueue: "/v1/repos/{owner}/{repo}/requests/queue",
   repoRequestBacklog: "/v1/repos/{owner}/{repo}/requests/backlog",
+  repoRequestAsks: "/v1/repos/{owner}/{repo}/requests/asks",
   repoRequestAttention: "/v1/repos/{owner}/{repo}/requests/{request_id}/attention",
   repoRequest: "/v1/repos/{owner}/{repo}/requests/{request_id}",
   repoRequestChildren: "/v1/repos/{owner}/{repo}/requests/{request_id}/children",

@@ -30,19 +30,22 @@ fn explicit_base_publication_transitions_between_main_and_different_parents() {
         input,
     )
     .unwrap();
-    assert_eq!(stacked.request.base, selected);
-    assert_eq!(stacked.request.stack_depth, 3);
+    assert_eq!(stacked.request.change().unwrap().base, selected);
+    assert_eq!(stacked.request.change().unwrap().stack_depth, 3);
     assert_eq!(
-        stacked.request.stack_status,
+        stacked.request.change().unwrap().stack_status,
         RequestStackStatus::WaitingForParent
     );
-    assert_eq!(stacked.request.base_version, original.base_version + 1);
+    assert_eq!(
+        stacked.request.change().unwrap().base_version,
+        original.change().unwrap().base_version + 1
+    );
     assert_eq!(stacked.revision.base, selected);
     assert_eq!(stacked.revision.main_ancestor_oid, "accepted-main");
     assert!(stacked.revision.rewrote_history);
 
     let mut rewritten = stacked.request;
-    rewritten.stack_status = RequestStackStatus::ParentRewritten;
+    rewritten.change_mut().unwrap().stack_status = RequestStackStatus::ParentRewritten;
     let replacement = selected_parent("replacement-parent");
     let reparented = record_request_revision(
         rewritten.clone(),
@@ -61,17 +64,20 @@ fn explicit_base_publication_transitions_between_main_and_different_parents() {
         },
     )
     .unwrap();
-    assert_eq!(reparented.request.base, replacement);
-    assert_eq!(reparented.request.stack_depth, 2);
+    assert_eq!(reparented.request.change().unwrap().base, replacement);
+    assert_eq!(reparented.request.change().unwrap().stack_depth, 2);
     assert_eq!(
-        reparented.request.stack_status,
+        reparented.request.change().unwrap().stack_status,
         RequestStackStatus::WaitingForParent
     );
-    assert_eq!(reparented.request.base_version, rewritten.base_version + 1);
+    assert_eq!(
+        reparented.request.change().unwrap().base_version,
+        rewritten.change().unwrap().base_version + 1
+    );
     assert_eq!(reparented.revision.main_ancestor_oid, "accepted-main");
     assert!(reparented.revision.rewrote_history);
     let mut blocked = reparented.request;
-    blocked.stack_status = RequestStackStatus::ParentClosed;
+    blocked.change_mut().unwrap().stack_status = RequestStackStatus::ParentClosed;
     let selected_main = RequestBase::Main {
         review_base_oid: "newer-main".into(),
     };
@@ -92,11 +98,20 @@ fn explicit_base_publication_transitions_between_main_and_different_parents() {
         },
     )
     .unwrap();
-    assert_eq!(main.request.base, selected_main);
-    assert_eq!(main.request.main_ancestor_oid, "newer-main");
-    assert_eq!(main.request.stack_depth, 1);
-    assert_eq!(main.request.stack_status, RequestStackStatus::Main);
-    assert_eq!(main.revision.base_version, blocked.base_version + 1);
+    assert_eq!(main.request.change().unwrap().base, selected_main);
+    assert_eq!(
+        main.request.change().unwrap().main_ancestor_oid,
+        "newer-main"
+    );
+    assert_eq!(main.request.change().unwrap().stack_depth, 1);
+    assert_eq!(
+        main.request.change().unwrap().stack_status,
+        RequestStackStatus::Main
+    );
+    assert_eq!(
+        main.revision.base_version,
+        blocked.change().unwrap().base_version + 1
+    );
     assert_eq!(main.revision.base, selected_main);
 }
 
@@ -114,7 +129,7 @@ fn selecting_a_different_parent_recovers_old_parent_blocks_without_rewriting_the
         RequestStackStatus::NeedsMainUpdate,
     ] {
         let mut blocked = original.clone();
-        blocked.stack_status = status;
+        blocked.change_mut().unwrap().stack_status = status;
         let reparented = record_request_revision(
             blocked.clone(),
             crate::requests::fixtures::owner_actor(),
@@ -126,19 +141,25 @@ fn selecting_a_different_parent_recovers_old_parent_blocks_without_rewriting_the
             },
         )
         .unwrap();
-        assert_eq!(reparented.request.base, selected);
-        assert_eq!(reparented.request.stack_depth, 4);
+        assert_eq!(reparented.request.change().unwrap().base, selected);
+        assert_eq!(reparented.request.change().unwrap().stack_depth, 4);
         assert_eq!(
-            reparented.request.stack_status,
+            reparented.request.change().unwrap().stack_status,
             RequestStackStatus::WaitingForParent
         );
-        assert_eq!(reparented.request.head_oid, original.head_oid);
         assert_eq!(
-            reparented.request.main_ancestor_oid,
-            original.main_ancestor_oid
+            reparented.request.change().unwrap().head_oid,
+            original.change().unwrap().head_oid
+        );
+        assert_eq!(
+            reparented.request.change().unwrap().main_ancestor_oid,
+            original.change().unwrap().main_ancestor_oid
         );
         assert_eq!(reparented.revision.base, selected);
-        assert_eq!(reparented.revision.base_version, original.base_version + 1);
+        assert_eq!(
+            reparented.revision.base_version,
+            original.change().unwrap().base_version + 1
+        );
         assert_eq!(
             reparented.revision.old_head_oid,
             reparented.revision.new_head_oid
@@ -183,7 +204,7 @@ fn explicit_parent_publication_requires_validated_depth_and_main_ancestry() {
         .unwrap();
         assert_eq!(published.request.view, restricted.view);
         assert_eq!(
-            published.request.stack_status,
+            published.request.change().unwrap().stack_status,
             RequestStackStatus::WaitingForParent
         );
     }
@@ -302,10 +323,10 @@ fn explicit_main_publication_requires_the_selected_containing_main_fact() {
 #[test]
 fn explicit_unchanged_review_context_cannot_clear_a_block_or_create_a_revision() {
     let mut blocked = child(&parent());
-    blocked.stack_status = RequestStackStatus::IntegrationConflict;
+    blocked.change_mut().unwrap().stack_status = RequestStackStatus::IntegrationConflict;
     let unchanged = RecordRequestRevisionInput {
-        new_base: Some(blocked.base.clone()),
-        new_base_stack_depth: Some(blocked.stack_depth),
+        new_base: Some(blocked.change().unwrap().base.clone()),
+        new_base_stack_depth: Some(blocked.change().unwrap().stack_depth),
         ..publication_input(&blocked)
     };
     assert_eq!(
@@ -327,10 +348,13 @@ fn explicit_unchanged_review_context_cannot_clear_a_block_or_create_a_revision()
     )
     .unwrap();
     assert_eq!(
-        ordinary.request.stack_status,
+        ordinary.request.change().unwrap().stack_status,
         RequestStackStatus::IntegrationConflict
     );
-    assert_eq!(ordinary.request.base_version, blocked.base_version);
+    assert_eq!(
+        ordinary.request.change().unwrap().base_version,
+        blocked.change().unwrap().base_version
+    );
     let repaired = record_request_revision(
         blocked.clone(),
         crate::requests::fixtures::owner_actor(),
@@ -343,10 +367,16 @@ fn explicit_unchanged_review_context_cannot_clear_a_block_or_create_a_revision()
     )
     .unwrap();
     assert_eq!(
-        repaired.request.stack_status,
+        repaired.request.change().unwrap().stack_status,
         RequestStackStatus::WaitingForParent
     );
-    assert_eq!(repaired.request.base_version, blocked.base_version);
-    assert_eq!(repaired.request.base, blocked.base);
+    assert_eq!(
+        repaired.request.change().unwrap().base_version,
+        blocked.change().unwrap().base_version
+    );
+    assert_eq!(
+        repaired.request.change().unwrap().base,
+        blocked.change().unwrap().base
+    );
     assert_eq!(repaired.revision.new_head_oid, "repaired-head");
 }

@@ -62,7 +62,7 @@ mod repository_access;
 pub(crate) mod repository_rows;
 mod request_access;
 mod request_asks;
-pub use request_asks::OpenRequestFromAskCommand;
+pub use request_asks::{OpenNativeAskCommand, OpenRequestFromAskCommand};
 mod request_attention;
 mod request_auto_merge;
 mod request_backlog;

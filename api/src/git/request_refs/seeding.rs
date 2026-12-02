@@ -76,11 +76,11 @@ pub(crate) async fn attach_request_refs_from_pool(
     let missing = missing_request_heads(staging_repo, refs_for.clone()).await?;
     let missing_heads = missing
         .iter()
-        .map(|request| request.head_oid.as_str())
+        .filter_map(Request::head_oid)
         .collect::<BTreeSet<_>>();
     let present_heads = refs_for
         .iter()
-        .map(|request| request.head_oid.as_str())
+        .filter_map(Request::head_oid)
         .filter(|head| !missing_heads.contains(head))
         .map(str::to_string)
         .collect::<BTreeSet<_>>();
@@ -100,12 +100,16 @@ pub(crate) async fn attach_request_refs_from_pool(
             attach_visible_request_refs(&refs_for, &staging_repo, &view_bases, &present_heads)?;
             let present = present_commits(
                 &staging_repo,
-                objects_for.iter().map(|request| request.head_oid.as_str()),
+                objects_for.iter().filter_map(Request::head_oid),
             )?;
             Ok(objects_for
                 .into_iter()
-                .filter(|request| !present.contains(&request.head_oid))
-                .partition::<Vec<_>, _>(|request| request.pushed_at_unix.is_some()))
+                .filter(|request| {
+                    request
+                        .head_oid()
+                        .is_some_and(|head| !present.contains(head))
+                })
+                .partition::<Vec<_>, _>(Request::has_pushed_change))
         })
         .await?
     };
@@ -159,13 +163,11 @@ pub(crate) async fn attach_view_request_refs_from_pool(
         );
         let staging_repo = staging_repo.to_path_buf();
         let repo = crate::git::blocking::run(move || {
-            let present = present_commits(
-                &repo,
-                requests.iter().map(|request| request.head_oid.as_str()),
-            )?;
-            for request in requests
+            let present = present_commits(&repo, requests.iter().filter_map(Request::head_oid))?;
+            for change in requests
                 .iter()
-                .filter(|request| present.contains(&request.head_oid))
+                .filter_map(|request| request.change.as_ref())
+                .filter(|change| present.contains(&change.head_oid))
             {
                 crate::git::command::run_pack_sized_git(
                     Some(&staging_repo),
@@ -175,8 +177,8 @@ pub(crate) async fn attach_view_request_refs_from_pool(
                         repo.to_string_lossy().as_ref(),
                         &format!(
                             "+{}:{}",
-                            request.head_oid,
-                            canonical_request_ref(&request.name)
+                            change.head_oid,
+                            canonical_request_ref(&change.branch_name)
                         ),
                     ],
                     "copying authorized request objects from the view shelf",
@@ -242,13 +244,15 @@ async fn missing_request_heads(
 ) -> Result<Vec<Request>, ApiError> {
     let staging_repo = staging_repo.to_path_buf();
     crate::git::blocking::run(move || {
-        let present = present_commits(
-            &staging_repo,
-            requests.iter().map(|request| request.head_oid.as_str()),
-        )?;
+        let present =
+            present_commits(&staging_repo, requests.iter().filter_map(Request::head_oid))?;
         Ok(requests
             .into_iter()
-            .filter(|request| !present.contains(&request.head_oid))
+            .filter(|request| {
+                request
+                    .head_oid()
+                    .is_some_and(|head| !present.contains(head))
+            })
             .collect())
     })
     .await

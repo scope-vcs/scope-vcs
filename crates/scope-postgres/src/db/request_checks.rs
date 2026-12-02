@@ -152,7 +152,7 @@ impl RequestStore {
                 ))
             })?;
         ensure_approving_reviewed_head(&request, &command.reviewed_head_oid)?;
-        let evaluation = evaluation_for_head(&tx, &request.id, &request.head_oid)
+        let evaluation = evaluation_for_head(&tx, &request.id, &request.change()?.head_oid)
             .await?
             .ok_or_else(|| PostgresError::not_found("request head has no recorded CI"))?;
         let RequestCheckPlan {

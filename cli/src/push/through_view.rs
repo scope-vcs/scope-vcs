@@ -99,11 +99,11 @@ pub(super) fn push(
             "commit": head_oid,
             "view": target.view,
             "landed": true,
-            "request": {"id": request.id, "name": request.name},
+            "request": {"id": request.id, "handle": request.handle},
         }),
         vec![format!(
             "Landed as request {} ({}) in the {view_name} view",
-            request.name, request.id
+            request.handle, request.id
         )],
     )
 }
@@ -119,11 +119,14 @@ fn landed_request(
     loop {
         let page = list_requests(api, &target.owner, &target.repo, cursor.as_deref())?;
         for request in page.requests {
-            let generated = main_push_request_attempt(&request.name, head_oid);
+            let Some(change) = &request.change else {
+                continue;
+            };
+            let generated = main_push_request_attempt(&change.branch_name, head_oid);
             let Some(position) = generated.filter(|_| {
                 request.author_user_id.as_deref() == Some(pusher_user_id)
                     && request.view.as_str() == target.view.as_str()
-                    && request.head_oid.as_str() == head_oid
+                    && change.head_oid.as_str() == head_oid
             }) else {
                 continue;
             };

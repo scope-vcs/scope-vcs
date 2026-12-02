@@ -38,19 +38,27 @@ impl RequestStore {
         let current = super::request_rows::request_by_id(&tx, &request.id).await?;
         if !repo.is_some_and(|repo| repo.incarnation() == *incarnation)
             || !current.is_some_and(|current| {
-                current.head_oid == request.head_oid
-                    && current.base == request.base
-                    && current.base_version == request.base_version
+                current
+                    .change
+                    .as_ref()
+                    .zip(request.change.as_ref())
+                    .is_some_and(|(current, request)| {
+                        current.head_oid == request.head_oid
+                            && current.base == request.base
+                            && current.base_version == request.base_version
+                    })
                     && !current.is_terminal()
             })
         {
             return Ok(false);
         }
-        let Some(mut evaluation) =
-            super::request_checks::evaluation_for_head(&tx, &request.id, &request.head_oid)
-                .await?
-                .filter(|evaluation| evaluation.changes_github_workflows.is_none())
-        else {
+        let Some(mut evaluation) = super::request_checks::evaluation_for_head(
+            &tx,
+            &request.id,
+            &request.change()?.head_oid,
+        )
+        .await?
+        .filter(|evaluation| evaluation.changes_github_workflows.is_none()) else {
             return Ok(false);
         };
         evaluation.changes_github_workflows = Some(changed);

@@ -2,6 +2,7 @@ use super::{
     RequestStore,
     auth::load_users_by_ids,
     begin_metadata_read_snapshot,
+    request_discussion_actors::github_accounts_by_ids,
     request_queue::{escaped_search_pattern, request_visibility_sql, restricted_to_request_views},
 };
 use crate::{
@@ -10,9 +11,11 @@ use crate::{
 };
 use scope_domain::{
     account::UserAccount,
+    github::account::GitHubAccount,
     requests::{
-        REQUEST_LIST_MAX_PAGE_SIZE, RequestBacklogSearch, RequestBacklogSort,
-        RequestBacklogWorking, RequestViewer, request_backlog_predicate,
+        REQUEST_LIST_MAX_PAGE_SIZE, RequestAskOrigin, RequestBacklogSort, RequestBacklogWorking,
+        RequestResolutionRollup, RequestSearch, RequestViewer, request_ask_handle,
+        request_backlog_predicate, request_list_predicate,
     },
     views::{ViewId, Views},
 };
@@ -22,7 +25,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestBacklogCursor {
     pub asked_at_unix: u64,
-    pub github_issue_number: u64,
+    pub ask_number: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -31,7 +34,7 @@ pub struct RequestBacklogPageQuery<'a> {
     pub viewer: &'a RequestViewer<'a>,
     pub views: &'a Views,
     pub request_views: Option<Vec<ViewId>>,
-    pub search: Option<&'a RequestBacklogSearch>,
+    pub search: Option<&'a RequestSearch>,
     pub working: RequestBacklogWorking,
     pub sort: RequestBacklogSort,
     pub after: Option<&'a RequestBacklogCursor>,
@@ -41,19 +44,29 @@ pub struct RequestBacklogPageQuery<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestBacklogRow {
     pub request_id: String,
+    pub handle: String,
+    pub ask_number: u64,
     pub title: String,
-    pub github_issue_number: u64,
-    pub asker_login: String,
+    pub view: ViewId,
+    pub origin: RequestAskOrigin,
     pub asked_at_unix: u64,
     pub worker_user_id: Option<String>,
     pub message_count: u64,
+    pub resolution: RequestResolutionRollup,
 }
 
 impl RequestBacklogRow {
     pub fn cursor(&self) -> RequestBacklogCursor {
         RequestBacklogCursor {
             asked_at_unix: self.asked_at_unix,
-            github_issue_number: self.github_issue_number,
+            ask_number: self.ask_number,
+        }
+    }
+
+    pub fn asker_user_id(&self) -> Option<&str> {
+        match &self.origin {
+            RequestAskOrigin::Native { asker_user_id } => asker_user_id.as_deref(),
+            RequestAskOrigin::GitHubIssue { .. } => None,
         }
     }
 }
@@ -62,6 +75,7 @@ impl RequestBacklogRow {
 pub struct RequestBacklogPage {
     pub rows: Vec<RequestBacklogRow>,
     pub users: BTreeMap<String, UserAccount>,
+    pub github_askers: BTreeMap<u64, GitHubAccount>,
     pub total: u64,
 }
 
@@ -69,11 +83,23 @@ pub struct RequestBacklogPage {
 struct BacklogModel {
     id: String,
     title: String,
+    audience: String,
     author_user_id: Option<String>,
-    github_issue_number: i64,
+    ask_number: i64,
+    asker_user_id: Option<String>,
+    asker_github_user_id: Option<i64>,
+    github_issue_number: Option<i64>,
+    ask_source_url: Option<String>,
     asked_at_unix: i64,
-    asker_login: String,
     message_count: i64,
+}
+
+#[derive(Debug, FromQueryResult)]
+struct ResolutionModel {
+    request_id: String,
+    total: i64,
+    merged: i64,
+    open: i64,
 }
 
 #[derive(Debug, FromQueryResult)]
@@ -94,7 +120,7 @@ impl RequestStore {
                 input.request_views.as_deref(),
             )),
         );
-        let matched_by: [Value; 6] = [
+        let matched_by: [Value; 7] = [
             input.repo_id.into(),
             input.viewer.user_id.map(str::to_string).into(),
             working_name(input.working).into(),
@@ -108,6 +134,11 @@ impl RequestStore {
                 .search
                 .and_then(|search| search.text.as_deref())
                 .map(escaped_search_pattern)
+                .into(),
+            input
+                .search
+                .and_then(|search| search.ask_number)
+                .and_then(|number| i64::try_from(number).ok())
                 .into(),
         ];
         let (after, order) = match input.sort {
@@ -127,7 +158,7 @@ impl RequestStore {
                 .into(),
             input
                 .after
-                .map(|cursor| u64_to_i64(cursor.github_issue_number, "backlog cursor issue"))
+                .map(|cursor| u64_to_i64(cursor.ask_number, "backlog cursor ask number"))
                 .transpose()?
                 .into(),
             i64::try_from(limit)
@@ -154,15 +185,49 @@ impl RequestStore {
         .into_iter()
         .map(BacklogModel::try_into_row)
         .collect::<Result<Vec<_>, _>>()?;
+        let mut resolutions = resolution_rollups(
+            &snapshot,
+            input.repo_id,
+            input.viewer,
+            input.views,
+            rows.iter().map(|row| row.request_id.as_str()),
+        )
+        .await?;
+        let rows = rows
+            .into_iter()
+            .map(|mut row| {
+                row.resolution = resolutions.remove(&row.request_id).unwrap_or_default();
+                row
+            })
+            .collect::<Vec<_>>();
         let users = load_users_by_ids(
             &snapshot,
-            rows.iter().filter_map(|row| row.worker_user_id.clone()),
+            rows.iter().flat_map(|row| {
+                row.worker_user_id
+                    .iter()
+                    .chain(row.asker_user_id().map(str::to_string).as_ref())
+                    .cloned()
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .await?;
+        let github_askers = github_accounts_by_ids(
+            &snapshot,
+            rows.iter()
+                .filter_map(|row| match &row.origin {
+                    RequestAskOrigin::GitHubIssue {
+                        github_account_id, ..
+                    } => Some(*github_account_id),
+                    RequestAskOrigin::Native { .. } => None,
+                })
+                .collect(),
         )
         .await?;
         snapshot.commit().await?;
         Ok(RequestBacklogPage {
             rows,
             users,
+            github_askers,
             total: i64_to_u64(total, "backlog total")?,
         })
     }
@@ -170,16 +235,85 @@ impl RequestStore {
 
 impl BacklogModel {
     fn try_into_row(self) -> Result<RequestBacklogRow, PostgresError> {
+        let origin = match (
+            self.asker_github_user_id,
+            self.github_issue_number,
+            self.ask_source_url,
+        ) {
+            (None, None, None) => RequestAskOrigin::Native {
+                asker_user_id: self.asker_user_id,
+            },
+            (Some(account_id), Some(issue_number), Some(source_url)) => {
+                RequestAskOrigin::GitHubIssue {
+                    github_account_id: i64_to_u64(account_id, "GitHub account id")?,
+                    github_issue_number: i64_to_u64(issue_number, "GitHub issue number")?,
+                    source_url,
+                }
+            }
+            _ => {
+                return Err(PostgresError::internal_message(
+                    "backlog ask origin columns are incomplete",
+                ));
+            }
+        };
+        let ask_number = i64_to_u64(self.ask_number, "request ask number")?;
         Ok(RequestBacklogRow {
             request_id: self.id,
+            handle: request_ask_handle(ask_number),
+            ask_number,
             title: self.title,
-            github_issue_number: i64_to_u64(self.github_issue_number, "GitHub issue number")?,
-            asker_login: self.asker_login,
+            view: ViewId::parse(&self.audience).map_err(PostgresError::internal)?,
+            origin,
             asked_at_unix: i64_to_u64(self.asked_at_unix, "ask time")?,
             worker_user_id: self.author_user_id,
             message_count: i64_to_u64(self.message_count, "request message count")?,
+            resolution: RequestResolutionRollup::default(),
         })
     }
+}
+
+async fn resolution_rollups<'a, C: sea_orm::ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    viewer: &RequestViewer<'_>,
+    views: &Views,
+    request_ids: impl Iterator<Item = &'a str>,
+) -> Result<BTreeMap<String, RequestResolutionRollup>, PostgresError> {
+    let request_ids = request_ids.collect::<Vec<_>>();
+    if request_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let sql = RESOLUTION_SQL.replace(
+        "{resolving_visibility}",
+        &request_visibility_sql(&request_list_predicate(
+            viewer.access.clone(),
+            viewer.user_id,
+            views,
+        )),
+    );
+    ResolutionModel::find_by_statement(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        sql,
+        [
+            repo_id.into(),
+            viewer.user_id.map(str::to_string).into(),
+            serde_json::json!(request_ids).into(),
+        ],
+    ))
+    .all(conn)
+    .await?
+    .into_iter()
+    .map(|model| {
+        Ok((
+            model.request_id,
+            RequestResolutionRollup {
+                total: i64_to_u64(model.total, "resolving request count")?,
+                merged: i64_to_u64(model.merged, "merged resolving request count")?,
+                open: i64_to_u64(model.open, "open resolving request count")?,
+            },
+        ))
+    })
+    .collect()
 }
 
 fn working_name(working: RequestBacklogWorking) -> &'static str {
@@ -202,26 +336,39 @@ WHERE r.repo_id = $1
   AND (
     NOT $4::boolean
     OR r.github_issue_number = $5::bigint
+    OR r.ask_number = $7::bigint
     OR r.title ILIKE $6::text ESCAPE '\'
     OR r.ask_text_markdown ILIKE $6::text ESCAPE '\'
   )
 "#;
 
 const BACKLOG_PAGE_SQL: &str = r#"
-SELECT r.id, r.title, r.author_user_id, r.github_issue_number, r.asked_at_unix,
-    (SELECT asker.login FROM scope_github_accounts asker
-     WHERE asker.github_user_id = r.asker_github_user_id) AS asker_login,
+SELECT r.id, r.title, r.audience, r.author_user_id, r.ask_number, r.asker_user_id,
+    r.asker_github_user_id, r.github_issue_number, r.ask_source_url, r.asked_at_unix,
     (SELECT count(*) FROM scope_request_discussions d WHERE d.request_id = r.id)
     + (SELECT count(*) FROM scope_request_discussion_replies reply
        JOIN scope_request_discussions d ON d.id = reply.discussion_id
        WHERE d.request_id = r.id) AS message_count
 {matching}
   AND (
-    $7::bigint IS NULL
-    OR (r.asked_at_unix, r.github_issue_number) {after} ($7::bigint, $8::bigint)
+    $8::bigint IS NULL
+    OR (r.asked_at_unix, r.ask_number) {after} ($8::bigint, $9::bigint)
   )
-ORDER BY r.asked_at_unix {order}, r.github_issue_number {order}
-LIMIT $9
+ORDER BY r.asked_at_unix {order}, r.ask_number {order}
+LIMIT $10
+"#;
+
+const RESOLUTION_SQL: &str = r#"
+SELECT link.resolved_request_id AS request_id,
+    count(*) AS total,
+    count(*) FILTER (WHERE r.merged_at_unix IS NOT NULL) AS merged,
+    count(*) FILTER (WHERE r.merged_at_unix IS NULL AND r.closed_at_unix IS NULL) AS open
+FROM scope_request_links link
+JOIN scope_requests r ON r.id = link.resolving_request_id
+WHERE r.repo_id = $1
+  AND link.resolved_request_id IN (SELECT jsonb_array_elements_text($3::jsonb))
+  AND {resolving_visibility}
+GROUP BY link.resolved_request_id
 "#;
 
 #[cfg(test)]

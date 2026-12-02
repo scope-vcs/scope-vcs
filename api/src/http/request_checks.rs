@@ -1,4 +1,7 @@
-use super::{requests::actor_request, responses::git_oid_response};
+use super::{
+    requests::actor_request,
+    responses::{git_oid_response, optional_git_oid_response},
+};
 use crate::{
     auth::viewer::Viewer, error::ApiError, persistence::unix_now, state::AppState,
     use_cases::request_checks,
@@ -68,7 +71,7 @@ pub(crate) async fn approve_request_checks(
         &Viewer::resolve(&state, &headers).await?,
         &owner,
         &repo_name,
-        &request_id,
+        &request.id,
     )
     .await?;
     snapshot_response(
@@ -105,7 +108,7 @@ pub(crate) fn snapshot_response(
     let mergeability = RequestMergeabilityResponse {
         status: decision.status.into(),
         current_main_oid: current_main_oid.map(git_oid_response).transpose()?,
-        request_head_oid: git_oid_response(request.head_oid.clone())?,
+        request_head_oid: optional_git_oid_response(request.head_oid())?,
         reason: decision.reason.map(str::to_string),
     };
     let github_connection = &snapshot.github_connection;
@@ -124,7 +127,7 @@ pub(crate) fn snapshot_response(
     let Some(evaluation) = evaluation else {
         return Ok(RequestChecksResponse {
             request_id: request.id.clone(),
-            head_oid: git_oid_response(request.head_oid.clone())?,
+            head_oid: optional_git_oid_response(request.head_oid())?,
             state: None,
             outcome: outcome.into(),
             message: None,
@@ -156,7 +159,7 @@ pub(crate) fn snapshot_response(
     };
     Ok(RequestChecksResponse {
         request_id: request.id.clone(),
-        head_oid: git_oid_response(request.head_oid.clone())?,
+        head_oid: optional_git_oid_response(request.head_oid())?,
         state: Some(evaluation.state.into()),
         outcome: outcome.into(),
         message: request_checks_message(evaluation, results, latest_push.as_ref(), now_unix),
@@ -180,6 +183,9 @@ fn review_bot_responses(
     snapshot: &scope_postgres::db::RequestStateSnapshot,
 ) -> Vec<RequestReviewBotResponse> {
     let request = &snapshot.request;
+    let Some(head_oid) = request.head_oid() else {
+        return Vec::new();
+    };
     if &request.view != snapshot.repository.views.full() {
         return Vec::new();
     }
@@ -190,7 +196,7 @@ fn review_bot_responses(
         .map(|bot| RequestReviewBotResponse {
             login: bot.login.as_str().to_string(),
             required: bot.required,
-            state: snapshot.bot_reviews.state_of(bot, &request.head_oid).into(),
+            state: snapshot.bot_reviews.state_of(bot, head_oid).into(),
         })
         .collect()
 }

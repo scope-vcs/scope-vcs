@@ -1,18 +1,19 @@
 use crate::display::{short_oid, terminal_text};
 use scope_api_contract::{
-    RequestBase, RequestStackNavigationResponse, RequestStackParentResponse, RequestSummaryResponse,
+    RequestBase, RequestChangeResponse, RequestStackNavigationResponse, RequestStackParentResponse,
 };
 
 pub(in crate::request) fn parent_label(parent: Option<&RequestStackParentResponse>) -> String {
     match parent {
-        Some(RequestStackParentResponse::Available { request }) => terminal_text(&request.name),
+        Some(RequestStackParentResponse::Available { request }) => terminal_text(&request.handle),
         Some(RequestStackParentResponse::Unavailable) => "dependency unavailable".to_string(),
         None => "main".to_string(),
     }
 }
 
 pub(super) fn lines(
-    request: &RequestSummaryResponse,
+    handle: &str,
+    change: &RequestChangeResponse,
     navigation: &RequestStackNavigationResponse,
 ) -> Vec<String> {
     let mut lines = Vec::new();
@@ -25,12 +26,12 @@ pub(super) fn lines(
             navigation
                 .ancestors
                 .iter()
-                .map(|node| terminal_text(&node.name)),
+                .map(|node| terminal_text(&node.handle)),
         );
-        path.push(terminal_text(&request.name));
+        path.push(terminal_text(handle));
         lines.push(format!("  path: {}", path.join(" → ")));
     }
-    lines.push(match &request.base {
+    lines.push(match &change.base {
         RequestBase::Main { review_base_oid } => {
             format!("  review base: main @ {}", short_oid(review_base_oid))
         }
@@ -48,7 +49,7 @@ pub(super) fn lines(
     if let Some(RequestStackParentResponse::Available { request: parent }) = &navigation.parent {
         lines.push(format!(
             "  parent current: {} @ {} ({})",
-            terminal_text(&parent.name),
+            terminal_text(&parent.handle),
             parent
                 .current_revision_id
                 .as_deref()
@@ -66,7 +67,7 @@ pub(super) fn lines(
                 .iter()
                 .map(|child| format!(
                     "{} ({}) · {:?}",
-                    terminal_text(&child.name),
+                    terminal_text(&child.handle),
                     terminal_text(&child.id),
                     child.stack_status
                 ))

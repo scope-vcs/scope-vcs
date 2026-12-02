@@ -45,12 +45,12 @@ function Stack() {
     : stackStatus === 'ancestor_blocked' ? 'AncestorBlocked'
     : stackStatus === 'integration_conflict' ? 'IntegrationConflict' : 'WaitingForParent'
   const request = {
-    id: 'child', title, author_role: 'Member', head_oid: head, view, stack_status: stackStatus, stack_depth: 2, base_version: 1,
-    base: requestBase,
+    id: 'child', handle: 'child', title, author_role: 'Member', view,
+    change: { branch_name: 'child', head_oid: head, main_ancestor_oid: base, stack_status: stackStatus, stack_depth: 2, base_version: 1, base: requestBase, pushed_at_unix: 1 },
     permissions: { can_merge: true, can_submit: false }, mergeability: { status, reason: REASONS[stackStatus] },
   } as RequestSummaryResponse
-  const parent = { id: 'parent', name: 'parent', title: 'Parent foundation', state: 'Open', stack_status: 'main', stack_depth: 1, current_revision_id: 'current-parent-revision', head_oid: 'c'.repeat(40) }
-  const child = { ...parent, id: 'grandchild', name: 'grandchild', title: 'Follow-up child', stack_depth: 3 }
+  const parent = { id: 'parent', handle: 'parent', title: 'Parent foundation', state: 'Open', stack_status: 'main', stack_depth: 1, current_revision_id: 'current-parent-revision', head_oid: 'c'.repeat(40) }
+  const child = { ...parent, id: 'grandchild', handle: 'grandchild', title: 'Follow-up child', stack_depth: 3 }
   const detail = { request, stack_navigation: { parent: opaque ? { kind: 'unavailable' } : { kind: 'available', request: parent }, ancestors: opaque ? [] : [parent], ancestors_unavailable: opaque, children: { requests: [child], next_cursor: childrenError ? 'child-cursor' : null } } } as RequestDetailResponse
   const mode = search.comparison ?? 'request'
   const revisions = {

@@ -10,6 +10,7 @@ pub enum RequestActorRole {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RequestState {
+    Asked,
     Draft,
     Open,
     Closed,
@@ -17,13 +18,8 @@ pub enum RequestState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Request {
-    pub id: String,
-    pub repo_id: String,
-    pub name: String,
-    pub author_user_id: Option<String>,
-    pub author_role: RequestActorRole,
-    pub view: crate::views::ViewId,
+pub struct RequestChange {
+    pub branch_name: String,
     pub base: super::RequestBase,
     pub base_version: u64,
     pub stack_status: super::RequestStackStatus,
@@ -31,6 +27,44 @@ pub struct Request {
     pub main_ancestor_oid: String,
     pub head_oid: String,
     pub pushed_at_unix: Option<u64>,
+}
+
+impl RequestChange {
+    pub fn on_main(branch_name: String, main_oid: &str) -> Self {
+        Self {
+            branch_name,
+            base: super::RequestBase::Main {
+                review_base_oid: main_oid.to_string(),
+            },
+            base_version: 1,
+            stack_status: super::RequestStackStatus::Main,
+            stack_depth: 1,
+            main_ancestor_oid: main_oid.to_string(),
+            head_oid: main_oid.to_string(),
+            pushed_at_unix: None,
+        }
+    }
+
+    pub fn with_placement_hidden(self) -> Self {
+        Self {
+            pushed_at_unix: self.pushed_at_unix,
+            ..Self::on_main(self.branch_name, &self.main_ancestor_oid)
+        }
+    }
+
+    pub fn is_pushed(&self) -> bool {
+        self.pushed_at_unix.is_some()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub id: String,
+    pub repo_id: String,
+    pub author_user_id: Option<String>,
+    pub author_role: RequestActorRole,
+    pub view: crate::views::ViewId,
+    pub change: Option<RequestChange>,
     pub title: String,
     pub description_markdown: String,
     pub ask: Option<super::RequestAsk>,
@@ -44,17 +78,10 @@ pub struct Request {
 pub struct StoredRequest {
     pub id: String,
     pub repo_id: String,
-    pub name: String,
     pub author_user_id: Option<String>,
     pub author_role: RequestActorRole,
     pub view: crate::views::ViewId,
-    pub base: super::RequestBase,
-    pub base_version: u64,
-    pub stack_status: super::RequestStackStatus,
-    pub stack_depth: u32,
-    pub main_ancestor_oid: String,
-    pub head_oid: String,
-    pub pushed_at_unix: Option<u64>,
+    pub change: Option<RequestChange>,
     pub title: String,
     pub description_markdown: String,
     pub ask: Option<super::RequestAsk>,
@@ -94,38 +121,20 @@ pub struct RequestLifecycle {
     pub merged_main_oid: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RequestChangePlacement {
-    pub head_oid: String,
-    pub base: super::RequestBase,
-    pub base_version: u64,
-    pub stack_status: super::RequestStackStatus,
-    pub stack_depth: u32,
-}
-
-impl RequestChangePlacement {
-    pub fn hidden(main_ancestor_oid: &str) -> Self {
-        Self {
-            head_oid: main_ancestor_oid.to_string(),
-            base: super::RequestBase::Main {
-                review_base_oid: main_ancestor_oid.to_string(),
-            },
-            base_version: 1,
-            stack_status: super::RequestStackStatus::Main,
-            stack_depth: 1,
-        }
-    }
-}
-
 impl RequestState {
     pub fn advertised_in_git(self) -> bool {
-        matches!(self, Self::Draft | Self::Open)
+        matches!(self, Self::Asked | Self::Draft | Self::Open)
+    }
+
+    pub fn is_unsubmitted(self) -> bool {
+        matches!(self, Self::Asked | Self::Draft)
     }
 
     pub fn from_timestamps(
         merged_at_unix: Option<u64>,
         closed_at_unix: Option<u64>,
         submitted_at_unix: Option<u64>,
+        asked: bool,
     ) -> Self {
         if merged_at_unix.is_some() {
             Self::Merged
@@ -133,6 +142,8 @@ impl RequestState {
             Self::Closed
         } else if submitted_at_unix.is_some() {
             Self::Open
+        } else if asked {
+            Self::Asked
         } else {
             Self::Draft
         }
@@ -144,17 +155,10 @@ impl Request {
         let request = Self {
             id: stored.id,
             repo_id: stored.repo_id,
-            name: stored.name,
             author_user_id: stored.author_user_id,
             author_role: stored.author_role,
             view: stored.view,
-            base: stored.base,
-            base_version: stored.base_version,
-            stack_status: stored.stack_status,
-            stack_depth: stored.stack_depth,
-            main_ancestor_oid: stored.main_ancestor_oid,
-            head_oid: stored.head_oid,
-            pushed_at_unix: stored.pushed_at_unix,
+            change: stored.change,
             title: stored.title,
             description_markdown: stored.description_markdown,
             ask: stored.ask,
@@ -171,17 +175,10 @@ impl Request {
         StoredRequest {
             id: self.id.clone(),
             repo_id: self.repo_id.clone(),
-            name: self.name.clone(),
             author_user_id: self.author_user_id.clone(),
             author_role: self.author_role,
             view: self.view.clone(),
-            base: self.base.clone(),
-            base_version: self.base_version,
-            stack_status: self.stack_status,
-            stack_depth: self.stack_depth,
-            main_ancestor_oid: self.main_ancestor_oid.clone(),
-            head_oid: self.head_oid.clone(),
-            pushed_at_unix: self.pushed_at_unix,
+            change: self.change.clone(),
             title: self.title.clone(),
             description_markdown: self.description_markdown.clone(),
             ask: self.ask.clone(),
@@ -200,37 +197,63 @@ impl Request {
         self.author_user_id.as_deref().unwrap_or(&self.id)
     }
 
-    pub fn stack_status_at(
-        &self,
-        view_mains: &super::RequestViewMains,
-    ) -> super::RequestStackStatus {
-        view_mains.stack_status(
-            &self.view,
-            &self.main_ancestor_oid,
-            self.stack_status,
-            self.awaits_change(),
-        )
+    pub fn change(&self) -> Result<&RequestChange, DomainError> {
+        self.change.as_ref().ok_or_else(no_change_yet)
     }
 
-    pub fn with_change_hidden(mut self) -> Self {
-        let hidden = RequestChangePlacement::hidden(&self.main_ancestor_oid);
-        self.head_oid = hidden.head_oid;
-        self.base = hidden.base;
-        self.base_version = hidden.base_version;
-        self.stack_status = hidden.stack_status;
-        self.stack_depth = hidden.stack_depth;
-        self
-    }
-
-    pub fn awaits_change(&self) -> bool {
-        self.ask.is_some() && self.pushed_at_unix.is_none()
+    pub fn change_mut(&mut self) -> Result<&mut RequestChange, DomainError> {
+        self.change.as_mut().ok_or_else(no_change_yet)
     }
 
     pub fn branch_name(&self) -> Option<&str> {
-        match &self.ask {
-            Some(ask) if ask.handle() == self.name => None,
-            _ => Some(&self.name),
+        self.change
+            .as_ref()
+            .map(|change| change.branch_name.as_str())
+    }
+
+    pub fn head_oid(&self) -> Option<&str> {
+        self.change.as_ref().map(|change| change.head_oid.as_str())
+    }
+
+    pub fn main_ancestor_oid(&self) -> Option<&str> {
+        self.change
+            .as_ref()
+            .map(|change| change.main_ancestor_oid.as_str())
+    }
+
+    pub fn has_pushed_change(&self) -> bool {
+        self.change.as_ref().is_some_and(RequestChange::is_pushed)
+    }
+
+    pub fn awaits_change(&self) -> bool {
+        self.ask.is_some() && !self.has_pushed_change()
+    }
+
+    pub fn handle(&self) -> String {
+        match (&self.ask, &self.change) {
+            (Some(ask), _) => ask.handle(),
+            (None, Some(change)) => change.branch_name.clone(),
+            (None, None) => self.id.clone(),
         }
+    }
+
+    pub fn stack_status_at(
+        &self,
+        view_mains: &super::RequestViewMains,
+    ) -> Option<super::RequestStackStatus> {
+        self.change.as_ref().map(|change| {
+            view_mains.stack_status(
+                &self.view,
+                &change.main_ancestor_oid,
+                change.stack_status,
+                self.awaits_change(),
+            )
+        })
+    }
+
+    pub fn with_change_hidden(mut self) -> Self {
+        self.change = self.change.map(RequestChange::with_placement_hidden);
+        self
     }
 
     pub fn state(&self) -> RequestState {
@@ -238,6 +261,7 @@ impl Request {
             self.lifecycle.merged_at_unix,
             self.lifecycle.closed_at_unix,
             self.lifecycle.submitted_at_unix,
+            self.ask.is_some(),
         )
     }
 
@@ -292,6 +316,10 @@ impl Request {
     pub fn validate_facts(&self) -> Result<(), DomainError> {
         validate_request_facts(self)
     }
+}
+
+fn no_change_yet() -> DomainError {
+    DomainError::conflict("request has no change yet")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,10 +382,10 @@ pub enum RequestEventPayload {
         main_oid: String,
     },
     Closed {
-        head_oid: String,
+        head_oid: Option<String>,
     },
     Reopened {
-        head_oid: String,
+        head_oid: Option<String>,
     },
     IdentityEdited {
         before: RequestIdentityAuditFact,
@@ -410,13 +438,13 @@ pub struct RequestEvent {
 }
 
 impl RequestEvent {
-    pub fn with_change_hidden(mut self, main_ancestor_oid: &str) -> Option<Self> {
+    pub fn with_change_hidden(mut self, main_ancestor_oid: Option<&str>) -> Option<Self> {
         match &mut self.payload {
             RequestEventPayload::RevisionPushed { .. }
             | RequestEventPayload::BaseRetargeted { .. } => return None,
             RequestEventPayload::Closed { head_oid }
             | RequestEventPayload::Reopened { head_oid } => {
-                *head_oid = main_ancestor_oid.to_string();
+                *head_oid = main_ancestor_oid.map(str::to_string);
             }
             RequestEventPayload::Started { .. }
             | RequestEventPayload::Submitted { .. }
@@ -443,40 +471,12 @@ pub struct RequestTimelineMutation {
 }
 
 pub fn validate_request_facts(request: &Request) -> Result<(), DomainError> {
-    match &request.base {
-        super::RequestBase::Main { .. }
-            if request.stack_depth != 1
-                || !matches!(
-                    request.stack_status,
-                    super::RequestStackStatus::Main
-                        | super::RequestStackStatus::IntegrationConflict
-                        | super::RequestStackStatus::NeedsMainUpdate
-                ) =>
-        {
-            return Err(DomainError::conflict(
-                "main requests require layer depth one",
-            ));
+    match (&request.ask, &request.change) {
+        (None, None) => {
+            return Err(DomainError::conflict("a request needs an ask or a change"));
         }
-        super::RequestBase::Request {
-            request_id,
-            revision_id,
-            head_oid,
-        } if request_id.is_empty()
-            || revision_id.is_empty()
-            || head_oid.is_empty()
-            || request_id == &request.id
-            || request.stack_depth < 2
-            || request.stack_depth > super::REQUEST_STACK_MAX_DEPTH
-            || request.stack_status == super::RequestStackStatus::Main =>
-        {
-            return Err(DomainError::conflict("invalid request parent pin"));
-        }
-        super::RequestBase::Main { .. } | super::RequestBase::Request { .. } => {}
-    }
-    if request.base_version == 0 || request.base.review_base_oid().is_empty() {
-        return Err(DomainError::conflict(
-            "request requires a versioned review base",
-        ));
+        (_, Some(change)) => validate_request_change(request, change)?,
+        (Some(_), None) => {}
     }
     if request.updated_at_unix < request.created_at_unix {
         return Err(DomainError::conflict(
@@ -525,15 +525,31 @@ pub fn validate_request_facts(request: &Request) -> Result<(), DomainError> {
             "request cannot be both closed and merged",
         ));
     }
-    let closed_from_ask = request.ask.is_some() && request.lifecycle.closed_at_unix.is_some();
-    if request.is_terminal() && !request.is_submitted() && !closed_from_ask {
+    if request.lifecycle.merged_at_unix.is_some() && !request.is_submitted() {
         return Err(DomainError::conflict(
-            "terminal requests must have been submitted",
+            "merged requests must have been submitted",
         ));
     }
-    if request.lifecycle.close_reason.is_some() != closed_from_ask {
+    if request.lifecycle.closed_at_unix.is_some()
+        && !request.is_submitted()
+        && request.ask.is_none()
+    {
         return Err(DomainError::conflict(
-            "a close reason belongs to a closed request that has an ask",
+            "an unsubmitted draft is deleted, not closed",
+        ));
+    }
+    if request.lifecycle.close_reason.is_some() && request.lifecycle.closed_at_unix.is_none() {
+        return Err(DomainError::conflict(
+            "a close reason belongs to a closed request",
+        ));
+    }
+    if request.lifecycle.closed_at_unix.is_some()
+        && request.ask.is_some()
+        && !request.is_submitted()
+        && request.lifecycle.close_reason.is_none()
+    {
+        return Err(DomainError::conflict(
+            "closing an asked request needs a reason",
         ));
     }
     if let Some(named) = &request.lifecycle.close_named_request_id {
@@ -550,6 +566,11 @@ pub fn validate_request_facts(request: &Request) -> Result<(), DomainError> {
             return Err(DomainError::conflict("a request cannot name itself"));
         }
     }
+    if request.is_submitted() && request.change.is_none() {
+        return Err(DomainError::conflict(
+            "a request needs a change before it is submitted",
+        ));
+    }
     if let Some(ask) = &request.ask {
         super::ask::validate_request_ask(ask)?;
         if ask.asked_at_unix > request.created_at_unix {
@@ -557,17 +578,7 @@ pub fn validate_request_facts(request: &Request) -> Result<(), DomainError> {
                 "a request cannot be asked after it was created",
             ));
         }
-        if request.branch_name().is_none()
-            && (request.pushed_at_unix.is_some() || request.is_submitted())
-        {
-            return Err(DomainError::conflict(
-                "a request needs a branch before it can hold a change",
-            ));
-        }
-        if request.author_user_id.is_none()
-            && !request.is_submitted()
-            && (request.branch_name().is_some() || request.pushed_at_unix.is_some())
-        {
+        if request.author_user_id.is_none() && !request.is_submitted() && request.change.is_some() {
             return Err(DomainError::conflict(
                 "an unsubmitted change needs the person working on it",
             ));
@@ -584,6 +595,50 @@ pub fn validate_request_facts(request: &Request) -> Result<(), DomainError> {
                 )));
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_request_change(request: &Request, change: &RequestChange) -> Result<(), DomainError> {
+    match &change.base {
+        super::RequestBase::Main { .. }
+            if change.stack_depth != 1
+                || !matches!(
+                    change.stack_status,
+                    super::RequestStackStatus::Main
+                        | super::RequestStackStatus::IntegrationConflict
+                        | super::RequestStackStatus::NeedsMainUpdate
+                ) =>
+        {
+            return Err(DomainError::conflict(
+                "main requests require layer depth one",
+            ));
+        }
+        super::RequestBase::Request {
+            request_id,
+            revision_id,
+            head_oid,
+        } if request_id.is_empty()
+            || revision_id.is_empty()
+            || head_oid.is_empty()
+            || request_id == &request.id
+            || change.stack_depth < 2
+            || change.stack_depth > super::REQUEST_STACK_MAX_DEPTH
+            || change.stack_status == super::RequestStackStatus::Main =>
+        {
+            return Err(DomainError::conflict("invalid request parent pin"));
+        }
+        super::RequestBase::Main { .. } | super::RequestBase::Request { .. } => {}
+    }
+    if change.base_version == 0 || change.base.review_base_oid().is_empty() {
+        return Err(DomainError::conflict(
+            "request requires a versioned review base",
+        ));
+    }
+    if change.branch_name.is_empty() || change.head_oid.is_empty() {
+        return Err(DomainError::conflict(
+            "a request change needs its branch and head",
+        ));
     }
     Ok(())
 }

@@ -52,18 +52,24 @@ pub struct RequestStateSnapshot {
 
 impl RequestStateSnapshot {
     pub fn checks_outcome(&self) -> scope_domain::requests::RequestChecksOutcome {
+        let Some(head_oid) = self.request.head_oid() else {
+            return scope_domain::requests::RequestChecksOutcome::NotEvaluated;
+        };
         scope_domain::requests::request_checks_outcome(
             &self.request.id,
-            &self.request.head_oid,
+            head_oid,
             self.evaluation.as_ref(),
             &self.results,
         )
     }
 
     pub fn reviews_outcome(&self) -> scope_domain::requests::RequestReviewsOutcome {
+        let Some(head_oid) = self.request.head_oid() else {
+            return scope_domain::requests::RequestReviewsOutcome::Clear;
+        };
         scope_domain::requests::request_reviews_outcome(
             &self.request.view,
-            &self.request.head_oid,
+            head_oid,
             &self.repository.views,
             &self.bot_reviews,
         )

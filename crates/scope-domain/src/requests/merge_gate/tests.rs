@@ -162,7 +162,7 @@ fn review_bots_wait_behind_ci_and_open_findings_yield_only_to_failed_ci() {
             "{checks:?} {reviews:?}"
         );
     }
-    request.stack_status = RequestStackStatus::WaitingForParent;
+    request.change_mut().unwrap().stack_status = RequestStackStatus::WaitingForParent;
     assert_eq!(
         status(&request, Checks::Clear, Reviews::Pending),
         Status::WaitingForParent
@@ -215,7 +215,7 @@ fn clear_checks_cannot_authorize_a_child_before_containing_parent_landing() {
             RequestMergeabilityStatus::NeedsMainUpdate,
         ),
     ] {
-        request.stack_status = stack_status;
+        request.change_mut().unwrap().stack_status = stack_status;
         let gate = evaluate_merge_gate(MergeGateInput::RequestMerge {
             repository_lifecycle: RepoLifecycleState::Ready,
             subject: RequestMergeSubject::new(&request, &Default::default()),
@@ -237,12 +237,12 @@ fn containing_main_completion_requires_head_proof_and_defers_every_unlanded_pare
     use crate::requests::{RequestBase, RequestStackStatus};
     let mut child = open_request();
     child.view = crate::views::ViewId::private();
-    child.base = RequestBase::Request {
+    child.change_mut().unwrap().base = RequestBase::Request {
         request_id: "parent".into(),
         revision_id: "parent-revision".into(),
         head_oid: "parent-head".into(),
     };
-    child.stack_depth = 2;
+    child.change_mut().unwrap().stack_depth = 2;
     for status in [
         RequestStackStatus::WaitingForParent,
         RequestStackStatus::ParentExtended,
@@ -251,7 +251,7 @@ fn containing_main_completion_requires_head_proof_and_defers_every_unlanded_pare
         RequestStackStatus::AncestorBlocked,
         RequestStackStatus::IntegrationConflict,
     ] {
-        child.stack_status = status;
+        child.change_mut().unwrap().stack_status = status;
         assert_eq!(
             request_main_push_completion(&child, containing_main(false))
                 .unwrap_err()
@@ -263,7 +263,7 @@ fn containing_main_completion_requires_head_proof_and_defers_every_unlanded_pare
             RequestMainPushCompletion::DeferUntilParentLands
         );
     }
-    child.base = RequestBase::Main {
+    child.change_mut().unwrap().base = RequestBase::Main {
         review_base_oid: "main".into(),
     };
     for status in [
@@ -271,7 +271,7 @@ fn containing_main_completion_requires_head_proof_and_defers_every_unlanded_pare
         RequestStackStatus::IntegrationConflict,
         RequestStackStatus::NeedsMainUpdate,
     ] {
-        child.stack_status = status;
+        child.change_mut().unwrap().stack_status = status;
         assert_eq!(
             request_main_push_completion(&child, containing_main(true)).unwrap(),
             RequestMainPushCompletion::Complete

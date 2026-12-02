@@ -295,7 +295,7 @@ async fn authorized_request(
     let revision = store.latest_request_revision(&request.id).await?;
     if request.repo_id != claim.intent.repo_id
         || access.record.incarnation_id != claim.intent.repository_incarnation_id
-        || request.head_oid != claim.intent.head_oid
+        || request.head_oid() != Some(claim.intent.head_oid.as_str())
         || !revision.is_some_and(|revision| {
             revision.id == claim.intent.revision_id
                 && revision.new_head_oid == claim.intent.head_oid

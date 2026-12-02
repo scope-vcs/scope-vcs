@@ -20,20 +20,29 @@ pub(super) fn selected_for_push(
         Some(ExplicitBase::Revision(value)) => (None, Some(value)),
         None => (None, None),
     };
+    let change = change::request_change(request)?;
     let saved = stack::pending_context(repo, request)?;
     let retained = pending.map(|pending| pending.selected.clone()).or(saved);
     if let Some(selected) = retained {
         if selector.is_some() || revision.is_some() {
-            let parent_name = match &selected.base {
-                RequestBase::Request { request_id, .. } => Some(
-                    get_request(api, api_target(context, request_id))?
-                        .request
-                        .name,
-                ),
+            let parent = match &selected.base {
+                RequestBase::Request { request_id, .. } => {
+                    Some(get_request(api, api_target(context, request_id))?.request)
+                }
                 RequestBase::Main { .. } => None,
             };
-            if !stack::selector_matches(&selected.base, selector, revision, parent_name.as_deref())
-            {
+            let parent_names = parent
+                .iter()
+                .flat_map(|parent| {
+                    std::iter::once(parent.handle.as_str()).chain(
+                        parent
+                            .change
+                            .as_ref()
+                            .map(|change| change.branch_name.as_str()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if !stack::selector_matches(&selected.base, selector, revision, &parent_names) {
                 return Err(crate::error::CliError::conflict(
                     "the explicit base disagrees with the pending publication selection",
                 )
@@ -54,7 +63,7 @@ pub(super) fn selected_for_push(
                 parent_base_version: None,
             }));
         }
-        let RequestBase::Request { request_id, .. } = &request.base else {
+        let RequestBase::Request { request_id, .. } = &change.base else {
             return Err(crate::error::CliError::usage(
                 "--base-revision requires a request with a parent",
             )
@@ -78,6 +87,7 @@ pub(super) fn publish_selected(
     pending: Option<&restack::state::PendingRestack>,
 ) -> anyhow::Result<()> {
     let (branch, head) = branch_head;
+    let change = change::request_change(request)?;
     if let Some(selected) = selected {
         if stack::retry_pending_context(repo, api, context, request, head, selected)?
             || stack::accepted_base(api, context, request, head, &selected.base, None)?
@@ -86,8 +96,8 @@ pub(super) fn publish_selected(
         }
         if let Some(pending) = pending {
             let history = stack::current_revisions(api, context, &request.id)?;
-            if request.head_oid.as_str() != pending.expected_head
-                || request.base_version != pending.expected_base_version
+            if change.head_oid.as_str() != pending.expected_head
+                || change.base_version != pending.expected_base_version
                 || history.review_revision_id.as_deref() != pending.expected_revision.as_deref()
             {
                 return Err(restack::recovery(
@@ -100,7 +110,7 @@ pub(super) fn publish_selected(
         }
         stack::require_contains_pin(repo, &selected.base, head)?;
         restack::require_preserved_main(repo, request, &selected.base)?;
-        if head == request.head_oid.as_str() {
+        if head == change.head_oid.as_str() {
             stack::publish_context(repo, api, context, request, selected, head)?;
             let current = get_request(api, api_target(context, &request.id))?.request;
             if !stack::accepted_base(api, context, &current, head, &selected.base, None)? {
@@ -119,7 +129,7 @@ pub(super) fn publish_selected(
         let result = crate::git_repo::push_head_to_ref_with_bearer(
             &context.target.url_for_view(&request.view.clone().into()),
             head,
-            &format!("refs/heads/{}", request.name),
+            &format!("refs/heads/{}", change.branch_name),
             &expected_head,
             api.token,
             &stack::publication_headers(request, selected)?,
@@ -134,7 +144,10 @@ pub(super) fn publish_selected(
             head,
             &selected.base,
             Some(expected_version),
-        )? || current.head_oid.as_str() != head
+        )? || current
+            .change
+            .as_ref()
+            .is_none_or(|change| change.head_oid.as_str() != head)
         {
             let transport_error = match result {
                 Err(error) if crate::error::response(&error).code != ErrorCode::Internal => {
@@ -154,7 +167,7 @@ pub(super) fn publish_selected(
         }
         Ok(())
     } else {
-        stack::require_contains_pin(repo, &request.base, head)?;
+        stack::require_contains_pin(repo, &change.base, head)?;
         let expected_head = last_seen_request_head(repo, &context.target, request, branch, head)?;
         push_request_head(
             &context.target,
@@ -163,7 +176,7 @@ pub(super) fn publish_selected(
             head,
             &expected_head,
             &request.id,
-            &request.name,
+            &change.branch_name,
         )
     }
 }

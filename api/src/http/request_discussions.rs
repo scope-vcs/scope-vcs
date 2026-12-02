@@ -432,7 +432,7 @@ pub(crate) async fn activity(
     if !policy.change_visible {
         events = events
             .into_iter()
-            .filter_map(|event| event.with_change_hidden(&request.main_ancestor_oid))
+            .filter_map(|event| event.with_change_hidden(request.main_ancestor_oid()))
             .collect();
     }
     let users = state

@@ -1,7 +1,7 @@
 use super::{
     OpenRequestFromAskFacts, OpenRequestFromAskInput, Request, RequestActor, RequestActorRole,
-    RequestAsk, RequestViewer, StartRequestFacts, StartRequestInput, SubmitRequestInput,
-    open_request_from_ask, start_request, submit_request,
+    RequestAsk, RequestAskOrigin, RequestViewer, StartRequestFacts, StartRequestInput,
+    SubmitRequestInput, open_request_from_ask, start_request, submit_request,
 };
 use crate::repository::access::{RepositoryAccess, RepositoryActor};
 use crate::views::{ViewDefinition, ViewId, ViewIncludes, ViewReaders, Views};
@@ -119,8 +119,8 @@ pub(crate) fn pushed_draft(author_role: RequestActorRole) -> Request {
     )
     .unwrap()
     .request;
-    request.head_oid = "head".to_string();
-    request.pushed_at_unix = Some(1);
+    request.change_mut().unwrap().head_oid = "head".to_string();
+    request.change_mut().unwrap().pushed_at_unix = Some(1);
     request.updated_at_unix = 11;
     request
 }
@@ -143,14 +143,16 @@ pub(crate) fn asked_request() -> Request {
             repo_id: "owner/repo".to_string(),
             title: "Login times out after 30 seconds".to_string(),
             ask: RequestAsk {
-                github_account_id: 7,
-                github_issue_number: 142,
-                source_url: "https://github.com/owner/repo/issues/142".to_string(),
+                number: 12,
+                origin: RequestAskOrigin::GitHubIssue {
+                    github_account_id: 7,
+                    github_issue_number: 142,
+                    source_url: "https://github.com/owner/repo/issues/142".to_string(),
+                },
                 text_markdown: "Sign-in gives up before the server answers.".to_string(),
                 asked_at_unix: 3,
             },
             view: ViewId::public(),
-            main_oid: "base".to_string(),
             event_id: "event_started".to_string(),
             now_unix: 10,
         },

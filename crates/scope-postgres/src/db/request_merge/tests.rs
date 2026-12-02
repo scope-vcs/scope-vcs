@@ -22,7 +22,7 @@ use scope_domain::{
     },
     requests::{
         GITHUB_CHECK_MERGE_FRESHNESS_SECS, RecordRequestRevisionInput, RequestCheckEvaluation,
-        RequestRevisionGitFacts, RequestState,
+        RequestCloseReason, RequestRevisionGitFacts, RequestState,
     },
     reviewed_updates::content::{
         ReviewedContentChange, ReviewedUpdateInput, apply_reviewed_update_to_repo,
@@ -75,6 +75,7 @@ async fn locked_merge_allows_owner_and_persists_content_and_request_once() {
     let store = merge_store().await;
     let prepared = merge_preparation(&store).await;
     seed_terminal_effects(&store).await;
+    resolved_asks(&store).await;
 
     let mutation = store
         .requests()
@@ -93,6 +94,76 @@ async fn locked_merge_allows_owner_and_persists_content_and_request_once() {
     assert_eq!(repo.git_head.unwrap().head_oid, MERGED_HEAD);
     assert_eq!(repo.graph.commits.len(), 2);
     assert_terminal_effects(&store, "event_merged_user_owner").await;
+    let fulfilled = store
+        .requests()
+        .request_by_id("req_resolved")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fulfilled.state(), RequestState::Closed);
+    assert_eq!(
+        fulfilled.close_reason(),
+        Some(RequestCloseReason::Completed)
+    );
+    assert_eq!(fulfilled.close_named_request_id(), Some("req_1"));
+    assert_eq!(fulfilled.closed_by_user_id(), Some("user_owner"));
+    let worked = store
+        .requests()
+        .request_by_id("req_worked")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(worked.state(), RequestState::Asked);
+}
+
+async fn resolved_asks(store: &super::super::MetadataStore) {
+    for (id, issue) in [("req_resolved", 401), ("req_worked", 402)] {
+        store
+            .requests()
+            .open_request_from_ask(crate::db::OpenRequestFromAskCommand {
+                input: scope_domain::requests::OpenRequestFromAskInput {
+                    id: id.to_string(),
+                    repo_id: "owner/repo".to_string(),
+                    title: format!("Ask {issue}"),
+                    ask: scope_domain::requests::RequestAsk {
+                        number: 0,
+                        origin: scope_domain::requests::RequestAskOrigin::GitHubIssue {
+                            github_account_id: 7,
+                            github_issue_number: issue,
+                            source_url: format!("https://github.com/owner/repo/issues/{issue}"),
+                        },
+                        text_markdown: String::new(),
+                        asked_at_unix: 1,
+                    },
+                    view: scope_domain::views::ViewId::public(),
+                    event_id: format!("event_{id}"),
+                    now_unix: 2,
+                },
+                asker: scope_domain::github::account::GitHubAccount::new(
+                    7,
+                    "tomasz-k",
+                    scope_domain::github::account::GitHubAccountType::User,
+                    None,
+                )
+                .unwrap(),
+            })
+            .await
+            .unwrap();
+    }
+    store
+        .admin()
+        .execute_for_tests(
+            "INSERT INTO scope_request_links (resolving_request_id, resolved_request_id, created_at_unix)
+                VALUES ('req_1', 'req_resolved', 2), ('req_1', 'req_worked', 2);
+             UPDATE scope_requests
+                SET name = 'worked-ask', head_oid = repeat('a', 40),
+                    main_ancestor_oid = repeat('a', 40), review_base_oid = repeat('a', 40),
+                    base_kind = 'Main', base_version = 1, stack_status = 'main',
+                    stack_depth = 1, author_user_id = 'user_owner', author_role = 'Owner'
+              WHERE id = 'req_worked'",
+        )
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -110,7 +181,7 @@ async fn a_native_merge_by_a_member_without_push_access_lands_a_waiting_github_m
         .await
         .unwrap();
     let mut waiting = submitted_full_view_request(&store, "req_waiting").await;
-    waiting.head_oid = oid('e');
+    waiting.change_mut().unwrap().head_oid = oid('e');
     crate::db::request_rows::save_request_row(store.db.as_ref(), &waiting)
         .await
         .unwrap();
@@ -365,10 +436,11 @@ async fn merge_store_with_github(github: bool) -> super::super::MetadataStore {
     store
         .requests()
         .mutate_request_for_tests("req_1", |request| {
-            request.base = scope_domain::requests::RequestBase::Main {
+            let change = request.change.as_mut().unwrap();
+            change.base = scope_domain::requests::RequestBase::Main {
                 review_base_oid: public_main.clone(),
             };
-            request.main_ancestor_oid = public_main;
+            change.main_ancestor_oid = public_main;
             request.lifecycle = scope_domain::requests::RequestLifecycle {
                 submitted_at_unix: Some(4),
                 ..request.lifecycle.clone()
@@ -561,9 +633,9 @@ async fn merge_command(
                 .requests()
                 .request_merge_evidence(
                     &request.id,
-                    &request.head_oid,
-                    request.base_version,
-                    request.base.review_base_oid(),
+                    &request.change().unwrap().head_oid,
+                    request.change().unwrap().base_version,
+                    request.change().unwrap().base.review_base_oid(),
                 )
                 .await
                 .unwrap()

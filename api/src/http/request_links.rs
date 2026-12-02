@@ -66,7 +66,7 @@ pub(crate) async fn response(
     let heads = links
         .shown()
         .filter_map(VisibleLinkedRequest::readable_change)
-        .map(Into::into)
+        .filter_map(crate::use_cases::request_checks::GatedHead::of_request)
         .collect::<Vec<_>>();
     let repo_id = &snapshot.repository.record.id;
     let views = &snapshot.repository.views;
@@ -87,7 +87,7 @@ pub(crate) async fn response(
         );
         Ok::<_, ApiError>(LinkedRequestResponse {
             id: request.id.clone(),
-            name: request.name.clone(),
+            handle: request.handle(),
             title: request.title.clone(),
             author: super::responses::recorded_actor_response(
                 request.author_user_id.as_deref(),

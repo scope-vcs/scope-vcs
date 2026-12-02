@@ -173,7 +173,7 @@ pub(super) async fn ancestry<C: ConnectionTrait>(
         let request = request_by_id(conn, &id)
             .await?
             .ok_or_else(|| PostgresError::conflict("request parent is unavailable"))?;
-        next = match &request.base {
+        next = match &request.change()?.base {
             RequestBase::Main { .. } => None,
             RequestBase::Request { request_id, .. } => Some(request_id.clone()),
         };
@@ -203,9 +203,9 @@ pub(super) async fn refresh_children(
         let fact = by_id.get(child.id.as_str()).ok_or_else(|| {
             PostgresError::conflict("request children changed during preparation")
         })?;
-        if fact.parent_head_oid != parent.head_oid
-            || fact.head_oid != child.head_oid
-            || fact.base_version != child.base_version
+        if fact.parent_head_oid != parent.change()?.head_oid
+            || fact.head_oid != child.change()?.head_oid
+            || fact.base_version != child.change()?.base_version
         {
             return Err(PostgresError::conflict(
                 "request child changed during preparation",
@@ -224,15 +224,15 @@ pub(super) async fn refresh_children(
             Some(&parent),
             RequestParentGitFacts {
                 parent_contains_pin: contains_pin,
-                ancestor_blocked: parent.stack_status.requires_restack(),
-                integration_conflict: child.stack_status
+                ancestor_blocked: parent.change()?.stack_status.requires_restack(),
+                integration_conflict: child.change()?.stack_status
                     == scope_domain::requests::RequestStackStatus::IntegrationConflict,
             },
             now_unix,
         )?;
         let updated = persist_refresh(tx, mutation, now_unix).await?;
         for descendant in children(tx, &updated.id).await? {
-            let contains = descendant.stack_status
+            let contains = descendant.change()?.stack_status
                 != scope_domain::requests::RequestStackStatus::ParentRewritten;
             pending.push((descendant, updated.clone(), contains));
         }
@@ -282,7 +282,7 @@ pub(super) async fn close_children(
         .await?
         .into_iter()
         .map(|child| descendant_facts(parent, child, true))
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, PostgresError>>()?;
     refresh_children(tx, parent, &facts, now_unix).await
 }
 
@@ -295,11 +295,11 @@ async fn refresh_descendants(
         .await?
         .into_iter()
         .map(|child| {
-            let parent_contains_pin =
-                child.stack_status != scope_domain::requests::RequestStackStatus::ParentRewritten;
+            let parent_contains_pin = child.change()?.stack_status
+                != scope_domain::requests::RequestStackStatus::ParentRewritten;
             descendant_facts(parent, child, parent_contains_pin)
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, PostgresError>>()?;
     refresh_children(tx, parent, &facts, now_unix).await
 }
 
@@ -307,18 +307,19 @@ fn descendant_facts(
     parent: &Request,
     child: Request,
     parent_contains_pin: bool,
-) -> RequestStackChildFacts {
-    RequestStackChildFacts {
-        parent_head_oid: parent.head_oid.clone(),
+) -> Result<RequestStackChildFacts, PostgresError> {
+    let change = child.change()?;
+    Ok(RequestStackChildFacts {
+        parent_head_oid: parent.change()?.head_oid.clone(),
+        head_oid: change.head_oid.clone(),
+        base_version: change.base_version,
         request_id: child.id,
-        head_oid: child.head_oid,
-        base_version: child.base_version,
         parent_contains_pin,
         main_contains_pin: false,
         contained_main_oid: None,
         accepted_view_main_oid: None,
         contained_main_descends_from_ancestor: false,
-    }
+    })
 }
 
 const GRAPH_LOCK_ATTEMPTS: usize = 8;
@@ -355,11 +356,14 @@ async fn graph_ids<C: ConnectionTrait>(
     request: &Request,
     selected_base: Option<&RequestBase>,
 ) -> Result<BTreeSet<String>, PostgresError> {
-    let mut ids = ancestry(conn, &request.base)
-        .await?
-        .into_iter()
-        .map(|parent| parent.id)
-        .collect::<BTreeSet<_>>();
+    let mut ids = match &request.change {
+        Some(change) => ancestry(conn, &change.base)
+            .await?
+            .into_iter()
+            .map(|parent| parent.id)
+            .collect::<BTreeSet<_>>(),
+        None => BTreeSet::new(),
+    };
     let mut pending = vec![request.id.clone()];
     while let Some(id) = pending.pop() {
         if !ids.insert(id.clone()) {
@@ -417,7 +421,9 @@ pub(super) async fn retarget_child(
     fact: &RequestStackChildFacts,
     now_unix: u64,
 ) -> Result<Request, PostgresError> {
-    if fact.head_oid != child.head_oid || fact.base_version != child.base_version {
+    if fact.head_oid != child.change()?.head_oid
+        || fact.base_version != child.change()?.base_version
+    {
         return Err(PostgresError::conflict(
             "request child changed during preparation",
         ));
@@ -470,7 +476,11 @@ pub(super) async fn retarget_child(
             tx,
             scope_domain::requests::RequestStackRefreshMutation {
                 effects: scope_domain::requests::RequestStackRefreshEffects {
-                    stop_auto_merge: mutation.request.stack_status.auto_merge_stop_reason(),
+                    stop_auto_merge: mutation
+                        .request
+                        .change()?
+                        .stack_status
+                        .auto_merge_stop_reason(),
                     reactivate_attention: true,
                 },
                 request: mutation.request,
@@ -483,7 +493,7 @@ pub(super) async fn retarget_child(
     if mutation.effects.rebind_check_context {
         tx.execute_raw(sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres,
             "UPDATE scope_request_check_evaluations SET base_version = $2 WHERE id = (SELECT current_check_evaluation_id FROM scope_requests WHERE id = $1)",
-            [request.id.clone().into(), super::integer_columns::u64_to_i64(request.base_version, "request base version")?.into()])).await.map_err(PostgresError::internal)?;
+            [request.id.clone().into(), super::integer_columns::u64_to_i64(request.change()?.base_version, "request base version")?.into()])).await.map_err(PostgresError::internal)?;
     }
     tx.execute_raw(sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres,
         "UPDATE scope_request_auto_merge_intents SET next_attempt_at_unix = $2 WHERE request_id = $1 AND status = 'Active'",

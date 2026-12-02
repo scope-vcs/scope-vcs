@@ -16,26 +16,29 @@ impl RequestCheckContext {
         request: &Request,
         revision: &RequestRevision,
     ) -> Result<Self, DomainError> {
+        let change = request.change()?;
         if revision.request_id != request.id
-            || revision.new_head_oid != request.head_oid
-            || revision.base.review_base_oid() != request.base.review_base_oid()
+            || revision.new_head_oid != change.head_oid
+            || revision.base.review_base_oid() != change.base.review_base_oid()
         {
             return Err(DomainError::conflict("request changed while evaluating CI"));
         }
         Self::new(
             &request.id,
             &revision.id,
-            &request.head_oid,
-            request.base_version,
-            request.base.review_base_oid(),
+            &change.head_oid,
+            change.base_version,
+            change.base.review_base_oid(),
         )
     }
 
     pub fn matches_request(&self, request: &Request) -> bool {
         self.request_id == request.id
-            && self.head_oid == request.head_oid
-            && self.base_version == request.base_version
-            && self.review_base_oid == request.base.review_base_oid()
+            && request.change.as_ref().is_some_and(|change| {
+                self.head_oid == change.head_oid
+                    && self.base_version == change.base_version
+                    && self.review_base_oid == change.base.review_base_oid()
+            })
     }
 
     pub fn new(

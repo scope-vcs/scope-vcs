@@ -49,7 +49,7 @@ pub(crate) async fn authorize(
         &Viewer::resolve(&state, &headers).await?,
         &owner,
         &repo_name,
-        &request_id,
+        &request.id,
     )
     .await?;
     snapshot_response(&snapshot, super::request_state::viewer(&snapshot)).map(Json)
@@ -69,7 +69,7 @@ pub(crate) async fn cancel(
         &Viewer::resolve(&state, &headers).await?,
         &owner,
         &repo_name,
-        &request_id,
+        &request.id,
     )
     .await?;
     snapshot_response(&snapshot, super::request_state::viewer(&snapshot)).map(Json)
@@ -144,7 +144,7 @@ pub(crate) fn snapshot_response(
             .revision
             .as_ref()
             .map(|revision| revision.id.clone()),
-        head_oid: git_oid_response(snapshot.request.head_oid.clone())?,
+        head_oid: super::responses::optional_git_oid_response(snapshot.request.head_oid())?,
         intent,
         waiting_reason,
         can_enable,

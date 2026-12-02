@@ -100,7 +100,7 @@ async fn open_revision_stays_open_and_publishes_refresh() {
 
     let after = stored_request(&state, REQUEST_ID).await;
     assert_eq!(after.state(), RequestState::Open);
-    assert_eq!(after.head_oid, git_head_oid(&source));
+    assert_eq!(after.change().unwrap().head_oid, git_head_oid(&source));
     assert_eq!(request_event_count(&state).await, before_event_count + 1);
     let request_events = state
         .metadata

@@ -1,8 +1,9 @@
 use super::{
     Request, RequestActor, RequestBase, RequestEvent, RequestEventKind, RequestEventPayload,
     RequestParentGitFacts, RequestStackStatus, RequestState, RequestTimelineMutation,
-    advance_request_activity, ensure_event_id_available, ensure_request_matches,
-    lifecycle::ensure_below_public_working_request_limit, refresh_request_stack, validate_required,
+    advance_request_activity, ask::ensure_below_public_open_ask_limit, ensure_event_id_available,
+    ensure_request_matches, lifecycle::ensure_below_public_working_request_limit,
+    refresh_request_stack, validate_required,
 };
 use crate::error::DomainError;
 
@@ -10,8 +11,9 @@ use crate::error::DomainError;
 pub struct ReopenRequestFacts {
     pub event_id_exists: bool,
     pub public_working_request_count: usize,
-    pub expected_head_oid: String,
-    pub expected_base_version: u64,
+    pub public_open_ask_count: usize,
+    pub expected_head_oid: Option<String>,
+    pub expected_base_version: Option<u64>,
     pub head_readable: bool,
     pub parent_pin: Option<ReopenParentPin>,
 }
@@ -49,8 +51,9 @@ pub fn reopen_request(
     }
     let actor_is_maintainer = actor.access.is_maintainer();
     ensure_request_reopen_allowed(&request, &input.actor_user_id, actor_is_maintainer)?;
-    if request.head_oid != facts.expected_head_oid
-        || request.base_version != facts.expected_base_version
+    let change = request.change.as_ref();
+    if change.map(|change| change.head_oid.as_str()) != facts.expected_head_oid.as_deref()
+        || change.map(|change| change.base_version) != facts.expected_base_version
     {
         return Err(DomainError::conflict(
             "request changed while reopening; retry",
@@ -58,7 +61,11 @@ pub fn reopen_request(
     }
     ensure_event_id_available(facts.event_id_exists)?;
     if !actor_is_maintainer {
-        ensure_below_public_working_request_limit(facts.public_working_request_count)?;
+        if request.change.is_some() {
+            ensure_below_public_working_request_limit(facts.public_working_request_count)?;
+        } else {
+            ensure_below_public_open_ask_limit(facts.public_open_ask_count)?;
+        }
     }
     if !facts.head_readable {
         return Err(DomainError::conflict(UNREADABLE_REOPEN_HEAD_MESSAGE));
@@ -78,7 +85,7 @@ pub fn reopen_request(
         kind: RequestEventKind::Reopened,
         position,
         payload: RequestEventPayload::Reopened {
-            head_oid: request.head_oid.clone(),
+            head_oid: request.head_oid().map(str::to_string),
         },
         created_at_unix: input.now_unix,
     };
@@ -91,26 +98,33 @@ fn restack_on_parent(
     parent_pin: Option<ReopenParentPin>,
     now_unix: u64,
 ) -> Result<Request, DomainError> {
-    if matches!(request.base, RequestBase::Main { .. }) {
+    if request
+        .change
+        .as_ref()
+        .is_none_or(|change| matches!(change.base, RequestBase::Main { .. }))
+    {
         return Ok(request);
     }
     let parent = parent.ok_or_else(|| DomainError::conflict("request parent is unavailable"))?;
     let parent_contains_pin = match parent_pin {
         _ if parent.state() == RequestState::Closed => true,
-        Some(pin) if pin.parent_head_oid == parent.head_oid => pin.parent_contains_pin,
+        Some(pin) if Some(pin.parent_head_oid.as_str()) == parent.head_oid() => {
+            pin.parent_contains_pin
+        }
         _ => {
             return Err(DomainError::conflict(
                 "request parent changed while reopening; retry",
             ));
         }
     };
-    let integration_conflict = request.stack_status == RequestStackStatus::IntegrationConflict;
+    let integration_conflict =
+        request.change()?.stack_status == RequestStackStatus::IntegrationConflict;
     Ok(refresh_request_stack(
         request,
         Some(parent),
         RequestParentGitFacts {
             parent_contains_pin,
-            ancestor_blocked: parent.stack_status.requires_restack(),
+            ancestor_blocked: parent.change()?.stack_status.requires_restack(),
             integration_conflict,
         },
         now_unix,
@@ -123,7 +137,11 @@ pub fn reopened_onto_landed_parent<'a>(
     parent: Option<&'a Request>,
 ) -> Option<&'a Request> {
     parent.filter(|parent| {
-        request.base.parent_request_id() == Some(parent.id.as_str())
+        request
+            .change
+            .as_ref()
+            .and_then(|change| change.base.parent_request_id())
+            == Some(parent.id.as_str())
             && parent.state() == RequestState::Merged
     })
 }
@@ -133,15 +151,19 @@ pub fn ensure_request_reopen_allowed(
     actor_user_id: &str,
     actor_is_maintainer: bool,
 ) -> Result<(), DomainError> {
-    let actor_is_author = request.is_author(actor_user_id);
+    let actor_is_author = request.is_author(actor_user_id)
+        || request
+            .ask
+            .as_ref()
+            .is_some_and(|ask| ask.is_asked_by(actor_user_id));
     if !actor_is_author && !actor_is_maintainer {
         return Err(DomainError::forbidden(
-            "request author or repo maintainer required",
+            "request author, asker, or repo maintainer required",
         ));
     }
     match request.state() {
         RequestState::Merged => Err(DomainError::conflict("a merged request stays merged")),
-        RequestState::Draft | RequestState::Open => {
+        RequestState::Asked | RequestState::Draft | RequestState::Open => {
             Err(DomainError::conflict("request is not closed"))
         }
         RequestState::Closed

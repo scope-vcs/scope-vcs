@@ -113,9 +113,10 @@ pub(super) async fn complete_view_main_push(
     else {
         return Ok(ViewMainPushOutcome::AlreadyOpen);
     };
+    let branch_name = request.change()?.branch_name.clone();
     let update = RequestRefUpdate {
-        request_ref: canonical_request_ref(&request.name),
-        request_name: request.name.clone(),
+        request_ref: canonical_request_ref(&branch_name),
+        request_name: branch_name.clone(),
         old_head_oid: None,
         new_head_oid: head_oid.clone(),
     };
@@ -152,7 +153,7 @@ pub(super) async fn complete_view_main_push(
                 pusher_user_id: push.author_id.clone(),
                 pusher_handle,
                 validated_view: push.view.clone(),
-                name: request.name.clone(),
+                name: branch_name,
                 main_ancestor_oid: view_main_oid,
                 head_oid,
 

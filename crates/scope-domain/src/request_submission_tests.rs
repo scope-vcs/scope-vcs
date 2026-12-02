@@ -70,6 +70,6 @@ fn only_an_open_request_with_its_own_commits_lands_with_main() {
     assert!(!lands_with_main(&pushed_draft(RequestActorRole::Member)));
 
     let mut empty = open;
-    empty.head_oid = empty.main_ancestor_oid.clone();
+    empty.change_mut().unwrap().head_oid = empty.change().unwrap().main_ancestor_oid.clone();
     assert!(!lands_with_main(&empty));
 }

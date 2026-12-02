@@ -1,4 +1,5 @@
 use super::*;
+use crate::requests::{PUBLIC_OPEN_ASK_LIMIT, RequestBase, RequestStackStatus};
 use crate::{
     error::DomainErrorKind,
     repository::{
@@ -75,7 +76,7 @@ fn in_review_queue(request: &Request, viewer_user_id: &str) -> bool {
 #[test]
 fn an_ask_makes_a_request_visible_and_discussable_without_submitting_it() {
     let request = asked_request();
-    assert_eq!(request.state(), RequestState::Draft);
+    assert_eq!(request.state(), RequestState::Asked);
     for (viewer_access, user_id) in [
         (RepositoryAccess::public(), None),
         (RepositoryAccess::public(), Some("visitor")),
@@ -173,25 +174,25 @@ fn a_hidden_change_shows_neither_its_place_in_a_stack_nor_the_events_that_descri
         revision_id: "parent-revision".to_string(),
         head_oid: "parent-head".to_string(),
     };
-    stacked.base = parent.clone();
-    stacked.base_version = 3;
-    stacked.stack_status = RequestStackStatus::WaitingForParent;
-    stacked.stack_depth = 2;
+    stacked.change_mut().unwrap().base = parent.clone();
+    stacked.change_mut().unwrap().base_version = 3;
+    stacked.change_mut().unwrap().stack_status = RequestStackStatus::WaitingForParent;
+    stacked.change_mut().unwrap().stack_depth = 2;
     stacked.validate_facts().unwrap();
 
     let hidden = stacked.with_change_hidden();
     assert_eq!(
-        hidden.base,
+        hidden.change().unwrap().base,
         RequestBase::Main {
             review_base_oid: "main-now".to_string()
         }
     );
     assert_eq!(
         (
-            hidden.head_oid.as_str(),
-            hidden.base_version,
-            hidden.stack_status,
-            hidden.stack_depth
+            hidden.change().unwrap().head_oid.as_str(),
+            hidden.change().unwrap().base_version,
+            hidden.change().unwrap().stack_status,
+            hidden.change().unwrap().stack_depth
         ),
         ("main-now", 1, RequestStackStatus::Main, 1)
     );
@@ -219,15 +220,15 @@ fn a_hidden_change_shows_neither_its_place_in_a_stack_nor_the_events_that_descri
             main_oid: "newer-main".to_string(),
         },
     ] {
-        assert_eq!(event(payload).with_change_hidden("main-now"), None);
+        assert_eq!(event(payload).with_change_hidden(Some("main-now")), None);
     }
     for (payload, shown) in [
         (
             RequestEventPayload::Closed {
-                head_oid: "head".to_string(),
+                head_oid: Some("head".to_string()),
             },
             RequestEventPayload::Closed {
-                head_oid: "main-now".to_string(),
+                head_oid: Some("main-now".to_string()),
             },
         ),
         (
@@ -237,7 +238,7 @@ fn a_hidden_change_shows_neither_its_place_in_a_stack_nor_the_events_that_descri
     ] {
         assert_eq!(
             event(payload)
-                .with_change_hidden("main-now")
+                .with_change_hidden(Some("main-now"))
                 .unwrap()
                 .payload,
             shown
@@ -283,10 +284,10 @@ fn a_change_left_without_its_worker_is_discarded_and_the_request_can_be_taken_ag
     let discarded = discard(drafted.clone()).unwrap();
     let request = discarded.request;
     assert_eq!(request.branch_name(), None);
-    assert_eq!(request.name, "gh-142");
+    assert_eq!(request.change, None);
+    assert_eq!(request.handle(), "r-12");
     assert_eq!(request.author_user_id, None);
-    assert_eq!(request.pushed_at_unix, None);
-    assert_eq!(request.head_oid, request.main_ancestor_oid);
+    assert_eq!(request.state(), RequestState::Asked);
     assert!(request.awaits_change());
     assert_eq!(discarded.event.kind, RequestEventKind::WorkReleased);
     assert_eq!(discarded.event.actor_user_id, None);
@@ -319,7 +320,13 @@ fn an_ask_links_only_to_an_https_source() {
         ("github.com/owner/repo/issues/142", false),
     ] {
         let mut request = asked_request();
-        request.ask.as_mut().unwrap().source_url = source_url.to_string();
+        let RequestAskOrigin::GitHubIssue {
+            source_url: url, ..
+        } = &mut request.ask.as_mut().unwrap().origin
+        else {
+            unreachable!("the fixture ask comes from a GitHub issue")
+        };
+        *url = source_url.to_string();
         assert_eq!(request.validate_facts().is_ok(), accepted, "{source_url}");
     }
 }
@@ -343,10 +350,7 @@ fn a_request_with_no_change_reads_no_change_yet_and_has_no_git_branch() {
 
     let request = asked_request();
     assert_eq!(status(&request), RequestMergeabilityStatus::NoChangeYet);
-    assert_eq!(
-        request.stack_status_at(&moved_main),
-        RequestStackStatus::Main
-    );
+    assert_eq!(request.stack_status_at(&moved_main), None);
     assert_eq!(request.branch_name(), None);
     let permissions = request_policy(&request, viewer.clone(), actor_views()).permissions;
     assert!(!permissions.can_read_change);
@@ -363,8 +367,9 @@ fn a_request_with_no_change_reads_no_change_yet_and_has_no_git_branch() {
     assert_eq!(status(&started_with_code), RequestMergeabilityStatus::Draft);
     assert_eq!(
         started_with_code.stack_status_at(&moved_main),
-        RequestStackStatus::NeedsMainUpdate
+        Some(RequestStackStatus::NeedsMainUpdate)
     );
+
     assert_eq!(started_with_code.branch_name(), Some("fix-parser"));
 }
 
@@ -379,7 +384,7 @@ fn maintainers_take_and_release_work_and_each_step_is_recorded() {
     let taken = start_request_work(request, acting(&priya), false, work("priya")).unwrap();
     assert_eq!(taken.request.author_user_id.as_deref(), Some("priya"));
     assert_eq!(taken.request.author_role, RequestActorRole::Member);
-    assert_eq!(taken.request.state(), RequestState::Draft);
+    assert_eq!(taken.request.state(), RequestState::Asked);
     assert_eq!(taken.event.kind, RequestEventKind::WorkStarted);
     assert_eq!(taken.event.actor_user_id.as_deref(), Some("priya"));
     assert!(
@@ -445,10 +450,14 @@ fn attaching_a_change_names_the_branch_and_makes_the_caller_its_author() {
     let with_branch = attached.request;
     assert_eq!(with_branch.branch_name(), Some("login-timeout"));
     assert_eq!(with_branch.author_user_id.as_deref(), Some("priya"));
-    assert_eq!(with_branch.base.review_base_oid(), "main-now");
-    assert_eq!(with_branch.main_ancestor_oid, "main-now");
-    assert_eq!(with_branch.head_oid, "main-now");
-    assert_eq!(with_branch.base_version, 2);
+    assert_eq!(
+        with_branch.change().unwrap().base.review_base_oid(),
+        "main-now"
+    );
+    assert_eq!(with_branch.change().unwrap().main_ancestor_oid, "main-now");
+    assert_eq!(with_branch.change().unwrap().head_oid, "main-now");
+    assert_eq!(with_branch.change().unwrap().base_version, 1);
+    assert_eq!(with_branch.state(), RequestState::Asked);
     assert_eq!(
         attached.event.payload,
         RequestEventPayload::ChangeAttached {
@@ -466,6 +475,14 @@ fn attaching_a_change_names_the_branch_and_makes_the_caller_its_author() {
             acting(&priya),
             AttachRequestChangeFacts::default(),
             attach("priya", "gh-9"),
+            DomainErrorKind::InvalidInput,
+            "request name is reserved",
+        ),
+        (
+            request.clone(),
+            acting(&priya),
+            AttachRequestChangeFacts::default(),
+            attach("priya", "r-9"),
             DomainErrorKind::InvalidInput,
             "request name is reserved",
         ),
@@ -620,24 +637,137 @@ fn closing_an_asked_request_keeps_it_and_records_the_reason() {
 }
 
 #[test]
-fn handles_name_github_issues_and_suggested_names_are_valid_branch_names() {
+fn handles_name_asks_and_github_issues_and_suggested_names_are_valid_branch_names() {
     for (value, expected) in [
+        ("r-12", RequestReference::AskNumber(12)),
+        ("r-012", RequestReference::Id("r-012".to_string())),
+        ("r-", RequestReference::Id("r-".to_string())),
         ("gh-142", RequestReference::GitHubIssue(142)),
         ("gh-0142", RequestReference::Id("gh-0142".to_string())),
+        ("gh-1x", RequestReference::Id("gh-1x".to_string())),
         ("req_abc", RequestReference::Id("req_abc".to_string())),
     ] {
         assert_eq!(RequestReference::parse(value), expected);
     }
     let ask = asked_request().ask.unwrap();
-    assert_eq!(ask.handle(), "gh-142");
+    assert_eq!(ask.handle(), "r-12");
     for (title, expected) in [
         (
             "Login times out after 30 seconds on slow connections",
             "login-times-out-after-30-seconds",
         ),
-        ("main", "change-142"),
-        ("登录超时", "change-142"),
+        ("main", "change-12"),
+        ("登录超时", "change-12"),
     ] {
         assert_eq!(ask.suggested_branch_name(title), expected);
     }
+}
+
+#[test]
+fn readers_of_a_view_ask_in_it_and_public_askers_keep_few_asks_open() {
+    let views = crate::requests::fixtures::views_with_agent();
+    let ask = |asker_role, asker_view: ViewId, view: ViewId| OpenNativeAskInput {
+        id: "request_1".to_string(),
+        repo_id: "owner/repo".to_string(),
+        number: 7,
+        asker_user_id: "visitor".to_string(),
+        asker_role,
+        asker_view,
+        title: "Export reports as CSV".to_string(),
+        text_markdown: "Finance needs a spreadsheet.".to_string(),
+        view,
+        event_id: "event_started".to_string(),
+        now_unix: 10,
+    };
+    let agent = crate::requests::fixtures::agent();
+    for (role, asker_view, view, accepted) in [
+        (
+            RequestActorRole::Public,
+            ViewId::public(),
+            ViewId::public(),
+            true,
+        ),
+        (
+            RequestActorRole::Public,
+            ViewId::public(),
+            ViewId::private(),
+            false,
+        ),
+        (RequestActorRole::Member, agent.clone(), agent.clone(), true),
+        (
+            RequestActorRole::Member,
+            agent.clone(),
+            ViewId::private(),
+            false,
+        ),
+        (
+            RequestActorRole::Owner,
+            ViewId::private(),
+            agent.clone(),
+            true,
+        ),
+    ] {
+        let opened = open_native_ask_request(
+            OpenNativeAskFacts::default(),
+            ask(role, asker_view, view.clone()),
+            &views,
+        );
+        assert_eq!(opened.is_ok(), accepted, "{role:?} {view}");
+    }
+
+    let at_limit = OpenNativeAskFacts {
+        asker_open_ask_count: PUBLIC_OPEN_ASK_LIMIT,
+        ..OpenNativeAskFacts::default()
+    };
+    let error = open_native_ask_request(
+        at_limit,
+        ask(RequestActorRole::Public, ViewId::public(), ViewId::public()),
+        &views,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, DomainErrorKind::Conflict);
+    assert!(
+        open_native_ask_request(
+            at_limit,
+            ask(RequestActorRole::Member, agent.clone(), agent),
+            &views
+        )
+        .is_ok()
+    );
+
+    let opened = open_native_ask_request(
+        OpenNativeAskFacts::default(),
+        ask(RequestActorRole::Public, ViewId::public(), ViewId::public()),
+        &views,
+    )
+    .unwrap();
+    let request = opened.request;
+    assert_eq!(request.state(), RequestState::Asked);
+    assert_eq!(request.change, None);
+    assert_eq!(request.author_user_id, None);
+    assert_eq!(request.handle(), "r-7");
+    assert_eq!(opened.event.actor_user_id.as_deref(), Some("visitor"));
+    let close = |actor: &str| {
+        close_request(
+            request.clone(),
+            Vec::new(),
+            Vec::new(),
+            CloseRequestInput {
+                request_id: "request_1".to_string(),
+                actor_user_id: actor.to_string(),
+                actor_is_maintainer: false,
+                reason: Some(RequestCloseAs::NotPlanned),
+                event_id: "event_closed".to_string(),
+                now_unix: 30,
+            },
+        )
+    };
+    assert!(matches!(
+        close("visitor").unwrap(),
+        CloseRequestMutation::Closed { .. }
+    ));
+    assert_eq!(
+        close("stranger").unwrap_err().kind,
+        DomainErrorKind::Forbidden
+    );
 }

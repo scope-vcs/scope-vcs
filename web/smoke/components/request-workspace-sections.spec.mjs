@@ -57,6 +57,9 @@ test('sidebar sections keep open requests in their group and align labels with t
     done: queuePage([row('merged', 'done', 'done', 'Merged')]),
   })
   await sidebar.getByText('You’re caught up.').waitFor()
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter((animation) => animation instanceof CSSTransition)
+    .map((animation) => animation.finished.catch(() => {}))))
   for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
     await page.setViewportSize(viewport)
     if (viewport.width <= 700) {

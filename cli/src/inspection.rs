@@ -474,7 +474,7 @@ fn status_lines(report: &Report) -> Vec<String> {
     if let Some(request) = &report.request {
         lines.push(format!(
             "Request: {} · {:?} · {}",
-            request.name, request.state, request.id
+            request.handle, request.state, request.id
         ));
     }
     for check in &report.diagnostics {

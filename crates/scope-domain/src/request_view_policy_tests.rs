@@ -296,7 +296,8 @@ fn branch_mutable_lifecycles_match_requests_any_actor_can_edit() {
                                 submitted_at_unix: submitted.then_some(open.created_at_unix),
                                 closed_at_unix: closed.then_some(30),
                                 merged_at_unix: merged.then_some(30),
-                                merged_head_oid: merged.then(|| open.head_oid.clone()),
+                                merged_head_oid: merged
+                                    .then(|| open.change().unwrap().head_oid.clone()),
                                 merged_main_oid: merged.then(|| "main-after".to_string()),
                                 ..open.lifecycle().clone()
                             },

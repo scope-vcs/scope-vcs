@@ -98,8 +98,8 @@ async fn rewritten_revision_moves_the_stored_request_base() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(request.main_ancestor_oid, "newer-main");
-    assert_eq!(request.head_oid, "rebased");
+    assert_eq!(request.change().unwrap().main_ancestor_oid, "newer-main");
+    assert_eq!(request.change().unwrap().head_oid, "rebased");
     let revision = store
         .requests()
         .request_revision("req_1", &mutation.revision.id)

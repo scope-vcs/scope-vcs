@@ -126,7 +126,8 @@ pub(crate) async fn install_request_pool_packs(
     let started = std::time::Instant::now();
     let heads = missing
         .iter()
-        .map(|request| request.head_oid.clone())
+        .filter_map(Request::head_oid)
+        .map(str::to_string)
         .collect::<Vec<_>>();
     let restore = async {
         let (mut installed, leases) =

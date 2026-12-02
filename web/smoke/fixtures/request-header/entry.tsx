@@ -3,11 +3,12 @@ import { createRootRoute, createRouter, RouterProvider } from '@tanstack/react-r
 import { useState } from 'react'
 import { ChevronDown, SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { LinkedRequestResponse, RequestAuthorRecordResponse, RequestChecksResponse, RequestDetailResponse, RequestEventResponse, RequestLinksResponse, RequestSummaryResponse } from '@/api/types.generated'
+import type { LinkedRequestResponse, RequestAskerResponse, RequestAuthorRecordResponse, RequestChecksResponse, RequestDetailResponse, RequestEventResponse, RequestLinksResponse, RequestResolutionRollupResponse, RequestSummaryResponse } from '@/api/types.generated'
 import { RequestChecksSection } from '@/features/requests/checks/request-checks-section'
-import { RequestChangeCommand } from '@/features/requests/detail/request-change-command'
 import { RequestActivityTimeline } from '@/features/requests/detail/request-activity-timeline'
 import { RequestDetailHeader } from '@/features/requests/detail/request-detail-header'
+import { requestDetailSections } from '@/features/requests/detail/request-detail-model'
+import { RequestResolvedBy } from '@/features/requests/detail/request-resolved-by'
 import { RequestChangesMenu } from '@/features/requests/changes/request-changes-menu'
 import type { RequestActionCommand } from '@/features/requests/detail/request-actions-api'
 import { RequestLifecycleActions } from '@/features/requests/detail/request-lifecycle-actions'
@@ -17,28 +18,43 @@ import '../shared/styles.css'
 
 const params = { owner: 'adamblumoff', repo: 'scope-vcs' }
 const requestParams = { ...params, requestId: 'request' }
-const request = {
-  id: 'request', name: 'repository-row-security', title: 'Enforce repository access',
-  head_oid: 'a'.repeat(40), view: 'private', state: 'Open', author_role: 'Member',
+const change = {
+  branch_name: 'repository-row-security', head_oid: 'a'.repeat(40), main_ancestor_oid: 'b'.repeat(40),
   base: { kind: 'main', review_base_oid: 'b'.repeat(40) }, base_version: 1,
-  stack_status: 'main', stack_depth: 1, submitted_at_unix: 1793707200, merged_at_unix: null, closed_at_unix: null,
+  stack_status: 'main', stack_depth: 1, pushed_at_unix: 1793707200,
+} as const satisfies RequestSummaryResponse['change']
+const request = {
+  id: 'request', handle: 'repository-row-security', title: 'Enforce repository access', ask: null, change,
+  view: 'private', state: 'Open', author_role: 'Member',
+  submitted_at_unix: 1793707200, merged_at_unix: null, closed_at_unix: null,
   mergeability: { status: 'ReviewFindingsOpen', reason: 'Review findings remain open.' },
   permissions: { can_merge: true, can_close: true, can_submit: false, can_view_activity: true, can_read_change: true },
 } as RequestSummaryResponse
 const asked = {
-  ...request, title: 'Login times out after 30 seconds on slow connections', state: 'Draft',
-  view: 'public', submitted_at_unix: null, author_user_id: null,
+  ...request, handle: 'r-12', title: 'Login times out after 30 seconds on slow connections', state: 'Asked',
+  view: 'public', submitted_at_unix: null, author_user_id: null, change: null,
   ask: {
-    handle: 'gh-142', github_issue_number: 142, source_url: 'https://github.com/adamblumoff/scope-vcs/issues/142',
+    handle: 'r-12', number: 12,
+    origin: { kind: 'github_issue', github_issue_number: 142, source_url: 'https://github.com/adamblumoff/scope-vcs/issues/142' },
     text_markdown: 'Sign-in gives up before the server answers.', asked_at_unix: 1786000000,
     suggested_branch_name: 'login-times-out-after-30-seconds',
   },
   mergeability: { status: 'NoChangeYet', reason: 'request has no change yet' },
   permissions: { can_close: true, can_view_activity: true, can_start_work: true, can_attach_change: true },
 } as RequestSummaryResponse
+const nativeAsked = {
+  ...asked, handle: 'r-3', title: 'Show the open request count on the Requests tab',
+  ask: {
+    handle: 'r-3', number: 3, origin: { kind: 'native' },
+    text_markdown: 'Agents need to see the queue size at a glance.', asked_at_unix: 1786000000,
+    suggested_branch_name: 'show-the-open-request-count',
+  },
+} as RequestSummaryResponse
 const NO_LINKS: RequestLinksResponse = { resolves: [], resolved_by: [], close_named: null }
-const linked = (id: string, title: string): LinkedRequestResponse => ({
-  id, name: id, title, author: null, status: 'NoChangeYet',
+const NO_ROLLUP: RequestResolutionRollupResponse = { total: 0, merged: 0, open: 0 }
+const GITHUB_ASKER: RequestAskerResponse = { kind: 'github', account: { github_user_id: 7, login: 'tomasz-k', account_type: 'user', avatar_url: null } }
+const linked = (id: string, title: string, status: LinkedRequestResponse['status'] = 'NoChangeYet'): LinkedRequestResponse => ({
+  id, handle: id, title, author: { id: `author-${id}`, handle: 'priya' }, status,
 })
 const check = (conclusion: 'success' | 'failure', name = 'Required PR checks') => ({
   name, status: 'completed', conclusion, details_url: null,
@@ -49,7 +65,7 @@ const bots = (codex: 'commented' | 'not_started', greptile: 'clear' | 'not_start
   { login: 'greptile-apps[bot]', required: false, state: greptile },
 ]
 const baseChecks: RequestChecksResponse = {
-  request_id: request.id, head_oid: request.head_oid, state: 'started', message: null, can_approve: false,
+  request_id: request.id, head_oid: change.head_oid, state: 'started', message: null, can_approve: false,
   changes_github_workflows: false, private_request_on_public_github: true,
   github_push: { state: 'sent', branch: 'scope/requests/request', error: null },
   github_pull_request: { state: 'open', number: 1108, url: 'https://github.com/adamblumoff/scope-vcs/pull/1108', error: null },
@@ -114,8 +130,21 @@ const STATES = {
     request, checks: baseChecks, canEnable: true,
     links: { ...NO_LINKS, resolves: [linked('req_asked', asked.title)] },
   },
+  native: {
+    request: nativeAsked, checks: baseChecks, canEnable: false,
+    asker: { kind: 'user', user: { id: 'devon', handle: 'devon' } },
+    links: {
+      ...NO_LINKS,
+      resolved_by: [
+        linked('req_badge', 'Count badge over the Requests tab', 'Merged'),
+        linked('req_badge_mobile', 'Count badge in the phone tab bar', 'ChecksPending'),
+      ],
+    },
+    rollup: { total: 2, merged: 1, open: 1 },
+  },
 } satisfies Record<string, {
   request: RequestSummaryResponse; checks: RequestChecksResponse; canEnable: boolean; links?: RequestLinksResponse
+  asker?: RequestAskerResponse; rollup?: RequestResolutionRollupResponse
 }>
 const activity = { identity: 'header-activity', version: '1', load: async () => ({ events: [], next_cursor: null }) }
 const historyEvents = [
@@ -148,13 +177,13 @@ const actions = {
 const autoMerge = {
   error: null, pending: null, authorize: async () => true, cancel: async () => true,
   status: {
-    can_cancel: false, can_enable: true, head_oid: request.head_oid, intent: null,
+    can_cancel: false, can_enable: true, head_oid: change.head_oid, intent: null,
     request_id: request.id, revision_id: 'revision', waiting_reason: request.mergeability.reason,
   },
 }
 
 function App() {
-  const [name, setName] = useState(request.name)
+  const [name, setName] = useState(change.branch_name)
   const [stateName, setStateName] = useState<keyof typeof STATES>('findings')
   const [authorRecord, setAuthorRecord] = useState<RequestAuthorRecordResponse | null>(null)
   const [historyVersion, setHistoryVersion] = useState(1)
@@ -162,20 +191,29 @@ function App() {
     failNextHistoryLoad = true
     setHistoryVersion((version) => version + 1)
   }
-  const shown: (typeof STATES)[keyof typeof STATES] & { links?: RequestLinksResponse } = STATES[stateName]
+  const shown: (typeof STATES)[keyof typeof STATES] & {
+    links?: RequestLinksResponse; asker?: RequestAskerResponse; rollup?: RequestResolutionRollupResponse
+  } = STATES[stateName]
   const { ask, permissions } = shown.request
   Object.assign(window, { setBranch: setName, setState: setStateName, setAuthorRecord, failNextHistoryRefresh, requestedActions })
+  const detail = {
+    request: {
+      ...shown.request,
+      handle: ask ? shown.request.handle : name,
+      change: shown.request.change && { ...shown.request.change, branch_name: name },
+    },
+    author: ask && !shown.request.author_user_id ? null : { id: 'author', handle: 'adamblumoff' },
+    asker: ask ? shown.asker ?? GITHUB_ASKER : null,
+    author_record: authorRecord, claimer: null,
+    closer: shown.request.closed_at_unix === null ? null : { id: 'maya', handle: 'maya-maintainer' },
+    links: shown.links ?? NO_LINKS,
+    resolution_rollup: shown.rollup ?? NO_ROLLUP,
+  } as RequestDetailResponse
+  const sections = requestDetailSections(detail)
   return <main>
     <RequestDetailHeader
       checks={shown.checks} params={params}
-      detail={{
-        request: { ...shown.request, name, branch_name: ask ? null : name },
-        author: ask && !shown.request.author_user_id ? null : { id: 'author', handle: 'adamblumoff' },
-        asker: ask ? { github_user_id: 7, login: 'tomasz-k', account_type: 'user', avatar_url: null } : null,
-        author_record: authorRecord, claimer: null,
-        closer: shown.request.closed_at_unix === null ? null : { id: 'maya', handle: 'maya-maintainer' },
-        links: shown.links ?? NO_LINKS,
-      } as RequestDetailResponse}
+      detail={detail}
       activity={permissions.can_view_activity ? <RequestActivityTimeline activity={{ identity: 'header-history', load: loadHistory, version: String(historyVersion) }} params={requestParams} /> : null}
       backLink={<a href="#requests">Requests</a>}
       stateActions={
@@ -183,13 +221,13 @@ function App() {
           className="fixed inset-x-0 bottom-0 z-30 justify-end border-t border-border bg-background px-(--app-inset) py-3 min-[701px]:static min-[701px]:border-0 min-[701px]:p-0" />
       }
       actions={<>
-        {permissions.can_read_change ? <RequestChangesMenu activity={activity} diffStat={shown.request.closed_at_unix === null ? { additions: 5495, deletions: 2578, changed_files: 203 } : null} params={requestParams} /> : null}
+        {sections.changes ? <RequestChangesMenu activity={activity} diffStat={shown.request.closed_at_unix === null ? { additions: 5495, deletions: 2578, changed_files: 203 } : null} params={requestParams} /> : null}
         <Button size="sm" variant="secondary"><SlidersHorizontal />Details<ChevronDown /></Button>
-        <RequestMoreMenu actions={actions} disabled={false} params={params} request={shown.request} resolvedBy={[]} />
+        <RequestMoreMenu actions={actions} changeCommands={sections.changeCommands} disabled={false} params={params} request={shown.request} resolvedBy={[]} />
       </>}
     />
-    {ask && permissions.can_attach_change ? <RequestChangeCommand ask={ask} /> : null}
-    {permissions.can_read_change && shown.request.closed_at_unix === null ? <RequestChecksSection checks={shown.checks} error={null} params={params} /> : null}
+    <RequestResolvedBy params={params} progress={sections.resolution} requests={detail.links.resolved_by} />
+    {sections.checks ? <RequestChecksSection checks={shown.checks} error={null} params={params} /> : null}
   </main>
 }
 

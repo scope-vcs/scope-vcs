@@ -88,10 +88,11 @@ pub(crate) async fn prepare(
     let mut attached = refs::attach_refs(&folder, selection, bases, &main_oid).await?;
     let unprepared_refs = unprepared
         .iter()
-        .map(|request| {
+        .filter_map(|request| request.change.as_ref())
+        .map(|change| {
             (
-                canonical_request_ref(&request.name),
-                request.head_oid.clone(),
+                canonical_request_ref(&change.branch_name),
+                change.head_oid.clone(),
             )
         })
         .collect();

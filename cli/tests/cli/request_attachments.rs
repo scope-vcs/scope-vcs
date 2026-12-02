@@ -560,7 +560,7 @@ async fn repository() -> Json<Value> {
 async fn request_detail(State(state): State<Arc<Mutex<FixtureState>>>) -> Json<Value> {
     let description = state.lock().unwrap().current_description.clone();
     Json(
-        json!({"request":request_json(&description),"links":{"resolves":[],"resolved_by":[],"close_named":null},"stack_navigation":json!({"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}})}),
+        json!({"request":request_json(&description),"links":{"resolves":[],"resolved_by":[],"close_named":null},"resolution_rollup":{"total":0,"merged":0,"open":0},"stack_navigation":json!({"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}})}),
     )
 }
 
@@ -800,9 +800,10 @@ fn request_json(description: &str) -> Value {
             "can_edit_identity":true,"can_read_change":true,"can_pull_branch":true,"can_push_branch":true,"can_submit":true,"can_start_work":false,"can_release_work":false,"can_attach_change":false,
             "can_manage_invitees":true,"can_leave_request":false,"can_close":true, "can_reopen":false,"can_merge":true});
     json!({
-        "id":"req_one","name":"fix-one","title":"Fix one","description_markdown":description,
+        "id":"req_one","handle":"fix-one","title":"Fix one","description_markdown":description,
        "author_user_id":"usr_test","author_role":"Owner","view":"private",
-        "base":{"kind":"main","review_base_oid":OID},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":OID,"head_oid":OID,"state":"Draft","activity_version":0,
+        "change":{"branch_name":"fix-one","base":{"kind":"main","review_base_oid":OID},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":OID,"head_oid":OID,"pushed_at_unix":1},
+        "state":"Draft","activity_version":0,
         "submitted_at_unix":null,"closed_at_unix":null,"closed_by_user_id":null,
         "merged_at_unix":null,"merged_by_user_id":null,"merged_head_oid":null,"merged_main_oid":null,
         "created_at_unix":1,"updated_at_unix":2,"invitees":[],

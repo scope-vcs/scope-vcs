@@ -238,7 +238,7 @@ fn close_permission_and_mutation_agree_for_roles_and_terminal_states() {
         lifecycle: crate::requests::RequestLifecycle {
             merged_at_unix: Some(30),
             merged_by_user_id: Some("maintainer".to_string()),
-            merged_head_oid: Some(merged.head_oid.clone()),
+            merged_head_oid: Some(merged.change().unwrap().head_oid.clone()),
             merged_main_oid: Some("main-after".to_string()),
             ..merged.lifecycle().clone()
         },

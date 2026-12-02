@@ -46,7 +46,7 @@ async fn close_reports_request_state_without_granting_close_access() {
             request.lifecycle = scope_domain::requests::RequestLifecycle {
                 merged_at_unix: Some(5),
                 merged_by_user_id: Some(test_owner_id()),
-                merged_head_oid: Some(request.head_oid.clone()),
+                merged_head_oid: Some(request.change.as_ref().unwrap().head_oid.clone()),
                 merged_main_oid: Some(REQUEST_HEAD.to_string()),
                 ..request.lifecycle.clone()
             };

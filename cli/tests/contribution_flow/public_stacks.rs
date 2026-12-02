@@ -23,9 +23,12 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
         assert_command(&child, "request.start");
         let child_id = string_at(&child, "/result/request/id");
         assert_eq!(child["result"]["request"]["view"], "public");
-        assert_eq!(child["result"]["request"]["base"]["request_id"], parent_id);
         assert_eq!(
-            child["result"]["request"]["base"]["revision_id"],
+            child["result"]["request"]["change"]["base"]["request_id"],
+            parent_id
+        );
+        assert_eq!(
+            child["result"]["request"]["change"]["base"]["revision_id"],
             parent_revision
         );
         assert_eq!(child["result"]["base_oid"], parent_head);
@@ -52,10 +55,13 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
             run_git(&contributor.repo, ["switch", &child_name]);
             let shown = contributor.json(["request", "show"]);
             assert_eq!(
-                shown["result"]["request"]["stack_status"],
+                shown["result"]["request"]["change"]["stack_status"],
                 "parent_extended"
             );
-            assert_eq!(shown["result"]["request"]["base"]["head_oid"], parent_head);
+            assert_eq!(
+                shown["result"]["request"]["change"]["base"]["head_oid"],
+                parent_head
+            );
             head
         } else {
             parent_head.clone()
@@ -68,7 +74,7 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
         let view_main = git_stdout(&contributor.repo, ["rev-parse", "FETCH_HEAD"]);
         assert_eq!(view_main, landed_parent_head);
         let shown = contributor.json(["request", "show"]);
-        assert_eq!(shown["result"]["request"]["head_oid"], child_head);
+        assert_eq!(shown["result"]["request"]["change"]["head_oid"], child_head);
         assert_eq!(
             shown["result"]["request"]["mergeability"]["status"],
             if extended {
@@ -78,9 +84,9 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
             }
         );
         let maintainer_checks = maintainer.json(["request", "ci", "--request", &child_id]);
-        assert_eq!(shown["result"]["request"]["base"]["kind"], "main");
+        assert_eq!(shown["result"]["request"]["change"]["base"]["kind"], "main");
         assert_eq!(
-            shown["result"]["request"]["base"]["review_base_oid"],
+            shown["result"]["request"]["change"]["base"]["review_base_oid"],
             parent_head
         );
         let retained = contributor.json(["request", "diff"]);
@@ -92,7 +98,7 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
 
         if extended {
             assert_eq!(
-                shown["result"]["request"]["stack_status"],
+                shown["result"]["request"]["change"]["stack_status"],
                 "needs_main_update"
             );
             assert_eq!(
@@ -127,23 +133,29 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
                 "child layer\n"
             );
             let pending = contributor.json(["request", "show"]);
-            assert_eq!(pending["result"]["request"]["head_oid"], child_head);
             assert_eq!(
-                pending["result"]["request"]["stack_status"],
+                pending["result"]["request"]["change"]["head_oid"],
+                child_head
+            );
+            assert_eq!(
+                pending["result"]["request"]["change"]["stack_status"],
                 "needs_main_update"
             );
             let published = contributor.json(["request", "push"]);
             assert_command(&published, "request.push");
             assert_eq!(
-                published["result"]["request"]["base"]["review_base_oid"],
+                published["result"]["request"]["change"]["base"]["review_base_oid"],
                 view_main
             );
             assert_eq!(
-                published["result"]["request"]["main_ancestor_oid"],
+                published["result"]["request"]["change"]["main_ancestor_oid"],
                 view_main
             );
-            assert_eq!(published["result"]["request"]["stack_status"], "main");
-            let restacked_head = string_at(&published, "/result/request/head_oid");
+            assert_eq!(
+                published["result"]["request"]["change"]["stack_status"],
+                "main"
+            );
+            let restacked_head = string_at(&published, "/result/request/change/head_oid");
             assert_ne!(restacked_head, child_head);
             run_git(
                 &contributor.repo,
@@ -162,8 +174,11 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
             );
             assert_layer(&previous, &parent_head, &child_path);
         } else {
-            assert_eq!(shown["result"]["request"]["stack_status"], "main");
-            assert_eq!(shown["result"]["request"]["main_ancestor_oid"], view_main);
+            assert_eq!(shown["result"]["request"]["change"]["stack_status"], "main");
+            assert_eq!(
+                shown["result"]["request"]["change"]["main_ancestor_oid"],
+                view_main
+            );
             assert_eq!(
                 maintainer_checks["result"]["checks"]["mergeability"]["status"],
                 "Ready"
@@ -207,7 +222,7 @@ fn publish(actor: &Actor, path: &str, contents: &str) -> String {
     commit_all(&actor.repo, path);
     let pushed = actor.json(["request", "push"]);
     assert_command(&pushed, "request.push");
-    string_at(&pushed, "/result/request/head_oid")
+    string_at(&pushed, "/result/request/change/head_oid")
 }
 
 fn assert_layer(diff: &Value, base: &str, path: &str) {

@@ -30,6 +30,7 @@ mod actions;
 mod args;
 mod attachments;
 mod branches;
+mod change;
 mod confirm;
 mod diff;
 mod discussion;
@@ -92,7 +93,8 @@ pub fn prepare_request_command(args: RequestArgs) -> anyhow::Result<PreparedRequ
         RequestCommand::Push(_) => Some(("scope request push", false)),
         RequestCommand::Checkout(_) => Some(("scope request checkout", true)),
         RequestCommand::Restack(_) => Some(("scope request restack", false)),
-        RequestCommand::Submit(_)
+        RequestCommand::Ask(_)
+        | RequestCommand::Submit(_)
         | RequestCommand::Close(_)
         | RequestCommand::Reopen(_)
         | RequestCommand::Edit(_)
@@ -140,6 +142,7 @@ pub fn run_request_command(
     let PreparedRequestCommand { args, git_repo } = command;
     let git_repo = git_repo.as_ref();
     match args.command {
+        RequestCommand::Ask(args) => ask_for_change(git_repo, api, args),
         #[expect(clippy::expect_used)]
         RequestCommand::Start(args) => start_request_branch(
             git_repo.expect("prepare_request_command opens the repository for local commands"),
@@ -373,9 +376,9 @@ fn close_request_branch(
     let yes = args.yes;
     let (context, request_id, before) = load_exact_request(git_repo, api, args.target)?;
     let prompt = if before.request.submitted_at_unix.is_none() && before.request.ask.is_none() {
-        format!("Permanently delete draft request {}", before.request.name)
+        format!("Permanently delete draft request {}", before.request.handle)
     } else {
-        format!("Close request {}", before.request.name)
+        format!("Close request {}", before.request.handle)
     };
     require_confirmation(&prompt, yes)?;
     let response = api_close_request(api, api_target(&context, &request_id), query)?;

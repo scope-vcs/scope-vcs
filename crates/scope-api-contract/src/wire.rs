@@ -190,7 +190,7 @@ impl From<RepositoryMemberPermissions> for DomainRepositoryMemberPermissions {
 
 wire_enum!(RequestActorRole => DomainRequestActorRole { Public, Member, Owner });
 
-wire_enum!(RequestState => DomainRequestState { Draft, Open, Closed, Merged });
+wire_enum!(RequestState => DomainRequestState { Asked, Draft, Open, Closed, Merged });
 wire_enum!(
     #[serde(rename_all = "snake_case")]
     #[cfg_attr(feature = "ts", ts(rename_all = "snake_case"))]
@@ -368,10 +368,10 @@ pub enum RequestEventPayload {
         main_oid: Option<String>,
     },
     Closed {
-        head_oid: String,
+        head_oid: Option<String>,
     },
     Reopened {
-        head_oid: String,
+        head_oid: Option<String>,
     },
     IdentityEdited {
         before: RequestIdentityAuditFact,

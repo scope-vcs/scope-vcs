@@ -11,7 +11,7 @@ export function RequestDescription({
   description,
   onSave,
 }: {
-  ask: { login: string; text: string } | null
+  ask: { asker: string | null; text: string } | null
   canEdit: boolean
   description: string
   onSave: (description: string, expectedDescription: string) => Promise<boolean>
@@ -80,7 +80,7 @@ export function RequestDescription({
           )}
         </div>
       )}
-      {ask && (description || editing) ? <RequestOriginalAsk login={ask.login} text={ask.text} /> : null}
+      {ask && (description || editing) ? <RequestOriginalAsk asker={ask.asker} text={ask.text} /> : null}
     </section>
   )
 }

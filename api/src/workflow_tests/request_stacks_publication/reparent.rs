@@ -9,17 +9,28 @@ async fn explicit_reparent_and_main_escape_publish_rebased_layers_after_dependen
     assert_eq!(
         stack_request(&fixture.state, &fixture.child_id)
             .await
+            .change()
+            .unwrap()
             .stack_status,
         RequestStackStatus::ParentClosed
     );
     for headers in [
         vec![
             "Scope-Request-Base: main:not-an-oid".to_string(),
-            format!("Scope-Request-Base-Version: {}", child.base_version),
+            format!(
+                "Scope-Request-Base-Version: {}",
+                child.change().unwrap().base_version
+            ),
         ],
         vec![
-            format!("Scope-Request-Base: main:{}", child.main_ancestor_oid),
-            format!("Scope-Request-Base-Version: {}", child.base_version),
+            format!(
+                "Scope-Request-Base: main:{}",
+                child.change().unwrap().main_ancestor_oid
+            ),
+            format!(
+                "Scope-Request-Base-Version: {}",
+                child.change().unwrap().base_version
+            ),
             "Scope-Request-Parent-Base-Version: 1".to_string(),
         ],
     ] {
@@ -38,7 +49,7 @@ async fn explicit_reparent_and_main_escape_publish_rebased_layers_after_dependen
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
     assert_eq!(fixture.latest_child_revision().await, original);
-    reset_stack_source(&fixture.source, &child.main_ancestor_oid);
+    reset_stack_source(&fixture.source, &child.change().unwrap().main_ancestor_oid);
     let replacement_id = start_private_request(&fixture.state, "replacement-parent", None).await;
     commit_file(
         &fixture.source,
@@ -66,7 +77,7 @@ async fn explicit_reparent_and_main_escape_publish_rebased_layers_after_dependen
         &fixture,
         &fixture.child_head,
         &fixture.parent_pin,
-        &replacement.head_oid,
+        &replacement.change().unwrap().head_oid,
     );
     assert!(
         !crate::git::command::git_is_ancestor(
@@ -82,23 +93,30 @@ async fn explicit_reparent_and_main_escape_publish_rebased_layers_after_dependen
         &fixture.remote,
         "stack-child",
         Some(&fixture.child_head),
-        &base_publication_headers(&replacement, &replacement_revision, child.base_version),
+        &base_publication_headers(
+            &replacement,
+            &replacement_revision,
+            child.change().unwrap().base_version,
+        ),
     );
     let reparented = stack_request(&fixture.state, &fixture.child_id).await;
     let reparented_revision = fixture.latest_child_revision().await;
-    assert_ne!(reparented.head_oid, fixture.child_head);
-    assert_eq!(reparented.stack_depth, 2);
-    assert_eq!(reparented.base_version, child.base_version + 1);
+    assert_ne!(reparented.change().unwrap().head_oid, fixture.child_head);
+    assert_eq!(reparented.change().unwrap().stack_depth, 2);
     assert_eq!(
-        reparented.base,
+        reparented.change().unwrap().base_version,
+        child.change().unwrap().base_version + 1
+    );
+    assert_eq!(
+        reparented.change().unwrap().base,
         RequestBase::Request {
             request_id: replacement.id.clone(),
             revision_id: replacement_revision.id.clone(),
-            head_oid: replacement.head_oid.clone(),
+            head_oid: replacement.change().unwrap().head_oid.clone(),
         }
     );
-    assert_eq!(reparented_revision.base, reparented.base);
-    assert_child_layer(&fixture, &replacement.head_oid).await;
+    assert_eq!(reparented_revision.base, reparented.change().unwrap().base);
+    assert_child_layer(&fixture, &replacement.change().unwrap().head_oid).await;
     assert_eq!(
         fixture
             .state
@@ -110,19 +128,22 @@ async fn explicit_reparent_and_main_escape_publish_rebased_layers_after_dependen
         Some(original.clone())
     );
     close_request(&fixture, &replacement_id).await;
-    let current_main = advance_main(&fixture, &child.main_ancestor_oid).await;
+    let current_main = advance_main(&fixture, &child.change().unwrap().main_ancestor_oid).await;
     rebase_layer(
         &fixture,
-        &reparented.head_oid,
-        &replacement.head_oid,
+        &reparented.change().unwrap().head_oid,
+        &replacement.change().unwrap().head_oid,
         &current_main,
     );
     let stale = git_push_output(
         &fixture.source,
         &fixture.remote,
         "stack-child",
-        Some(&reparented.head_oid),
-        &main_publication_headers(&child.main_ancestor_oid, reparented.base_version),
+        Some(&reparented.change().unwrap().head_oid),
+        &main_publication_headers(
+            &child.change().unwrap().main_ancestor_oid,
+            reparented.change().unwrap().base_version,
+        ),
     );
     assert!(!stale.status.success());
     assert!(String::from_utf8_lossy(&stale.stderr).contains("main moved"));
@@ -131,28 +152,34 @@ async fn explicit_reparent_and_main_escape_publish_rebased_layers_after_dependen
         &fixture.source,
         &fixture.remote,
         "stack-child",
-        Some(&reparented.head_oid),
-        &main_publication_headers(&current_main, reparented.base_version),
+        Some(&reparented.change().unwrap().head_oid),
+        &main_publication_headers(&current_main, reparented.change().unwrap().base_version),
     );
     let escaped = stack_request(&fixture.state, &fixture.child_id).await;
     let escaped_revision = fixture.latest_child_revision().await;
-    assert_eq!(escaped.stack_status, RequestStackStatus::Main);
-    assert_eq!(escaped.stack_depth, 1);
-    assert_eq!(escaped.base_version, reparented.base_version + 1);
     assert_eq!(
-        escaped.base,
+        escaped.change().unwrap().stack_status,
+        RequestStackStatus::Main
+    );
+    assert_eq!(escaped.change().unwrap().stack_depth, 1);
+    assert_eq!(
+        escaped.change().unwrap().base_version,
+        reparented.change().unwrap().base_version + 1
+    );
+    assert_eq!(
+        escaped.change().unwrap().base,
         RequestBase::Main {
             review_base_oid: current_main.clone()
         }
     );
-    assert_eq!(escaped_revision.base, escaped.base);
+    assert_eq!(escaped_revision.base, escaped.change().unwrap().base);
     assert_ne!(escaped_revision.id, reparented_revision.id);
     assert_child_layer(&fixture, &current_main).await;
     assert!(
         !crate::git::command::git_is_ancestor(
             &fixture.source,
-            &replacement.head_oid,
-            &escaped.head_oid,
+            &replacement.change().unwrap().head_oid,
+            &escaped.change().unwrap().head_oid,
             "prove main escape drops replacement pin"
         )
         .unwrap()
@@ -176,10 +203,10 @@ async fn same_head_main_context_receipt_survives_former_parent_closure_and_main_
     let original = fixture.latest_child_revision().await;
     let body = serde_json::json!({
         "operation_key": "same-head-main-context",
-        "base": {"kind": "main", "review_base_oid": child.main_ancestor_oid},
-        "expected_head_oid": child.head_oid,
+        "base": {"kind": "main", "review_base_oid": child.change().unwrap().main_ancestor_oid},
+        "expected_head_oid": child.change().unwrap().head_oid,
         "expected_revision_id": original.id,
-        "expected_base_version": child.base_version,
+        "expected_base_version": child.change().unwrap().base_version,
     });
     let path = format!(
         "/v1/repos/owner/repo/requests/{}/revision-context",
@@ -200,19 +227,23 @@ async fn same_head_main_context_receipt_survives_former_parent_closure_and_main_
     let saved = fixture.latest_child_revision().await;
     let main_based = stack_request(&fixture.state, &fixture.child_id).await;
     assert_ne!(saved.id, original.id);
-    assert_eq!(saved.new_head_oid, child.head_oid);
+    assert_eq!(saved.new_head_oid, child.change().unwrap().head_oid);
     assert_eq!(
         saved.base,
         RequestBase::Main {
-            review_base_oid: child.main_ancestor_oid.clone()
+            review_base_oid: child.change().unwrap().main_ancestor_oid.clone()
         }
     );
-    assert_eq!(main_based.stack_depth, 1);
-    assert_eq!(main_based.base_version, child.base_version + 1);
+    assert_eq!(main_based.change().unwrap().stack_depth, 1);
+    assert_eq!(
+        main_based.change().unwrap().base_version,
+        child.change().unwrap().base_version + 1
+    );
     let mut unchanged = body.clone();
     unchanged["operation_key"] = serde_json::json!("another-identical-main-context");
     unchanged["expected_revision_id"] = serde_json::json!(saved.id);
-    unchanged["expected_base_version"] = serde_json::json!(main_based.base_version);
+    unchanged["expected_base_version"] =
+        serde_json::json!(main_based.change().unwrap().base_version);
     let rejected = api_request(
         router(fixture.state.clone()),
         "POST",
@@ -224,8 +255,8 @@ async fn same_head_main_context_receipt_survives_former_parent_closure_and_main_
     assert_eq!(rejected.status(), StatusCode::CONFLICT);
     assert_eq!(fixture.latest_child_revision().await, saved);
     close_request(&fixture, &fixture.parent_id).await;
-    let moved_main = advance_main(&fixture, &child.main_ancestor_oid).await;
-    assert_ne!(moved_main, child.main_ancestor_oid);
+    let moved_main = advance_main(&fixture, &child.change().unwrap().main_ancestor_oid).await;
+    assert_ne!(moved_main, child.change().unwrap().main_ancestor_oid);
     let replayed = api_request(
         router(fixture.state.clone()),
         "POST",
@@ -256,6 +287,8 @@ async fn a_child_reopened_after_its_parent_waits_on_the_parent_as_it_is_then() {
     let child_status = || async {
         stack_request(&fixture.state, &fixture.child_id)
             .await
+            .change()
+            .unwrap()
             .stack_status
     };
     close_request(&fixture, &fixture.parent_id).await;
@@ -282,39 +315,46 @@ async fn a_child_reopened_after_its_parent_landed_moves_onto_main() {
     close_request(&fixture, &fixture.child_id).await;
     let parent_head = stack_request(&fixture.state, &fixture.parent_id)
         .await
-        .head_oid;
+        .change()
+        .unwrap()
+        .head_oid
+        .clone();
     let landed = merge_stack_request(&fixture.state, &fixture.parent_id, &parent_head).await;
     assert_eq!(landed.status(), StatusCode::OK);
     let reopened = reopen_request(&fixture, &fixture.child_id).await;
     let child = stack_request(&fixture.state, &fixture.child_id).await;
+    let change = child.change().unwrap();
     assert!(
-        matches!(child.base, scope_domain::requests::RequestBase::Main { .. }),
+        matches!(
+            change.base,
+            scope_domain::requests::RequestBase::Main { .. }
+        ),
         "{:?}",
-        child.base
+        change.base
     );
     assert_eq!(
-        (child.stack_depth, child.stack_status),
+        (change.stack_depth, change.stack_status),
         (1, RequestStackStatus::Main)
     );
     assert_eq!(
         (
-            &reopened["request"]["base"]["kind"],
-            &reopened["request"]["base"]["review_base_oid"],
-            &reopened["request"]["stack_status"],
-            &reopened["request"]["base_version"],
+            &reopened["request"]["change"]["base"]["kind"],
+            &reopened["request"]["change"]["base"]["review_base_oid"],
+            &reopened["request"]["change"]["stack_status"],
+            &reopened["request"]["change"]["base_version"],
         ),
         (
             &serde_json::json!("main"),
-            &serde_json::json!(child.base.review_base_oid()),
+            &serde_json::json!(change.base.review_base_oid()),
             &serde_json::json!("main"),
-            &serde_json::json!(child.base_version),
+            &serde_json::json!(change.base_version),
         )
     );
     let evaluation = fixture
         .state
         .metadata
         .requests()
-        .request_check_evaluation(&child.id, &child.head_oid)
+        .request_check_evaluation(&child.id, &change.head_oid)
         .await
         .unwrap()
         .unwrap();

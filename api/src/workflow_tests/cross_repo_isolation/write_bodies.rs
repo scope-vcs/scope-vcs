@@ -117,6 +117,11 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
             json!({ "name": "isolation-started", "view": "private" }),
         ),
         (
+            "POST",
+            "/v1/repos/{owner}/{repo}/requests/asks".into(),
+            json!({ "title": "isolation ask", "text_markdown": "", "view": "private" }),
+        ),
+        (
             "PUT",
             format!("{request}/attention"),
             json!({ "action": "claim", "expected_activity_version": 1 }),

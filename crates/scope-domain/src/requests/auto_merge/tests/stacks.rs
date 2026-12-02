@@ -6,19 +6,19 @@ fn child() -> Request {
     let mut request = open_request();
     request.view = ViewId::private();
     request.author_role = RequestActorRole::Owner;
-    request.base = RequestBase::Request {
+    request.change_mut().unwrap().base = RequestBase::Request {
         request_id: "parent".into(),
         revision_id: "parent-revision".into(),
         head_oid: "c".repeat(40),
     };
-    request.stack_depth = 2;
-    request.stack_status = RequestStackStatus::WaitingForParent;
+    request.change_mut().unwrap().stack_depth = 2;
+    request.change_mut().unwrap().stack_status = RequestStackStatus::WaitingForParent;
     request
 }
 
 fn child_revision(request: &Request) -> RequestRevision {
     RequestRevision {
-        base: request.base.clone(),
+        base: request.change().unwrap().base.clone(),
         ..revision(HEAD)
     }
 }
@@ -46,7 +46,7 @@ fn same_view_child_intent_waits_for_parent_with_green_or_undecided_checks() {
         ] {
             let mut request = child();
             request.view = view.clone();
-            request.stack_status = status;
+            request.change_mut().unwrap().stack_status = status;
             let saved = child_revision(&request);
             let readiness = request_readiness(&request, checks);
             assert_eq!(
@@ -74,10 +74,16 @@ fn same_view_child_intent_waits_for_parent_with_green_or_undecided_checks() {
             .unwrap();
             assert_eq!(enabled.intent.status, RequestAutoMergeIntentStatus::Active);
             assert_eq!(enabled.intent.revision_id, saved.id);
-            assert_eq!(enabled.intent.head_oid, request.head_oid);
+            assert_eq!(enabled.intent.head_oid, request.change().unwrap().head_oid);
             assert_eq!(enabled.intent.actor_user_id, "maintainer");
-            assert_eq!(enabled.request.base, request.base);
-            assert_eq!(enabled.request.head_oid, request.head_oid);
+            assert_eq!(
+                enabled.request.change().unwrap().base,
+                request.change().unwrap().base
+            );
+            assert_eq!(
+                enabled.request.change().unwrap().head_oid,
+                request.change().unwrap().head_oid
+            );
         }
     }
 }
@@ -99,7 +105,7 @@ fn terminal_child_checks_stop_before_parent_waiting_and_cannot_be_authorized() {
             ),
         ] {
             let mut request = child();
-            request.stack_status = status;
+            request.change_mut().unwrap().stack_status = status;
             let saved = child_revision(&request);
             let readiness = request_readiness(&request, checks);
             assert_eq!(readiness, RequestAutoMergeReadiness::Stop(reason));
@@ -153,7 +159,7 @@ fn dependency_blocks_stop_the_child_with_the_owned_reason_even_with_failed_check
         ),
     ] {
         let mut request = child();
-        request.stack_status = status;
+        request.change_mut().unwrap().stack_status = status;
         let saved = child_revision(&request);
         assert_eq!(
             request_readiness(&request, RequestChecksOutcome::Failed),

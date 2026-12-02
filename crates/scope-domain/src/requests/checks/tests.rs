@@ -86,10 +86,9 @@ fn only_a_pushed_head_that_can_still_merge_is_evaluated_on_a_look() {
         &pushed,
         RequestChecksOutcome::Pending
     ));
-    assert!(!awaits(&Request {
-        pushed_at_unix: None,
-        ..pushed.clone()
-    }));
+    let mut unpushed = pushed.clone();
+    unpushed.change_mut().unwrap().pushed_at_unix = None;
+    assert!(!awaits(&unpushed));
     assert!(!awaits(&Request {
         lifecycle: crate::requests::RequestLifecycle {
             closed_at_unix: Some(20),
@@ -109,7 +108,7 @@ fn only_a_pushed_head_that_can_still_merge_is_evaluated_on_a_look() {
 #[test]
 fn outcome_follows_the_current_head() {
     let mut request = open_request();
-    request.head_oid = HEAD.to_string();
+    request.change_mut().unwrap().head_oid = HEAD.to_string();
     assert_eq!(
         request_checks_outcome(&request.id, HEAD, None, &no_results()),
         RequestChecksOutcome::NotEvaluated
@@ -402,7 +401,7 @@ fn a_request_withheld_from_a_public_github_repository_cannot_pass_and_says_why()
 #[test]
 fn approval_names_the_head_the_maintainer_reviewed() {
     let mut request = open_request();
-    request.head_oid = HEAD.into();
+    request.change_mut().unwrap().head_oid = HEAD.into();
     assert!(ensure_approving_reviewed_head(&request, HEAD).is_ok());
     assert_eq!(
         ensure_approving_reviewed_head(&request, OLD_HEAD)

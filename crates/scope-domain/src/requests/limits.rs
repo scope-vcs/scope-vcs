@@ -9,6 +9,7 @@ pub const REQUEST_LIST_DEFAULT_PAGE_SIZE: usize = 50;
 pub const REQUEST_LIST_MAX_PAGE_SIZE: usize = 100;
 pub const REQUEST_TITLE_MAX_BYTES: usize = 256;
 pub const PUBLIC_WORKING_REQUEST_LIMIT: usize = 3;
+pub const PUBLIC_OPEN_ASK_LIMIT: usize = 3;
 
 pub(crate) fn validate_required(label: &str, value: &str) -> Result<(), DomainError> {
     if value.trim().is_empty() {

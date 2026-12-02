@@ -58,24 +58,25 @@ pub(super) fn run(
         ))
         .into());
     }
-    let selector = args.onto.unwrap_or_else(|| match &request.base {
+    let change = change::request_change(&request)?.clone();
+    let selector = args.onto.unwrap_or_else(|| match &change.base {
         RequestBase::Main { .. } => "main".to_string(),
         RequestBase::Request { request_id, .. } => request_id.clone(),
     });
     let head = head_oid(repo)?;
     let selected = stack::select_base(repo, api, &context, &request, &selector, None)?;
     let layer_base = match RestackLayerBase::locate(RestackAncestry {
-        head_contains_recorded: stack::contains_base(repo, &request.base, &head)?,
+        head_contains_recorded: stack::contains_base(repo, &change.base, &head)?,
         head_contains_selected: stack::contains_base(repo, &selected.base, &head)?,
         selected_contains_recorded: stack::contains_base(
             repo,
-            &request.base,
+            &change.base,
             stack::base_head(&selected.base),
         )?,
     })
     .map_err(|error| crate::error::CliError::usage(error.message))?
     {
-        RestackLayerBase::Recorded => stack::base_head(&request.base).to_string(),
+        RestackLayerBase::Recorded => stack::base_head(&change.base).to_string(),
         RestackLayerBase::Selected => stack::base_head(&selected.base).to_string(),
     };
     require_rebase_ready(repo, &branch, &layer_base, &head)?;
@@ -95,10 +96,10 @@ pub(super) fn run(
         branch,
         worktree: git_worktree_directory(repo)?,
         original_head: head,
-        original_base: request.base,
+        original_base: change.base,
         expected_revision: revision,
-        expected_head: request.head_oid.to_string(),
-        expected_base_version: request.base_version,
+        expected_head: change.head_oid.to_string(),
+        expected_base_version: change.base_version,
         selected,
         backup_ref,
     };
@@ -141,7 +142,7 @@ pub(super) fn require_preserved_main(
         &[
             "merge-base",
             "--is-ancestor",
-            request.main_ancestor_oid.as_str(),
+            change::request_change(request)?.main_ancestor_oid.as_str(),
             stack::base_head(base),
         ],
     )? {

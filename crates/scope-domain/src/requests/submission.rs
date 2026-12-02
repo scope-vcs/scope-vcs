@@ -69,17 +69,17 @@ pub fn submit_request(
             "only the request author can submit it",
         ));
     }
-    if request.state() != RequestState::Draft {
+    if !request.state().is_unsubmitted() {
         return Err(DomainError::conflict("request has already been submitted"));
     }
     if !actor.permissions(request, &input.actor_user_id).can_submit {
         return Err(DomainError::forbidden("request submission access required"));
     }
-    if request.pushed_at_unix.is_none() {
+    let Some(change) = request.change.as_ref().filter(|change| change.is_pushed()) else {
         return Err(DomainError::conflict(
             "request branch must be pushed before submission",
         ));
-    }
+    };
 
     let mut next = request.clone();
     next.lifecycle.submitted_at_unix = Some(input.now_unix);
@@ -90,7 +90,7 @@ pub fn submit_request(
         input.actor_user_id,
         RequestEventKind::Submitted,
         RequestEventPayload::Submitted {
-            head_oid: request.head_oid.clone(),
+            head_oid: change.head_oid.clone(),
         },
         input.now_unix,
     )?;
@@ -116,14 +116,14 @@ pub fn merge_request(
         return Err(DomainError::conflict("only open requests can be merged"));
     }
     super::merge_gate::validate_request_merge_execution(request, input.landing)?;
-    if input.merged_head_oid != request.head_oid {
+    if request.head_oid() != Some(input.merged_head_oid.as_str()) {
         return Err(DomainError::conflict(
             "request branch changed before merge completed",
         ));
     }
 
     let mut next = request.clone();
-    next.stack_status = super::RequestStackStatus::Main;
+    next.change_mut()?.stack_status = super::RequestStackStatus::Main;
     next.lifecycle.merged_at_unix = Some(input.now_unix);
     next.lifecycle.merged_by_user_id = Some(input.actor_user_id.clone());
     next.lifecycle.merged_head_oid = Some(input.merged_head_oid.clone());
@@ -148,7 +148,11 @@ pub fn merge_request(
 }
 
 pub fn lands_with_main(request: &Request) -> bool {
-    request.state() == RequestState::Open && request.head_oid != request.base.review_base_oid()
+    request.state() == RequestState::Open
+        && request
+            .change
+            .as_ref()
+            .is_some_and(|change| change.head_oid != change.base.review_base_oid())
 }
 
 fn validate_command(request: &Request, request_id: &str, actor: &str) -> Result<(), DomainError> {

@@ -92,6 +92,7 @@ pub(super) async fn prepare_merge_on(
     request: &Request,
 ) -> Result<(PreparedRequestMerge, Repository), RequestMergeFailure> {
     let staging_repo = &staging.path.clone();
+    let change = request.change().map_err(ApiError::from)?;
     let current = base.git_head.as_ref().ok_or_else(|| {
         RequestMergeFailure::Other(ApiError::conflict("repo has no accepted Git head"))
     })?;
@@ -101,9 +102,9 @@ pub(super) async fn prepare_merge_on(
         .requests()
         .request_merge_evidence(
             &request.id,
-            &request.head_oid,
-            request.base_version,
-            request.base.review_base_oid(),
+            &change.head_oid,
+            change.base_version,
+            change.base.review_base_oid(),
         )
         .await?;
     let attached = attach_request_refs_from_pool(
@@ -130,9 +131,9 @@ pub(super) async fn prepare_merge_on(
         (
             RequestMergeOrigin::Canonical {
                 request_id: request.id.clone(),
-                request_head_oid: request.head_oid.clone(),
+                request_head_oid: change.head_oid.clone(),
             },
-            request.base.review_base_oid().to_string(),
+            change.base.review_base_oid().to_string(),
         )
     } else {
         let git = RepositoryGit::of_repository(base);
@@ -141,7 +142,7 @@ pub(super) async fn prepare_merge_on(
             &base.repo_config,
             state,
             staging_repo,
-            &request.head_oid,
+            &change.head_oid,
         )
         .await
         .map_err(RequestMergeFailure::view_range)?;
@@ -152,7 +153,7 @@ pub(super) async fn prepare_merge_on(
                 view: request.view.clone(),
                 base_oid: validated.base_oid,
                 parent_oids: validated.parent_oids,
-                request_head_oid: request.head_oid.clone(),
+                request_head_oid: change.head_oid.clone(),
                 commits: validated.commits,
             },
             merge_base_oid,
@@ -162,8 +163,8 @@ pub(super) async fn prepare_merge_on(
         staging_repo,
         &merge_base_oid,
         &current.head_oid,
-        &request.head_oid,
-        &request.name,
+        &change.head_oid,
+        &change.branch_name,
     )
     .map_err(|failure| match failure {
         MergeMainFailure::Conflict(error) => RequestMergeFailure::MergeConflict(error),
@@ -181,7 +182,11 @@ pub(super) async fn prepare_merge_on(
     )?;
     run_git(
         Some(staging_repo),
-        &["update-ref", "-d", &canonical_request_ref(&request.name)],
+        &[
+            "update-ref",
+            "-d",
+            &canonical_request_ref(&change.branch_name),
+        ],
         "removing prepared request branch",
     )?;
     let PreparedReceivePackUpdate {
@@ -255,7 +260,7 @@ pub(super) async fn prepare_merge_on(
             repository_incarnation: base.incarnation(),
             expected_git_frontier: current.frontier(),
             expected_repo_change_version: base.record.change_version,
-            prepared_request_head_oid: request.head_oid.clone(),
+            prepared_request_head_oid: change.head_oid.clone(),
             expected_merge_evidence,
             origin,
             landing_file_mutation: update.landing_file_mutation.clone(),
@@ -323,14 +328,15 @@ pub(super) async fn record_integration_conflict(
     let Some(current) = committed.git_head.as_ref() else {
         return Ok(());
     };
+    let change = request.change()?;
     match state
         .metadata
         .requests()
         .mark_request_integration_conflict(
             &request.id,
             actor_user_id,
-            &request.head_oid,
-            request.base_version,
+            &change.head_oid,
+            change.base_version,
             &current.head_oid,
             unix_now()?,
         )

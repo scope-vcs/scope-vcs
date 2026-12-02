@@ -21,7 +21,7 @@ fn landing_fact(
 ) -> RequestStackChildFacts {
     RequestStackChildFacts {
         main_contains_pin,
-        ..fact(&parent.head_oid, child, true)
+        ..fact(&parent.change().unwrap().head_oid, child, true)
     }
 }
 
@@ -58,7 +58,7 @@ async fn a_parent_merged_on_github_lands_with_every_child_moved_to_main_or_not_a
         .unwrap();
     let merged = squash_merged_on_github(
         claim_carrier_of(store, &parent, "claim_1", 30).await,
-        &parent.head_oid,
+        &parent.change().unwrap().head_oid,
     );
     let finish = |carrier: GitHubPullRequest, token: &'static str, main, children| async move {
         store
@@ -117,7 +117,7 @@ async fn a_parent_merged_on_github_lands_with_every_child_moved_to_main_or_not_a
             actor_user_id: "user_owner".into(),
             candidates: vec![LandedRequestCandidate {
                 request_id: parent.id.clone(),
-                head_oid: parent.head_oid.clone(),
+                head_oid: parent.change().unwrap().head_oid.clone(),
                 stack_children: [&first, &second]
                     .map(|child| landing_fact(&parent, child, true))
                     .into(),
@@ -131,8 +131,11 @@ async fn a_parent_merged_on_github_lands_with_every_child_moved_to_main_or_not_a
     assert_eq!(with_a_merge_commit, 1);
     for child in [&first, &second] {
         let descending_from_main = request_by_id(&tx, &child.id).await.unwrap().unwrap();
-        assert_eq!(descending_from_main.stack_status, RequestStackStatus::Main);
-        assert_eq!(descending_from_main.stack_depth, 1);
+        assert_eq!(
+            descending_from_main.change().unwrap().stack_status,
+            RequestStackStatus::Main
+        );
+        assert_eq!(descending_from_main.change().unwrap().stack_depth, 1);
     }
     tx.rollback().await.unwrap();
 
@@ -144,30 +147,39 @@ async fn a_parent_merged_on_github_lands_with_every_child_moved_to_main_or_not_a
     for child in [&first, &second] {
         let on_main = load(store, &child.id).await;
         assert_eq!(
-            on_main.base,
+            on_main.change().unwrap().base,
             RequestBase::Main {
-                review_base_oid: parent.head_oid.clone()
+                review_base_oid: parent.change().unwrap().head_oid.clone()
             }
         );
-        assert_eq!(on_main.stack_depth, 1);
-        assert_eq!(on_main.stack_status, RequestStackStatus::NeedsMainUpdate);
-        assert_eq!(on_main.head_oid, child.head_oid);
+        assert_eq!(on_main.change().unwrap().stack_depth, 1);
+        assert_eq!(
+            on_main.change().unwrap().stack_status,
+            RequestStackStatus::NeedsMainUpdate
+        );
+        assert_eq!(
+            on_main.change().unwrap().head_oid,
+            child.change().unwrap().head_oid
+        );
         assert_eq!(
             intent(store, &child.id).await,
-            open_onto("main", &child.head_oid)
+            open_onto("main", &child.change().unwrap().head_oid)
         );
     }
     let below_a_blocked_child = load(store, &grandchild.id).await;
-    assert_eq!(below_a_blocked_child.base, grandchild.base);
-    assert_eq!(below_a_blocked_child.stack_depth, 2);
     assert_eq!(
-        below_a_blocked_child.stack_status,
+        below_a_blocked_child.change().unwrap().base,
+        grandchild.change().unwrap().base
+    );
+    assert_eq!(below_a_blocked_child.change().unwrap().stack_depth, 2);
+    assert_eq!(
+        below_a_blocked_child.change().unwrap().stack_status,
         RequestStackStatus::AncestorBlocked
     );
 
     let mut merged_without_a_restack = squash_merged_on_github(
         claim_carrier_of(store, &second, "claim_3", 200).await,
-        &second.head_oid,
+        &second.change().unwrap().head_oid,
     );
     let scope_domain::requests::GitHubPullRequestState::Merged(merge) =
         &mut merged_without_a_restack

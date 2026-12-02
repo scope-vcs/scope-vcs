@@ -156,7 +156,7 @@ async fn a_head_whose_evaluation_failed_is_recovered_without_a_viewer() {
     .await;
     assert_eq!(state_response["viewer"]["id"], test_owner_id());
     assert_eq!(
-        state_response["detail"]["request"]["head_oid"],
+        state_response["detail"]["request"]["change"]["head_oid"],
         looked["head_oid"]
     );
     assert_eq!(state_response["checks"]["head_oid"], looked["head_oid"]);

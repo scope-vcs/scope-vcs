@@ -81,7 +81,7 @@ async fn a_merge_is_recorded_only_with_its_landing_asks_again_when_main_moved_an
     let store = postgres_store();
     connect(&store, true).await;
     let mut request = submitted_full_view_request(&store, "req_1").await;
-    request.head_oid = oid('a');
+    request.change_mut().unwrap().head_oid = oid('a');
     crate::db::request_rows::save_request_row(store.db.as_ref(), &request)
         .await
         .unwrap();
@@ -107,7 +107,7 @@ async fn a_merge_is_recorded_only_with_its_landing_asks_again_when_main_moved_an
     push_succeeds(&store, "req_1", 'a', 10).await;
     let merged = squash_merged_on_github(
         claim(&store, "claim_1", 10).await.remove(0),
-        &request.head_oid,
+        &request.change().unwrap().head_oid,
     );
 
     let error = finish_merged(&store, &merged, "claim_1", MAIN)

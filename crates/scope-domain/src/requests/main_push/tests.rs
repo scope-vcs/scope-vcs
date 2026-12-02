@@ -68,7 +68,7 @@ fn started(outcome: MainPushRequestOutcome) -> MainPushRequestMutation {
     match outcome {
         MainPushRequestOutcome::Started(mutation) => *mutation,
         MainPushRequestOutcome::AlreadyOpen(request) => {
-            panic!("expected a new request, found {}", request.name)
+            panic!("expected a new request, found {}", request.handle())
         }
     }
 }
@@ -85,11 +85,11 @@ fn a_narrower_main_push_lands_as_an_auto_merged_request_in_the_pushers_view() {
 
     let request = &mutation.request;
     assert_eq!(request.view, agent());
-    assert_eq!(request.name, "main-push-222222222222");
+    assert_eq!(request.branch_name(), Some("main-push-222222222222"));
     assert_eq!(request.title, "Main push from ada");
     assert_eq!(request.state(), RequestState::Open);
-    assert_eq!(request.head_oid, HEAD);
-    assert_eq!(request.main_ancestor_oid, BASE);
+    assert_eq!(request.change().unwrap().head_oid, HEAD);
+    assert_eq!(request.change().unwrap().main_ancestor_oid, BASE);
     assert_eq!(
         mutation
             .events
@@ -229,7 +229,10 @@ fn main_push_names_follow_the_head_and_count_up_after_the_first() {
     )
     .map(started)
     .unwrap();
-    assert_eq!(suffixed.request.name, "main-push-222222222222-2");
+    assert_eq!(
+        suffixed.request.branch_name(),
+        Some("main-push-222222222222-2")
+    );
 
     for name in ["main-push-111111111111", "release"] {
         let error = start_main_push_request(
@@ -307,9 +310,10 @@ fn only_the_pushers_own_open_request_for_the_same_head_makes_a_push_a_retry() {
             view: ViewId::public(),
             ..open.clone()
         },
-        Request {
-            head_oid: BASE.into(),
-            ..open
+        {
+            let mut moved = open;
+            moved.change_mut().unwrap().head_oid = BASE.into();
+            moved
         },
     ] {
         assert_eq!(classify(&taken), MainPushRequestName::Taken);

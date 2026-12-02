@@ -104,8 +104,8 @@ pub(in crate::db) async fn start_request(store: &MetadataStore, request_id: &str
             new_base_stack_depth: None,
             request_id: request_id.into(),
             actor_user_id: "user_public".into(),
-            expected_old_head_oid: Some(request.head_oid.clone()),
-            new_head_oid: request.head_oid.clone(),
+            expected_old_head_oid: Some(request.change().unwrap().head_oid.clone()),
+            new_head_oid: request.change().unwrap().head_oid.clone(),
             git_facts: RequestRevisionGitFacts {
                 contains_old_head: true,
                 contained_main_oid: None,
@@ -138,7 +138,7 @@ pub(in crate::db) async fn record_no_checks(
             new_base_stack_depth: None,
             request_id: request_id.into(),
             actor_user_id: "user_public".into(),
-            expected_old_head_oid: Some(request.head_oid),
+            expected_old_head_oid: Some(request.change().unwrap().head_oid.clone()),
             new_head_oid: head_oid.into(),
             git_facts: RequestRevisionGitFacts {
                 contains_old_head: true,
@@ -354,12 +354,12 @@ async fn evaluation_completion_rejects_changed_head_incarnation_and_base() {
             base.clone(),
         ),
         (
-            request.head_oid.clone(),
+            request.change().unwrap().head_oid.clone(),
             scope_domain::repository::RepositoryIncarnation::new("owner/repo", "replaced").unwrap(),
             base.clone(),
         ),
         (
-            request.head_oid.clone(),
+            request.change().unwrap().head_oid.clone(),
             incarnation.clone(),
             Some(HEAD_B_CURRENT.to_string()),
         ),
@@ -410,7 +410,7 @@ async fn recovery_pages_advance_past_unrepaired_requests_and_restart_from_the_be
                 new_base_stack_depth: None,
                 request_id: request_id.into(),
                 actor_user_id: "user_public".into(),
-                expected_old_head_oid: Some(request.head_oid),
+                expected_old_head_oid: Some(request.change().unwrap().head_oid.clone()),
                 new_head_oid: HEAD_A_CURRENT.into(),
                 git_facts: RequestRevisionGitFacts {
                     contains_old_head: true,
@@ -505,8 +505,8 @@ async fn saved_context(
         request_id,
         revision_id,
         head_oid,
-        request.base_version,
-        request.base.review_base_oid(),
+        request.change().unwrap().base_version,
+        request.change().unwrap().base.review_base_oid(),
     )
     .unwrap()
 }

@@ -300,13 +300,16 @@ pub(in crate::db) async fn reviews_outcome<C: ConnectionTrait>(
     request: &Request,
     views: &Views,
 ) -> Result<RequestReviewsOutcome, PostgresError> {
+    let Some(head_oid) = request.head_oid() else {
+        return Ok(RequestReviewsOutcome::Clear);
+    };
     let reviews = request_bot_reviews(conn, &request.repo_id, std::slice::from_ref(&request.id))
         .await?
         .remove(&request.id)
         .unwrap_or_default();
     Ok(request_reviews_outcome(
         &request.view,
-        &request.head_oid,
+        head_oid,
         views,
         &reviews,
     ))

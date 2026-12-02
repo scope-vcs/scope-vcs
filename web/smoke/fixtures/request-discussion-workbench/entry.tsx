@@ -74,7 +74,7 @@ const attachmentActions = {
   list: async () => ({ attachments: [] }),
   limits: async () => ({ accepted_photo_media_types: [], accepted_video_media_types: [], max_attachments_per_content: 10 }),
 }
-const request = { id: 'request', head_oid: 'head', state: 'Open', author_user_id: viewer.id } as RequestSummaryResponse
+const request = { id: 'request', change: { head_oid: 'head' }, state: 'Open', author_user_id: viewer.id } as RequestSummaryResponse
 const scope = 'scope'
 const key = requestDiscussionCacheKey({ repoId: scope, requestId: params.request_id, viewerId: viewer.id })
 

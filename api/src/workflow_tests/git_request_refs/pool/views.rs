@@ -8,7 +8,12 @@ async fn restricted_revisions_use_isolated_view_shelves_across_replicas_and_gene
     let (state, _main) = test_state_with_mergeable_request("view-pool").await;
     let replica = state.replica_for_tests();
     let (source, remote, _server, first) = request_checkout(&state, "view-pool-source").await;
-    let old_head = stored_request(&state, REQUEST_ID).await.main_ancestor_oid;
+    let old_head = stored_request(&state, REQUEST_ID)
+        .await
+        .change()
+        .unwrap()
+        .main_ancestor_oid
+        .clone();
     let first_shelf = view_shelf(&state).await;
     assert!(has_commit(&first_shelf, &first));
     fs::write(source.join("request.txt"), "second revision\n").unwrap();
@@ -346,7 +351,14 @@ async fn restricted_receive_pack_cannot_resolve_shared_shelf_objects_by_id() {
             "{}",
             String::from_utf8_lossy(&bytes)
         );
-        assert_eq!(stored_request(&state, REQUEST_ID).await.head_oid, old);
+        assert_eq!(
+            stored_request(&state, REQUEST_ID)
+                .await
+                .change()
+                .unwrap()
+                .head_oid,
+            old
+        );
     }
 }
 
