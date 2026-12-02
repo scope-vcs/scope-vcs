@@ -446,7 +446,13 @@ export function RequestWorkspaceSidebar({
                   </section>
                 )}
                 {asks && (asks.page === null || asks.page.total > 0) && !skeleton && (
-                  <RequestWorkspaceAsks {...asks} params={params} selectedId={selectedId} />
+                  <RequestWorkspaceAsks
+                    {...asks}
+                    onPin={onPin}
+                    openTabIds={openTabIds}
+                    params={params}
+                    selectedId={selectedId}
+                  />
                 )}
                 <div className="request-workspace-disclosures" hidden={asksPending}>
                   {disclosures.filter(({ count }) => count !== null && count !== '0').map(({ group, section, label, count, emptyLabel }) => (

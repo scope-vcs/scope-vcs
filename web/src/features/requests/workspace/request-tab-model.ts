@@ -2,7 +2,11 @@ import {
   closeWorkspaceTab,
   openWorkspaceTab,
 } from '../../../components/workspace-tab-model'
-import type { RequestListItemResponse, RequestSummaryResponse } from '../../../api/types.generated'
+import type {
+  RequestBacklogItemResponse,
+  RequestListItemResponse,
+  RequestSummaryResponse,
+} from '../../../api/types.generated'
 import { requestStateMark, type RequestStateMark } from '../detail/request-labels'
 
 export type RequestTabLocation = {
@@ -210,6 +214,15 @@ export function requestTabMetadata(
     title: request.title,
     handle: request.handle,
     stateMark: requestStateMark(request),
+  }
+}
+
+export function requestAskTabMetadata(item: RequestBacklogItemResponse): RequestTabMetadata {
+  return {
+    id: item.id,
+    title: item.title,
+    handle: item.handle,
+    stateMark: item.worker ? 'idle' : 'ask',
   }
 }
 

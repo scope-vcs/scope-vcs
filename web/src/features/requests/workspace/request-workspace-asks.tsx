@@ -15,7 +15,9 @@ export function RequestWorkspaceAsks({
   error,
   loadingMore,
   onLoadMore,
+  onPin,
   onRetry,
+  openTabIds,
   page,
   params,
   selectedId,
@@ -23,7 +25,9 @@ export function RequestWorkspaceAsks({
   error: boolean
   loadingMore: boolean
   onLoadMore: () => void
+  onPin?: (requestId: string) => void
   onRetry: () => void
+  openTabIds?: ReadonlySet<string>
   page: RequestBacklogPageResponse | null
   params: RepoParams
   selectedId: string | undefined
@@ -40,7 +44,14 @@ export function RequestWorkspaceAsks({
       </h2>
       <div className="request-workspace-rows">
         {loaded.slice(0, shown).map((item) => (
-          <RequestWorkspaceAsk item={item} key={item.id} params={params} selected={item.id === selectedId} />
+          <RequestWorkspaceAsk
+            item={item}
+            key={item.id}
+            onPin={onPin}
+            openInTab={openTabIds?.has(item.id) ?? false}
+            params={params}
+            selected={item.id === selectedId}
+          />
         ))}
         {error && (
           <div
@@ -75,10 +86,14 @@ export function RequestWorkspaceAsks({
 
 function RequestWorkspaceAsk({
   item,
+  onPin,
+  openInTab,
   params,
   selected,
 }: {
   item: RequestBacklogItemResponse
+  onPin?: (requestId: string) => void
+  openInTab: boolean
   params: RepoParams
   selected: boolean
 }) {
@@ -87,6 +102,7 @@ function RequestWorkspaceAsk({
   const from = requestAskOriginLabel(item.origin) ?? (item.asker && requestAskerName(item.asker))
   const worker = item.worker && `${item.worker.handle} is making the change`
   const link = {
+    onDoubleClick: onPin ? () => onPin(item.id) : undefined,
     params: { ...params, requestId: item.id },
     preload: 'intent',
     search: (current: { view?: string }) => ({ view: current.view }),
@@ -95,8 +111,10 @@ function RequestWorkspaceAsk({
   return (
     <article
       className={cn('request-workspace-row request-workspace-ask', selected && 'request-workspace-row--selected')}
+      data-open-tab={openInTab || undefined}
       data-request-id={item.id}
     >
+      {openInTab && <span aria-hidden="true" className="request-workspace-row-tab" />}
       <Link {...link} aria-hidden="true" className="request-workspace-row-mark" tabIndex={-1}>
         <MessageCircleQuestion className="request-workspace-ask-glyph" />
       </Link>
@@ -113,7 +131,7 @@ function RequestWorkspaceAsk({
             <span className="request-workspace-row-title" title={item.title}>
               {item.title}
             </span>
-            <span className="sr-only">{[`ask ${item.handle}`, worker ?? from].filter(Boolean).map((detail) => `, ${detail}`)}</span>
+            <span className="sr-only">{[`ask ${item.handle}`, worker ?? from, openInTab ? 'open in a tab' : null].filter(Boolean).map((detail) => `, ${detail}`)}</span>
           </Link>
           <time
             className="request-workspace-row-age"

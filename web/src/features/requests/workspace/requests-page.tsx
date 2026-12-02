@@ -16,7 +16,7 @@ import {
   requestQueueIdentity,
 } from './request-queue-cache'
 import { RequestWorkspaceSidebar } from './request-workspace-sidebar'
-import { requestTabMetadata } from './request-tab-model'
+import { requestAskTabMetadata, requestTabMetadata } from './request-tab-model'
 import { useRequestTabStore, useRequestTabs } from './request-tab-store'
 import { RequestTabStrip } from './request-tab-strip'
 import { RequestWorkspaceShell } from './request-workspace-shell'
@@ -107,10 +107,16 @@ function RequestWorkspaceContent({
   const tabStore = useRequestTabStore(scope)
   const { tabs } = useRequestTabs(scope)
   const openTabIds = useMemo(() => new Set(tabs.map((tab) => tab.id)), [tabs])
+  const askItems = asks.value?.requests
   useEffect(() => {
-    if (!tabStore || queued.length === 0 || tabs.length === 0) return
-    tabStore.refresh(queued.map(({ request }) => requestTabMetadata(request)))
-  }, [queued, tabStore, tabs])
+    if (!tabStore || tabs.length === 0) return
+    const metadata = [
+      ...queued.map(({ request }) => requestTabMetadata(request)),
+      ...(askItems ?? []).map(requestAskTabMetadata),
+    ]
+    if (metadata.length === 0) return
+    tabStore.refresh(metadata)
+  }, [askItems, queued, tabStore, tabs])
 
   function changeCollapsed(value: boolean) {
     setCollapsed(value)
