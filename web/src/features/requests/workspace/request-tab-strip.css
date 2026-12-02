@@ -156,11 +156,19 @@
 }
 
 @media (hover: none), (pointer: coarse) {
+  .request-tab-strip {
+    --request-tab-height: 44px;
+  }
+
+  .request-tab-overflow {
+    margin-top: 0;
+  }
+
   .request-tab-close,
   .request-tab[data-active] .request-tab-close {
-    width: 32px;
-    height: 32px;
-    margin: 0 0 0 -4px;
+    width: 36px;
+    height: 36px;
+    margin: 0 2px 0 -2px;
     opacity: 1;
   }
 }
