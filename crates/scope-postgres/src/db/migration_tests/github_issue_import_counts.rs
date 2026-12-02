@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn issue_imports_keep_their_skip_count_and_own_the_requests_they_already_created() {
+async fn issue_imports_keep_their_skip_count_and_unfinished_ones_ask_to_import_again() {
     let (_target, db, _lease) = isolated_database().await;
     let before_asks = migrations::Migrator::migrations()
         .iter()
@@ -35,9 +35,9 @@ async fn issue_imports_keep_their_skip_count_and_own_the_requests_they_already_c
                 repeat('a',40), 1, repeat('a',40), repeat('a',40), 'main', 1,
                 'Imported before', '', 1, 10, 10, 7, 1,
                 'https://github.com/o/r/issues/1', '', 5),
-            ('req_this_import', 'owner/retrying', 'gh-2', NULL, 'Public', 'public', 'Main',
+            ('req_unfinished_import', 'owner/retrying', 'gh-2', NULL, 'Public', 'public', 'Main',
                 repeat('a',40), 1, repeat('a',40), repeat('a',40), 'main', 1,
-                'Imported by the retrying import', '', 1, 30, 30, 7, 2,
+                'Imported by the unfinished import', '', 1, 30, 30, 7, 2,
                 'https://github.com/o/r/issues/2', '', 6);
         INSERT INTO scope_github_issue_imports (
             repo_id, github_repository_id, view_id, state, attempts, imported_count,
@@ -59,11 +59,9 @@ async fn issue_imports_keep_their_skip_count_and_own_the_requests_they_already_c
     let rows = db
         .query_all_raw(Statement::from_string(
             DatabaseBackend::Postgres,
-            "SELECT import.repo_id, import.skipped_count, import.first_ask_number,
-                    (SELECT ask_number FROM scope_requests WHERE id = 'req_this_import')
-                        AS this_import_ask
-               FROM scope_github_issue_imports import
-              ORDER BY import.repo_id",
+            "SELECT repo_id, state, last_error, skipped_count, first_ask_number
+               FROM scope_github_issue_imports
+              ORDER BY repo_id",
         ))
         .await
         .unwrap()
@@ -71,17 +69,30 @@ async fn issue_imports_keep_their_skip_count_and_own_the_requests_they_already_c
         .map(|row| {
             (
                 row.try_get::<String>("", "repo_id").unwrap(),
+                row.try_get::<String>("", "state").unwrap(),
+                row.try_get::<Option<String>>("", "last_error").unwrap(),
                 row.try_get::<i32>("", "skipped_count").unwrap(),
                 row.try_get::<i64>("", "first_ask_number").unwrap(),
-                row.try_get::<i64>("", "this_import_ask").unwrap(),
             )
         })
         .collect::<Vec<_>>();
     assert_eq!(
         rows,
         [
-            ("owner/empty".to_string(), 0, 1, 2),
-            ("owner/retrying".to_string(), 1, 2, 2),
+            (
+                "owner/empty".to_string(),
+                "succeeded".to_string(),
+                None,
+                0,
+                1
+            ),
+            (
+                "owner/retrying".to_string(),
+                "failed".to_string(),
+                Some("Scope was updated during this import. Import again.".to_string()),
+                1,
+                3,
+            ),
         ]
     );
     migrations::assert_exact_state(db.as_ref()).await.unwrap();
