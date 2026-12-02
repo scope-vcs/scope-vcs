@@ -3,8 +3,6 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    env,
-    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -255,15 +253,9 @@ fn save_journal(path: &Path, journal: &mut ReceiptJournal) -> anyhow::Result<()>
 }
 
 fn journal_path() -> anyhow::Result<PathBuf> {
-    let base = non_empty_path(env::var_os("XDG_CONFIG_HOME"))
-        .or_else(|| non_empty_path(env::var_os("HOME")).map(|path| path.join(".config")))
-        .or_else(|| non_empty_path(env::var_os("USERPROFILE")).map(|path| path.join(".config")))
-        .context("locate Scope attachment receipt journal; set XDG_CONFIG_HOME or HOME")?;
-    Ok(base.join("scope").join("request-attachments.json"))
-}
-
-fn non_empty_path(value: Option<OsString>) -> Option<PathBuf> {
-    value.filter(|path| !path.is_empty()).map(PathBuf::from)
+    Ok(crate::auth::scope_config_dir()
+        .context("locate Scope attachment receipt journal; set XDG_CONFIG_HOME or HOME")?
+        .join("request-attachments.json"))
 }
 
 fn ensure_journal_directory(path: &Path) -> anyhow::Result<()> {
@@ -325,6 +317,7 @@ fn secure_directory(path: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env;
 
     #[test]
     fn replacing_journal_preserves_other_retry_identities() {

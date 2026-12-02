@@ -1,9 +1,14 @@
 use super::tokens::{random_token, token_hash};
-use crate::{config::CLI_SESSION_TOKEN_PREFIX, error::ApiError};
-use scope_domain::{account::SessionIdentity, account::UserAccount};
+use crate::error::ApiError;
+use scope_domain::{
+    account::SessionIdentity,
+    account::UserAccount,
+    account::cli_auth::{CLI_SESSION_TOKEN_SECRET_BYTES, CliSessionSecret, cli_session_expires_at},
+};
 use scope_postgres::db::{
-    AuthStore, CreateCliExchangeGrantCommand, DeviceLoginPoll as PersistedDeviceLoginPoll,
-    NewCliSession, StartBrowserLoginCommand, StartDeviceLoginCommand,
+    AuthStore, CliSessionRotation, CreateCliExchangeGrantCommand,
+    DeviceLoginPoll as PersistedDeviceLoginPoll, NewCliSession, StartBrowserLoginCommand,
+    StartDeviceLoginCommand, VerifiedCliSession,
 };
 use url::Url;
 
@@ -18,7 +23,6 @@ const CLI_DEVICE_LOGIN_TTL_SECS: u64 = 10 * 60;
 const CLI_EXCHANGE_GRANT_TTL_SECS: u64 = 5 * 60;
 #[cfg(feature = "smoke-seed")]
 const STAGING_SMOKE_EXCHANGE_GRANT_TTL_SECS: u64 = 60 * 60;
-const CLI_SESSION_TTL_SECS: u64 = 30 * 24 * 60 * 60;
 const CLI_DEVICE_LOGIN_POLL_INTERVAL_SECS: u64 = 2;
 const USER_CODE_BYTES: usize = 8;
 
@@ -141,9 +145,33 @@ impl CliAuthService {
         session_token: &str,
         now_unix: u64,
     ) -> Result<UserAccount, ApiError> {
+        Ok(self.session_status(session_token, now_unix).await?.user)
+    }
+
+    pub(crate) async fn session_status(
+        &self,
+        session_token: &str,
+        now_unix: u64,
+    ) -> Result<VerifiedCliSession, ApiError> {
         Ok(self
             .store
             .verify_cli_session_by_hash(&token_hash(session_token), now_unix)
+            .await?)
+    }
+
+    pub(crate) async fn rotate_session_token(
+        &self,
+        session_token: &str,
+        proposed: &CliSessionSecret,
+        now_unix: u64,
+    ) -> Result<CliSessionRotation, ApiError> {
+        Ok(self
+            .store
+            .rotate_cli_session_by_hash(
+                &token_hash(session_token),
+                token_hash(proposed.as_str()),
+                now_unix,
+            )
             .await?)
     }
 
@@ -310,10 +338,7 @@ impl CliAuthService {
 
 fn new_cli_session(now_unix: u64) -> Result<(String, NewCliSession), ApiError> {
     let id = random_token(CLI_SESSION_ID_PREFIX, "failed to generate CLI session ID")?;
-    let session_token = random_token(
-        CLI_SESSION_TOKEN_PREFIX,
-        "failed to generate CLI session token",
-    )?;
+    let session_token = random_session_token()?;
     Ok((
         session_token.clone(),
         NewCliSession {
@@ -321,9 +346,17 @@ fn new_cli_session(now_unix: u64) -> Result<(String, NewCliSession), ApiError> {
             token_hash: token_hash(&session_token),
             label: "Scope CLI".to_string(),
             created_at_unix: now_unix,
-            expires_at_unix: now_unix + CLI_SESSION_TTL_SECS,
+            expires_at_unix: cli_session_expires_at(now_unix),
         },
     ))
+}
+
+fn random_session_token() -> Result<String, ApiError> {
+    let mut bytes = [0_u8; CLI_SESSION_TOKEN_SECRET_BYTES];
+    getrandom::fill(&mut bytes).map_err(|error| {
+        ApiError::internal_message(format!("failed to generate CLI session token: {error}"))
+    })?;
+    Ok(CliSessionSecret::from_random_bytes(bytes).into_string())
 }
 
 fn random_user_code() -> Result<String, ApiError> {

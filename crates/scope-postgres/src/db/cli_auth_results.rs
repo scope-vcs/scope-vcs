@@ -1,4 +1,4 @@
-use scope_domain::account::SessionIdentity;
+use scope_domain::account::{SessionIdentity, UserAccount};
 
 pub struct StartDeviceLoginCommand {
     pub device_code_hash: String,
@@ -44,5 +44,15 @@ pub struct CliSessionSummary {
     pub label: String,
     pub created_at_unix: u64,
     pub last_used_at_unix: Option<u64>,
+    pub expires_at_unix: u64,
+}
+
+pub struct VerifiedCliSession {
+    pub user: UserAccount,
+    pub token_rotation_due: bool,
+}
+
+pub struct CliSessionRotation {
+    pub identity: SessionIdentity,
     pub expires_at_unix: u64,
 }

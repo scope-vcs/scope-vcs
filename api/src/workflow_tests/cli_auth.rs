@@ -251,6 +251,141 @@ async fn cli_exchange_grant_is_single_use_and_sessions_are_revocable() {
 }
 
 #[tokio::test]
+async fn rotated_cli_tokens_work_briefly_and_their_reuse_after_that_revokes_the_session() {
+    use scope_domain::account::cli_auth::{
+        CLI_SESSION_IDLE_EXPIRY_SECS, CLI_SESSION_TOKEN_ROTATION_AGE_SECS,
+        CLI_SESSION_TOKEN_SECRET_BYTES, CliSessionSecret,
+    };
+    let state = test_state_with_jwks();
+    let app = router(state.clone());
+    let service = crate::auth::cli::CliAuthService::new(state.metadata.auth());
+    let next_day = unix_now() + CLI_SESSION_TOKEN_ROTATION_AGE_SECS + 60;
+    let grant = response_json(create_exchange_grant(&app, bearer_header()).await).await;
+    let exchanged = api_request(
+        app.clone(),
+        "POST",
+        "/v1/cli/exchange-grants/exchange",
+        None,
+        Some(&serde_json::json!({"exchange_token": grant["exchange_token"]}).to_string()),
+    )
+    .await;
+    let first = response_json(exchanged).await["session_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let proposal =
+        |byte: u8| CliSessionSecret::from_random_bytes([byte; CLI_SESSION_TOKEN_SECRET_BYTES]);
+    let bearer = |token: &str| format!("Bearer {token}");
+    let status_of = |method: &'static str, route: &'static str, token: String| {
+        let app = app.clone();
+        async move {
+            api_request(app, method, route, Some(&bearer(&token)), None)
+                .await
+                .status()
+        }
+    };
+    let rotate = |token: String, proposed: String| {
+        let app = app.clone();
+        async move {
+            api_request(
+                app,
+                "POST",
+                "/v1/cli/session/rotation",
+                Some(&bearer(&token)),
+                Some(&serde_json::json!({ "session_token": proposed }).to_string()),
+            )
+            .await
+            .status()
+        }
+    };
+
+    let fresh = api_request(
+        app.clone(),
+        "GET",
+        "/v1/cli/session",
+        Some(&bearer(&first)),
+        None,
+    )
+    .await;
+    assert_eq!(response_json(fresh).await["token_rotation_due"], false);
+    assert!(
+        service
+            .session_status(&first, next_day)
+            .await
+            .unwrap()
+            .token_rotation_due
+    );
+
+    let second = proposal(2).into_string();
+    assert_eq!(
+        rotate(first.clone(), "scope_cli_short".to_string()).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        rotate(first.clone(), first.clone()).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        rotate(first.clone(), second.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+    for token in [&second, &first] {
+        assert_eq!(
+            status_of("GET", "/v1/session", token.clone()).await,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        rotate(first.clone(), second.clone()).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        rotate(first.clone(), proposal(3).into_string()).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        rotate(second.clone(), first.clone()).await,
+        StatusCode::BAD_REQUEST
+    );
+
+    let third = proposal(3);
+    let rotation = service
+        .rotate_session_token(&second, &third, next_day)
+        .await
+        .unwrap();
+    assert_eq!(
+        rotation.expires_at_unix,
+        next_day + CLI_SESSION_IDLE_EXPIRY_SECS
+    );
+    let sessions = api_request(
+        app.clone(),
+        "GET",
+        "/v1/cli/sessions",
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    assert_eq!(
+        response_json(sessions).await["sessions"][0]["expires_at_unix"],
+        rotation.expires_at_unix
+    );
+
+    let reuse = service.verify_session_token(&first, next_day).await;
+    assert_eq!(
+        reuse.unwrap_err().kind,
+        crate::error::ErrorKind::Unauthorized
+    );
+    assert_eq!(
+        status_of("GET", "/v1/session", third.as_str().to_string()).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        rotate(third.into_string(), proposal(4).into_string()).await,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
 async fn list_cli_sessions_does_not_refresh_clerk_user_snapshot() {
     let state = state_with_clerk_snapshot().await;
     let app = router(state.clone());

@@ -131,7 +131,7 @@ pub(super) fn publish_selected(
             head,
             &format!("refs/heads/{}", change.branch_name),
             &expected_head,
-            api.token,
+            api.bearer,
             &stack::publication_headers(request, selected)?,
         )
         .map_err(|error| local::request_push_error(error, &request.id));
@@ -172,7 +172,7 @@ pub(super) fn publish_selected(
         push_request_head(
             &context.target,
             &request.view,
-            api.token,
+            api.bearer,
             head,
             &expected_head,
             &request.id,

@@ -1,7 +1,6 @@
-use crate::api::ApiSession;
 use crate::{
-    api::{api_url, get_repo, http_client},
-    auth::read_stored_session_token,
+    api::{Bearer, api_url, get_repo, http_client},
+    auth::StoredCliSession,
     git_repo::{clear_scope_push_address, clone_with_bearer, install_scope_fetch_auth},
     git_transport::ScopeRemote,
     repo_config::write_worktree_scope_repo_config_with_base,
@@ -25,10 +24,10 @@ pub fn clone_repo(
 ) -> anyhow::Result<()> {
     let target = parse_repo_spec(repository)?;
     let api_url = api_url()?;
-    let session_token = read_stored_session_token(&api_url)?
-        .ok_or_else(|| CliError::authentication("not signed in; run scope login"))?;
     let client = http_client()?;
-    let api = ApiSession::new(&client, &api_url, &session_token);
+    let credentials = StoredCliSession::open(&client, &api_url);
+    credentials.current_token()?;
+    let api = credentials.api();
     let repo = get_repo(api, &target.owner, &target.repo)?;
     let repo_config = reader_repo_config(api, &target.owner, &target.repo, &repo)?;
     let remote_url = clone_url(&repo.git_remote_url, &repo_config, view)?;
@@ -45,7 +44,7 @@ pub fn clone_repo(
     clone_and_configure(
         &api_url,
         &remote_url,
-        &session_token,
+        credentials.bearer(),
         &checkout_dir,
         &repo_config,
     )?;
@@ -87,11 +86,11 @@ fn clone_url(
 fn clone_and_configure(
     api_url: &str,
     remote_url: &str,
-    session_token: &str,
+    bearer: Bearer<'_>,
     checkout_dir: &Path,
     config: &RepoConfig,
 ) -> anyhow::Result<()> {
-    clone_with_bearer(remote_url, session_token, Some(checkout_dir))?;
+    clone_with_bearer(remote_url, bearer, Some(checkout_dir))?;
     install_scope_fetch_auth(checkout_dir, remote_url, api_url)
         .and_then(|_| clear_scope_push_address(checkout_dir, "origin"))
         .and_then(|_| write_worktree_scope_repo_config_with_base(checkout_dir, config))
@@ -175,7 +174,7 @@ mod tests {
         clone_and_configure(
             "https://api.scope.example",
             &remote_url,
-            "secret",
+            Bearer::Issued("secret"),
             &checkout,
             &config,
         )
@@ -218,7 +217,7 @@ mod tests {
         let error = clone_and_configure(
             "https://scope.example",
             dir.path().to_str().unwrap(),
-            "secret",
+            Bearer::Issued("secret"),
             &checkout,
             &default_scope_repo_config(),
         )

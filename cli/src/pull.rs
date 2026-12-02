@@ -34,7 +34,7 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
     let remote = configured.remote.clone();
     let client = http_client()?;
     let session = session_from_cache_or_browser(&client, &api_url)?;
-    let api = ApiSession::new(&client, &api_url, &session.token);
+    let api = session.api();
     let summary = get_repo(api, &configured.owner, &configured.repo)?;
     let target = configured.at_origin_of(&summary.git_remote_url)?;
     let visibility_sync = sync_pull_visibility(&repo, api, &target, &summary)?;
@@ -52,7 +52,12 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
         clear_scope_push_address(&repo.root, &remote)?;
 
         let before = remote_refs(&repo, &remote)?;
-        fetch_scope_remote_refs_with_bearer(&repo, &target.url(), &remote, &session.token)?;
+        fetch_scope_remote_refs_with_bearer(
+            &repo,
+            &target.url(),
+            &remote,
+            session.credentials.bearer(),
+        )?;
         let after = remote_refs(&repo, &remote)?;
         let mut lines = ref_change_lines(&remote, &before, &after);
         if visibility_sync == WorktreeRepoConfigSync::Created {

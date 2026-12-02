@@ -14,7 +14,7 @@ fn pull_adopts_the_advertised_git_origin_and_a_failed_fetch_keeps_local_state() 
         let advertised = format!("{api_url}/git/public/owner/repo");
         Router::new()
             .route(
-                "/v1/session",
+                "/v1/cli/session",
                 get(|| async {
                     Json(session_response(
                         "user_test",
@@ -92,7 +92,7 @@ fn pull_moves_other_remotes_off_the_retired_git_origin_only_where_the_move_is_ex
         let advertised = format!("{api_url}/git/public/owner/repo");
         Router::new()
             .route(
-                "/v1/session",
+                "/v1/cli/session",
                 get(|| async {
                     Json(session_response(
                         "user_test",

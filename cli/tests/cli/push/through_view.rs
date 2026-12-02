@@ -238,7 +238,7 @@ fn start_fake_scope_with(
         let api_url = api_url.to_string();
         Router::new()
             .route(
-                "/v1/session",
+                "/v1/cli/session",
                 get(|| async { Json(session_response("usr_agent", "agent", "agent@example.test")) }),
             )
             .route(

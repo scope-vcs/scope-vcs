@@ -62,7 +62,7 @@ mod requests;
 
 pub(super) use auth::{
     auth_identity, clerk_user_deletion, cli_browser_login, cli_device_login, cli_exchange_grant,
-    cli_session, user,
+    cli_session, cli_session_retired_token, user,
 };
 pub(super) use collaboration::{
     repository_invite, repository_invite_email, repository_invite_link, repository_member,

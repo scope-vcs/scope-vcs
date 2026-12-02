@@ -29,7 +29,7 @@ pub(super) fn push(
     let client = http_client()?;
     let session = session_from_cache_or_browser_with_progress(&client, api_url, &progress)?;
     progress.set_stage("Loading repository access…")?;
-    let api = ApiSession::new(&client, api_url, &session.token);
+    let api = session.api();
     let repo = get_repo(api, &target.owner, &target.repo)?;
     progress.cancellation().check()?;
     let views = repository_views(&repo.views)?;
@@ -87,7 +87,7 @@ pub(super) fn push(
         target.owner, target.repo
     );
     announce_public_commit_metadata(&views);
-    push_head_with_intent(&session.token, target, head_oid, &intent)?;
+    push_head_with_intent(session.credentials.bearer(), target, head_oid, &intent)?;
     let request = landed_request(api, target, &session.user.id, head_oid)
         .map_err(|error| landed_without_receipt(target, head_oid, error))?;
     emit(

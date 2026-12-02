@@ -1,17 +1,14 @@
-use crate::api::ApiSession;
+use crate::api::{ApiSession, Bearer};
 use crate::unix_now;
 use crate::{
     api::{
         AuthenticatedSession, BrowserLoginExchangeRequest, BrowserLoginStartRequest,
         BrowserLoginStartResponse, CliExchangeGrantExchangeRequest, CliSessionTokenResponse,
         DeviceLoginPollResponse, DeviceLoginStartResponse, DeviceLoginStatus, api_url,
-        cli_browser_login_exchange_path, cli_device_login_poll_path, decode_json_response,
-        display_user, http_client, revoke_cli_session, routes, validate_session_token,
+        cli_browser_login_exchange_path, cli_device_login_poll_path, cli_session_status,
+        decode_json_response, display_user, http_client, revoke_cli_session, routes,
     },
-    auth::{
-        cached_cli_session, delete_stored_session_token, read_stored_session_token,
-        store_session_token,
-    },
+    auth::{StoredCliSession, cached_cli_session},
     error::CliError,
 };
 use anyhow::{Context, bail};
@@ -79,7 +76,6 @@ pub fn login(
     };
     if let Some(exchange_token) = exchange_token {
         let session = exchange_login(&client, &api_url, &exchange_token)?;
-        store_session_token(&api_url, &session.token)?;
         return crate::execution::emit(
             "login",
             &session.user,
@@ -122,22 +118,23 @@ fn read_private_exchange_token(path: &Path) -> anyhow::Result<String> {
 pub fn logout() -> anyhow::Result<()> {
     let api_url = api_url()?;
     let client = http_client()?;
-    let Some(token) = read_stored_session_token(&api_url)? else {
+    let credentials = StoredCliSession::open(&client, &api_url);
+    if !credentials.holds_token()? {
         return crate::execution::emit(
             "logout",
             &serde_json::json!({"signed_out": true, "revoked": false}),
             vec!["Not signed in".to_string()],
         );
-    };
+    }
 
-    let revoked = match revoke_cli_session(ApiSession::new(&client, &api_url, &token)) {
+    let revoked = match revoke_cli_session(credentials.api()) {
         Ok(()) => true,
         Err(error) => {
             eprintln!("Could not revoke the server session: {error}");
             false
         }
     };
-    delete_stored_session_token(&api_url)?;
+    credentials.sign_out()?;
     crate::execution::emit(
         "logout",
         &serde_json::json!({"signed_out": true, "revoked": revoked}),
@@ -184,9 +181,7 @@ fn session_from_cache_or_login(
     if !crate::execution::interactive() {
         return Err(CliError::authentication("not signed in; run scope login in a terminal, or use scope login --exchange-file <private-file> for automation").into());
     }
-    let session = login(client, api_url)?;
-    store_session_token(api_url, &session.token)?;
-    Ok(session)
+    login(client, api_url)
 }
 
 fn local_browser_login(
@@ -239,12 +234,12 @@ fn local_browser_login(
     .context("exchange browser login")?;
     let exchanged: CliSessionTokenResponse =
         decode_json_response(response, "exchange browser login")?;
-    let user = validate_session_token(ApiSession::new(client, api_url, &exchanged.session_token))?
-        .context("completed login did not create a valid CLI session")?;
-    Ok(AuthenticatedSession {
-        token: exchanged.session_token,
-        user,
-    })
+    signed_in_session(
+        client,
+        api_url,
+        exchanged.session_token,
+        "completed login did not create a valid CLI session",
+    )
 }
 
 fn exchange_login(
@@ -267,12 +262,12 @@ fn exchange_login(
     .context("exchange Scope login token")?;
     let exchanged: CliSessionTokenResponse =
         decode_json_response(response, "exchange Scope login token")?;
-    let user = validate_session_token(ApiSession::new(client, api_url, &exchanged.session_token))?
-        .context("exchange token did not create a valid CLI session")?;
-    Ok(AuthenticatedSession {
-        token: exchanged.session_token,
-        user,
-    })
+    signed_in_session(
+        client,
+        api_url,
+        exchanged.session_token,
+        "exchange token did not create a valid CLI session",
+    )
 }
 
 fn device_login(client: &Client, api_url: &str) -> anyhow::Result<AuthenticatedSession> {
@@ -308,11 +303,30 @@ fn device_login(client: &Client, api_url: &str) -> anyhow::Result<AuthenticatedS
             let token = poll
                 .session_token
                 .context("completed login missing token")?;
-            let user = validate_session_token(ApiSession::new(client, api_url, &token))?
-                .context("completed login did not create a valid CLI session")?;
-            return Ok(AuthenticatedSession { token, user });
+            return signed_in_session(
+                client,
+                api_url,
+                token,
+                "completed login did not create a valid CLI session",
+            );
         }
     }
+}
+
+fn signed_in_session(
+    client: &Client,
+    api_url: &str,
+    token: String,
+    missing_session: &'static str,
+) -> anyhow::Result<AuthenticatedSession> {
+    let status = cli_session_status(ApiSession::new(client, api_url, Bearer::Issued(&token)))?
+        .context(missing_session)?;
+    let credentials = StoredCliSession::open(client, api_url);
+    credentials.sign_in(&token)?;
+    Ok(AuthenticatedSession {
+        credentials,
+        user: status.user,
+    })
 }
 
 fn wait_for_browser_callback(

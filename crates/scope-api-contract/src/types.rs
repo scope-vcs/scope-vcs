@@ -97,6 +97,19 @@ pub struct CliSessionTokenResponse {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct CliSessionRotationRequest {
+    pub session_token: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct CliSessionStatusResponse {
+    pub user: UserResponse,
+    pub token_rotation_due: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct CreateRepoRequest {
     pub name: String,
     pub file_default_view: Option<ViewId>,

@@ -1,9 +1,5 @@
 use super::{DiagnosticState, Report, main_push_target, record};
-use crate::{
-    api::{self, ApiSession},
-    git_repo::GitSnapshot,
-    git_transport::ScopeRemote,
-};
+use crate::{api, auth::StoredCliSession, git_repo::GitSnapshot, git_transport::ScopeRemote};
 use std::{thread, time::Duration};
 
 pub(super) fn inspect_remote(
@@ -13,8 +9,25 @@ pub(super) fn inspect_remote(
     main_push_remote: Option<&ScopeRemote>,
 ) {
     let endpoint = report.api_url.clone();
-    let token = match crate::auth::read_stored_session_token(&endpoint) {
-        Ok(Some(token)) => token,
+    let client = match api::http_client_builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            record(
+                report,
+                "remote",
+                DiagnosticState::Problem,
+                error.to_string(),
+                None,
+            );
+            return;
+        }
+    };
+    let credentials = StoredCliSession::open(&client, &endpoint);
+    match credentials.stored_token() {
+        Ok(Some(_)) => {}
         Ok(None) => {
             record(
                 report,
@@ -35,28 +48,15 @@ pub(super) fn inspect_remote(
             );
             return;
         }
-    };
-    let client = match api::http_client_builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-    {
-        Ok(client) => client,
-        Err(error) => {
-            record(
-                report,
-                "remote",
-                DiagnosticState::Problem,
-                error.to_string(),
-                None,
-            );
-            return;
-        }
-    };
-    let session = ApiSession::new(&client, &endpoint, &token);
+    }
+    let session = credentials.api();
     let (account, summary) = thread::scope(|scope| {
         let summary = target
             .map(|target| scope.spawn(|| api::get_repo(session, &target.owner, &target.repo)));
-        (api::validate_session_token(session), summary.map(joined))
+        (
+            api::cli_session_status(session).map(|status| status.map(|status| status.user)),
+            summary.map(joined),
+        )
     });
     match account {
         Ok(Some(user)) => {

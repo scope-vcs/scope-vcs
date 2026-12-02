@@ -175,7 +175,7 @@ fn ctrl_c_during_delayed_login_validation_exits_before_publish() {
     let server = TestServer::new(
         Router::new()
             .route(
-                "/v1/session",
+                "/v1/cli/session",
                 get({
                     let request_started = Arc::clone(&request_started);
                     move || {

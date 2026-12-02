@@ -1,4 +1,4 @@
-use crate::error::CliError;
+use crate::{auth::StoredCliSession, error::CliError};
 use anyhow::Context;
 use reqwest::{
     StatusCode,
@@ -24,34 +24,75 @@ pub use requests::*;
 const DEFAULT_API_URL: &str = "https://api.scopevcs.com";
 
 pub struct AuthenticatedSession {
-    pub token: String,
+    pub credentials: StoredCliSession,
     pub user: UserResponse,
+}
+
+impl AuthenticatedSession {
+    pub fn api(&self) -> ApiSession<'_> {
+        self.credentials.api()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Bearer<'a> {
+    Stored(&'a StoredCliSession),
+    Issued(&'a str),
+}
+
+impl Bearer<'_> {
+    pub fn current(self) -> anyhow::Result<String> {
+        match self {
+            Bearer::Stored(session) => session.current_token(),
+            Bearer::Issued(token) => Ok(token.to_string()),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 pub struct ApiSession<'a> {
     pub(crate) client: &'a Client,
     pub(crate) base_url: &'a str,
-    pub(crate) token: &'a str,
+    pub(crate) bearer: Bearer<'a>,
 }
 
 impl<'a> ApiSession<'a> {
-    pub fn new(client: &'a Client, base_url: &'a str, token: &'a str) -> Self {
+    pub fn new(client: &'a Client, base_url: &'a str, bearer: Bearer<'a>) -> Self {
         Self {
             client,
             base_url,
-            token,
+            bearer,
         }
     }
 
-    fn request(
-        self,
-        method: reqwest::Method,
-        path: impl AsRef<str>,
-    ) -> reqwest::blocking::RequestBuilder {
-        self.client
-            .request(method, format!("{}{}", self.base_url, path.as_ref()))
-            .bearer_auth(self.token)
+    fn request(self, method: reqwest::Method, path: impl AsRef<str>) -> AuthenticatedRequest<'a> {
+        AuthenticatedRequest {
+            builder: self
+                .client
+                .request(method, format!("{}{}", self.base_url, path.as_ref())),
+            bearer: self.bearer,
+        }
+    }
+}
+
+pub(crate) struct AuthenticatedRequest<'a> {
+    builder: RequestBuilder,
+    bearer: Bearer<'a>,
+}
+
+impl AuthenticatedRequest<'_> {
+    fn query<T: serde::Serialize + ?Sized>(mut self, query: &T) -> Self {
+        self.builder = self.builder.query(query);
+        self
+    }
+
+    fn json<T: serde::Serialize + ?Sized>(mut self, json: &T) -> Self {
+        self.builder = self.builder.json(json);
+        self
+    }
+
+    fn send(self) -> anyhow::Result<Response> {
+        Ok(self.builder.bearer_auth(self.bearer.current()?).send()?)
     }
 }
 
@@ -98,7 +139,10 @@ pub(crate) fn decode_json_response<T: DeserializeOwned>(
         .with_context(|| format!("parse {context} response"))
 }
 
-fn execute<R: DeserializeOwned>(request: RequestBuilder, context: String) -> anyhow::Result<R> {
+fn execute<R: DeserializeOwned>(
+    request: AuthenticatedRequest<'_>,
+    context: String,
+) -> anyhow::Result<R> {
     let response = request.send().with_context(|| context.clone())?;
     decode_json_response(response, &context)
 }
@@ -220,18 +264,42 @@ fn cli_identity_headers() -> HeaderMap {
     headers
 }
 
-pub fn validate_session_token(api: ApiSession<'_>) -> anyhow::Result<Option<UserResponse>> {
+pub fn cli_session_status(api: ApiSession<'_>) -> anyhow::Result<Option<CliSessionStatusResponse>> {
     let response = api
-        .request(reqwest::Method::GET, routes::ACCOUNT_SESSION)
+        .request(reqwest::Method::GET, routes::CLI_SESSION)
         .send()
         .context("validate saved Scope login")?;
     if response.status() == StatusCode::UNAUTHORIZED {
         return Ok(None);
     }
+    decode_json_response(response, "validate saved Scope login").map(Some)
+}
 
-    let session: AccountSessionResponse =
-        decode_json_response(response, "validate saved Scope login")?;
-    Ok(session.user)
+pub enum CliSessionRotation {
+    Applied,
+    NotApplied,
+    SignedOut,
+}
+
+pub fn rotate_cli_session(
+    api: ApiSession<'_>,
+    proposed_token: &str,
+) -> anyhow::Result<CliSessionRotation> {
+    let response = api
+        .request(reqwest::Method::POST, routes::CLI_SESSION_ROTATION)
+        .json(&CliSessionRotationRequest {
+            session_token: proposed_token.to_string(),
+        })
+        .send()
+        .context("rotate Scope CLI session")?;
+    match response.status() {
+        StatusCode::CONFLICT | StatusCode::BAD_REQUEST => Ok(CliSessionRotation::NotApplied),
+        StatusCode::UNAUTHORIZED => Ok(CliSessionRotation::SignedOut),
+        _ => {
+            successful_response(response, "rotate Scope CLI session")?;
+            Ok(CliSessionRotation::Applied)
+        }
+    }
 }
 
 pub fn revoke_cli_session(api: ApiSession<'_>) -> anyhow::Result<()> {

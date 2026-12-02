@@ -57,7 +57,7 @@ pub(super) fn current_parent(
         &context.target.url_for_view(&parent.view.clone().into()),
         &parent_change.branch_name,
         &id,
-        api.token,
+        api.bearer,
     )?;
     if fetched != parent_change.head_oid.as_str() {
         return Err(crate::error::CliError::conflict(
@@ -345,7 +345,7 @@ pub(super) fn select_base(
     revision: Option<&str>,
 ) -> anyhow::Result<SelectedBase> {
     if selector == "main" {
-        let head = refresh_main_projection(git_repo, &context.target, &request.view, api.token)?;
+        let head = refresh_main_projection(git_repo, &context.target, &request.view, api.bearer)?;
         return Ok(SelectedBase {
             base: RequestBase::Main {
                 review_base_oid: head.try_into()?,

@@ -82,7 +82,12 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             routes::CLI_SESSION,
-            delete(http::device_login::revoke_current_cli_session),
+            get(http::device_login::get_current_cli_session)
+                .delete(http::device_login::revoke_current_cli_session),
+        )
+        .route(
+            routes::CLI_SESSION_ROTATION,
+            post(http::device_login::rotate_current_cli_session),
         )
         .route(routes::ACCOUNT, delete(http::account::delete_account))
         .route(

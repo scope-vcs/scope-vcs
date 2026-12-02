@@ -21,7 +21,7 @@ pub(crate) const LOCAL_APP_ORIGIN: &str = "http://localhost:3000";
 pub(crate) const LOCAL_API_ORIGIN: &str = "http://localhost:8080";
 pub(crate) const FIRST_PUSH_TOKEN_PREFIX: &str = "scope_fp_";
 pub(crate) const GIT_PUSH_TOKEN_PREFIX: &str = "scope_git_";
-pub(crate) const CLI_SESSION_TOKEN_PREFIX: &str = "scope_cli_";
+pub(crate) use scope_domain::account::cli_auth::CLI_SESSION_TOKEN_PREFIX;
 pub(crate) const RECEIVE_PACK_STAGING_BYTES: usize = 16;
 pub(crate) const GIT_UPLOAD_PACK: &str = "git-upload-pack";
 pub(crate) const GIT_RECEIVE_PACK: &str = "git-receive-pack";

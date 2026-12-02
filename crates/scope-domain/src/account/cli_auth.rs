@@ -196,19 +196,43 @@ pub fn decide_cli_exchange_grant(
     })
 }
 
+pub const CLI_SESSION_IDLE_EXPIRY_SECS: u64 = 30 * 24 * 60 * 60;
+pub const CLI_SESSION_TOKEN_ROTATION_AGE_SECS: u64 = 24 * 60 * 60;
+pub const CLI_SESSION_RETIRED_TOKEN_GRACE_SECS: u64 = 2 * 60;
+
+pub fn cli_session_expires_at(now: u64) -> u64 {
+    now + CLI_SESSION_IDLE_EXPIRY_SECS
+}
+
 pub struct CliSessionState {
     pub expires_at_unix: u64,
     pub revoked: bool,
     pub user_id: String,
+    pub token_issued_at_unix: u64,
+}
+
+pub enum PresentedCliSessionToken {
+    Current,
+    Retired { retired_at_unix: u64 },
+}
+
+pub enum ActiveCliSessionToken {
+    Current { rotation_due: bool },
+    Superseded,
 }
 
 pub enum CliSessionUseDecision {
     Expired,
-    Active { user_id: String },
+    RevokeForReuse,
+    Active {
+        user_id: String,
+        token: ActiveCliSessionToken,
+    },
 }
 
 pub fn decide_cli_session_use(
     state: CliSessionState,
+    presented: PresentedCliSessionToken,
     now: u64,
 ) -> Result<CliSessionUseDecision, DomainError> {
     if now >= state.expires_at_unix {
@@ -217,19 +241,149 @@ pub fn decide_cli_session_use(
     if state.revoked {
         return Err(DomainError::authentication_failed("CLI session revoked"));
     }
+    let token = match presented {
+        PresentedCliSessionToken::Current => ActiveCliSessionToken::Current {
+            rotation_due: now
+                >= state
+                    .token_issued_at_unix
+                    .saturating_add(CLI_SESSION_TOKEN_ROTATION_AGE_SECS),
+        },
+        PresentedCliSessionToken::Retired { retired_at_unix }
+            if now < retired_at_unix.saturating_add(CLI_SESSION_RETIRED_TOKEN_GRACE_SECS) =>
+        {
+            ActiveCliSessionToken::Superseded
+        }
+        PresentedCliSessionToken::Retired { .. } => {
+            return Ok(CliSessionUseDecision::RevokeForReuse);
+        }
+    };
     Ok(CliSessionUseDecision::Active {
         user_id: state.user_id,
+        token,
     })
+}
+
+pub const CLI_SESSION_TOKEN_PREFIX: &str = "scope_cli_";
+pub const CLI_SESSION_TOKEN_SECRET_BYTES: usize = 32;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CliSessionSecret(String);
+
+impl CliSessionSecret {
+    pub fn from_random_bytes(bytes: [u8; CLI_SESSION_TOKEN_SECRET_BYTES]) -> Self {
+        Self(format!("{CLI_SESSION_TOKEN_PREFIX}{}", hex::encode(bytes)))
+    }
+
+    pub fn parse(token: &str) -> Result<Self, DomainError> {
+        let well_formed = token
+            .strip_prefix(CLI_SESSION_TOKEN_PREFIX)
+            .is_some_and(|secret| {
+                secret.len() == CLI_SESSION_TOKEN_SECRET_BYTES * 2
+                    && secret
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            });
+        if !well_formed {
+            return Err(DomainError::invalid_input(
+                "CLI session token must be scope_cli_ followed by 64 lowercase hex digits",
+            ));
+        }
+        Ok(Self(token.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+pub enum ProposedCliSessionTokenUse {
+    Unused,
+    CurrentForThisSession,
+    Taken,
+}
+
+pub enum CliSessionRotationDecision {
+    Expired,
+    RevokeForReuse,
+    Rotate {
+        user_id: String,
+        expires_at_unix: u64,
+    },
+    AlreadyRotated {
+        user_id: String,
+        expires_at_unix: u64,
+    },
+}
+
+pub fn decide_cli_session_rotation(
+    state: CliSessionState,
+    presented: PresentedCliSessionToken,
+    proposed: ProposedCliSessionTokenUse,
+    now: u64,
+) -> Result<CliSessionRotationDecision, DomainError> {
+    let expires_at_unix = state.expires_at_unix;
+    let (user_id, token) = match decide_cli_session_use(state, presented, now)? {
+        CliSessionUseDecision::Expired => return Ok(CliSessionRotationDecision::Expired),
+        CliSessionUseDecision::RevokeForReuse => {
+            return Ok(CliSessionRotationDecision::RevokeForReuse);
+        }
+        CliSessionUseDecision::Active { user_id, token } => (user_id, token),
+    };
+    match (token, proposed) {
+        (ActiveCliSessionToken::Current { .. }, ProposedCliSessionTokenUse::Unused) => {
+            Ok(CliSessionRotationDecision::Rotate {
+                user_id,
+                expires_at_unix: cli_session_expires_at(now),
+            })
+        }
+        (ActiveCliSessionToken::Superseded, ProposedCliSessionTokenUse::CurrentForThisSession) => {
+            Ok(CliSessionRotationDecision::AlreadyRotated {
+                user_id,
+                expires_at_unix,
+            })
+        }
+        (ActiveCliSessionToken::Superseded, ProposedCliSessionTokenUse::Unused) => Err(
+            DomainError::conflict("CLI session token was already rotated"),
+        ),
+        (
+            ActiveCliSessionToken::Current { .. },
+            ProposedCliSessionTokenUse::CurrentForThisSession | ProposedCliSessionTokenUse::Taken,
+        )
+        | (ActiveCliSessionToken::Superseded, ProposedCliSessionTokenUse::Taken) => Err(
+            DomainError::invalid_input("proposed CLI session token is already in use"),
+        ),
+    }
 }
 
 pub enum CliSessionRevokeDecision {
     Expired,
     Revoke,
+    RevokeForReuse,
 }
 
-pub fn decide_cli_session_revoke(expires_at_unix: u64, now: u64) -> CliSessionRevokeDecision {
+pub fn decide_cli_session_revoke(
+    expires_at_unix: u64,
+    presented: PresentedCliSessionToken,
+    now: u64,
+) -> CliSessionRevokeDecision {
     if now >= expires_at_unix {
         return CliSessionRevokeDecision::Expired;
     }
-    CliSessionRevokeDecision::Revoke
+    match presented {
+        PresentedCliSessionToken::Retired { retired_at_unix }
+            if now >= retired_at_unix.saturating_add(CLI_SESSION_RETIRED_TOKEN_GRACE_SECS) =>
+        {
+            CliSessionRevokeDecision::RevokeForReuse
+        }
+        PresentedCliSessionToken::Current | PresentedCliSessionToken::Retired { .. } => {
+            CliSessionRevokeDecision::Revoke
+        }
+    }
 }
+
+#[cfg(test)]
+mod tests;

@@ -108,7 +108,7 @@ fn ask_server_with_attach(seen: Arc<Mutex<Vec<String>>>, can_attach_change: bool
     TestServer::new(
         Router::new()
             .route(
-                "/v1/session",
+                "/v1/cli/session",
                 get(|| async { Json(session_response("usr_test", "owner", "test@example.test")) }),
             )
             .route(

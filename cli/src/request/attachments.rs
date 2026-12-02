@@ -640,7 +640,7 @@ mod tests {
             ApiSession::new(
                 &crate::api::http_client_builder().build().unwrap(),
                 "http://127.0.0.1:9",
-                "token",
+                crate::api::Bearer::Issued("token"),
             ),
             RequestTarget {
                 owner: "owner",

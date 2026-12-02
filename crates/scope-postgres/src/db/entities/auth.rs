@@ -160,6 +160,25 @@ pub(crate) mod cli_session {
         pub last_used_at_unix: Option<i64>,
         pub expires_at_unix: i64,
         pub revoked_at_unix: Option<i64>,
+        pub token_issued_at_unix: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+pub(crate) mod cli_session_retired_token {
+    use super::*;
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "scope_cli_session_retired_tokens")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub token_hash: String,
+        pub session_id: String,
+        pub retired_at_unix: i64,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

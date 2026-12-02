@@ -1,4 +1,7 @@
-use crate::{api::api_url, auth::read_stored_session_token};
+use crate::{
+    api::{api_url, http_client},
+    auth::StoredCliSession,
+};
 use anyhow::Context;
 use scope_domain::views::ViewId;
 use std::io::{self, BufRead, Write};
@@ -22,13 +25,9 @@ fn write_git_credential_response(
     writer: impl Write,
 ) -> anyhow::Result<()> {
     let configured_api_url = api_url()?;
-    write_git_credential_response_with(
-        operation,
-        reader,
-        writer,
-        &configured_api_url,
-        read_stored_session_token,
-    )
+    write_git_credential_response_with(operation, reader, writer, &configured_api_url, |api_url| {
+        StoredCliSession::open(&http_client()?, api_url).stored_token()
+    })
 }
 
 fn write_git_credential_response_with(

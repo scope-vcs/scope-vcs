@@ -134,6 +134,10 @@ export type BrowserLoginExchangeRequest = { request_secret: string, callback_cod
 
 export type CliSessionTokenResponse = { session_token: string, expires_at_unix: number, identity: SessionIdentity, };
 
+export type CliSessionStatusResponse = { user: UserResponse, token_rotation_due: boolean, };
+
+export type CliSessionRotationRequest = { session_token: string, };
+
 export type CliExchangeGrantResponse = { exchange_token: string, expires_at_unix: number, };
 
 export type CliExchangeGrantExchangeRequest = { exchange_token: string, };

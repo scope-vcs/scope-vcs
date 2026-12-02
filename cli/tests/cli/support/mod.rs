@@ -108,14 +108,14 @@ impl Drop for TestServer {
 }
 
 pub(crate) fn session_response(id: &str, handle: &str, email: &str) -> serde_json::Value {
-    serde_json::to_value(scope_api_contract::AccountSessionResponse {
-        identity: None,
-        user: Some(scope_api_contract::UserResponse {
+    serde_json::to_value(scope_api_contract::CliSessionStatusResponse {
+        user: scope_api_contract::UserResponse {
             id: id.into(),
             handle: handle.into(),
             email: email.into(),
             email_verified: true,
-        }),
+        },
+        token_rotation_due: false,
     })
     .unwrap()
 }
