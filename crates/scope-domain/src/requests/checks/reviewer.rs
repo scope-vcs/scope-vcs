@@ -66,8 +66,13 @@ mod tests {
             )
             .is_none()
         );
-        let outsider =
-            repository_access_for_user_id("owner", RepoLifecycleState::Ready, None, "outsider");
+        let outsider = repository_access_for_user_id(
+            "owner",
+            RepoLifecycleState::Ready,
+            None,
+            "outsider",
+            &crate::views::Views::builtin(),
+        );
         assert!(RequestCheckReviewer::for_actor(&outsider, &views).is_none());
         assert_eq!(
             RequestCheckReviewer::refusal(&outsider, &views),
@@ -77,8 +82,13 @@ mod tests {
             RequestCheckReviewer::refusal(&access(RepositoryActor::Member, agent(), true), &views),
             "approving CI needs a maintainer who reads the full view"
         );
-        let owner =
-            repository_access_for_user_id("owner", RepoLifecycleState::Ready, None, "owner");
+        let owner = repository_access_for_user_id(
+            "owner",
+            RepoLifecycleState::Ready,
+            None,
+            "owner",
+            &crate::views::Views::builtin(),
+        );
         assert!(RequestCheckReviewer::for_actor(&owner, &views).is_some());
     }
 }

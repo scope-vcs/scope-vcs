@@ -37,7 +37,7 @@ async fn open_ask(store: &MetadataStore, id: &str, github_issue_number: u64) {
                     text_markdown: String::new(),
                     asked_at_unix: 1,
                 },
-                view: ViewId::public(),
+                view: ViewId::parse("public").unwrap(),
                 event_id: format!("event_{id}"),
                 now_unix: 2,
             },
@@ -92,7 +92,7 @@ async fn links_and_a_named_close_are_stored_for_the_viewers_who_may_see_them() {
     store
         .db
         .execute_unprepared(
-            "UPDATE scope_requests SET audience = 'private' WHERE id = 'req_hidden'",
+            "UPDATE scope_requests SET audience = 'private', is_open_audience = FALSE WHERE id = 'req_hidden'",
         )
         .await
         .unwrap();

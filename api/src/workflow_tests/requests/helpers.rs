@@ -9,7 +9,7 @@ pub(crate) async fn create_owner_request(state: &AppState, request_id: &str, hea
         state,
         request_id,
         test_owner_id(),
-        ViewId::private(),
+        ViewId::parse("private").unwrap(),
         head_oid,
     )
     .await;
@@ -25,7 +25,7 @@ pub(crate) async fn create_public_request(
         state,
         request_id,
         author_user_id,
-        ViewId::public(),
+        ViewId::parse("public").unwrap(),
         head_oid,
     )
     .await;
@@ -82,7 +82,7 @@ pub(crate) async fn open_asked_request(state: &AppState) {
                     text_markdown: "Sign-in gives up before the server answers.".to_string(),
                     asked_at_unix: 1,
                 },
-                view: ViewId::public(),
+                view: ViewId::parse("public").unwrap(),
                 event_id: "event_req_asked_started".to_string(),
                 now_unix: 2,
             },
@@ -105,7 +105,7 @@ async fn create_request(
     view: ViewId,
     head_oid: &str,
 ) {
-    let (role, title) = if view.is_private() {
+    let (role, title) = if scope_domain::views::Views::builtin().is_full(&view) {
         (RequestActorRole::Owner, "Owner request")
     } else {
         (RequestActorRole::Public, "Public request")
@@ -122,7 +122,7 @@ async fn create_request(
             author_user_id: author_user_id.clone(),
             title: Some(title.to_string()),
             author_role: role,
-            author_view: scope_domain::views::ViewId::private(),
+            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
             view,
             main_ancestor_oid: REQUEST_HEAD.to_string(),
             event_id: format!("event_{request_id}_started"),

@@ -25,7 +25,7 @@ async fn published_receive_pack_push_applies_from_seeded_git_repo() {
     let state = test_state_with_repo();
     let mut repo = repo_with_readme(&state);
     repo.graph.commits[0].changes.push(FileChange {
-        label: ViewId::public(),
+        label: ViewId::parse("public").unwrap(),
         path: ScopePath::parse("/unchanged.md").unwrap(),
         old_content: None,
         new_content: Some(source_blob(&state, "already here")),
@@ -50,7 +50,7 @@ async fn published_receive_pack_push_applies_from_seeded_git_repo() {
         TEST_REPO_NAME,
         &staging_repo,
         &test_owner_id(),
-        repo_config(ViewId::public()),
+        repo_config(ViewId::parse("public").unwrap()),
         ReviewedUpdateMode::ReadyPush,
     )
     .await
@@ -319,7 +319,12 @@ async fn published_receive_pack_staging_restores_accepted_git_head_from_bucket_s
     let bare = clone_test_repo(&source, "snapshot-first-push-bare", true);
     let expected_head =
         git_stdout_text(&bare, &["rev-parse", DEFAULT_GIT_BRANCH], "first push head").unwrap();
-    apply_first_push_from_staging_repo(&state, &bare, repo_config(ViewId::public())).await;
+    apply_first_push_from_staging_repo(
+        &state,
+        &bare,
+        repo_config(ViewId::parse("public").unwrap()),
+    )
+    .await;
 
     let restored =
         ensure_ready_receive_pack_staging_repo(&state, &owner_push_context(&state).await)

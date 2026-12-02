@@ -19,8 +19,9 @@ fn owner() -> UserAccount {
 
 fn fixture() -> (MetadataStore, Repository) {
     let owner = owner();
-    let mut repo = fixtures::repository(&owner, "repo", ViewId::public());
-    let commit = fixtures::canonical_commit(&owner.id, 0, "/README.md", ViewId::public());
+    let mut repo = fixtures::repository(&owner, "repo", ViewId::parse("public").unwrap());
+    let commit =
+        fixtures::canonical_commit(&owner.id, 0, "/README.md", ViewId::parse("public").unwrap());
     let change = &commit.changes[0];
     repo.live_files
         .insert(change.path.clone(), change.new_content.clone().unwrap());
@@ -65,7 +66,9 @@ async fn invites_and_metadata_edits_keep_projections_and_history_current() {
             name: "repo".into(),
             owner_user: owner(),
             invited_email: "invitee@example.com".into(),
-            permissions: RepositoryMemberPermissions::default(),
+            permissions: RepositoryMemberPermissions::read_only(
+                scope_domain::views::ViewId::parse("private").unwrap(),
+            ),
             invite_id: "invite".into(),
             email_id: "invite-email".into(),
             now_unix: NOW,
@@ -96,7 +99,10 @@ async fn invites_and_metadata_edits_keep_projections_and_history_current() {
         live_projection_count(&store, &repo.record.id, content_version).await,
         2
     );
-    for audience in [ViewId::private(), ViewId::public()] {
+    for audience in [
+        ViewId::parse("private").unwrap(),
+        ViewId::parse("public").unwrap(),
+    ] {
         assert!(
             live_projection_read_model(
                 store.db.as_ref(),
@@ -117,7 +123,7 @@ async fn content_changes_must_advance_the_content_version() {
     let error = store
         .repositories()
         .mutate_repository_for_tests(&repo.record.id, |repo| {
-            repo.policy = Policy::new(ViewId::private());
+            repo.policy = Policy::new(ViewId::parse("private").unwrap());
             repo.bump_change_version();
         })
         .await
@@ -131,7 +137,7 @@ async fn content_changes_must_advance_the_content_version() {
     store
         .repositories()
         .mutate_repository_for_tests(&repo.record.id, |repo| {
-            repo.policy = Policy::new(ViewId::private());
+            repo.policy = Policy::new(ViewId::parse("private").unwrap());
             repo.bump_content_version();
         })
         .await

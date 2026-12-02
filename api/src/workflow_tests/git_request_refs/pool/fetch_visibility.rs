@@ -10,7 +10,12 @@ async fn hiding_a_file_invalidates_an_advertised_request_after_rewrite() {
     run_git(Some(&source), &["add", "."], "stage public files").unwrap();
     commit_all(&source, "public files");
     let bare = clone_test_repo(&source, "fetch-hide-file-bare", true);
-    apply_first_push_from_staging_repo(&state, &bare, repo_config(ViewId::public())).await;
+    apply_first_push_from_staging_repo(
+        &state,
+        &bare,
+        repo_config(ViewId::parse("public").unwrap()),
+    )
+    .await;
     state
         .metadata
         .auth()
@@ -56,7 +61,7 @@ async fn hiding_a_file_invalidates_an_advertised_request_after_rewrite() {
         .rules
         .push(scope_domain::repo_config::RepoConfigFileRule {
             path: "/README.md".to_string(),
-            view: ViewId::private(),
+            view: ViewId::parse("private").unwrap(),
         });
     let response = api_request(
         router(state.clone()),
@@ -165,6 +170,6 @@ async fn retained_requests_recheck_revoked_invites_and_anonymous_access() {
 
 async fn advertise_request(state: &AppState, bearer: Option<&str>, head: &str) {
     let headers = bearer.map(authorization_headers).unwrap_or_default();
-    let folder = fetch_folder(state, &headers, &ViewId::public()).await;
+    let folder = fetch_folder(state, &headers, &ViewId::parse("public").unwrap()).await;
     assert_eq!(ref_head(&folder, REQUEST_REF), head);
 }

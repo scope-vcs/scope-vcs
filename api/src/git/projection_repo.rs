@@ -59,7 +59,12 @@ pub(crate) fn projection_bare_repo_with_loader(
     load_content: impl Fn(&scope_domain::content::SourceBlob) -> Result<Vec<u8>, ApiError>,
 ) -> Result<PathBuf, ApiError> {
     let expected_head = scope_git::projection_head_oid(projection).map_err(ApiError::internal)?;
-    let cache_key = projection_cache_key(incarnation, labels, projection)?;
+    let cache_key = projection_cache_key_for_head(
+        incarnation,
+        &projection.repo_id,
+        labels,
+        expected_head.as_deref(),
+    );
     let repo_path = cache_root.join(format!("{cache_key}.git"));
     if projection_cache_is_ready(&repo_path) {
         return Ok(repo_path);
@@ -509,7 +514,13 @@ fn projection_cache_key(
     labels: &[ViewId],
     projection: &Projection,
 ) -> Result<String, ApiError> {
-    Ok(projection_cache_keys(incarnation, projection, labels)?.latest)
+    let head_oid = scope_git::projection_head_oid(projection).map_err(ApiError::internal)?;
+    Ok(projection_cache_key_for_head(
+        incarnation,
+        &projection.repo_id,
+        labels,
+        head_oid.as_deref(),
+    ))
 }
 
 fn view_labels(views: &Views, view: &ViewId) -> Vec<ViewId> {
@@ -588,7 +599,7 @@ fn cached_projection_prefix(
     projection: &Projection,
     verified_root: Option<&FsPath>,
 ) -> Result<Option<ProjectionPrefix>, ApiError> {
-    let keys = projection_cache_keys(incarnation, projection, labels)?;
+    let commit_oids = scope_git::projection_commit_oids(projection).map_err(ApiError::internal)?;
     for count in (1..projection.commits.len()).rev() {
         if matches!(
             projection.commits[count - 1].materialization,
@@ -598,7 +609,18 @@ fn cached_projection_prefix(
         {
             continue;
         }
-        let name = format!("{}.git", keys.by_commit_count[count]);
+        let Some(head_oid) = commit_oids.get(count - 1) else {
+            continue;
+        };
+        let name = format!(
+            "{}.git",
+            projection_cache_key_for_head(
+                incarnation,
+                &projection.repo_id,
+                labels,
+                Some(head_oid.as_str()),
+            )
+        );
         if let Some(root) = verified_root
             && projection_cache_is_ready(&root.join(&name))
         {

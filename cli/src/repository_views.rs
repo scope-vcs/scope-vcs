@@ -13,7 +13,11 @@ pub fn repository_views(definitions: &[ViewDefinition]) -> anyhow::Result<Views>
 
 pub fn reads_full_view(summary: &RepoSummaryResponse) -> anyhow::Result<bool> {
     let views = repository_views(&summary.views)?;
-    Ok(views.may_read(&summary.access.view.clone().into(), views.full()))
+    Ok(summary
+        .access
+        .view
+        .clone()
+        .is_some_and(|view| views.may_read(&view.into(), views.full())))
 }
 
 pub fn reader_repo_config(

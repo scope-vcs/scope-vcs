@@ -85,7 +85,10 @@ async fn collaboration_publication_keeps_the_committed_invite_result_and_version
             name: "repo".to_string(),
             owner_user: owner,
             invited_email: "later@example.com".to_string(),
-            permissions: Default::default(),
+            permissions:
+                scope_domain::repository::collaboration::RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                ),
             invite_id: "invite_version".to_string(),
             email_id: "email_version".to_string(),
             now_unix: unix_now(),

@@ -345,8 +345,13 @@ async fn ensure_may_carry(
     if !carrier_may_change(&request) {
         return Ok(Flow::Stop);
     }
+    let views = state
+        .metadata
+        .repositories()
+        .current_repository_views(&request.repo_id)
+        .await?;
     let refreshed;
-    let connection = if carries_private_request(&request) {
+    let connection = if carries_private_request(&request, &views) {
         refreshed = refresh_github_visibility(state, connection)
             .await?
             .ok_or_else(|| {
@@ -358,7 +363,7 @@ async fn ensure_may_carry(
     } else {
         connection
     };
-    if may_carry_on_github(connection, &request) {
+    if may_carry_on_github(connection, &request, &views) {
         Ok(Flow::Continue)
     } else {
         Err(JobFailure::GiveUp(

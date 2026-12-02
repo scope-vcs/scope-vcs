@@ -1,4 +1,15 @@
 use scope_domain::views::{ViewId, Views};
+
+fn full_view() -> ViewId {
+    Views::builtin().full().clone()
+}
+
+fn open_view() -> Result<ViewId, ApiError> {
+    Views::builtin()
+        .anyone()
+        .cloned()
+        .ok_or_else(|| ApiError::internal_message("built-in views have no open view"))
+}
 #[path = "seed/asked_requests.rs"]
 mod asked_requests;
 #[path = "seed/git_fixtures.rs"]
@@ -263,22 +274,28 @@ fn published_demo(
     git_segment_store: &scope_storage::GitSegmentStore,
     owner: &UserAccount,
 ) -> Result<(Repository, SeedPoolPack), ApiError> {
-    let mut repo = repo(owner, "public-demo", ViewId::public())?;
+    let mut repo = repo(owner, "public-demo", open_view()?)?;
     let readme = blob(object_store, PUBLIC_DEMO_README_HTML);
     let app = blob(object_store, PUBLIC_DEMO_APP);
     let private_plan = blob(object_store, PUBLIC_DEMO_PLAN);
     let private_path = ScopePath::parse("/internal/plan.md").map_err(ApiError::internal)?;
     repo.policy
-        .add_rule(LabelRule::private(private_path.clone()))
+        .add_rule(
+            LabelRule {
+                path: private_path.clone(),
+                view: full_view(),
+            },
+            repo.repo_config.views(),
+        )
         .map_err(ApiError::internal)?;
     repo.graph.commits.push(commit(
         &repo,
         "dev-public-1",
         "Seed public demo",
         vec![
-            add_change("/README.html", readme, ViewId::public())?,
-            add_change("/src/app.ts", app, ViewId::public())?,
-            add_change(private_path.as_str(), private_plan, ViewId::private())?,
+            add_change("/README.html", readme, open_view()?)?,
+            add_change("/src/app.ts", app, open_view()?)?,
+            add_change(private_path.as_str(), private_plan, full_view())?,
         ],
     ));
     populate_seed_live_files(&mut repo);
@@ -305,21 +322,25 @@ fn update_demo(
     git_segment_store: &scope_storage::GitSegmentStore,
     owner: &UserAccount,
 ) -> Result<(Repository, SeedRequestGallery, SeedPoolPack), ApiError> {
-    let mut repo = repo(owner, "update-demo", ViewId::public())?;
+    let mut repo = repo(owner, "update-demo", open_view()?)?;
     let initial_readme = blob(object_store, UPDATE_DEMO_INITIAL_README);
     let internal_notes = blob(object_store, UPDATE_DEMO_INTERNAL_NOTES);
     let internal_path = ScopePath::parse("/internal/notes.md").map_err(ApiError::internal)?;
     repo.policy
-        .add_rule(LabelRule::private(
-            ScopePath::parse("/internal").map_err(ApiError::internal)?,
-        ))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse("/internal").map_err(ApiError::internal)?,
+                view: full_view(),
+            },
+            repo.repo_config.views(),
+        )
         .map_err(ApiError::internal)?;
     repo.repo_config
         .files
         .rules
         .push(scope_domain::repo_config::RepoConfigFileRule {
             path: "/internal/**".to_string(),
-            view: ViewId::private(),
+            view: full_view(),
         });
     let release_guide = blob(object_store, UPDATE_DEMO_RELEASE_GUIDE);
     repo.graph.commits.push(commit(
@@ -327,19 +348,15 @@ fn update_demo(
         "dev-update-1",
         "Seed update demo",
         vec![
-            add_change("/README.md", initial_readme, ViewId::public())?,
-            add_change(internal_path.as_str(), internal_notes, ViewId::private())?,
+            add_change("/README.md", initial_readme, open_view()?)?,
+            add_change(internal_path.as_str(), internal_notes, full_view())?,
         ],
     ));
     repo.graph.commits.push(commit(
         &repo,
         "dev-update-2",
         "Document release flow",
-        vec![add_change(
-            "/docs/release.md",
-            release_guide,
-            ViewId::public(),
-        )?],
+        vec![add_change("/docs/release.md", release_guide, open_view()?)?],
     ));
     populate_seed_live_files(&mut repo);
     repo.record.lifecycle_state = RepoLifecycleState::Ready;
@@ -457,7 +474,7 @@ fn seed_owner_request(
             name: name.to_string(),
             title: Some(title.to_string()),
             author_role: RequestActorRole::Owner,
-            author_view: ViewId::private(),
+            author_view: full_view(),
             view,
             main_ancestor_oid: base_oid,
             event_id: format!("event_{id}_started"),

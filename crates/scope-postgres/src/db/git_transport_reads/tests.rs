@@ -39,7 +39,13 @@ async fn fixture() -> MetadataStore {
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     let owner = user("owner");
     let member = user("member");
-    let mut repo = Repository::new(&owner, "repo", ViewId::public(), "repoi_repo").unwrap();
+    let mut repo = Repository::new(
+        &owner,
+        "repo",
+        ViewId::parse("public").unwrap(),
+        "repoi_repo",
+    )
+    .unwrap();
     repo.record.lifecycle_state = RepoLifecycleState::Ready;
     for index in 0..COMMITS {
         let oid = format!("{:040x}", index + 1);
@@ -61,7 +67,7 @@ async fn fixture() -> MetadataStore {
                     git_file_mode: "100644".into(),
                     size_bytes: 100,
                 }),
-                label: ViewId::public(),
+                label: ViewId::parse("public").unwrap(),
             }],
         });
     }
@@ -73,8 +79,8 @@ async fn fixture() -> MetadataStore {
             owner.id.clone(),
             vec![VisibilityChange {
                 path: path("/file-5.txt"),
-                old_label: ViewId::public(),
-                new_label: ViewId::private(),
+                old_label: ViewId::parse("public").unwrap(),
+                new_label: ViewId::parse("private").unwrap(),
                 current_content: None,
             }],
             None,
@@ -93,7 +99,9 @@ async fn fixture() -> MetadataStore {
     repo.collaboration.members.push(RepositoryMember {
         repo_id: repo.record.id.clone(),
         user_id: member.id.clone(),
-        permissions: RepositoryMemberPermissions::default(),
+        permissions: RepositoryMemberPermissions::read_only(
+            scope_domain::views::ViewId::parse("private").unwrap(),
+        ),
         created_at_unix: 1,
         updated_at_unix: 1,
     });
@@ -104,7 +112,7 @@ async fn fixture() -> MetadataStore {
     store.admin().seed_catalog_for_tests(catalog).unwrap();
     store
         .repositories()
-        .ensure_live_projection_read_models(&incarnation(), &ViewId::private())
+        .ensure_live_projection_read_models(&incarnation(), &ViewId::parse("private").unwrap())
         .await
         .unwrap();
     store
@@ -300,13 +308,17 @@ async fn path_history_reads_only_the_requested_paths() {
     assert_eq!(
         file_changes,
         [
-            (path("/file-19.txt"), ViewId::public()),
-            (path("/file-5.txt"), ViewId::public()),
+            (path("/file-19.txt"), ViewId::parse("public").unwrap()),
+            (path("/file-5.txt"), ViewId::parse("public").unwrap()),
         ]
     );
     assert_eq!(
         history.visibility_changes,
-        [(path("/file-5.txt"), ViewId::public(), ViewId::private())]
+        [(
+            path("/file-5.txt"),
+            ViewId::parse("public").unwrap(),
+            ViewId::parse("private").unwrap()
+        )]
     );
 
     let stale = store
@@ -360,7 +372,10 @@ async fn view_head_reads_the_history_view_without_history() {
         .repository_projection_source(&incarnation(), version)
         .await
         .unwrap()
-        .project(&scope_domain::views::Views::builtin(), &ViewId::public());
+        .project(
+            &scope_domain::views::Views::builtin(),
+            &ViewId::parse("public").unwrap(),
+        );
     let expected = scope_git::projection_head_oid(&expected).unwrap();
     let held = lock(
         &store,
@@ -371,7 +386,7 @@ async fn view_head_reads_the_history_view_without_history() {
     let head = within_lock(store.repositories().repository_view_head(
         &incarnation(),
         version,
-        &ViewId::public(),
+        &ViewId::parse("public").unwrap(),
     ))
     .await
     .unwrap();
@@ -381,7 +396,11 @@ async fn view_head_reads_the_history_view_without_history() {
     assert_eq!(head, expected);
     let stale = store
         .repositories()
-        .repository_view_head(&incarnation(), version + 1, &ViewId::public())
+        .repository_view_head(
+            &incarnation(),
+            version + 1,
+            &ViewId::parse("public").unwrap(),
+        )
         .await
         .unwrap_err();
     assert_eq!(stale.kind, PostgresErrorKind::Conflict);

@@ -208,11 +208,11 @@ pub(crate) async fn restore_request_main(
     view: &scope_domain::views::ViewId,
     staging_repo: &Path,
 ) -> Result<String, ApiError> {
-    if view.is_private() {
-        return restore_current_main(state, incarnation, staging_repo).await;
-    }
     let git = crate::git::repository_git::RepositoryGit::load(state, incarnation).await?;
     let views = git.views(state).await?;
+    if views.is_full(view) {
+        return restore_current_main(state, incarnation, staging_repo).await;
+    }
     let head = git
         .view_head(state, view)
         .await?

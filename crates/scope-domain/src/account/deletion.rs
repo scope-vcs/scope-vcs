@@ -98,7 +98,10 @@ mod tests {
             .map(|id| RepositoryMember {
                 repo_id: repo.record.id.clone(),
                 user_id: id.to_string(),
-                permissions: Default::default(),
+                permissions:
+                    crate::repository::collaboration::RepositoryMemberPermissions::read_only(
+                        ViewId::private(),
+                    ),
                 created_at_unix: 0,
                 updated_at_unix: 0,
             })
@@ -150,7 +153,9 @@ mod tests {
             repo_id: shared.record.id.clone(),
             invited_email: email.into(),
             invited_email_normalized: normalize_repository_invite_email(email),
-            permissions: Default::default(),
+            permissions: crate::repository::collaboration::RepositoryMemberPermissions::read_only(
+                ViewId::private(),
+            ),
             invited_by_user_id: owner.id.clone(),
             link_hashes: Vec::new(),
             created_at_unix: 0,

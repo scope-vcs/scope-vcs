@@ -135,7 +135,7 @@ async fn resolved_asks(store: &super::super::MetadataStore) {
                         text_markdown: String::new(),
                         asked_at_unix: 1,
                     },
-                    view: scope_domain::views::ViewId::public(),
+                    view: scope_domain::views::ViewId::parse("public").unwrap(),
                     event_id: format!("event_{id}"),
                     now_unix: 2,
                 },
@@ -383,7 +383,7 @@ async fn member_without_push_access(store: &super::super::MetadataStore) {
         permissions: RepositoryMemberPermissions {
             can_push: false,
             can_change_file_visibility: false,
-            view: scope_domain::views::ViewId::private(),
+            view: scope_domain::views::ViewId::parse("private").unwrap(),
         },
         created_at_unix: 1,
         updated_at_unix: 1,
@@ -426,7 +426,7 @@ async fn merge_store_with_github(github: bool) -> super::super::MetadataStore {
         store.db.as_ref(),
         "owner/repo",
         2,
-        &scope_domain::views::ViewId::public(),
+        &scope_domain::views::ViewId::parse("public").unwrap(),
     )
     .await
     .unwrap()

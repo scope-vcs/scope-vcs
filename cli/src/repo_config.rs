@@ -4,7 +4,7 @@ use scope_domain::{
         REPO_CONFIG_KIND, REPO_CONFIG_VERSION, RepoConfig, is_repo_config_fingerprint,
         repo_config_fingerprint,
     },
-    views::ViewId,
+    views::Views,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -226,7 +226,15 @@ pub fn repo_config_path(git_root: &Path) -> anyhow::Result<PathBuf> {
 }
 
 pub fn default_scope_repo_config() -> RepoConfig {
-    RepoConfig::with_default_view(ViewId::private())
+    RepoConfig::with_default_view(Views::builtin().full().clone())
+}
+
+pub fn worktree_views(git_root: &Path) -> anyhow::Result<Views> {
+    let path = repo_config_path(git_root)?;
+    if !path.exists() {
+        return Ok(default_scope_repo_config().views);
+    }
+    Ok(read_repo_config(&path)?.views)
 }
 
 pub fn write_worktree_scope_repo_config(

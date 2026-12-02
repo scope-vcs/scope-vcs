@@ -144,12 +144,19 @@ fn merge_uses_first_parent_blobs_independently_of_safety_paths() {
     assert_eq!(commit.parent_oids, vec![first.clone(), side]);
     let mut tool_is_public = Policy::new(agent());
     tool_is_public
-        .add_rule(scope_domain::policy::LabelRule::public(
-            ScopePath::parse("/tool.sh").unwrap(),
-        ))
+        .add_rule(
+            scope_domain::policy::LabelRule {
+                path: ScopePath::parse("/tool.sh").unwrap(),
+                view: scope_domain::views::ViewId::parse("public").unwrap(),
+            },
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     let agent_request_labels = NativeCommitLabels::new(
-        [(ScopePath::parse("/edit.txt").unwrap(), ViewId::public())],
+        [(
+            ScopePath::parse("/edit.txt").unwrap(),
+            ViewId::parse("public").unwrap(),
+        )],
         tool_is_public,
         Views::builtin(),
     );

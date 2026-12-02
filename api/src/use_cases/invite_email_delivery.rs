@@ -214,15 +214,23 @@ mod tests {
             email: "owner@example.com".into(),
             email_verified: true,
         };
-        let repo = Repository::new(&owner, "repo", ViewId::private(), "repoi_test")
-            .unwrap()
-            .record;
+        let repo = Repository::new(
+            &owner,
+            "repo",
+            ViewId::parse("private").unwrap(),
+            "repoi_test",
+        )
+        .unwrap()
+        .record;
         let invite = RepositoryInvite {
             id: "invite".into(),
             repo_id: repo.id.clone(),
             invited_email: "<b>odd</b>@example.com".into(),
             invited_email_normalized: "<b>odd</b>@example.com".into(),
-            permissions: Default::default(),
+            permissions:
+                scope_domain::repository::collaboration::RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                ),
             invited_by_user_id: owner.id.clone(),
             link_hashes: Vec::new(),
             created_at_unix: 0,

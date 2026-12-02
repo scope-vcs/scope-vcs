@@ -309,7 +309,7 @@ async fn the_request_transaction_refuses_a_stale_main_push() {
                 object_generation: super::custom_views::stored_repo(&state)
                     .await
                     .repo_config
-                    .object_generation(),
+                    .object_generation_for_view(&view("agent")),
                 pool_pack: scope_domain::repository::git::GitPoolPack {
                     id: "stale-pack".to_string(),
                     owner: scope_domain::repository::git::GitPoolPackOwner::Request {

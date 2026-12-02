@@ -120,12 +120,15 @@ pub(crate) async fn merge_request_inner(
     )
     .await?;
     let access = reader.access;
-    let main_oid = if &access.view == reader.views.full() {
+    let main_oid = if access.reads_full_view(&reader.views) {
         Some(landed.main_oid)
     } else {
         RepositoryGit::load(state, &incarnation)
             .await?
-            .view_head(state, &access.view)
+            .view_head(
+                state,
+                access.required_reader_view().map_err(ApiError::from)?,
+            )
             .await?
     };
     Ok(MergeRequestResult {

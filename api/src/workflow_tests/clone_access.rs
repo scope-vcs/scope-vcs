@@ -30,10 +30,16 @@ async fn git_projection_for_request(
 async fn repo_with_secret(state: &AppState, path: &str) {
     let mut repo = repo_with_readme(state);
     repo.policy
-        .add_rule(LabelRule::private(ScopePath::parse(path).unwrap()))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse(path).unwrap(),
+                view: scope_domain::views::ViewId::parse("private").unwrap(),
+            },
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     repo.graph.commits[0].changes.push(FileChange {
-        label: ViewId::private(),
+        label: ViewId::parse("private").unwrap(),
         path: ScopePath::parse(path).unwrap(),
         old_content: None,
         new_content: Some(source_blob(state, "owner only")),
@@ -70,12 +76,12 @@ async fn private_git_view_accepts_basic_scope_cli_session_for_repo_owner() {
         &headers,
         TEST_REPO_OWNER,
         TEST_REPO_NAME,
-        &ViewId::private(),
+        &ViewId::parse("private").unwrap(),
     )
     .await
     .unwrap();
     let paths = projection.visible_paths();
-    assert_eq!(projection.view_key, ViewId::private());
+    assert_eq!(projection.view_key, ViewId::parse("private").unwrap());
     assert!(paths.iter().any(|path| path == "/README.md"));
     assert!(paths.iter().any(|path| path == "/secret.txt"));
 }
@@ -102,7 +108,7 @@ async fn public_git_read_view_physically_excludes_private_objects() {
         &repo.graph,
         &repo.visibility_change_sets,
         repo.repo_config.views(),
-        &ViewId::public(),
+        &ViewId::parse("public").unwrap(),
     );
     let public_repo = projection_bare_repo_for_state(
         &state,
@@ -141,8 +147,8 @@ async fn public_git_read_view_physically_excludes_private_objects() {
             author_user_id: reader_id,
             title: None,
             author_role: RequestActorRole::Public,
-            author_view: scope_domain::views::ViewId::private(),
-            view: ViewId::public(),
+            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
+            view: ViewId::parse("public").unwrap(),
             main_ancestor_oid,
             event_id: "event_req_public_read_view_started".to_string(),
             now_unix: 2,
@@ -154,7 +160,7 @@ async fn public_git_read_view_physically_excludes_private_objects() {
         &authorization_headers(bearer_header_for("public-reader", "reader@example.com")),
         TEST_REPO_OWNER,
         TEST_REPO_NAME,
-        &ViewId::public(),
+        &ViewId::parse("public").unwrap(),
         &scope_domain::requests::GitFetchAsk::Advertisement,
     )
     .await
@@ -184,7 +190,7 @@ async fn warm_public_clone_reads_no_repository_history() {
         &anonymous,
         TEST_REPO_OWNER,
         TEST_REPO_NAME,
-        &ViewId::public(),
+        &ViewId::parse("public").unwrap(),
         &scope_domain::requests::GitFetchAsk::Advertisement,
     )
     .await
@@ -205,7 +211,7 @@ async fn warm_public_clone_reads_no_repository_history() {
             &anonymous,
             TEST_REPO_OWNER,
             TEST_REPO_NAME,
-            &ViewId::public(),
+            &ViewId::parse("public").unwrap(),
             &scope_domain::requests::GitFetchAsk::Advertisement,
         ),
     )

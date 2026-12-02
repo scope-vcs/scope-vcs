@@ -171,7 +171,7 @@ async fn discussion_commands_derive_actor_permissions_from_persisted_private_req
     let mut start = public_start_input();
     start.author_user_id = "user_owner".into();
     start.author_role = RequestActorRole::Owner;
-    start.view = ViewId::private();
+    start.view = ViewId::parse("private").unwrap();
     store.requests().start_request(start).await.unwrap();
     let mut upload = public_upload_input();
     upload.actor_user_id = "user_owner".into();
@@ -295,7 +295,7 @@ async fn transitions_on_a_closed_private_request_persist_nothing() {
     let mut start = public_start_input();
     start.author_user_id = "user_owner".into();
     start.author_role = RequestActorRole::Owner;
-    start.view = ViewId::private();
+    start.view = ViewId::parse("private").unwrap();
     requests.start_request(start).await.unwrap();
     let mut upload = public_upload_input();
     upload.actor_user_id = "user_owner".into();
@@ -470,7 +470,7 @@ async fn visible_private_discussion_replays_survive_terminal_transition() {
     let store = &state.metadata;
     let mut start = public_start_input();
     start.author_user_id = "user_owner".into();
-    start.view = ViewId::private();
+    start.view = ViewId::parse("private").unwrap();
     store.requests().start_request(start).await.unwrap();
     let (create, reply, _) = create_discussion_and_reply(store, "user_owner", 3).await;
     store

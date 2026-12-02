@@ -58,8 +58,7 @@ pub fn apply_reviewed_config_to_repo(
             continue;
         }
         if history_rewrite.redacted_paths.contains(path)
-            && old_label == ViewId::public()
-            && new_label == ViewId::private()
+            && update.config.views().narrows(&new_label, &old_label)
         {
             continue;
         }

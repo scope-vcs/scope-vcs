@@ -63,12 +63,17 @@ pub(crate) fn request_diff_file(
         path,
         |paths| match range {
             RequestDiffRange::Request | RequestDiffRange::Push => {
-                request_inspection_policy::resolve_paths(state, repo, &access.view, paths)
+                request_inspection_policy::resolve_paths(
+                    state,
+                    repo,
+                    access.required_reader_view()?,
+                    paths,
+                )
             }
             RequestDiffRange::Commit(commit_oid) => request_inspection_policy::resolve_commit(
                 state,
                 repo,
-                &access.view,
+                access.required_reader_view()?,
                 raw_repo,
                 commit_oid,
             ),
@@ -89,9 +94,9 @@ pub(crate) fn select_request_diff_file(
     Ok(match range {
         RequestDiffRange::Request | RequestDiffRange::Push => {
             let comparison = if matches!(range, RequestDiffRange::Request) {
-                RequestComparison::request(revision, access.view.clone())
+                RequestComparison::request(revision, access.required_reader_view()?.clone())
             } else {
-                RequestComparison::push(revision, access.view.clone())
+                RequestComparison::push(revision, access.required_reader_view()?.clone())
             };
             let base_oid = request_comparison_base_oid(raw_repo, &comparison)?;
             let head_oid = &comparison.identity().head_oid;

@@ -142,14 +142,138 @@ fn sql_u64(value: Option<u64>) -> String {
 #[test]
 fn a_viewer_without_readable_request_views_sees_no_queue_rows() {
     assert_eq!(
-        request_visibility_sql(&RequestListPredicate::Any(Vec::new())),
+        request_visibility_sql(&RequestListPredicate::Any(Vec::new()), &Views::builtin()),
         "FALSE"
     );
     assert_eq!(
-        request_visibility_sql(&RequestListPredicate::All(vec![
-            RequestListPredicate::Submitted,
-            RequestListPredicate::Any(Vec::new()),
-        ])),
+        request_visibility_sql(
+            &RequestListPredicate::All(vec![
+                RequestListPredicate::Submitted,
+                RequestListPredicate::Any(Vec::new()),
+            ]),
+            &Views::builtin()
+        ),
         "(r.submitted_at_unix IS NOT NULL AND FALSE)"
     );
+}
+
+#[tokio::test]
+async fn the_anonymous_queue_follows_the_anyone_view_whatever_its_id() {
+    use scope_domain::{
+        policy::Policy,
+        requests::Request,
+        views::{ViewDefinition, ViewId, ViewIncludes, ViewReaders},
+    };
+    let id = |value: &str| ViewId::parse(value).unwrap();
+    let views = |anyone: &str| {
+        let readers = |view: &str| {
+            if view == anyone {
+                ViewReaders::Anyone
+            } else {
+                ViewReaders::Assigned
+            }
+        };
+        Views::new(vec![
+            ViewDefinition {
+                id: id("maintainer"),
+                name: "Maintainers".into(),
+                includes: ViewIncludes::All,
+                readers: ViewReaders::Assigned,
+            },
+            ViewDefinition {
+                id: id("community"),
+                name: "Community".into(),
+                includes: ViewIncludes::Some([].into()),
+                readers: readers("community"),
+            },
+            ViewDefinition {
+                id: id("partners"),
+                name: "Partners".into(),
+                includes: ViewIncludes::Some([id("community")].into()),
+                readers: readers("partners"),
+            },
+        ])
+        .unwrap()
+    };
+    let anonymous_matches = |store: crate::db::MetadataStore| async move {
+        let views =
+            crate::db::projection_read_models::repository_views(store.db.as_ref(), "owner/repo")
+                .await
+                .unwrap();
+        let search = RequestSearch::parse("shared fix");
+        let mut ids = Vec::new();
+        for section in [
+            RequestQueueSection::Active,
+            RequestQueueSection::Unclaimed,
+            RequestQueueSection::SetAside,
+            RequestQueueSection::Done,
+        ] {
+            ids.extend(
+                store
+                    .requests()
+                    .request_queue_page(RequestQueuePageQuery {
+                        repo_id: "owner/repo",
+                        section,
+                        viewer_user_id: None,
+                        access: RepositoryAccess::anonymous(&views),
+                        views: &views,
+                        request_views: None,
+                        search: search.as_ref(),
+                        after: None,
+                        limit: 10,
+                        now_unix: NOW,
+                    })
+                    .await
+                    .unwrap()
+                    .rows
+                    .into_iter()
+                    .map(|row| row.request.id),
+            );
+        }
+        ids
+    };
+
+    let store = postgres_store();
+    let template = store
+        .requests()
+        .start_request(crate::db::requests::tests::public_start_input())
+        .await
+        .unwrap()
+        .request
+        .stored();
+    store
+        .repositories()
+        .mutate_repository_for_tests("owner/repo", |repo| {
+            repo.repo_config.views = views("community");
+            repo.repo_config.files.default = id("maintainer");
+            repo.policy = Policy::new(id("maintainer"));
+            repo.bump_content_version();
+        })
+        .await
+        .unwrap();
+    for view in ["community", "partners"] {
+        let mut request = template.clone();
+        request.id = format!("req_{view}");
+        request.change.as_mut().unwrap().branch_name = view.into();
+        request.title = format!("Shared fix for {view}");
+        request.view = id(view);
+        request.lifecycle.submitted_at_unix = Some(3);
+        request.updated_at_unix = 4;
+        store
+            .requests()
+            .insert_request_for_tests(Request::restore(request).unwrap())
+            .await
+            .unwrap();
+    }
+    assert_eq!(anonymous_matches(store.clone()).await, ["req_community"]);
+
+    store
+        .repositories()
+        .mutate_repository_for_tests("owner/repo", |repo| {
+            repo.repo_config.views = views("partners");
+            repo.bump_content_version();
+        })
+        .await
+        .unwrap();
+    assert_eq!(anonymous_matches(store).await, ["req_partners"]);
 }

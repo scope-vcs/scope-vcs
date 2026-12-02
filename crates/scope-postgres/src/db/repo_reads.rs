@@ -75,6 +75,11 @@ struct RepoReadRow {
 }
 
 impl RepositoryStore {
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "current_repository_views"))]
+    pub async fn current_repository_views(&self, repo_id: &str) -> Result<Views, PostgresError> {
+        super::projection_read_models::repository_views(self.db.as_ref(), repo_id).await
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository"))]
     pub async fn repository(
         &self,
@@ -327,11 +332,9 @@ fn readable_view<'a>(
     views: &Views,
     requested: Option<&'a ViewId>,
 ) -> Result<&'a ViewId, PostgresError> {
-    let view = requested.unwrap_or(&access.view);
-    if access.can_read_view(views, view) {
-        Ok(view)
-    } else {
-        Err(PostgresError::permission_denied("view access required"))
+    match requested.or(access.reader_view()) {
+        Some(view) if access.can_read_view(views, view) => Ok(view),
+        Some(_) | None => Err(PostgresError::permission_denied("view access required")),
     }
 }
 
@@ -518,8 +521,9 @@ fn access_for_row(
     viewer_user_id: Option<&str>,
     member_permissions: Option<RepositoryMemberPermissions>,
 ) -> Result<RepositoryAccess, PostgresError> {
+    let views = row.views()?;
     let Some(user_id) = viewer_user_id else {
-        return Ok(RepositoryAccess::public());
+        return Ok(RepositoryAccess::anonymous(&views));
     };
     let publication_state = row.publication_state()?;
     Ok(repository_access_for_user_id(
@@ -527,6 +531,7 @@ fn access_for_row(
         publication_state,
         member_permissions,
         user_id,
+        &views,
     ))
 }
 

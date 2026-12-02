@@ -74,7 +74,7 @@ async fn forbidden_intermediate_trees_cannot_enter_public_request_history() {
                     repo.repo_config.files.rules.push(
                         scope_domain::repo_config::RepoConfigFileRule {
                             path: rule.to_string(),
-                            view: ViewId::private(),
+                            view: ViewId::parse("private").unwrap(),
                         },
                     );
                     repo.repo_config.validate().unwrap();
@@ -224,10 +224,16 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
             "rv1",
             "rv1",
             vec![
-                history_change(state, ViewId::public(), "/README.md", None, Some("hello")),
                 history_change(
                     state,
-                    ViewId::private(),
+                    ViewId::parse("public").unwrap(),
+                    "/README.md",
+                    None,
+                    Some("hello"),
+                ),
+                history_change(
+                    state,
+                    ViewId::parse("private").unwrap(),
                     "/SECRET.md",
                     None,
                     Some("private\n"),
@@ -235,9 +241,15 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
             ],
         )],
         PrivacyHistory::Revealed => {
-            repo.policy = Policy::new(ViewId::private());
+            repo.policy = Policy::new(ViewId::parse("private").unwrap());
             repo.policy
-                .add_rule(LabelRule::public(ScopePath::parse("/README.md").unwrap()))
+                .add_rule(
+                    LabelRule {
+                        path: ScopePath::parse("/README.md").unwrap(),
+                        view: scope_domain::views::ViewId::parse("public").unwrap(),
+                    },
+                    &scope_domain::views::Views::builtin(),
+                )
                 .unwrap();
             vec![
                 logical_commit(
@@ -245,7 +257,7 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
                     "rv1",
                     vec![history_change(
                         state,
-                        ViewId::private(),
+                        ViewId::parse("private").unwrap(),
                         "/README.md",
                         None,
                         Some("private draft"),
@@ -256,7 +268,7 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
                     "rv2",
                     vec![history_change(
                         state,
-                        ViewId::public(),
+                        ViewId::parse("public").unwrap(),
                         "/README.md",
                         Some("private draft"),
                         Some("public release"),
@@ -269,10 +281,16 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
                 "rv1",
                 "rv1",
                 vec![
-                    history_change(state, ViewId::public(), "/README.md", None, Some("hello")),
                     history_change(
                         state,
-                        ViewId::private(),
+                        ViewId::parse("public").unwrap(),
+                        "/README.md",
+                        None,
+                        Some("hello"),
+                    ),
+                    history_change(
+                        state,
+                        ViewId::parse("private").unwrap(),
                         "/OLD_SECRET.md",
                         None,
                         Some("deleted private\n"),
@@ -284,7 +302,7 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
                 "rv2",
                 vec![history_change(
                     state,
-                    ViewId::private(),
+                    ViewId::parse("private").unwrap(),
                     "/OLD_SECRET.md",
                     Some("deleted private\n"),
                     None,
@@ -294,14 +312,23 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
     };
     repo.graph.commits[0].changes.push(history_change(
         state,
-        ViewId::public(),
+        ViewId::parse("public").unwrap(),
         "/.scope/RULES.md",
         None,
         Some(""),
     ));
     let rules_path = ScopePath::parse("/.scope/RULES.md").unwrap();
-    if repo.policy.label(&rules_path, repo.repo_config.views()) != ViewId::public() {
-        repo.policy.add_rule(LabelRule::public(rules_path)).unwrap();
+    if repo.policy.label(&rules_path, repo.repo_config.views()) != ViewId::parse("public").unwrap()
+    {
+        repo.policy
+            .add_rule(
+                LabelRule {
+                    path: rules_path,
+                    view: scope_domain::views::ViewId::parse("public").unwrap(),
+                },
+                &scope_domain::views::Views::builtin(),
+            )
+            .unwrap();
     }
     populate_test_live_files(&mut repo);
     repo
@@ -363,7 +390,11 @@ async fn a_full_view_push_reaches_every_advertised_request_head() {
         .unwrap();
     let git = crate::git::repository_git::RepositoryGit::of_push_state(&context);
     let full_repo = git
-        .view_repo(&state, context.repo_config.views(), &ViewId::private())
+        .view_repo(
+            &state,
+            context.repo_config.views(),
+            &ViewId::parse("private").unwrap(),
+        )
         .await
         .unwrap();
     let full_head = ref_head(&full_repo, "refs/heads/main");
@@ -383,8 +414,8 @@ async fn a_full_view_push_reaches_every_advertised_request_head() {
             name: "other".into(),
             author_user_id: owner.clone(),
             author_role: RequestActorRole::Owner,
-            author_view: ViewId::private(),
-            view: ViewId::private(),
+            author_view: ViewId::parse("private").unwrap(),
+            view: ViewId::parse("private").unwrap(),
             base: scope_domain::requests::RequestBase::Main {
                 review_base_oid: full_head.clone(),
             },
@@ -402,7 +433,7 @@ async fn a_full_view_push_reaches_every_advertised_request_head() {
         TEST_REPO_NAME,
         RequestPusher {
             actor_user_id: &owner,
-            address_view: &ViewId::private(),
+            address_view: &ViewId::parse("private").unwrap(),
         },
         RequestStagingKind::RequestRefsOnly,
         RequestRefSeeding::Advertise,
@@ -424,7 +455,7 @@ async fn a_full_view_push_reaches_every_advertised_request_head() {
         TEST_REPO_NAME,
         RequestPusher {
             actor_user_id: &owner,
-            address_view: &ViewId::private(),
+            address_view: &ViewId::parse("private").unwrap(),
         },
         RequestStagingKind::RequestRefsOnly,
         RequestRefSeeding::Pushed(&["refs/heads/other".into()]),

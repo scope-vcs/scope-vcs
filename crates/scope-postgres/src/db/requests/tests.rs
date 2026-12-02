@@ -109,9 +109,12 @@ async fn rewritten_revision_moves_the_stored_request_base() {
     assert!(revision.rewrote_history);
     assert_eq!(revision.main_ancestor_oid, "newer-main");
     assert_eq!(
-        scope_domain::requests::RequestComparison::push(&revision, ViewId::private())
-            .membership()
-            .excluded_ancestor_oids(),
+        scope_domain::requests::RequestComparison::push(
+            &revision,
+            ViewId::parse("private").unwrap()
+        )
+        .membership()
+        .excluded_ancestor_oids(),
         vec!["newer-main"]
     );
 }
@@ -280,7 +283,9 @@ async fn close_draft_request_deletes_request_and_events() {
                     .unwrap()
                     .unwrap()
                     .repo_config
-                    .object_generation(),
+                    .object_generation_for_view(
+                        &scope_domain::views::ViewId::parse("private").unwrap(),
+                    ),
                 pool_pack: pool_pack.clone(),
             },
         )
@@ -429,7 +434,13 @@ fn catalog_with_repo() -> crate::db::CatalogFixture {
         email: "guest@example.com".to_string(),
         email_verified: true,
     };
-    let mut repo = Repository::new(&owner, "repo", ViewId::public(), "repoi_test").unwrap();
+    let mut repo = Repository::new(
+        &owner,
+        "repo",
+        ViewId::parse("public").unwrap(),
+        "repoi_test",
+    )
+    .unwrap();
     repo.record.lifecycle_state = RepoLifecycleState::Ready;
 
     let mut catalog = crate::db::CatalogFixture::default();
@@ -485,8 +496,8 @@ pub(crate) fn public_start_input() -> StartRequestInput {
         author_user_id: "user_public".to_string(),
         title: Some("Fix parser crash".to_string()),
         author_role: RequestActorRole::Public,
-        author_view: ViewId::public(),
-        view: ViewId::public(),
+        author_view: ViewId::parse("public").unwrap(),
+        view: ViewId::parse("public").unwrap(),
         base: scope_domain::requests::RequestBase::Main {
             review_base_oid: "base".to_string(),
         },

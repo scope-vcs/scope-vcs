@@ -3,8 +3,11 @@ use scope_domain::views::ViewId;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_retries_a_transient_check_evaluation_failure() {
-    let (state, _source, _remote, request_id, request_head, _server) =
-        pushed_request("request-auto-merge-retry-checks", ViewId::public()).await;
+    let (state, _source, _remote, request_id, request_head, _server) = pushed_request(
+        "request-auto-merge-retry-checks",
+        ViewId::parse("public").unwrap(),
+    )
+    .await;
     let revision = state
         .metadata
         .requests()
@@ -96,8 +99,11 @@ async fn reconciliation_retries_a_transient_check_evaluation_failure() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
-    let (state, _source, _remote, request_id, request_head, _server) =
-        pushed_request("request-auto-merge-revoked", ViewId::private()).await;
+    let (state, _source, _remote, request_id, request_head, _server) = pushed_request(
+        "request-auto-merge-revoked",
+        ViewId::parse("private").unwrap(),
+    )
+    .await;
     let member_id = "user_auto_merge_member";
     state
         .metadata
@@ -116,7 +122,9 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
             repo.collaboration.members.push(test_repository_member(
                 TEST_REPO_ID,
                 member_id,
-                RepositoryMemberPermissions::default(),
+                RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                ),
             ));
         })
         .await

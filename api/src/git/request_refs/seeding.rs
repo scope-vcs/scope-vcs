@@ -201,7 +201,7 @@ async fn object_repos(
 ) -> Result<RequestObjectRepos, ApiError> {
     let state = state.clone();
     let incarnation = incarnation.clone();
-    let generation = config.object_generation();
+    let generation = config.object_generation_for_view(config.views.full());
     let actor_user_id = actor_user_id.to_string();
     let staging_repo = staging_repo.to_path_buf();
     crate::git::blocking::run(move || {

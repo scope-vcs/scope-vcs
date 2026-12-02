@@ -119,14 +119,14 @@ pub fn target_visibility(config: &RepoConfig, target: &VisibilityTarget<'_>) -> 
 
 pub fn rule_label(config: &RepoConfig, target: &VisibilityTarget<'_>) -> String {
     if target.reserved {
-        return if target.kind == VisibilityNodeKind::File
-            && target_visibility(config, target) == ReviewLabel::View(ViewId::public())
-        {
-            "forced public".to_string()
-        } else if target.kind == VisibilityNodeKind::File {
-            "forced private".to_string()
-        } else {
-            "managed by Scope".to_string()
+        return match (target.kind, target_visibility(config, target)) {
+            (VisibilityNodeKind::File, ReviewLabel::View(view)) => {
+                format!("forced {}", config_visibility_label(&view))
+            }
+            (VisibilityNodeKind::File, ReviewLabel::Mixed)
+            | (VisibilityNodeKind::Root | VisibilityNodeKind::Directory, _) => {
+                "managed by Scope".to_string()
+            }
         };
     }
     if target.kind == VisibilityNodeKind::Root {
@@ -204,7 +204,10 @@ fn rule_is_redundant(config: &RepoConfig, index: usize, rule: &RepoConfigFileRul
             .map(|path| config.label_for_path_skipping_rule(&path, Some(index)))
             .unwrap_or(config.files.default.clone())
     };
-    let decides_another_spelling = !rule.view.is_public()
+    let decides_another_spelling = !config
+        .views
+        .iter()
+        .all(|view| config.views.narrows(&view.id, &rule.view))
         && has_differently_spelled_ancestor(
             &rule.path,
             config
@@ -289,12 +292,13 @@ fn rule_sort_rank(path: &str) -> u8 {
 }
 
 fn replace_visibility_rules_in_subtree(config: &mut RepoConfig, folder_path: &str, next: ViewId) {
+    let views = &config.views;
     config.files.rules.retain(|rule| {
         if !pattern_is_inside_subtree(&rule.path, folder_path) {
             return true;
         }
 
-        next.is_public() && rule.view.is_private()
+        rule.view != next && views.narrows(&rule.view, &next)
     });
 }
 

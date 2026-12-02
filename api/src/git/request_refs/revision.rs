@@ -94,7 +94,7 @@ async fn with_request_store_repo<T: Send + 'static>(
         let target = state.repository_engine.cache_root().join(format!(
             "request-{}-{}-{key}.git",
             crate::git::storage::repository_storage_key(incarnation),
-            config.object_generation()
+            config.object_generation_for_view(config.views.full())
         ));
         let handle = state.repository_engine.lease_derived(target.clone())?;
         crate::git::blocking::run(move || {
@@ -221,7 +221,7 @@ async fn ensure_full_object_repos(
 ) -> Result<RequestObjectRepos, ApiError> {
     let state = state.clone();
     let incarnation = incarnation.clone();
-    let generation = config.object_generation();
+    let generation = config.object_generation_for_view(config.views.full());
     let author = request.object_author_id().to_string();
     crate::git::blocking::run(move || {
         request_object_repos(&state, &incarnation, &generation, &author)

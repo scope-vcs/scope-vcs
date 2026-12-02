@@ -26,11 +26,11 @@ fn native_history_refs_follow_the_origin_view_and_round_trip() {
     let mut logical = commit(
         "merge",
         "Merge request",
-        added("/README.md", ViewId::public(), "public"),
+        added("/README.md", crate::support::public(), "public"),
     );
     logical.origin = LogicalCommitOrigin::RequestMerge {
         request_id: "request".into(),
-        view: ViewId::public(),
+        view: crate::support::public(),
         base_oid: "base".into(),
         parent_oids: vec!["base".into()],
         request_head_oid: "native".into(),
@@ -38,11 +38,11 @@ fn native_history_refs_follow_the_origin_view_and_round_trip() {
         preserve_commits: true,
     };
     let mut source = graph(vec![logical]);
-    let public = history_view(&source, &[], ViewId::public());
+    let public = history_view(&source, &[], crate::support::public());
     assert_eq!(
         public.entries[0].native_commits,
         Some(HistoryNativeCommits {
-            view: ViewId::public(),
+            view: crate::support::public(),
             commits: vec![native.clone()],
         })
     );
@@ -52,8 +52,8 @@ fn native_history_refs_follow_the_origin_view_and_round_trip() {
     assert_eq!(persisted, public);
     source.commits[0]
         .changes
-        .push(added("/secret.md", ViewId::private(), "secret"));
-    let mixed = history_view(&source, &[], ViewId::public());
+        .push(added("/secret.md", crate::support::private(), "secret"));
+    let mixed = history_view(&source, &[], crate::support::public());
     assert!(
         mixed
             .entries
@@ -61,9 +61,9 @@ fn native_history_refs_follow_the_origin_view_and_round_trip() {
             .all(|entry| entry.native_commits.is_none())
     );
     assert_eq!(
-        history_view(&source, &[], ViewId::private()).entries[0].native_commits,
+        history_view(&source, &[], crate::support::private()).entries[0].native_commits,
         Some(HistoryNativeCommits {
-            view: ViewId::public(),
+            view: crate::support::public(),
             commits: vec![native],
         })
     );
@@ -75,7 +75,7 @@ fn native_history_refs_follow_the_origin_view_and_round_trip() {
     }
     source.commits[0].changes.pop();
     assert!(
-        history_view(&source, &[], ViewId::public())
+        history_view(&source, &[], crate::support::public())
             .entries
             .iter()
             .all(|entry| entry.native_commits.is_none())

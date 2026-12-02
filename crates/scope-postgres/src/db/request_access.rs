@@ -34,7 +34,7 @@ pub(super) fn authorize_start_request(
         }
     };
     input.author_role = author_role;
-    input.author_view = repo.access.view.clone();
+    input.author_view = repo.access.required_reader_view()?.clone();
     Ok(input)
 }
 

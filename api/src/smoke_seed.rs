@@ -235,8 +235,13 @@ mod tests {
             email: "keep@example.test".into(),
             email_verified: true,
         };
-        let repository =
-            Repository::new(&owner, "keep-repo", ViewId::private(), "repoi_keep_catalog").unwrap();
+        let repository = Repository::new(
+            &owner,
+            "keep-repo",
+            ViewId::parse("private").unwrap(),
+            "repoi_keep_catalog",
+        )
+        .unwrap();
         let mut fixture = CatalogFixture::default();
         fixture.users.insert(owner.id.clone(), owner.clone());
         let smoke_user = seed_user_account(DevSeedUser {

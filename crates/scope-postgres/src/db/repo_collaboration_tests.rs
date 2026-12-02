@@ -39,21 +39,23 @@ async fn fixture_with_views(views: Views) -> MetadataStore {
     let owner = user("owner");
     let member = user("member");
     let invitee = user("invitee");
-    let mut repo = fixtures::repository(&owner, "repo", ViewId::public());
+    let mut repo = fixtures::repository(&owner, "repo", ViewId::parse("public").unwrap());
     repo.repo_config.views = views;
     for index in 0..20 {
         repo.graph.commits.push(fixtures::canonical_commit(
             &owner.id,
             index,
             &format!("/file-{index}.txt"),
-            ViewId::public(),
+            ViewId::parse("public").unwrap(),
         ));
     }
     repo.git_head = Some(GitHead::new(format!("{:040x}", 20), 1, 1));
     repo.collaboration.members.push(RepositoryMember {
         repo_id: repo.record.id.clone(),
         user_id: member.id.clone(),
-        permissions: RepositoryMemberPermissions::default(),
+        permissions: RepositoryMemberPermissions::read_only(
+            scope_domain::views::ViewId::parse("private").unwrap(),
+        ),
         created_at_unix: 1,
         updated_at_unix: 1,
     });
@@ -71,7 +73,9 @@ async fn fixture_with_views(views: Views) -> MetadataStore {
             name: "repo".into(),
             owner_user: owner,
             invited_email: "invitee@example.com".into(),
-            permissions: RepositoryMemberPermissions::default(),
+            permissions: RepositoryMemberPermissions::read_only(
+                scope_domain::views::ViewId::parse("private").unwrap(),
+            ),
             invite_id: "invite_1".into(),
             email_id: "invite_email_1".into(),
             now_unix: 100,
@@ -153,7 +157,7 @@ async fn granting_unused_views_publishes_their_heads_before_reads() {
         definitions.push(ViewDefinition {
             id: ViewId::parse(id).unwrap(),
             name: id.into(),
-            includes: ViewIncludes::Some([ViewId::public()].into()),
+            includes: ViewIncludes::Some([ViewId::parse("public").unwrap()].into()),
             readers: ViewReaders::Assigned,
         });
     }
@@ -182,7 +186,9 @@ async fn granting_unused_views_publishes_their_heads_before_reads() {
             member_user_id: "member".into(),
             permissions: RepositoryMemberPermissions {
                 view: ViewId::parse("docs").unwrap(),
-                ..RepositoryMemberPermissions::default()
+                ..RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                )
             },
             now_unix: NOW,
         })
@@ -196,7 +202,9 @@ async fn granting_unused_views_publishes_their_heads_before_reads() {
             invited_email: "agent@example.com".into(),
             permissions: RepositoryMemberPermissions {
                 view: ViewId::parse("agent").unwrap(),
-                ..RepositoryMemberPermissions::default()
+                ..RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                )
             },
             invite_id: "invite_agent".into(),
             email_id: "invite_email_agent".into(),
@@ -246,7 +254,7 @@ async fn granting_unused_views_publishes_their_heads_before_reads() {
             access.access.actor,
             scope_domain::repository::access::RepositoryActor::Member
         );
-        assert_eq!(access.access.view, ViewId::parse(id).unwrap());
+        assert_eq!(access.access.view, Some(ViewId::parse(id).unwrap()));
         assert!(access.can_read_view(&ViewId::parse(id).unwrap()));
         assert!(!access.can_read_view(access.views.full()));
     }
@@ -342,7 +350,9 @@ async fn collaboration_mutations_touch_no_history_or_main_packs() {
             name: "repo".into(),
             owner_user: owner.clone(),
             invited_email: "second@example.com".into(),
-            permissions: RepositoryMemberPermissions::default(),
+            permissions: RepositoryMemberPermissions::read_only(
+                scope_domain::views::ViewId::parse("private").unwrap(),
+            ),
             invite_id: "invite_2".into(),
             email_id: "invite_email_2".into(),
             now_unix: NOW,
@@ -384,7 +394,7 @@ async fn collaboration_mutations_touch_no_history_or_main_packs() {
                 permissions: RepositoryMemberPermissions {
                     can_push: true,
                     can_change_file_visibility: false,
-                    view: ViewId::private(),
+                    view: ViewId::parse("private").unwrap(),
                 },
                 now_unix: NOW,
             },

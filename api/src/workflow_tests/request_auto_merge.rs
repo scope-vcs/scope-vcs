@@ -59,7 +59,7 @@ async fn open_request_with_revision(
             author_user_id: author_user_id.clone(),
             title: Some("Auto merge request".to_string()),
             author_role,
-            author_view: scope_domain::views::ViewId::private(),
+            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
             view,
             main_ancestor_oid: main_oid,
             event_id: format!("event_{request_id}_started"),
@@ -88,7 +88,7 @@ async fn open_owner_request(request_id: &str) -> (AppState, String) {
         request_id,
         test_owner_id(),
         RequestActorRole::Owner,
-        ViewId::private(),
+        ViewId::parse("private").unwrap(),
     )
     .await
 }
@@ -231,7 +231,7 @@ async fn pushed_request(
     let request_id = started["request"]["id"].as_str().unwrap().to_string();
     let (origin, server) = spawn_test_server(&state).await;
     let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    let public_request_source = if view == ViewId::public() {
+    let public_request_source = if view == ViewId::parse("public").unwrap() {
         let request_source = TempGitRepo(unique_test_path(&format!("{label}-public-request")));
         let public_remote = format!("{origin}/git/public/{TEST_REPO_ID}");
         run_git(
@@ -370,8 +370,11 @@ async fn an_active_authorization_stops_after_a_new_push() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_merge_fulfills_an_active_authorization() {
-    let (state, _source, _remote, request_id, request_head, _server) =
-        pushed_request("request-auto-merge-manual", ViewId::private()).await;
+    let (state, _source, _remote, request_id, request_head, _server) = pushed_request(
+        "request-auto-merge-manual",
+        ViewId::parse("private").unwrap(),
+    )
+    .await;
     let app = router(state);
     let bearer = bearer_header();
     let (_, active) = current_authorization(app.clone(), &request_id, &request_head).await;
@@ -400,8 +403,11 @@ mod reconciliation;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn successful_reconciliation_merges_the_authorized_head_once() {
-    let (state, _source, _remote, request_id, request_head, _server) =
-        pushed_request("request-auto-merge-native", ViewId::private()).await;
+    let (state, _source, _remote, request_id, request_head, _server) = pushed_request(
+        "request-auto-merge-native",
+        ViewId::parse("private").unwrap(),
+    )
+    .await;
     let app = router(state.clone());
     let (ready, scheduled) = current_authorization(app.clone(), &request_id, &request_head).await;
     assert_eq!(ready["head_oid"], request_head);
@@ -452,8 +458,11 @@ async fn successful_reconciliation_merges_the_authorized_head_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_main_advance_stops_authorization_as_needing_a_main_update() {
-    let (state, source, remote, request_id, request_head, _server) =
-        pushed_request("request-auto-merge-public-main-advance", ViewId::public()).await;
+    let (state, source, remote, request_id, request_head, _server) = pushed_request(
+        "request-auto-merge-public-main-advance",
+        ViewId::parse("public").unwrap(),
+    )
+    .await;
     let app = router(state.clone());
     let bearer = bearer_header();
     let (ready, active) = current_authorization(app.clone(), &request_id, &request_head).await;
@@ -481,7 +490,7 @@ async fn public_main_advance_stops_authorization_as_needing_a_main_update() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn private_request_pool_restores_from_the_private_replica() {
     let (state, source, remote, request_id, _head, _server) =
-        pushed_request("thin-private-snapshot", ViewId::private()).await;
+        pushed_request("thin-private-snapshot", ViewId::parse("private").unwrap()).await;
     fs::remove_dir_all(crate::git::storage::request_objects_root(
         &state,
         &test_repo_incarnation(),
@@ -549,9 +558,13 @@ async fn only_someone_who_may_merge_can_enable_auto_merge() {
         } else {
             (test_owner_id(), RequestActorRole::Owner)
         };
-        let (state, revision_id) =
-            open_request_with_revision(request_id, author_user_id, author_role, ViewId::public())
-                .await;
+        let (state, revision_id) = open_request_with_revision(
+            request_id,
+            author_user_id,
+            author_role,
+            ViewId::parse("public").unwrap(),
+        )
+        .await;
         if !actor_authors_request {
             state
                 .metadata
@@ -569,7 +582,7 @@ async fn only_someone_who_may_merge_can_enable_auto_merge() {
                         RepositoryMemberPermissions {
                             can_push: true,
                             can_change_file_visibility: false,
-                            view: ViewId::public(),
+                            view: ViewId::parse("public").unwrap(),
                         },
                     ));
                 })

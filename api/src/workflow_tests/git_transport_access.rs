@@ -35,8 +35,8 @@ enum ReceiveOutcome {
 
 async fn private_only_repo(state: &AppState) {
     let mut repo = test_repo(&test_owner_id());
-    repo.repo_config = repo_config(ViewId::private());
-    repo.policy = Policy::new(ViewId::private());
+    repo.repo_config = repo_config(ViewId::parse("private").unwrap());
+    repo.policy = Policy::new(ViewId::parse("private").unwrap());
     repo.graph.commits.push(LogicalCommit {
         occurred_at_unix: None,
         id: "rv1".to_string(),
@@ -46,7 +46,7 @@ async fn private_only_repo(state: &AppState) {
         author_id: repo.record.owner_user_id.clone(),
         message: "initial".to_string(),
         changes: vec![FileChange {
-            label: ViewId::private(),
+            label: ViewId::parse("private").unwrap(),
             path: ScopePath::parse("/secret.txt").unwrap(),
             old_content: None,
             new_content: Some(source_blob(state, "secret")),
@@ -99,7 +99,7 @@ async fn git_reads_reveal_repository_state_only_to_permitted_readers() {
             ReadRepo::PrivateOnly,
             GitReader::Anonymous,
             "missing",
-            ViewId::public(),
+            ViewId::parse("public").unwrap(),
             StatusCode::UNAUTHORIZED,
             credentials_required,
         ),
@@ -108,7 +108,7 @@ async fn git_reads_reveal_repository_state_only_to_permitted_readers() {
             ReadRepo::PrivateOnly,
             GitReader::Anonymous,
             TEST_REPO_NAME,
-            ViewId::public(),
+            ViewId::parse("public").unwrap(),
             StatusCode::UNAUTHORIZED,
             credentials_required,
         ),
@@ -117,7 +117,7 @@ async fn git_reads_reveal_repository_state_only_to_permitted_readers() {
             ReadRepo::PrivateOnly,
             GitReader::Owner,
             "missing",
-            ViewId::private(),
+            ViewId::parse("private").unwrap(),
             StatusCode::NOT_FOUND,
             "repo owner/missing not found",
         ),
@@ -126,7 +126,7 @@ async fn git_reads_reveal_repository_state_only_to_permitted_readers() {
             ReadRepo::AwaitingFirstPush,
             GitReader::Owner,
             TEST_REPO_NAME,
-            ViewId::private(),
+            ViewId::parse("private").unwrap(),
             StatusCode::FORBIDDEN,
             AWAITING_FIRST_PUSH_GIT_ERROR,
         ),
@@ -135,7 +135,7 @@ async fn git_reads_reveal_repository_state_only_to_permitted_readers() {
             ReadRepo::AwaitingFirstPush,
             GitReader::Anonymous,
             TEST_REPO_NAME,
-            ViewId::public(),
+            ViewId::parse("public").unwrap(),
             StatusCode::UNAUTHORIZED,
             credentials_required,
         ),
@@ -144,7 +144,7 @@ async fn git_reads_reveal_repository_state_only_to_permitted_readers() {
             ReadRepo::AwaitingFirstPushWithMember,
             GitReader::Member,
             TEST_REPO_NAME,
-            ViewId::private(),
+            ViewId::parse("private").unwrap(),
             StatusCode::NOT_FOUND,
             "repo owner/repo not found",
         ),
@@ -155,7 +155,13 @@ async fn git_reads_reveal_repository_state_only_to_permitted_readers() {
             ReadRepo::PrivateOnly => private_only_repo(&state).await,
             ReadRepo::AwaitingFirstPush => await_first_push(&state).await,
             ReadRepo::AwaitingFirstPushWithMember => {
-                insert_member(&state, RepositoryMemberPermissions::default()).await;
+                insert_member(
+                    &state,
+                    RepositoryMemberPermissions::read_only(
+                        scope_domain::views::ViewId::parse("private").unwrap(),
+                    ),
+                )
+                .await;
                 await_first_push(&state).await;
             }
         }

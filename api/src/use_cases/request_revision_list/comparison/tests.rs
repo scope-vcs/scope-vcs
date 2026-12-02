@@ -73,7 +73,13 @@ fn request_comparison_keeps_cumulative_net_changes_separate_from_push_and_commit
         email: "owner@example.test".to_string(),
         email_verified: true,
     };
-    let repo = Repository::new(&owner, "repo", ViewId::public(), "repoi_test").unwrap();
+    let repo = Repository::new(
+        &owner,
+        "repo",
+        ViewId::parse("public").unwrap(),
+        "repoi_test",
+    )
+    .unwrap();
     let policy = read_policy(&repo);
     let access = repo.access_for_user_id(&owner.id);
     let inspect = |mode, commit, budget| {

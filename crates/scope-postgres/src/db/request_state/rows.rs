@@ -84,6 +84,7 @@ impl StateRow {
             repository.record.lifecycle_state,
             permissions,
             &intent.actor_user_id,
+            &repository.views,
         )))
     }
 

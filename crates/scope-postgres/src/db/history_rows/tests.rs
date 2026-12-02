@@ -6,7 +6,7 @@ use sea_orm::{DatabaseBackend, Statement};
 #[tokio::test]
 async fn histories_load_more_parents_than_postgres_bind_limit() {
     let owner = user("history-owner", "history-owner");
-    let repo = repository(&owner, "large-history", ViewId::private());
+    let repo = repository(&owner, "large-history", ViewId::parse("private").unwrap());
     let repo_id = repo.record.id.clone();
     let store = store_with_repositories([repo]);
     let origin = serde_json::to_value(LogicalCommitOrigin::CanonicalPush {

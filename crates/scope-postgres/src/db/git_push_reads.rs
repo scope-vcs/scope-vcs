@@ -181,11 +181,14 @@ fn git_push_state_from_row(
         None
     };
     let lifecycle_state = entities::decode_enum(repo_row.publication_state)?;
+    let repo_config: RepoConfig =
+        serde_json::from_value(repo_row.repo_config).map_err(PostgresError::internal)?;
     let access = repository_access_for_user_id(
         &repo_row.owner_user_id,
         lifecycle_state,
         permissions,
         user_id,
+        repo_config.views(),
     );
     Ok(GitPushState {
         incarnation: RepositoryIncarnation::new(id, repo_row.incarnation_id)
@@ -194,8 +197,7 @@ fn git_push_state_from_row(
         owner_user_id: repo_row.owner_user_id,
         lifecycle_state,
         access,
-        repo_config: serde_json::from_value(repo_row.repo_config)
-            .map_err(PostgresError::internal)?,
+        repo_config,
         git_head,
         change_version: super::integer_columns::i64_to_u64(
             repo_row.change_version,

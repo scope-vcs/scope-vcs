@@ -24,7 +24,7 @@ async fn prepare_push(state: &AppState, actor_user_id: &str, request_ref: &str) 
         TEST_REPO_NAME,
         RequestPusher {
             actor_user_id,
-            address_view: &ViewId::private(),
+            address_view: &ViewId::parse("private").unwrap(),
         },
         RequestStagingKind::RequestRefsOnly,
         RequestRefSeeding::Pushed(&[request_ref.to_string()]),
@@ -456,7 +456,7 @@ async fn object_repos(state: &AppState, author_id: &str) -> RequestObjectRepos {
             .await
             .unwrap()
             .repo_config
-            .object_generation(),
+            .object_generation_for_view(&scope_domain::views::ViewId::parse("private").unwrap()),
         author_id,
     )
     .unwrap()
@@ -641,7 +641,7 @@ async fn assert_removed_view_pool_isolation(prepare_before_removal: bool) {
                 ReceivePackAccess::RequestContributor {
                     author_id: test_owner_id(),
                     incarnation: test_repo_incarnation(),
-                    view: ViewId::private(),
+                    view: ViewId::parse("private").unwrap(),
                 },
                 RequestRefSeeding::Pushed(&["refs/heads/other".to_string()]),
             )
@@ -655,12 +655,12 @@ async fn assert_removed_view_pool_isolation(prepare_before_removal: bool) {
         let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
             .await
             .unwrap();
-        let mut next = repo_config(ViewId::private());
+        let mut next = repo_config(ViewId::parse("private").unwrap());
         if remove_public {
             next.views = scope_domain::views::Views::new(
                 next.views
                     .iter()
-                    .filter(|view| view.id != ViewId::public())
+                    .filter(|view| view.id != ViewId::parse("public").unwrap())
                     .cloned()
                     .collect(),
             )
@@ -775,7 +775,7 @@ async fn assert_removed_view_pool_isolation(prepare_before_removal: bool) {
             .await
             .unwrap()
             .repo_config
-            .object_generation();
+            .object_generation_for_view(&scope_domain::views::ViewId::parse("private").unwrap());
         let current = request_object_repos(
             &replica,
             &test_repo_incarnation(),

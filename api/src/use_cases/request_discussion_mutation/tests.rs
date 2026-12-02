@@ -20,7 +20,7 @@ async fn a_committed_reply_is_published_even_when_response_hydration_fails() {
     };
     let mut catalog = CatalogFixture::default();
     catalog
-        .create_repository(&user, "repo", ViewId::private())
+        .create_repository(&user, "repo", ViewId::parse("private").unwrap())
         .unwrap();
     catalog
         .repositories
@@ -46,8 +46,8 @@ async fn a_committed_reply_is_published_even_when_response_hydration_fails() {
             author_user_id: "owner".to_string(),
             title: None,
             author_role: RequestActorRole::Owner,
-            author_view: scope_domain::views::ViewId::private(),
-            view: ViewId::private(),
+            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
+            view: ViewId::parse("private").unwrap(),
             main_ancestor_oid: "a".repeat(40),
             event_id: "event_request_reply".to_string(),
             now_unix: 1,
@@ -115,7 +115,7 @@ async fn a_committed_reply_is_published_even_when_response_hydration_fails() {
             request_id: "request_reply".to_string(),
             discussion_id: "discussion_reply".to_string(),
             through_position: position,
-            view: ViewId::private().into(),
+            view: ViewId::parse("private").unwrap().into(),
         }
     );
 }

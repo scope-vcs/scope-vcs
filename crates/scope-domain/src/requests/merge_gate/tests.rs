@@ -297,7 +297,12 @@ fn main_request_needs_a_main_update_once_its_view_main_moves_past_the_contained_
         Some("owner"),
         false,
     );
-    let moved = |view: ViewId| RequestViewMains::new([(view, "moved".to_string())]);
+    let moved = |view: ViewId| {
+        RequestViewMains::new(
+            &crate::views::Views::builtin(),
+            [(view, "moved".to_string())],
+        )
+    };
     for (view, view_mains, expected) in [
         (
             ViewId::public(),
@@ -306,7 +311,10 @@ fn main_request_needs_a_main_update_once_its_view_main_moves_past_the_contained_
         ),
         (
             ViewId::public(),
-            RequestViewMains::new([(ViewId::public(), "base".to_string())]),
+            RequestViewMains::new(
+                &crate::views::Views::builtin(),
+                [(ViewId::public(), "base".to_string())],
+            ),
             RequestMergeabilityStatus::Ready,
         ),
         (

@@ -75,7 +75,12 @@ pub(crate) async fn validate_view_request_merge_range(
 ) -> Result<ValidatedViewRequestRange, ApiError> {
     let (base_oid, visible_paths) =
         fetch_current_view_projection(request_view, state, staging_repo).await?;
-    ensure_view_head_is_request_ancestor(request_view.view, staging_repo, request_head_oid)?;
+    ensure_view_head_is_request_ancestor(
+        request_view.views,
+        request_view.view,
+        staging_repo,
+        request_head_oid,
+    )?;
     let commit_oids = commits_after(staging_repo, request_head_oid)?;
     let view_name = request_view.name();
     if commit_oids.is_empty() {
@@ -84,7 +89,11 @@ pub(crate) async fn validate_view_request_merge_range(
         )));
     }
     let parent_oids = validated_view_parent_oids(view_name, staging_repo, &commit_oids)?;
-    ensure_request_contains_view_main(request_view.view, parent_oids.contains(&base_oid))?;
+    ensure_request_contains_view_main(
+        request_view.views,
+        request_view.view,
+        parent_oids.contains(&base_oid),
+    )?;
 
     let changed = validated_changed_paths_by_commit(staging_repo, &base_oid, commit_oids)?;
     let history = changed_path_history(request_view.git, state, &changed).await?;
@@ -267,11 +276,13 @@ fn commits_after(staging_repo: &FsPath, new_head_oid: &str) -> Result<Vec<String
 }
 
 fn ensure_view_head_is_request_ancestor(
+    views: &Views,
     view: &ViewId,
     staging_repo: &FsPath,
     request_head_oid: &str,
 ) -> Result<(), ApiError> {
     ensure_request_contains_view_main(
+        views,
         view,
         git_is_ancestor(
             staging_repo,
@@ -283,11 +294,12 @@ fn ensure_view_head_is_request_ancestor(
 }
 
 fn ensure_request_contains_view_main(
+    views: &Views,
     view: &ViewId,
     contains_view_main: bool,
 ) -> Result<(), ApiError> {
     match RequestStackStatus::Main
-        .containing_view_main(view, contains_view_main)
+        .containing_view_main(views, view, contains_view_main)
         .merge_refusal()
     {
         Some(refusal) => Err(ApiError::conflict(refusal)),

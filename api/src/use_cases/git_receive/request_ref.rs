@@ -199,7 +199,13 @@ pub(crate) async fn prepare_request_staging_repo(
         path: staging_repo,
         seed: seed_repo,
         seeded,
-        object_generation: context.repo_config.object_generation(),
+        object_generation: context.repo_config.object_generation_for_view(
+            if seeds_canonical_main {
+                views.full()
+            } else {
+                address_view
+            },
+        ),
         full_view: seeds_canonical_main,
     })
 }

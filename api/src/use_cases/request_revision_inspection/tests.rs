@@ -30,8 +30,8 @@ fn changes_preserve_kinds_modes_oids_raw_paths_and_sorting() {
         2\t1\t\0from.txt\0zz.txt\0";
     let mut files = inspect_request_changes(
         changes,
-        &Policy::new(ViewId::public()),
-        RepositoryAccess::public(),
+        &Policy::new(ViewId::parse("public").unwrap()),
+        RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
     )
     .unwrap()
     .unwrap();
@@ -76,7 +76,11 @@ fn changes_preserve_kinds_modes_oids_raw_paths_and_sorting() {
     assert_eq!(files[3].file.old_oid.as_deref(), Some("old"));
     assert_eq!(files[3].file.new_mode, None);
     assert_eq!(files[3].file.new_oid, None);
-    assert!(files.iter().all(|file| file.file.label == ViewId::public()));
+    assert!(
+        files
+            .iter()
+            .all(|file| file.file.label == ViewId::parse("public").unwrap())
+    );
     assert_eq!(
         files.iter().map(|file| file.lines).collect::<Vec<_>>(),
         [
@@ -99,9 +103,15 @@ fn changes_preserve_kinds_modes_oids_raw_paths_and_sorting() {
 
 #[test]
 fn counted_changes_with_any_unreadable_path_are_withheld() {
-    let mut policy = Policy::new(ViewId::private());
+    let mut policy = Policy::new(ViewId::parse("private").unwrap());
     policy
-        .add_rule(LabelRule::public(ScopePath::parse("/public").unwrap()))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse("/public").unwrap(),
+                view: scope_domain::views::ViewId::parse("public").unwrap(),
+            },
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     let changes = b":100644 100644 old new M\0private.txt\0\
         :100644 100644 old new M\0public//file.txt\0\
@@ -112,12 +122,12 @@ fn counted_changes_with_any_unreadable_path_are_withheld() {
             changes,
             &policy,
             RepositoryAccess {
-                view: if full_view {
-                    ViewId::private()
+                view: Some(if full_view {
+                    ViewId::parse("private").unwrap()
                 } else {
-                    ViewId::public()
-                },
-                ..RepositoryAccess::public()
+                    ViewId::parse("public").unwrap()
+                }),
+                ..RepositoryAccess::anonymous(&scope_domain::views::Views::builtin())
             },
         )
         .unwrap();
@@ -132,8 +142,8 @@ fn counted_changes_with_any_unreadable_path_are_withheld() {
                 .map(|file| (file.file.path.as_str(), file.file.label.clone()))
                 .collect::<Vec<_>>(),
             [
-                ("private.txt", ViewId::private()),
-                ("public//file.txt", ViewId::public())
+                ("private.txt", ViewId::parse("private").unwrap()),
+                ("public//file.txt", ViewId::parse("public").unwrap())
             ]
         );
     }
@@ -141,7 +151,7 @@ fn counted_changes_with_any_unreadable_path_are_withheld() {
         b":100644 100644 old new R100\0private.txt\0public/file.txt\0\
         0\t0\t\0private.txt\0public/file.txt\0",
         &policy,
-        RepositoryAccess::public(),
+        RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
     )
     .unwrap();
     assert!(partial_rename.is_none());
@@ -185,8 +195,8 @@ fn malformed_records_keep_their_error_categories_and_diagnostics() {
     ] {
         let error = inspect_request_changes(
             bytes,
-            &Policy::new(ViewId::public()),
-            RepositoryAccess::public(),
+            &Policy::new(ViewId::parse("public").unwrap()),
+            RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
         )
         .unwrap_err();
         assert_eq!(error.kind, expected.kind);
@@ -195,8 +205,8 @@ fn malformed_records_keep_their_error_categories_and_diagnostics() {
     }
     let error = inspect_request_changes(
         b":100644 100644 old new A\0private.txt\0malformed\0",
-        &Policy::new(ViewId::private()),
-        RepositoryAccess::public(),
+        &Policy::new(ViewId::parse("private").unwrap()),
+        RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
     )
     .unwrap_err();
     assert_eq!(
@@ -211,8 +221,8 @@ fn malformed_records_keep_their_error_categories_and_diagnostics() {
     ] {
         let error = inspect_request_changes(
             bytes,
-            &Policy::new(ViewId::private()),
-            RepositoryAccess::public(),
+            &Policy::new(ViewId::parse("private").unwrap()),
+            RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
         )
         .unwrap_err();
         assert_eq!(error.kind, ErrorKind::BadRequest);
@@ -223,8 +233,8 @@ fn malformed_records_keep_their_error_categories_and_diagnostics() {
 fn reader_keeps_existing_permissive_framing_and_status_interpretation() {
     let result = inspect_request_changes(
         b"\0\0:100644 100644 old new M100\0file\x000\t0\tfile",
-        &Policy::new(ViewId::public()),
-        RepositoryAccess::public(),
+        &Policy::new(ViewId::parse("public").unwrap()),
+        RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
     )
     .unwrap()
     .unwrap();
@@ -233,8 +243,8 @@ fn reader_keeps_existing_permissive_framing_and_status_interpretation() {
     assert_eq!(result[0].file.path, "file");
     let empty = inspect_request_changes(
         b"\0",
-        &Policy::new(ViewId::public()),
-        RepositoryAccess::public(),
+        &Policy::new(ViewId::parse("public").unwrap()),
+        RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
     )
     .unwrap();
     assert_eq!(empty.map(|files| files.len()), Some(0));
@@ -242,9 +252,15 @@ fn reader_keeps_existing_permissive_framing_and_status_interpretation() {
 
 #[test]
 fn uncounted_changes_need_no_line_counts_and_still_hide_unreadable_paths() {
-    let mut policy = Policy::new(ViewId::private());
+    let mut policy = Policy::new(ViewId::parse("private").unwrap());
     policy
-        .add_rule(LabelRule::public(ScopePath::parse("/public").unwrap()))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse("/public").unwrap(),
+                view: scope_domain::views::ViewId::parse("public").unwrap(),
+            },
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     let changes = super::inspect_request_changes(
         b":100644 100644 old new M\0public/b.txt\0\
@@ -255,7 +271,7 @@ fn uncounted_changes_need_no_line_counts_and_still_hide_unreadable_paths() {
         :100644 100644 old new R090\0public/from.txt\0public/to.txt\0",
         &policy,
         &scope_domain::views::Views::builtin(),
-        &RepositoryAccess::public(),
+        &RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
     )
     .unwrap();
     assert!(changes.hidden);

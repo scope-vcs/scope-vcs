@@ -457,7 +457,7 @@ mod tests {
             "request".to_string(),
             "discussion".to_string(),
             through_position,
-            ViewId::private(),
+            ViewId::parse("private").unwrap(),
         )
     }
 

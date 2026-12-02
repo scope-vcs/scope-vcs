@@ -314,7 +314,7 @@ mod tests {
                     CreateRepositoryCommand {
                         owner_user_id: "user_owner".to_string(),
                         name: "repo".to_string(),
-                        default_view: ViewId::private(),
+                        default_view: ViewId::parse("private").unwrap(),
                         init_tokens: (first_push_token, git_push_token),
                         now_unix: 1_700_000_000,
                     },
@@ -345,7 +345,7 @@ mod tests {
                     CreateRepositoryCommand {
                         owner_user_id: "user_owner".to_string(),
                         name: "repo".to_string(),
-                        default_view: ViewId::private(),
+                        default_view: ViewId::parse("private").unwrap(),
                         init_tokens: (first_push_token, git_push_token),
                         now_unix: 1_700_000_000,
                     },
@@ -398,7 +398,7 @@ mod tests {
         };
         let mut catalog = crate::db::CatalogFixture::default();
         let recreated = catalog
-            .create_repository(&owner, "repo", ViewId::private())
+            .create_repository(&owner, "repo", ViewId::parse("private").unwrap())
             .unwrap()
             .clone();
         catalog.users.insert(owner.id.clone(), owner);

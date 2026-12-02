@@ -233,7 +233,9 @@ async fn removing_a_member_releases_their_request_claim_and_attention() {
     repo.collaboration.members.push(RepositoryMember {
         repo_id: repo.record.id.clone(),
         user_id: "user_public".into(),
-        permissions: RepositoryMemberPermissions::default(),
+        permissions: RepositoryMemberPermissions::read_only(
+            scope_domain::views::ViewId::parse("private").unwrap(),
+        ),
         created_at_unix: 1,
         updated_at_unix: 1,
     });

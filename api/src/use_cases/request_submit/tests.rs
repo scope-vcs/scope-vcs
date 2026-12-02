@@ -8,7 +8,7 @@ async fn a_submission_waiting_for_a_membership_removal_is_denied_and_appends_not
     let state = seeded(true);
     let store = &state.metadata;
     let mut start = public_start_input();
-    start.view = ViewId::private();
+    start.view = ViewId::parse("private").unwrap();
     store.requests().start_request(start).await.unwrap();
     store
         .requests()

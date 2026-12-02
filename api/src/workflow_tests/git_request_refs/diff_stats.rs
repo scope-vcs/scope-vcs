@@ -139,7 +139,13 @@ async fn pushed_line_counts_reach_every_request_read_and_exclude_unreadable_file
                 .repositories()
                 .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
                     repo.policy
-                        .add_rule(LabelRule::private(ScopePath::parse(private).unwrap()))
+                        .add_rule(
+                            LabelRule {
+                                path: ScopePath::parse(private).unwrap(),
+                                view: scope_domain::views::ViewId::parse("private").unwrap(),
+                            },
+                            &scope_domain::views::Views::builtin(),
+                        )
                         .unwrap();
                     repo.record.change_version += 1;
                     repo.record.content_version = repo.record.change_version;

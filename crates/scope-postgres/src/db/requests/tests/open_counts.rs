@@ -17,8 +17,16 @@ async fn open_request_counts_group_unfinished_requests_by_view() {
         ("agent-open", agent.clone(), Some("open")),
         ("agent-closed", agent.clone(), Some("closed")),
         ("agent-merged", agent.clone(), Some("merged")),
-        ("public-merged", ViewId::public(), Some("merged")),
-        ("full-closed", ViewId::private(), Some("closed")),
+        (
+            "public-merged",
+            ViewId::parse("public").unwrap(),
+            Some("merged"),
+        ),
+        (
+            "full-closed",
+            ViewId::parse("private").unwrap(),
+            Some("closed"),
+        ),
     ] {
         let mut request = initial.stored();
         request.id = format!("count_{name}");
@@ -37,14 +45,20 @@ async fn open_request_counts_group_unfinished_requests_by_view() {
         }
         request.updated_at_unix = 4;
         let request = scope_domain::requests::Request::restore(request).unwrap();
-        crate::db::request_rows::insert_request_row(store.db.as_ref(), &request)
-            .await
-            .unwrap();
+        crate::db::request_rows::insert_request_row(
+            store.db.as_ref(),
+            &request,
+            &scope_domain::views::Views::builtin(),
+        )
+        .await
+        .unwrap();
     }
 
     assert_eq!(
         open_counts_under_lock(&store).await,
-        [(agent, 2), (ViewId::public(), 1)].into_iter().collect()
+        [(agent, 2), (ViewId::parse("public").unwrap(), 1)]
+            .into_iter()
+            .collect()
     );
     assert!(
         crate::db::request_rows::open_request_counts_by_view(store.db.as_ref(), "other/repo")
@@ -77,16 +91,23 @@ async fn a_repository_mutation_counts_requests_started_while_it_waited_for_the_l
     started.id = "req_started_meanwhile".into();
     started.change_mut().unwrap().branch_name = "started-meanwhile".into();
     started.view = ViewId::parse("agent").unwrap();
-    crate::db::request_rows::insert_request_row(&starting, &started)
-        .await
-        .unwrap();
+    crate::db::request_rows::insert_request_row(
+        &starting,
+        &started,
+        &scope_domain::views::Views::builtin(),
+    )
+    .await
+    .unwrap();
     starting.commit().await.unwrap();
 
     assert_eq!(
         mutation.await.unwrap(),
-        [(ViewId::parse("agent").unwrap(), 1), (ViewId::public(), 1)]
-            .into_iter()
-            .collect()
+        [
+            (ViewId::parse("agent").unwrap(), 1),
+            (ViewId::parse("public").unwrap(), 1)
+        ]
+        .into_iter()
+        .collect()
     );
 }
 

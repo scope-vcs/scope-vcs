@@ -113,7 +113,11 @@ mod tests {
     }
 
     fn page(entries: Vec<HistoryEntrySummary>, next_cursor: Option<&str>) -> VisibilityHistoryPage {
-        page_for(scope_api_contract::ViewId::private(), entries, next_cursor)
+        page_for(
+            scope_api_contract::ViewId::parse("private").unwrap(),
+            entries,
+            next_cursor,
+        )
     }
 
     fn page_for(
@@ -193,7 +197,7 @@ mod tests {
                 id: scope_domain::views::ViewId::parse("agent").unwrap(),
                 name: "Ag\u{1b}[31ment".into(),
                 includes: scope_domain::views::ViewIncludes::Some(
-                    [scope_domain::views::ViewId::public()].into(),
+                    [scope_domain::views::ViewId::parse("public").unwrap()].into(),
                 ),
                 readers: scope_domain::views::ViewReaders::Assigned,
             },

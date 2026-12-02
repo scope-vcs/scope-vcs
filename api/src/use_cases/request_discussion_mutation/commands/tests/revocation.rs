@@ -4,7 +4,7 @@ use scope_postgres::db::AddRequestInviteeCommand;
 async fn private_owner_request(store: &MetadataStore) {
     let mut start = public_start_input();
     start.author_user_id = "user_owner".into();
-    start.view = ViewId::private();
+    start.view = ViewId::parse("private").unwrap();
     store.requests().start_request(start).await.unwrap();
 }
 

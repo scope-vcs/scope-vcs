@@ -114,8 +114,8 @@ async fn start(store: &MetadataStore, id: &str, base: RequestBase, now: u64) -> 
             author_user_id: "user_owner".into(),
             title: None,
             author_role: RequestActorRole::Owner,
-            author_view: ViewId::private(),
-            view: ViewId::private(),
+            author_view: ViewId::parse("private").unwrap(),
+            view: ViewId::parse("private").unwrap(),
             base,
             main_ancestor_oid: "base".into(),
             event_id: format!("start_{id}"),
@@ -302,8 +302,8 @@ async fn parent_publication_requires_complete_child_evidence_and_preserves_exten
             author_user_id: "user_owner".into(),
             title: None,
             author_role: RequestActorRole::Owner,
-            author_view: ViewId::private(),
-            view: ViewId::private(),
+            author_view: ViewId::parse("private").unwrap(),
+            view: ViewId::parse("private").unwrap(),
             base: blocked_base,
             main_ancestor_oid: "base".into(),
             event_id: "blocked_started".into(),
@@ -497,7 +497,7 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
     let mut stale = fact(&parent.change().unwrap().head_oid, &child, true);
     stale.base_version += 1;
     assert!(
-        retarget_children(&tx, &merged.request, &[stale], 14)
+        retarget_children(&tx, &merged.request, &[stale], &Views::builtin(), 14)
             .await
             .is_err()
     );
@@ -522,6 +522,7 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
         &tx,
         &merged.request,
         &[fact(&parent.change().unwrap().head_oid, &child, true)],
+        &Views::builtin(),
         14,
     )
     .await

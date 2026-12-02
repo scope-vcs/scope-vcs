@@ -426,7 +426,10 @@ fn start_view(
     views: &Views,
     requested: Option<ViewId>,
 ) -> anyhow::Result<ViewId> {
-    let view = requested.unwrap_or_else(|| access.view.clone());
+    let author_view = access.view.clone().ok_or_else(|| {
+        crate::error::CliError::usage("you cannot read any view of this repository")
+    })?;
+    let view = requested.unwrap_or_else(|| author_view.clone());
     let author_role = match access.actor {
         crate::api::RepositoryActor::Public => crate::api::RequestActorRole::Public,
         crate::api::RepositoryActor::Member => crate::api::RequestActorRole::Member,
@@ -434,7 +437,7 @@ fn start_view(
     };
     scope_domain::requests::validate_start_request_view(
         author_role.into(),
-        &access.view.clone().into(),
+        &author_view.into(),
         &view.clone().into(),
         views,
     )

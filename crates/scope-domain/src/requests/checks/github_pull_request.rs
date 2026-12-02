@@ -151,16 +151,20 @@ pub fn carrier_pull_request_base(
         && connection.review_bots.open_pull_requests
         && request.state() == RequestState::Open
         && GitHubCheckTarget::for_request(request, views) == GitHubCheckTarget::Head
-        && may_carry_on_github(connection, request);
+        && may_carry_on_github(connection, request, views);
     wanted.then(|| parent_branch_or_main(connection, request, parent, parent_carrier))
 }
 
-pub fn may_carry_on_github(connection: &GitHubConnection, request: &Request) -> bool {
-    !carries_private_request(request) || connection.may_receive_private_requests()
+pub fn may_carry_on_github(
+    connection: &GitHubConnection,
+    request: &Request,
+    views: &Views,
+) -> bool {
+    !carries_private_request(request, views) || connection.may_receive_private_requests()
 }
 
-pub fn carries_private_request(request: &Request) -> bool {
-    !request.view.is_public()
+pub fn carries_private_request(request: &Request, views: &Views) -> bool {
+    !views.is_anyone(&request.view)
 }
 
 fn parent_branch_or_main(

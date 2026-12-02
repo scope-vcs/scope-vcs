@@ -18,7 +18,7 @@ async fn signed_in_app() -> (AppState, axum::Router) {
     let path = ScopePath::parse("/secret.txt").unwrap();
     let content = source_blob(&state, "owner only");
     repo.graph.commits[0].changes.push(FileChange {
-        label: ViewId::private(),
+        label: ViewId::parse("private").unwrap(),
         path: path.clone(),
         old_content: None,
         new_content: Some(content.clone()),

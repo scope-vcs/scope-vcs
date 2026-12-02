@@ -130,7 +130,7 @@ mod tests {
             &GitSnapshot::read(repo)?,
             api_url,
             explicit_remote,
-            push,
+            push.then(scope_domain::views::Views::builtin).as_ref(),
         )
         .map(|target| target.remote)
     }
@@ -150,11 +150,11 @@ mod tests {
         assert_eq!(remote.repo, "repo");
         assert_eq!(remote.url(), "https://scope.example/git/agent/adam/repo");
         assert_eq!(
-            remote.url_for_view(&ViewId::private()),
+            remote.url_for_view(&ViewId::parse("private").unwrap()),
             "https://scope.example/git/private/adam/repo"
         );
         assert_eq!(
-            remote.url_for_view(&ViewId::public()),
+            remote.url_for_view(&ViewId::parse("public").unwrap()),
             "https://scope.example/git/public/adam/repo"
         );
     }

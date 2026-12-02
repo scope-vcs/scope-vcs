@@ -65,13 +65,13 @@ async fn public_history_keeps_partial_update_authors_hidden() {
                 vec![
                     history_change(
                         "/README.md",
-                        ViewId::public(),
+                        ViewId::parse("public").unwrap(),
                         None,
                         Some(source_blob(&state, "public")),
                     ),
                     history_change(
                         "/secret.txt",
-                        ViewId::private(),
+                        ViewId::parse("private").unwrap(),
                         None,
                         Some(source_blob(&state, "secret")),
                     ),

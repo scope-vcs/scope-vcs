@@ -158,7 +158,7 @@ async fn navigation_projects_each_node_access_and_filters_children_before_paging
         .metadata
         .admin()
         .execute_for_tests(&format!(
-            "UPDATE scope_requests SET audience = 'public' WHERE id IN ('{}', '{}', '{}');",
+            "UPDATE scope_requests SET audience = 'public', is_open_audience = TRUE WHERE id IN ('{}', '{}', '{}');",
             fixture.parent_id, fixture.child_id, sibling,
         ))
         .await

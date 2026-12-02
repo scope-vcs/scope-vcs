@@ -1,6 +1,6 @@
 use super::{
     error::{ReviewedUpdateError, ReviewedUpdateResult},
-    history_rewrite::{HistoryRewriteInput, apply_history_rewrites},
+    history_rewrite::{HistoryRewriteInput, apply_history_rewrites, redacted_label},
     policy::{policy_from_config_for_tree, policy_matches_config},
     views::views_transition,
 };
@@ -180,7 +180,12 @@ pub fn apply_reviewed_update_to_repo(
     );
     for change in &mut file_changes {
         if change.new_content.is_none() && history_rewrite.redacted_paths.contains(&change.path) {
-            change.label = ViewId::private();
+            change.label = redacted_label(
+                update.config.views(),
+                &history_rewrites,
+                &change.path,
+                &change.label,
+            );
         }
     }
     let mut visibility_changes = history_rewrite.visibility_changes;
@@ -197,15 +202,8 @@ pub fn apply_reviewed_update_to_repo(
         if baseline_paths.contains(path) {
             continue;
         }
-        if history_rewrite.redacted_paths.contains(path)
-            && old_label == ViewId::public()
-            && new_label == ViewId::private()
-        {
-            continue;
-        }
-        if old_label == ViewId::public()
-            && new_label == ViewId::private()
-            && !old_tree.contains_key(path)
+        if (history_rewrite.redacted_paths.contains(path) || !old_tree.contains_key(path))
+            && update.config.views().narrows(&new_label, &old_label)
         {
             continue;
         }
@@ -407,6 +405,7 @@ fn accept_content_update(
                     path: change.path.clone(),
                     view: update.config.label_for_path(&change.path),
                 }),
+            update.config.views(),
         )
         .map_err(ReviewedUpdateError::InvalidPolicy)?;
     let change_version = state.change_version.saturating_add(1);

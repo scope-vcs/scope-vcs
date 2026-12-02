@@ -31,8 +31,7 @@ impl RequestStore {
                 "repository was recreated since the push started",
             ));
         }
-        super::requests::ensure_object_generation(&tx, &input.repo_id, &objects.object_generation)
-            .await?;
+        super::requests::ensure_object_generation(&tx, &input.repo_id, &objects).await?;
         let now_unix = input.now_unix;
         let facts = MainPushRequestFacts {
             request_id_exists: request_by_id(&tx, &input.id).await?.is_some(),
@@ -65,7 +64,7 @@ impl RequestStore {
                 return Ok(already_open);
             }
         };
-        insert_request_row(&tx, &mutation.request).await?;
+        insert_request_row(&tx, &mutation.request, &repo.views).await?;
         for event in &mutation.events {
             insert_request_event_row(&tx, event).await?;
         }

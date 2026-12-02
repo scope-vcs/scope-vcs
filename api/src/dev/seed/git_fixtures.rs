@@ -1,5 +1,4 @@
 use super::*;
-use scope_domain::views::ViewId;
 
 #[derive(Clone, Copy)]
 pub(super) struct SeedGitCommit<'a> {
@@ -55,7 +54,7 @@ pub(super) fn update_demo_git_packs(
             repo_path,
             "req_demo_ready",
             &ready_oid,
-            &scope_domain::views::ViewId::public(),
+            &super::open_view()?,
         )?;
         let ready_revisions = request_revisions::seed_bounded_retry_revisions(
             git_segment_store,
@@ -121,7 +120,7 @@ pub(super) fn update_demo_git_packs(
             repo_path,
             "req_demo_working",
             &working_oid,
-            &scope_domain::views::ViewId::public(),
+            &super::open_view()?,
         )?;
         let held_pack = store_seed_request_pack(
             git_segment_store,
@@ -129,7 +128,7 @@ pub(super) fn update_demo_git_packs(
             repo_path,
             "req_demo_held",
             &held_oid,
-            &scope_domain::views::ViewId::private(),
+            &super::full_view(),
         )?;
         let accepted_pack = store_seed_request_pack(
             git_segment_store,
@@ -137,7 +136,7 @@ pub(super) fn update_demo_git_packs(
             repo_path,
             "req_demo_accepted",
             &main_oid,
-            &scope_domain::views::ViewId::private(),
+            &super::full_view(),
         )?;
         let rejected_pack = store_seed_request_pack(
             git_segment_store,
@@ -145,7 +144,7 @@ pub(super) fn update_demo_git_packs(
             repo_path,
             "req_demo_rejected",
             &rejected_oid,
-            &scope_domain::views::ViewId::private(),
+            &super::full_view(),
         )?;
         let neutral_pack = store_seed_request_pack(
             git_segment_store,
@@ -153,7 +152,7 @@ pub(super) fn update_demo_git_packs(
             repo_path,
             "req_demo_neutral",
             &neutral_oid,
-            &scope_domain::views::ViewId::public(),
+            &super::open_view()?,
         )?;
         let asked = asked_requests::SeedAskedRequests {
             public_main_oid: public_main_oid.clone(),
@@ -163,7 +162,7 @@ pub(super) fn update_demo_git_packs(
                 repo_path,
                 "req_demo_asked_draft",
                 &asked_draft_oid,
-                &scope_domain::views::ViewId::public(),
+                &super::open_view()?,
             )?,
             draft_head_oid: asked_draft_oid,
         };
@@ -178,7 +177,7 @@ pub(super) fn update_demo_git_packs(
                 description_markdown: Some("A private working draft for the request author."),
                 revisions: Vec::new(),
                 outcome: SeedRequestOutcome::Draft,
-                view: ViewId::public(),
+                view: super::open_view()?,
                 now_unix: 1_800_000_050,
             },
             SeedRequest {
@@ -191,7 +190,7 @@ pub(super) fn update_demo_git_packs(
                 description_markdown: Some(request_discussions::READY_REQUEST_DESCRIPTION),
                 revisions: ready_revisions,
                 outcome: SeedRequestOutcome::Open,
-                view: ViewId::public(),
+                view: super::open_view()?,
                 now_unix: 1_800_000_100,
             },
             SeedRequest {
@@ -204,7 +203,7 @@ pub(super) fn update_demo_git_packs(
                 description_markdown: None,
                 revisions: Vec::new(),
                 outcome: SeedRequestOutcome::Open,
-                view: ViewId::private(),
+                view: super::full_view(),
                 now_unix: 1_800_000_200,
             },
             SeedRequest {
@@ -217,7 +216,7 @@ pub(super) fn update_demo_git_packs(
                 description_markdown: None,
                 revisions: Vec::new(),
                 outcome: SeedRequestOutcome::Merged,
-                view: ViewId::private(),
+                view: super::full_view(),
                 now_unix: 1_800_000_300,
             },
             SeedRequest {
@@ -230,7 +229,7 @@ pub(super) fn update_demo_git_packs(
                 description_markdown: None,
                 revisions: Vec::new(),
                 outcome: SeedRequestOutcome::Closed,
-                view: ViewId::private(),
+                view: super::full_view(),
                 now_unix: 1_800_000_400,
             },
             SeedRequest {
@@ -243,7 +242,7 @@ pub(super) fn update_demo_git_packs(
                 description_markdown: Some("A public request kept as closed history."),
                 revisions: Vec::new(),
                 outcome: SeedRequestOutcome::Closed,
-                view: ViewId::public(),
+                view: super::open_view()?,
                 now_unix: 1_800_000_500,
             },
         ];
@@ -257,7 +256,7 @@ fn fetch_public_main(
     repo_path: &FsPath,
 ) -> Result<String, ApiError> {
     let views = repo.initial_views();
-    let public = ViewId::public();
+    let public = super::open_view()?;
     let projection = scope_domain::projection::project_graph(
         &repo.graph,
         &repo.visibility_change_sets,

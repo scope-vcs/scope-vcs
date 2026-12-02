@@ -13,7 +13,7 @@ import { toast } from 'sonner'
 import { notEmailedNotice } from './repo-invite-model'
 import { defaultPermissions } from './repo-member-permission-model'
 import { PermissionEditor } from './repo-member-permissions'
-import { useRepoViews } from './repo-layout-context'
+import { useRepoLayout, useRepoViews } from './repo-layout-context'
 
 export function InviteMemberDialog({
   createInvite,
@@ -28,18 +28,20 @@ export function InviteMemberDialog({
   open: boolean
   repoLabel: string
 }) {
+  const views = useRepoViews()
+  const { repo } = useRepoLayout()
+  const initialPermissions = () => defaultPermissions(views.full ?? repo.access.view)
   const [email, setEmail] = useState('')
   const [permissions, setPermissions] =
-    useState<RepositoryMemberPermissions>(defaultPermissions)
+    useState<RepositoryMemberPermissions>(initialPermissions)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
-  const views = useRepoViews()
 
   function changeOpen(next: boolean) {
     if (pending) return
     if (!next) {
       setEmail('')
-      setPermissions(defaultPermissions)
+      setPermissions(initialPermissions())
       setError(null)
     }
     onOpenChange(next)

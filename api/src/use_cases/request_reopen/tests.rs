@@ -80,8 +80,8 @@ async fn reopen_rechecks_visibility_after_the_closing_author_loses_membership() 
     store
         .start_request(scope_domain::requests::StartRequestInput {
             author_role: RequestActorRole::Member,
-            author_view: ViewId::private(),
-            view: ViewId::private(),
+            author_view: ViewId::parse("private").unwrap(),
+            view: ViewId::parse("private").unwrap(),
             ..public_start_input()
         })
         .await

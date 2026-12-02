@@ -29,9 +29,8 @@ async fn cold_full_reader_installs_restricted_full_pack_with_its_view_prerequisi
         .request_pool_packs(TEST_REPO_ID, REQUEST_ID)
         .await
         .unwrap();
-    assert!(packs.iter().any(
-        |pack| pack.head_oid == first && pack.scope == RequestPackScope::View(ViewId::public())
-    ));
+    assert!(packs.iter().any(|pack| pack.head_oid == first
+        && pack.scope == RequestPackScope::View(ViewId::parse("public").unwrap())));
     assert!(packs.iter().any(|pack| pack.head_oid == head
         && pack.scope == RequestPackScope::Full
         && pack.prerequisites.contains(&first)));
@@ -39,7 +38,7 @@ async fn cold_full_reader_installs_restricted_full_pack_with_its_view_prerequisi
     let folder = fetch_folder_for(
         &cold,
         &authorization_headers(bearer_header()),
-        &ViewId::private(),
+        &ViewId::parse("private").unwrap(),
         &GitFetchAsk::Transfer {
             wants: vec![head.clone()],
             shallow: false,

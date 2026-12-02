@@ -49,7 +49,11 @@ pub(crate) async fn prepare_github_merge_stack_landing(
             &staging,
         )
         .await?;
-        let view_main = (!parent.view.is_private()).then_some(main.as_str());
+        let views = crate::git::repository_git::RepositoryGit::load(state, incarnation)
+            .await?
+            .views(state)
+            .await?;
+        let view_main = (!views.is_full(&parent.view)).then_some(main.as_str());
         prepare_stack_landing(
             state,
             incarnation,

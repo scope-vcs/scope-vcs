@@ -559,7 +559,7 @@ mod tests {
             "scope_usr_test",
             "repoi_private",
             "req_private",
-            ViewId::private(),
+            ViewId::parse("private").unwrap(),
             RequestActorRole::Owner,
         ));
 

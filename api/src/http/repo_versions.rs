@@ -154,7 +154,10 @@ async fn request_reader(
     let (repo, viewer_user_id) =
         repo_and_access(read.state, read.viewer, read.owner, read.repo).await?;
     let access = repo.context.access.clone();
-    let reader = read.view.clone().unwrap_or_else(|| access.view.clone());
+    let reader = match read.view.clone() {
+        Some(view) => view,
+        None => access.required_reader_view()?.clone(),
+    };
     if !repo.context.can_read_view(&reader) {
         return Err(ApiError::forbidden("view access required"));
     }

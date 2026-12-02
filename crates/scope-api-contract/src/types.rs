@@ -157,7 +157,7 @@ pub struct OwnerProfileResponse {
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RepositoryAccessResponse {
     pub actor: RepositoryActor,
-    pub view: ViewId,
+    pub view: Option<ViewId>,
     pub can_push: bool,
     pub can_change_file_visibility: bool,
     pub can_manage_members: bool,

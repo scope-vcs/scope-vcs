@@ -16,7 +16,7 @@ pub(crate) fn repository_response(overrides: Value) -> Value {
         content_version: 1,
         access: RepositoryAccessResponse {
             actor: RepositoryActor::Public,
-            view: scope_api_contract::ViewId::public(),
+            view: Some(scope_api_contract::ViewId::parse("public").unwrap()),
             can_push: false,
             can_change_file_visibility: false,
             can_manage_members: false,

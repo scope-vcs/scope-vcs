@@ -277,7 +277,7 @@ async fn private_stack_extension_lands_parent_then_child_without_rewriting_child
         crate::use_cases::git_receive::ReceivePackAccess::RequestContributor {
             author_id: test_owner_id(),
             incarnation: test_repo_incarnation(),
-            view: ViewId::private(),
+            view: ViewId::parse("private").unwrap(),
         },
         crate::use_cases::git_receive::RequestRefSeeding::Pushed(
             &["refs/heads/stack-child".into()],

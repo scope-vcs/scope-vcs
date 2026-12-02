@@ -8,7 +8,7 @@ export function DependencyCheckDetailsBody({
 }: {
   details: DependencyCheckDetails
   onSelectFilePath: (path: string) => void
-  views: Pick<RepoViews, 'name'>
+  views: Pick<RepoViews, 'anyone' | 'full' | 'name'>
 }) {
   return (
     <>
@@ -20,17 +20,17 @@ export function DependencyCheckDetailsBody({
               key={`${finding.source_path}\0${finding.target_path}`}
             >
               <DependencyPath
-                visibility="public"
+                visibility="open"
                 onSelectFilePath={onSelectFilePath}
                 path={finding.source_path}
-                viewName={views.name('public')}
+                viewName={views.anyone === null ? 'Open' : views.name(views.anyone)}
               />
               <span aria-label="imports" className="text-center text-muted-foreground">→</span>
               <DependencyPath
-                visibility="private"
+                visibility="restricted"
                 onSelectFilePath={onSelectFilePath}
                 path={finding.target_path}
-                viewName={views.name('private')}
+                viewName={views.full === null ? 'Restricted' : views.name(views.full)}
               />
             </li>
           ))}
@@ -72,7 +72,7 @@ function DependencyPath({
   path,
   viewName,
 }: {
-  visibility: 'public' | 'private'
+  visibility: 'open' | 'restricted'
   onSelectFilePath: (path: string) => void
   path: string
   viewName: string
@@ -84,7 +84,7 @@ function DependencyPath({
       type="button"
     >
       <span className="mb-0.5 block font-sans text-xs text-muted-foreground">{viewName} file</span>
-      <span className={`block break-all ${visibility === 'public' ? 'text-success-strong' : 'text-danger-strong'}`}>{path}</span>
+      <span className={`block break-all ${visibility === 'open' ? 'text-success-strong' : 'text-danger-strong'}`}>{path}</span>
     </button>
   )
 }

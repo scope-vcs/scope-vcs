@@ -4,11 +4,14 @@ use super::*;
 fn config_only_rewrite_coalesces_its_visibility_baseline() {
     let mut repo = published_repo_with_public_file("initial", "/README.md", "hello");
     repo.policy
-        .add_rule(LabelRule::private(path("/README.md")))
+        .add_rule(
+            crate::support::private_rule(path("/README.md")),
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     repo.repo_config = config(
-        ViewId::public(),
-        Some(("/README.md", ViewId::private())),
+        crate::support::public(),
+        Some(("/README.md", crate::support::private())),
         None,
     );
 
@@ -18,7 +21,7 @@ fn config_only_rewrite_coalesces_its_visibility_baseline() {
             occurred_at_unix: 1_788_700_000,
             author_id: "owner".to_string(),
             open_requests_by_view: Default::default(),
-            config: config(ViewId::public(), None, Some("/README.md")),
+            config: config(crate::support::public(), None, Some("/README.md")),
         },
     )
     .unwrap();
@@ -31,11 +34,11 @@ fn config_only_rewrite_coalesces_its_visibility_baseline() {
     );
     assert_eq!(
         repo.visibility_change_sets[0].changes[0].old_label,
-        ViewId::private()
+        crate::support::private()
     );
     assert_eq!(
         repo.visibility_change_sets[0].changes[0].new_label,
-        ViewId::public()
+        crate::support::public()
     );
 }
 
@@ -43,12 +46,15 @@ fn config_only_rewrite_coalesces_its_visibility_baseline() {
 fn push_rewrite_coalesces_its_visibility_baseline() {
     let mut repo = published_repo_with_public_file("initial", "/README.md", "hello");
     let previous_config = config(
-        ViewId::public(),
-        Some(("/README.md", ViewId::private())),
+        crate::support::public(),
+        Some(("/README.md", crate::support::private())),
         None,
     );
     repo.policy
-        .add_rule(LabelRule::private(path("/README.md")))
+        .add_rule(
+            crate::support::private_rule(path("/README.md")),
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
     repo.repo_config = previous_config.clone();
 
@@ -57,7 +63,7 @@ fn push_rewrite_coalesces_its_visibility_baseline() {
         "redact and reveal",
         vec![reviewed_change("/.scope/runs/test.yml", Some("name: Test"))],
         Some(previous_config),
-        config(ViewId::public(), None, Some("/README.md")),
+        config(crate::support::public(), None, Some("/README.md")),
     );
     update.occurred_at_unix = Some(1_788_700_000);
     apply_reviewed_update_to_repo(&mut repo, update).unwrap();
@@ -105,13 +111,13 @@ fn destructive_rewrite_rebuilds_each_public_boundary_safely() {
             changes,
             None,
             config(
-                ViewId::private(),
-                stays_public.then_some((path, ViewId::public())),
+                crate::support::private(),
+                stays_public.then_some((path, crate::support::public())),
                 Some(path),
             ),
         );
 
-        let projection = project_repo(&repo, ViewId::public());
+        let projection = project_repo(&repo, crate::support::public());
         assert_eq!(
             projection
                 .commits

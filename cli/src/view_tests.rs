@@ -27,7 +27,7 @@ fn error(config: RepoConfig, args: &[&str]) -> String {
 
 fn with_agent() -> RepoConfig {
     add(
-        RepoConfig::with_default_view(ViewId::private()),
+        RepoConfig::with_default_view(ViewId::parse("private").unwrap()),
         &["add", "agent", "--name", "Agent", "--include", "public"],
     )
 }
@@ -40,7 +40,7 @@ fn add_appends_an_assigned_view_after_the_builtins() {
     assert_eq!(agent.readers, ViewReaders::Assigned);
     assert_eq!(
         agent.includes,
-        ViewIncludes::Some([ViewId::public()].into())
+        ViewIncludes::Some([ViewId::parse("public").unwrap()].into())
     );
     assert_eq!(
         config

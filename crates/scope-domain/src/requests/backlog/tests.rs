@@ -17,7 +17,11 @@ fn maintainer(user_id: &'static str) -> RequestViewer<'static> {
 }
 
 fn visitor() -> RequestViewer<'static> {
-    RequestViewer::new(RepositoryAccess::public(), None, false)
+    RequestViewer::new(
+        RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+        None,
+        false,
+    )
 }
 
 fn backlogged(request: &Request, viewer: &RequestViewer<'_>) -> bool {
@@ -69,7 +73,11 @@ fn the_backlog_holds_asked_requests_a_viewer_reads_until_review_or_an_end() {
 #[test]
 fn a_backlog_request_closes_for_maintainers_and_its_worker() {
     let member = maintainer("dana");
-    let public = RequestViewer::new(RepositoryAccess::public(), Some("priya"), false);
+    let public = RequestViewer::new(
+        RepositoryAccess::anonymous(&crate::views::Views::builtin()),
+        Some("priya"),
+        false,
+    );
     assert!(backlog_request_closable(None, None, &member));
     assert!(backlog_request_closable(Some("priya"), None, &member));
     assert!(backlog_request_closable(Some("priya"), None, &public));

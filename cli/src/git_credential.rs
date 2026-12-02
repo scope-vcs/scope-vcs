@@ -97,10 +97,10 @@ fn is_scope_authenticated_view_request(request: &GitCredentialRequest) -> bool {
         return false;
     };
     let mut segments = view_path.split('/').filter(|segment| !segment.is_empty());
-    let Some(view) = segments.next().and_then(|view| ViewId::parse(view).ok()) else {
-        return false;
-    };
-    !view.is_public() && segments.take(2).count() == 2
+    segments
+        .next()
+        .is_some_and(|view| ViewId::parse(view).is_ok())
+        && segments.take(2).count() == 2
 }
 
 #[cfg(test)]
@@ -117,8 +117,9 @@ mod tests {
     }
 
     #[test]
-    fn credentials_are_offered_for_every_view_but_public() {
+    fn credentials_are_offered_for_every_view() {
         for path in [
+            "git/public/adam/repo",
             "git/private/adam/repo",
             "git/agent/adam/repo",
             "api/git/private/adam/repo",
@@ -131,9 +132,8 @@ mod tests {
     }
 
     #[test]
-    fn credentials_ignore_public_invalid_or_incomplete_paths() {
+    fn credentials_ignore_invalid_or_incomplete_paths() {
         for path in [
-            "git/public/adam/repo",
             "git/private/adam",
             "git/Agent/adam/repo",
             "other/private/adam/repo",

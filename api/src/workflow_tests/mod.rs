@@ -365,7 +365,7 @@ async fn create_test_push_intent(state: &AppState, user_id: &str, head_oid: &str
             head_oid,
             PushIntentTarget::Canonical {
                 base_config_hash: repo_config_fingerprint(&config).unwrap(),
-                config,
+                config: Box::new(config),
                 base_git_frontier: repo.git_head.as_ref().map(|head| head.frontier()),
             },
         )
@@ -583,7 +583,14 @@ async fn receive_pack_access(
     owner: &str,
     repo_name: &str,
 ) -> Result<ReceivePackAccess, crate::error::ApiError> {
-    crate::git::receive_pack_access(state, headers, owner, repo_name, &ViewId::private()).await
+    crate::git::receive_pack_access(
+        state,
+        headers,
+        owner,
+        repo_name,
+        &ViewId::parse("private").unwrap(),
+    )
+    .await
 }
 
 async fn published_staging_repo(state: &AppState) -> PathBuf {
@@ -642,10 +649,10 @@ fn test_repo(owner_id: &str) -> Repository {
             change_version: 1,
             content_version: 1,
         },
-        repo_config: RepoConfig::with_default_view(ViewId::public()),
+        repo_config: RepoConfig::with_default_view(ViewId::parse("public").unwrap()),
         first_push_token: None,
         git_push_token: None,
-        policy: Policy::new(ViewId::public()),
+        policy: Policy::new(ViewId::parse("public").unwrap()),
         graph: SourceGraph {
             repo_id: TEST_REPO_ID.to_string(),
             commits: Vec::new(),
@@ -678,7 +685,7 @@ fn member_permissions(
     RepositoryMemberPermissions {
         can_push,
         can_change_file_visibility,
-        view: ViewId::private(),
+        view: ViewId::parse("private").unwrap(),
     }
 }
 
@@ -745,7 +752,7 @@ fn repo_with_readme(state: &AppState) -> Repository {
         author_id: repo.record.owner_user_id.clone(),
         message: "initial".to_string(),
         changes: vec![FileChange {
-            label: ViewId::public(),
+            label: ViewId::parse("public").unwrap(),
             path: path.clone(),
             old_content: None,
             new_content: Some(content.clone()),
@@ -756,7 +763,7 @@ fn repo_with_readme(state: &AppState) -> Repository {
 }
 
 fn receive_pack_update(state: &AppState, changes: Vec<(&str, Option<&str>)>) -> ReceivePackUpdate {
-    let config = repo_config(ViewId::public());
+    let config = repo_config(ViewId::parse("public").unwrap());
     let head_oid = "1111111111111111111111111111111111111111";
     ReceivePackUpdate {
         occurred_at_unix: None,
@@ -804,7 +811,7 @@ fn repo_config(default_view: ViewId) -> RepoConfig {
 fn push_intent_request_json(head_oid: &str, config: RepoConfig) -> String {
     push_intent_request_json_with_base(
         head_oid,
-        repo_config_fingerprint(&repo_config(ViewId::public())).unwrap(),
+        repo_config_fingerprint(&repo_config(ViewId::parse("public").unwrap())).unwrap(),
         config,
     )
 }

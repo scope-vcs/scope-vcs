@@ -84,7 +84,7 @@ impl RequestStore {
         let now_unix = input.now_unix;
         let mutation = open_request_from_ask(facts, input, &repo.views)?;
         save_github_accounts(&tx, &[asker], now_unix).await?;
-        insert_request_row(&tx, &mutation.request).await?;
+        insert_request_row(&tx, &mutation.request, &repo.views).await?;
         insert_request_event_row(&tx, &mutation.event).await?;
         tx.commit().await?;
         Ok(mutation)
@@ -103,7 +103,7 @@ impl RequestStore {
             .await?
             .ok_or_else(|| PostgresError::not_found("repo not found"))?;
         let asker_role = request_actor_role(repo.access.clone());
-        let asker_view = repo.access.view.clone();
+        let asker_view = repo.access.required_reader_view()?.clone();
         let view = command.view.unwrap_or_else(|| asker_view.clone());
         let facts = OpenNativeAskFacts {
             request_id_exists: request_by_id(&tx, &command.id).await?.is_some(),
@@ -128,7 +128,7 @@ impl RequestStore {
             },
             &repo.views,
         )?;
-        insert_request_row(&tx, &mutation.request).await?;
+        insert_request_row(&tx, &mutation.request, &repo.views).await?;
         insert_request_event_row(&tx, &mutation.event).await?;
         tx.commit().await?;
         Ok(mutation)

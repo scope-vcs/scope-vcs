@@ -21,6 +21,7 @@ mod main_pool_packs;
 mod maintenance_cutover;
 mod native_request_asks;
 mod native_run_removal;
+mod open_audience_request_indexes;
 mod public_check_commits;
 mod reconcile_visibility_labels;
 mod repository_invite_emails;

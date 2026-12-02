@@ -46,13 +46,14 @@ pub fn run(explicit_remote: Option<&str>, no_review: bool) -> anyhow::Result<()>
         warn_if_dirty_working_tree(&git_repo)?;
     }
     let api_url = api_url()?;
+    let views = crate::repo_config::worktree_views(&git_repo.root)?;
     let target = crate::context::select_scope_remote(
         &GitSnapshot::read(&git_repo)?,
         &api_url,
         explicit_remote,
-        true,
+        Some(&views),
     )?;
-    if target.view.is_private() {
+    if views.is_full(&target.view) {
         push_to_main(
             progress,
             &git_repo,
@@ -310,7 +311,7 @@ fn main_push_mode(
 ) -> MainPushMode {
     RepositoryAccess {
         actor: access.actor.into(),
-        view: access.view.clone().into(),
+        view: access.view.clone().map(Into::into),
         can_push: access.can_push,
         can_change_file_visibility: access.can_change_file_visibility,
         can_manage_members: access.can_manage_members,
@@ -438,7 +439,7 @@ mod tests {
         .unwrap();
         let access = |view: &str, can_push| RepositoryAccessResponse {
             actor: crate::api::RepositoryActor::Member,
-            view: ViewId::parse(view).unwrap().into(),
+            view: Some(ViewId::parse(view).unwrap().into()),
             can_push,
             can_change_file_visibility: false,
             can_manage_members: false,

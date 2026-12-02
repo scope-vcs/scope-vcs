@@ -62,7 +62,7 @@ pub(crate) async fn create_repo(
     let default_view = input
         .file_default_view
         .map(Into::into)
-        .unwrap_or(ViewId::private());
+        .unwrap_or_else(|| scope_domain::views::Views::builtin().full().clone());
     let git_origin: &str = &state.git_public_url;
     let cleanup_state = state.clone();
     let (secret, token) = generate_first_push_token(&user.id)?;
@@ -425,7 +425,10 @@ pub(super) fn repo_summary_response(
         id: summary.id,
         git_remote_url: repository_git_remote_url(
             &state.git_public_url,
-            &summary.access.view,
+            summary
+                .access
+                .reader_view()
+                .unwrap_or_else(|| summary.views.full()),
             &summary.owner_handle,
             &summary.name,
         ),

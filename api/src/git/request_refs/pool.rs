@@ -397,7 +397,7 @@ async fn install_staged_pool_pack(
             scope: RequestPackScope::View(view),
             ..
         } => {
-            if config.object_generation() != generation {
+            if config.object_generation_for_view(view) != generation {
                 return Err(ApiError::conflict("request object generation changed"));
             }
             Some(

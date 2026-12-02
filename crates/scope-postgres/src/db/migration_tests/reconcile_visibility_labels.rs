@@ -17,15 +17,15 @@ async fn migration_reconciles_drifted_visibility_labels_and_updates_projections(
         .await
         .unwrap();
 
-    let mut drifted_config = RepoConfig::with_default_view(ViewId::public());
+    let mut drifted_config = RepoConfig::with_default_view(ViewId::parse("public").unwrap());
     drifted_config.files.rules = vec![RepoConfigFileRule {
         path: "/secrets/**".to_string(),
-        view: ViewId::private(),
+        view: ViewId::parse("private").unwrap(),
     }];
-    let mut clean_config = RepoConfig::with_default_view(ViewId::public());
+    let mut clean_config = RepoConfig::with_default_view(ViewId::parse("public").unwrap());
     clean_config.files.rules = vec![RepoConfigFileRule {
         path: "/secrets/**".to_string(),
-        view: ViewId::private(),
+        view: ViewId::parse("private").unwrap(),
     }];
     let blob = SourceBlob {
         content_ref: ContentRef::git_blob("1111111111111111111111111111111111111111"),

@@ -142,7 +142,13 @@ async fn relabelling_one_file_rewrites_only_its_row() {
         .repositories()
         .mutate_repository_for_tests("owner/repo", |repo| {
             repo.policy
-                .add_rule(LabelRule::private(ScopePath::parse("/README.md").unwrap()))
+                .add_rule(
+                    LabelRule {
+                        path: ScopePath::parse("/README.md").unwrap(),
+                        view: scope_domain::views::ViewId::parse("private").unwrap(),
+                    },
+                    repo.repo_config.views(),
+                )
                 .unwrap();
             repo.bump_content_version();
         })

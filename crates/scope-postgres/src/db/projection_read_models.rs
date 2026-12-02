@@ -126,8 +126,10 @@ where
 pub(super) fn live_request_view_mains<'a>(
     rows: impl IntoIterator<Item = &'a entities::projection_read_model::Model>,
     repo_version: u64,
+    views: &Views,
 ) -> RequestViewMains {
     RequestViewMains::new(
+        views,
         rows.into_iter()
             .filter(|row| row.current() && u64::try_from(row.repo_version) == Ok(repo_version))
             .filter_map(|row| Some((ViewId::parse(&row.audience).ok()?, row.head_oid.clone()?))),
@@ -138,6 +140,7 @@ pub(super) async fn request_view_mains<C>(
     conn: &C,
     repo_id: &str,
     repo_version: u64,
+    views: &Views,
 ) -> Result<RequestViewMains, PostgresError>
 where
     C: ConnectionTrait,
@@ -146,7 +149,7 @@ where
         .filter(entities::projection_read_model::Column::RepoId.eq(repo_id.to_string()))
         .all(conn)
         .await?;
-    Ok(live_request_view_mains(&rows, repo_version))
+    Ok(live_request_view_mains(&rows, repo_version, views))
 }
 
 pub(super) async fn load_live_projection_file_for_view<C>(

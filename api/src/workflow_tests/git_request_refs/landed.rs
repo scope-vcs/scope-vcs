@@ -131,7 +131,10 @@ async fn main_push_carrying_an_open_request_head_merges_only_that_request() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn landed_request_is_complete_when_main_push_persistence_returns() {
-    for visibility in [ViewId::public(), ViewId::private()] {
+    for visibility in [
+        ViewId::parse("public").unwrap(),
+        ViewId::parse("private").unwrap(),
+    ] {
         let (state, source, base_head) =
             super::super::push_intent_completion::published_git_fixture("atomic-landed").await;
         state
@@ -146,8 +149,8 @@ async fn landed_request_is_complete_when_main_push_persistence_returns() {
                 name: REQUEST_NAME.into(),
                 author_user_id: test_owner_id(),
                 author_role: RequestActorRole::Owner,
-                author_view: scope_domain::views::ViewId::private(),
-                view: ViewId::private(),
+                author_view: scope_domain::views::ViewId::parse("private").unwrap(),
+                view: ViewId::parse("private").unwrap(),
                 main_ancestor_oid: base_head,
                 title: Some("Atomic landed request".into()),
                 event_id: "event_atomic_landed_started".into(),

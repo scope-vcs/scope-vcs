@@ -23,9 +23,15 @@ async fn history_feed_filters_before_pagination_and_details_remain_addressable()
         .clone();
     for index in 0..60 {
         let (old_label, new_label) = if index % 2 == 0 {
-            (ViewId::public(), ViewId::private())
+            (
+                ViewId::parse("public").unwrap(),
+                ViewId::parse("private").unwrap(),
+            )
         } else {
-            (ViewId::private(), ViewId::public())
+            (
+                ViewId::parse("private").unwrap(),
+                ViewId::parse("public").unwrap(),
+            )
         };
         repo.visibility_change_sets.push(
             scope_domain::visibility_changes::VisibilityChangeSet::new(

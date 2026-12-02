@@ -46,10 +46,13 @@ mod tests {
         let agent = ViewId::parse("agent").unwrap();
         let mut policy = Policy::new(ViewId::public());
         policy
-            .add_rule(LabelRule {
-                path: path("/src/main.rs"),
-                view: agent.clone(),
-            })
+            .add_rule(
+                LabelRule {
+                    path: path("/src/main.rs"),
+                    view: agent.clone(),
+                },
+                &Views::builtin(),
+            )
             .unwrap();
         let labels = NativeCommitLabels::new(
             [(path("/src/lib.rs"), ViewId::public())],

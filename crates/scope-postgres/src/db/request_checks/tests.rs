@@ -80,8 +80,8 @@ pub(in crate::db) async fn start_request(store: &MetadataStore, request_id: &str
             author_user_id: "user_public".into(),
             title: None,
             author_role: RequestActorRole::Public,
-            author_view: ViewId::public(),
-            view: ViewId::public(),
+            author_view: ViewId::parse("public").unwrap(),
+            view: ViewId::parse("public").unwrap(),
             base: scope_domain::requests::RequestBase::Main {
                 review_base_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             },

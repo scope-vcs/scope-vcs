@@ -103,7 +103,7 @@ pub(super) fn seed_bounded_retry_revisions(
             repo_path,
             "req_demo_ready",
             &head_oid,
-            &scope_domain::views::ViewId::public(),
+            &super::open_view()?,
         )?;
         previous_head_oid = head_oid.clone();
         revisions.push(SeedRequestRevision {

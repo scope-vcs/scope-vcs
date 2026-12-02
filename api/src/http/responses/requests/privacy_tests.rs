@@ -51,12 +51,15 @@ fn activity_preserves_visible_history_without_disclosing_canonical_landing_oids(
             created_at_unix: 10,
         };
         for (access, expected_main) in [
-            (RepositoryAccess::public(), serde_json::Value::Null),
+            (
+                RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
+                serde_json::Value::Null,
+            ),
             (
                 RepositoryAccess {
                     actor: RepositoryActor::Member,
-                    view: ViewId::private(),
-                    ..RepositoryAccess::public()
+                    view: Some(ViewId::parse("private").unwrap()),
+                    ..RepositoryAccess::anonymous(&scope_domain::views::Views::builtin())
                 },
                 serde_json::Value::String(main.clone()),
             ),

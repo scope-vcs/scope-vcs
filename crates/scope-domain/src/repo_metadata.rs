@@ -155,7 +155,7 @@ mod tests {
         repo.collaboration.members.push(RepositoryMember {
             user_id: "member-id".into(),
             repo_id: repo.record.id.clone(),
-            permissions: RepositoryMemberPermissions::default(),
+            permissions: RepositoryMemberPermissions::read_only(ViewId::private()),
             created_at_unix: 1,
             updated_at_unix: 1,
         });

@@ -25,7 +25,13 @@ pub(crate) fn user(id: &str, handle: &str) -> UserAccount {
 pub(crate) fn seeded(public_user_is_member: bool) -> AppState {
     let state = AppState::test_state();
     let owner = user("user_owner", "owner");
-    let mut repo = Repository::new(&owner, "repo", ViewId::public(), "repoi_test").unwrap();
+    let mut repo = Repository::new(
+        &owner,
+        "repo",
+        ViewId::parse("public").unwrap(),
+        "repoi_test",
+    )
+    .unwrap();
     repo.record.lifecycle_state = RepoLifecycleState::Ready;
     if public_user_is_member {
         repo.collaboration.members.push(RepositoryMember {
@@ -34,7 +40,7 @@ pub(crate) fn seeded(public_user_is_member: bool) -> AppState {
             permissions: RepositoryMemberPermissions {
                 can_push: true,
                 can_change_file_visibility: true,
-                view: ViewId::private(),
+                view: ViewId::parse("private").unwrap(),
             },
             created_at_unix: 1,
             updated_at_unix: 1,
@@ -65,8 +71,8 @@ pub(crate) fn public_start_input() -> StartRequestInput {
         author_user_id: "user_public".to_string(),
         title: Some("Fix parser crash".to_string()),
         author_role: RequestActorRole::Public,
-        author_view: ViewId::public(),
-        view: ViewId::public(),
+        author_view: ViewId::parse("public").unwrap(),
+        view: ViewId::parse("public").unwrap(),
         base: scope_domain::requests::RequestBase::Main {
             review_base_oid: "base".to_string(),
         },

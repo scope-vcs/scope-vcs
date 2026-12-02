@@ -154,7 +154,9 @@ fn initial_message_surfaces_read_only_history_rewrites() {
     let mut config = default_scope_repo_config();
     config.history.rewrites.push(HistoryRewriteRequest {
         path: "/secret.txt".into(),
-        action: HistoryRewriteAction::RedactPublicHistory,
+        action: HistoryRewriteAction::RedactHistory {
+            to: config.views.full().clone(),
+        },
     });
 
     let state = ReviewState::new(tree, config, ReviewMode::Push);
@@ -163,7 +165,7 @@ fn initial_message_surfaces_read_only_history_rewrites() {
     assert_eq!(state.history_rewrite_count(), 1);
     assert_eq!(
         state.history_rewrite_summaries(),
-        vec!["History rewrite: /secret.txt -> redact public history".to_string()]
+        vec!["History rewrite: /secret.txt -> redact history to Private".to_string()]
     );
 }
 
@@ -394,7 +396,7 @@ fn toggling_cycles_through_custom_views_by_name() {
         &crate::view::ViewEdit::Add {
             id: agent.clone(),
             name: "Agent".into(),
-            includes: vec![ViewId::public()],
+            includes: vec![ViewId::parse("public").unwrap()],
             anyone: false,
         },
     )
@@ -411,7 +413,14 @@ fn toggling_cycles_through_custom_views_by_name() {
         defaults.push(state.config().files.default.clone());
     }
 
-    assert_eq!(defaults, [agent, ViewId::public(), ViewId::private()]);
+    assert_eq!(
+        defaults,
+        [
+            agent,
+            ViewId::parse("public").unwrap(),
+            ViewId::parse("private").unwrap()
+        ]
+    );
     assert!(
         state.message().ends_with("set to Private"),
         "{}",
@@ -420,10 +429,10 @@ fn toggling_cycles_through_custom_views_by_name() {
 }
 
 fn dependency_config() -> RepoConfig {
-    let mut config = RepoConfig::with_default_view(ViewId::public());
+    let mut config = RepoConfig::with_default_view(ViewId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
         path: "/private/**".into(),
-        view: ViewId::private(),
+        view: ViewId::parse("private").unwrap(),
     });
     config
 }

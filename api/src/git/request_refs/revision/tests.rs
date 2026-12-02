@@ -39,7 +39,7 @@ fn request_fixture() -> Request {
         repo_id: "owner/repo".into(),
         author_user_id: Some("owner".into()),
         author_role: RequestActorRole::Owner,
-        view: ViewId::private(),
+        view: ViewId::parse("private").unwrap(),
         change: Some(scope_domain::requests::RequestChange {
             branch_name: "topic".into(),
             base: scope_domain::requests::RequestBase::Main {
@@ -76,12 +76,14 @@ fn seed_repository(
     let repo = scope_domain::repository::Repository::new(
         &owner,
         "repo",
-        ViewId::private(),
+        ViewId::parse("private").unwrap(),
         "repoi_revision",
     )
     .unwrap();
     let incarnation = repo.record.incarnation();
-    let generation = repo.repo_config.object_generation();
+    let generation = repo
+        .repo_config
+        .object_generation_for_view(repo.repo_config.views.full());
     state
         .metadata
         .admin()

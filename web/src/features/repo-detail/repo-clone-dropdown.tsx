@@ -5,7 +5,8 @@ import { cn } from '@/lib/utils'
 import { ChevronDown, Code2 } from 'lucide-react'
 import type { ComponentProps } from 'react'
 import { cloneCommands } from './clone-command'
-import type { RepoSummaryResponse, ViewId } from '@/api/types.generated'
+import type { ReadableRepoSummary } from '@/api/types'
+import type { ViewId } from '@/api/types.generated'
 
 export function RepoCloneDropdown({
   cloneRemoteUrl,
@@ -14,7 +15,7 @@ export function RepoCloneDropdown({
   viewName,
 }: {
   cloneRemoteUrl: string
-  repo: RepoSummaryResponse
+  repo: ReadableRepoSummary
   view: ViewId
   viewName: string
 }) {

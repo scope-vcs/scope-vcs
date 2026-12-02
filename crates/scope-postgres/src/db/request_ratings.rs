@@ -15,6 +15,7 @@ use scope_domain::{
         AUTHOR_OUTCOME_RULES, AUTHOR_RECORD_COUNTS, AuthorRecordTotals, AuthorRequestCondition,
         AuthorRequestFact, CreateRequestRatingInput, RequestRating, create_request_rating,
     },
+    views::Views,
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, FromQueryResult,
@@ -58,12 +59,18 @@ pub(super) struct AuthorStanding {
 }
 
 impl AuthorStanding {
-    pub(super) fn access(&self, repository: &RepoRecord, author_user_id: &str) -> RepositoryAccess {
+    pub(super) fn access(
+        &self,
+        repository: &RepoRecord,
+        views: &Views,
+        author_user_id: &str,
+    ) -> RepositoryAccess {
         repository_access_for_user_id(
             &repository.owner_user_id,
             repository.lifecycle_state,
             self.permissions.clone(),
             author_user_id,
+            views,
         )
     }
 }
@@ -283,10 +290,7 @@ mod tests {
         repo.collaboration.members.push(RepositoryMember {
             repo_id: repo.record.id.clone(),
             user_id: "restricted".into(),
-            permissions: RepositoryMemberPermissions {
-                view: ViewId::public(),
-                ..Default::default()
-            },
+            permissions: RepositoryMemberPermissions::read_only(ViewId::parse("public").unwrap()),
             created_at_unix: 1,
             updated_at_unix: 1,
         });
@@ -426,21 +430,32 @@ mod tests {
                 ),
                 (
                     "restricted".to_string(),
-                    nothing_submitted(Some(RepositoryMemberPermissions {
-                        view: ViewId::public(),
-                        ..Default::default()
-                    })),
+                    nothing_submitted(Some(RepositoryMemberPermissions::read_only(
+                        ViewId::parse("public").unwrap()
+                    ))),
                 ),
                 ("user_owner".to_string(), nothing_submitted(None)),
             ])
         );
         for (author, actor, view) in [
-            ("user_public", RepositoryActor::Public, ViewId::public()),
-            ("restricted", RepositoryActor::Member, ViewId::public()),
-            ("user_owner", RepositoryActor::Owner, ViewId::private()),
+            (
+                "user_public",
+                RepositoryActor::Public,
+                ViewId::parse("public").unwrap(),
+            ),
+            (
+                "restricted",
+                RepositoryActor::Member,
+                ViewId::parse("public").unwrap(),
+            ),
+            (
+                "user_owner",
+                RepositoryActor::Owner,
+                ViewId::parse("private").unwrap(),
+            ),
         ] {
-            let access = standings[author].access(&repo.record, author);
-            assert_eq!((access.actor, access.view), (actor, view));
+            let access = standings[author].access(&repo.record, repo.repo_config.views(), author);
+            assert_eq!((access.actor, access.view), (actor, Some(view)));
         }
         assert_eq!(
             author_standings(requests.db.as_ref(), "another_repository", authors)

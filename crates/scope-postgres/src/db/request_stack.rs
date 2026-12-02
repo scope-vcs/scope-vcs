@@ -10,6 +10,7 @@ use scope_domain::requests::{
     REQUEST_STACK_MAX_ANCESTORS, Request, RequestBase, RequestParentGitFacts,
     refresh_request_stack, stop_request_auto_merge,
 };
+use scope_domain::views::Views;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder,
     TransactionTrait,
@@ -74,10 +75,13 @@ impl RequestStore {
         else {
             return Ok(Default::default());
         };
+        let config: scope_domain::repo_config::RepoConfig =
+            super::decode_json(repository.repo_config)?;
         super::projection_read_models::request_view_mains(
             self.db.as_ref(),
             repo_id,
             super::integer_columns::i64_to_u64(repository.content_version, "repository version")?,
+            config.views(),
         )
         .await
     }
@@ -388,6 +392,7 @@ pub(super) async fn retarget_children(
     tx: &DatabaseTransaction,
     parent: &Request,
     facts: &[RequestStackChildFacts],
+    views: &Views,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
     let direct = children(tx, &parent.id).await?;
@@ -404,7 +409,7 @@ pub(super) async fn retarget_children(
         let fact = by_id.get(child.id.as_str()).ok_or_else(|| {
             PostgresError::conflict("request children changed during preparation")
         })?;
-        retarget_child(tx, parent, child, fact, now_unix).await?;
+        retarget_child(tx, parent, child, fact, views, now_unix).await?;
     }
     let remaining = children(tx, &parent.id).await?;
     let remaining_facts = remaining
@@ -419,6 +424,7 @@ pub(super) async fn retarget_child(
     parent: &Request,
     child: Request,
     fact: &RequestStackChildFacts,
+    views: &Views,
     now_unix: u64,
 ) -> Result<Request, PostgresError> {
     if fact.head_oid != child.change()?.head_oid
@@ -436,7 +442,7 @@ pub(super) async fn retarget_child(
     if !fact.parent_contains_pin {
         return Ok(child);
     }
-    if !child.view.is_private() {
+    if !views.is_full(&child.view) {
         let repo = super::request_access::repo_by_id(
             tx,
             &child.repo_id,
@@ -467,6 +473,7 @@ pub(super) async fn retarget_child(
             accepted_view_main_oid: fact.accepted_view_main_oid.clone(),
             contained_main_descends_from_ancestor: fact.contained_main_descends_from_ancestor,
         },
+        views,
     )?;
     let request = if mutation.effects.preserve_auto_merge_intent {
         save_request_row(tx, &mutation.request).await?;

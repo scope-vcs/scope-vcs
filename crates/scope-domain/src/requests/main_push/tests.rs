@@ -49,7 +49,7 @@ fn start(
         access,
         lifecycle_state,
         StartMainPushRequestInput {
-            validated_view: access.view.clone(),
+            validated_view: access.view.clone().unwrap(),
             ..input()
         },
         &views_with_agent(),
@@ -121,9 +121,15 @@ fn a_narrower_main_push_lands_as_an_auto_merged_request_in_the_pushers_view() {
 #[test]
 fn only_narrower_members_with_push_permission_start_main_push_requests() {
     let views = views_with_agent();
-    let owner = repository_access_for_user_id("owner", RepoLifecycleState::Ready, None, "owner");
+    let owner = repository_access_for_user_id(
+        "owner",
+        RepoLifecycleState::Ready,
+        None,
+        "owner",
+        &crate::views::Views::builtin(),
+    );
     let mut forged_agent_view = access(RepositoryActor::Member, agent(), true);
-    forged_agent_view.view = ViewId::parse("ops").unwrap();
+    forged_agent_view.view = Some(ViewId::parse("ops").unwrap());
     let mut forged_public_actor = access(RepositoryActor::Member, agent(), true);
     forged_public_actor.actor = RepositoryActor::Public;
     for (access, lifecycle_state, mode, message) in [

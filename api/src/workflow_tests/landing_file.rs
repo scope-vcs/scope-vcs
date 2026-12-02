@@ -17,7 +17,12 @@ async fn readme_html_uses_postgres_when_git_cache_and_pack_objects_are_absent() 
     .unwrap();
     commit_all(&source, "add repository landing file");
     let bare = clone_test_repo(&source, "landing-file-direct-read-bare", true);
-    apply_first_push_from_staging_repo(&state, &bare, repo_config(ViewId::public())).await;
+    apply_first_push_from_staging_repo(
+        &state,
+        &bare,
+        repo_config(ViewId::parse("public").unwrap()),
+    )
+    .await;
 
     let path = ScopePath::parse("/README.html").unwrap();
     let captured = state
@@ -63,7 +68,7 @@ async fn missing_landing_snapshot_does_not_fall_back_to_git() {
     let readme = source_blob(&state, "<h1>legacy row without snapshot</h1>");
     let path = ScopePath::parse("/README.html").unwrap();
     repo.graph.commits[0].changes.push(FileChange {
-        label: ViewId::public(),
+        label: ViewId::parse("public").unwrap(),
         path: path.clone(),
         old_content: None,
         new_content: Some(readme.clone()),

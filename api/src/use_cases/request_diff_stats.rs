@@ -66,7 +66,7 @@ pub(crate) async fn readable_request_diff_stats(
             &paths,
         )
         .await?;
-    let reader = &repository.access.view;
+    let reader = repository.access.required_reader_view()?;
     let policy =
         read_policy
             .policy

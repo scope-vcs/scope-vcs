@@ -182,14 +182,18 @@ async fn real_git_push_emits_one_post_commit_event_and_failed_push_emits_none() 
 async fn repo_events_stay_private_when_only_canonical_rules_are_public() {
     let state = test_state_with_repo();
     let mut repo = repo_with_readme(&state);
-    repo.repo_config = repo_config(ViewId::private());
-    repo.policy = Policy::new(ViewId::private());
+    repo.repo_config = repo_config(ViewId::parse("private").unwrap());
+    repo.policy = Policy::new(ViewId::parse("private").unwrap());
     repo.policy
-        .add_rule(LabelRule::public(
-            ScopePath::parse("/.scope/RULES.md").unwrap(),
-        ))
+        .add_rule(
+            LabelRule {
+                path: ScopePath::parse("/.scope/RULES.md").unwrap(),
+                view: scope_domain::views::ViewId::parse("public").unwrap(),
+            },
+            &scope_domain::views::Views::builtin(),
+        )
         .unwrap();
-    repo.graph.commits[0].changes[0].label = ViewId::private();
+    repo.graph.commits[0].changes[0].label = ViewId::parse("private").unwrap();
     replace_test_repo(&state, repo).await;
 
     let response = events(state, None).await;
@@ -365,8 +369,8 @@ async fn public_repo_stream_drops_private_request_identifiers() {
             author_user_id: test_owner_id(),
             title: Some("Private stream".to_string()),
             author_role: RequestActorRole::Owner,
-            author_view: scope_domain::views::ViewId::private(),
-            view: ViewId::private(),
+            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
+            view: ViewId::parse("private").unwrap(),
             main_ancestor_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
             event_id: "event_private_stream_started".to_string(),
             now_unix: 1,
@@ -386,8 +390,8 @@ async fn public_repo_stream_drops_private_request_identifiers() {
             author_user_id: test_owner_id(),
             title: Some("Public stream".to_string()),
             author_role: RequestActorRole::Owner,
-            author_view: scope_domain::views::ViewId::private(),
-            view: ViewId::public(),
+            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
+            view: ViewId::parse("public").unwrap(),
             main_ancestor_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
             event_id: "event_public_stream_started".to_string(),
             now_unix: 1,
@@ -424,7 +428,7 @@ async fn public_repo_stream_drops_private_request_identifiers() {
         "req_private_stream".to_string(),
         "discussion_private".to_string(),
         2,
-        ViewId::private(),
+        ViewId::parse("private").unwrap(),
     )]);
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(250), stream.next())
@@ -445,7 +449,7 @@ async fn public_repo_stream_drops_private_request_identifiers() {
         "req_public_stream".to_string(),
         "discussion_ready".to_string(),
         2,
-        ViewId::public(),
+        ViewId::parse("public").unwrap(),
     )]);
     let ready = next_event(&mut stream).await;
     assert!(ready.contains("discussion_ready"));
@@ -455,7 +459,7 @@ async fn public_repo_stream_drops_private_request_identifiers() {
         "req_public_stream".to_string(),
         "discussion_open".to_string(),
         3,
-        ViewId::public(),
+        ViewId::parse("public").unwrap(),
     )]);
     let visible = next_event(&mut stream).await;
     assert!(visible.contains("req_public_stream"));

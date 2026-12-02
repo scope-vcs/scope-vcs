@@ -35,7 +35,7 @@ async fn request_code_reads_stay_inside_the_readers_view() {
                 .rules
                 .push(scope_domain::repo_config::RepoConfigFileRule {
                     path: "/secret/**".to_string(),
-                    view: ViewId::private(),
+                    view: ViewId::parse("private").unwrap(),
                 });
             repo.repo_config.validate().unwrap();
             repo.bump_content_version();
@@ -55,8 +55,8 @@ async fn request_code_reads_stay_inside_the_readers_view() {
             name: "full".into(),
             author_user_id: test_owner_id(),
             author_role: RequestActorRole::Owner,
-            author_view: ViewId::private(),
-            view: ViewId::private(),
+            author_view: ViewId::parse("private").unwrap(),
+            view: ViewId::parse("private").unwrap(),
             base: scope_domain::requests::RequestBase::Main {
                 review_base_oid: main_head.clone(),
             },

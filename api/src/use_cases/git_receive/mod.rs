@@ -142,7 +142,11 @@ pub(crate) async fn prepare(
                     staging.path,
                     Some(staging.seed),
                     seeded,
-                    Some(context.repo_config.object_generation()),
+                    Some(
+                        context
+                            .repo_config
+                            .object_generation_for_view(context.repo_config.views.full()),
+                    ),
                     true,
                 ),
                 Err(error) => {

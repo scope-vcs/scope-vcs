@@ -91,14 +91,6 @@ impl ViewId {
         scope_domain::views::ViewId::parse(value).map(Self)
     }
 
-    pub fn public() -> Self {
-        Self(scope_domain::views::ViewId::public())
-    }
-
-    pub fn private() -> Self {
-        Self(scope_domain::views::ViewId::private())
-    }
-
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
@@ -156,16 +148,6 @@ pub struct RepositoryMemberPermissions {
     pub can_push: bool,
     pub can_change_file_visibility: bool,
     pub view: ViewId,
-}
-
-impl Default for RepositoryMemberPermissions {
-    fn default() -> Self {
-        Self {
-            can_push: false,
-            can_change_file_visibility: false,
-            view: ViewId::private(),
-        }
-    }
 }
 
 impl From<DomainRepositoryMemberPermissions> for RepositoryMemberPermissions {
@@ -576,7 +558,7 @@ mod tests {
             kind: RepoChangeKind::RequestAttachmentChanged {
                 request_id: "request_1".to_string(),
                 attachment_id: "attachment_1".to_string(),
-                view: ViewId::private(),
+                view: ViewId::parse("private").unwrap(),
             },
         };
 

@@ -147,9 +147,7 @@ pub fn start_main_push_request(
 ) -> Result<MainPushRequestOutcome, DomainError> {
     let view = match access.main_push_mode(lifecycle_state, views) {
         MainPushMode::ThroughView(view)
-            if view == access.view
-                && &view != views.full()
-                && views.may_read(&access.view, &view) =>
+            if access.view.as_ref() == Some(&view) && !views.is_full(&view) =>
         {
             view
         }
@@ -207,7 +205,7 @@ pub fn start_main_push_request(
             author_user_id: input.pusher_user_id.clone(),
             title: Some(main_push_request_title(&input.pusher_handle)),
             author_role: request_actor_role(access.clone()),
-            author_view: access.view.clone(),
+            author_view: view.clone(),
             view,
             base: crate::requests::RequestBase::Main {
                 review_base_oid: input.main_ancestor_oid.clone(),

@@ -153,10 +153,13 @@ fn an_agent_request_edits_and_inspects_only_paths_the_agent_view_shows_or_may_cr
     }
     let mut policy = crate::policy::Policy::new(ViewId::private());
     policy
-        .add_rule(crate::policy::LabelRule {
-            path: path("/src/lib.rs"),
-            view: agent(),
-        })
+        .add_rule(
+            crate::policy::LabelRule {
+                path: path("/src/lib.rs"),
+                view: agent(),
+            },
+            &crate::views::Views::builtin(),
+        )
         .unwrap();
     let inspection_paths = [
         "/src/lib.rs",

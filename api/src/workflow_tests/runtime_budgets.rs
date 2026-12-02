@@ -191,7 +191,7 @@ async fn cold_git_backed_projection_succeeds_with_one_build_permit() {
         &stored.graph,
         &stored.visibility_change_sets,
         stored.repo_config.views(),
-        &ViewId::public(),
+        &ViewId::parse("public").unwrap(),
     );
     assert!(projection.commits.iter().any(|commit| {
         commit.changes.iter().any(|change| {

@@ -14,7 +14,7 @@ use scope_domain::{
         collaboration::RepositoryMemberPermissions,
     },
     requests::GitHubPushDestination,
-    views::{ViewId, Views},
+    views::Views,
 };
 use std::collections::BTreeSet;
 
@@ -214,9 +214,10 @@ fn publisher() -> RepositoryAccess {
         RepoLifecycleState::Ready,
         Some(RepositoryMemberPermissions {
             can_change_file_visibility: true,
-            ..RepositoryMemberPermissions::default()
+            ..RepositoryMemberPermissions::read_only(crate::support::private())
         }),
         "user_publisher",
+        &scope_domain::views::Views::builtin(),
     )
 }
 
@@ -296,7 +297,7 @@ fn only_a_full_view_maintainer_who_may_publish_turns_on_main_publication() {
     let link = connected("owner/repo", 42);
     assert!(!link.publishes_main);
     let public_view_publisher = RepositoryAccess {
-        view: ViewId::public(),
+        view: Some(crate::support::public()),
         ..publisher()
     };
     for (access, kind) in [

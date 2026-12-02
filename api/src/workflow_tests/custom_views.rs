@@ -37,7 +37,7 @@ pub(super) fn custom_view(id: &str, name: &str, includes: &[&str]) -> ViewDefini
 }
 
 pub(super) fn config_with(custom: Vec<ViewDefinition>, rules: &[(&str, &str)]) -> RepoConfig {
-    let mut config = repo_config(ViewId::private());
+    let mut config = repo_config(ViewId::parse("private").unwrap());
     let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
     definitions.extend(custom);
     config.views = Views::new(definitions).unwrap();
@@ -337,8 +337,8 @@ async fn a_member_on_a_narrower_view_cannot_read_or_push_through_the_full_view()
             author_user_id: test_owner_id(),
             title: None,
             author_role: RequestActorRole::Owner,
-            author_view: scope_domain::views::ViewId::private(),
-            view: ViewId::private(),
+            author_view: scope_domain::views::ViewId::parse("private").unwrap(),
+            view: ViewId::parse("private").unwrap(),
             main_ancestor_oid: head.clone(),
             event_id: "event_req_private_views_started".to_string(),
             now_unix: 2,
@@ -576,4 +576,164 @@ async fn github_run_output_needs_the_full_view() {
             "{method} {uri}: {status}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_full_and_open_views_work_under_any_ids() {
+    let state = test_state_with_repo();
+    cache_test_jwks(&state);
+    let source = temp_git_repo("arbitrary-view-ids");
+    for (path, content) in FILES {
+        let path = source.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    run_git(Some(&source), &["add", "-A"], "add arbitrary view files").unwrap();
+    commit_all(&source, "initial");
+    let bare = clone_test_repo(&source, "arbitrary-view-ids-bare", true);
+    let head = git_head_oid(&bare);
+    let mut config = repo_config(view("maintainer"));
+    config.views = Views::new(vec![
+        ViewDefinition {
+            id: view("maintainer"),
+            name: "Maintainers".to_string(),
+            includes: ViewIncludes::All,
+            readers: ViewReaders::Assigned,
+        },
+        ViewDefinition {
+            id: view("community"),
+            name: "Community".to_string(),
+            includes: ViewIncludes::Some(Default::default()),
+            readers: ViewReaders::Anyone,
+        },
+    ])
+    .unwrap();
+    config.files.rules = vec![RepoConfigFileRule {
+        path: "/README.md".to_string(),
+        view: view("community"),
+    }];
+    let seeded = config.clone();
+    state
+        .metadata
+        .repositories()
+        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
+            repo.repo_config = seeded;
+            repo.policy = scope_domain::policy::Policy::new(view("maintainer"));
+            repo.bump_content_version();
+        })
+        .await
+        .unwrap();
+    apply_first_push_from_staging_repo(&state, &bare, config).await;
+
+    let summary = response_json(
+        api_request(
+            router(state.clone()),
+            "GET",
+            "/v1/repos/owner/repo",
+            None,
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(summary["access"]["view"], "community");
+
+    let (origin, _server) = spawn_test_server(&state).await;
+    let community_remote = format!("{origin}/git/community/{TEST_REPO_ID}");
+    let checkout = TempGitRepo(unique_test_path("arbitrary-view-ids-community"));
+    run_git(
+        None,
+        &["clone", &community_remote, checkout.to_str().unwrap()],
+        "anonymously clone the open view",
+    )
+    .unwrap();
+    assert_eq!(tracked_files(&checkout), ["README.md"]);
+    let community_main = git_head_oid(&checkout);
+    assert!(
+        !run_git_output(
+            None,
+            &[
+                "ls-remote",
+                &format!("{origin}/git/maintainer/{TEST_REPO_ID}"),
+            ],
+            "anonymously probe the full view",
+        )
+        .unwrap()
+        .status
+        .success()
+    );
+
+    for (id, request_view, main, request_head) in [
+        ("req_community", "community", &community_main, "c"),
+        ("req_maintainer", "maintainer", &head, "d"),
+    ] {
+        state
+            .metadata
+            .requests()
+            .start_request(StartRequestInput {
+                base: scope_domain::requests::RequestBase::Main {
+                    review_base_oid: main.clone(),
+                },
+                id: id.to_string(),
+                repo_id: TEST_REPO_ID.to_string(),
+                name: id.replace('_', "-"),
+                author_user_id: test_owner_id(),
+                title: Some(format!("Shared fix in {request_view}")),
+                author_role: RequestActorRole::Owner,
+                author_view: view("maintainer"),
+                view: view(request_view),
+                main_ancestor_oid: main.clone(),
+                event_id: format!("event_{id}_started"),
+                now_unix: 2,
+            })
+            .await
+            .unwrap();
+        state
+            .metadata
+            .requests()
+            .record_working_request_upload(
+                scope_domain::requests::RecordWorkingRequestUploadInput {
+                    request_id: id.to_string(),
+                    actor_user_id: test_owner_id(),
+                    expected_old_head_oid: None,
+                    new_head_oid: request_head.repeat(40),
+                    now_unix: 3,
+                },
+            )
+            .await
+            .unwrap();
+        let submitted = api_request(
+            router(state.clone()),
+            "POST",
+            &format!("/v1/repos/owner/repo/requests/{id}/submit"),
+            Some(&bearer_header()),
+            Some("{}"),
+        )
+        .await;
+        assert_eq!(submitted.status(), StatusCode::OK, "{id}");
+    }
+    let mut anonymous = Vec::new();
+    for section in ["active", "unclaimed", "set_aside", "done"] {
+        let page = response_json(
+            api_request(
+                router(state.clone()),
+                "GET",
+                &format!(
+                    "/v1/repos/owner/repo/requests/queue?section={section}&search=shared%20fix"
+                ),
+                None,
+                None,
+            )
+            .await,
+        )
+        .await;
+        anonymous.extend(
+            page["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["request"]["id"].as_str().unwrap().to_string()),
+        );
+    }
+    assert_eq!(anonymous, ["req_community"]);
 }

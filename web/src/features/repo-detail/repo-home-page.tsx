@@ -1,5 +1,5 @@
-import type { RepoContent, RepoParams } from '@/api/types'
-import type { RepoLanguageResponse, RepoSummaryResponse } from '@/api/types.generated'
+import type { ReadableRepoSummary, RepoContent, RepoParams } from '@/api/types'
+import type { RepoLanguageResponse } from '@/api/types.generated'
 import { PanelState } from '@/components/empty-state'
 import { WorkbenchBar, WorkbenchPane } from '@/components/page-header'
 import { PendingSurface } from '@/components/pending-surface'
@@ -33,7 +33,7 @@ export function RepoHomePage({
   file: CachedResource<RepoFile>
   languages: readonly RepoLanguageResponse[] | null
   params: RepoParams
-  repo: RepoSummaryResponse
+  repo: ReadableRepoSummary
   selectedPath: string | null
 }) {
   const { options, view } = useViewingAs()
