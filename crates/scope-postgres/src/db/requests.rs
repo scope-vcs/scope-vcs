@@ -351,15 +351,18 @@ impl RequestStore {
         save_request_row(&tx, &mutation.request).await?;
         insert_request_event_row(&tx, &mutation.event).await?;
         insert_revision(&tx, &mutation.revision).await?;
-        if let Some(objects) = &pushed {
-            super::git_segments::register_request_pool_pack(
-                &tx,
-                &mutation.request,
-                &objects.pool_pack,
-                now_unix,
-            )
-            .await?;
-        }
+        let compaction = match &pushed {
+            Some(objects) => {
+                super::git_segments::register_request_pool_pack(
+                    &tx,
+                    &mutation.request,
+                    &objects.pool_pack,
+                    now_unix,
+                )
+                .await?
+            }
+            None => super::git_segments::RequestPackCompactionDue::none(),
+        };
         super::request_checks::clear_current_evaluation(&tx, &mutation.request.id).await?;
         let mut mutation = if let Some(stored) = active_auto_merge {
             let stopped = stop_request_auto_merge(
@@ -398,7 +401,7 @@ impl RequestStore {
         if let Some(context) = &context {
             super::request_revision_context::save_receipt(&tx, context, &mutation).await?;
         }
-        tx.commit().await.map_err(PostgresError::internal)?;
+        compaction.commit(tx, now_unix).await?;
         Ok(mutation)
     }
 }

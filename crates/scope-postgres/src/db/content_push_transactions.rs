@@ -1,7 +1,6 @@
 use super::{
     dependency_analysis::enqueue_dependency_analysis_target,
     entities,
-    git_compaction::schedule_git_compaction,
     git_heads::advance_git_head,
     git_segments::register_git_pool_pack,
     github::pushes::queue_main_publication,
@@ -189,7 +188,6 @@ async fn accept_and_persist_content_update(
     repo_update.update(tx).await?;
     advance_git_head(tx, &repo_id, previous_git_head.as_ref(), &git_head).await?;
     register_git_pool_pack(tx, &repo_id, &main_pack, now_unix).await?;
-    schedule_git_compaction(tx, &repo_id, git_head.push_sequence, now_unix).await?;
     let ordinal = usize::try_from(next_ordinal)
         .map_err(|_| PostgresError::internal_message("logical commit ordinal is invalid"))?;
     insert_commits(tx, &repo_id, ordinal, std::slice::from_ref(&logical_commit)).await?;

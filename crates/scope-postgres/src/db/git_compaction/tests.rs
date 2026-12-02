@@ -1,9 +1,11 @@
 use super::*;
-use crate::db::{MetadataStore, TestDatabaseTarget};
+use crate::db::{MetadataStore, TestDatabaseTarget, git_segments::register_git_pool_pack};
 use crate::error::PostgresErrorKind;
 use crate::job_trace::test_support::queued_by;
+
+mod claims;
 use scope_domain::repository::git::{
-    GitPoolPackOwner, GitPoolPackStorage, GitSegmentRef, GitSegmentUploadState,
+    GitPoolPackOwner, GitPoolPackStorage, GitSegmentRef, GitSegmentUploadState, RequestPackScope,
 };
 
 const COMPACTION_REPO_ID: &str = "repo_compaction";
@@ -28,6 +30,15 @@ fn main_pack(first_sequence: u64, last_sequence: u64) -> GitPoolPack {
             encoding_version: 2,
         }),
     }
+}
+
+fn frozen_main_pack(first_sequence: u64, last_sequence: u64) -> GitPoolPack {
+    let mut pack = main_pack(first_sequence, last_sequence);
+    if let GitPoolPackStorage::Segment(segment) = &mut pack.storage {
+        segment.plaintext_bytes =
+            scope_domain::repository::git_compaction::GIT_COMPACTION_BUCKET_BYTES / 2;
+    }
+    pack
 }
 
 fn replacement_pack(segment_id: &str, digest: char) -> GitPoolPack {
@@ -103,7 +114,7 @@ async fn seed_compaction_repo(store: &MetadataStore) -> [GitPoolPack; 3] {
         )
         .await
         .unwrap();
-    let initial = [main_pack(1, 2), main_pack(3, 3), main_pack(4, 4)];
+    let initial = [frozen_main_pack(1, 2), main_pack(3, 3), main_pack(4, 4)];
     for pack in &initial {
         persist_pack(store, COMPACTION_REPO_ID, pack, true).await;
     }
@@ -150,7 +161,7 @@ async fn lease_reclaim_rejects_the_old_workers_completion() {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     seed_scheduled_repo(&store).await;
-    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 1, 10)
+    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 10)
         .await
         .unwrap();
 
@@ -206,7 +217,7 @@ async fn lease_renewal_prevents_reclaim_until_the_extended_expiry() {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     seed_scheduled_repo(&store).await;
-    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 1, 10)
+    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 10)
         .await
         .unwrap();
 
@@ -253,7 +264,7 @@ async fn push_scheduled_during_a_claim_survives_completion() {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     seed_scheduled_repo(&store).await;
-    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 1, 10)
+    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 10)
         .await
         .unwrap();
     let first = store
@@ -263,7 +274,7 @@ async fn push_scheduled_during_a_claim_survives_completion() {
         .unwrap()
         .unwrap();
 
-    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 2, 11)
+    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 11)
         .await
         .unwrap();
     store
@@ -278,7 +289,7 @@ async fn push_scheduled_during_a_claim_survives_completion() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(next.target_sequence, 2);
+    assert_eq!(next.generation, 2);
 }
 
 #[tokio::test]
@@ -286,7 +297,7 @@ async fn new_push_does_not_bypass_a_failed_compactions_backoff() {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     seed_scheduled_repo(&store).await;
-    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 1, 10)
+    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 10)
         .await
         .unwrap();
     let failed = store
@@ -301,7 +312,7 @@ async fn new_push_does_not_bypass_a_failed_compactions_backoff() {
         .await
         .unwrap();
 
-    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 2, 11)
+    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 11)
         .await
         .unwrap();
     assert!(
@@ -318,17 +329,17 @@ async fn new_push_does_not_bypass_a_failed_compactions_backoff() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(retry.target_sequence, 2);
+    assert_eq!(retry.generation, 2);
     assert_eq!(retry.attempts, 1);
 }
 
 #[tokio::test]
-async fn compaction_replaces_an_interior_pair_and_preserves_both_sides() {
+async fn compaction_replaces_packs_after_a_frozen_base_and_preserves_both_sides() {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     let initial = seed_compaction_repo(&store).await;
 
-    schedule_git_compaction(store.db.as_ref(), COMPACTION_REPO_ID, 4, 10)
+    schedule_git_compaction(store.db.as_ref(), COMPACTION_REPO_ID, 10)
         .await
         .unwrap();
     let claim = store
@@ -367,7 +378,7 @@ async fn compaction_replaces_an_interior_pair_and_preserves_both_sides() {
     persist_pack(&store, COMPACTION_REPO_ID, &replacement, false).await;
     let applied = store
         .jobs()
-        .replace_main_pool_packs_with_compaction(
+        .replace_pool_packs_with_compaction(
             COMPACTION_REPO_ID,
             &candidate.plan,
             replacement.clone(),
@@ -416,7 +427,7 @@ async fn stale_claim_retires_its_unused_replacement_and_preserves_the_winning_co
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     let initial = seed_compaction_repo(&store).await;
-    schedule_git_compaction(store.db.as_ref(), COMPACTION_REPO_ID, 4, 10)
+    schedule_git_compaction(store.db.as_ref(), COMPACTION_REPO_ID, 10)
         .await
         .unwrap();
     let stale_plan = store
@@ -434,7 +445,7 @@ async fn stale_claim_retires_its_unused_replacement_and_preserves_the_winning_co
     assert!(
         store
             .jobs()
-            .replace_main_pool_packs_with_compaction(
+            .replace_pool_packs_with_compaction(
                 COMPACTION_REPO_ID,
                 &stale_plan,
                 winning_replacement.clone(),
@@ -455,7 +466,7 @@ async fn stale_claim_retires_its_unused_replacement_and_preserves_the_winning_co
     assert!(
         !store
             .jobs()
-            .replace_main_pool_packs_with_compaction(
+            .replace_pool_packs_with_compaction(
                 COMPACTION_REPO_ID,
                 &stale_plan,
                 stale_replacement.clone(),
@@ -491,7 +502,7 @@ async fn stale_claim_rejects_selected_segment_metadata_drift() {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     let initial = seed_compaction_repo(&store).await;
-    schedule_git_compaction(store.db.as_ref(), COMPACTION_REPO_ID, 4, 10)
+    schedule_git_compaction(store.db.as_ref(), COMPACTION_REPO_ID, 10)
         .await
         .unwrap();
     let stale_plan = store
@@ -514,7 +525,7 @@ async fn stale_claim_rejects_selected_segment_metadata_drift() {
         .await
         .unwrap();
     let current_layout = main_layout(&store).await;
-    GitCompactionPlan::select(&current_layout, u64::MAX).unwrap();
+    GitCompactionPlan::select_main(&current_layout, u64::MAX).unwrap();
     assert_eq!(
         current_layout
             .iter()
@@ -537,7 +548,7 @@ async fn stale_claim_rejects_selected_segment_metadata_drift() {
     assert!(
         !store
             .jobs()
-            .replace_main_pool_packs_with_compaction(
+            .replace_pool_packs_with_compaction(
                 COMPACTION_REPO_ID,
                 &stale_plan,
                 unused_replacement.clone(),
@@ -584,7 +595,7 @@ async fn adapter_preserves_compaction_validation_diagnostics() {
     );
 
     seed_compaction_repo(&store).await;
-    schedule_git_compaction(store.db.as_ref(), COMPACTION_REPO_ID, 4, 10)
+    schedule_git_compaction(store.db.as_ref(), COMPACTION_REPO_ID, 10)
         .await
         .unwrap();
     let plan = store
@@ -602,13 +613,13 @@ async fn adapter_preserves_compaction_validation_diagnostics() {
     };
     let error = store
         .jobs()
-        .replace_main_pool_packs_with_compaction(COMPACTION_REPO_ID, &plan, wrong_head, 11)
+        .replace_pool_packs_with_compaction(COMPACTION_REPO_ID, &plan, wrong_head, 11)
         .await
         .unwrap_err();
     assert_eq!(error.kind, PostgresErrorKind::Internal);
     assert_eq!(
         error.message,
-        "Git compaction replacement must cover exactly the selected main packs"
+        "Git compaction replacement must cover exactly the selected packs"
     );
 }
 
@@ -622,7 +633,7 @@ async fn a_claim_carries_the_latest_traced_schedule() {
         (Some("trace-latest"), 11),
         (None, 12),
     ] {
-        let schedule = schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 1, now_unix);
+        let schedule = schedule_git_compaction(store.db.as_ref(), "scheduler/repo", now_unix);
         match traceparent {
             Some(traceparent) => queued_by(traceparent, schedule).await,
             None => schedule.await,
@@ -641,4 +652,323 @@ async fn a_claim_carries_the_latest_traced_schedule() {
         claim.queued_trace,
         QueuedTrace::from_column(Some("trace-latest".into()))
     );
+}
+
+const REQUEST_ID: &str = "req_compaction";
+
+fn request_pack(revision: u64) -> GitPoolPack {
+    let segment_id = format!("request-segment-{revision}");
+    let mut prerequisites = vec!["head-1".to_string()];
+    if revision > 1 {
+        prerequisites.push(format!("rev-{}", revision - 1));
+    }
+    GitPoolPack {
+        id: format!("request-pack-{revision}"),
+        owner: GitPoolPackOwner::Request {
+            request_id: REQUEST_ID.to_string(),
+            scope: RequestPackScope::Full,
+            earlier_heads: Vec::new(),
+        },
+        head_oid: format!("rev-{revision}"),
+        prerequisites,
+        storage: GitPoolPackStorage::Segment(GitSegmentRef {
+            segment_id,
+            sha256: format!("{revision:064x}"),
+            plaintext_bytes: 1,
+            encoding_version: 2,
+        }),
+    }
+}
+
+async fn seed_request_chain(store: &MetadataStore, revisions: u64) -> Vec<GitPoolPack> {
+    seed_scheduled_repo(store).await;
+    store
+        .db
+        .execute_unprepared(
+            "INSERT INTO scope_requests (
+                id, repo_id, name, author_user_id, author_role, audience,
+                base_kind, review_base_oid, base_version, stack_status, stack_depth,
+                main_ancestor_oid, head_oid, title, description_markdown, activity_version,
+                created_at_unix, updated_at_unix
+             ) VALUES ('req_compaction', 'scheduler/repo', 'compaction', 'scheduler_user',
+                 'Owner', 'private', 'Main', 'head-1', 1, 'main', 1,
+                 'head-1', 'rev-1', 'compaction', '', 1, 1, 1)",
+        )
+        .await
+        .unwrap();
+    let mut packs = Vec::new();
+    for revision in 1..=revisions {
+        let pack = request_pack(revision);
+        persist_pack(store, "scheduler/repo", &pack, true).await;
+        packs.push(pack);
+    }
+    packs
+}
+
+async fn request_layout(store: &MetadataStore) -> Vec<GitPoolPack> {
+    load_request_pool_packs(
+        store.db.as_ref(),
+        "scheduler/repo",
+        REQUEST_ID,
+        &RequestPackScope::Full,
+    )
+    .await
+    .unwrap()
+}
+
+async fn ready_replacement(
+    store: &MetadataStore,
+    plan: &GitCompactionPlan,
+    id: &str,
+) -> GitPoolPack {
+    let segment = GitSegmentRef {
+        segment_id: id.to_string(),
+        sha256: "c".repeat(64),
+        plaintext_bytes: 10,
+        encoding_version: 2,
+    };
+    let replacement = plan.replacement(segment).unwrap();
+    persist_pack(store, "scheduler/repo", &replacement, false).await;
+    replacement
+}
+
+#[tokio::test]
+async fn a_long_request_chain_compacts_into_one_pack_without_losing_a_concurrent_revision() {
+    let store =
+        MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
+    let initial = seed_request_chain(&store, 10).await;
+    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 10)
+        .await
+        .unwrap();
+    let claim = store
+        .jobs()
+        .claim_git_compaction("worker-a", u64::MAX, 10, 60)
+        .await
+        .unwrap()
+        .unwrap();
+    let plan = claim.candidate.as_ref().unwrap().plan.clone();
+    assert_eq!(plan.selected_packs(), initial.as_slice());
+
+    let concurrent = request_pack(11);
+    persist_pack(&store, "scheduler/repo", &concurrent, true).await;
+    store
+        .db
+        .execute_unprepared(
+            "INSERT INTO scope_requests (
+                id, repo_id, name, author_user_id, author_role, audience,
+                base_kind, review_base_oid, base_version, stack_status, stack_depth,
+                main_ancestor_oid, head_oid, title, description_markdown, activity_version,
+                created_at_unix, updated_at_unix
+             ) VALUES ('req_child', 'scheduler/repo', 'child', 'scheduler_user',
+                 'Owner', 'private', 'Main', 'head-1', 1, 'main', 1,
+                 'head-1', 'child-1', 'child', '', 1, 1, 1)",
+        )
+        .await
+        .unwrap();
+    let child = GitPoolPack {
+        id: "child-pack".to_string(),
+        owner: GitPoolPackOwner::Request {
+            request_id: "req_child".to_string(),
+            scope: RequestPackScope::Full,
+            earlier_heads: Vec::new(),
+        },
+        head_oid: "child-1".to_string(),
+        prerequisites: vec!["head-1".to_string(), "rev-4".to_string()],
+        storage: GitPoolPackStorage::Inline { sealed: vec![1] },
+    };
+    register_git_pool_pack(store.db.as_ref(), "scheduler/repo", &child, 11)
+        .await
+        .unwrap();
+    let replacement = ready_replacement(&store, &plan, "request-compacted").await;
+    assert!(
+        store
+            .jobs()
+            .replace_pool_packs_with_compaction("scheduler/repo", &plan, replacement.clone(), 11)
+            .await
+            .unwrap()
+    );
+
+    assert_eq!(
+        request_layout(&store).await,
+        [replacement.clone(), concurrent.clone()]
+    );
+    for selected in &initial {
+        assert_eq!(
+            segment_state(&store, &selected.id.replace("pack", "segment")).await,
+            GitSegmentUploadState::Deleting
+        );
+    }
+    for live in [&replacement, &concurrent] {
+        assert_eq!(
+            segment_state(&store, &segment_of(live).segment_id).await,
+            GitSegmentUploadState::Published
+        );
+    }
+    let repositories = store.repositories();
+    let request_ids = [REQUEST_ID.to_string(), "req_child".to_string()];
+    let walked = |heads: Vec<String>| {
+        let repositories = &repositories;
+        let request_ids = &request_ids;
+        async move {
+            repositories
+                .git_pool_packs_behind("scheduler/repo", request_ids, &heads, 8)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|pack| pack.id)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(
+        walked(vec!["rev-11".to_string()]).await,
+        ["request-compacted", "request-pack-11"]
+    );
+    assert_eq!(
+        walked(vec!["rev-4".to_string()]).await,
+        ["request-compacted"]
+    );
+    assert_eq!(
+        walked(vec!["child-1".to_string()]).await,
+        ["child-pack", "request-compacted"]
+    );
+    assert_eq!(
+        repositories
+            .git_pooled_request_heads(
+                "scheduler/repo",
+                &[(REQUEST_ID.to_string(), "rev-4".to_string())]
+            )
+            .await
+            .unwrap(),
+        std::collections::BTreeSet::from([REQUEST_ID.to_string()])
+    );
+
+    store
+        .jobs()
+        .continue_git_compaction_claim(&claim, 12)
+        .await
+        .unwrap();
+    let settled = store
+        .jobs()
+        .claim_git_compaction("worker-a", u64::MAX, 12, 60)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(settled.candidate.is_none());
+    store
+        .jobs()
+        .complete_git_compaction_claim(&settled, 13)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .jobs()
+            .claim_git_compaction("worker-a", u64::MAX, 13, 60)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_request_compaction_is_stale_once_its_selected_chain_changes() {
+    let store =
+        MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
+    seed_request_chain(&store, 9).await;
+    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 10)
+        .await
+        .unwrap();
+    let plan = store
+        .jobs()
+        .claim_git_compaction("worker-a", u64::MAX, 10, 60)
+        .await
+        .unwrap()
+        .unwrap()
+        .candidate
+        .unwrap()
+        .plan;
+    store
+        .db
+        .execute_unprepared("DELETE FROM scope_git_pool_packs WHERE id = 'request-pack-3'")
+        .await
+        .unwrap();
+    let current = request_layout(&store).await;
+
+    let replacement = ready_replacement(&store, &plan, "request-stale").await;
+    assert!(
+        !store
+            .jobs()
+            .replace_pool_packs_with_compaction("scheduler/repo", &plan, replacement, 11)
+            .await
+            .unwrap()
+    );
+
+    assert_eq!(request_layout(&store).await, current);
+    assert_eq!(
+        segment_state(&store, "request-stale").await,
+        GitSegmentUploadState::Deleting
+    );
+    assert_eq!(
+        segment_state(&store, "request-segment-4").await,
+        GitSegmentUploadState::Published
+    );
+}
+
+#[tokio::test]
+async fn a_closed_request_chain_is_never_selected() {
+    let store =
+        MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
+    seed_request_chain(&store, 9).await;
+    store
+        .db
+        .execute_unprepared(
+            "UPDATE scope_requests SET submitted_at_unix = 1, closed_at_unix = 1 WHERE id = 'req_compaction'",
+        )
+        .await
+        .unwrap();
+    schedule_git_compaction(store.db.as_ref(), "scheduler/repo", 10)
+        .await
+        .unwrap();
+    let claim = store
+        .jobs()
+        .claim_git_compaction("worker-a", u64::MAX, 10, 60)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(claim.candidate.is_none());
+}
+
+#[tokio::test]
+async fn a_request_pack_schedules_compaction_only_once_its_chain_exceeds_eight_packs() {
+    let store =
+        MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
+    seed_request_chain(&store, 0).await;
+    for revision in 1..=9 {
+        store
+            .db
+            .execute_unprepared(&format!(
+                "UPDATE scope_requests SET head_oid = 'rev-{revision}' WHERE id = 'req_compaction'"
+            ))
+            .await
+            .unwrap();
+        let request = store
+            .requests()
+            .request_by_id(REQUEST_ID)
+            .await
+            .unwrap()
+            .unwrap();
+        let pack = request_pack(revision);
+        persist_pack(&store, "scheduler/repo", &pack, false).await;
+        let tx = store.db.begin().await.unwrap();
+        crate::db::git_segments::register_request_pool_pack(&tx, &request, &pack, 20)
+            .await
+            .unwrap()
+            .commit(tx, 20)
+            .await
+            .unwrap();
+        let job = entities::git_compaction_job::Entity::find_by_id("scheduler/repo")
+            .one(store.db.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(job.is_some(), revision > 8, "after revision {revision}");
+    }
 }

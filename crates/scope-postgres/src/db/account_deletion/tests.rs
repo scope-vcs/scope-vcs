@@ -287,8 +287,8 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
                 repeat('a', 40), 'Main', repeat('a', 40), 1, FALSE, 1);
             INSERT INTO scope_request_invitees VALUES ('asked', 'owner', 'leaver', 1);
             INSERT INTO scope_git_pool_packs (id, repo_id, request_id, head_oid, prerequisites,
-                sealed_pack, created_at_unix)
-            VALUES ('pack', 'owner/public', 'asked', repeat('b', 40), '{}', '\\x00', 1);
+                sealed_pack, created_at_unix, request_position)
+            VALUES ('pack', 'owner/public', 'asked', repeat('b', 40), '{}', '\\x00', 1, 1);
             INSERT INTO scope_requests (id, repo_id, author_role, audience, title,
                 description_markdown, activity_version, ask_number, asker_github_user_id,
                 github_issue_number, ask_source_url, ask_text_markdown, asked_at_unix,

@@ -1,5 +1,6 @@
 use super::*;
 use scope_domain::repository::git::{GitPoolPack, GitPoolPackOwner, GitPoolPackStorage};
+use scope_domain::repository::git_compaction::GIT_COMPACTION_BUCKET_BYTES;
 use std::io::Cursor;
 
 fn oid(bytes: Vec<u8>) -> String {
@@ -246,8 +247,12 @@ async fn compaction_preserves_the_selected_packs_exact_object_set() {
         (Some(head_3.clone()), head_4.clone()),
         second_selected_pack,
     );
+    let mut predecessor = predecessor;
+    if let GitPoolPackStorage::Segment(segment) = &mut predecessor.storage {
+        segment.plaintext_bytes = GIT_COMPACTION_BUCKET_BYTES / 2;
+    }
     let layout = vec![predecessor, segment_selected, inline_selected];
-    let plan = GitCompactionPlan::select(&layout, u64::MAX)
+    let plan = GitCompactionPlan::select_main(&layout, u64::MAX)
         .unwrap()
         .unwrap();
 

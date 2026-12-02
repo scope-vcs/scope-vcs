@@ -356,6 +356,7 @@ pub(crate) async fn persist_request_ref(
             owner: GitPoolPackOwner::Request {
                 request_id: request.id.clone(),
                 scope,
+                earlier_heads: Vec::new(),
             },
             head_oid: update.new_head_oid.clone(),
             prerequisites: pool_prerequisites,

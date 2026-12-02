@@ -1,5 +1,7 @@
 use super::push_intent_completion::published_git_fixture;
 use super::*;
+use crate::git_compaction::{CompactionOutcome, compact_one_git_repository};
+use crate::runtime_budgets::{RuntimeBudgetConfig, RuntimeBudgets};
 use scope_domain::repository::git::{GitHead, GitPoolPackStorage};
 
 pub(super) async fn main_pool_packs(
@@ -231,4 +233,117 @@ async fn a_prepared_main_push_does_not_block_another_push_and_then_fails_as_stal
     assert!(!held_local_pack.exists());
     assert_eq!(live_file_content(&state, "/held.txt").await, None);
     assert_eq!(main_pool_packs(&state).await.len(), 2);
+}
+
+pub(super) async fn compact_until_idle(state: &AppState) -> Vec<CompactionOutcome> {
+    let mut outcomes = Vec::new();
+    loop {
+        let outcome = compact_one_git_repository(state).await.unwrap();
+        if outcome == CompactionOutcome::NoJob {
+            return outcomes;
+        }
+        outcomes.push(outcome);
+        assert!(
+            outcomes.len() <= 16,
+            "compaction kept finding work: {outcomes:?}"
+        );
+    }
+}
+
+fn with_compaction_bucket(state: &AppState, bytes: usize) -> AppState {
+    AppState {
+        runtime_budgets: Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
+            git_storage_limits: scope_git::GitStorageLimits::new(bytes).unwrap(),
+            ..Default::default()
+        })),
+        ..state.clone()
+    }
+}
+
+async fn stored_bytes(state: &AppState, pack_id: &str) -> u64 {
+    let [(_, storage)] = state
+        .metadata
+        .repositories()
+        .git_pool_pack_storage(TEST_REPO_ID, &[pack_id.to_string()])
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    storage.stored_bytes()
+}
+
+#[tokio::test]
+async fn pushes_after_a_frozen_main_pack_keep_compacting_and_replicas_read_complete_history() {
+    let (state, source, _) = published_git_fixture("main-pool-frozen").await;
+    let mut noise = vec![0_u8; 96 * 1024];
+    getrandom::fill(&mut noise).unwrap();
+    fs::write(source.join("large.bin"), &noise).unwrap();
+    run_git(Some(&source), &["add", "large.bin"], "stage a large file").unwrap();
+    push_main_update(&state, &source, "main-pool-frozen-large", "large\n").await;
+    for push in 0..20 {
+        push_main_update(
+            &state,
+            &source,
+            &format!("main-pool-frozen-{push}"),
+            &format!("push {push}\n"),
+        )
+        .await;
+    }
+    let before = main_pool_packs(&state).await;
+    assert_eq!(before.len(), 22);
+    let frozen = before[1].clone();
+    let bucket = usize::try_from(stored_bytes(&state, &frozen.id).await * 2).unwrap();
+
+    let outcomes = compact_until_idle(&with_compaction_bucket(&state, bucket)).await;
+
+    assert!(
+        outcomes.contains(&CompactionOutcome::Applied),
+        "{outcomes:?}"
+    );
+    assert_eq!(outcomes.last(), Some(&CompactionOutcome::Drained));
+    let after = main_pool_packs(&state).await;
+    assert_eq!(after[1], frozen);
+    assert!(after.len() <= 4, "{after:?}");
+    assert_eq!(
+        (
+            after.first().unwrap().first_sequence,
+            after.last().unwrap().last_sequence
+        ),
+        (1, 22)
+    );
+    assert!(
+        compact_until_idle(&with_compaction_bucket(&state, bucket))
+            .await
+            .is_empty()
+    );
+
+    let replica = state.replica_for_tests();
+    let restored = replica
+        .repository_engine
+        .materialize_repository(
+            &replica,
+            &test_repo_incarnation(),
+            &accepted_head(&state).await,
+        )
+        .await
+        .unwrap();
+    let history = |repo: &FsPath| {
+        git_stdout_text(
+            repo,
+            &["rev-list", "--objects", "HEAD"],
+            "list complete main history",
+        )
+        .unwrap()
+    };
+    assert_eq!(history(&restored), history(&source));
+    assert_eq!(
+        git_stdout_text(
+            &restored,
+            &["cat-file", "-s", &format!("{DEFAULT_GIT_BRANCH}:large.bin")],
+            "read the frozen pack's large file",
+        )
+        .unwrap()
+        .trim(),
+        noise.len().to_string()
+    );
 }
