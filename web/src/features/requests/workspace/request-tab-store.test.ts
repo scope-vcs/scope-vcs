@@ -140,4 +140,31 @@ test('concurrent tab opens converge across windows without dropping tabs or loop
   bus.flush()
   assert.deepEqual(closedInSecond, ['one'])
   assert.deepEqual(tabIds(second), ['one!'])
+
+  const storage = new Map<string, string>()
+  const sharedStorage = {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => void storage.set(key, value),
+  }
+  const bus2 = createQueuedBus()
+  const owner = createRequestTabStore('repo-d', { storage: sharedStorage, channel: bus2.connect(), storageEvents: null })
+  const viewer = createRequestTabStore('repo-d', { storage: sharedStorage, channel: bus2.connect(), storageEvents: null })
+  t.after(() => {
+    owner.dispose()
+    viewer.dispose()
+  })
+  viewer.visit('alpha', location('alpha'), 'pinned')
+  bus2.flush()
+  let viewerChanges = 0
+  const viewerCloses: Array<string | null> = []
+  viewer.subscribe(() => {
+    viewerChanges += 1
+  })
+  viewer.onActiveClosed((next) => viewerCloses.push(next?.id ?? null))
+  owner.close('alpha')
+  viewer.refresh([])
+  assert.equal(viewerChanges, 1)
+  assert.deepEqual(viewerCloses, [null])
+  bus2.flush()
+  assert.deepEqual(viewerCloses, [null])
 })

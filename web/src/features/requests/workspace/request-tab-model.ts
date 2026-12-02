@@ -46,6 +46,7 @@ export type RequestTabsState = {
   activeId: string | null
   pinOnVisitId: string | null
   unavailableIds: ReadonlySet<string>
+  pendingMetadata: ReadonlyMap<string, RequestTabMetadata>
 }
 
 export type RequestTabVisit = 'preview' | 'pinned' | 'arrival'
@@ -82,6 +83,7 @@ export const emptyRequestTabs: RequestTabsState = {
   activeId: null,
   pinOnVisitId: null,
   unavailableIds: new Set(),
+  pendingMetadata: new Map(),
 }
 
 export function visitRequestTab(
@@ -108,6 +110,10 @@ export function visitRequestTab(
   const replacedPreview =
     !existing && !pinned ? [...state.tabs].reverse().find((current) => !current.pinned) : undefined
   const openedAt = existing?.openedAt ?? replacedPreview?.openedAt ?? updatedAt
+  const pending = existing ? undefined : state.pendingMetadata.get(id)
+  const pendingMetadata = pending
+    ? withoutKey(state.pendingMetadata, id)
+    : state.pendingMetadata
   const tab: RequestTab = existing
     ? {
         ...existing,
@@ -118,9 +124,9 @@ export function visitRequestTab(
       }
     : {
         id,
-        title: '',
-        handle: id,
-        stateMark: 'idle',
+        title: pending?.title ?? '',
+        handle: pending?.handle ?? id,
+        stateMark: pending?.stateMark ?? 'idle',
         location,
         pinned,
         arrivedFromExternal: false,
@@ -144,6 +150,7 @@ export function visitRequestTab(
     tabs,
     activeId: id,
     pinOnVisitId,
+    pendingMetadata,
   }
 }
 
@@ -182,15 +189,33 @@ export function closeRequestTab(
 export function refreshRequestTabs(
   state: RequestTabsState,
   metadata: readonly RequestTabMetadata[],
-  { fillMissingOnly = false, now = nextTimestamp(state) }: { fillMissingOnly?: boolean; now?: number } = {},
+  {
+    fillMissingOnly = false,
+    rememberMissing = false,
+    now = nextTimestamp(state),
+  }: { fillMissingOnly?: boolean; rememberMissing?: boolean; now?: number } = {},
 ): RequestTabsState {
   const latest = new Map(metadata.map((entry) => [entry.id, entry]))
   const updatedAt = nextTimestamp(state, now)
   let unavailableIds: Set<string> | null = null
+  let pendingMetadata: Map<string, RequestTabMetadata> | null = null
+  const openIds = new Set(state.tabs.map((tab) => tab.id))
   for (const entry of metadata) {
     if (state.unavailableIds.has(entry.id)) {
       unavailableIds ??= new Set(state.unavailableIds)
       unavailableIds.delete(entry.id)
+    }
+    if (rememberMissing && !openIds.has(entry.id)) {
+      const existingPending = state.pendingMetadata.get(entry.id)
+      if (
+        !existingPending ||
+        existingPending.title !== entry.title ||
+        existingPending.handle !== entry.handle ||
+        existingPending.stateMark !== entry.stateMark
+      ) {
+        pendingMetadata ??= new Map(state.pendingMetadata)
+        pendingMetadata.set(entry.id, entry)
+      }
     }
   }
   const next = replaceTabs(state, (tab) => {
@@ -202,7 +227,12 @@ export function refreshRequestTabs(
     }
     return { ...tab, title: entry.title, handle: entry.handle, stateMark: entry.stateMark, updatedAt }
   })
-  return unavailableIds ? { ...next, unavailableIds } : next
+  if (!unavailableIds && !pendingMetadata) return next
+  return {
+    ...next,
+    unavailableIds: unavailableIds ?? next.unavailableIds,
+    pendingMetadata: pendingMetadata ?? next.pendingMetadata,
+  }
 }
 
 export function markRequestTabUnavailable(
@@ -413,7 +443,38 @@ function pickNewerTab(local: RequestTab | undefined, remote: SharedRequestTab | 
   if (local.updatedAt > remote.updatedAt) return local
   if (remote.pinned !== local.pinned) return remote.pinned ? remote : local
   if (remote.title !== '' && local.title === '') return remote
-  return local
+  if (local.title !== '' && remote.title === '') return local
+  return tabOrderKey(remote) > tabOrderKey(local) ? remote : local
+}
+
+function tabOrderKey(tab: SharedRequestTab) {
+  return JSON.stringify([
+    tab.openedAt,
+    tab.title,
+    tab.handle,
+    tab.stateMark,
+    tab.location.pathname,
+    tab.location.hash,
+    canonicalizeValue(tab.location.search),
+  ])
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalizeValue)
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, canonicalizeValue(value[key])]),
+    )
+  }
+  return value
+}
+
+function withoutKey<K, V>(map: ReadonlyMap<K, V>, key: K) {
+  const next = new Map(map)
+  next.delete(key)
+  return next
 }
 
 function keepNewestPreview(tabs: readonly RequestTab[]) {

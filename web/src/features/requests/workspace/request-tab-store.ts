@@ -74,20 +74,30 @@ export function createRequestTabStore(scope: string, environment: RequestTabEnvi
 
   function syncFromStorage() {
     const stored = readStored()
-    if (!stored) return
+    if (!stored) return { changed: false, closedActive: false, nextAfterClose: null as RequestTab | null }
     const merged = mergeSharedRequestTabs(state, stored, null)
     if (merged.changed) state = merged.state
+    return {
+      changed: merged.changed,
+      closedActive: merged.closedActive,
+      nextAfterClose: merged.nextAfterClose,
+    }
   }
 
   function update(mutate: (current: RequestTabsState) => RequestTabsState, arrivalId: string | null = null) {
-    syncFromStorage()
+    const synced = syncFromStorage()
     const before = JSON.stringify(sharedRequestTabsSnapshot(state))
     const next = mutate(state)
-    if (next === state) return
-    state = next
-    const snapshot = sharedRequestTabsSnapshot(next)
-    if (arrivalId !== null || JSON.stringify(snapshot) !== before) publish(snapshot, arrivalId)
-    emit()
+    const mutated = next !== state
+    if (mutated) {
+      state = next
+      const snapshot = sharedRequestTabsSnapshot(next)
+      if (arrivalId !== null || JSON.stringify(snapshot) !== before) publish(snapshot, arrivalId)
+    }
+    if (synced.changed || mutated) emit()
+    if (synced.closedActive && state.activeId === (synced.nextAfterClose?.id ?? null)) {
+      emitActiveClosed(synced.nextAfterClose)
+    }
   }
 
   function receive(incoming: SharedRequestTabsMessage | null) {
@@ -144,16 +154,21 @@ export function createRequestTabStore(scope: string, environment: RequestTabEnvi
       update((current) => pinRequestTab(current, id))
     },
     close(id: string) {
-      syncFromStorage()
+      const synced = syncFromStorage()
       const closed = closeRequestTab(state, id)
-      if (closed.state !== state) {
+      const mutated = closed.state !== state
+      if (mutated) {
         state = closed.state
         publish(sharedRequestTabsSnapshot(state), null)
-        emit()
       }
+      if (synced.changed || mutated) emit()
+      if (synced.closedActive && !mutated) emitActiveClosed(synced.nextAfterClose)
       return closed
     },
-    refresh(metadata: readonly RequestTabMetadata[], options?: { fillMissingOnly?: boolean }) {
+    refresh(
+      metadata: readonly RequestTabMetadata[],
+      options?: { fillMissingOnly?: boolean; rememberMissing?: boolean },
+    ) {
       update((current) => refreshRequestTabs(current, metadata, options))
     },
     markUnavailable(id: string) {
@@ -270,6 +285,6 @@ export function useRequestTabDetail(
   useEffect(() => {
     if (!store) return
     if (unavailable) store.markUnavailable(requestId)
-    else if (request) store.refresh([requestTabMetadata(request)])
+    else if (request) store.refresh([requestTabMetadata(request)], { rememberMissing: true })
   }, [request, requestId, store, unavailable])
 }

@@ -101,19 +101,45 @@ test('merging snapshots preserves concurrent opens, marks arrivals, and hands of
     mergeSharedRequestTabs(mergedLeft.state, sharedRequestTabsSnapshot(mergedRight.state), null).needsRepublish,
     false,
   )
+
+  const sameMsA = visitRequestTab(
+    visitRequestTab(emptyRequestTabs, 'x', discussion('x'), 'pinned', 10),
+    'x',
+    changes('x'),
+    'pinned',
+    200,
+  )
+  const sameMsB = visitRequestTab(
+    visitRequestTab(emptyRequestTabs, 'x', discussion('x'), 'pinned', 10),
+    'x',
+    { pathname: '/adam/demo/requests/x/changes', search: { file: 'src/other.ts' }, hash: '' },
+    'pinned',
+    200,
+  )
+  const resolvedA = mergeSharedRequestTabs(sameMsA, sharedRequestTabsSnapshot(sameMsB), null)
+  const resolvedB = mergeSharedRequestTabs(sameMsB, sharedRequestTabsSnapshot(sameMsA), null)
+  assert.deepEqual(sharedRequestTabsSnapshot(resolvedA.state), sharedRequestTabsSnapshot(resolvedB.state))
+  assert.equal(
+    mergeSharedRequestTabs(resolvedA.state, sharedRequestTabsSnapshot(resolvedB.state), null).needsRepublish,
+    false,
+  )
 })
 
-test('an unavailable request cannot be recreated by route registration and fillMissingOnly preserves remote metadata', () => {
+test('an unavailable request cannot be recreated by route registration and detail metadata survives pre-visit refresh', () => {
   let state = markRequestTabUnavailable(emptyRequestTabs, 'gone', 10)
   state = visitRequestTab(state, 'gone', discussion('gone'), 'preview', 20)
   assert.deepEqual(summary(state), { tabs: [], activeId: null })
 
-  state = refreshRequestTabs(state, [{ id: 'gone', title: 'Restored', handle: '#9', stateMark: 'ready' }], { now: 30 })
+  state = refreshRequestTabs(state, [{ id: 'gone', title: 'Restored', handle: '#9', stateMark: 'ready' }], {
+    rememberMissing: true,
+    now: 30,
+  })
   state = visitRequestTab(state, 'gone', discussion('gone'), 'preview', 40)
   assert.deepEqual(summary(state), { tabs: ['gone?'], activeId: 'gone' })
+  assert.equal(state.tabs[0]?.title, 'Restored')
+  assert.equal(state.tabs[0].stateMark, 'ready')
 
   state = refreshRequestTabs(state, [{ id: 'gone', title: 'Remote title', handle: '#9', stateMark: 'ready' }], {
-    fillMissingOnly: true,
     now: 50,
   })
   assert.equal(state.tabs[0]?.title, 'Remote title')
