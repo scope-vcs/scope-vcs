@@ -1,12 +1,13 @@
 mod file_rules;
 mod landed;
+mod merge_turn_fence;
 mod projection_folds;
 mod push_paths;
 
 use crate::db::{
     AuthorizeRequestAutoMergeCommand, CancelRequestAutoMergeCommand,
     ClaimDueRequestAutoMergesCommand, ExpectedRequestAutoMerge, MergeRequestContentCommand,
-    RecordRequestChecksCommand,
+    MetadataStore, RecordRequestChecksCommand, RepositoryMergeTurn,
     requests::tests::{
         postgres_store, start_public_request,
         terminal_effects::{assert_terminal_effects, seed_terminal_effects},
@@ -36,6 +37,15 @@ const CHECK_HEAD: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const MERGED_HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const GITHUB_READ_AT: u64 = 5;
 
+async fn merge_turn(store: &MetadataStore) -> RepositoryMergeTurn {
+    store
+        .repositories()
+        .acquire_merge_turn("owner/repo")
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn locked_merge_derives_maintainer_authorization_before_content_persistence() {
     let store = merge_store().await;
@@ -43,7 +53,10 @@ async fn locked_merge_derives_maintainer_authorization_before_content_persistenc
 
     let error = store
         .requests()
-        .merge_request_content(merge_command(&store, "user_public", prepared).await)
+        .merge_request_content(
+            &merge_turn(&store).await,
+            merge_command(&store, "user_public", prepared).await,
+        )
         .await
         .unwrap_err();
 
@@ -80,7 +93,10 @@ async fn locked_merge_allows_owner_and_persists_content_and_request_once() {
 
     let mutation = store
         .requests()
-        .merge_request_content(merge_command(&store, "user_owner", prepared).await)
+        .merge_request_content(
+            &merge_turn(&store).await,
+            merge_command(&store, "user_owner", prepared).await,
+        )
         .await
         .unwrap();
 
@@ -205,7 +221,10 @@ async fn a_native_merge_by_a_member_without_push_access_lands_a_waiting_github_m
 
     store
         .requests()
-        .merge_request_content(merge_command(&store, "user_guest", prepared).await)
+        .merge_request_content(
+            &merge_turn(&store).await,
+            merge_command(&store, "user_guest", prepared).await,
+        )
         .await
         .unwrap();
     let tx = sea_orm::TransactionTrait::begin(store.db.as_ref())
@@ -293,7 +312,7 @@ async fn cancellation_after_preparation_fences_the_final_content_commit() {
     });
     let error = store
         .requests()
-        .merge_request_content(command)
+        .merge_request_content(&merge_turn(&store).await, command)
         .await
         .unwrap_err();
     assert_eq!(error.kind, crate::error::PostgresErrorKind::Conflict);
@@ -341,7 +360,7 @@ async fn stale_manual_preparation_does_not_stop_a_current_auto_merge_intent() {
 
     let error = store
         .requests()
-        .merge_request_content(stale_manual)
+        .merge_request_content(&merge_turn(&store).await, stale_manual)
         .await
         .unwrap_err();
     assert_eq!(error.kind, crate::error::PostgresErrorKind::Conflict);
@@ -740,7 +759,7 @@ async fn manual_merge_rejects_check_reads_that_changed_after_preparation() {
         }
         let error = store
             .requests()
-            .merge_request_content(command)
+            .merge_request_content(&merge_turn(&store).await, command)
             .await
             .unwrap_err();
         assert_eq!(
@@ -780,6 +799,7 @@ async fn final_merge_fences_check_reads_and_rejects_expiry_while_publication_wai
         if expires {
             command.now_unix = GITHUB_READ_AT + GITHUB_CHECK_MERGE_FRESHNESS_SECS - 3;
         }
+        let turn = merge_turn(&store).await;
         let held = store.db.begin().await.unwrap();
         let holder_pid: i32 = held
             .query_one_raw(Statement::from_string(
@@ -797,10 +817,12 @@ async fn final_merge_fences_check_reads_and_rejects_expiry_while_publication_wai
         .await
         .unwrap();
         let merge_store = store.clone();
-        let merge =
-            tokio::spawn(
-                async move { merge_store.requests().merge_request_content(command).await },
-            );
+        let merge = tokio::spawn(async move {
+            merge_store
+                .requests()
+                .merge_request_content(&turn, command)
+                .await
+        });
         let merge_pid = super::super::locks::wait_for_transaction_waiter(&store, holder_pid).await;
         let read_store = store.clone();
         let read = tokio::spawn(async move {
@@ -879,6 +901,7 @@ async fn a_batched_merge_whose_checks_expire_before_the_batch_commits_does_not_l
     neighbor.request_id = "req_2".to_string();
     neighbor.merged_event_id = "event_merged_req_2".to_string();
 
+    let turn = merge_turn(&store).await;
     let held = store.db.begin().await.unwrap();
     let holder_pid: i32 = held
         .query_one_raw(Statement::from_string(
@@ -897,7 +920,7 @@ async fn a_batched_merge_whose_checks_expire_before_the_batch_commits_does_not_l
     let batch = tokio::spawn(async move {
         merge_store
             .requests()
-            .merge_request_contents(vec![fresh, neighbor])
+            .merge_request_contents(&turn, vec![fresh, neighbor])
             .await
     });
     super::super::locks::wait_for_transaction_waiter(&store, holder_pid).await;

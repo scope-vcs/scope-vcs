@@ -1,6 +1,8 @@
+use super::queue_github_push_for_tests as queue_github_push;
 use super::*;
-use crate::db::requests::tests::postgres_store;
+use crate::db::{locks::in_transaction, requests::tests::postgres_store};
 use scope_domain::requests::GitHubPushState;
+use sea_orm::DatabaseConnection;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const REPO: &str = "owner/repo";
@@ -24,9 +26,32 @@ fn now() -> u64 {
         .as_secs()
 }
 
-async fn queue<C: ConnectionTrait>(conn: &C, request_id: &str, target: Option<char>, at: u64) {
+async fn queue_github_branch_deletion(
+    db: &DatabaseConnection,
+    repo_id: &str,
+    request_id: &str,
+    now_unix: u64,
+) -> Result<(), PostgresError> {
+    in_transaction(db, async |tx| {
+        super::queue_github_branch_deletion(tx, repo_id, request_id, now_unix).await
+    })
+    .await
+}
+
+async fn queue_github_branch_deletions_for_repository(
+    db: &DatabaseConnection,
+    repo_id: &str,
+    now_unix: u64,
+) -> Result<(), PostgresError> {
+    in_transaction(db, async |tx| {
+        super::queue_github_branch_deletions_for_repository(tx, repo_id, now_unix).await
+    })
+    .await
+}
+
+async fn queue(db: &DatabaseConnection, request_id: &str, target: Option<char>, at: u64) {
     queue_github_push(
-        conn,
+        db,
         REPO,
         &GitHubBranch::Request(request_id.to_string()),
         target.map(oid).as_deref(),

@@ -1,13 +1,13 @@
 use super::{
     RequestStore, RequestTransaction, acquire_aggregate_lock, entities,
     integer_columns::i64_to_u64,
-    locks::acquire_shared_repository_lock,
     repository_access::repository_access,
     request_discussion_actors::{github_accounts_by_ids, save_github_accounts},
     request_rows::{
         insert_request_event_row, insert_request_row, request_by_github_issue_number, request_by_id,
     },
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
     github::account::GitHubAccount,
@@ -64,7 +64,7 @@ impl RequestStore {
             ));
         }
         let tx = self.db.begin().await?;
-        acquire_shared_repository_lock(&tx, &input.repo_id).await?;
+        lock_repository(&tx, &input.repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "request-start", &input.repo_id).await?;
         acquire_aggregate_lock(&tx, "request", &input.id).await?;
         let repo = repository_access(&tx, &input.repo_id, None)
@@ -96,7 +96,7 @@ impl RequestStore {
         command: OpenNativeAskCommand,
     ) -> Result<StartRequestMutation, PostgresError> {
         let tx = self.db.begin().await?;
-        acquire_shared_repository_lock(&tx, &command.repo_id).await?;
+        lock_repository(&tx, &command.repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "request-start", &command.repo_id).await?;
         acquire_aggregate_lock(&tx, "request", &command.id).await?;
         let repo = repository_access(&tx, &command.repo_id, Some(&command.asker_user_id))
@@ -169,7 +169,7 @@ impl RequestStore {
         let observed = request_by_id(&tx, request_id)
             .await?
             .ok_or_else(|| PostgresError::not_found("request not found"))?;
-        acquire_shared_repository_lock(&tx, &observed.repo_id).await?;
+        lock_repository(&tx, &observed.repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "request-start", &observed.repo_id).await?;
         RequestTransaction::lock(tx, request_id, actor_user_id).await
     }

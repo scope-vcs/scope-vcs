@@ -1,5 +1,5 @@
 use super::{
-    RequestStore, acquire_aggregate_lock, entities,
+    RequestStore, entities,
     generated_ids::{GeneratedIdKind, generate_id},
     integer_columns::optional_i64_to_u64,
     request_access::request_actor,
@@ -131,7 +131,6 @@ pub(super) async fn close_requests_resolved_by_merge(
     now_unix: u64,
 ) -> Result<(), PostgresError> {
     for link in resolves(tx, &merged.id).await? {
-        acquire_aggregate_lock(tx, "request", &link.resolved_request_id).await?;
         let Some(resolved) = request_by_id(tx, &link.resolved_request_id).await? else {
             continue;
         };

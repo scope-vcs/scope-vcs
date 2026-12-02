@@ -7,11 +7,11 @@ use super::super::{
         delete_github_run_import, queue_github_run_import, save_run_import_count,
     },
     integer_columns::{i64_to_u64, optional_i64_to_u64, u64_to_i64},
-    locks::acquire_shared_repository_lock,
     repository_access::{load_repo_record, repository_access},
 };
 use super::review_bots::delete_review_bots;
 use super::review_imports::delete_review_imports;
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::github::review_bots::github_review_bots_survive;
 use scope_domain::{
@@ -101,7 +101,7 @@ impl RepositoryStore {
     ) -> Result<(GitHubConnection, RepositoryIncarnation), E> {
         let tx = self.db.begin().await.map_err(PostgresError::internal)?;
         let repo_id = command.repository_id.clone();
-        acquire_aggregate_lock(&tx, "repository", &repo_id).await?;
+        lock_repository(&tx, &repo_id, RepositoryLock::Lifecycle).await?;
         acquire_aggregate_lock(&tx, "github-connection", &repo_id).await?;
         acquire_aggregate_lock(
             &tx,
@@ -229,7 +229,12 @@ impl RepositoryStore {
         now_unix: u64,
     ) -> Result<(RepositoryIncarnation, bool), PostgresError> {
         let (tx, context) = self
-            .begin_github_change(repo_id, user_id, &["github-connection"])
+            .begin_github_change_under(
+                RepositoryLock::MainRead,
+                repo_id,
+                user_id,
+                &["github-connection"],
+            )
             .await?;
         let current = locked_repository_github_connection(&tx, repo_id).await?;
         let connection = set_github_main_publication(
@@ -401,8 +406,19 @@ impl RepositoryStore {
         user_id: &str,
         aggregates: &[&str],
     ) -> Result<(DatabaseTransaction, RepositoryAccessContext), PostgresError> {
+        self.begin_github_change_under(RepositoryLock::Work, repo_id, user_id, aggregates)
+            .await
+    }
+
+    async fn begin_github_change_under(
+        &self,
+        lock: RepositoryLock,
+        repo_id: &str,
+        user_id: &str,
+        aggregates: &[&str],
+    ) -> Result<(DatabaseTransaction, RepositoryAccessContext), PostgresError> {
         let tx = self.db.begin().await?;
-        acquire_shared_repository_lock(&tx, repo_id).await?;
+        lock_repository(&tx, repo_id, lock).await?;
         for aggregate in aggregates {
             acquire_aggregate_lock(&tx, aggregate, repo_id).await?;
         }
@@ -435,8 +451,8 @@ async fn invalidate_request_check_destinations<C: ConnectionTrait>(
     Ok(())
 }
 
-async fn requeue_started_github_evaluations<C: ConnectionTrait>(
-    conn: &C,
+async fn requeue_started_github_evaluations(
+    conn: &DatabaseTransaction,
     connection: &GitHubConnection,
 ) -> Result<(), PostgresError> {
     let rows = conn
@@ -516,8 +532,8 @@ async fn save_review_bots<C: ConnectionTrait>(
     Ok(())
 }
 
-async fn acquire_installation_lock<C: ConnectionTrait>(
-    conn: &C,
+async fn acquire_installation_lock(
+    conn: &DatabaseTransaction,
     installation_id: u64,
 ) -> Result<(), PostgresError> {
     acquire_aggregate_lock(conn, "github-installation", &installation_id.to_string()).await

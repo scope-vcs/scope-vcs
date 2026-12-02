@@ -1,18 +1,23 @@
 use super::{REQUEUE, github_pull_request};
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{
     db::{
-        RequestStore, github::connections::repository_github_connection,
-        integer_columns::u64_to_i64, locks::acquire_shared_repository_lock,
-        projection_read_models::repository_views, request_rows::request_by_id, request_stack,
+        RequestStore,
+        github::{connections::repository_github_connection, pushes::acquire_github_push_lock},
+        integer_columns::u64_to_i64,
+        projection_read_models::repository_views,
+        request_rows::request_by_id,
+        request_stack,
     },
     error::PostgresError,
 };
 use scope_domain::{
     github::connection::GitHubConnection,
-    requests::{GitHubPushDestination, Request, carrier_pull_request_base},
+    requests::{GitHubBranch, GitHubPushDestination, Request, carrier_pull_request_base},
     views::Views,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait};
+use std::collections::BTreeSet;
 
 impl RequestStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "recompute_github_pull_request_intents"))]
@@ -23,7 +28,7 @@ impl RequestStore {
         now_unix: u64,
     ) -> Result<(), PostgresError> {
         let tx = self.db.begin().await?;
-        acquire_shared_repository_lock(&tx, repo_id).await?;
+        lock_repository(&tx, repo_id, RepositoryLock::Work).await?;
         lock_carriers(&tx, repo_id, request_ids)
             .await?
             .recompute_bases(&tx, now_unix)
@@ -215,21 +220,21 @@ impl LockedCarriers {
     }
 }
 
-pub(in crate::db) async fn lock_carrier_and_child_carriers<C: ConnectionTrait>(
-    conn: &C,
+pub(in crate::db) async fn lock_carrier_and_child_carriers(
+    tx: &DatabaseTransaction,
     repo_id: &str,
     parent_id: &str,
 ) -> Result<LockedCarriers, PostgresError> {
-    let children = request_stack::children(conn, parent_id).await?;
-    let mut locked = lock_carriers(
-        conn,
-        repo_id,
-        children
-            .into_iter()
-            .map(|child| child.id)
-            .chain([parent_id.to_string()]),
-    )
-    .await?;
+    let carriers = request_stack::children(tx, parent_id)
+        .await?
+        .into_iter()
+        .map(|child| child.id)
+        .chain([parent_id.to_string()])
+        .collect::<BTreeSet<_>>();
+    for request_id in &carriers {
+        acquire_github_push_lock(tx, repo_id, &GitHubBranch::Request(request_id.clone())).await?;
+    }
+    let mut locked = lock_carriers(tx, repo_id, carriers).await?;
     locked.open.retain(|request_id| request_id != parent_id);
     Ok(locked)
 }

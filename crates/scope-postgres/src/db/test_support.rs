@@ -17,6 +17,7 @@ use super::{
     repository_rows::{refresh_content_read_models, save_repository_delta, save_repository_rows},
     request_rows::{request_by_id, save_request_row},
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 #[cfg(any(test, feature = "test-support"))]
 use scope_domain::{
     content::SourceBlob,
@@ -321,7 +322,7 @@ impl RepositoryStore {
     ) -> Result<(), PostgresError> {
         let tx = self.db.begin().await?;
         ensure_repository_users_for_tests(&tx, &repo).await?;
-        acquire_aggregate_lock(&tx, "repository", &repo.record.id).await?;
+        lock_repository(&tx, &repo.record.id, RepositoryLock::Lifecycle).await?;
         match entities::repository::Entity::find_by_id(repo.record.id.clone())
             .one(&tx)
             .await?
@@ -351,7 +352,7 @@ impl RepositoryStore {
     ) -> Result<(), PostgresError> {
         let tx = self.db.begin().await?;
         ensure_repository_users_for_tests(&tx, &repo).await?;
-        acquire_aggregate_lock(&tx, "repository", &repo.record.id).await?;
+        lock_repository(&tx, &repo.record.id, RepositoryLock::Lifecycle).await?;
         entities::repository::Entity::delete_by_id(repo.record.id.clone())
             .exec(&tx)
             .await?;
@@ -365,7 +366,7 @@ impl RepositoryStore {
         op: impl FnOnce(&mut scope_domain::repository::Repository),
     ) -> Result<(), PostgresError> {
         let tx = self.db.begin().await?;
-        acquire_aggregate_lock(&tx, "repository", repo_id).await?;
+        lock_repository(&tx, repo_id, RepositoryLock::Lifecycle).await?;
         let row = entities::repository::Entity::find_by_id(repo_id)
             .one(&tx)
             .await?

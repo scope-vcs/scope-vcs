@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::locks::{RepositoryLock, lock_repository};
 use sea_orm::TransactionTrait;
 use std::time::Duration;
 
@@ -61,7 +62,7 @@ async fn revisions_of_independent_requests_do_not_wait_for_each_other() {
 async fn revisions_wait_for_an_exclusive_repository_mutation() {
     let store = store_with_independent_request().await;
     let held = store.db.begin().await.unwrap();
-    super::super::super::acquire_aggregate_lock(&held, "repository", "owner/repo")
+    lock_repository(&held, "owner/repo", RepositoryLock::Lifecycle)
         .await
         .unwrap();
     let held_pid = super::super::super::locks::backend_pid(&held).await;

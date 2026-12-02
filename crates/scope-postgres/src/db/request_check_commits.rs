@@ -5,6 +5,7 @@ use super::{
         stop_auto_merge_for_evaluation,
     },
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::requests::{GitHubTestedCommit, Request, RequestCheckPlan};
 use sea_orm::{
@@ -36,9 +37,10 @@ impl RequestStore {
         command: RebuildCheckCommitCommand,
     ) -> Result<Option<RequestChecksMutation>, PostgresError> {
         let tx = self.db.begin().await?;
-        super::locks::acquire_shared_repository_lock(
+        lock_repository(
             &tx,
             command.repository_incarnation.repository_id(),
+            RepositoryLock::Work,
         )
         .await?;
         super::acquire_aggregate_lock(&tx, "request", &command.request_id).await?;

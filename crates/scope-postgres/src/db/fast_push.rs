@@ -1,9 +1,10 @@
 use super::{
-    RepositoryMutationResult, RepositoryStore, acquire_aggregate_lock,
+    RepositoryMutationResult, RepositoryStore,
     content_push_transactions::accept_and_persist_content_push,
     entities,
     request_merge::{LandedRequestCandidate, LandedRequestCompletion, complete_main_push},
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 use {
     crate::error::PostgresError,
@@ -52,7 +53,7 @@ impl RepositoryStore {
         } = command;
         let repo_id = scope_domain::repository::repo_id(&owner, &name);
         let tx = self.db.begin().await?;
-        acquire_aggregate_lock(&tx, "repository", &repo_id).await?;
+        lock_repository(&tx, &repo_id, RepositoryLock::MainWrite).await?;
         let repo_row = entities::repository::Entity::find_by_id(repo_id.clone())
             .one(&tx)
             .await?

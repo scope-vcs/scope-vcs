@@ -1,5 +1,5 @@
 use super::{
-    RequestStore, acquire_aggregate_lock,
+    RequestStore,
     github::pull_requests::{queue_carrier_for_pushed_head, requeue_carrier},
     github::pushes::latest_github_push,
     request_access::{ensure_user_exists, lock_request_repository},
@@ -17,6 +17,7 @@ use super::{
         request_event_by_id, request_events_by_request_id, save_request_row,
     },
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
     repository::access::RepositoryAccessContext,
@@ -74,7 +75,7 @@ impl RequestStore {
         let observed = request_by_id(&tx, request_id)
             .await?
             .ok_or_else(|| PostgresError::not_found("request not found"))?;
-        acquire_aggregate_lock(&tx, "repository", &observed.repo_id).await?;
+        lock_repository(&tx, &observed.repo_id, RepositoryLock::MainWrite).await?;
         super::request_stack::lock_graph(&tx, &observed, None).await?;
         RequestTransaction::lock(tx, request_id, actor_user_id).await
     }

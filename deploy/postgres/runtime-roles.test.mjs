@@ -170,7 +170,7 @@ test('runtime roles enforce service boundaries on PostgreSQL', { skip: localClus
     });
     query("SELECT 1 AS present FROM scope_request_discussions WHERE id = 'missing' AND request_id = 'missing';", 'scope_media_api');
     query('SELECT * FROM scope_auth_identities;', 'scope_media_api', false);
-    query("INSERT INTO scope_metadata_locks(key) VALUES ('role-canary') ON CONFLICT DO NOTHING; SELECT * FROM scope_metadata_locks FOR SHARE;", 'scope_media_worker');
+    query("BEGIN; SELECT pg_advisory_xact_lock_shared(hashtextextended(current_schema() || ':repository:role-canary', 0)); COMMIT;", 'scope_media_worker');
     const restoredSchema = execFileSync(join(pgBin, 'pg_dump'), ['-h', dir, '-U', 'postgres', '-d', 'postgres', '--schema-only', '--no-owner', '--no-acl'], { encoding: 'utf8' });
     query(`DROP SCHEMA public CASCADE; CREATE SCHEMA public; ${restoredSchema}`, 'scope_migrator');
     query('SELECT * FROM public.scope_request_media_attachments;', 'scope_media_worker', false);

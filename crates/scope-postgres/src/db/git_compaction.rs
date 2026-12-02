@@ -1,8 +1,9 @@
 use super::{
-    GeneratedIdKind, JobStore, acquire_aggregate_lock, entities,
+    GeneratedIdKind, JobStore, entities,
     generated_ids::generate_id,
     git_segments::{load_main_pool_packs, register_git_pool_pack, retire_git_segment},
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, EntityTrait, FromQueryResult, Statement, TransactionTrait,
 };
@@ -352,7 +353,7 @@ impl JobStore {
         })?;
         let selected = plan.selected_packs();
         let tx = self.db.begin().await?;
-        acquire_aggregate_lock(&tx, "repository", repo_id).await?;
+        lock_repository(&tx, repo_id, RepositoryLock::MainWrite).await?;
         let current = load_main_pool_packs(&tx, repo_id).await?;
         let still_current = selected
             .iter()

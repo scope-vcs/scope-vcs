@@ -1,4 +1,5 @@
-use super::{acquire_aggregate_lock, entities, repository_access::load_repo_record};
+use super::{entities, repository_access::load_repo_record};
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::repository::collaboration::{
     CollaborationState, RepositoryCollaboration, RepositoryInvite, RepositoryMember,
@@ -13,7 +14,7 @@ pub(super) async fn lock_collaboration_state(
     tx: &DatabaseTransaction,
     repo_id: &str,
 ) -> Result<Option<CollaborationState>, PostgresError> {
-    acquire_aggregate_lock(tx, "repository", repo_id).await?;
+    lock_repository(tx, repo_id, RepositoryLock::Lifecycle).await?;
     load_collaboration_state(tx, repo_id).await
 }
 

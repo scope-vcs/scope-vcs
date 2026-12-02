@@ -1,4 +1,10 @@
-use crate::{db::AdminStore, error::PostgresError};
+use crate::{
+    db::{
+        AdminStore,
+        locks::{RepositoryLock, lock_repository},
+    },
+    error::PostgresError,
+};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait};
 
 impl AdminStore {
@@ -14,8 +20,13 @@ impl AdminStore {
         .await
     }
 
-    pub async fn lock_aggregates_for_tests(&self) -> Result<DatabaseTransaction, PostgresError> {
-        self.lock_tables_for_tests(&["scope_metadata_locks"]).await
+    pub async fn hold_repository_main_for_tests(
+        &self,
+        repo_id: &str,
+    ) -> Result<DatabaseTransaction, PostgresError> {
+        let tx = self.db.begin().await?;
+        lock_repository(&tx, repo_id, RepositoryLock::MainWrite).await?;
+        Ok(tx)
     }
 
     pub async fn lock_waiters_for_tests(&self) -> Result<i64, PostgresError> {
@@ -51,9 +62,8 @@ impl AdminStore {
                     DatabaseBackend::Postgres,
                     "SELECT EXISTS (
                         SELECT 1 FROM pg_locks
-                        WHERE NOT granted AND locktype = 'relation'
+                        WHERE NOT granted AND locktype = 'advisory'
                           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-                          AND relation = 'scope_metadata_locks'::regclass
                           AND $1 = ANY(pg_blocking_pids(pid))
                     ) AS waiting",
                     [blocker.into()],

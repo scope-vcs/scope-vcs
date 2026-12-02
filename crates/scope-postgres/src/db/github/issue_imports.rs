@@ -6,7 +6,6 @@ use super::super::{
     github::import_queue::GitHubImportQueue,
     github::read_queue::GitHubJobOutcome,
     integer_columns::{i32_to_u32, i64_to_u64, optional_i64_to_u64, u32_to_i32, u64_to_i64},
-    locks::acquire_shared_repository_lock,
     repository_access::repository_access,
     request_asks::next_ask_number,
     request_discussion_actors::save_github_accounts,
@@ -15,6 +14,7 @@ use super::super::{
         insert_request_event_row, insert_request_row, request_by_github_issue_number, request_by_id,
     },
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
     github::issue_import::{
@@ -211,7 +211,7 @@ impl RequestStore {
     ) -> Result<Option<GitHubIssueImportResult>, PostgresError> {
         let repo_id = command.repo_id.as_str();
         let tx = self.db.begin().await?;
-        acquire_shared_repository_lock(&tx, repo_id).await?;
+        lock_repository(&tx, repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "github-connection", repo_id).await?;
         acquire_aggregate_lock(&tx, "request-start", repo_id).await?;
         acquire_aggregate_lock(&tx, "request", &command.request_id).await?;

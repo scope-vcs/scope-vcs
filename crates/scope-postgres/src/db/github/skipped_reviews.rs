@@ -1,9 +1,10 @@
 use super::super::{
     RepositoryStore, RequestStore,
     integer_columns::{i64_to_u64, u64_to_i64},
-    locks::{acquire_aggregate_lock, acquire_shared_repository_lock},
+    locks::acquire_aggregate_lock,
     request_discussion_actors::save_github_accounts,
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::github::account::GitHubAccount;
 use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
@@ -47,7 +48,7 @@ impl RequestStore {
         now_unix: u64,
     ) -> Result<bool, PostgresError> {
         let tx = self.db.begin().await?;
-        acquire_shared_repository_lock(&tx, &review.repo_id).await?;
+        lock_repository(&tx, &review.repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "github-connection", &review.repo_id).await?;
         let live_link = tx
             .query_one_raw(Statement::from_sql_and_values(

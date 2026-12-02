@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::locks::{RepositoryLock, lock_repository};
 use sea_orm::TransactionTrait;
 use std::time::Duration;
 
@@ -37,7 +38,7 @@ async fn a_start_does_not_wait_for_a_revision_holding_the_repository() {
 async fn a_start_waits_for_an_exclusive_repository_mutation() {
     let store = postgres_store();
     let held = store.db.begin().await.unwrap();
-    super::super::super::acquire_aggregate_lock(&held, "repository", "owner/repo")
+    lock_repository(&held, "owner/repo", RepositoryLock::Lifecycle)
         .await
         .unwrap();
     let held_pid = super::super::super::locks::backend_pid(&held).await;
@@ -71,7 +72,7 @@ async fn a_start_that_waited_for_another_start_counts_its_draft() {
         .await
         .unwrap();
     let held = store.db.begin().await.unwrap();
-    super::super::super::locks::acquire_shared_repository_lock(&held, "owner/repo")
+    lock_repository(&held, "owner/repo", RepositoryLock::Work)
         .await
         .unwrap();
     super::super::super::acquire_aggregate_lock(&held, "request-start", "owner/repo")

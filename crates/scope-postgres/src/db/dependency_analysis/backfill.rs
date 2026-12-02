@@ -1,6 +1,7 @@
 use super::{
     database_u64, database_value, enqueue_dependency_analysis_target, validate_analyzer_version,
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{db::JobStore, error::PostgresError};
 use scope_domain::repository::RepositoryIncarnation;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
@@ -57,7 +58,7 @@ impl JobStore {
         for candidate in candidates {
             let repo_id = database_value::<String>(&candidate, "id")?;
             let tx = self.db.begin().await?;
-            super::acquire_aggregate_lock(&tx, "repository", &repo_id).await?;
+            lock_repository(&tx, &repo_id, RepositoryLock::MainWrite).await?;
             let current = tx
                 .query_one_raw(Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,

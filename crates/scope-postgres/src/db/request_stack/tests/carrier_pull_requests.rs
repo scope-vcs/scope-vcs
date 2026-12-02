@@ -106,14 +106,12 @@ async fn once_blocked_by<T>(
     waiting.await
 }
 
-async fn waiting_for_the_repository(store: &MetadataStore) {
+async fn waiting_behind_the_ending_pull_request(store: &MetadataStore) {
     let waiting = Statement::from_string(
         DatabaseBackend::Postgres,
-        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity waiter \
-         WHERE waiter.datname = current_database() \
-           AND waiter.application_name = 'scope-test-lock:repository' \
-           AND waiter.wait_event_type = 'Lock' \
-           AND waiter.query LIKE '%scope_metadata_locks%') AS waiting",
+        "SELECT count(*) >= 2 AS waiting FROM pg_locks \
+         WHERE NOT granted \
+           AND pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())",
     );
     while !store
         .db
@@ -398,7 +396,7 @@ async fn a_request_restacked_onto_a_parent_whose_pull_request_is_ending_is_carri
             tokio::select! {
                 biased;
                 restacked = &mut restack => restacked.unwrap(),
-                () = waiting_for_the_repository(&waiting_store) => restacking = Some(restack),
+                () = waiting_behind_the_ending_pull_request(&waiting_store) => restacking = Some(restack),
             }
         },
     )

@@ -83,6 +83,8 @@ mod m0126_cli_session_token_rotation;
 mod m0127_open_audience_request_indexes;
 #[expect(unreachable_pub)]
 mod m0128_projection_trees;
+#[expect(unreachable_pub)]
+mod m0129_merge_turn_leases;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -164,6 +166,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0126_cli_session_token_rotation::Migration),
         Box::new(m0127_open_audience_request_indexes::Migration),
         Box::new(m0128_projection_trees::Migration),
+        Box::new(m0129_merge_turn_leases::Migration),
     ]
 }
 

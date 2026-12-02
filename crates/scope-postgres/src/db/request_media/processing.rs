@@ -12,9 +12,9 @@ use super::{
         ensure_manifest_keys_reserved, insert_derivative, lock_lease_attachment, save_attachment,
     },
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{
     db::{
-        locks::acquire_shared_repository_lock,
         repo_change_notifications::POSTGRES_REPO_CHANGE_CHANNEL,
         request_access::{lock_request_repository, request_actor},
     },
@@ -100,7 +100,7 @@ impl MediaStore {
         let attachment_id = candidate.try_get::<String>("", "attachment_id")?;
         let repository_id = candidate.try_get::<String>("", "repository_id")?;
         let tx = self.db.begin().await?;
-        acquire_shared_repository_lock(&tx, &repository_id).await?;
+        lock_repository(&tx, &repository_id, RepositoryLock::Work).await?;
         let Some(job) = tx
             .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,

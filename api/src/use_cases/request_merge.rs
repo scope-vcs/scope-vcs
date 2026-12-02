@@ -223,27 +223,37 @@ pub(crate) async fn persist_prepared_merge_for_tests(
 ) -> Result<Request, ApiError> {
     let repository_id = prepared.repository_id.clone();
     let staged_pack = prepared.staged_pack;
+    let turn = state
+        .metadata
+        .repositories()
+        .acquire_merge_turn(&repository_id)
+        .await?
+        .ok_or_else(|| ApiError::conflict("repository changed while the merge was checked"))?;
     let mutation = state
         .metadata
         .requests()
-        .merge_request_content(MergeRequestContentCommand {
-            owner: owner.to_string(),
-            name: repo_name.to_string(),
-            request_id: request_id.to_string(),
-            actor_user_id: actor_user_id.to_string(),
-            expected_auto_merge: None,
-            merged_event_id: "event_request_merged_test".to_string(),
-            expected_git_frontier: prepared.expected_git_frontier,
-            expected_repo_change_version: prepared.expected_repo_change_version,
-            expected_request_head_oid: prepared.prepared_request_head_oid,
-            expected_merge_evidence: prepared.expected_merge_evidence,
-            stack_children: prepared.stack_children,
-            update: prepared.update.into_reviewed_update(),
-            landing_file_mutation: prepared.landing_file_mutation,
-            origin: prepared.origin,
-            now_unix: 10,
-        })
+        .merge_request_content(
+            &turn,
+            MergeRequestContentCommand {
+                owner: owner.to_string(),
+                name: repo_name.to_string(),
+                request_id: request_id.to_string(),
+                actor_user_id: actor_user_id.to_string(),
+                expected_auto_merge: None,
+                merged_event_id: "event_request_merged_test".to_string(),
+                expected_git_frontier: prepared.expected_git_frontier,
+                expected_repo_change_version: prepared.expected_repo_change_version,
+                expected_request_head_oid: prepared.prepared_request_head_oid,
+                expected_merge_evidence: prepared.expected_merge_evidence,
+                stack_children: prepared.stack_children,
+                update: prepared.update.into_reviewed_update(),
+                landing_file_mutation: prepared.landing_file_mutation,
+                origin: prepared.origin,
+                now_unix: 10,
+            },
+        )
         .await;
+    turn.release().await;
     match mutation {
         Ok(mutation) => {
             crate::use_cases::git_receive::best_effort_sync_cache(

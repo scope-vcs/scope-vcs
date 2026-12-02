@@ -5,7 +5,6 @@ use super::super::{
     integer_columns::{
         i32_to_u32, i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u64_to_i64,
     },
-    locks::acquire_shared_repository_lock,
     projection_read_models::repository_views,
     request_attention::reactivate_author_attention_for_github_activity,
     request_discussion_actors::{github_accounts_by_ids, save_github_accounts},
@@ -14,6 +13,7 @@ use super::super::{
     },
     request_rows::{request_by_id, save_request_row},
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
     github::account::GitHubAccount,
@@ -563,15 +563,15 @@ pub(in crate::db) async fn delete_review_imports<C: ConnectionTrait>(
     delete_skipped_reviews(conn, repo_id).await
 }
 
-async fn lock_importing_request<C: ConnectionTrait>(
-    conn: &C,
+async fn lock_importing_request(
+    conn: &sea_orm::DatabaseTransaction,
     request_id: &str,
     github_link_id: &str,
 ) -> Result<Option<(Request, Views)>, PostgresError> {
     let Some(observed) = request_by_id(conn, request_id).await? else {
         return Ok(None);
     };
-    acquire_shared_repository_lock(conn, &observed.repo_id).await?;
+    lock_repository(conn, &observed.repo_id, RepositoryLock::Work).await?;
     acquire_aggregate_lock(conn, "request", request_id).await?;
     let Some(request) = request_by_id(conn, request_id)
         .await?

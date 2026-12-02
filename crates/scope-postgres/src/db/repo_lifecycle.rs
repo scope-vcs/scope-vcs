@@ -14,6 +14,7 @@ use super::{
     request_media::tombstone_repository_attachments,
     request_rows::requests_by_repo_id,
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
     repo_actions::{create_repo as create_repo_command, delete_repo as delete_repo_command},
@@ -88,7 +89,7 @@ impl RepositoryStore {
         let repo_id = repo.record.id.clone();
         self.with_repo_storage_lock(&repo_id, move || async move {
             let claim_tx = self.db.begin().await.map_err(PostgresError::internal)?;
-            acquire_aggregate_lock(&claim_tx, "repository", &repo.record.id).await?;
+            lock_repository(&claim_tx, &repo.record.id, RepositoryLock::Lifecycle).await?;
             ensure_repository_absent(&claim_tx, &repo.record.id).await?;
             let cleanup_claim =
                 claim_pending_repo_storage_cleanup(&claim_tx, &repo.record.id, now_unix).await?;
@@ -100,7 +101,7 @@ impl RepositoryStore {
             }
 
             let tx = self.db.begin().await.map_err(PostgresError::internal)?;
-            acquire_aggregate_lock(&tx, "repository", &repo.record.id).await?;
+            lock_repository(&tx, &repo.record.id, RepositoryLock::Lifecycle).await?;
             ensure_repository_absent(&tx, &repo.record.id).await?;
             match cleanup_claim {
                 Some(claim) => {
@@ -134,7 +135,7 @@ impl RepositoryStore {
     ) -> Result<String, PostgresError> {
         let repo_id = repo_id(owner, name);
         let tx = self.db.begin().await?;
-        acquire_aggregate_lock(&tx, "repository", &repo_id).await?;
+        lock_repository(&tx, &repo_id, RepositoryLock::Lifecycle).await?;
         let repo = entities::repository::Entity::find_by_id(repo_id.clone())
             .one(&tx)
             .await?
@@ -222,10 +223,10 @@ where
     }
 }
 
-async fn lock_requests_for_repo_postgres<C>(conn: &C, repo_id: &str) -> Result<(), PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+async fn lock_requests_for_repo_postgres(
+    conn: &sea_orm::DatabaseTransaction,
+    repo_id: &str,
+) -> Result<(), PostgresError> {
     let mut request_ids = requests_by_repo_id(conn, repo_id)
         .await?
         .into_iter()
@@ -444,7 +445,7 @@ mod tests {
         .unwrap();
 
         let claim_tx = store.db.begin().await.unwrap();
-        acquire_aggregate_lock(&claim_tx, "repository", "owner/repo")
+        lock_repository(&claim_tx, "owner/repo", RepositoryLock::Lifecycle)
             .await
             .unwrap();
         let claim = claim_pending_repo_storage_cleanup(&claim_tx, "owner/repo", 1_700_000_000)
@@ -469,7 +470,7 @@ mod tests {
             .unwrap();
 
         let create_tx = store.db.begin().await.unwrap();
-        acquire_aggregate_lock(&create_tx, "repository", "owner/repo")
+        lock_repository(&create_tx, "owner/repo", RepositoryLock::Lifecycle)
             .await
             .unwrap();
         let error =

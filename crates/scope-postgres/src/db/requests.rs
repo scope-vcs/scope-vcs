@@ -14,6 +14,7 @@ use super::{
         request_events_by_request_id, request_list_page, requests_by_repo_id, save_request_row,
     },
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use sea_orm::{EntityTrait, QuerySelect, TransactionTrait};
 use {
     crate::error::PostgresError,
@@ -96,7 +97,7 @@ impl RequestStore {
         resolves: &[String],
     ) -> Result<StartRequestMutation, PostgresError> {
         let tx = self.db.begin().await?;
-        super::locks::acquire_shared_repository_lock(&tx, &input.repo_id).await?;
+        lock_repository(&tx, &input.repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "request-start", &input.repo_id).await?;
         let mut graph_ids = super::request_stack::ancestry(&tx, &input.base)
             .await?
@@ -276,7 +277,7 @@ impl RequestStore {
     ) -> Result<RequestRevisionMutation, PostgresError> {
         let expected_base_version = observed.base_version;
         let tx = self.db.begin().await.map_err(PostgresError::internal)?;
-        super::locks::acquire_shared_repository_lock(&tx, observed.repo_id).await?;
+        lock_repository(&tx, observed.repo_id, RepositoryLock::Work).await?;
         let request = request_by_id(&tx, &input.request_id)
             .await?
             .filter(|request| request.repo_id == observed.repo_id)

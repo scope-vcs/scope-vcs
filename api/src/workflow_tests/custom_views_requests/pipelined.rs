@@ -72,7 +72,10 @@ async fn an_agent_merge_prepared_on_an_uncommitted_owner_merge_lands_after_it() 
     );
     submit_request(router(state.clone()), &agent_request, &member_bearer()).await;
     let admin = state.metadata.admin();
-    let held = admin.lock_aggregates_for_tests().await.unwrap();
+    let held = admin
+        .hold_repository_main_for_tests(TEST_REPO_ID)
+        .await
+        .unwrap();
 
     let owner = commit_blocked_behind_held_lock(
         admin.wait_for_aggregate_lock_waiter_for_tests(&held),
