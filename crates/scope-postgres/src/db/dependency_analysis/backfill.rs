@@ -1,9 +1,13 @@
 use super::{
-    database_u64, database_value, enqueue_dependency_analysis_target, validate_analyzer_version,
+    database_u64, database_value, decode_json, dependency_version,
+    enqueue_dependency_analysis_target, validate_analyzer_version,
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{db::JobStore, error::PostgresError};
-use scope_domain::repository::RepositoryIncarnation;
+use scope_domain::{
+    dependency_analysis::ExtractorVersions, repo_config::RepoConfig,
+    repository::RepositoryIncarnation,
+};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 
 impl JobStore {
@@ -21,6 +25,7 @@ impl JobStore {
         let limit = i64::try_from(limit).map_err(|_| {
             PostgresError::internal_message("dependency backfill limit exceeds database bigint")
         })?;
+        let extractor_versions_key = ExtractorVersions::js_ts_default().canonical_key();
         let candidates = self
             .db
             .query_all_raw(Statement::from_sql_and_values(
@@ -38,6 +43,16 @@ impl JobStore {
                         ) IS DISTINCT FROM ROW(
                             repository.incarnation_id, repository.content_version,
                             head.head_oid, $1
+                        ) OR NOT EXISTS (
+                            SELECT 1 FROM scope_dependency_graphs graph
+                            WHERE graph.repo_id = repository.id
+                              AND graph.view_id = jsonb_path_query_first(
+                                  repository.repo_config, '$.views[*] ? (@.includes == "all").id'
+                              ) #>> '{}'
+                              AND graph.extractor_versions_key = $3
+                              AND graph.incarnation_id = repository.incarnation_id
+                              AND graph.repo_version = repository.content_version
+                              AND graph.head_oid = head.head_oid
                         )
                     ) AND (
                         job.repo_id IS NULL OR ROW(
@@ -51,7 +66,11 @@ impl JobStore {
                     ORDER BY repository.id
                     LIMIT $2
                 "#,
-                [analyzer_version.into(), limit.into()],
+                [
+                    analyzer_version.into(),
+                    limit.into(),
+                    extractor_versions_key.clone().into(),
+                ],
             ))
             .await?;
         let mut enqueued = 0_u64;
@@ -64,7 +83,7 @@ impl JobStore {
                     DatabaseBackend::Postgres,
                     r#"
                         SELECT repository.incarnation_id, repository.content_version,
-                            head.head_oid,
+                            repository.repo_config, head.head_oid,
                             COALESCE(ROW(
                                 report.incarnation_id, report.repo_version,
                                 report.head_oid, report.analyzer_version
@@ -92,9 +111,7 @@ impl JobStore {
                 tx.commit().await?;
                 continue;
             };
-            if database_value::<bool>(&current, "report_current")?
-                || database_value::<bool>(&current, "job_current")?
-            {
+            if database_value::<bool>(&current, "job_current")? {
                 tx.commit().await?;
                 continue;
             }
@@ -103,11 +120,28 @@ impl JobStore {
                 database_value::<String>(&current, "incarnation_id")?,
             )
             .map_err(PostgresError::internal)?;
+            let content_version =
+                database_u64(&current, "content_version", "repository content version")?;
+            let head_oid = database_value::<String>(&current, "head_oid")?;
+            if database_value::<bool>(&current, "report_current")?
+                && current_graph_exists(
+                    &tx,
+                    &incarnation,
+                    &decode_json::<RepoConfig>(database_value(&current, "repo_config")?)?,
+                    content_version,
+                    &head_oid,
+                    &extractor_versions_key,
+                )
+                .await?
+            {
+                tx.commit().await?;
+                continue;
+            }
             enqueue_dependency_analysis_target(
                 &tx,
                 &incarnation,
-                database_u64(&current, "content_version", "repository content version")?,
-                &database_value::<String>(&current, "head_oid")?,
+                content_version,
+                &head_oid,
                 analyzer_version,
                 now_unix,
             )
@@ -117,4 +151,31 @@ impl JobStore {
         }
         Ok(enqueued)
     }
+}
+
+async fn current_graph_exists<C: ConnectionTrait>(
+    conn: &C,
+    incarnation: &RepositoryIncarnation,
+    config: &RepoConfig,
+    content_version: u64,
+    head_oid: &str,
+    extractor_versions_key: &str,
+) -> Result<bool, PostgresError> {
+    Ok(conn
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT 1 AS present FROM scope_dependency_graphs
+             WHERE repo_id = $1 AND view_id = $2 AND extractor_versions_key = $3
+               AND incarnation_id = $4 AND repo_version = $5 AND head_oid = $6",
+            [
+                incarnation.repository_id().into(),
+                config.views().full().as_str().into(),
+                extractor_versions_key.into(),
+                incarnation.incarnation_id().into(),
+                dependency_version(content_version)?.into(),
+                head_oid.into(),
+            ],
+        ))
+        .await?
+        .is_some())
 }

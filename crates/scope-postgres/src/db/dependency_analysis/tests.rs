@@ -703,3 +703,45 @@ async fn reused_completion_restores_a_missing_graph_at_the_current_version() {
         Some(expected_graph(&"a".repeat(40)))
     );
 }
+
+#[tokio::test]
+async fn backfill_rebuilds_a_missing_graph_behind_a_current_report() {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+
+    let store = seeded_store().await;
+    let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    store
+        .jobs()
+        .complete_dependency_analysis_claim(&first, output(), NOW + 1)
+        .await
+        .unwrap();
+    store
+        .db
+        .execute_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "DELETE FROM scope_dependency_graphs",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_report(&store).await.status,
+        DependencyCheckStatus::Ready
+    );
+    let jobs = store.jobs();
+    let backfill =
+        || jobs.enqueue_dependency_analysis_backfill(DEPENDENCY_ANALYZER_VERSION, NOW + 2, 10);
+    assert_eq!(backfill().await.unwrap(), 1);
+
+    let reused = claim_job(&store, "worker-b", NOW + 2, 30).await.unwrap();
+    assert!(reused.reusable_analysis.is_some());
+    store
+        .jobs()
+        .complete_reused_dependency_analysis_claim(&reused, NOW + 3)
+        .await
+        .unwrap();
+
+    let state = graph_state(&store, "dependency-owner-id").await.unwrap();
+    assert_eq!(state.status, DependencyCheckStatus::Ready);
+    assert_eq!(graph_heads(&store).await, vec!["a".repeat(40)]);
+    assert_eq!(backfill().await.unwrap(), 0);
+}
