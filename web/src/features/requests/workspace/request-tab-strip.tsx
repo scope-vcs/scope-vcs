@@ -1,7 +1,7 @@
 import type { RepoParams } from '@/api/types'
 import { TabOverflowMenu, useStripOverflow } from '@/components/workspace-tab-strip'
 import { isTypingTarget } from '@/lib/keyboard-target'
-import { useRouter } from '@tanstack/react-router'
+import { useParams, useRouter } from '@tanstack/react-router'
 import { X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { RequestStateMark } from '../detail/request-state-mark'
@@ -14,10 +14,15 @@ import {
 import { useRequestTabStore, useRequestTabs } from './request-tab-store'
 import './request-tab-strip.css'
 
+export function RequestTabStripPlaceholder() {
+  return <div aria-hidden="true" className="request-tab-strip" />
+}
+
 export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: string | null }) {
   const router = useRouter()
+  const selectedId = useParams({ strict: false, select: (value) => value.requestId })
   const store = useRequestTabStore(scope)
-  const { activeId, tabs } = useRequestTabs(scope)
+  const { activeId, tabs, unavailableIds } = useRequestTabs(scope)
   const tabListRef = useRef<HTMLDivElement>(null)
   const tabRefs = useMemo(() => new Map<string, HTMLButtonElement>(), [])
   const hiddenTabs = useStripOverflow({ activeId, tabListRef, tabRefs, tabs })
@@ -49,7 +54,10 @@ export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: 
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [open, tabs])
 
-  if (!store || tabs.length === 0) return null
+  if (tabs.length === 0) {
+    return selectedId && !unavailableIds.has(selectedId) ? <RequestTabStripPlaceholder /> : null
+  }
+  if (!store) return null
   const activeTab = tabs.find((tab) => tab.id === activeId) ?? null
 
   function close(id: string) {

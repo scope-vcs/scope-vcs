@@ -5,6 +5,7 @@
   top: 0;
   z-index: 5;
   display: flex;
+  min-height: calc(var(--request-tab-height) + 6px);
   align-items: flex-end;
   gap: 6px;
   min-width: 0;

@@ -6,6 +6,7 @@ import {
   readRequestWorkspaceCollapsed,
   saveRequestWorkspaceCollapsed,
 } from './request-workspace-collapse'
+import { RequestTabStripPlaceholder } from './request-tab-strip'
 import { RequestWorkspaceShell } from './request-workspace-shell'
 import { RequestWorkspaceSidebar } from './request-workspace-sidebar'
 
@@ -50,7 +51,7 @@ export function RequestsPagePending({ children }: { children?: ReactNode }) {
             skeleton
           />
         }
-        tabStrip={null}
+        tabStrip={selectedId ? <RequestTabStripPlaceholder /> : null}
       >
         {children}
       </RequestWorkspaceShell>

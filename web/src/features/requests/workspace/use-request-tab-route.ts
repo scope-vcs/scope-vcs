@@ -1,4 +1,4 @@
-import { useLocation, useRouter } from '@tanstack/react-router'
+import { useRouter, useRouterState } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { requestTabIdFromPath } from './request-tab-model'
 import {
@@ -10,7 +10,9 @@ import {
 
 export function useRequestTabRoute(scope: string | null, requestsPath: string) {
   const router = useRouter()
-  const { hash, pathname, search } = useLocation()
+  const { hash, pathname, search } = useRouterState({
+    select: (state) => state.resolvedLocation ?? state.location,
+  })
   const store = useRequestTabStore(scope)
   const { activeId, tabs } = useRequestTabs(scope)
   const launches = useRequestTabLaunches()
