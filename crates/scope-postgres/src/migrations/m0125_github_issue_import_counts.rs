@@ -23,11 +23,21 @@ impl MigrationTrait for Migration {
 
                 UPDATE scope_github_issue_imports import
                    SET skipped_count = jsonb_array_length(import.skipped_issues),
-                       first_ask_number = COALESCE((
-                           SELECT max(request.ask_number)
-                             FROM scope_requests request
-                            WHERE request.repo_id = import.repo_id
-                       ), 0) + 1;
+                       first_ask_number = COALESCE(
+                           (
+                               SELECT min(request.ask_number)
+                                 FROM scope_requests request
+                                WHERE request.repo_id = import.repo_id
+                                  AND request.github_issue_number IS NOT NULL
+                                  AND request.created_at_unix >= import.queued_at_unix
+                           ),
+                           (
+                               SELECT max(request.ask_number) + 1
+                                 FROM scope_requests request
+                                WHERE request.repo_id = import.repo_id
+                           ),
+                           1
+                       );
 
                 ALTER TABLE scope_github_issue_imports
                     ALTER COLUMN skipped_count SET NOT NULL,
