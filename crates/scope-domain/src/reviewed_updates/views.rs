@@ -16,12 +16,19 @@ pub(super) fn views_transition(
     if visibility_shape(before) == visibility_shape(after) {
         return Ok(None);
     }
+    after.validate_acyclic()?;
     for removed in before
         .iter()
         .map(|definition| &definition.id)
         .filter(|id| after.get(id).is_none())
     {
         ensure_view_removable(repo, next, before, removed, open_requests_by_view)?;
+    }
+    if before.full() != after.full() {
+        return Err(DomainError::conflict(format!(
+            "view {} must remain the full view",
+            before.display_name(before.full())
+        )));
     }
     Ok(Some(ViewsTransition {
         before: before.clone(),

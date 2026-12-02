@@ -215,18 +215,10 @@ pub(super) async fn insert_request_row<C>(
 where
     C: ConnectionTrait,
 {
-    entities::request::Model::from_domain(request)?
+    entities::request::Model::from_domain(request, views)?
         .into_active_model()
         .insert(conn)
         .await?;
-    if views.is_anyone(&request.view) {
-        conn.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "UPDATE scope_requests SET is_open_audience = TRUE WHERE id = $1",
-            [request.id.clone().into()],
-        ))
-        .await?;
-    }
     Ok(())
 }
 
@@ -275,7 +267,7 @@ pub(super) async fn save_request_row<C>(conn: &C, request: &Request) -> Result<(
 where
     C: ConnectionTrait,
 {
-    let row = entities::request::Model::from_domain(request)?;
+    let row = entities::request::Model::saved_columns(request)?;
     let result = entities::request::Entity::update_many()
         .filter(entities::request::Column::Id.eq(row.id))
         .col_expr(entities::request::Column::Name, Expr::value(row.name))

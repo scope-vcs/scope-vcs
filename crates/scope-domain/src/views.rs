@@ -227,11 +227,6 @@ impl Views {
                 }
             }
         }
-        if let Some(cycle) = include_cycle(&definitions) {
-            return Err(DomainError::invalid_input(format!(
-                "view {cycle} includes itself"
-            )));
-        }
         let (mut ordered, custom): (Vec<_>, Vec<_>) =
             definitions.into_iter().partition(|definition| {
                 definition.includes == ViewIncludes::All
@@ -240,6 +235,15 @@ impl Views {
         ordered.sort_by_key(|definition| definition.readers != ViewReaders::Anyone);
         ordered.extend(custom);
         Ok(Self::indexed(ordered))
+    }
+
+    pub fn validate_acyclic(&self) -> Result<(), DomainError> {
+        match include_cycle(&self.definitions) {
+            Some(cycle) => Err(DomainError::invalid_input(format!(
+                "view {cycle} includes itself"
+            ))),
+            None => Ok(()),
+        }
     }
 
     fn indexed(definitions: Vec<ViewDefinition>) -> Self {

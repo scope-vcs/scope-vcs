@@ -1,6 +1,6 @@
 use super::{
     error::{ReviewedUpdateError, ReviewedUpdateResult},
-    history_rewrite::{HistoryRewriteInput, apply_history_rewrites, redacted_label},
+    history_rewrite::{HistoryRewriteInput, apply_history_rewrites},
     policy::{policy_from_config_for_tree, policy_matches_config},
     views::views_transition,
 };
@@ -179,13 +179,10 @@ pub fn apply_reviewed_update_to_repo(
         },
     );
     for change in &mut file_changes {
-        if change.new_content.is_none() && history_rewrite.redacted_paths.contains(&change.path) {
-            change.label = redacted_label(
-                update.config.views(),
-                &history_rewrites,
-                &change.path,
-                &change.label,
-            );
+        if change.new_content.is_none()
+            && let Some(label) = history_rewrite.history_labels.get(&change.path)
+        {
+            change.label = label.clone();
         }
     }
     let mut visibility_changes = history_rewrite.visibility_changes;
@@ -205,11 +202,11 @@ pub fn apply_reviewed_update_to_repo(
         if !old_tree.contains_key(path) && update.config.views().narrows(&new_label, &old_label) {
             continue;
         }
-        let old_label = if history_rewrite.redacted_paths.contains(path) {
-            redacted_label(update.config.views(), &history_rewrites, path, &old_label)
-        } else {
-            old_label
-        };
+        let old_label = history_rewrite
+            .history_labels
+            .get(path)
+            .cloned()
+            .unwrap_or(old_label);
         if old_label == new_label {
             continue;
         }

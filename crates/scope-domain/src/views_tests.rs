@@ -108,9 +108,19 @@ fn custom_views_validate_ids_names_includes_and_readers() {
             full.readers = ViewReaders::Anyone;
             vec![full]
         }),
+    ];
+    for (reason, definitions) in rejected {
+        assert!(Views::new(definitions).is_err(), "{reason}");
+    }
+}
+
+#[test]
+fn legacy_include_cycles_load_but_fail_the_acyclic_check() {
+    for (reason, definitions, members) in [
         (
             "includes itself",
             with(vec![custom("agent", "Agent", &["agent"])]),
+            &["agent"][..],
         ),
         (
             "include cycle",
@@ -119,11 +129,30 @@ fn custom_views_validate_ids_names_includes_and_readers() {
                 custom("review", "Review", &["ops"]),
                 custom("ops", "Ops", &["agent", "public"]),
             ]),
+            &["agent", "ops", "public", "review"][..],
         ),
-    ];
-    for (reason, definitions) in rejected {
-        assert!(Views::new(definitions).is_err(), "{reason}");
+    ] {
+        let views =
+            serde_json::from_value::<Views>(serde_json::to_value(&definitions).unwrap()).unwrap();
+        assert!(
+            views
+                .validate_acyclic()
+                .unwrap_err()
+                .message
+                .ends_with("includes itself"),
+            "{reason}"
+        );
+        assert_eq!(
+            views
+                .labels(&id("agent"))
+                .iter()
+                .map(ViewId::as_str)
+                .collect::<Vec<_>>(),
+            members,
+            "{reason}"
+        );
     }
+    assert!(Views::builtin().validate_acyclic().is_ok());
 }
 
 #[test]

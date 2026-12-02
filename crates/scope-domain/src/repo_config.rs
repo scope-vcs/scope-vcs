@@ -51,8 +51,8 @@ impl RepoConfig {
             digest.update([0]);
         }
         digest.update([1]);
-        for rewrite in &self.history.rewrites {
-            if rewrite.action.hides_history_from(&self.views, view) {
+        if !self.views.is_full(view) {
+            for rewrite in &self.history.rewrites {
                 let HistoryRewriteAction::RedactHistory { to } = &rewrite.action;
                 digest.update(rewrite.path.as_str());
                 digest.update([0]);
@@ -89,7 +89,9 @@ impl RepoConfig {
         if self.version != REPO_CONFIG_VERSION {
             return Err(RepoConfigError::InvalidVersion);
         }
-        Views::new(self.views.iter().cloned().collect()).map_err(RepoConfigError::InvalidViews)?;
+        self.views
+            .validate_acyclic()
+            .map_err(RepoConfigError::InvalidViews)?;
         if self.views.get(&self.files.default).is_none() {
             return Err(RepoConfigError::UnknownView(self.files.default.clone()));
         }
@@ -277,20 +279,27 @@ pub enum HistoryRewriteAction {
 }
 
 impl HistoryRewriteAction {
-    pub fn redacted_label(&self, views: &Views, label: &ViewId) -> ViewId {
+    pub fn redacted_label(&self, historical: &Views, current: &Views, label: &ViewId) -> ViewId {
         let Self::RedactHistory { to } = self;
-        if views.exposed_views_mask(label, to) == 0 {
+        let readers = |target: &ViewId| {
+            historical
+                .iter()
+                .map(|definition| &definition.id)
+                .filter(|view| historical.may_read(view, target))
+                .collect::<Vec<_>>()
+        };
+        let permitted = |view: &ViewId| current.may_read(view, to);
+        if readers(label).into_iter().all(permitted) {
             label.clone()
+        } else if historical.get(to).is_some()
+            && readers(to)
+                .into_iter()
+                .all(|view| historical.may_read(view, label) && permitted(view))
+        {
+            to.clone()
         } else {
-            views.narrow_view(label, to)
+            historical.full().clone()
         }
-    }
-
-    pub fn hides_history_from(&self, views: &Views, view: &ViewId) -> bool {
-        views
-            .readable_by(Some(view))
-            .into_iter()
-            .any(|label| !views.may_read(view, &self.redacted_label(views, label)))
     }
 }
 

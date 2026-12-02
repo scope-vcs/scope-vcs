@@ -360,28 +360,85 @@ fn history_rewrites_are_accepted_for_supported_actions() {
 }
 
 #[test]
-fn object_generations_change_only_for_views_whose_history_changes() {
-    let base = RepoConfig::with_default_view(ViewId::private());
-    let generations = |config: &RepoConfig| {
-        [ViewId::public(), ViewId::private()].map(|view| config.object_generation_for_view(&view))
+fn object_generations_advance_for_every_non_full_view_on_any_history_rewrite() {
+    let agent = ViewId::parse("agent").unwrap();
+    let ops = ViewId::parse("ops").unwrap();
+    let views_with = |custom: &[(&ViewId, &str, &[ViewId])]| {
+        let mut definitions = Vec::<crate::views::ViewDefinition>::from(Views::builtin());
+        definitions.extend(custom.iter().map(|(id, name, includes)| {
+            crate::views::ViewDefinition {
+                id: (*id).clone(),
+                name: name.to_string(),
+                includes: crate::views::ViewIncludes::Some(includes.iter().cloned().collect()),
+                readers: crate::views::ViewReaders::Assigned,
+            }
+        }));
+        Views::new(definitions).unwrap()
     };
-    let [public, private] = generations(&base);
+    let mut base = RepoConfig::with_default_view(ViewId::private());
+    base.views = views_with(&[(&agent, "Agent", &[ViewId::public()])]);
+    let generations = |config: &RepoConfig| {
+        [ViewId::public(), agent.clone(), ViewId::private()]
+            .map(|view| config.object_generation_for_view(&view))
+    };
+    let [public, agent_generation, private] = generations(&base);
     assert_ne!(public, private);
+    assert_ne!(public, agent_generation);
 
     let mut renamed = base.clone();
-    let mut definitions = Vec::<crate::views::ViewDefinition>::from(Views::builtin());
-    definitions[0].name = "Everyone".into();
-    renamed.views = Views::new(definitions).unwrap();
-    assert_eq!(generations(&renamed), [public.clone(), private.clone()]);
+    renamed.views = views_with(&[(&agent, "Agents", &[ViewId::public()])]);
+    assert_eq!(
+        generations(&renamed),
+        [public.clone(), agent_generation.clone(), private.clone()]
+    );
+
+    let mut unrelated = base.clone();
+    unrelated.views = views_with(&[(&agent, "Agent", &[ViewId::public()]), (&ops, "Ops", &[])]);
+    assert_eq!(
+        generations(&unrelated)[..2],
+        [public.clone(), agent_generation.clone()]
+    );
 
     let mut redacted = base;
     redacted.history.rewrites.push(HistoryRewriteRequest {
         path: "/secret.md".into(),
         action: HistoryRewriteAction::RedactHistory {
-            to: ViewId::private(),
+            to: ViewId::public(),
         },
     });
-    let [redacted_public, redacted_private] = generations(&redacted);
+    let [redacted_public, redacted_agent, redacted_private] = generations(&redacted);
     assert_ne!(redacted_public, public);
+    assert_ne!(redacted_agent, agent_generation);
     assert_eq!(redacted_private, private);
+}
+
+#[test]
+fn include_cycles_are_rejected_in_new_configs() {
+    let cyclic = |includes: serde_json::Value| {
+        serde_json::json!({
+            "kind": "scope.repo-config",
+            "version": 4,
+            "views": [
+                {"id":"public","name":"Public","includes":[],"readers":"anyone"},
+                {"id":"private","name":"Private","includes":"all","readers":"assigned"},
+                {"id":"agent","name":"Agent","includes":includes,"readers":"assigned"},
+                {"id":"review","name":"Review","includes":["agent"],"readers":"assigned"}
+            ],
+            "files": {"default": "private", "rules": []}
+        })
+    };
+
+    let json = serde_json::to_vec(&cyclic(serde_json::json!(["review"]))).unwrap();
+    assert!(matches!(
+        RepoConfig::parse_json(&json),
+        Err(RepoConfigError::InvalidViews(error)) if error.message == "view agent includes itself"
+    ));
+    let legacy: RepoConfig = serde_json::from_slice(&json).unwrap();
+    assert!(matches!(
+        legacy.validate(),
+        Err(RepoConfigError::InvalidViews(_))
+    ));
+
+    let acyclic = serde_json::to_vec(&cyclic(serde_json::json!(["public"]))).unwrap();
+    assert!(RepoConfig::parse_json(&acyclic).is_ok());
 }

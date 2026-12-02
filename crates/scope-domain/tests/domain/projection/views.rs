@@ -547,3 +547,60 @@ fn a_file_hidden_from_a_custom_view_stays_hidden_after_a_history_redaction() {
 
     assert_eq!(agent_paths(&repo), ["/README.md"]);
 }
+
+#[test]
+fn the_full_view_cannot_hand_its_role_to_another_view() {
+    let mut repo = repo_with_files();
+    let demoted = Views::new(vec![
+        ViewDefinition {
+            id: crate::support::public(),
+            name: "Public".into(),
+            includes: ViewIncludes::Some(Default::default()),
+            readers: ViewReaders::Assigned,
+        },
+        ViewDefinition {
+            id: crate::support::private(),
+            name: "Private".into(),
+            includes: ViewIncludes::Some(Default::default()),
+            readers: ViewReaders::Anyone,
+        },
+        ViewDefinition {
+            id: view_id("root"),
+            name: "Root".into(),
+            includes: ViewIncludes::All,
+            readers: ViewReaders::Assigned,
+        },
+    ])
+    .unwrap();
+
+    assert_eq!(
+        refusal(update(
+            &mut repo,
+            config_with(demoted, &[("/README.md", "public")])
+        )),
+        "view Private must remain the full view"
+    );
+    assert_eq!(repo.repo_config.views(), &Views::builtin());
+    assert!(repo.visibility_change_sets.is_empty());
+}
+
+#[test]
+fn a_views_update_cannot_introduce_an_include_cycle() {
+    let mut repo = repo_with_files();
+    let cyclic = views_with(&[
+        ("agent", "Agent", &["review"]),
+        ("review", "Review", &["agent"]),
+    ]);
+    let mut config = RepoConfig::with_default_view(crate::support::private());
+    config.views = cyclic;
+    config.files.rules = vec![RepoConfigFileRule {
+        path: "/README.md".to_string(),
+        view: crate::support::public(),
+    }];
+
+    assert!(matches!(
+        update(&mut repo, config),
+        Err(ReviewedUpdateError::Domain(error)) if error.message == "view agent includes itself"
+    ));
+    assert_eq!(repo.repo_config.views(), &Views::builtin());
+}

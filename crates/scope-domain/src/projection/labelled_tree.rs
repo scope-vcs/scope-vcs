@@ -70,31 +70,47 @@ pub(super) enum FoldStep<'a> {
     Set(&'a VisibilityChangeSet),
 }
 
-pub(super) fn fold_steps<'a>(
-    graph: &'a SourceGraph,
-    sets: &'a [VisibilityChangeSet],
-) -> Vec<FoldStep<'a>> {
+#[derive(Clone, Copy)]
+pub(crate) enum FoldIndex {
+    Commit(usize),
+    Set(usize),
+}
+
+pub(crate) fn fold_order(graph: &SourceGraph, sets: &[VisibilityChangeSet]) -> Vec<FoldIndex> {
     let mut sets_after_commit = graph
         .commits
         .iter()
         .map(|commit| (commit.id.as_str(), Vec::new()))
         .collect::<HashMap<_, _>>();
-    let mut steps = Vec::with_capacity(graph.commits.len() + sets.len());
-    for set in sets {
+    let mut order = Vec::with_capacity(graph.commits.len() + sets.len());
+    for (index, set) in sets.iter().enumerate() {
         match set
             .anchor_commit_id
             .as_deref()
             .and_then(|anchor| sets_after_commit.get_mut(anchor))
         {
-            Some(anchored) => anchored.push(set),
-            None => steps.push(FoldStep::Set(set)),
+            Some(anchored) => anchored.push(index),
+            None => order.push(FoldIndex::Set(index)),
         }
     }
-    for commit in &graph.commits {
-        steps.push(FoldStep::Commit(commit));
+    for (index, commit) in graph.commits.iter().enumerate() {
+        order.push(FoldIndex::Commit(index));
         if let Some(anchored) = sets_after_commit.remove(commit.id.as_str()) {
-            steps.extend(anchored.into_iter().map(FoldStep::Set));
+            order.extend(anchored.into_iter().map(FoldIndex::Set));
         }
     }
-    steps
+    order
+}
+
+pub(super) fn fold_steps<'a>(
+    graph: &'a SourceGraph,
+    sets: &'a [VisibilityChangeSet],
+) -> Vec<FoldStep<'a>> {
+    fold_order(graph, sets)
+        .into_iter()
+        .map(|index| match index {
+            FoldIndex::Commit(index) => FoldStep::Commit(&graph.commits[index]),
+            FoldIndex::Set(index) => FoldStep::Set(&sets[index]),
+        })
+        .collect()
 }

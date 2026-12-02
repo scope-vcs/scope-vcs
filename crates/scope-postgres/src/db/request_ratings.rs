@@ -354,7 +354,7 @@ mod tests {
                 stored.author_user_id = Some("user_guest".to_string());
             }),
         ] {
-            entities::request::Model::from_domain(&request)
+            entities::request::Model::from_domain(&request, &Views::builtin())
                 .unwrap()
                 .into_active_model()
                 .insert(requests.db.as_ref())

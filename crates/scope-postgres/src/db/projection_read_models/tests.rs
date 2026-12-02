@@ -480,3 +480,65 @@ async fn unassigned_views_build_on_first_read_and_removed_views_lose_their_rows(
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn every_view_reads_the_repository_rules_whatever_their_label() {
+    let (store, mut repo) = store_and_repo("agent");
+    repo.repo_config.views = views_with(&[("agent", &["public"])]);
+    record(
+        &mut repo,
+        vec![commit(
+            "c0",
+            &[
+                ("/.scope/RULES.md", "private", None, 1),
+                ("/.scope/config.json", "private", None, 2),
+                ("/README.md", "public", None, 3),
+                ("/notes.md", "private", None, 4),
+            ],
+        )],
+        Vec::new(),
+    );
+    store
+        .repositories()
+        .replace_repository_for_tests(repo.clone())
+        .await
+        .unwrap();
+    fold(&store, &repo).await;
+    store
+        .repositories()
+        .ensure_live_projection_read_models(&repo.incarnation(), &view("agent"))
+        .await
+        .unwrap();
+
+    for (id, expected) in [
+        ("public", &["/.scope/RULES.md", "/README.md"][..]),
+        ("agent", &["/.scope/RULES.md", "/README.md"][..]),
+        (
+            "private",
+            &[
+                "/.scope/RULES.md",
+                "/.scope/config.json",
+                "/README.md",
+                "/notes.md",
+            ][..],
+        ),
+    ] {
+        let files = load_live_projection_files_for_view(
+            store.db.as_ref(),
+            &repo.record.id,
+            repo.record.content_version,
+            &view(id),
+        )
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("{id} read model should match its rows"));
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected.iter().copied().collect(),
+            "{id}"
+        );
+    }
+}

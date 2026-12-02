@@ -125,11 +125,7 @@ fn discard_outdated_worktree_scope_repo_config(paths: &RepoStatePaths) -> anyhow
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error).context("read Scope repo config"),
     };
-    let outdated = serde_json::from_slice::<serde_json::Value>(&bytes).is_ok_and(|json| {
-        json.get("kind").and_then(serde_json::Value::as_str) == Some(REPO_CONFIG_KIND)
-            && json.get("version").and_then(serde_json::Value::as_u64) != Some(REPO_CONFIG_VERSION)
-    });
-    if !outdated {
+    if outdated_repo_config(&bytes).is_none() {
         return Ok(());
     }
     for path in [&paths.config, &paths.state] {
@@ -144,6 +140,16 @@ fn discard_outdated_worktree_scope_repo_config(paths: &RepoStatePaths) -> anyhow
         paths.config.display()
     );
     Ok(())
+}
+
+fn outdated_repo_config(bytes: &[u8]) -> Option<serde_json::Value> {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .filter(|json| {
+            json.get("kind").and_then(serde_json::Value::as_str) == Some(REPO_CONFIG_KIND)
+                && json.get("version").and_then(serde_json::Value::as_u64)
+                    != Some(REPO_CONFIG_VERSION)
+        })
 }
 
 pub fn is_linked_worktree(git_root: &Path) -> anyhow::Result<bool> {
@@ -231,11 +237,23 @@ pub fn default_scope_repo_config() -> RepoConfig {
 
 pub fn worktree_views(git_root: &Path) -> anyhow::Result<Views> {
     let paths = repo_state_paths(git_root)?;
-    discard_outdated_worktree_scope_repo_config(&paths)?;
-    if !paths.config.exists() {
-        return Ok(default_scope_repo_config().views);
+    let bytes = match fs::read(&paths.config) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(default_scope_repo_config().views);
+        }
+        Err(error) => return Err(error).context("read Scope repo config"),
+    };
+    if let Some(mut outdated) = outdated_repo_config(&bytes) {
+        return Ok(outdated
+            .get_mut("views")
+            .map(serde_json::Value::take)
+            .and_then(|views| serde_json::from_value(views).ok())
+            .unwrap_or_else(|| default_scope_repo_config().views));
     }
-    Ok(read_repo_config(&paths.config)?.views)
+    Ok(RepoConfig::parse_json(&bytes)
+        .context("parse Scope repo config")?
+        .views)
 }
 
 pub fn write_worktree_scope_repo_config(
