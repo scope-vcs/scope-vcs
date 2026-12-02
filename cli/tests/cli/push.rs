@@ -10,7 +10,10 @@ use std::fs;
 use std::{
     fs::File,
     io::Read,
-    os::fd::FromRawFd,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::process::CommandExt,
+    },
     process::{Child, Command, ExitStatus},
     sync::{
         Arc,
@@ -239,13 +242,19 @@ fn interrupt(child: &Child) {
 }
 
 #[cfg(unix)]
+struct TestTerminal {
+    output: File,
+    _controlling: File,
+}
+
+#[cfg(unix)]
 #[expect(unsafe_code)]
-fn spawn_in_terminal(mut command: Command) -> (File, Child) {
+fn open_terminal(columns: u16) -> (File, File) {
     let mut master_fd = 0;
     let mut slave_fd = 0;
     let terminal_size = libc::winsize {
         ws_row: 24,
-        ws_col: 80,
+        ws_col: columns,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
@@ -261,14 +270,35 @@ fn spawn_in_terminal(mut command: Command) -> (File, Child) {
         },
         0
     );
-    let terminal_output = unsafe { File::from_raw_fd(master_fd) };
-    let terminal = unsafe { File::from_raw_fd(slave_fd) };
+    unsafe { (File::from_raw_fd(master_fd), File::from_raw_fd(slave_fd)) }
+}
+
+#[cfg(unix)]
+#[expect(unsafe_code)]
+fn spawn_in_terminal(mut command: Command) -> (TestTerminal, Child) {
+    let (output, terminal) = open_terminal(80);
+    let (controlling, controlling_terminal) = open_terminal(1);
+    let controlling_fd = controlling_terminal.as_raw_fd();
     command
         .stdin(terminal.try_clone().unwrap())
         .stdout(terminal.try_clone().unwrap())
         .stderr(terminal);
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 || libc::ioctl(controlling_fd, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let child = command.spawn().unwrap();
-    (terminal_output, child)
+    (
+        TestTerminal {
+            output,
+            _controlling: controlling,
+        },
+        child,
+    )
 }
 
 #[cfg(unix)]
@@ -285,7 +315,8 @@ fn wait_for_exit(child: &mut Child, within: Duration, stuck: &str) -> ExitStatus
 }
 
 #[cfg(unix)]
-fn read_terminal(mut terminal_output: File) -> Vec<u8> {
+fn read_terminal(terminal: TestTerminal) -> Vec<u8> {
+    let mut terminal_output = terminal.output;
     let mut transcript = Vec::new();
     let mut buffer = [0_u8; 4096];
     loop {

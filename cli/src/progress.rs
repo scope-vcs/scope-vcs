@@ -277,15 +277,31 @@ fn install_ctrl_c_handler() -> anyhow::Result<()> {
 
 fn render_status(stage: &str, frame: usize, elapsed: Duration) {
     const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-    let width = crossterm::terminal::size()
-        .ok()
-        .map(|(columns, _)| usize::from(columns))
-        .filter(|width| *width > 0)
-        .unwrap_or(80);
+    let width = stderr_columns().filter(|width| *width > 0).unwrap_or(80);
     let status = status_text(stage, SPINNER[frame % SPINNER.len()], elapsed, width);
     let mut stderr = io::stderr().lock();
     write!(stderr, "\r\x1b[2K{status}").ok();
     stderr.flush().ok();
+}
+
+#[cfg(unix)]
+#[expect(unsafe_code)]
+fn stderr_columns() -> Option<usize> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let measured = unsafe { libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &mut size) } == 0;
+    measured.then_some(usize::from(size.ws_col))
+}
+
+#[cfg(not(unix))]
+fn stderr_columns() -> Option<usize> {
+    crossterm::terminal::size()
+        .ok()
+        .map(|(columns, _)| usize::from(columns))
 }
 
 fn status_text(stage: &str, spinner: char, elapsed: Duration, width: usize) -> String {
