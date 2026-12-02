@@ -7,7 +7,7 @@ const variants = {
   secondary: "border-border bg-secondary text-secondary-foreground shadow-[var(--shadow-card)] hover:bg-muted aria-expanded:bg-muted aria-expanded:text-secondary-foreground",
   ghost: "hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50",
   destructive: "bg-danger/10 text-danger hover:bg-danger/20 focus-visible:border-danger/40 dark:bg-danger/20 dark:hover:bg-danger/30",
-  success: "bg-success text-white shadow-[var(--shadow-card)] hover:bg-success-strong focus-visible:border-success-border",
+  success: "bg-success text-success-foreground shadow-[var(--shadow-card)] hover:bg-success-strong focus-visible:border-success-border",
 } as const
 
 const sizes = {

@@ -92,7 +92,7 @@ function RequestReviewBotMark({ bot }: { bot: Pick<RequestReviewBotRow, 'name' |
         <span className="request-review-bot-badge">
           <svg viewBox="0 0 24 24">
             <circle className="fill-success" cx="12" cy="12" r="12" />
-            <path className="fill-none stroke-white" d="m7 12.5 3.2 3.2L17 9" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.6" />
+            <path className="fill-none stroke-success-foreground" d="m7 12.5 3.2 3.2L17 9" strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.6" />
           </svg>
         </span>
       ) : null}

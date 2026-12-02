@@ -2,7 +2,7 @@ import { scopeBrand } from '@/lib/brand'
 import { forceSignedOut, signedOutPublishableKey } from '@/auth-mode'
 import { RouteNotFoundPage } from '@/components/route-not-found-page'
 import { signedOutClerk } from '@/lib/signed-out-clerk'
-import { themeBootScript } from '@/lib/use-theme-type'
+import { themeBootScript, useThemeType } from '@/lib/use-theme-type'
 import { ClerkProvider } from '@clerk/tanstack-react-start'
 import {
   HeadContent,
@@ -125,6 +125,11 @@ function RootComponent() {
   )
 }
 
+function ThemeToaster() {
+  const theme = useThemeType()
+  return <Toaster position="bottom-right" richColors theme={theme} />
+}
+
 function RootDocument({ children }: { children: ReactNode }) {
   const nonce = useRouter().options.ssr?.nonce
   return (
@@ -159,7 +164,7 @@ function RootDocument({ children }: { children: ReactNode }) {
           <Suspense fallback={null}>
             <AnalyticsRoot />
           </Suspense>
-          <Toaster richColors position="bottom-right" />
+          <ThemeToaster />
           <Scripts />
         </ClerkProvider>
       </body>
