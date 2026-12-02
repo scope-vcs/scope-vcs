@@ -845,3 +845,62 @@ test('Escape closes a popover opened in focus mode without leaving focus mode af
   await page.locator('.request-workspace-shell:not([data-focus])').waitFor()
   assert.deepEqual(errors, [])
 })
+
+test('request tabs preview, pin, remember each request view, and gather requests opened in other windows', async (t) => {
+  const { base, browser } = await openFixture(t, 'request-workspace', { aliases: [fixtureClerk, fixtureRepositorySearch], tailwind: true })
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  const [page, other] = [await context.newPage(), await context.newPage()]
+  const errors = []
+  for (const window of [page, other]) {
+    window.setDefaultTimeout(10_000)
+    window.on('pageerror', (error) => errors.push(error.message))
+  }
+  const [invite, stop, actions] = [
+    'Let an invite have many links and tell each visitor where they stand',
+    'Stop unevaluated request heads from merging',
+    'Request without available actions',
+  ]
+  const row = (index) => page.locator(`[data-request-id="request-${index}"] .request-workspace-row-link`)
+  const expectTabs = (target, expected) => target.waitForFunction((want) => JSON.stringify(
+    [...document.querySelectorAll('[role="tablist"][aria-label="Open requests"] [role="tab"]')].map((node) =>
+      `${node.getAttribute('aria-selected') === 'true' ? '*' : ''}${node.getAttribute('aria-label')}`),
+  ) === JSON.stringify(want), expected)
+  await page.goto(new URL('/adam/demo/requests', base).href)
+  await row(0).waitFor()
+  assert.equal(await page.locator('.request-tab-strip').count(), 0)
+
+  await row(0).click()
+  await expectTabs(page, [`*${invite}, preview`])
+  await row(1).click()
+  await expectTabs(page, [`*${stop}, preview`])
+  await row(1).dblclick()
+  await expectTabs(page, [`*${stop}`])
+  await row(0).click()
+  await expectTabs(page, [stop, `*${invite}, preview`])
+  assert.deepEqual(await page.locator('[data-open-tab]').evaluateAll((nodes) => nodes.map((node) => node.dataset.requestId)),
+    ['request-0', 'request-1'])
+
+  await page.getByRole('navigation', { name: 'Request views' }).getByRole('link', { name: 'Changes' }).click()
+  await page.getByText('Changes content', { exact: true }).waitFor()
+  const changesUrl = page.url()
+  await expectTabs(page, [stop, `*${invite}, Changes, preview`])
+  await page.getByRole('tab', { name: stop, exact: true }).click()
+  await page.getByText('Discussion content', { exact: true }).waitFor()
+  await page.getByRole('tab', { name: `${invite}, Changes, preview`, exact: true }).click()
+  await page.getByText('Changes content', { exact: true }).waitFor()
+  assert.equal(page.url(), changesUrl)
+
+  await other.goto(new URL('/adam/demo/requests/request-2', base).href)
+  await expectTabs(other, [stop, `${invite}, Changes, preview`, `*${actions}`])
+  await expectTabs(page, [stop, `*${invite}, Changes, preview`, `${actions}, opened in another window`])
+
+  await page.keyboard.press('Alt+Digit3')
+  await page.getByText('Discussion content', { exact: true }).waitFor()
+  await expectTabs(page, [stop, `${invite}, Changes, preview`, `*${actions}`])
+  await page.getByRole('tab', { name: actions, exact: true }).press('Delete')
+  await page.getByText('Changes content', { exact: true }).waitFor()
+  assert.equal(page.url(), changesUrl)
+  await expectTabs(page, [stop, `*${invite}, Changes, preview`])
+  await expectTabs(other, [stop, `${invite}, Changes, preview`])
+  assert.deepEqual(errors, [])
+})

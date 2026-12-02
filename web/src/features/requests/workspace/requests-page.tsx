@@ -16,6 +16,9 @@ import {
   requestQueueIdentity,
 } from './request-queue-cache'
 import { RequestWorkspaceSidebar } from './request-workspace-sidebar'
+import { requestTabMetadata } from './request-tab-model'
+import { useRequestTabStore, useRequestTabs } from './request-tab-store'
+import { RequestTabStrip } from './request-tab-strip'
 import { RequestWorkspaceShell } from './request-workspace-shell'
 import { RequestWorkspaceProvider } from './request-workspace-context'
 import {
@@ -96,10 +99,18 @@ function RequestWorkspaceContent({
     () => loadedPages && applyAttentionMoves(loadedPages, moves),
     [loadedPages, moves],
   )
-  const selected =
-    REQUEST_QUEUE_SECTION_ORDER.flatMap((section) => pages?.[section].requests ?? []).find(
-      (item) => item.request.id === selectedId,
-    ) ?? null
+  const queued = useMemo(
+    () => REQUEST_QUEUE_SECTION_ORDER.flatMap((section) => pages?.[section].requests ?? []),
+    [pages],
+  )
+  const selected = queued.find((item) => item.request.id === selectedId) ?? null
+  const tabStore = useRequestTabStore(scope)
+  const { tabs } = useRequestTabs(scope)
+  const openTabIds = useMemo(() => new Set(tabs.map((tab) => tab.id)), [tabs])
+  useEffect(() => {
+    if (!tabStore || queued.length === 0 || tabs.length === 0) return
+    tabStore.refresh(queued.map(({ request }) => requestTabMetadata(request)))
+  }, [queued, tabStore, tabs])
 
   function changeCollapsed(value: boolean) {
     setCollapsed(value)
@@ -137,7 +148,9 @@ function RequestWorkspaceContent({
           onLoadMore={(section) => {
             if (identity) void loadMoreRequestQueue(identity, section, load)
           }}
+          onPin={(requestId) => tabStore?.pin(requestId)}
           onRetry={queue.retry}
+          openTabIds={openTabIds}
           pages={pages}
           params={params}
           pendingId={pendingId}
@@ -145,6 +158,7 @@ function RequestWorkspaceContent({
           viewingAs={options.length > 1 ? <RepoViewingAsPicker compact /> : null}
         />
       }
+      tabStrip={<RequestTabStrip params={params} scope={scope} />}
     >
       <RequestWorkspaceProvider
         value={{

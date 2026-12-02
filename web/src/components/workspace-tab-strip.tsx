@@ -173,10 +173,15 @@ export function WorkspaceTabStrip({
         </button>
       )}
       {hiddenTabs.length > 0 && (
-        <OverflowMenu
+        <TabOverflowMenu
+          ariaLabel={`${hiddenTabs.length} more open ${hiddenTabs.length === 1 ? 'file' : 'files'}`}
+          itemClassName="font-mono"
+          itemTitle={(tab) => tab.title ?? tab.label}
           onActivate={onActivate}
+          renderItem={(tab) => (
+            <span className="truncate">{visibleLabels.get(tab.id) ?? tab.label}</span>
+          )}
           tabs={hiddenTabs}
-          visibleLabels={visibleLabels}
         />
       )}
       {meta && (
@@ -188,14 +193,22 @@ export function WorkspaceTabStrip({
   )
 }
 
-function OverflowMenu({
+export function TabOverflowMenu<T extends { id: string }>({
+  ariaLabel,
+  className,
+  itemClassName,
+  itemTitle,
   onActivate,
+  renderItem,
   tabs,
-  visibleLabels,
 }: {
+  ariaLabel: string
+  className?: string
+  itemClassName?: string
+  itemTitle: (tab: T) => string
   onActivate: (id: string) => void
-  tabs: WorkspaceTabItem[]
-  visibleLabels: Map<string, string>
+  renderItem: (tab: T) => ReactNode
+  tabs: readonly T[]
 }) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -220,10 +233,10 @@ function OverflowMenu({
   }
 
   return (
-    <div className="relative flex shrink-0 items-center" ref={rootRef}>
+    <div className={cn('relative flex shrink-0 items-center', className)} ref={rootRef}>
       <button
         aria-expanded={open}
-        aria-label={`${tabs.length} more open ${tabs.length === 1 ? 'file' : 'files'}`}
+        aria-label={ariaLabel}
         className="rounded border border-border px-2 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => setOpen(!open)}
         onKeyDown={closeOnEscape}
@@ -236,17 +249,20 @@ function OverflowMenu({
         <div className="absolute right-0 top-full z-20 mt-1 min-w-[200px] max-w-[320px] border border-border bg-popover py-1 shadow-[var(--shadow-pop)]">
           {tabs.map((tab) => (
             <button
-              className="flex w-full items-center px-3 py-1.5 text-left font-mono text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+              className={cn(
+                'flex w-full items-center px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
+                itemClassName,
+              )}
               key={tab.id}
               onClick={() => {
                 setOpen(false)
                 onActivate(tab.id)
               }}
               onKeyDown={closeOnEscape}
-              title={tab.title ?? tab.label}
+              title={itemTitle(tab)}
               type="button"
             >
-              <span className="truncate">{visibleLabels.get(tab.id) ?? tab.label}</span>
+              {renderItem(tab)}
             </button>
           ))}
         </div>
@@ -255,7 +271,7 @@ function OverflowMenu({
   )
 }
 
-function useStripOverflow({
+export function useStripOverflow<T extends { id: string }>({
   activeId,
   tabListRef,
   tabRefs,
@@ -264,7 +280,7 @@ function useStripOverflow({
   activeId: string | null
   tabListRef: React.RefObject<HTMLDivElement | null>
   tabRefs: Map<string, HTMLButtonElement>
-  tabs: WorkspaceTabItem[]
+  tabs: readonly T[]
 }) {
   const [hiddenIds, setHiddenIds] = useState<string[]>([])
 

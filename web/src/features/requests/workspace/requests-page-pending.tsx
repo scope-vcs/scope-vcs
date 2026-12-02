@@ -10,6 +10,7 @@ import { RequestWorkspaceShell } from './request-workspace-shell'
 import { RequestWorkspaceSidebar } from './request-workspace-sidebar'
 
 const ignore = () => {}
+const noOpenTabs: ReadonlySet<string> = new Set()
 
 export function RequestsPagePending({ children }: { children?: ReactNode }) {
   const { isSignedIn } = useAuth()
@@ -39,7 +40,9 @@ export function RequestsPagePending({ children }: { children?: ReactNode }) {
             onCustomSnooze={ignore}
             onFocusToggle={ignore}
             onLoadMore={ignore}
+            onPin={ignore}
             onRetry={ignore}
+            openTabIds={noOpenTabs}
             pages={undefined}
             params={params}
             pendingId={null}
@@ -47,6 +50,7 @@ export function RequestsPagePending({ children }: { children?: ReactNode }) {
             skeleton
           />
         }
+        tabStrip={null}
       >
         {children}
       </RequestWorkspaceShell>

@@ -15,6 +15,7 @@ import { lazy, Suspense, type ReactNode } from 'react'
 import { Toaster } from 'sonner'
 import { scopeClerkAppearance } from '../clerk-appearance'
 import { ViewerSessionBoundary } from '@/components/viewer-session-boundary'
+import { useRequestTabLaunch } from '@/features/requests/workspace/use-request-tab-launch'
 import '../styles.css'
 import fontFaces from '../fonts.css?url'
 import commitMono400 from '@fontsource/commit-mono/files/commit-mono-latin-400-normal.woff2?url'
@@ -37,6 +38,7 @@ export const Route = createRootRoute({
       },
       { rel: 'icon', type: 'image/png', sizes: '32x32', href: scopeBrand.faviconPng },
       { rel: 'apple-touch-icon', sizes: '180x180', href: scopeBrand.touchIcon },
+      { rel: 'manifest', href: '/manifest.webmanifest' },
       { rel: 'stylesheet', href: fontFaces },
       ...preloadedFonts.map((href) => ({
         rel: 'preload',
@@ -118,6 +120,7 @@ export const Route = createRootRoute({
 })
 
 function RootComponent() {
+  useRequestTabLaunch()
   return (
     <RootDocument>
       <Outlet />

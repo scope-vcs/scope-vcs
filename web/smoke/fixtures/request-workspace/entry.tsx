@@ -1,9 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider, useParams } from '@tanstack/react-router'
 import { RepoShell } from '@/components/repo-shell'
 import { Popover } from '@/components/ui/popover'
-import { RepoLayoutProvider } from '@/features/repo-detail/repo-layout-context'
+import { RepoLayoutProvider, useRepoLayout } from '@/features/repo-detail/repo-layout-context'
+import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
+import { requestTabMetadata } from '@/features/requests/workspace/request-tab-model'
+import { RequestTabStrip } from '@/features/requests/workspace/request-tab-strip'
+import { useRequestTabStore, useRequestTabs } from '@/features/requests/workspace/request-tab-store'
+import { useAuth } from '@clerk/tanstack-react-start'
 import { RepoViewingAsPicker } from '@/features/repo-detail/use-viewing-as'
 import { RequestCustomSnoozeDialog } from '@/features/requests/workspace/request-custom-snooze-dialog'
 import { RequestWorkspaceSidebar } from '@/features/requests/workspace/request-workspace-sidebar'
@@ -61,6 +66,13 @@ function Workspace() {
   const [focus, setFocus] = useState(false)
   const [queue, setQueue] = useState<{ pages: RequestQueuePages | undefined; maintainer: boolean | null; loading: boolean }>({ pages, maintainer: true, loading: false })
   const [customSnooze, setCustomSnooze] = useState<RequestQueueItemResponse | null>(null)
+  const { userId } = useAuth()
+  const scope = repoResourceScope(useRepoLayout().repo, userId ?? null)
+  const tabStore = useRequestTabStore(scope)
+  const { tabs } = useRequestTabs(scope)
+  useEffect(() => {
+    tabStore?.refresh(items.map(({ request }) => requestTabMetadata(request)))
+  }, [tabStore, tabs])
   Object.assign(window, { setQueue })
   return <RequestWorkspaceShell collapsed={collapsed || focus} focus={focus} detailOpenOnMobile={Boolean(requestId)}
     onCollapsedChange={setCollapsed} sidebar={
@@ -68,9 +80,10 @@ function Workspace() {
         loading={queue.loading} skeleton={!queue.pages} error={null} actionError={null}
         maintainer={queue.maintainer} onRetry={noop} onLoadMore={noop}
         onAction={(item, command) => attentionCommands.push({ id: item.request.id, ...command })} onCustomSnooze={setCustomSnooze}
+        onPin={(id) => tabStore?.pin(id)} openTabIds={new Set(tabs.map((tab) => tab.id))}
         params={{ owner: owner!, repo: repo! }} pendingId={null} selectedId={requestId}
         focus={focus} onFocusToggle={() => setFocus((value) => !value)} viewingAs={<RepoViewingAsPicker compact />} />
-    }>
+    } tabStrip={<RequestTabStrip params={{ owner: owner!, repo: repo! }} scope={scope} />}>
     <Outlet />
     {customSnooze && <RequestCustomSnoozeDialog onClose={() => setCustomSnooze(null)}
       onSnooze={(until_unix) => attentionCommands.push({ id: customSnooze.request.id, action: 'snooze', until_unix })} />}

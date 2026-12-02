@@ -53,6 +53,8 @@ export type RequestWorkspaceListProps = {
   onLoadMore: () => void
   onAction: (item: RequestQueueItemResponse, command: RequestAttentionCommand) => void
   onCustomSnooze: (item: RequestQueueItemResponse) => void
+  onPin: (requestId: string) => void
+  openTabIds: ReadonlySet<string>
   params: RepoParams
   pendingId: string | null
   selectedId?: string
@@ -189,6 +191,8 @@ function RequestWorkspaceRow({
   section,
   onAction,
   onCustomSnooze,
+  onPin,
+  openTabIds,
   params,
   pendingId,
   selectedId,
@@ -202,7 +206,10 @@ function RequestWorkspaceRow({
   railRow,
   stackOpen,
   statusHints,
-}: Pick<RequestWorkspaceListProps, 'onAction' | 'onCustomSnooze' | 'params' | 'pendingId' | 'rail' | 'selectedId' | 'statusHints'> & {
+}: Pick<
+  RequestWorkspaceListProps,
+  'onAction' | 'onCustomSnooze' | 'onPin' | 'openTabIds' | 'params' | 'pendingId' | 'rail' | 'selectedId' | 'statusHints'
+> & {
   item: RequestQueueItemResponse
   section: RequestQueueSection
   placement: RequestStackPlacement
@@ -219,6 +226,7 @@ function RequestWorkspaceRow({
   const { request, attention, author } = item
   const nowUnix = useUnixClock()
   const selected = selectedId === request.id
+  const openInTab = openTabIds.has(request.id)
   const pending = pendingId === request.id
   const hot = attention.group === 'needs_you'
   const unread = requestHasNewActivity(item)
@@ -250,6 +258,7 @@ function RequestWorkspaceRow({
     onClick: () => {
       if (attention.reason === 'snooze_expired') onAction(item, { action: 'acknowledge' })
     },
+    onDoubleClick: () => onPin(request.id),
     params: { ...params, requestId: request.id },
     preload: 'intent',
     search: (current: { view?: string }) => ({ view: current.view }),
@@ -260,6 +269,7 @@ function RequestWorkspaceRow({
       className={cn('request-workspace-row', selected && 'request-workspace-row--selected')}
       data-holds-selection={folded.some(({ request }) => request.id === selectedId) || undefined}
       data-leaving={leaving || undefined}
+      data-open-tab={openInTab || undefined}
       data-rail={rail ? '' : undefined}
       data-request-id={request.id}
       data-revealed={revealOrder !== undefined || undefined}
@@ -275,6 +285,7 @@ function RequestWorkspaceRow({
       }
     >
       <RequestStackLines placement={{ ...placement, children: placement.children && stackOpen }} />
+      {openInTab && <span aria-hidden="true" className="request-workspace-row-tab" />}
       <Tooltip open={statusHints ? undefined : false}>
         <TooltipTrigger asChild>
           <Link
@@ -307,7 +318,7 @@ function RequestWorkspaceRow({
               {request.title}
             </span>
             <span className="sr-only" suppressHydrationWarning>
-              {[handle, ...recordTokens.map(({ tip }) => tip), status, action, stackParent].filter(Boolean).map((detail) => `, ${detail}`)}
+              {[handle, ...recordTokens.map(({ tip }) => tip), status, action, stackParent, openInTab ? 'open in a tab' : null].filter(Boolean).map((detail) => `, ${detail}`)}
             </span>
           </Link>
           <time

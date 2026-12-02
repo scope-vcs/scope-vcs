@@ -30,6 +30,7 @@ import { loadRequestDiscussionRoute } from '@/routes/-request-discussion-loader'
 import { runRequestAction } from '@/routes/-request-state-actions'
 import { requestParamsForRoute } from '@/features/requests/detail/request-route-data'
 import { useRepoLayout } from '@/features/repo-detail/repo-layout-context'
+import { useRequestTabStore } from '@/features/requests/workspace/request-tab-store'
 import { requestAttachmentActions } from '@/routes/-request-attachment-actions'
 import { repoSummaryIdentity, repoSummaryResource } from '@/features/repo-detail/repo-summary-resource'
 import { createFileRoute, Outlet, useRouter } from '@tanstack/react-router'
@@ -86,6 +87,7 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId/_discuss
 function RequestDiscussionLayout() {
   const params = Route.useParams()
   const page = useRequestState()
+  const tabStore = useRequestTabStore(page.scope)
   const live = useRepoLayout()
   const router = useRouter()
   const navigate = Route.useNavigate()
@@ -115,6 +117,7 @@ function RequestDiscussionLayout() {
       if (result.deleted) {
         requestStateResource.removeMatching((identity) => identity === page.identity)
         await navigate({ params: repoParams, to: '/$owner/$repo/requests' })
+        tabStore?.remove(new Set([requestParams.request_id]))
       } else {
         requestStateResource.invalidate(page.identity)
         repoSummaryResource.invalidate(repoSummaryIdentity(repoParams))
@@ -127,7 +130,7 @@ function RequestDiscussionLayout() {
         synchronizationError: 'The update completed, but the latest request state could not be reloaded. Refresh this page.',
       }
     }
-  }, [navigate, repoParams, requestParams, router, page.identity])
+  }, [navigate, repoParams, requestParams, router, page.identity, tabStore])
   const rateParticipant = useCallback(async (input: RateRequestInput) => {
     const rating = await rateRequest({ data: input })
     requestRatingsResource.invalidate(page.identity)
