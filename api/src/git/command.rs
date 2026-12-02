@@ -70,7 +70,9 @@ pub(crate) fn prepare_git_subprocess(command: &mut Command) -> Result<tracing::S
             .env(format!("GIT_CONFIG_KEY_{index}"), key)
             .env(format!("GIT_CONFIG_VALUE_{index}"), value);
     }
-    command.env("GIT_CONFIG_COUNT", next_count.to_string());
+    command
+        .env("GIT_CONFIG_COUNT", next_count.to_string())
+        .env("GIT_TERMINAL_PROMPT", "0");
     let subcommand = git_subcommand(command);
     Ok(tracing::info_span!(
         "git subprocess",
@@ -508,6 +510,20 @@ mod tests {
         );
         fs::remove_dir_all(&repo).unwrap();
         assert!(!repo.exists());
+    }
+
+    #[test]
+    fn managed_git_commands_disable_terminal_prompts() {
+        let mut command = Command::new("git");
+        command.arg("ls-remote").env("GIT_TERMINAL_PROMPT", "1");
+        prepare_git_subprocess(&mut command).unwrap();
+        assert_eq!(
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "GIT_TERMINAL_PROMPT")
+                .and_then(|(_, value)| value),
+            Some(std::ffi::OsStr::new("0"))
+        );
     }
 
     #[test]
