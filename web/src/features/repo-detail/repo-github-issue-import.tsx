@@ -6,14 +6,16 @@ import { cn } from '@/lib/utils'
 import { Download, LoaderCircle } from 'lucide-react'
 import { useId, useState } from 'react'
 import { githubIssueImportView } from './repo-github-issue-import-model'
-import { useSettingsAction } from './use-settings-action'
+import type { SettingsAction } from './use-settings-action'
 
 export function RepoGitHubIssueImport({
+  action,
   defaultView,
   importInto,
   issueImport,
   views,
 }: {
+  action: SettingsAction<'import'>
   defaultView: ViewId
   importInto: (view: ViewId) => Promise<GitHubConnectionResponse>
   issueImport: GitHubIssueImportResponse | null
@@ -21,14 +23,14 @@ export function RepoGitHubIssueImport({
 }) {
   const viewFieldId = useId()
   const [view, setView] = useState(defaultView)
-  const { act, errorAlert, pending } = useSettingsAction<'import'>()
+  const { act, errorAlert, pending } = action
   const status = githubIssueImportView(issueImport, issueImport ? views.name(issueImport.view) : '')
   const working = pending !== null || status?.working === true
 
   return (
-    <div className="space-y-2 border-t border-border pt-3">
+    <div className="space-y-2 py-4 first:pt-0 last:pb-0">
       <div>
-        <div className="leading-5">Import open issues</div>
+        <div className="font-medium leading-5">Import open issues</div>
         <p className="leading-5 text-muted-foreground">
           Scope opens a request in the view you choose for each open issue on GitHub, with its
           comments. Issues that already have a request stay as they are. Nothing is written to

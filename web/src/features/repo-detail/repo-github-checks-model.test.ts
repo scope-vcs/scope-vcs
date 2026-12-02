@@ -33,18 +33,20 @@ function check(overrides: Partial<GitHubCatalogCheckResponse>): GitHubCatalogChe
 }
 
 test('workflows group by outcome, most urgent first, and search by path, name or trigger', () => {
-  for (const [workflows, summary, groups] of [
-    [[], 'No workflows on main. Add one with this trigger so requests get checks.', []],
-    [[workflow('ci', YES)], 'The workflow on main runs on Scope requests.', [['yes', ['ci']]]],
-    [[workflow('release', NO)], '0 of 1 workflow on main run on Scope requests.', [['no', ['release']]]],
+  for (const [workflows, summary, counts, groups] of [
+    [[], 'No workflows on main. Add one with this trigger so requests get checks.', { run: 0, total: 0, skipped: 0 }, []],
+    [[workflow('ci', YES)], 'The workflow on main runs on Scope requests.', { run: 1, total: 1, skipped: 0 }, [['yes', ['ci']]]],
+    [[workflow('release', NO)], '0 of 1 workflow on main run on Scope requests.', { run: 0, total: 1, skipped: 1 }, [['no', ['release']]]],
     [
       [workflow('ci', YES), workflow('deploy', MAYBE), workflow('nightly', NO), workflow('old', DISABLED), workflow('release', NO)],
       '1 of 5 workflows on main run on Scope requests.',
+      { run: 1, total: 5, skipped: 3 },
       [['no', ['nightly', 'release']], ['no', ['old']], ['maybe', ['deploy']], ['yes', ['ci']]],
     ],
   ] as const) {
     const view = githubWorkflowsView({ workflows: [...workflows], checks: [] })
     assert.equal(view.summary, summary)
+    assert.deepEqual(view.counts, counts)
     assert.deepEqual(
       view.groups.map((group) => [group.verdict, group.workflows.map((item) => item.name)]),
       groups,

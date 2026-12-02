@@ -1,7 +1,7 @@
 import type { GitHubConnectionResponse } from '@/api/types.generated'
 import { Switch } from '@/components/ui/switch'
-import { cn } from '@/lib/utils'
 import { useId } from 'react'
+import { CiLedgerNote, CiLedgerRow } from './repo-ci-ledger'
 import { githubMainPublicationView } from './repo-github-main-publication-model'
 import { useSettingsAction } from './use-settings-action'
 
@@ -16,43 +16,35 @@ export function RepoGitHubMainPublication({
   const blockedReasonId = useId()
   const view = githubMainPublicationView(github)
   if (!view) return null
+  const { summary } = view
   return (
-    <div className="space-y-2 border-t border-border pt-3">
-      <label className="flex items-start justify-between gap-4">
-        <span className="min-w-0">
-          <span className="block leading-5">Publish main to GitHub</span>
-          <span className="block leading-5 text-muted-foreground">
-            After each merge or push to main, Scope pushes its main to GitHub’s main and never
-            force-pushes.
-          </span>
-        </span>
+    <CiLedgerRow
+      action={(
         <Switch
           aria-describedby={view.blockedReason ? blockedReasonId : undefined}
+          aria-label="Publish main to GitHub"
           checked={view.enabled}
           disabled={pending !== null || view.blockedReason !== null}
           onCheckedChange={(enabled) =>
             void act('publish', 'Publishing could not change', () => setEnabled(enabled))}
           type="button"
         />
-      </label>
-      {view.blockedReason && (
-        <p className="leading-5 text-muted-foreground" id={blockedReasonId}>{view.blockedReason}</p>
       )}
-      {view.status && (
-        <p aria-live="polite" className="leading-5 text-muted-foreground">{view.status}</p>
+      label="Publish main"
+      value={(
+        <span aria-live="polite" className="flex min-w-0 items-center gap-2">
+          {summary.commit && <span className="font-mono text-xs text-foreground">{summary.commit}</span>}
+          <span className={summary.failed ? 'text-danger-strong' : undefined}>{summary.text}</span>
+        </span>
       )}
+    >
+      {view.blockedReason && <CiLedgerNote id={blockedReasonId}>{view.blockedReason}</CiLedgerNote>}
       {view.attempt && (
-        <p
-          className={cn(
-            'break-words leading-5',
-            view.attempt.failed ? 'text-danger-strong' : 'text-muted-foreground',
-          )}
-          role={view.attempt.failed ? 'alert' : undefined}
-        >
+        <CiLedgerNote role={view.attempt.failed ? 'alert' : undefined} tone={view.attempt.failed ? 'danger' : 'muted'}>
           {view.attempt.text}
-        </p>
+        </CiLedgerNote>
       )}
-      {errorAlert}
-    </div>
+      {errorAlert && <div className="col-span-full sm:col-start-2">{errorAlert}</div>}
+    </CiLedgerRow>
   )
 }

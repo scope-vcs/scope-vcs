@@ -23,3 +23,5 @@ export function useSettingsAction<Key extends string>() {
   )
   return { act, errorAlert, pending }
 }
+
+export type SettingsAction<Key extends string> = ReturnType<typeof useSettingsAction<Key>>

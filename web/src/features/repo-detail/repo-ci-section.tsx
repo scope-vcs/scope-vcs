@@ -3,47 +3,36 @@ import type {
   GitHubChecksResponse,
   GitHubConnectionResponse,
   GitHubConnectionTestResponse,
+  GitHubConnectionTestResultResponse,
   GitHubReviewBotRequest,
   ViewId,
 } from '@/api/types.generated'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { TextSkeleton } from '@/components/ui/text-skeleton'
 import type { CachedResource } from '@/lib/use-cached-resource'
-import { LoaderCircle, Plug, Unplug } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { LoaderCircle, Plug } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
 import { openGitHubAuthorization } from '../github/github-authorization'
+import { CiStrip } from './repo-ci-ledger'
 import {
+  githubConnectionKey,
   githubConnectionView,
   githubVisibilityView,
   githubWithheldRequestsText,
 } from './repo-github-connection-model'
-import { useRepoViews } from './repo-layout-context'
+import { RepoGitHubConnectionTestResults } from './repo-github-connection-test'
+import { RepoGitHubImports } from './repo-github-imports'
 import { RepoGitHubMainPublication } from './repo-github-main-publication'
-import { RepoGitHubReviewBots } from './repo-github-review-bots'
-import { RepoGitHubRunImport } from './repo-github-run-import'
-import { RepoGitHubConnectionTest } from './repo-github-connection-test'
-import { RepoGitHubIssueImport } from './repo-github-issue-import'
 import { RepoGitHubWorkflows } from './repo-github-workflows'
+import { useRepoViews } from './repo-layout-context'
 import { RepoRequiredChecks } from './repo-required-checks'
 import { RepoReviewBots } from './repo-review-bots'
 import { CiSection } from './repo-settings-sections'
 import { useSettingsAction } from './use-settings-action'
 
-export function RepoCiSection({
-  checks,
-  confirmPublic,
-  disconnect,
-  github,
-  setMainPublication,
-  setRequiredChecks,
-  setReviewBots,
-  setReviewBotPullRequests,
-  setReviewRequestComment,
-  setRunImportCount,
-  startAuthorization,
-  startIssueImport,
-  startRunImport,
-  testConnection,
-}: {
+type RepoCiSectionProps = {
   checks: CachedResource<GitHubChecksResponse>
   confirmPublic: () => Promise<GitHubConnectionResponse>
   disconnect: () => Promise<GitHubConnectionResponse>
@@ -58,12 +47,37 @@ export function RepoCiSection({
   startIssueImport: (view: ViewId) => Promise<GitHubConnectionResponse>
   startRunImport: () => Promise<GitHubConnectionResponse>
   testConnection: () => Promise<GitHubConnectionTestResponse>
-}) {
-  const { act, errorAlert, pending } = useSettingsAction<'connect' | 'disconnect' | 'confirm'>()
+}
+
+export function RepoCiSection(props: RepoCiSectionProps) {
+  return <RepoCiSettings key={githubConnectionKey(props.github)} {...props} />
+}
+
+function RepoCiSettings({
+  checks,
+  confirmPublic,
+  disconnect,
+  github,
+  setMainPublication,
+  setRequiredChecks,
+  setReviewBots,
+  setReviewBotPullRequests,
+  setReviewRequestComment,
+  setRunImportCount,
+  startAuthorization,
+  startIssueImport,
+  startRunImport,
+  testConnection,
+}: RepoCiSectionProps) {
+  const { act, errorAlert, pending } = useSettingsAction<'connect' | 'disconnect' | 'confirm' | 'test'>()
+  const [testResults, setTestResults] = useState<GitHubConnectionTestResultResponse[] | null>(null)
   const views = useRepoViews()
-  const withheldRequests = githubWithheldRequestsText(views)
   const connect = () =>
     act('connect', 'GitHub could not be opened', () => openGitHubAuthorization(startAuthorization), true)
+  const runTest = () => act('test', 'The connection could not be tested', async () => {
+    const { results } = await testConnection()
+    setTestResults(results)
+  })
 
   if (!github) {
     return (
@@ -83,64 +97,78 @@ export function RepoCiSection({
     </Button>
   )
   const repositoryLink = (name: string, url: string) => (
-    <a className="font-medium text-foreground underline-offset-4 hover:underline" href={url} rel="noreferrer" target="_blank">
+    <a className="min-w-0 truncate font-medium text-foreground underline-offset-4 hover:underline" href={url} rel="noreferrer" target="_blank">
       {name}
     </a>
   )
+  const linked = view.kind === 'connected' || view.kind === 'disconnected'
 
   return (
     <CiSection>
-      <div className="space-y-3 text-sm">
+      <div className="space-y-4 text-sm">
         {view.kind === 'unconfigured' && (
-          <p className="leading-5 text-muted-foreground">GitHub is not configured on this server.</p>
+          <CiHeader dot="muted">
+            <span className="text-muted-foreground">GitHub is not configured on this server.</span>
+          </CiHeader>
         )}
 
         {view.kind === 'not_connected' && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="leading-5 text-muted-foreground">Not connected to GitHub.</p>
-            {connectButton('Connect GitHub')}
-          </div>
+          <CiHeader actions={connectButton('Connect GitHub')} dot="muted">
+            <span className="text-muted-foreground">Not connected to GitHub.</span>
+          </CiHeader>
         )}
 
         {view.kind === 'connected' && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="truncate leading-5">Connected to {repositoryLink(view.name, view.url)}</div>
-              <div className="leading-5 text-muted-foreground">{view.detail}</div>
-            </div>
-            <Button
-              disabled={pending !== null}
-              onClick={() => void act('disconnect', 'Disconnect failed', disconnect)}
-              size="sm"
-              type="button"
-              variant="secondary"
-            >
-              {pending === 'disconnect' ? spinner : <Unplug className="size-3.5" />}
-              <span>Disconnect</span>
-            </Button>
-          </div>
+          <CiHeader
+            actions={(
+              <>
+                <Button
+                  aria-label="Test connection"
+                  disabled={pending !== null}
+                  onClick={() => void runTest()}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                >
+                  {pending === 'test' && spinner}
+                  <span>Test</span>
+                </Button>
+                <Button
+                  disabled={pending !== null}
+                  onClick={() => void act('disconnect', 'Disconnect failed', disconnect)}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                >
+                  {pending === 'disconnect' && spinner}
+                  <span>Disconnect</span>
+                </Button>
+              </>
+            )}
+            dot="success"
+          >
+            <span className="sr-only">Connected to</span>
+            {repositoryLink(view.name, view.url)}
+            {visibility?.kind === 'public' && (
+              <Badge title="Everything Scope pushes here is public." variant="neutral">Public</Badge>
+            )}
+            {view.handle && <span className="text-muted-foreground" title={view.detail}>@{view.handle}</span>}
+          </CiHeader>
         )}
 
         {view.kind === 'disconnected' && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="truncate leading-5">Disconnected from {repositoryLink(view.name, view.url)}</div>
-              <div className="leading-5 text-muted-foreground">{view.reason}</div>
-            </div>
-            {connectButton('Reconnect')}
-          </div>
-        )}
-
-        {visibility?.kind === 'public' && (
-          <p className="leading-5 text-muted-foreground">
-            Public on GitHub: everything Scope pushes here is public.
-          </p>
+          <CiHeader actions={connectButton('Reconnect')} dot="warning">
+            <span className="sr-only">Disconnected from</span>
+            {repositoryLink(view.name, view.url)}
+            <Badge variant="warning">Disconnected</Badge>
+            <span className="basis-full leading-5 text-muted-foreground">{view.reason}</span>
+          </CiHeader>
         )}
 
         {visibility?.kind === 'unconfirmed' && (
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <CiStrip className="rounded-lg border border-warning-border bg-warning-soft px-3.5 py-2.5">
             <p className="min-w-0 flex-1 leading-5 text-warning-strong" role="note">
-              This GitHub repository became public, so Scope stopped sending {withheldRequests} there.
+              This GitHub repository became public, so Scope stopped sending {githubWithheldRequestsText(views)} there.
               {visibility.canConfirm
                 ? ' Allowing them makes their changes and the files they show public on GitHub.'
                 : ' A maintainer who can change file visibility can allow them.'}
@@ -157,54 +185,71 @@ export function RepoCiSection({
                 <span>Allow these requests</span>
               </Button>
             )}
-          </div>
+          </CiStrip>
         )}
 
-        {view.kind === 'connected' && <RepoGitHubConnectionTest test={testConnection} />}
-
-        {view.kind === 'connected' && <RepoGitHubWorkflows checks={checks} repositoryUrl={view.url} />}
-
-        {view.kind === 'connected' && (
-          <RepoGitHubMainPublication github={github} setEnabled={setMainPublication} />
-        )}
-
-        {(view.kind === 'connected' || view.kind === 'disconnected') && (
-          <RepoRequiredChecks checks={checks.value} github={github} save={setRequiredChecks} />
-        )}
-
-        {view.kind === 'connected' && <RepoReviewBots github={github} save={setReviewBots} />}
-
-        {view.kind === 'connected' && github.connection && (
-          <RepoGitHubReviewBots
-            connection={github.connection}
-            key={github.connection.review_request_comment ?? ''}
-            saveComment={setReviewRequestComment}
-            setEnabled={setReviewBotPullRequests}
-          />
-        )}
-
-        {(view.kind === 'connected' || view.kind === 'disconnected') && (
-          <RepoGitHubRunImport
-            connected={view.kind === 'connected'}
-            github={github}
-            importNow={startRunImport}
-            key={github.run_import_count}
-            saveCount={setRunImportCount}
-          />
-        )}
-
-        {view.kind === 'connected' && github.issue_import_default_view && (
-          <RepoGitHubIssueImport
-            defaultView={github.issue_import_default_view}
-            importInto={startIssueImport}
-            issueImport={github.issue_import}
-            key={github.issue_import_default_view}
-            views={views}
-          />
+        {view.kind === 'connected' && testResults && (
+          <RepoGitHubConnectionTestResults onDismiss={() => setTestResults(null)} results={testResults} />
         )}
 
         {errorAlert}
+
+        {linked && (
+          <div className="space-y-2.5 border-t border-border pt-4">
+            {view.kind === 'connected' && (
+              <RepoGitHubMainPublication github={github} setEnabled={setMainPublication} />
+            )}
+
+            {view.kind === 'connected' && <RepoGitHubWorkflows checks={checks} repositoryUrl={view.url} />}
+
+            <RepoRequiredChecks checks={checks.value} github={github} save={setRequiredChecks} />
+
+            {view.kind === 'connected' && (
+              <RepoReviewBots
+                github={github}
+                saveBots={setReviewBots}
+                saveComment={setReviewRequestComment}
+                setPullRequests={setReviewBotPullRequests}
+              />
+            )}
+
+            <RepoGitHubImports
+              connected={view.kind === 'connected'}
+              github={github}
+              importIssuesInto={startIssueImport}
+              importRuns={startRunImport}
+              saveRunCount={setRunImportCount}
+              views={views}
+            />
+          </div>
+        )}
       </div>
     </CiSection>
+  )
+}
+
+const DOT_TONE = {
+  muted: 'bg-muted-foreground/60',
+  success: 'bg-success',
+  warning: 'bg-warning',
+} as const
+
+function CiHeader({
+  actions,
+  children,
+  dot,
+}: {
+  actions?: ReactNode
+  children: ReactNode
+  dot: keyof typeof DOT_TONE
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <div className="flex min-w-0 flex-[1_1_10rem] flex-wrap items-center gap-2 leading-5">
+        <span aria-hidden="true" className={cn('size-[7px] shrink-0 rounded-full', DOT_TONE[dot])} />
+        {children}
+      </div>
+      {actions && <div className="flex items-center gap-1.5">{actions}</div>}
+    </div>
   )
 }

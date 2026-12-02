@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  draftWithReviewBot,
+  pasteReviewBotInput,
   reviewBotLogins,
-  reviewBotsFromText,
   reviewBotsProblem,
-  reviewBotsText,
-  sameReviewBots,
+  reviewBotsWithAdded,
+  reviewRequestCommentDraft,
+  withoutReviewBot,
   withReviewBotRequired,
 } from './repo-review-bots-model'
 
@@ -19,16 +19,10 @@ test('review bot logins are separated by commas, spaces, or lines', () => {
     ['greptile-apps[bot]', 'chatgpt-codex-connector[bot]', 'octo-reviewer[bot]'],
   )
   assert.deepEqual(reviewBotLogins('  '), [])
-})
-
-test('the saved list shows one login per line and only real edits are unsaved', () => {
-  const bots = [greptile, codex]
-  const text = reviewBotsText(bots)
-  assert.equal(text, 'greptile-apps[bot]\nchatgpt-codex-connector[bot]')
-  assert.equal(sameReviewBots(reviewBotLogins(text), bots), true)
-  assert.equal(sameReviewBots(reviewBotLogins('greptile-apps[bot], chatgpt-codex-connector[bot]'), bots), true)
-  assert.equal(sameReviewBots(['chatgpt-codex-connector[bot]', 'greptile-apps[bot]'], bots), false)
-  assert.equal(sameReviewBots([], []), true)
+  assert.equal(
+    pasteReviewBotInput('a[bot] ', 7, 7, 'greptile-apps[bot]\r\nchatgpt-codex-connector[bot]'),
+    'a[bot] greptile-apps[bot] chatgpt-codex-connector[bot]',
+  )
 })
 
 test('the field names the entry the server would refuse', () => {
@@ -55,19 +49,22 @@ test('the field names the entry the server would refuse', () => {
   )
 })
 
-test('saving the field keeps each retained bot required, matching logins case-insensitively', () => {
-  assert.deepEqual(
-    reviewBotsFromText('chatgpt-codex-connector[bot], Greptile-Apps[bot], octo-reviewer[bot]', [greptile, codex]),
-    [
-      { login: 'chatgpt-codex-connector[bot]', required: false },
-      { login: 'Greptile-Apps[bot]', required: true },
-      { login: 'octo-reviewer[bot]', required: false },
-    ],
-  )
-  assert.deepEqual(reviewBotsFromText('', [greptile]), [])
+test('adding bots appends them unrequired after the listed ones, or names the first one the server would refuse', () => {
+  assert.deepEqual(reviewBotsWithAdded([greptile], ' chatgpt-codex-connector[bot],\nocto-reviewer[bot] '), {
+    bots: [greptile, codex, { login: 'octo-reviewer[bot]', required: false }],
+    problem: null,
+  })
+  assert.deepEqual(reviewBotsWithAdded([greptile], ' , , '), { bots: null, problem: null })
+  assert.deepEqual(reviewBotsWithAdded([greptile], 'Greptile-Apps[bot]'), {
+    bots: null,
+    problem: 'Greptile-Apps[bot] is listed twice.',
+  })
+  assert.equal(reviewBotsWithAdded([greptile], 'octocat').problem?.startsWith('"octocat" is not a bot.'), true)
+  const full = Array.from({ length: 20 }, (_, index) => ({ login: `bot-${index}[bot]`, required: false }))
+  assert.equal(reviewBotsWithAdded(full, 'one-more[bot]').problem, 'A repository can list at most 20 review bots.')
 })
 
-test('requiring a bot changes only that bot and keeps the listed order', () => {
+test('requiring or removing a bot changes only that bot and keeps the listed order', () => {
   assert.deepEqual(withReviewBotRequired([greptile, codex], codex.login, true), [
     greptile,
     { ...codex, required: true },
@@ -76,10 +73,13 @@ test('requiring a bot changes only that bot and keeps the listed order', () => {
     { ...greptile, required: false },
     codex,
   ])
+  assert.deepEqual(withoutReviewBot([greptile, codex], greptile.login), [codex])
 })
 
-test('listing a bot adds it to an unsaved draft once', () => {
-  assert.equal(draftWithReviewBot('', 'greptile-apps[bot]'), 'greptile-apps[bot]')
-  assert.equal(draftWithReviewBot('octo[bot]  \n', 'greptile-apps[bot]'), 'octo[bot]\ngreptile-apps[bot]')
-  assert.equal(draftWithReviewBot('Greptile-Apps[bot], octo[bot]', 'greptile-apps[bot]'), 'Greptile-Apps[bot], octo[bot]')
+test('a review request comment saves when its trimmed text changes and fits 500 characters', () => {
+  assert.deepEqual(reviewRequestCommentDraft('  @bot review ', '@bot review'), { tooLong: false, changed: false })
+  assert.deepEqual(reviewRequestCommentDraft('', '@bot review'), { tooLong: false, changed: true })
+  assert.deepEqual(reviewRequestCommentDraft('', null), { tooLong: false, changed: false })
+  assert.deepEqual(reviewRequestCommentDraft('é'.repeat(500), null), { tooLong: false, changed: true })
+  assert.deepEqual(reviewRequestCommentDraft('é'.repeat(501), null), { tooLong: true, changed: true })
 })

@@ -5,10 +5,17 @@ import type {
 import type { RepoViews } from '../../api/repo-views'
 import { formatUnixDateUtc } from '../../lib/date-format'
 
+export function githubConnectionKey(github: GitHubConnectionResponse | null) {
+  const connection = github?.connection
+  return connection
+    ? `${connection.github_full_name}:${connection.connected_at_unix}:${connection.disconnected?.at_unix ?? ''}`
+    : null
+}
+
 type GitHubConnectionView =
   | { kind: 'unconfigured' }
   | { kind: 'not_connected' }
-  | { kind: 'connected'; name: string; url: string; detail: string }
+  | { kind: 'connected'; name: string; url: string; handle: string | null; detail: string }
   | { kind: 'disconnected'; name: string; url: string; reason: string }
 
 export function githubConnectionView(github: GitHubConnectionResponse): GitHubConnectionView {
@@ -20,11 +27,13 @@ export function githubConnectionView(github: GitHubConnectionResponse): GitHubCo
   if (connection.disconnected) {
     return { kind: 'disconnected', name, url, reason: disconnectReason(connection.disconnected.reason) }
   }
-  const by = connection.connected_by ? ` by @${connection.connected_by.handle}` : ''
+  const handle = connection.connected_by?.handle ?? null
+  const by = handle ? ` by @${handle}` : ''
   return {
     kind: 'connected',
     name,
     url,
+    handle,
     detail: `Connected${by} on ${formatUnixDateUtc(connection.connected_at_unix)} UTC.`,
   }
 }

@@ -71,132 +71,212 @@ test('repository components retain drafts, previews and pending actions across r
   await page.setViewportSize({ width: 1280, height: 900 })
   await page.keyboard.press('Escape')
 
-  const checks = page.locator('section').filter({ has: page.getByText('CI', { exact: true }) })
-  await checks.getByText('Connected to octo/demo').waitFor()
-  await checks.getByText('Connected by @owner on Jan 01, 2026, 12:00 AM UTC.').waitFor()
-  assert.equal(await checks.getByRole('link', { name: 'octo/demo' }).getAttribute('href'), 'https://github.com/octo/demo')
+  const ci = page.locator('section#ci')
+  const card = ci.locator(':scope > div').nth(1)
+  const rows = card.locator(':scope > div > div > div.grid')
+  const row = (label) => rows.filter({ hasText: label })
+  const ledgerLabels = () => rows.locator(':scope > span:first-child').allTextContents()
+  const dialog = page.getByRole('dialog')
+  const screenshot = (locator, name) => process.env.SCOPE_COMPONENT_SCREENSHOT
+    ? locator.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.${name}.png` })
+    : null
+  const assertLedgerFits = async (name) => {
+    for (const [width, label] of [[1280, 'desktop'], [390, 'phone'], [320, 'narrow-phone']]) {
+      await page.setViewportSize({ width, height: 900 })
+      const bounds = await card.boundingBox()
+      assert(bounds.x >= 0 && bounds.x + bounds.width <= width, `${name} ledger fits on ${label}`)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${name} page does not scroll sideways on ${label}`)
+      assert.equal(
+        await rows.evaluateAll((nodes) => nodes.every((node) => {
+          const rowBox = node.getBoundingClientRect()
+          return Array.from(node.children).every((child) => {
+            const box = child.getBoundingClientRect()
+            return box.left >= rowBox.left - 0.5 && box.right <= rowBox.right + 0.5
+          })
+        })),
+        true,
+        `${name} rows are not clipped on ${label}`,
+      )
+      await screenshot(card, `ci-${name}-${label}`)
+    }
+    await page.setViewportSize({ width: 1280, height: 900 })
+  }
+  const assertDialogFits = async (name) => {
+    for (const [width, height, label] of [[1280, 900, 'desktop'], [390, 844, 'phone'], [320, 640, 'narrow-phone']]) {
+      await page.setViewportSize({ width, height })
+      const bounds = await dialog.boundingBox()
+      assert(bounds.x >= 0 && bounds.x + bounds.width <= width, `${name} dialog fits across on ${label}`)
+      assert(bounds.y >= 0 && bounds.y + bounds.height <= height, `${name} dialog fits down on ${label}`)
+      assert.equal(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth), true, `${name} dialog does not scroll sideways on ${label}`)
+      await screenshot(dialog, `ci-${name}-dialog-${label}`)
+    }
+    await page.setViewportSize({ width: 1280, height: 900 })
+  }
+
+  const repositoryLink = card.getByRole('link', { name: 'octo/demo' })
+  await repositoryLink.waitFor()
+  assert.equal(await repositoryLink.getAttribute('href'), 'https://github.com/octo/demo')
+  assert.equal(await card.getByText('@owner', { exact: true }).getAttribute('title'), 'Connected by @owner on Jan 01, 2026, 12:00 AM UTC.')
+  await ci.getByText('Run GitHub Actions workflows on requests.', { exact: true }).waitFor()
+  assert.deepEqual(await ledgerLabels(), ['Publish main', 'Workflows', 'Required checks', 'Review bots', 'Imports'])
+  assert.equal(await card.locator('p').count(), 0)
+  await assertLedgerFits('connected')
+
   await page.getByRole('button', { name: 'GitHub uninstalled elsewhere', exact: true }).click()
-  await checks.getByText('The Scope GitHub App was uninstalled from the GitHub account.').waitFor()
-  await checks.getByRole('button', { name: 'Reconnect', exact: true }).waitFor()
+  await card.getByText('The Scope GitHub App was uninstalled from the GitHub account.').waitFor()
+  await card.getByRole('button', { name: 'Reconnect', exact: true }).waitFor()
+  assert.deepEqual(await ledgerLabels(), ['Required checks', 'Imports'])
+  await assertLedgerFits('disconnected')
   await page.evaluate(() => window.calls.splice(0))
   const becamePublic = { configured: true, connection: { github_full_name: 'octo/demo', github_url: 'https://github.com/octo/demo', connected_by: null, connected_at_unix: 1, disconnected: null, public_on_github: true, public_confirmed: false, open_review_bot_pull_requests: false, review_request_comment: null, main_publication: { enabled: false, latest: null } }, required_checks: [], review_bots: [], unlisted_review_bots: [], can_confirm_public: true, can_publish_main: true, run_import_count: 50, run_import: null, issue_import_default_view: null, issue_import: null }
   await page.evaluate((github) => window.setFixtureGitHub(github), becamePublic)
-  await checks.getByText('This GitHub repository became public, so Scope stopped sending requests outside the Public view there.', { exact: false }).waitFor()
-  const blockedSwitch = checks.getByRole('switch', { name: 'Publish main to GitHub', exact: false })
-  assert.equal(await blockedSwitch.isDisabled(), true)
+  await card.getByRole('note').filter({ hasText: 'This GitHub repository became public, so Scope stopped sending requests outside the Public view there.' }).waitFor()
+  const publishMain = row('Publish main').getByRole('switch', { name: 'Publish main to GitHub', exact: true })
+  assert.equal(await publishMain.isDisabled(), true)
   const unconfirmedReason = 'This GitHub repository is public and not confirmed. Allow it above before publishing main.'
-  await checks.getByText(unconfirmedReason, { exact: true }).waitFor()
-  assert.equal(await page.locator(`[id="${await blockedSwitch.getAttribute('aria-describedby')}"]`).textContent(), unconfirmedReason)
-  await checks.getByRole('button', { name: 'Allow these requests', exact: true }).click()
-  await checks.getByText('Public on GitHub: everything Scope pushes here is public.', { exact: true }).waitFor()
+  assert.equal(await page.locator(`[id="${await publishMain.getAttribute('aria-describedby')}"]`).textContent(), unconfirmedReason)
+  await assertLedgerFits('unconfirmed')
+  await card.getByRole('button', { name: 'Allow these requests', exact: true }).click()
+  await card.getByText('Public', { exact: true }).waitFor()
+  assert.equal(await card.getByRole('note').count(), 0)
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
     { confirmPublicGitHub: { owner: 'owner', repo: 'demo' } },
   ])
+
   const github = { configured: true, connection: { github_full_name: 'octo/demo', github_url: 'https://github.com/octo/demo', connected_by: null, connected_at_unix: 1, disconnected: null, public_on_github: false, public_confirmed: true, open_review_bot_pull_requests: false, review_request_comment: null, main_publication: { enabled: false, latest: null } }, required_checks: ['ci / test'], review_bots: [], unlisted_review_bots: [], can_confirm_public: true, can_publish_main: true, run_import_count: 50, run_import: null, issue_import_default_view: 'private', issue_import: null }
   await page.evaluate((github) => window.setFixtureGitHub(github), github)
-  await checks.getByText('ci / test', { exact: true }).waitFor()
-  const publishMain = checks.getByRole('switch', { name: 'Publish main to GitHub', exact: false })
-  await checks.getByText('Scope pushes its main to GitHub’s main and never force-pushes.', { exact: false }).waitFor()
+  const publication = row('Publish main')
+  await row('Required checks').getByText('ci / test', { exact: true }).waitFor()
+  await publication.getByText('Off', { exact: true }).waitFor()
+  assert.equal(await publishMain.getAttribute('aria-describedby'), null)
   assert.equal(await publishMain.isChecked(), false)
   await publishMain.click()
   assert.equal(await publishMain.isDisabled(), true)
   await page.evaluate(() => window.finishAction('main-publication'))
-  await checks.getByText('Publishing main (abcdef1).', { exact: true }).waitFor()
+  await publication.getByText('Publishing', { exact: true }).waitFor()
+  await publication.getByText('abcdef1', { exact: true }).waitFor()
   assert.equal(await publishMain.isChecked(), true)
   assert.equal(await publishMain.isDisabled(), false)
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
     { setGitHubMainPublication: true },
   ])
-  const publication = publishMain.locator('xpath=ancestor::div[contains(@class, "border-t")][1]')
   const retrying = { state: 'queued', commit_oid: 'abcdef1234567890abcdef1234567890abcdef12', error: 'GitHub answered 502', updated_at_unix: 1_767_225_600 }
   await page.evaluate((github) => window.setFixtureGitHub(github), { ...github, connection: { ...github.connection, main_publication: { enabled: true, latest: retrying } } })
-  await publication.getByText('Publishing main (abcdef1). Scope will try again.', { exact: true }).waitFor()
   await publication.getByText('The last attempt failed: GitHub answered 502', { exact: true }).waitFor()
   assert.equal(await publication.getByRole('alert').count(), 0)
-  for (const [width, name] of [[1280, 'desktop'], [390, 'phone'], [320, 'narrow-phone']]) {
-    await page.setViewportSize({ width, height: 900 })
-    const bounds = await publication.boundingBox()
-    assert(bounds.x >= 0 && bounds.x + bounds.width <= width, `${name} main publication fits`)
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${name} page does not scroll sideways`)
-    if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
-      await publication.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.main-publication-${name}.png` })
-    }
-  }
-  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.evaluate((github) => window.setFixtureGitHub(github), { ...github, connection: { ...github.connection, main_publication: { enabled: true, latest: { ...retrying, state: 'failed', error: 'GitHub main has commits Scope does not have.' } } } })
+  await publication.getByRole('alert').filter({ hasText: 'GitHub main has commits Scope does not have.' }).waitFor()
+  await publication.getByText('Failed', { exact: true }).waitFor()
+  await assertLedgerFits('main-publication-failed')
+  await page.evaluate((github) => window.setFixtureGitHub(github), { ...github, connection: { ...github.connection, main_publication: { enabled: true, latest: { ...retrying, state: 'succeeded', error: null } } } })
+  await publication.getByText('Jan 1', { exact: true }).waitFor()
   await page.evaluate((github) => window.setFixtureGitHub(github), { ...github, can_publish_main: false })
   const notAllowed = 'Only a maintainer who reads the full view and can change file visibility can turn this on.'
   await publication.getByText(notAllowed, { exact: true }).waitFor()
   assert.equal(await publishMain.isDisabled(), true)
-  if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
-    await page.setViewportSize({ width: 320, height: 900 })
-    await publication.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.main-publication-blocked-narrow-phone.png` })
-    await page.setViewportSize({ width: 1280, height: 900 })
-  }
+  await assertLedgerFits('main-publication-blocked')
   await page.evaluate((github) => window.setFixtureGitHub(github), github)
   assert.equal(await publishMain.isDisabled(), false)
-  const saveRequirements = checks.getByRole('button', { name: 'Save requirements', exact: true })
-  assert.equal(await saveRequirements.isDisabled(), true)
-  await checks.getByRole('button', { name: 'Enter an exact result name…', exact: true }).click()
-  await checks.getByRole('textbox', { name: 'Exact result name' }).fill(' lint ')
-  await checks.getByRole('button', { name: 'Add', exact: true }).click()
-  assert.equal(await checks.getByRole('checkbox', { name: 'lint', exact: false }).isChecked(), true)
-  assert.equal(await checks.getByRole('textbox', { name: 'Exact result name' }).inputValue(), '')
-  assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [])
+  assert.equal(await card.locator('p').count(), 0)
 
-  await checks.getByText('1 of 3 workflows on main run on Scope requests.', { exact: true }).waitFor()
-  await checks.getByRole('button', { name: 'Check GitHub again', exact: true }).waitFor()
-  const notRun = checks.getByRole('button', { name: 'Not run on requests', exact: false })
+  const testConnection = card.getByRole('button', { name: 'Test connection', exact: true })
+  await testConnection.click()
+  assert.equal(await testConnection.isDisabled(), true)
+  await page.evaluate(() => window.finishAction('connection-test'))
+  const tested = card.getByRole('list', { name: 'Connection test results' })
+  await tested.getByText('The Scope GitHub App is missing checks (read).', { exact: false }).waitFor()
+  assert.equal(await tested.getByRole('listitem').count(), 3)
+  assert.equal(await testConnection.isDisabled(), false)
+  await assertLedgerFits('connection-test')
+  await card.getByRole('button', { name: 'Dismiss', exact: true }).click()
+  assert.equal(await tested.count(), 0)
+  assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
+    { testGitHubConnection: { owner: 'owner', repo: 'demo' } },
+  ])
+
+  const workflows = row('Workflows')
+  await workflows.getByText('1 / 3 run', { exact: true }).waitFor()
+  await workflows.getByText('2 skipped', { exact: true }).waitFor()
+  const inspect = workflows.getByRole('button', { name: 'Inspect', exact: true })
+  await inspect.click()
+  await dialog.getByRole('heading', { name: 'Workflows on requests' }).waitFor()
+  await dialog.getByText('1 of 3 workflows on main run on Scope requests.', { exact: true }).waitFor()
+  await dialog.getByRole('button', { name: 'Check GitHub again', exact: true }).waitFor()
+  const notRun = dialog.getByRole('button', { name: 'Not run on requests', exact: false })
   assert.equal(await notRun.getAttribute('aria-expanded'), 'false')
-  assert.equal(await checks.getByText("branches: ['scope/**']", { exact: false }).count(), 0)
+  assert.equal(await dialog.getByText("branches: ['scope/**']", { exact: false }).count(), 0)
   await notRun.click()
-  await checks.getByText("branches: ['scope/**']", { exact: false }).waitFor()
-  const notRunList = checks.getByRole('list', { name: 'Not run on requests' })
+  await dialog.getByText("branches: ['scope/**']", { exact: false }).waitFor()
+  const notRunList = dialog.getByRole('list', { name: 'Not run on requests' })
   assert.deepEqual(await notRunList.locator('[title]').allTextContents(), ['release.yml', 'nightly-backup.yml'])
   assert.equal(
     await notRunList.getByRole('link', { name: 'Open release.yml on GitHub' }).getAttribute('href'),
     'https://github.com/octo/demo/blob/main/.github/workflows/release.yml',
   )
-  const workflowSearch = checks.getByRole('searchbox', { name: 'Find a workflow' })
+  await assertDialogFits('workflows')
+  const workflowSearch = dialog.getByRole('searchbox', { name: 'Find a workflow' })
   await workflowSearch.fill('BACKUP')
-  const matching = checks.getByRole('list', { name: 'Matching workflows' })
+  const matching = dialog.getByRole('list', { name: 'Matching workflows' })
   assert.deepEqual(await matching.locator('[title]').allTextContents(), ['nightly-backup.yml'])
   await matching.getByText("No trigger for Scope's request branches. Add a push trigger for `scope/**`.", { exact: true }).waitFor()
   await workflowSearch.fill('pull_request')
   assert.deepEqual(await matching.locator('[title]').allTextContents(), ['ci.yml'])
   await workflowSearch.fill('deploy')
-  await checks.getByText('No workflow on main matches “deploy”.', { exact: true }).waitFor()
+  await dialog.getByText('No workflow on main matches “deploy”.', { exact: true }).waitFor()
   await workflowSearch.press('Escape')
   await notRunList.waitFor()
-  const testConnection = checks.getByRole('button', { name: 'Test connection', exact: true })
-  await testConnection.click()
-  assert.equal(await testConnection.isDisabled(), true)
-  await page.evaluate(() => window.finishAction('connection-test'))
-  const tested = checks.getByRole('list', { name: 'Connection test results' })
-  await tested.getByText('The Scope GitHub App is missing checks (read).', { exact: false }).waitFor()
-  assert.equal(await tested.getByRole('listitem').count(), 3)
-  assert.equal(await testConnection.isDisabled(), false)
-  const results = checks.getByRole('list', { name: 'Results required before merge' })
+  assert.equal(await dialog.count(), 1)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  await page.waitForFunction((node) => node === document.activeElement, await inspect.elementHandle())
+
+  const requiredChecks = row('Required checks')
+  await requiredChecks.getByRole('img', { name: 'A required result may not report on requests' }).waitFor()
+  await requiredChecks.getByRole('button', { name: 'Edit', exact: true }).click()
+  await dialog.getByRole('heading', { name: 'Required checks' }).waitFor()
+  await dialog.getByText('Saved requirements apply to future pushes.', { exact: false }).waitFor()
+  const saveRequirements = dialog.getByRole('button', { name: 'Save requirements', exact: true })
+  assert.equal(await saveRequirements.isDisabled(), true)
+  const results = dialog.getByRole('list', { name: 'Results required before merge' })
+  assert.deepEqual(await results.evaluate((node) => [getComputedStyle(node).maxHeight, getComputedStyle(node).overflowY]), ['256px', 'auto'])
+  const checkNames = () => results.locator('span.font-mono').allTextContents()
+  const longName = 'test / unit and integration on every supported platform'
+  assert.deepEqual(await checkNames(), ['lint', longName, 'ci / test'])
+  await dialog.getByRole('textbox', { name: 'Exact result name' }).fill(' lint ')
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click()
+  assert.equal(await results.getByRole('checkbox', { name: 'lint', exact: false }).isChecked(), true)
+  assert.equal(await dialog.getByRole('textbox', { name: 'Exact result name' }).inputValue(), '')
+  assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [])
+  await dialog.getByRole('radio', { name: 'Selected', exact: true }).click()
+  assert.deepEqual(await checkNames(), ['lint', 'ci / test'])
+  const checkFilter = dialog.getByRole('searchbox', { name: 'Filter checks' })
+  await checkFilter.fill('CI /')
+  assert.deepEqual(await checkNames(), ['ci / test'])
+  await checkFilter.fill('nothing')
+  await dialog.getByText('No results match.', { exact: true }).waitFor()
+  await checkFilter.press('Escape')
+  assert.equal(await dialog.count(), 1)
+  await dialog.getByRole('radio', { name: 'All', exact: true }).click()
+  assert.deepEqual(await checkNames(), ['lint', longName, 'ci / test'])
   const absent = results.getByRole('checkbox', { name: 'ci / test', exact: false })
   assert.equal(await absent.isChecked(), true)
   await absent.locator('..').getByText('Not found in workflows or on GitHub', { exact: true }).waitFor()
   await results.getByText('Runs only when its condition holds, required on GitHub', { exact: true }).waitFor()
   const lint = results.getByRole('checkbox', { name: 'lint', exact: false })
-  assert.equal(await lint.isChecked(), true)
-  const longName = 'test / unit and integration on every supported platform'
   await results.getByRole('checkbox', { name: longName, exact: false }).check()
+  await assertDialogFits('required-checks')
   await saveRequirements.click()
-  assert.equal(await checks.getByRole('button', { name: 'Saving…', exact: true }).isDisabled(), true)
+  assert.equal(await dialog.getByRole('button', { name: 'Saving…', exact: true }).isDisabled(), true)
   assert.equal(await absent.isDisabled(), true)
   await page.evaluate(() => window.finishAction('required-checks', 'Requirements denied by fixture'))
-  await checks.getByRole('alert').filter({ hasText: 'Requirements denied by fixture' }).waitFor()
+  await dialog.getByRole('alert').filter({ hasText: 'Requirements denied by fixture' }).waitFor()
   assert.equal(await absent.isChecked(), true)
   assert.equal(await results.getByRole('checkbox', { name: longName, exact: false }).isChecked(), true)
   await saveRequirements.click()
   await page.evaluate(() => window.finishAction('required-checks'))
-  await checks.getByText('Requirements saved for future pushes.', { exact: true }).waitFor()
+  await dialog.getByText('Requirements saved for future pushes.', { exact: true }).waitFor()
   assert.equal(await saveRequirements.isDisabled(), true)
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
-    { testGitHubConnection: { owner: 'owner', repo: 'demo' } },
     { setGitHubRequiredChecks: ['ci / test', 'lint', longName] },
     { setGitHubRequiredChecks: ['ci / test', 'lint', longName] },
   ])
@@ -213,88 +293,97 @@ test('repository components retain drafts, previews and pending actions across r
     const github = window.fixtureGitHub()
     window.setFixtureGitHub({ ...github, required_checks: [...github.required_checks, 'remote result'] })
   })
-  await checks.getByText('Requirements changed while you were editing.', { exact: false }).waitFor()
+  await dialog.getByText('Requirements changed while you were editing.', { exact: false }).waitFor()
   assert.equal(await lint.isChecked(), false)
   const remote = results.getByRole('checkbox', { name: 'remote result', exact: false })
   assert.equal(await remote.isChecked(), false)
-  await checks.getByRole('button', { name: 'Use saved requirements', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Use saved requirements', exact: true }).click()
   assert.equal(await lint.isChecked(), true)
   assert.equal(await remote.isChecked(), true)
   assert.equal(await saveRequirements.isDisabled(), true)
-  const reviewBotLogins = checks.getByRole('textbox', { name: 'Review bots', exact: true })
-  await checks.getByText('Scope imports GitHub reviews from these bots and from GitHub users who can write to the repository. A required bot must finish reviewing the latest commit before a request merges.', { exact: true }).waitFor()
-  const saveReviewBots = checks.getByRole('button', { name: 'Save review bots', exact: true })
-  assert.equal(await saveReviewBots.isDisabled(), true)
-  await reviewBotLogins.fill('greptile-apps[bot], octocat')
-  await saveReviewBots.click()
-  await checks.getByRole('alert').filter({ hasText: '"octocat" is not a bot.' }).waitFor()
-  assert.equal(await reviewBotLogins.getAttribute('aria-invalid'), 'true')
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  await requiredChecks.getByText('lint', { exact: true }).waitFor()
+  await requiredChecks.getByText('+2', { exact: true }).waitFor()
+  await page.evaluate((longName) => {
+    window.setFixtureGitHub({ ...window.fixtureGitHub(), required_checks: [longName, 'lint'] })
+  }, longName)
+  const firstRequirement = requiredChecks.getByText(longName, { exact: true })
+  await firstRequirement.waitFor()
+  assert.equal(await requiredChecks.getByRole('img', { name: 'A required result may not report on requests' }).count(), 0)
+  await page.setViewportSize({ width: 320, height: 900 })
+  assert.equal(await firstRequirement.evaluate((node) => node.scrollWidth > node.clientWidth), true)
+  await assertLedgerFits('required-checks-long')
+  await page.evaluate(() => window.setFixtureGitHub({ ...window.fixtureGitHub(), required_checks: [] }))
+  await requiredChecks.getByText('None', { exact: true }).waitFor()
+
+  const reviewBotsRow = row('Review bots')
+  await reviewBotsRow.getByText('PRs off', { exact: true }).waitFor()
+  await reviewBotsRow.getByText('0 bots', { exact: true }).waitFor()
+  await reviewBotsRow.getByRole('button', { name: 'Configure', exact: true }).click()
+  await dialog.getByRole('heading', { name: 'Review bots' }).waitFor()
+  await dialog.getByText('Scope imports GitHub reviews from these bots and from GitHub users who can write to the repository. A required bot must finish reviewing the latest commit before a request merges.', { exact: true }).waitFor()
+  await dialog.getByText('No review bots listed.', { exact: true }).waitFor()
+  const addReviewBots = dialog.getByRole('textbox', { name: 'Add review bots', exact: true })
+  const addReviewBot = dialog.getByRole('button', { name: 'Add', exact: true })
+  assert.equal(await addReviewBot.isDisabled(), true)
+  await addReviewBots.fill('greptile-apps[bot], octocat')
+  await addReviewBot.click()
+  await dialog.getByRole('alert').filter({ hasText: '"octocat" is not a bot.' }).waitFor()
+  assert.equal(await addReviewBots.getAttribute('aria-invalid'), 'true')
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [])
-  await reviewBotLogins.fill(' greptile-apps[bot],\nchatgpt-codex-connector[bot] ')
-  assert.equal(await checks.getByRole('alert').filter({ hasText: 'is not a bot' }).count(), 0)
-  await saveReviewBots.click()
+  await addReviewBots.fill('')
+  await addReviewBots.evaluate((input) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', 'greptile-apps[bot]\nchatgpt-codex-connector[bot]')
+    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+  })
+  assert.equal(await dialog.getByRole('alert').filter({ hasText: 'is not a bot' }).count(), 0)
+  await addReviewBot.click()
+  await page.keyboard.press('Escape')
+  assert.equal(await dialog.count(), 0)
+  await reviewBotsRow.getByRole('button', { name: 'Configure', exact: true }).click()
+  await dialog.waitFor()
+  assert.equal(await addReviewBots.isDisabled(), true)
   await page.evaluate(() => window.finishAction('review-bots'))
-  await checks.getByText('Review bots saved.', { exact: true }).waitFor()
-  assert.equal(await reviewBotLogins.inputValue(), 'greptile-apps[bot]\nchatgpt-codex-connector[bot]')
-  assert.equal(await saveReviewBots.isDisabled(), true)
+  const listedBots = dialog.getByRole('list', { name: 'Listed bots', exact: true })
+  await listedBots.getByText('chatgpt-codex-connector[bot]', { exact: true }).waitFor()
+  assert.equal(await addReviewBots.isDisabled(), false)
+  assert.equal(await addReviewBots.inputValue(), '')
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
     { setGitHubReviewBots: [{ login: 'greptile-apps[bot]', required: false }, { login: 'chatgpt-codex-connector[bot]', required: false }] },
   ])
-  for (const width of [1280, 390, 320]) {
-    await page.setViewportSize({ width, height: 900 })
-    const fit = await reviewBotLogins.evaluate((field) => ({
-      scrollWidth: field.scrollWidth,
-      clientWidth: field.clientWidth,
-      scrollHeight: field.scrollHeight,
-      clientHeight: field.clientHeight,
-    }))
-    assert(fit.scrollWidth <= fit.clientWidth, `review bots fit across at ${width}: ${JSON.stringify(fit)}`)
-    assert(fit.scrollHeight <= fit.clientHeight, `review bots fit down at ${width}: ${JSON.stringify(fit)}`)
-    const bounds = await reviewBotLogins.boundingBox()
-    assert(bounds.x >= 0 && bounds.x + bounds.width <= width, `review bots field fits at ${width}`)
-    if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
-      await reviewBotLogins.locator('xpath=../..').screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.review-bots-${width}.png` })
-    }
-  }
-  await page.setViewportSize({ width: 1280, height: 900 })
-  const requiredBots = checks.getByRole('list', { name: 'Required to merge', exact: true })
-  const requiredOnlyWithPullRequests = checks.getByText('Required bots hold merges only while Open pull requests for review bots is on.', { exact: true })
+  const requiredOnlyWithPullRequests = dialog.getByText('Required bots hold merges only while Open pull requests for review bots is on.', { exact: true })
   await requiredOnlyWithPullRequests.waitFor()
-  const greptileRequired = requiredBots.getByRole('checkbox', { name: 'greptile-apps[bot]', exact: false })
+  const greptileRequired = listedBots.getByRole('checkbox', { name: 'Require greptile-apps[bot]', exact: true })
   assert.equal(await greptileRequired.isChecked(), false)
   await greptileRequired.click()
   await page.evaluate(() => window.finishAction('review-bots'))
   await page.waitForFunction(() => window.fixtureGitHub().review_bots[0]?.required === true)
   assert.equal(await greptileRequired.isChecked(), true)
-  assert.equal(await reviewBotLogins.inputValue(), 'greptile-apps[bot]\nchatgpt-codex-connector[bot]')
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
     { setGitHubReviewBots: [{ login: 'greptile-apps[bot]', required: true }, { login: 'chatgpt-codex-connector[bot]', required: false }] },
   ])
-  await reviewBotLogins.fill('Greptile-Apps[bot], octo-reviewer[bot]')
-  await saveReviewBots.click()
+  await addReviewBots.fill('Greptile-Apps[bot]')
+  await addReviewBot.click()
+  await dialog.getByRole('alert').filter({ hasText: 'Greptile-Apps[bot] is listed twice.' }).waitFor()
+  await addReviewBots.fill('octo-reviewer[bot]')
+  await addReviewBot.click()
   await page.evaluate(() => window.finishAction('review-bots'))
-  await checks.getByText('Review bots saved.', { exact: true }).waitFor()
+  await listedBots.getByText('octo-reviewer[bot]', { exact: true }).waitFor()
+  await listedBots.getByRole('button', { name: 'Remove chatgpt-codex-connector[bot]', exact: true }).click()
+  await page.evaluate(() => window.finishAction('review-bots'))
+  await listedBots.getByText('chatgpt-codex-connector[bot]', { exact: true }).waitFor({ state: 'detached' })
+  assert.equal(await greptileRequired.isChecked(), true)
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
-    { setGitHubReviewBots: [{ login: 'Greptile-Apps[bot]', required: true }, { login: 'octo-reviewer[bot]', required: false }] },
+    { setGitHubReviewBots: [{ login: 'greptile-apps[bot]', required: true }, { login: 'chatgpt-codex-connector[bot]', required: false }, { login: 'octo-reviewer[bot]', required: false }] },
+    { setGitHubReviewBots: [{ login: 'greptile-apps[bot]', required: true }, { login: 'octo-reviewer[bot]', required: false }] },
   ])
-  assert.equal(await requiredBots.getByRole('checkbox', { name: 'Greptile-Apps[bot]', exact: false }).isChecked(), true)
-  assert.equal(await requiredBots.getByRole('checkbox', { name: 'octo-reviewer[bot]', exact: false }).isChecked(), false)
-  await page.evaluate(() => {
-    const github = window.fixtureGitHub()
-    window.setFixtureGitHub({ ...github, review_bots: [{ login: 'octo-reviewer[bot]', required: true }, { login: 'chatgpt-codex-connector[bot]', required: false }] })
-  })
-  await page.waitForFunction(() => document.getElementById('github-review-bots').value === 'octo-reviewer[bot]\nchatgpt-codex-connector[bot]')
-  assert.equal(await checks.getByText('Review bots saved.', { exact: true }).count(), 0)
-  assert.equal(await requiredBots.getByRole('checkbox', { name: 'octo-reviewer[bot]', exact: true }).isChecked(), true)
-  await page.evaluate(() => {
-    const github = window.fixtureGitHub()
-    window.setFixtureGitHub({ ...github, review_bots: [] })
-  })
-  await page.waitForFunction(() => document.getElementById('github-review-bots').value === '')
   await page.evaluate(() => {
     const github = window.fixtureGitHub()
     window.setFixtureGitHub({
       ...github,
+      review_bots: [{ login: 'octo-reviewer[bot]', required: true }],
       unlisted_review_bots: [{
         login: 'greptile-apps[bot]',
         avatar_url: null,
@@ -304,134 +393,126 @@ test('repository components retain drafts, previews and pending actions across r
       }],
     })
   })
-  const unlistedBots = checks.getByRole('list', { name: 'Not listed', exact: true })
+  await reviewBotsRow.getByText('1 skipped', { exact: true }).waitFor()
+  assert.equal(await listedBots.getByRole('checkbox', { name: 'Require octo-reviewer[bot]', exact: true }).isChecked(), true)
+  const unlistedBots = dialog.getByRole('list', { name: 'Not listed', exact: true })
   await unlistedBots.getByText('Skipped 3 reviews on 2 pull requests, most recently 2 hours ago', { exact: true }).waitFor()
-  const listGreptile = unlistedBots.getByRole('button', { name: 'List greptile-apps[bot]', exact: true })
-  for (const width of [1280, 320]) {
-    await page.setViewportSize({ width, height: 900 })
-    const bounds = await listGreptile.boundingBox()
-    assert(bounds.x >= 0 && bounds.x + bounds.width <= width, `list button fits at ${width}`)
-    if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
-      await unlistedBots.locator('xpath=..').screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.unlisted-review-bots-${width}.png` })
-    }
-  }
-  await page.setViewportSize({ width: 1280, height: 900 })
-  await reviewBotLogins.fill('chatgpt-codex-connector[bot]')
-  await listGreptile.click()
+  await assertDialogFits('review-bots')
+  await unlistedBots.getByRole('button', { name: 'List greptile-apps[bot]', exact: true }).click()
   await page.evaluate(() => window.finishAction('review-bots'))
   await page.waitForFunction(() => window.fixtureGitHub().unlisted_review_bots.length === 0)
   assert.equal(await unlistedBots.count(), 0)
-  assert.equal(await reviewBotLogins.inputValue(), 'chatgpt-codex-connector[bot]\ngreptile-apps[bot]')
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
-    { setGitHubReviewBots: [{ login: 'greptile-apps[bot]', required: false }] },
+    { setGitHubReviewBots: [{ login: 'octo-reviewer[bot]', required: true }, { login: 'greptile-apps[bot]', required: false }] },
   ])
-  await saveReviewBots.click()
-  await page.evaluate(() => window.finishAction('review-bots'))
-  await checks.getByText('Review bots saved.', { exact: true }).waitFor()
+  const reviewPullRequests = dialog.getByRole('switch', { name: 'Open pull requests for review bots' })
+  assert.equal(await reviewPullRequests.isChecked(), false)
+  await reviewPullRequests.click()
+  assert.equal(await reviewPullRequests.isDisabled(), true)
+  await page.evaluate(() => window.finishAction('review-bot-pull-requests'))
+  await page.waitForFunction(() => window.fixtureGitHub().connection.open_review_bot_pull_requests === true)
+  assert.equal(await reviewPullRequests.isChecked(), true)
+  assert.equal(await requiredOnlyWithPullRequests.count(), 0)
+  assert.equal(await reviewPullRequests.isDisabled(), false)
+  const reviewComment = dialog.getByRole('textbox', { name: 'Review request comment' })
+  const saveComment = dialog.getByRole('button', { name: 'Save', exact: true })
+  assert.equal(await reviewComment.inputValue(), '')
+  assert.equal(await saveComment.isDisabled(), true)
+  await reviewComment.fill('x'.repeat(501))
+  await dialog.getByText('Keep it to 500 characters.', { exact: true }).waitFor()
+  assert.equal(await saveComment.isDisabled(), true)
+  await reviewComment.fill(' @bot review ')
+  await saveComment.click()
+  assert.equal(await reviewComment.isDisabled(), true)
+  await page.evaluate(() => window.finishAction('review-request-comment', 'Comment denied by fixture'))
+  await dialog.getByRole('alert').filter({ hasText: 'Comment denied by fixture' }).waitFor()
+  assert.equal(await reviewComment.inputValue(), ' @bot review ')
+  await saveComment.click()
+  await page.evaluate(() => window.finishAction('review-request-comment'))
+  await page.waitForFunction(() => window.fixtureGitHub().connection.review_request_comment === '@bot review')
+  await page.waitForFunction(() => [...document.querySelectorAll('[role="dialog"] input')].some((input) => input.value === '@bot review'))
+  assert.equal(await saveComment.isDisabled(), true)
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
-    { setGitHubReviewBots: [{ login: 'chatgpt-codex-connector[bot]', required: false }, { login: 'greptile-apps[bot]', required: false }] },
+    { setGitHubReviewBotPullRequests: true },
+    { setGitHubReviewRequestComment: ' @bot review ' },
+    { setGitHubReviewRequestComment: ' @bot review ' },
   ])
-  await page.evaluate(() => {
-    const github = window.fixtureGitHub()
-    window.setFixtureGitHub({ ...github, review_bots: [] })
-  })
-  await page.waitForFunction(() => document.getElementById('github-review-bots').value === '')
-  for (const [width, name] of [[1280, 'desktop'], [320, 'narrow-phone'], [390, 'phone'], [768, 'tablet']]) {
-    await page.setViewportSize({ width, height: 900 })
-    const bounds = await checks.last().boundingBox()
-    assert(bounds.x >= 0 && bounds.x + bounds.width <= width, `${name} checks fit`)
-    if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
-      await checks.last().screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.checks-${name}.png` })
-    }
-  }
-  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.mouse.click(4, 4)
+  await dialog.waitFor({ state: 'detached' })
+  await reviewBotsRow.getByText('PRs on', { exact: true }).waitFor()
+  await reviewBotsRow.getByText('2 bots', { exact: true }).waitFor()
+  assert.equal(await reviewBotsRow.getByText('1 skipped', { exact: true }).count(), 0)
 
-  const recentRuns = checks.getByRole('spinbutton', { name: 'Recent runs to import' })
-  const save = checks.getByRole('button', { name: 'Save', exact: true })
-  const importNow = checks.getByRole('button', { name: 'Import now', exact: true })
+  const imports = row('Imports')
+  await imports.getByText('50 recent runs', { exact: true }).waitFor()
+  await imports.getByRole('button', { name: 'Import', exact: true }).click()
+  await dialog.getByRole('heading', { name: 'GitHub imports' }).waitFor()
+  const recentRuns = dialog.getByRole('spinbutton', { name: 'Recent runs to import' })
+  const save = dialog.getByRole('button', { name: 'Save', exact: true })
+  const importNow = dialog.getByRole('button', { name: 'Import now', exact: true })
   assert.equal(await recentRuns.inputValue(), '50')
   assert.equal(await save.isDisabled(), true)
   await recentRuns.fill('1001')
-  await checks.getByText('Enter a whole number from 0 to 1000.', { exact: true }).waitFor()
+  await dialog.getByText('Enter a whole number from 0 to 1000.', { exact: true }).waitFor()
   assert.equal(await save.isDisabled(), true)
   await recentRuns.fill('200')
   await save.click()
   await page.evaluate(() => window.finishAction('run-import-count'))
   await page.waitForFunction(() => window.fixtureGitHub().run_import_count === 200)
   assert.equal(await recentRuns.inputValue(), '200')
+  await imports.getByText('200 recent runs', { exact: true }).waitFor()
   await importNow.click()
   await page.evaluate(() => window.finishAction('run-import'))
-  await checks.getByText('Importing up to 200 runs from GitHub.', { exact: true }).waitFor()
+  await dialog.getByText('Importing up to 200 runs from GitHub.', { exact: true }).waitFor()
+  await imports.getByText('Importing runs', { exact: true }).waitFor()
   assert.equal(await importNow.isDisabled(), true)
   const imported = (runImport) => page.evaluate((runImport) => {
     const github = window.fixtureGitHub()
     window.setFixtureGitHub({ ...github, run_import: { ...github.run_import, ...runImport } })
   }, runImport)
   await imported({ error: 'GitHub answered 502 Bad Gateway for /repos/octo/demo/actions/runs: Server Error' })
-  await checks.getByText('Import failed: GitHub answered 502 Bad Gateway for /repos/octo/demo/actions/runs: Server Error. Retrying.', { exact: true }).waitFor()
+  await dialog.getByText('Import failed: GitHub answered 502 Bad Gateway for /repos/octo/demo/actions/runs: Server Error. Retrying.', { exact: true }).waitFor()
+  await imports.getByText('Retrying run import', { exact: true }).waitFor()
   assert.equal(await importNow.isDisabled(), false)
-  for (const [width, name] of [[1280, 'desktop'], [390, 'phone']]) {
-    await page.setViewportSize({ width, height: 900 })
-    const bounds = await checks.last().boundingBox()
-    assert(bounds.x >= 0 && bounds.x + bounds.width <= width, `${name} run import fits`)
-    if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
-      await recentRuns.scrollIntoViewIfNeeded()
-      await page.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.run-import-${name}.png` })
-    }
-  }
-  await page.setViewportSize({ width: 1280, height: 900 })
   await imported({ state: 'succeeded', error: null, imported_count: 200, finished_at_unix: 4 })
-  await checks.getByText('Imported 200 runs.', { exact: true }).waitFor()
+  await dialog.getByText('Imported 200 runs.', { exact: true }).waitFor()
+  assert.equal(await imports.getByText('Retrying run import', { exact: true }).count(), 0)
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
     { setGitHubRunImportCount: 200 },
     { startGitHubRunImport: { owner: 'owner', repo: 'demo' } },
   ])
 
-  const issueView = checks.getByRole('combobox', { name: 'View', exact: true })
-  const importIssues = checks.getByRole('button', { name: 'Import open issues', exact: true })
+  const issueView = dialog.getByRole('combobox', { name: 'View', exact: true })
+  const importIssues = dialog.getByRole('button', { name: 'Import open issues', exact: true })
   assert.equal(await issueView.inputValue(), 'private')
   for (const defaultView of ['public', 'private']) {
     await page.evaluate((defaultView) => {
       window.setFixtureGitHub({ ...window.fixtureGitHub(), issue_import_default_view: defaultView })
     }, defaultView)
-    for (let waited = 0; await issueView.inputValue() !== defaultView; waited += 20) {
-      assert(waited < 2000, `the picker follows the default view to ${defaultView}`)
-      await page.waitForTimeout(20)
-    }
+    await page.waitForFunction((defaultView) => document.querySelector('[role="dialog"] select')?.value === defaultView, defaultView)
   }
   await issueView.selectOption('public')
   await importIssues.click()
   assert.equal(await importIssues.isDisabled(), true)
   await page.evaluate(() => window.finishAction('issue-import'))
-  await checks.getByText('Waiting to import open issues into the Public view.', { exact: true }).waitFor()
+  await dialog.getByText('Waiting to import open issues into the Public view.', { exact: true }).waitFor()
+  await imports.getByText('Importing issues', { exact: true }).waitFor()
   assert.equal(await importIssues.isDisabled(), true)
   const issuesImported = (issueImport) => page.evaluate((issueImport) => {
     const github = window.fixtureGitHub()
     window.setFixtureGitHub({ ...github, issue_import: { ...github.issue_import, ...issueImport } })
   }, issueImport)
   await issuesImported({ state: 'running', imported_count: 12, already_imported_count: 30 })
-  await checks.getByText('12 issues imported. 30 issues already had a request.').waitFor()
-  if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
-    await importIssues.scrollIntoViewIfNeeded()
-    await page.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.issue-import-running.png` })
-  }
+  await dialog.getByText('12 issues imported. 30 issues already had a request.').waitFor()
   await issuesImported({
     state: 'failed',
     error: "The Scope GitHub App is missing issues (read). Accept its requested permissions in GitHub's installation settings. Then import again.",
     finished_at_unix: 4,
   })
-  await checks.getByText('Import failed: The Scope GitHub App is missing issues (read).', { exact: false }).waitFor()
+  await dialog.getByText('Import failed: The Scope GitHub App is missing issues (read).', { exact: false }).waitFor()
+  await imports.getByText('Issue import failed', { exact: true }).waitFor()
   assert.equal(await importIssues.isDisabled(), false)
-  for (const [width, name] of [[1280, 'desktop'], [390, 'phone']]) {
-    await page.setViewportSize({ width, height: 900 })
-    const bounds = await checks.last().boundingBox()
-    assert(bounds.x >= 0 && bounds.x + bounds.width <= width, `${name} issue import fits`)
-    if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
-      await importIssues.scrollIntoViewIfNeeded()
-      await page.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.issue-import-failed-${name}.png` })
-    }
-  }
-  await page.setViewportSize({ width: 1280, height: 900 })
+  await assertDialogFits('imports')
   await issuesImported({
     state: 'succeeded',
     imported_count: 12,
@@ -441,64 +522,47 @@ test('repository components retain drafts, previews and pending actions across r
     ],
     error: null,
   })
-  await checks.getByText('12 issues imported. 30 issues already had a request. 2 issues could not be imported:').waitFor()
-  assert.deepEqual(await checks.getByRole('listitem').filter({ hasText: /^#1\d\d/ }).allTextContents(), [
+  await dialog.getByText('12 issues imported. 30 issues already had a request. 2 issues could not be imported:').waitFor()
+  assert.deepEqual(await dialog.getByRole('listitem').filter({ hasText: /^#1\d\d/ }).allTextContents(), [
     '#142A request named gh-142 already exists.',
     '#150GitHub no longer has this issue.',
   ])
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [{ startGitHubIssueImport: 'public' }])
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(await card.locator('p').count(), 0)
+  await assertLedgerFits('settled')
 
-  const reviewBots = checks.getByRole('switch', { name: 'Open pull requests for review bots' })
-  assert.equal(await reviewBots.isChecked(), false)
-  await reviewBots.click()
-  assert.equal(await reviewBots.isDisabled(), true)
-  await page.evaluate(() => window.finishAction('review-bot-pull-requests'))
-  await page.waitForFunction(() => window.fixtureGitHub().connection.open_review_bot_pull_requests === true)
-  assert.equal(await reviewBots.isChecked(), true)
-  assert.equal(await requiredOnlyWithPullRequests.count(), 0)
-  assert.equal(await reviewBots.isDisabled(), false)
-  const reviewComment = checks.getByRole('textbox', { name: 'Review request comment' })
-  const saveComment = checks.getByRole('button', { name: 'Save comment', exact: true })
-  assert.equal(await reviewComment.inputValue(), '')
-  assert.equal(await saveComment.isDisabled(), true)
-  await reviewComment.fill('x'.repeat(501))
-  await checks.getByText('Keep it to 500 characters.', { exact: true }).waitFor()
-  assert.equal(await saveComment.isDisabled(), true)
-  await reviewComment.fill(' @bot review ')
-  await saveComment.click()
-  assert.equal(await reviewComment.isDisabled(), true)
-  await page.evaluate(() => window.finishAction('review-request-comment', 'Comment denied by fixture'))
-  await checks.getByRole('alert').filter({ hasText: 'Comment denied by fixture' }).waitFor()
-  assert.equal(await reviewComment.inputValue(), ' @bot review ')
-  await saveComment.click()
-  await page.evaluate(() => window.finishAction('review-request-comment'))
-  await page.waitForFunction(() => window.fixtureGitHub().connection.review_request_comment === '@bot review')
-  await page.waitForFunction(() => [...document.querySelectorAll('input')].some((input) => input.value === '@bot review'))
-  assert.equal(await reviewComment.inputValue(), '@bot review')
-  assert.equal(await checks.getByRole('button', { name: 'Save comment', exact: true }).isDisabled(), true)
-  for (const [width, name] of [[1280, 'desktop'], [320, 'narrow-phone']]) {
-    await page.setViewportSize({ width, height: 900 })
-    const bounds = await checks.last().boundingBox()
-    assert(bounds.x >= 0 && bounds.x + bounds.width <= width, `${name} review bot settings fit`)
-    const field = await checks.getByRole('textbox', { name: 'Review request comment' }).boundingBox()
-    assert(field.x >= bounds.x && field.x + field.width <= bounds.x + bounds.width, `${name} comment field fits`)
-    if (process.env.SCOPE_COMPONENT_SCREENSHOT) {
-      await reviewBots.scrollIntoViewIfNeeded()
-      await page.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.review-bots-${name}.png` })
-    }
-  }
-  await page.setViewportSize({ width: 1280, height: 900 })
-  assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
-    { setGitHubReviewBotPullRequests: true },
-    { setGitHubReviewRequestComment: ' @bot review ' },
-    { setGitHubReviewRequestComment: ' @bot review ' },
-  ])
+  await requiredChecks.getByRole('button', { name: 'Edit', exact: true }).click()
+  await dialog.getByRole('textbox', { name: 'Exact result name' }).fill('old connection result')
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.evaluate(() => {
+    const github = window.fixtureGitHub()
+    window.setFixtureGitHub({
+      ...github,
+      connection: {
+        ...github.connection,
+        github_full_name: 'octo/replacement',
+        github_url: 'https://github.com/octo/replacement',
+        connected_at_unix: github.connection.connected_at_unix + 1,
+      },
+      required_checks: ['replacement result'],
+    })
+  })
+  await dialog.waitFor({ state: 'detached' })
+  await requiredChecks.getByRole('button', { name: 'Edit', exact: true }).click()
+  assert.equal(await dialog.getByRole('checkbox', { name: 'old connection result', exact: false }).count(), 0)
+  assert.equal(await dialog.getByRole('checkbox', { name: 'replacement result', exact: false }).isChecked(), true)
+  assert.equal(await saveRequirements.isDisabled(), true)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
 
-  await checks.getByRole('button', { name: 'Disconnect', exact: true }).click()
-  assert.equal(await checks.getByRole('button', { name: 'Disconnect', exact: true }).isDisabled(), true)
+  await card.getByRole('button', { name: 'Disconnect', exact: true }).click()
+  assert.equal(await card.getByRole('button', { name: 'Disconnect', exact: true }).isDisabled(), true)
   await page.evaluate(() => window.finishAction('disconnect-github'))
-  await checks.getByText('Not connected to GitHub.').waitFor()
-  await checks.getByRole('button', { name: 'Connect GitHub', exact: true }).click()
+  await card.getByText('Not connected to GitHub.').waitFor()
+  assert.deepEqual(await ledgerLabels(), [])
+  await card.getByRole('button', { name: 'Connect GitHub', exact: true }).click()
   await page.waitForFunction(() => location.hash === '#github-authorize')
   assert.deepEqual(await page.evaluate(() => window.calls.splice(0)), [
     { disconnectGitHub: { owner: 'owner', repo: 'demo' } },

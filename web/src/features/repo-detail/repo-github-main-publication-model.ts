@@ -1,5 +1,5 @@
 import type { GitHubConnectionResponse } from '../../api/types.generated'
-import { formatUnixDateUtc } from '../../lib/date-format'
+import { formatUnixMonthDay } from '../../lib/date-format'
 
 export const MAIN_PUBLICATION_NOT_ALLOWED =
   'Only a maintainer who reads the full view and can change file visibility can turn this on.'
@@ -9,7 +9,7 @@ export const MAIN_PUBLICATION_UNCONFIRMED =
 type GitHubMainPublicationView = {
   enabled: boolean
   blockedReason: string | null
-  status: string | null
+  summary: { commit: string | null; text: string; failed: boolean }
   attempt: { text: string; failed: boolean } | null
 }
 
@@ -20,16 +20,15 @@ export function githubMainPublicationView(
   if (!github.configured || !connection || connection.disconnected) return null
   const publication = connection.main_publication
   const latest = publication.latest
-  const commit = latest?.commit_oid.slice(0, 7)
-  const status = !latest
-    ? null
-    : latest.state === 'succeeded'
-      ? `Published main (${commit}) on ${formatUnixDateUtc(latest.updated_at_unix)} UTC.`
-      : latest.state === 'failed'
-        ? `Main (${commit}) was not published.`
-        : latest.error
-          ? `Publishing main (${commit}). Scope will try again.`
-          : `Publishing main (${commit}).`
+  const summary = !latest
+    ? { commit: null, text: publication.enabled ? 'On' : 'Off', failed: false }
+    : {
+      commit: latest.commit_oid.slice(0, 7),
+      text: latest.state === 'succeeded'
+        ? formatUnixMonthDay(latest.updated_at_unix, false)
+        : latest.state === 'failed' ? 'Failed' : 'Publishing',
+      failed: latest.state === 'failed',
+    }
   const attempt = !latest?.error
     ? null
     : latest.state === 'failed'
@@ -42,5 +41,5 @@ export function githubMainPublicationView(
       : !connection.public_confirmed
         ? MAIN_PUBLICATION_UNCONFIRMED
         : null
-  return { enabled: publication.enabled, blockedReason, status, attempt }
+  return { enabled: publication.enabled, blockedReason, summary, attempt }
 }
