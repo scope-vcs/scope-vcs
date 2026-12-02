@@ -164,6 +164,26 @@ impl RepositoryStore {
             .await
     }
 
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "restart_github_issue_import_reading"))]
+    pub async fn restart_github_issue_import_reading(
+        &self,
+        repo_id: &str,
+        claim_token: &str,
+    ) -> Result<bool, PostgresError> {
+        let tx = self.db.begin().await?;
+        let Some(import) = ISSUE_IMPORTS
+            .lock_claimed::<ImportRow>(&tx, repo_id, claim_token)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let mut progress = import.into_domain()?.progress;
+        progress.restart_reading();
+        save_progress(&tx, repo_id, &progress, 0).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "finish_github_issue_import"))]
     pub async fn finish_github_issue_import(
         &self,

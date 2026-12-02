@@ -51,6 +51,13 @@ impl GitHubIssueImportProgress {
         };
         *count = count.saturating_add(1);
     }
+
+    pub fn restart_reading(&mut self) {
+        *self = Self {
+            imported_count: self.imported_count,
+            ..Self::default()
+        };
+    }
 }
 
 pub fn github_issue_import_view_refusal(views: &Views, view: &ViewId) -> Option<String> {

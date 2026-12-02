@@ -216,15 +216,16 @@ async fn a_maintainer_imports_open_issues_once_as_requests_with_their_comments()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_import_that_fails_part_way_shows_why_and_counts_each_issue_once_on_retry() {
     let (state, fake) = connected_state().await;
-    *fake.issues.open.lock().unwrap() = (1..=3)
-        .map(|number| {
+    *fake.issues.open.lock().unwrap() = [issue(9, " ", github_user(7, "tomasz-k"), CREATED)]
+        .into_iter()
+        .chain((1..=3).map(|number| {
             issue(
                 number,
                 "An issue",
                 github_user(7, "tomasz-k"),
                 CREATED + number,
             )
-        })
+        }))
         .collect();
     fake.issues.report_comments(
         2,
@@ -252,12 +253,14 @@ async fn an_import_that_fails_part_way_shows_why_and_counts_each_issue_once_on_r
             &finished["state"],
             &finished["imported_count"],
             &finished["already_imported_count"],
+            &finished["skipped_count"],
             &finished["error"],
         ),
         (
             &"succeeded".into(),
             &3.into(),
             &0.into(),
+            &1.into(),
             &serde_json::Value::Null,
         )
     );

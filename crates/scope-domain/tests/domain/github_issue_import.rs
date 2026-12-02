@@ -191,6 +191,14 @@ fn an_import_counts_each_issue_once_even_when_a_retry_reads_it_again() {
             skipped_count: 1,
         }
     );
+    import.progress.restart_reading();
+    assert_eq!(
+        import.progress,
+        GitHubIssueImportProgress {
+            imported_count: 1,
+            ..GitHubIssueImportProgress::default()
+        }
+    );
 }
 
 #[test]

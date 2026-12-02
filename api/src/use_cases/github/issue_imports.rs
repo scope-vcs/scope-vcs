@@ -94,6 +94,12 @@ async fn import_issues(
     if let Some(refusal) = import.refusal(&repo.views, &installation) {
         return Err(JobFailure::GiveUp(refusal));
     }
+    if !repositories
+        .restart_github_issue_import_reading(repo_id, claim_token)
+        .await?
+    {
+        return Err(JobFailure::Stale);
+    }
     let mut read = 0;
     for page in 1.. {
         if !repositories
