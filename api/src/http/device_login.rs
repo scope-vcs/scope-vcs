@@ -7,7 +7,10 @@ use crate::{
     },
     config::CLI_SESSION_TOKEN_PREFIX,
     error::ApiError,
-    http::{origins::public_app_origin, responses::DeviceLoginCompleteResponse},
+    http::{
+        origins::public_app_origin,
+        responses::{DeviceLoginCompleteResponse, user_response},
+    },
     operation_analytics::ObservedOperation,
     persistence::unix_now,
     state::AppState,
@@ -17,7 +20,11 @@ use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
-use scope_api_contract::{DeviceLoginPollResponse, DeviceLoginStartResponse, DeviceLoginStatus};
+use scope_api_contract::{
+    CliSessionRotationRequest, CliSessionStatusResponse, DeviceLoginPollResponse,
+    DeviceLoginStartResponse, DeviceLoginStatus,
+};
+use scope_domain::account::cli_auth::CliSessionSecret;
 use scope_product_analytics::{CliSessionMethod, EventSource, ProductEvent, ProductOperation};
 
 pub(crate) async fn start_cli_device_login(
@@ -98,18 +105,46 @@ pub(crate) async fn poll_cli_device_login(
     }
 }
 
+pub(crate) async fn get_current_cli_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<CliSessionStatusResponse>, ApiError> {
+    let session = CliAuthService::new(state.metadata.auth())
+        .session_status(cli_session_bearer(&headers)?, unix_now()?)
+        .await?;
+    Ok(Json(CliSessionStatusResponse {
+        user: user_response(session.user),
+        token_rotation_due: session.token_rotation_due,
+    }))
+}
+
+pub(crate) async fn rotate_current_cli_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CliSessionRotationRequest>,
+) -> Result<StatusCode, ApiError> {
+    let presented = cli_session_bearer(&headers)?;
+    let proposed = CliSessionSecret::parse(&request.session_token)?;
+    CliAuthService::new(state.metadata.auth())
+        .rotate_session_token(presented, &proposed, unix_now()?)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub(crate) async fn revoke_current_cli_session(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let token =
-        bearer_token(&headers)?.ok_or_else(|| ApiError::unauthorized("sign in required"))?;
+    CliAuthService::new(state.metadata.auth())
+        .revoke_session_token(cli_session_bearer(&headers)?, unix_now()?)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn cli_session_bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
+    let token = bearer_token(headers)?.ok_or_else(|| ApiError::unauthorized("sign in required"))?;
     if !token.starts_with(CLI_SESSION_TOKEN_PREFIX) {
         return Err(ApiError::unauthorized("CLI session required"));
     }
-
-    CliAuthService::new(state.metadata.auth())
-        .revoke_session_token(token, unix_now()?)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(token)
 }

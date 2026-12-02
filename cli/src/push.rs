@@ -1,4 +1,3 @@
-use crate::api::ApiSession;
 use crate::unix_now;
 use crate::{
     api::{
@@ -87,7 +86,7 @@ fn push_to_main(
     let client = http_client()?;
     let session = session_from_cache_or_browser_with_progress(&client, api_url, &progress)?;
     progress.set_stage("Loading repository configuration…")?;
-    let api = ApiSession::new(&client, api_url, &session.token);
+    let api = session.api();
     let push_context = get_repo_config(api, &target.owner, &target.repo)?;
     progress.cancellation().check()?;
     match main_push_mode(
@@ -146,7 +145,7 @@ fn push_to_main(
             &target.url(),
             remote,
             DEFAULT_SCOPE_BRANCH,
-            &session.token,
+            session.credentials.bearer(),
             Some(&progress.cancellation()),
             "refresh Scope main before push review failed; main was not changed",
         )?;
@@ -196,7 +195,7 @@ fn push_to_main(
         git_repo,
         &target.url(),
         remote,
-        &session.token,
+        session.credentials.bearer(),
         intent.base_head_oid.as_deref(),
     )?;
     ensure_push_intent_not_expired(intent.expires_at_unix)?;
@@ -206,7 +205,12 @@ fn push_to_main(
     );
     announce_public_commit_metadata(config.views());
 
-    push_head_with_intent(&session.token, target, reviewed_head_oid, &intent)?;
+    push_head_with_intent(
+        session.credentials.bearer(),
+        target,
+        reviewed_head_oid,
+        &intent,
+    )?;
     let mut receipt = json!({"repository": format!("{}/{}", target.owner, target.repo), "remote": remote, "ref": format!("refs/heads/{DEFAULT_SCOPE_BRANCH}"), "commit": reviewed_head_oid, "applied": true, "tracking_updated": false, "config_synced": false});
     mark_scope_remote_pushed(git_repo, remote, DEFAULT_SCOPE_BRANCH, reviewed_head_oid)
         .map_err(|error| applied_push_error(&receipt, format!("Push applied, but local tracking setup failed: {error:#}"), "Keep this commit. Fix the reported local Git error, then run scope pull before publishing again."))?;
@@ -254,7 +258,7 @@ fn ensure_review_base_matches_intent(
     git_repo: &GitRepo,
     push_url: &str,
     remote: &str,
-    session_token: &str,
+    bearer: crate::api::Bearer<'_>,
     intent_base_head_oid: Option<&str>,
 ) -> anyhow::Result<()> {
     let Some(intent_base_head_oid) = intent_base_head_oid else {
@@ -271,7 +275,7 @@ fn ensure_review_base_matches_intent(
         push_url,
         remote,
         DEFAULT_SCOPE_BRANCH,
-        session_token,
+        bearer,
         None,
         "refresh Scope main before push review failed; main was not changed",
     )?;
@@ -369,7 +373,7 @@ fn ensure_intent_destination(
 }
 
 fn push_head_with_intent(
-    session_token: &str,
+    bearer: crate::api::Bearer<'_>,
     target: &ScopeRemote,
     head_oid: &str,
     intent: &CreatePushIntentResponse,
@@ -378,7 +382,7 @@ fn push_head_with_intent(
         &target.url(),
         head_oid,
         DEFAULT_SCOPE_BRANCH,
-        session_token,
+        bearer,
         &intent.token,
         if intent.lands_as_request {
             GitRetrySafety::MayCreateRequest

@@ -75,13 +75,13 @@ pub(super) fn refresh_main_projection(
     git_repo: &GitRepo,
     target: &ScopeRemote,
     view: &ViewId,
-    session_token: &str,
+    bearer: crate::api::Bearer<'_>,
 ) -> anyhow::Result<String> {
     fetch_main_projection(
         git_repo,
         &target.remote,
         &target.url_for_view(&view.clone().into()),
-        session_token,
+        bearer,
     )
 }
 
@@ -89,14 +89,14 @@ fn fetch_main_projection(
     git_repo: &GitRepo,
     remote: &str,
     fetch_url: &str,
-    session_token: &str,
+    bearer: crate::api::Bearer<'_>,
 ) -> anyhow::Result<String> {
     fetch_scope_remote_with_bearer(
         git_repo,
         fetch_url,
         remote,
         DEFAULT_SCOPE_BRANCH,
-        session_token,
+        bearer,
         None,
         "refresh Scope Git remote failed; the request was not changed",
     )?;
@@ -132,7 +132,7 @@ impl From<RequestLeaseConflict<'_>> for CliError {
 pub(super) fn push_request_head(
     target: &ScopeRemote,
     request_view: &ViewId,
-    session_token: &str,
+    bearer: crate::api::Bearer<'_>,
     request_head_oid: &str,
     expected_head_oid: &str,
     request_id: &str,
@@ -144,7 +144,7 @@ pub(super) fn push_request_head(
         request_head_oid,
         &request_ref,
         expected_head_oid,
-        session_token,
+        bearer,
         &[],
     )
     .map_err(|error| request_push_error(error, request_id))
@@ -535,7 +535,8 @@ mod tests {
             (&public_url, &public_oid),
         ] {
             assert_eq!(
-                &fetch_main_projection(&repo, "scope", url, "unused").unwrap(),
+                &fetch_main_projection(&repo, "scope", url, crate::api::Bearer::Issued("unused"))
+                    .unwrap(),
                 oid
             );
         }

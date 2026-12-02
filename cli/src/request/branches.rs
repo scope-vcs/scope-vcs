@@ -33,7 +33,7 @@ pub(super) fn start_request_branch(
             Some(request) => request.view.clone(),
             None => start_view(&context.repo.access, &context.views, args.view)?,
         };
-        let oid = refresh_main_projection(git_repo, &context.target, &view, api.token)?;
+        let oid = refresh_main_projection(git_repo, &context.target, &view, api.bearer)?;
         let rebase_onto = format!(
             "{}/{}",
             context.target.remote,
@@ -105,7 +105,7 @@ pub(super) fn start_request_branch(
     push_request_head(
         &context.target,
         &view,
-        api.token,
+        api.bearer,
         &request_head_oid,
         change.head_oid.as_str(),
         &response.request.id,
@@ -206,7 +206,7 @@ pub(super) fn push_request_branch(
     let branch = current_branch(git_repo)?;
     let request_head_oid = head_oid(git_repo)?;
     let current_main_oid =
-        refresh_main_projection(git_repo, &context.target, &detail.request.view, api.token)?;
+        refresh_main_projection(git_repo, &context.target, &detail.request.view, api.bearer)?;
     ensure_request_paths_allowed(
         git_repo,
         &context.views,

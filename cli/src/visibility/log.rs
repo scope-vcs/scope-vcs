@@ -1,6 +1,6 @@
 use crate::{
     api::{
-        self, ApiSession, HistoryEntryKind, HistoryEntrySummary, HistoryVisibilitySummary,
+        self, HistoryEntryKind, HistoryEntrySummary, HistoryVisibilitySummary,
         VisibilityHistoryPage, api_url, http_client,
     },
     display::terminal_text,
@@ -20,7 +20,7 @@ pub(super) fn run(remote: Option<&str>, before: Option<&str>) -> Result<()> {
     let target = crate::context::resolve_repository(checkout.as_ref(), &api_url, remote)?;
     let client = http_client()?;
     let session = session_from_cache_or_browser(&client, &api_url)?;
-    let api = ApiSession::new(&client, &api_url, &session.token);
+    let api = session.api();
     let views = repository_views(&api::get_repo(api, &target.owner, &target.repo)?.views)?;
     let page = api::visibility_history(api, &target.owner, &target.repo, before)?;
     execution::emit("visibility.log", &page, lines(&page, &views))

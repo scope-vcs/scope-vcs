@@ -41,8 +41,10 @@ const CONTRIBUTIONS: &str = r#"
         (repo_id, visibility_fingerprint, view_id, reader_id, head_oid, requests, expires_at_unix)
         VALUES ('owner/shared', 'visibility', 'private', 'leaver', repeat('a', 40), NULL, 999);
     INSERT INTO scope_auth_identities VALUES ('clerk', 'user_clerk_leaver', 'leaver');
-    INSERT INTO scope_cli_sessions (id, token_hash, user_id, label, created_at_unix, expires_at_unix)
-        VALUES ('cli', repeat('f', 64), 'leaver', 'laptop', 1, 999);
+    INSERT INTO scope_cli_sessions
+        (id, token_hash, user_id, label, created_at_unix, expires_at_unix, token_issued_at_unix)
+        VALUES ('cli', repeat('f', 64), 'leaver', 'laptop', 1, 999, 1);
+    INSERT INTO scope_cli_session_retired_tokens VALUES (repeat('e', 64), 'cli', 1);
     INSERT INTO scope_requests (id, repo_id, name, author_user_id, author_role, audience,
         base_kind, review_base_oid, base_version, stack_status, stack_depth,
         main_ancestor_oid, head_oid, title, description_markdown, activity_version,
@@ -135,6 +137,7 @@ async fn deleting_an_account_keeps_its_work_in_other_repositories() {
                 + (SELECT count(*) FROM scope_repository_invites)
                 + (SELECT count(*) FROM scope_auth_identities)
                 + (SELECT count(*) FROM scope_cli_sessions)
+                + (SELECT count(*) FROM scope_cli_session_retired_tokens)
                 + (SELECT count(*) FROM scope_git_fetch_advertisements WHERE reader_id = 'leaver')
                 + (SELECT count(*) FROM scope_users WHERE id = 'leaver'),
             'clerk', (SELECT jsonb_agg(clerk_user_id) FROM scope_clerk_user_deletions)

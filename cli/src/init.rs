@@ -1,4 +1,3 @@
-use crate::api::ApiSession;
 use crate::git_repo::git_output_in_repo as git_output;
 use crate::{
     api::{RepoInitResponse, api_url, create_repo, display_user, http_client},
@@ -45,10 +44,7 @@ pub fn run(name: Option<String>) -> anyhow::Result<()> {
     let client = http_client()?;
     let session = session_from_cache_or_browser(&client, &api_url)?;
     eprintln!("Signed in as {}", display_user(&session.user));
-    let created = create_repo(
-        ApiSession::new(&client, &api_url, &session.token),
-        repo_name,
-    )?;
+    let created = create_repo(session.api(), repo_name)?;
 
     let remote_snapshot = match RemoteConfigSnapshot::capture(&git_repo.root, &created.init) {
         Ok(snapshot) => snapshot,

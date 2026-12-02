@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::Bearer;
 use crate::error::GitRetrySafety;
 use crate::progress::{CancellationToken, run_cancellable};
 use std::time::Duration;
@@ -14,21 +15,21 @@ pub fn push_head_with_bearer(
     destination: &str,
     commit_oid: &str,
     branch: &str,
-    bearer_token: &str,
+    bearer: Bearer<'_>,
     push_intent_token: &str,
     retry_safety: GitRetrySafety,
 ) -> anyhow::Result<()> {
-    let plan = git_push_auth_plan(
-        destination,
-        commit_oid,
-        branch,
-        bearer_token,
-        push_intent_token,
-        inherited_git_config_count(),
-    );
     with_git_retries(retry_safety, || {
+        let plan = git_push_auth_plan(
+            destination,
+            commit_oid,
+            branch,
+            &bearer.current()?,
+            push_intent_token,
+            inherited_git_config_count(),
+        );
         run_git_plan_output(
-            plan.clone(),
+            plan,
             None,
             "run authenticated Scope git push",
             "git push to Scope failed",
@@ -53,20 +54,20 @@ pub fn push_head_to_ref_with_bearer(
     commit_oid: &str,
     refname: &str,
     expected_oid: &str,
-    bearer_token: &str,
+    bearer: Bearer<'_>,
     extra_headers: &[String],
 ) -> anyhow::Result<()> {
-    let plan = git_push_ref_auth_plan(
-        destination,
-        commit_oid,
-        refname,
-        expected_oid,
-        bearer_token,
-        extra_headers,
-        inherited_git_config_count(),
-    );
     with_git_retries(GitRetrySafety::Idempotent, || {
-        let output = git_command(plan.clone(), None)
+        let plan = git_push_ref_auth_plan(
+            destination,
+            commit_oid,
+            refname,
+            expected_oid,
+            &bearer.current()?,
+            extra_headers,
+            inherited_git_config_count(),
+        );
+        let output = git_command(plan, None)
             .output()
             .context("run authenticated Scope request branch push")?;
         if !output.status.success()
@@ -84,12 +85,12 @@ pub fn push_head_to_ref_with_bearer(
 
 pub fn clone_with_bearer(
     remote_url: &str,
-    bearer_token: &str,
+    bearer: Bearer<'_>,
     destination: Option<&Path>,
 ) -> anyhow::Result<()> {
     let plan = git_clone_auth_plan(
         remote_url,
-        bearer_token,
+        &bearer.current()?,
         destination,
         inherited_git_config_count(),
     );
@@ -106,17 +107,17 @@ pub fn fetch_scope_remote_refs_with_bearer(
     repo: &GitRepo,
     destination: &str,
     remote: &str,
-    bearer_token: &str,
+    bearer: Bearer<'_>,
 ) -> anyhow::Result<()> {
-    let plan = git_fetch_refs_auth_plan(
-        destination,
-        remote,
-        bearer_token,
-        inherited_git_config_count(),
-    );
     with_git_retries(GitRetrySafety::Idempotent, || {
+        let plan = git_fetch_refs_auth_plan(
+            destination,
+            remote,
+            &bearer.current()?,
+            inherited_git_config_count(),
+        );
         run_git_plan_output(
-            plan.clone(),
+            plan,
             Some(&repo.root),
             "fetch Scope refs",
             "git fetch from Scope failed",
@@ -130,25 +131,25 @@ pub fn fetch_scope_parent_with_bearer(
     destination: &str,
     request_name: &str,
     request_id: &str,
-    bearer_token: &str,
+    bearer: Bearer<'_>,
 ) -> anyhow::Result<String> {
     let parent_ref = format!("refs/scope/parents/{request_id}");
-    let plan = git_auth_plan(
-        vec![
-            "-c".into(),
-            "protocol.version=2".into(),
-            "fetch".into(),
-            "--no-tags".into(),
-            destination.into(),
-            format!("+refs/heads/{request_name}:{parent_ref}"),
-        ],
-        destination,
-        &[format!("Authorization: Bearer {bearer_token}")],
-        inherited_git_config_count(),
-    );
     with_git_retries(GitRetrySafety::Idempotent, || {
+        let plan = git_auth_plan(
+            vec![
+                "-c".into(),
+                "protocol.version=2".into(),
+                "fetch".into(),
+                "--no-tags".into(),
+                destination.into(),
+                format!("+refs/heads/{request_name}:{parent_ref}"),
+            ],
+            destination,
+            &[format!("Authorization: Bearer {}", bearer.current()?)],
+            inherited_git_config_count(),
+        );
         run_git_plan_output(
-            plan.clone(),
+            plan,
             Some(&repo.root),
             "fetch pinned Scope parent",
             "fetch Scope parent failed",
@@ -167,19 +168,19 @@ pub fn fetch_scope_remote_with_bearer(
     destination: &str,
     remote: &str,
     branch: &str,
-    bearer_token: &str,
+    bearer: Bearer<'_>,
     cancellation: Option<&CancellationToken>,
     failure: &str,
 ) -> anyhow::Result<()> {
-    let plan = git_fetch_auth_plan(
-        destination,
-        remote,
-        branch,
-        bearer_token,
-        inherited_git_config_count(),
-    );
     with_git_retries(GitRetrySafety::Idempotent, || {
-        let mut command = git_command(plan.clone(), Some(&repo.root));
+        let plan = git_fetch_auth_plan(
+            destination,
+            remote,
+            branch,
+            &bearer.current()?,
+            inherited_git_config_count(),
+        );
+        let mut command = git_command(plan, Some(&repo.root));
         let output = match cancellation {
             Some(cancellation) => run_cancellable(
                 &mut command,

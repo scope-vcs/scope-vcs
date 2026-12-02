@@ -738,7 +738,7 @@ impl FixtureServer {
         let links_seen = inspected.clone();
         let linked_detail = show_detail.clone();
         let app = Router::new()
-                    .route("/v1/session", get(|| async { Json(crate::support::session_response("usr_test", "owner", "test@example.test")) }))
+                    .route("/v1/cli/session", get(|| async { Json(crate::support::session_response("usr_test", "owner", "test@example.test")) }))
                     .route("/v1/repos/owner/repo", get(move |headers: axum::http::HeaderMap| {
                         let mut repo = repo.clone();
                         async move {

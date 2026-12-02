@@ -239,6 +239,7 @@ routes! {
             cli_device_login_poll(device_code: &str);
         CLI_EXCHANGE_GRANTS_EXCHANGE = "/v1/cli/exchange-grants/exchange";
         CLI_SESSION = "/v1/cli/session";
+        CLI_SESSION_ROTATION = "/v1/cli/session/rotation";
         GITHUB_WEBHOOKS = "/v1/github/webhooks";
         MEDIA_UPLOAD_PART = "/v1/uploads/{upload_id}/parts/{part_number}",
             media_upload_part(upload_id: &str, part_number: u32);

@@ -222,7 +222,7 @@ fn log_lists_the_visibility_feed_without_a_checkout_and_passes_the_cursor() {
     let server = TestServer::new(
         Router::new()
             .route(
-                "/v1/session",
+                "/v1/cli/session",
                 get(|| async {
                     Json(session_response("user-test", "owner", "owner@example.test"))
                 }),

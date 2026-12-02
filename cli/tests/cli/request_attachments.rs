@@ -484,7 +484,7 @@ impl MediaFixture {
         let server = TestServer::with_url(|api_url| {
             state.lock().unwrap().api_url = api_url.to_string();
             Router::new()
-                .route("/v1/session", get(session))
+                .route("/v1/cli/session", get(session))
                 .route("/v1/repos/owner/repo", get(repository))
                 .route(
                     "/v1/repos/owner/repo/requests/req_one",

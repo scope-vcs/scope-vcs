@@ -53,6 +53,11 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
         ),
         (
             "POST",
+            "/v1/cli/session/rotation".into(),
+            json!({ "session_token": format!("scope_cli_{}", "0".repeat(64)) }),
+        ),
+        (
+            "POST",
             "/v1/github/setup".into(),
             json!({ "state": "unheld", "code": "unheld" }),
         ),

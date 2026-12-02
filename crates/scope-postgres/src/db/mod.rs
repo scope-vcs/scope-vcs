@@ -102,8 +102,9 @@ pub use account_deletion::{AccountDeletionChange, AccountDeletionError, DeletedA
 pub use catalog_fixture::CatalogFixture;
 pub use clerk_users::scope_user_id_for_auth_identity;
 pub use cli_auth_results::{
-    BrowserLoginCompletion, CliSessionSummary, CreateCliExchangeGrantCommand, DeviceLoginPoll,
-    NewCliSession, StartBrowserLoginCommand, StartDeviceLoginCommand,
+    BrowserLoginCompletion, CliSessionRotation, CliSessionSummary, CreateCliExchangeGrantCommand,
+    DeviceLoginPoll, NewCliSession, StartBrowserLoginCommand, StartDeviceLoginCommand,
+    VerifiedCliSession,
 };
 pub use connection::DEFAULT_METADATA_POOL_MAX_CONNECTIONS;
 use connection::begin_metadata_read_snapshot;

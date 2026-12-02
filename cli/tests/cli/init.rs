@@ -229,7 +229,7 @@ impl InitServer {
         let rollback_state = rolled_back.clone();
         let app = Router::new()
             .route(
-                "/v1/session",
+                "/v1/cli/session",
                 get(|| async { Json(session_response("user_test", "adam", "adam@example.test")) }),
             )
             .route("/v1/repos", post(|| async { Json(create_repo_response()) }))

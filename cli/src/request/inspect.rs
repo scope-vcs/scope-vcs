@@ -51,7 +51,7 @@ pub(super) fn checkout_request(
             .url_for_view(&detail.request.view.clone().into()),
         &context.target.remote,
         &change.branch_name,
-        api.token,
+        api.bearer,
         None,
         "refresh Scope Git remote failed; the request was not changed",
     )?;
@@ -87,7 +87,7 @@ pub(super) fn checkout_request(
                         .url_for_view(&detail.request.view.clone().into()),
                     &parent_change.branch_name,
                     parent_id,
-                    api.token,
+                    api.bearer,
                 )?;
             }
         }

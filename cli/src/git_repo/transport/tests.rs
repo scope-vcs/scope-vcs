@@ -33,7 +33,7 @@ fn fetch_error(destination: &str) -> anyhow::Error {
         destination,
         "scope",
         "main",
-        "fixture-token",
+        crate::api::Bearer::Issued("fixture-token"),
         None,
         "refresh request before publishing failed; the request was not changed",
     )
@@ -166,7 +166,7 @@ fn refused_git_fetch_preserves_caller_context_and_retryability() {
                 &destination,
                 "scope",
                 "main",
-                "fixture-token",
+                crate::api::Bearer::Issued("fixture-token"),
                 Some(&CancellationToken::new()),
                 failure,
             )
@@ -176,7 +176,7 @@ fn refused_git_fetch_preserves_caller_context_and_retryability() {
                 &destination,
                 "scope",
                 "main",
-                "fixture-token",
+                crate::api::Bearer::Issued("fixture-token"),
                 None,
                 failure,
             )
