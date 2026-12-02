@@ -136,5 +136,8 @@ test('global search finds open asks by handle and by text', async () => {
     await search.fill('slow connections')
     await asks.getByRole('option', { name: /Login times out after 30 seconds on slow connections/ }).click()
     await page.waitForURL(/\/requests\/req_demo_asked$/)
+    await search.fill('r-61')
+    await page.getByRole('group', { name: /^Requests/ }).getByRole('option', { name: /Billing settings stay light in dark mode/ }).click()
+    await page.waitForURL(/\/requests\/req_demo_asked_duplicate$/)
   })
 })

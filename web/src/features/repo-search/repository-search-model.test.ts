@@ -82,4 +82,13 @@ test('a query lists open asks after requests, once each, and the Asks filter lis
   assert.equal(search('all', '').some((group) => group.id === 'asks'), false)
   const [askOnly] = search('asks', '')
   assert.deepEqual([askOnly?.id, rowIds(askOnly), askOnly?.total], ['asks', ['ask:req_1', 'ask:req_ask'], 2])
+  const six = Array.from({ length: 6 }, (_, index) => ({ request: { id: `req_${index}` } }) as RequestQueueItemResponse)
+  const [, beyondSummary] = repositorySearchGroups({
+    files: [],
+    filter: 'all',
+    query: 'req',
+    results: { asks: [ask('req_5')], asksTotal: 1, history: [], requests: six },
+    version: { kind: 'main' },
+  })
+  assert.deepEqual(rowIds(beyondSummary), ['ask:req_5'])
 })

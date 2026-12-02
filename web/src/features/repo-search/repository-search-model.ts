@@ -89,7 +89,7 @@ export function repositorySearchGroups({
     })
   }
   if (repositorySearchIncludesAsks(filter, needle)) {
-    const listed = new Set(filter === 'all' ? results.requests.map((item) => item.request.id) : [])
+    const listed = new Set(filter === 'all' ? results.requests.slice(0, limit).map((item) => item.request.id) : [])
     const asks = results.asks.filter((item) => !listed.has(item.id))
     groups.push({
       id: 'asks',

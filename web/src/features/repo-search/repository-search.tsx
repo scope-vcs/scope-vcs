@@ -312,15 +312,22 @@ function SearchRow({
   if (row.kind === 'request') {
     const { author, request } = row.item
     const changes = diffStatWithChanges(request.diff_stat)
-    return (
+    const body = (
+      <RowBody
+        icon={request.change ? <GitPullRequest /> : <MessageCircleQuestion />}
+        meta={changes ? <DiffStatSummary detail="exact" stat={changes} /> : undefined}
+        title={request.title}
+      >
+        <span className="font-mono">{request.handle}</span> · {actorHandle(author)}
+      </RowBody>
+    )
+    return request.change ? (
       <Link {...shared} params={params} search={{ file, request: request.id }} to="/$owner/$repo/code">
-        <RowBody
-          icon={<GitPullRequest />}
-          meta={changes ? <DiffStatSummary detail="exact" stat={changes} /> : undefined}
-          title={request.title}
-        >
-          <span className="font-mono">{request.handle}</span> · {actorHandle(author)}
-        </RowBody>
+        {body}
+      </Link>
+    ) : (
+      <Link {...shared} params={{ ...params, requestId: request.id }} to="/$owner/$repo/requests/$requestId">
+        {body}
       </Link>
     )
   }

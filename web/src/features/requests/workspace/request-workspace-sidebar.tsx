@@ -432,7 +432,7 @@ export function RequestWorkspaceSidebar({
                     />
                   </section>
                 )}
-                {asks && asks.page.total > 0 && !skeleton && (
+                {asks && (asks.page === null || asks.page.total > 0) && !skeleton && (
                   <RequestWorkspaceAsks {...asks} params={params} selectedId={selectedId} />
                 )}
                 <div className="request-workspace-disclosures" hidden={asksPending}>

@@ -24,21 +24,22 @@ export function RequestWorkspaceAsks({
   loadingMore: boolean
   onLoadMore: () => void
   onRetry: () => void
-  page: RequestBacklogPageResponse
+  page: RequestBacklogPageResponse | null
   params: RepoParams
   selectedId: string | undefined
 }) {
   const [expanded, setExpanded] = useState(false)
-  const shown = requestAsksShown(page.requests, expanded, selectedId)
-  const hidden = page.total - shown
+  const loaded = page?.requests ?? []
+  const shown = requestAsksShown(loaded, expanded, selectedId)
+  const hidden = (page?.total ?? 0) - shown
   return (
     <section aria-labelledby="request-workspace-asks-label" className="request-workspace-asks">
       <h2 className="request-workspace-group-label text-muted-foreground" id="request-workspace-asks-label">
         <span>Asks</span>
-        <span className="tabular-nums">{page.total}</span>
+        {page ? <span className="tabular-nums">{page.total}</span> : null}
       </h2>
       <div className="request-workspace-rows">
-        {page.requests.slice(0, shown).map((item) => (
+        {loaded.slice(0, shown).map((item) => (
           <RequestWorkspaceAsk item={item} key={item.id} params={params} selected={item.id === selectedId} />
         ))}
         {error && (
@@ -58,7 +59,7 @@ export function RequestWorkspaceAsks({
             className="request-workspace-asks-more"
             disabled={loadingMore}
             onClick={() => {
-              if (shown >= page.requests.length) onLoadMore()
+              if (shown >= loaded.length) onLoadMore()
               setExpanded(true)
             }}
             type="button"
