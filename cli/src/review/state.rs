@@ -5,7 +5,7 @@ use super::{
 };
 use crate::git_repo::GitChangedPath;
 use scope_domain::{
-    dependency_analysis::DependencyGap,
+    dependency_analysis::{DependencyFinding, DependencyGap},
     repo_config::{HistoryRewriteAction, RepoConfig},
     repo_visibility::ReviewLabel,
     views::Views,
@@ -61,16 +61,15 @@ pub(super) struct ReviewState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum DependencyPathSide {
-    PublicSource,
-    PrivateTarget,
+    Source,
+    Target,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ReviewRow {
     DependencySummary(DependencySummary),
     DependencyFinding {
-        source_path: String,
-        target_path: String,
+        finding: DependencyFinding,
         selected_side: DependencyPathSide,
     },
     DependencyGap(DependencyGap),
@@ -184,7 +183,7 @@ impl ReviewState {
             message,
             mode,
             dependencies,
-            dependency_path_side: DependencyPathSide::PublicSource,
+            dependency_path_side: DependencyPathSide::Source,
         };
         state.rebuild_visible_items();
         state.move_cursor_to_item(ReviewItem::TreeNode(ReviewTree::ROOT_ID));
@@ -347,8 +346,8 @@ impl ReviewState {
                 }
             }
             ReviewItem::DependencyFinding(_) => {
-                if self.dependency_path_side == DependencyPathSide::PrivateTarget {
-                    self.dependency_path_side = DependencyPathSide::PublicSource;
+                if self.dependency_path_side == DependencyPathSide::Target {
+                    self.dependency_path_side = DependencyPathSide::Source;
                 } else {
                     self.move_cursor_to_item(ReviewItem::DependencySummary);
                 }
@@ -405,7 +404,7 @@ impl ReviewState {
                 }
             }
             ReviewItem::DependencyFinding(_) => {
-                self.dependency_path_side = DependencyPathSide::PrivateTarget;
+                self.dependency_path_side = DependencyPathSide::Target;
             }
             ReviewItem::DependencyGap(_)
             | ReviewItem::DependencyCoverage
@@ -455,8 +454,8 @@ impl ReviewState {
                         .findings
                         .get(index)
                         .map(|finding| match self.dependency_path_side {
-                            DependencyPathSide::PublicSource => finding.source_path.clone(),
-                            DependencyPathSide::PrivateTarget => finding.target_path.clone(),
+                            DependencyPathSide::Source => finding.source_path.clone(),
+                            DependencyPathSide::Target => finding.target_path.clone(),
                         })
                 });
                 if let Some(path) = path {
@@ -584,8 +583,7 @@ impl ReviewState {
                     .expect("visible dependency findings come from the current dependency report")
                     .findings[index];
                 ReviewRow::DependencyFinding {
-                    source_path: finding.source_path.clone(),
-                    target_path: finding.target_path.clone(),
+                    finding: finding.clone(),
                     selected_side: self.dependency_path_side,
                 }
             }

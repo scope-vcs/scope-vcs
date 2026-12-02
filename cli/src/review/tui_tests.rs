@@ -4,7 +4,11 @@ use crate::review::{
     state::{ChangeListKind, DependencyPathSide, ReviewMode, ReviewRow},
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use scope_domain::repo_visibility::ReviewLabel;
+use scope_domain::{
+    dependency_analysis::{DependencyCrossingSeverity, DependencyFinding},
+    repo_visibility::ReviewLabel,
+    views::ViewId,
+};
 use unicode_width::UnicodeWidthStr;
 
 #[test]
@@ -159,7 +163,7 @@ fn narrow_footer_keeps_required_push_actions_visible() {
 fn dependency_summary_and_pair_fit_narrow_terminals_with_text_labels() {
     let summary = row_line(
         &ReviewRow::DependencySummary(DependencySummary {
-            label: "2 public files import private files".into(),
+            label: "2 files import files some readers can't see".into(),
             meta: Some("Check incomplete".into()),
             expanded: true,
             expandable: true,
@@ -172,9 +176,15 @@ fn dependency_summary_and_pair_fit_narrow_terminals_with_text_labels() {
     .to_string();
     let pair = row_line(
         &ReviewRow::DependencyFinding {
-            source_path: "src/public/long-name.ts".into(),
-            target_path: "src/private/secret.ts".into(),
-            selected_side: DependencyPathSide::PrivateTarget,
+            finding: DependencyFinding {
+                source_path: "src/public/long-name.ts".into(),
+                target_path: "src/private/secret.ts".into(),
+                source_label: ViewId::parse("public").unwrap(),
+                target_label: ViewId::parse("private").unwrap(),
+                exposed_views: vec![ViewId::parse("public").unwrap()],
+                severity: DependencyCrossingSeverity::Anyone,
+            },
+            selected_side: DependencyPathSide::Target,
         },
         true,
         42,
@@ -182,9 +192,10 @@ fn dependency_summary_and_pair_fit_narrow_terminals_with_text_labels() {
     )
     .to_string();
 
-    assert!(summary.starts_with("[v] 2 public files"), "{summary}");
-    assert!(pair.contains("public"), "{pair}");
-    assert!(pair.contains("private"), "{pair}");
+    assert!(summary.starts_with("[v] 2 files import"), "{summary}");
+    assert!(pair.starts_with("Public src/"), "{pair}");
+    assert!(pair.contains("Private src/"), "{pair}");
+    assert!(pair.contains("hidden fro"), "{pair}");
     assert_eq!(UnicodeWidthStr::width(summary.as_str()), 42);
     assert_eq!(UnicodeWidthStr::width(pair.as_str()), 42);
 }

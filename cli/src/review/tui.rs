@@ -13,7 +13,11 @@ use crossterm::{
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use ratatui::{prelude::*, widgets::Paragraph};
-use scope_domain::repo_config::RepoConfig;
+use scope_domain::{
+    dependency_analysis::{DependencyCrossingSeverity, DependencyFinding},
+    repo_config::RepoConfig,
+    views::{ViewId, Views},
+};
 use std::{io, time::Duration};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -180,11 +184,10 @@ fn row_line(row: &ReviewRow, selected: bool, width: usize, config: &RepoConfig) 
     let (line, select_entire_row) = match row {
         ReviewRow::DependencySummary(summary) => (dependency_summary_line(summary, width), true),
         ReviewRow::DependencyFinding {
-            source_path,
-            target_path,
+            finding,
             selected_side,
         } => (
-            dependency_finding_line(source_path, target_path, *selected_side, selected, width),
+            dependency_finding_line(finding, *selected_side, selected, width, config.views()),
             false,
         ),
         ReviewRow::DependencyGap(gap) => (
@@ -294,40 +297,67 @@ fn dependency_summary_line(summary: &DependencySummary, width: usize) -> Line<'s
 }
 
 fn dependency_finding_line(
-    source_path: &str,
-    target_path: &str,
+    finding: &DependencyFinding,
     selected_side: DependencyPathSide,
     selected: bool,
     width: usize,
+    views: &Views,
 ) -> Line<'static> {
-    let arrow_width = 3.min(width);
-    let path_width = width.saturating_sub(arrow_width) / 2;
-    let target_width = width.saturating_sub(arrow_width + path_width);
-    let public_style = Style::new().fg(Color::Green);
-    let private_style = Style::new().fg(Color::Red);
+    let view_name = |view: &ViewId| tui_escaped(views.display_name(view));
+    let hidden_from = format!(
+        "  hidden from {}",
+        finding
+            .exposed_views
+            .iter()
+            .map(view_name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let hidden_from_width = UnicodeWidthStr::width(hidden_from.as_str()).min(width / 3);
+    let paths_width = width - hidden_from_width;
+    let arrow_width = 3.min(paths_width);
+    let source_width = paths_width.saturating_sub(arrow_width) / 2;
+    let target_width = paths_width.saturating_sub(arrow_width + source_width);
+    let source_style = Style::new().fg(Color::Green);
+    let target_style = Style::new().fg(match finding.severity {
+        DependencyCrossingSeverity::Anyone => Color::Red,
+        DependencyCrossingSeverity::Assigned => Color::Yellow,
+    });
     let selected_modifiers = Modifier::BOLD | Modifier::UNDERLINED;
-    let source_style = if selected && selected_side == DependencyPathSide::PublicSource {
-        public_style.add_modifier(selected_modifiers)
-    } else {
-        public_style
-    };
-    let target_style = if selected && selected_side == DependencyPathSide::PrivateTarget {
-        private_style.add_modifier(selected_modifiers)
-    } else {
-        private_style
+    let side_style = |style: Style, side: DependencyPathSide| {
+        if selected && selected_side == side {
+            style.add_modifier(selected_modifiers)
+        } else {
+            style
+        }
     };
     Line::from(vec![
         Span::styled(
-            fit_cell(&format!("public {}", tui_escaped(source_path)), path_width),
-            source_style,
+            fit_cell(
+                &format!(
+                    "{} {}",
+                    view_name(&finding.source_label),
+                    tui_escaped(&finding.source_path)
+                ),
+                source_width,
+            ),
+            side_style(source_style, DependencyPathSide::Source),
         ),
         Span::raw(fit_cell(" → ", arrow_width)),
         Span::styled(
             fit_cell(
-                &format!("private {}", tui_escaped(target_path)),
+                &format!(
+                    "{} {}",
+                    view_name(&finding.target_label),
+                    tui_escaped(&finding.target_path)
+                ),
                 target_width,
             ),
-            target_style,
+            side_style(target_style, DependencyPathSide::Target),
+        ),
+        Span::styled(
+            fit_cell(&hidden_from, hidden_from_width),
+            Style::new().fg(Color::DarkGray),
         ),
     ])
 }

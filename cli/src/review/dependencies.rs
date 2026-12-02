@@ -151,23 +151,25 @@ impl DependencyReview {
                     if incomplete {
                         "Dependency check incomplete".to_string()
                     } else {
-                        "No public → private imports found".to_string()
+                        "No imports cross view boundaries".to_string()
                     }
                 } else {
-                    format!(
-                        "{} public {} {} private files",
-                        report.public_file_count,
-                        if report.public_file_count == 1 {
-                            "file"
+                    let mut label = format!(
+                        "{} {} files some readers can't see",
+                        report.affected_source_count,
+                        if report.affected_source_count == 1 {
+                            "file imports"
                         } else {
-                            "files"
+                            "files import"
                         },
-                        if report.public_file_count == 1 {
-                            "imports"
-                        } else {
-                            "import"
-                        },
-                    )
+                    );
+                    if report.anyone_crossing_count > 0 {
+                        label.push_str(&format!(
+                            "; {} visible to anyone",
+                            report.anyone_crossing_count
+                        ));
+                    }
+                    label
                 };
                 let meta = if incomplete {
                     Some("Check incomplete".to_string())

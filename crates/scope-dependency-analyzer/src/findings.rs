@@ -12,12 +12,9 @@ pub(crate) struct Findings {
 
 impl Findings {
     pub(crate) fn add_edge(&mut self, edge: DependencyEdge) {
-        if self.edges_exceeded {
-            return;
-        }
         self.edges.insert(edge);
         if self.edges.len() > limits::MAX_EDGES {
-            self.edges.clear();
+            self.edges.pop_last();
             self.edges_exceeded = true;
         }
     }
@@ -36,17 +33,9 @@ impl Findings {
 
     pub(crate) fn merge(&mut self, other: Self) {
         self.edges_exceeded |= other.edges_exceeded;
-        if self.edges_exceeded {
-            self.edges.clear();
-        } else {
-            other.edges.into_iter().for_each(|edge| self.add_edge(edge));
-        }
+        other.edges.into_iter().for_each(|edge| self.add_edge(edge));
         self.gaps_exceeded |= other.gaps_exceeded;
         other.gaps.into_iter().for_each(|gap| self.add_gap(gap));
-    }
-
-    pub(crate) fn within_limits(&self) -> bool {
-        !self.edges_exceeded && !self.gaps_exceeded
     }
 
     pub(crate) fn into_parts(mut self) -> (Vec<DependencyEdge>, Vec<DependencyGap>) {

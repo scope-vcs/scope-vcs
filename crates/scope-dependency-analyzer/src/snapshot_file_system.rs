@@ -21,6 +21,7 @@ const DIRECTORY: FileMetadata = FileMetadata::new(false, true, false);
 pub(crate) struct SnapshotFileSystem {
     root: Arc<PathBuf>,
     files: Arc<HashSet<String>>,
+    materialized_files: Arc<HashSet<String>>,
     directories: Arc<HashSet<String>>,
     suffixes: Arc<[String]>,
 }
@@ -30,6 +31,7 @@ impl SnapshotFileSystem {
         Self {
             root: Arc::new(inventory.root.clone()),
             files: inventory.all_files.clone(),
+            materialized_files: inventory.materialized_files.clone(),
             directories: inventory.directories.clone(),
             suffixes: suffixes.into(),
         }
@@ -60,11 +62,11 @@ impl SnapshotFileSystem {
         }
     }
 
-    fn file_path(&self, path: &Path) -> io::Result<PathBuf> {
-        match self.entry(path) {
-            Some((path, metadata)) if metadata.is_file() => Ok(self.absolute(&path)),
-            _ => Err(io::ErrorKind::NotFound.into()),
-        }
+    fn materialized_path(&self, path: &Path) -> io::Result<PathBuf> {
+        repository_path(&self.root, &normalize_lexically(path))
+            .filter(|path| self.materialized_files.contains(path))
+            .map(|path| self.absolute(&path))
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 
     fn suffixed(&self, path: &Path) -> Option<PathBuf> {
@@ -117,11 +119,11 @@ impl FileSystem for SnapshotFileSystem {
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        FileSystemOs.read(&self.file_path(path)?)
+        FileSystemOs.read(&self.materialized_path(path)?)
     }
 
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
-        FileSystemOs.read_to_string(&self.file_path(path)?)
+        FileSystemOs.read_to_string(&self.materialized_path(path)?)
     }
 
     fn metadata(&self, path: &Path) -> io::Result<FileMetadata> {

@@ -62,8 +62,8 @@ use scope_api_contract::{
 };
 use scope_api_contract::{
     RepositoryDependencyCheckResponse, RepositoryDependencyCheckStatus,
-    RepositoryDependencyFindingResponse, RepositoryDependencyGapResponse,
-    RepositoryDependencyReportResponse,
+    RepositoryDependencyCrossingSeverity, RepositoryDependencyFindingResponse,
+    RepositoryDependencyGapResponse, RepositoryDependencyReportResponse,
 };
 use std::{collections::BTreeMap, fs, path::Path};
 use ts_rs::TS;
@@ -102,6 +102,7 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
         RepoLifecycleState,
         RepoChangeEvent,
         RepositoryDependencyCheckStatus,
+        RepositoryDependencyCrossingSeverity,
         RepositoryDependencyGapResponse,
         RepositoryDependencyFindingResponse,
         RepositoryDependencyReportResponse,

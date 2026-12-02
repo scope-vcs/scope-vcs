@@ -32,7 +32,7 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
   return (
     <SectionRows>
       <SectionRow
-        description="Finds public JS/TS files that import private files."
+        description="Finds JS/TS files that import files some of their readers can't see."
         icon={<Network className="size-4" />}
         id="dependency-check"
         title="Dependency check"

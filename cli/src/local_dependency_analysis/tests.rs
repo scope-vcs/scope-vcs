@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::{TempDir, commit_all};
+use scope_dependency_analyzer::{SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry};
 use scope_domain::dependency_analysis::{
     DEPENDENCY_ANALYZER_VERSION, DependencyEdge, DependencyEdgeKind, DependencyGap,
 };
@@ -70,7 +71,16 @@ fn snapshot_reads_committed_bytes_and_resolver_config_without_worktree_edits() {
             .unwrap()
             .contains("baseUrl")
     );
-    assert_eq!(fs::read(path.join("asset.png")).unwrap(), b"");
+    assert!(!path.join("asset.png").exists());
+    let manifest: SnapshotManifest = serde_json::from_slice(
+        &fs::read(path.parent().unwrap().join(SNAPSHOT_MANIFEST_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert!(manifest.files.contains(&SnapshotManifestEntry {
+        path: "asset.png".into(),
+        size_bytes: b"large asset contents are not analyzer inputs".len() as u64,
+        materialized: false,
+    }));
     assert!(!path.join("new.ts").exists());
     drop(directory);
     assert!(!path.exists());

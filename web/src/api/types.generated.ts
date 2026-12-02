@@ -22,11 +22,13 @@ export type RepoChangeEvent = { repo_id: string, incarnation_id: string, version
 
 export type RepositoryDependencyCheckStatus = "Pending" | "Ready" | "Updating" | "Failed" | "Unsupported";
 
+export type RepositoryDependencyCrossingSeverity = "Anyone" | "Assigned";
+
 export type RepositoryDependencyGapResponse = { path: string, reason: string, };
 
-export type RepositoryDependencyFindingResponse = { source_path: string, target_path: string, };
+export type RepositoryDependencyFindingResponse = { source_path: string, target_path: string, source_label: ViewId, target_label: ViewId, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity, };
 
-export type RepositoryDependencyReportResponse = { commit_oid: string, analyzer_version: string, analyzed_file_count: number, unsupported_files: Array<string>, gaps: Array<RepositoryDependencyGapResponse>, findings: Array<RepositoryDependencyFindingResponse>, public_file_count: number, };
+export type RepositoryDependencyReportResponse = { commit_oid: string, analyzer_version: string, analyzed_file_count: number, unsupported_files: Array<string>, gaps: Array<RepositoryDependencyGapResponse>, findings: Array<RepositoryDependencyFindingResponse>, affected_source_count: number, anyone_crossing_count: number, };
 
 export type RepositoryDependencyCheckResponse = { status: RepositoryDependencyCheckStatus, report: RepositoryDependencyReportResponse | null, error: string | null, };
 

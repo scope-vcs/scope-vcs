@@ -36,13 +36,18 @@ export function dependencyCheckPresentation({
     return {
       details,
       kind: 'leak',
-      label: `${report.public_file_count} public ${report.public_file_count === 1 ? 'file imports' : 'files import'} private files`,
+      label: dependencyLeakLabel(report),
       meta: failed ? 'Update failed' : updating ? 'Updating…' : 'JS/TS only',
     }
   }
   if (report.gaps.length > 0) return { details, kind: 'status', label: 'Dependency check incomplete' }
   if (failed) return { details, kind: 'status', label: UNAVAILABLE }
   return { kind: 'hidden' }
+}
+
+function dependencyLeakLabel(report: DependencyReport) {
+  const sources = `${report.affected_source_count} ${report.affected_source_count === 1 ? 'file imports' : 'files import'} files some readers can't see`
+  return report.anyone_crossing_count > 0 ? `${sources}; ${report.anyone_crossing_count} visible to anyone` : sources
 }
 
 function dependencyCoverage(report: DependencyReport, stale: boolean) {

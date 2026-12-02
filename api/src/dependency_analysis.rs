@@ -9,7 +9,7 @@ use crate::{
 use scope_dependency_analyzer::{ANALYZE_COMMAND, MAX_OUTPUT_BYTES};
 use scope_domain::dependency_analysis::{AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION};
 use scope_git_process::{ProcessCancellation, ProcessLimits, run_cancellable};
-use scope_postgres::db::{DependencyAnalysisClaim, DependencyCompletion};
+use scope_postgres::db::{DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind};
 use scope_service_runtime::unix_now;
 use std::{
     process::Command,
@@ -24,7 +24,8 @@ const ANALYSIS_TIMEOUT: Duration = Duration::from_secs(300);
 const BACKFILL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKFILL_BATCH_SIZE: usize = 10;
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
-const PUBLIC_FAILURE: &str = "Dependency check could not finish. It will retry automatically.";
+const RETRYABLE_FAILURE: &str = "Dependency check could not finish. It will retry automatically.";
+const TERMINAL_FAILURE: &str = "Dependency check cannot analyze this commit within its limits. It runs again when the repository changes.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PollOutcome {
@@ -199,9 +200,10 @@ async fn analyze_claimed(
         Ok(completed) => completed == DependencyCompletion::Completed,
         Err(error) => {
             tracing::warn!(repo_id = claim.incarnation.repository_id(), %error, "dependency analysis failed");
+            let (failure_kind, public_error) = classify_failure(&error);
             metadata
                 .jobs()
-                .fail_dependency_analysis_claim(&claim, PUBLIC_FAILURE, unix_now()?)
+                .fail_dependency_analysis_claim(&claim, public_error, failure_kind, unix_now()?)
                 .await?
         }
     };
@@ -209,6 +211,17 @@ async fn analyze_claimed(
         publish_change(state, &claim);
     }
     Ok(PollOutcome::Worked)
+}
+
+fn classify_failure(error: &anyhow::Error) -> (DependencyFailureKind, &'static str) {
+    if error
+        .chain()
+        .any(|cause| cause.is::<snapshot::DeterministicSnapshotError>())
+    {
+        (DependencyFailureKind::Terminal, TERMINAL_FAILURE)
+    } else {
+        (DependencyFailureKind::Retryable, RETRYABLE_FAILURE)
+    }
 }
 
 async fn cancel_analysis(
@@ -278,6 +291,24 @@ mod tests {
         assert!(schedule.is_due(start + Duration::from_secs(1)));
         schedule.record(start, 3, 10);
         assert!(!schedule.is_due(start + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn only_deterministic_snapshot_failures_are_terminal_and_never_expose_their_cause() {
+        let deterministic = anyhow::Error::new(snapshot::DeterministicSnapshotError(
+            "dependency snapshot exceeds 20000 files at /srv/scope/tmp".into(),
+        ))
+        .context("materializing dependency snapshot");
+        assert_eq!(
+            classify_failure(&deterministic),
+            (DependencyFailureKind::Terminal, TERMINAL_FAILURE)
+        );
+        assert_eq!(
+            classify_failure(&anyhow::anyhow!(
+                "dependency analysis exceeded its total deadline"
+            )),
+            (DependencyFailureKind::Retryable, RETRYABLE_FAILURE)
+        );
     }
 
     #[tokio::test]

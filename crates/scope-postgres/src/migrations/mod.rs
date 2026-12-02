@@ -87,6 +87,7 @@ mod m0128_projection_trees;
 mod m0129_merge_turn_leases;
 #[expect(unreachable_pub)]
 mod m0130_request_pack_compaction;
+mod m0131_dependency_analysis_terminal_failures;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -170,6 +171,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0128_projection_trees::Migration),
         Box::new(m0129_merge_turn_leases::Migration),
         Box::new(m0130_request_pack_compaction::Migration),
+        Box::new(m0131_dependency_analysis_terminal_failures::Migration),
     ]
 }
 

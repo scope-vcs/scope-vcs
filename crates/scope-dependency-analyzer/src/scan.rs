@@ -129,7 +129,7 @@ fn gap(path: &str, reason: String) -> DependencyGap {
 
 fn scan_source(inventory: &Inventory, path: &str) -> SourceScan {
     let bytes = match inventory
-        .absolute(path)
+        .materialized_path(path)
         .map_err(String::from)
         .and_then(|absolute| fs::read(absolute).map_err(|error| error.to_string()))
     {
