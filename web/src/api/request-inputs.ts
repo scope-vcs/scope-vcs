@@ -74,6 +74,16 @@ export function parseRepoFileInput(input: unknown) {
   return { ...parseRepoVersionViewInput(data), path: parseFilePath(data.path) }
 }
 
+export function parseRepoDependencyFileInput(input: unknown) {
+  const data = object(input)
+  return {
+    ...parseRepoParams(data),
+    path: parseFilePath(data.path),
+    depth: data.depth === undefined ? undefined : position(data.depth, 'depth', 1),
+    limit: data.limit === undefined ? undefined : position(data.limit, 'limit', 1),
+  }
+}
+
 export function parseLoadRequestRevisionsInput(input: unknown) {
   const data = object(input)
   return {

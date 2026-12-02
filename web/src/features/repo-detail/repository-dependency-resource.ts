@@ -1,5 +1,6 @@
 import type {
   RepositoryDependencyCheckResponse,
+  RepositoryDependencyCheckStatus,
   RepoSummaryResponse,
 } from '../../api/types.generated'
 import { createRepoResource } from './repo-resource'
@@ -11,16 +12,21 @@ const FAILED_DEPENDENCY_POLL_DELAY_MS = 30_000
 
 type PollScheduler = (poll: () => void, delayMs: number) => () => void
 
+type DependencyStatusResponse = { status: RepositoryDependencyCheckStatus }
+
 export const repositoryDependencyResource = createRepositoryDependencyResource()
 
-export function createRepositoryDependencyResource(
-  schedulePoll: PollScheduler = browserPollScheduler,
-) {
+export function createRepositoryDependencyResource<
+  T extends DependencyStatusResponse = RepositoryDependencyCheckResponse,
+>({
+  maxEntries = 16,
+  schedulePoll = browserPollScheduler,
+}: { maxEntries?: number; schedulePoll?: PollScheduler } = {}) {
   const polls = new Map<string, () => void>()
-  const cache = createRepoResource<RepositoryDependencyCheckResponse>({
+  const cache = createRepoResource<T>({
     invalidatedBy: ['content', 'dependencies'],
     onInvalidate: stopPoll,
-    maxEntries: 16,
+    maxEntries,
     maxWeight: 16 * 1024 * 1024,
     weightOf: (value) => JSON.stringify(value).length * 2,
   })
@@ -37,7 +43,7 @@ export function createRepositoryDependencyResource(
 
   function updatePoll(
     identity: string,
-    value: RepositoryDependencyCheckResponse | null,
+    value: T | null,
   ) {
     const retryFailedLoad = value === null && cache.getSnapshot(identity).error !== null
     const delayMs = retryFailedLoad || value?.status === 'Pending' || value?.status === 'Updating'
@@ -57,7 +63,7 @@ export function createRepositoryDependencyResource(
   async function ensure(
     identity: string,
     version: string,
-    load: (signal: AbortSignal) => Promise<RepositoryDependencyCheckResponse>,
+    load: (signal: AbortSignal) => Promise<T>,
   ) {
     const value = await cache.ensure(identity, version, load)
     updatePoll(identity, value)
@@ -76,11 +82,11 @@ export function createRepositoryDependencyResource(
     peek: cache.peek,
     ensure,
     invalidate,
-    seed(identity: string, value: RepositoryDependencyCheckResponse, version = '') {
+    seed(identity: string, value: T, version = '') {
       cache.seed(identity, value, version)
       updatePoll(identity, value)
     },
-    write(identity: string, value: RepositoryDependencyCheckResponse, version = '') {
+    write(identity: string, value: T, version = '') {
       cache.write(identity, value, version)
       updatePoll(identity, value)
     },

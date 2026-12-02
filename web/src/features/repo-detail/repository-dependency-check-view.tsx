@@ -75,7 +75,7 @@ const pathTones = {
   source: 'text-foreground',
 } as const
 
-function DependencyPath({
+export function DependencyPath({
   onSelectFilePath,
   path,
   tone,

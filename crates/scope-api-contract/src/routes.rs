@@ -74,6 +74,12 @@ routes! {
         REPO_DEPENDENCIES = "/v1/repos/{owner}/{repo}/dependencies"
             => "repoDependencies",
             repo_dependencies(owner: &str, repo: &str);
+        REPO_DEPENDENCY_FILE = "/v1/repos/{owner}/{repo}/dependencies/file"
+            => "repoDependencyFile",
+            repo_dependency_file(owner: &str, repo: &str);
+        REPO_DEPENDENCY_CLOSURE = "/v1/repos/{owner}/{repo}/dependencies/closure"
+            => "repoDependencyClosure",
+            repo_dependency_closure(owner: &str, repo: &str);
         REPO_PUSH_INTENTS = "/v1/repos/{owner}/{repo}/push-intents"
             => "repoPushIntents",
             repo_push_intents(owner: &str, repo: &str);

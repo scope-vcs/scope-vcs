@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type {
+  RepositoryDependencyNeighborResponse,
+  RepositoryFileDependencyMapResponse,
+} from '../../api/types.generated'
+import { fileDependencyCounts, fileDependencyPresentation } from './repository-file-dependencies-model'
+
+type Detail = NonNullable<RepositoryFileDependencyMapResponse['file']>
+
+function neighbor(
+  key: string,
+  node_kind: RepositoryDependencyNeighborResponse['node_kind'],
+  edge_kind: RepositoryDependencyNeighborResponse['edge_kind'] = 'Import',
+  precision: RepositoryDependencyNeighborResponse['precision'] = 'Confirmed',
+): RepositoryDependencyNeighborResponse {
+  return { coverage: 'Analyzed', edge_kind, key, language: null, node_kind, precision }
+}
+
+const detail: Detail = {
+  blast_radius: {
+    entries: [
+      { depth: 2, key: 'src/app.ts', node_kind: 'File', via_precision: 'Heuristic' },
+      { depth: 1, key: 'src/routes.ts', node_kind: 'File', via_precision: 'Confirmed' },
+      { depth: 1, key: 'src/server.ts', node_kind: 'File', via_precision: 'Confirmed' },
+    ],
+    max_depth: 3,
+    total_visited: 5,
+    truncated: true,
+  },
+  coverage: 'Analyzed',
+  direct_dependencies: [
+    neighbor('react', 'Package'),
+    neighbor('src/types.ts', 'File', 'TypeImport'),
+    neighbor('src/types.ts', 'File', 'ReExport'),
+    neighbor('https://cdn.example.com/x.js', 'External', 'DynamicImport'),
+    neighbor('src/db.ts', 'File', 'Require', 'Heuristic'),
+  ],
+  direct_dependents: [neighbor('src/server.ts', 'File'), neighbor('src/routes.ts', 'File')],
+  gaps: [{ path: 'src/auth.ts', reason: 'variable import target' }],
+  language: 'TypeScript',
+  path: 'src/auth.ts',
+}
+
+function present(
+  response: Partial<RepositoryFileDependencyMapResponse> | null,
+  { refreshError = null, refreshing = false }: { refreshError?: string | null; refreshing?: boolean } = {},
+) {
+  return fileDependencyPresentation({
+    refreshError,
+    refreshing,
+    response: response && { commit_oid: 'a71c9f2', error: null, file: detail, status: 'Ready', ...response },
+  })
+}
+
+function mapOf(presentation: ReturnType<typeof present>) {
+  assert.equal(presentation.kind, 'map')
+  return presentation.map
+}
+
+test('imports list repo files before packages and externals, merging edge kinds per target', () => {
+  const map = mapOf(present({}))
+  assert.deepEqual(
+    map.imports.map(({ edges, inferred, key, kind }) => [kind, key, edges, inferred]),
+    [
+      ['File', 'src/db.ts', 'require', true],
+      ['File', 'src/types.ts', 'type import, re-export', false],
+      ['Package', 'react', 'import', false],
+      ['External', 'https://cdn.example.com/x.js', 'dynamic import', false],
+    ],
+  )
+  assert.deepEqual(map.importedBy.map(({ key }) => key), ['src/routes.ts', 'src/server.ts'])
+  assert.deepEqual(fileDependencyCounts(present({})), { importedBy: 2, imports: 4 })
+  assert.deepEqual(map.coverage, { analyzed: true, label: 'TypeScript analyzed' })
+  assert.equal(map.meta, null)
+})
+
+test('blast radius groups dependents by hop depth and reports truncation at the cap', () => {
+  const { blastRadius } = mapOf(present({}))
+  assert.deepEqual(
+    blastRadius.groups.map(({ depth, files }) => [depth, files.map(({ inferred, key }) => `${key}${inferred ? '?' : ''}`)]),
+    [[1, ['src/routes.ts', 'src/server.ts']], [2, ['src/app.ts?']]],
+  )
+  assert.equal(blastRadius.note, 'Showing 3 of 5 affected files within 3 hops.')
+
+  const untruncated = mapOf(present({
+    file: { ...detail, blast_radius: { ...detail.blast_radius, total_visited: 3, truncated: false } },
+  }))
+  assert.equal(untruncated.blastRadius.note, '3 files affected within 3 hops.')
+  const isolated = mapOf(present({
+    file: { ...detail, blast_radius: { entries: [], max_depth: 1, total_visited: 0, truncated: false } },
+  }))
+  assert.equal(isolated.blastRadius.note, 'No files depend on this file within 1 hop.')
+})
+
+test('responses without a file map explain why', () => {
+  assert.deepEqual(present(null), { kind: 'loading' })
+  assert.deepEqual(present({ file: null }), { kind: 'status', label: 'This file is not in the dependency map.', tone: 'muted' })
+  assert.deepEqual(present({ file: null, status: 'Pending' }), { kind: 'status', label: 'Mapping dependencies on main…', tone: 'muted' })
+  assert.deepEqual(present({ file: null, status: 'Unsupported' }).kind, 'status')
+  assert.deepEqual(
+    present({ error: 'graph build failed', file: null, status: 'Failed' }),
+    { kind: 'status', label: 'graph build failed', tone: 'error' },
+  )
+  assert.equal(fileDependencyCounts(present(null)), null)
+})
+
+test('a stale map stays visible while it refreshes or after a refresh fails', () => {
+  assert.equal(mapOf(present({ status: 'Updating' })).meta, 'Updating…')
+  assert.equal(mapOf(present({}, { refreshError: 'Network down' })).meta, 'Update failed; showing an earlier map')
+  assert.deepEqual(mapOf(present({ file: { ...detail, coverage: 'Unsupported' } })).coverage, { analyzed: false, label: 'Not analyzed' })
+})

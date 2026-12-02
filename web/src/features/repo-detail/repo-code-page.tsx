@@ -10,6 +10,11 @@ import { CloneButton, RepoCloneDropdown } from './repo-clone-dropdown'
 import type { RepoFile } from './repo-file-highlight'
 import { useRepoViews } from './repo-layout-context'
 import { RepositoryCodeView } from './repository-code-view'
+import {
+  RepositoryFileDependenciesPanel,
+  RepositoryFileDependenciesToggle,
+  useRepositoryFileDependencies,
+} from './repository-file-dependencies-panel'
 import { RepositoryLatestActivity } from './repository-latest-activity'
 import { RepositoryRequestStrip, RepositoryUpdateStrip } from './repository-version-strip'
 import type { RepositoryVersion } from './repository-version'
@@ -36,6 +41,7 @@ export function RepoCodePage({
   const workspaceTabs = useWorkspaceTabs({ activeId: selectedPath })
   const { options, view } = useViewingAs()
   const views = useRepoViews()
+  const dependencies = useRepositoryFileDependencies({ params, repo, selectedPath, version })
 
   return (
     <WorkbenchPane>
@@ -78,6 +84,10 @@ export function RepoCodePage({
         onSelectFilePath={onSelectFilePath}
         params={params}
         selectedPath={selectedPath}
+        sourceDrawer={dependencies && (
+          <RepositoryFileDependenciesPanel dependencies={dependencies} onSelectFilePath={onSelectFilePath} />
+        )}
+        sourceTools={dependencies && <RepositoryFileDependenciesToggle dependencies={dependencies} />}
         version={version}
         workspaceTabs={workspaceTabs}
       />

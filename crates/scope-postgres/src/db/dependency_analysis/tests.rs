@@ -502,3 +502,204 @@ async fn dependency_check_ignores_reports_from_older_analyzer_versions() {
     assert!(check.report.is_none());
     assert!(check.error.is_none());
 }
+
+async fn graph_state(
+    store: &MetadataStore,
+    user_id: &str,
+) -> Option<MaintainerDependencyGraphState> {
+    store
+        .repositories()
+        .maintainer_dependency_graph_state("dependency-owner", "repo", user_id)
+        .await
+        .unwrap()
+}
+
+async fn graph_heads(store: &MetadataStore) -> Vec<String> {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+
+    store
+        .db
+        .query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT head_oid FROM scope_dependency_graphs WHERE repo_id = $1 ORDER BY head_oid",
+            [REPO_ID.into()],
+        ))
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.try_get::<String>("", "head_oid").unwrap())
+        .collect()
+}
+
+fn expected_graph(head_oid: &str) -> scope_domain::dependency_graph::DependencyGraph {
+    scope_domain::dependency_graph::DependencyGraph::from_analysis(
+        &StoredDependencyAnalysis::from_output(head_oid, output()).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn completion_stores_a_graph_that_maintainers_can_load_by_key() {
+    let store = seeded_store().await;
+    assert_eq!(
+        graph_state(&store, "dependency-owner-id")
+            .await
+            .unwrap()
+            .status,
+        DependencyCheckStatus::Pending
+    );
+    let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    store
+        .jobs()
+        .complete_dependency_analysis_claim(&claim, output(), NOW + 1)
+        .await
+        .unwrap();
+
+    let state = graph_state(&store, "dependency-owner-id").await.unwrap();
+    assert_eq!(state.status, DependencyCheckStatus::Ready);
+    assert!(state.error.is_none());
+    assert_eq!(state.repo_config, repository().repo_config);
+    let key = state.graph_key.unwrap();
+    assert_eq!(
+        key,
+        DependencyGraphCacheKey {
+            repo_id: REPO_ID.into(),
+            incarnation_id: "repoi_dependency_test".into(),
+            view_id: repository().repo_config.views().full().as_str().into(),
+            view_manifest_hash: scope_domain::dependency_analysis::view_manifest_hash(
+                repository().repo_config.views().full(),
+                &[("head", &"a".repeat(40))],
+            ),
+            extractor_versions_key:
+                scope_domain::dependency_analysis::ExtractorVersions::js_ts_default()
+                    .canonical_key(),
+            head_oid: "a".repeat(40),
+        }
+    );
+    assert_eq!(
+        store
+            .repositories()
+            .load_dependency_graph(&key)
+            .await
+            .unwrap(),
+        Some(expected_graph(&"a".repeat(40)))
+    );
+    let mut other_incarnation = key.clone();
+    other_incarnation.incarnation_id = "repoi_dependency_recreated".into();
+    assert!(
+        store
+            .repositories()
+            .load_dependency_graph(&other_incarnation)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(graph_state(&store, "stranger-id").await.is_none());
+}
+
+#[tokio::test]
+async fn a_new_commit_replaces_the_previous_graph_for_the_view() {
+    let store = seeded_store().await;
+    let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    store
+        .jobs()
+        .complete_dependency_analysis_claim(&first, output(), NOW + 1)
+        .await
+        .unwrap();
+    let old_key = graph_state(&store, "dependency-owner-id")
+        .await
+        .unwrap()
+        .graph_key
+        .unwrap();
+    store
+        .repositories()
+        .mutate_repository_for_tests(REPO_ID, |repository| {
+            repository.bump_content_version();
+            repository.git_head = Some(GitHead::new("c".repeat(40), 2, 2));
+        })
+        .await
+        .unwrap();
+    let updating = graph_state(&store, "dependency-owner-id").await.unwrap();
+    assert_eq!(updating.status, DependencyCheckStatus::Updating);
+    assert_eq!(updating.graph_key, Some(old_key.clone()));
+
+    let second = claim_job(&store, "worker-b", NOW + 2, 30).await.unwrap();
+    store
+        .jobs()
+        .complete_dependency_analysis_claim(&second, output(), NOW + 3)
+        .await
+        .unwrap();
+
+    assert_eq!(graph_heads(&store).await, vec!["c".repeat(40)]);
+    let ready = graph_state(&store, "dependency-owner-id").await.unwrap();
+    assert_eq!(ready.status, DependencyCheckStatus::Ready);
+    let new_key = ready.graph_key.unwrap();
+    assert_ne!(new_key.view_manifest_hash, old_key.view_manifest_hash);
+    assert!(
+        store
+            .repositories()
+            .load_dependency_graph(&old_key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store
+            .repositories()
+            .load_dependency_graph(&new_key)
+            .await
+            .unwrap(),
+        Some(expected_graph(&"c".repeat(40)))
+    );
+}
+
+#[tokio::test]
+async fn reused_completion_restores_a_missing_graph_at_the_current_version() {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+
+    let store = seeded_store().await;
+    let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    store
+        .jobs()
+        .complete_dependency_analysis_claim(&first, output(), NOW + 1)
+        .await
+        .unwrap();
+    store
+        .db
+        .execute_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "DELETE FROM scope_dependency_graphs",
+        ))
+        .await
+        .unwrap();
+    store
+        .repositories()
+        .mutate_repository_for_tests(REPO_ID, Repository::bump_content_version)
+        .await
+        .unwrap();
+    assert_eq!(
+        graph_state(&store, "dependency-owner-id")
+            .await
+            .unwrap()
+            .status,
+        DependencyCheckStatus::Pending
+    );
+
+    let reused = claim_job(&store, "worker-b", NOW + 2, 30).await.unwrap();
+    assert!(reused.reusable_analysis.is_some());
+    store
+        .jobs()
+        .complete_reused_dependency_analysis_claim(&reused, NOW + 3)
+        .await
+        .unwrap();
+
+    let state = graph_state(&store, "dependency-owner-id").await.unwrap();
+    assert_eq!(state.status, DependencyCheckStatus::Ready);
+    assert_eq!(
+        store
+            .repositories()
+            .load_dependency_graph(&state.graph_key.unwrap())
+            .await
+            .unwrap(),
+        Some(expected_graph(&"a".repeat(40)))
+    );
+}

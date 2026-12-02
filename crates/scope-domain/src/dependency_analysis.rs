@@ -5,13 +5,63 @@ use crate::{
     views::{ViewId, Views},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
 };
 use thiserror::Error;
 
 pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-6";
+pub const JS_TS_EXTRACTOR: &str = "js-ts";
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ExtractorVersions(BTreeMap<String, String>);
+
+impl ExtractorVersions {
+    pub fn js_ts_default() -> Self {
+        Self(BTreeMap::from([(
+            JS_TS_EXTRACTOR.to_string(),
+            DEPENDENCY_ANALYZER_VERSION.to_string(),
+        )]))
+    }
+
+    pub fn get(&self, extractor: &str) -> Option<&str> {
+        self.0.get(extractor).map(String::as_str)
+    }
+
+    pub fn canonical_key(&self) -> String {
+        self.0
+            .iter()
+            .map(|(extractor, version)| format!("{extractor}={version}"))
+            .collect::<Vec<_>>()
+            .join(";")
+    }
+}
+
+impl From<BTreeMap<String, String>> for ExtractorVersions {
+    fn from(versions: BTreeMap<String, String>) -> Self {
+        Self(versions)
+    }
+}
+
+pub fn view_manifest_hash(view_id: &ViewId, entries: &[(&str, &str)]) -> String {
+    let mut entries = entries.to_vec();
+    entries.sort_unstable();
+    entries.dedup();
+    let mut digest = Sha256::new();
+    let mut frame = |value: &str| {
+        digest.update((value.len() as u64).to_le_bytes());
+        digest.update(value.as_bytes());
+    };
+    frame(view_id.as_str());
+    for (path, oid) in entries {
+        frame(path);
+        frame(oid);
+    }
+    hex::encode(digest.finalize())
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AnalyzerOutput {
@@ -22,7 +72,7 @@ pub struct AnalyzerOutput {
     pub gaps: Vec<DependencyGap>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DependencyEdgeKind {
     Import,
@@ -182,12 +232,22 @@ pub fn is_analyzer_input(path: &str) -> bool {
         })
 }
 
+pub fn analyzer_language(path: &str) -> Option<&'static str> {
+    let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
+        "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
+        "json" | "jsonc" => Some("json"),
+        _ => None,
+    }
+}
+
 pub fn evaluate_dependency_analysis(
     analysis: &StoredDependencyAnalysis,
     config: &RepoConfig,
 ) -> Result<DependencyReport, DependencyAnalysisError> {
     let views = config.views();
-    let anyone = views.anyone().map_or(0, |anyone| views.view_mask(anyone));
+    let anyone = anyone_mask(views);
     let mut labels = HashMap::<&str, LabeledPath>::new();
     for path in analysis
         .edges
@@ -216,11 +276,7 @@ pub fn evaluate_dependency_analysis(
             source_label: source.label.clone(),
             target_label: target.label.clone(),
             exposed_views: views.views_in_mask(exposed).into_iter().cloned().collect(),
-            severity: if exposed & anyone != 0 {
-                DependencyCrossingSeverity::Anyone
-            } else {
-                DependencyCrossingSeverity::Assigned
-            },
+            severity: crossing_severity(exposed, anyone),
         });
     }
     findings.sort_by(|left, right| {
@@ -255,13 +311,13 @@ pub fn evaluate_dependency_analysis(
     })
 }
 
-struct LabeledPath {
-    label: ViewId,
-    readers: u16,
+pub(crate) struct LabeledPath {
+    pub(crate) label: ViewId,
+    pub(crate) readers: u16,
 }
 
 impl LabeledPath {
-    fn new(config: &RepoConfig, path: &str) -> Result<Self, DependencyAnalysisError> {
+    pub(crate) fn new(config: &RepoConfig, path: &str) -> Result<Self, DependencyAnalysisError> {
         let scope_path = dependency_scope_path(path)?;
         let views = config.views();
         let label = config.label_for_path(&scope_path);
@@ -271,6 +327,18 @@ impl LabeledPath {
             views.reader_mask(&label)
         };
         Ok(Self { label, readers })
+    }
+}
+
+pub(crate) fn anyone_mask(views: &Views) -> u16 {
+    views.anyone().map_or(0, |anyone| views.view_mask(anyone))
+}
+
+pub(crate) fn crossing_severity(exposed: u16, anyone: u16) -> DependencyCrossingSeverity {
+    if exposed & anyone != 0 {
+        DependencyCrossingSeverity::Anyone
+    } else {
+        DependencyCrossingSeverity::Assigned
     }
 }
 

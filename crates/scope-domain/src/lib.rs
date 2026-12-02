@@ -2,6 +2,7 @@ pub mod account;
 pub mod content;
 pub mod content_ref;
 pub mod dependency_analysis;
+pub mod dependency_graph;
 pub mod error;
 pub mod git_oid;
 pub mod github;
