@@ -172,6 +172,8 @@ pub enum DependencyAnalysisError {
     InvalidPath(String),
     #[error("dependency coverage gap reason is required")]
     MissingGapReason,
+    #[error("dependency what-if target view is not configured: {0}")]
+    UnknownView(ViewId),
 }
 
 impl StoredDependencyAnalysis {
@@ -356,7 +358,7 @@ fn normalized_paths(paths: Vec<String>) -> Result<Vec<String>, DependencyAnalysi
     Ok(paths.into_iter().collect())
 }
 
-fn dependency_scope_path(path: &str) -> Result<ScopePath, DependencyAnalysisError> {
+pub(crate) fn dependency_scope_path(path: &str) -> Result<ScopePath, DependencyAnalysisError> {
     if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.ends_with('/') {
         return Err(DependencyAnalysisError::InvalidPath(path.to_string()));
     }

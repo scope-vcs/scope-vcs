@@ -5,15 +5,20 @@ import {
 } from '@/api/client'
 import { highlightRepoFile } from '@/features/code-render/code-render-server'
 import { arrayOf, stripTrailingSlash } from './http'
-import { repoRoute } from './paths'
+import { repoRoute, requestRoute } from './paths'
 import type { RepositoryVersionSearch } from '../features/repo-detail/repository-version'
-import type { ReadableRepoSummary, RepoContent, RepoLiveState, RepoParams } from './types'
+import type { ReadableRepoSummary, RepoContent, RepoLiveState, RepoParams, RequestParams } from './types'
 import type {
   RepoLanguageResponse,
   RepoSummaryResponse,
   RepositoryDependencyCheckResponse,
+  RepositoryDependencyReachabilityResponse,
   RepositoryFileDependencyMapResponse,
+  RepositoryReachabilityProfile,
+  RepositoryRequestDependencyDiffResponse,
   RepositoryViewClosureMatrixResponse,
+  RepositoryVisibilityWhatIfRequest,
+  RepositoryVisibilityWhatIfResponse,
   ViewId,
 } from './types.generated'
 import { ApiRouteTemplates, buildApiPath } from './types.generated'
@@ -23,8 +28,11 @@ import {
   RepoLanguageResponseValidator,
   RepoSummaryResponseValidator,
   RepositoryDependencyCheckResponseValidator,
+  RepositoryDependencyReachabilityResponseValidator,
   RepositoryFileDependencyMapResponseValidator,
+  RepositoryRequestDependencyDiffResponseValidator,
   RepositoryViewClosureMatrixResponseValidator,
+  RepositoryVisibilityWhatIfResponseValidator,
 } from './validators.generated'
 
 type RepoDependencyFileInput = RepoParams & { path: string; depth?: number; limit?: number }
@@ -120,6 +128,44 @@ export async function loadRepoDependencyClosureForRequest(
   return createApiClient().get(
     repoRoute(ApiRouteTemplates.repoDependencyClosure, data),
     RepositoryViewClosureMatrixResponseValidator,
+    { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
+  )
+}
+
+export async function loadRepoDependencyReachabilityForRequest(
+  data: RepoParams & { profile: RepositoryReachabilityProfile },
+  signal?: AbortSignal,
+): Promise<RepositoryDependencyReachabilityResponse> {
+  return createApiClient().get(
+    `${repoRoute(ApiRouteTemplates.repoDependencyReachability, data)}?${new URLSearchParams({ profile: data.profile })}`,
+    RepositoryDependencyReachabilityResponseValidator,
+    { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
+  )
+}
+
+export async function simulateRepoDependencyWhatIfForRequest(
+  data: RepoParams & RepositoryVisibilityWhatIfRequest,
+  signal?: AbortSignal,
+): Promise<RepositoryVisibilityWhatIfResponse> {
+  return createApiClient().post(
+    repoRoute(ApiRouteTemplates.repoDependencyWhatIf, data),
+    RepositoryVisibilityWhatIfResponseValidator,
+    {
+      auth: 'required',
+      body: { moves: data.moves } satisfies RepositoryVisibilityWhatIfRequest,
+      maxResponseBytes: 8 * 1024 * 1024,
+      signal,
+    },
+  )
+}
+
+export async function loadRepoRequestDependenciesForRequest(
+  data: RequestParams,
+  signal?: AbortSignal,
+): Promise<RepositoryRequestDependencyDiffResponse> {
+  return createApiClient().get(
+    requestRoute(ApiRouteTemplates.repoRequestDependencies, data),
+    RepositoryRequestDependencyDiffResponseValidator,
     { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
   )
 }

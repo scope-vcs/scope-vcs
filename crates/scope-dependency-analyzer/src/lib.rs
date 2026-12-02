@@ -5,12 +5,14 @@ mod jsonc;
 mod memory;
 mod paths;
 mod resolve;
+mod roots;
 mod scan;
 mod snapshot;
 mod snapshot_file_system;
 
 use findings::{Findings, repository_gap};
 use resolve::GroupContext;
+pub use roots::discover_js_ts_roots;
 use scope_domain::dependency_analysis::{
     AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyGap,
 };

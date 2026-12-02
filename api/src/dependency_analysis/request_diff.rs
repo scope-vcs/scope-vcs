@@ -1,0 +1,184 @@
+use super::{
+    analyzer::run_analyzer,
+    snapshot::{self, DeterministicSnapshotError, Snapshot, materialize_commit},
+};
+use crate::{
+    error::ApiError, git::request_refs::with_request_revision_store_repo, state::AppState,
+};
+use scope_dependency_analyzer::discover_js_ts_roots;
+use scope_domain::{
+    dependency_analysis::{DependencyAnalysisError, StoredDependencyAnalysis},
+    dependency_graph::{
+        DependencyGraph, DependencyGraphDiff, DependencyRoot, diff_dependency_graphs,
+    },
+    repo_config::RepoConfig,
+    repository::{RepositoryIncarnation, git::EMPTY_GIT_OID},
+    requests::Request,
+};
+use scope_git_process::ProcessCancellation;
+use scope_postgres::db::DependencyGraphCacheKey;
+use std::{path::Path, sync::Arc};
+
+const TERMINAL_FAILURE: &str = "Dependency diff cannot analyze this request.";
+const RETRYABLE_FAILURE: &str = "Dependency diff could not finish. Try again later.";
+
+pub(crate) enum RequestDependencyDiff {
+    Pending,
+    Ready(DependencyGraphDiff),
+    Failed(&'static str),
+}
+
+struct RevisionSnapshots {
+    base: Snapshot,
+    head: Option<Snapshot>,
+}
+
+struct DiffCommits {
+    base_oid: String,
+    head_oid: String,
+}
+
+pub(crate) async fn cached_dependency_graph(
+    state: &AppState,
+    key: Option<&DependencyGraphCacheKey>,
+) -> Result<Option<Arc<DependencyGraph>>, ApiError> {
+    let Some(key) = key else {
+        return Ok(None);
+    };
+    let repositories = state.metadata.repositories();
+    state
+        .dependency_graphs
+        .load_or_fetch(key, || repositories.load_dependency_graph(key))
+        .await
+        .map_err(ApiError::from)
+}
+
+pub(crate) async fn request_dependency_diff(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    request: &Request,
+    repo_config: &RepoConfig,
+    main_graph: Option<&DependencyGraphCacheKey>,
+) -> Result<RequestDependencyDiff, ApiError> {
+    let Some(revision) = state
+        .metadata
+        .requests()
+        .latest_request_revision(&request.id)
+        .await?
+    else {
+        return Ok(RequestDependencyDiff::Pending);
+    };
+    let commits = DiffCommits {
+        base_oid: revision.base.review_base_oid().to_owned(),
+        head_oid: revision.new_head_oid.clone(),
+    };
+    if commits.head_oid == EMPTY_GIT_OID || commits.head_oid.is_empty() {
+        return Ok(RequestDependencyDiff::Pending);
+    }
+    let cached_base = cached_dependency_graph(
+        state,
+        main_graph.filter(|key| key.head_oid == commits.base_oid),
+    )
+    .await?;
+    let scratch = snapshot::scratch_root(state);
+    let cancellation = ProcessCancellation::new();
+    let materialize_cancellation = cancellation.clone();
+    let base_oid = commits.base_oid.clone();
+    let head_oid = commits.head_oid.clone();
+    let snapshots =
+        with_request_revision_store_repo(state, incarnation, request, &revision, move |repo, _| {
+            Ok(materialize_revision(
+                &scratch,
+                repo,
+                &base_oid,
+                &head_oid,
+                &materialize_cancellation,
+            ))
+        })
+        .await?;
+    let config = repo_config.clone();
+    let diff = tokio::task::spawn_blocking(move || {
+        diff_snapshots(snapshots?, cached_base, &commits, &config, &cancellation)
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(match diff {
+        Ok(diff) => RequestDependencyDiff::Ready(diff),
+        Err(error) => RequestDependencyDiff::Failed(classify_failure(&error)),
+    })
+}
+
+fn materialize_revision(
+    scratch: &Path,
+    repo: &Path,
+    base_oid: &str,
+    head_oid: &str,
+    cancellation: &ProcessCancellation,
+) -> anyhow::Result<RevisionSnapshots> {
+    let base = materialize_commit(scratch, repo, base_oid, cancellation)?;
+    let head = (head_oid != base_oid)
+        .then(|| materialize_commit(scratch, repo, head_oid, cancellation))
+        .transpose()?;
+    Ok(RevisionSnapshots { base, head })
+}
+
+fn diff_snapshots(
+    snapshots: RevisionSnapshots,
+    cached_base: Option<Arc<DependencyGraph>>,
+    commits: &DiffCommits,
+    config: &RepoConfig,
+    cancellation: &ProcessCancellation,
+) -> anyhow::Result<DependencyGraphDiff> {
+    let base_graph = match cached_base {
+        Some(graph) => graph,
+        None => Arc::new(analyzed_graph(
+            &snapshots.base,
+            &commits.base_oid,
+            cancellation,
+        )?),
+    };
+    let base_roots = snapshot_roots(&snapshots.base, config);
+    let Some(head) = snapshots.head else {
+        return Ok(diff_dependency_graphs(
+            &base_graph,
+            &base_graph,
+            config,
+            &base_roots,
+            &base_roots,
+        )?);
+    };
+    let head_graph = analyzed_graph(&head, &commits.head_oid, cancellation)?;
+    let head_roots = snapshot_roots(&head, config);
+    Ok(diff_dependency_graphs(
+        &base_graph,
+        &head_graph,
+        config,
+        &base_roots,
+        &head_roots,
+    )?)
+}
+
+fn analyzed_graph(
+    snapshot: &Snapshot,
+    commit_oid: &str,
+    cancellation: &ProcessCancellation,
+) -> anyhow::Result<DependencyGraph> {
+    let output = run_analyzer(snapshot, cancellation)?;
+    let analysis = StoredDependencyAnalysis::from_output(commit_oid, output)?;
+    Ok(DependencyGraph::from_analysis(&analysis))
+}
+
+fn snapshot_roots(snapshot: &Snapshot, config: &RepoConfig) -> Vec<DependencyRoot> {
+    discover_js_ts_roots(&snapshot.source, Some(&snapshot.manifest), Some(config))
+}
+
+fn classify_failure(error: &anyhow::Error) -> &'static str {
+    tracing::warn!(%error, "request dependency diff failed");
+    if error.chain().any(|cause| {
+        cause.is::<DeterministicSnapshotError>() || cause.is::<DependencyAnalysisError>()
+    }) {
+        TERMINAL_FAILURE
+    } else {
+        RETRYABLE_FAILURE
+    }
+}

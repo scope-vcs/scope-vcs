@@ -1,8 +1,13 @@
 import { parseRepoParams, parseRepoVersionViewInput } from './repo-params'
+import { parseViewId } from './repo-views'
 import { parseFilePath } from './file-path-input'
 import { parseReviewDiffRenderBudget } from './review-diff-budget-input'
 import type { ApproveRequestChecksInput, RequestParams } from './types'
-import type { RequestCloseReason, RequestDiscussionLineRange } from './types.generated'
+import type {
+  RepositoryReachabilityProfile,
+  RequestCloseReason,
+  RequestDiscussionLineRange,
+} from './types.generated'
 import type { RequestActionInput } from '../features/requests/detail/request-actions-api'
 import type {
   AuthorizeRequestAutoMergeInput,
@@ -26,6 +31,7 @@ import {
   FinishRequestAttachmentRequestValidator,
   MergeRequestRequestValidator,
   PrepareRequestAttachmentRequestValidator,
+  RepositoryVisibilityWhatIfRequestValidator,
   RetryRequestAttachmentRequestValidator,
   type ApiValidator,
 } from './validators.generated'
@@ -82,6 +88,36 @@ export function parseRepoDependencyFileInput(input: unknown) {
     depth: data.depth === undefined ? undefined : position(data.depth, 'depth', 1),
     limit: data.limit === undefined ? undefined : position(data.limit, 'limit', 1),
   }
+}
+
+export function parseRepoDependencyReachabilityInput(input: unknown) {
+  const data = object(input)
+  return { ...parseRepoParams(data), profile: parseReachabilityProfile(data.profile) }
+}
+
+export function parseRepoDependencyWhatIfInput(input: unknown) {
+  const data = object(input)
+  if (!Array.isArray(data.moves) || data.moves.length === 0 || data.moves.length > MAX_WHAT_IF_MOVES) {
+    throw new Error(`moves must list between 1 and ${MAX_WHAT_IF_MOVES} files.`)
+  }
+  const body = validated('visibility simulation', RepositoryVisibilityWhatIfRequestValidator, {
+    moves: data.moves.map((move: unknown) => {
+      const entry = object(move)
+      return { path: parseFilePath(entry.path), target_view: parseViewId(entry.target_view) }
+    }),
+  })
+  return { ...parseRepoParams(data), ...body }
+}
+
+export function parseRepoRequestDependencyDiffInput(input: unknown) {
+  return parseRequestParams(input)
+}
+
+const MAX_WHAT_IF_MOVES = 32
+
+function parseReachabilityProfile(value: unknown): RepositoryReachabilityProfile {
+  if (value === 'All' || value === 'Production') return value
+  throw new Error('profile must be All or Production.')
 }
 
 export function parseLoadRequestRevisionsInput(input: unknown) {

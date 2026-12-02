@@ -20,6 +20,13 @@ import {
   type FileDependencyNeighbor,
   type FileDependencyPresentation,
 } from './repository-file-dependencies-model'
+import {
+  FileLink,
+  FileReachabilityDetail,
+  FileReachabilityHeader,
+  useRepositoryFileReachability,
+  type RepositoryFileReachability,
+} from './repository-file-reachability'
 import type { RepositoryVersion } from './repository-version'
 import { useViewingAs } from './use-viewing-as'
 
@@ -28,6 +35,7 @@ export type RepositoryFileDependencies = {
   panelId: string
   path: string
   presentation: FileDependencyPresentation
+  reachability: RepositoryFileReachability
   retry: () => void
   toggle: () => void
 }
@@ -67,6 +75,13 @@ export function useRepositoryFileDependencies({
     resource: repositoryDependencyFileResource,
     version: String(repo.content_version),
   })
+  const reachability = useRepositoryFileReachability({
+    enabled: open && identity !== null,
+    params,
+    path,
+    repo,
+    viewerId: userId ?? null,
+  })
   const toggle = useCallback(() => setOpen((current) => !current), [])
 
   if (!identity || !path) return null
@@ -79,6 +94,7 @@ export function useRepositoryFileDependencies({
       refreshing: resource.refreshing,
       response: resource.value,
     }),
+    reachability,
     retry: resource.retry,
     toggle,
   }
@@ -126,7 +142,11 @@ export function RepositoryFileDependenciesPanel({
       id={dependencies.panelId}
     >
       {presentation.kind === 'map' ? (
-        <DependencyMap map={presentation.map} onSelectFilePath={onSelectFilePath} />
+        <DependencyMap
+          map={presentation.map}
+          onSelectFilePath={onSelectFilePath}
+          reachability={dependencies.reachability}
+        />
       ) : presentation.kind === 'loading' ? (
         <p className="text-muted-foreground">Loading dependencies…</p>
       ) : (
@@ -141,13 +161,23 @@ export function RepositoryFileDependenciesPanel({
   )
 }
 
-function DependencyMap({ map, onSelectFilePath }: { map: FileDependencyMap; onSelectFilePath: (path: string) => void }) {
+function DependencyMap({
+  map,
+  onSelectFilePath,
+  reachability,
+}: {
+  map: FileDependencyMap
+  onSelectFilePath: (path: string) => void
+  reachability: RepositoryFileReachability
+}) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant={map.coverage.analyzed ? 'neutral' : 'warning'}>{map.coverage.label}</Badge>
         {map.meta && <span className="text-muted-foreground">{map.meta}</span>}
+        <FileReachabilityHeader reachability={reachability} />
       </div>
+      <FileReachabilityDetail onSelectFilePath={onSelectFilePath} reachability={reachability} />
       <div className="mt-3 grid gap-x-8 gap-y-5 md:grid-cols-3">
         <NeighborList
           empty="Imports nothing."
@@ -234,17 +264,5 @@ function NeighborList({
         </ul>
       )}
     </div>
-  )
-}
-
-function FileLink({ onSelectFilePath, path }: { onSelectFilePath: (path: string) => void; path: string }) {
-  return (
-    <button
-      className="min-w-0 cursor-pointer break-all rounded text-left font-mono text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-      onClick={() => onSelectFilePath(path)}
-      type="button"
-    >
-      {path}
-    </button>
   )
 }

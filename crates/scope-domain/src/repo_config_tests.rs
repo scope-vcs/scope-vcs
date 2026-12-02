@@ -440,3 +440,54 @@ fn include_cycles_are_rejected_in_new_configs() {
     let acyclic = serde_json::to_vec(&cyclic(serde_json::json!(["public"]))).unwrap();
     assert!(RepoConfig::parse_json(&acyclic).is_ok());
 }
+
+#[test]
+fn dependency_roots_are_optional_validated_and_matched_against_repository_paths() {
+    let views_json = serde_json::to_string(&Views::builtin()).unwrap();
+    let config_with = |roots: &str| {
+        format!(
+            r#"{{"kind":"scope.repo-config","version":4,"views":{views_json},"files":{{"default":"public"}}{roots}}}"#
+        )
+    };
+    let legacy = RepoConfig::parse_json(config_with("").as_bytes()).unwrap();
+    assert!(legacy.dependencies.is_empty());
+    assert!(
+        serde_json::to_value(&legacy)
+            .unwrap()
+            .get("dependencies")
+            .is_none()
+    );
+    assert!(!legacy.matches_configured_root("tools/run.ts"));
+
+    let config = RepoConfig::parse_json(
+        config_with(r#","dependencies":{"roots":["/tools/**","/bin/cli.ts"]}"#).as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        config.configured_root_pattern("tools/nested/run.ts"),
+        Some("/tools/**")
+    );
+    assert!(config.matches_configured_root("bin/cli.ts"));
+    assert!(!config.matches_configured_root("bin/other.ts"));
+    assert!(!config.matches_configured_root("toolsmith/run.ts"));
+    let round_trip = RepoConfig::parse_json(&serde_json::to_vec(&config).unwrap()).unwrap();
+    assert_eq!(round_trip, config);
+
+    for (roots, relative) in [
+        (r#"["tools/**"]"#, true),
+        (r#"["/tools//**"]"#, false),
+        (r#"["/.scope/**"]"#, false),
+    ] {
+        let json = config_with(&format!(r#","dependencies":{{"roots":{roots}}}"#));
+        let error = RepoConfig::parse_json(json.as_bytes()).unwrap_err();
+        let rejected_as_relative = matches!(error, RepoConfigError::RelativePath);
+        let rejected_as_invalid = matches!(
+            error,
+            RepoConfigError::InvalidSegment | RepoConfigError::ReservedControlPath(_)
+        );
+        assert!(
+            rejected_as_relative == relative && rejected_as_invalid != relative,
+            "{roots} rejected with {error:?}"
+        );
+    }
+}

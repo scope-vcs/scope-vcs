@@ -54,6 +54,7 @@ import {
   type RequestAttachmentActions,
 } from '../attachments/request-attachment-context'
 import { useRequestWorkspace } from '../workspace/request-workspace-context'
+import { RepositoryRequestDependencyDiff } from '../../repo-detail/repository-request-dependency-diff'
 import './request-detail.css'
 import { Entrance } from '@/components/entrance'
 
@@ -292,6 +293,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
             params={params}
           />
         ) : null}
+        <RepositoryRequestDependencyDiff params={params} repo={live.repo} request={request} viewerId={viewerId} />
         <div className="min-w-0 pt-4">
           <RequestDescription
             ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}

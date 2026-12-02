@@ -13,12 +13,14 @@ mod wire;
 mod cli_compatibility;
 mod cli_output;
 mod dependencies;
+mod dependency_insights;
 
 pub mod routes;
 pub use attachments::*;
 pub use cli_compatibility::*;
 pub use cli_output::*;
 pub use dependencies::*;
+pub use dependency_insights::*;
 pub use error::*;
 pub use git_oid::*;
 pub use projections::*;

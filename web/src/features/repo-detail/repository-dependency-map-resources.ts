@@ -1,5 +1,8 @@
 import type {
+  RepositoryDependencyReachabilityResponse,
   RepositoryFileDependencyMapResponse,
+  RepositoryReachabilityProfile,
+  RepositoryRequestDependencyDiffResponse,
   RepositoryViewClosureMatrixResponse,
   RepoSummaryResponse,
 } from '../../api/types.generated'
@@ -15,6 +18,12 @@ export const repositoryDependencyClosureResource =
 export const repositoryDependencyFileResource =
   createRepositoryDependencyResource<RepositoryFileDependencyMapResponse>({ maxEntries: 64 })
 
+export const repositoryDependencyReachabilityResource =
+  createRepositoryDependencyResource<RepositoryDependencyReachabilityResponse>({ maxEntries: 4 })
+
+export const repositoryRequestDependenciesResource =
+  createRepositoryDependencyResource<RepositoryRequestDependencyDiffResponse>({ maxEntries: 32 })
+
 export function repositoryDependencyClosureIdentity(repo: RepoSummaryResponse, viewerId: string | null) {
   return repositoryDependencyIdentity(repo, viewerId)
 }
@@ -26,4 +35,22 @@ export function repositoryDependencyFileIdentity(
 ) {
   const scope = repositoryDependencyIdentity(repo, viewerId)
   return scope === null ? null : repoResourceKey(scope, path)
+}
+
+export function repositoryDependencyReachabilityIdentity(
+  repo: RepoSummaryResponse,
+  viewerId: string | null,
+  profile: RepositoryReachabilityProfile,
+) {
+  const scope = repositoryDependencyIdentity(repo, viewerId)
+  return scope === null ? null : repoResourceKey(scope, 'reachability', profile)
+}
+
+export function repositoryRequestDependenciesIdentity(
+  repo: RepoSummaryResponse,
+  viewerId: string | null,
+  requestId: string,
+) {
+  const scope = repositoryDependencyIdentity(repo, viewerId)
+  return scope === null ? null : repoResourceKey(scope, 'request', requestId)
 }

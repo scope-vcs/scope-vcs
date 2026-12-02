@@ -7,12 +7,26 @@ use std::ops::Range;
 use thiserror::Error;
 
 mod closure;
+mod crossings;
+mod diff;
 mod query;
+mod reachability;
+mod roots;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_insights;
+mod what_if;
 
 pub use closure::{ViewClosureCell, ViewClosureColumn, ViewClosureMatrix};
+pub use diff::{DependencyGraphDiff, MAX_DEPENDENCY_DIFF_EDGES, diff_dependency_graphs};
 pub use query::{BlastRadius, BlastRadiusEntry, DependencyNeighbor, FileDependencyMap};
+pub use reachability::{
+    DependencyRoot, DependencyRootKind, FileReachabilityEntry, FileReachabilityStatus,
+    ReachabilityProfile, RepositoryReachability, is_generated_or_vendored_path,
+};
+pub use roots::{configured_roots, convention_roots, discover_roots_from_paths, sorted_roots};
+pub use what_if::{VisibilityMove, VisibilityWhatIfResult};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

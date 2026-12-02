@@ -125,6 +125,18 @@ pub fn router(state: AppState) -> Router {
             get(http::dependencies::get_repository_dependency_closure),
         )
         .route(
+            routes::REPO_DEPENDENCY_REACHABILITY,
+            get(http::dependencies::get_repository_dependency_reachability),
+        )
+        .route(
+            routes::REPO_DEPENDENCY_WHAT_IF,
+            post(http::dependencies::simulate_visibility_what_if),
+        )
+        .route(
+            routes::REPO_REQUEST_DEPENDENCIES,
+            get(http::dependencies::get_request_dependency_diff),
+        )
+        .route(
             routes::REPO_METADATA,
             axum::routing::patch(http::repo_metadata::update_repo_metadata),
         )

@@ -4,7 +4,11 @@ import type {
   RepositoryDependencyGapResponse,
   RepositoryDependencyNeighborResponse,
   RepositoryDependencyNodeKind,
+  RepositoryDependencyReachabilityResponse,
+  RepositoryDependencyRootKind,
   RepositoryFileDependencyMapResponse,
+  RepositoryFileReachabilityStatus,
+  RepositoryReachabilityProfile,
 } from '../../api/types.generated'
 
 export type FileDependencyNeighbor = {
@@ -33,6 +37,44 @@ export type FileDependencyPresentation =
   | { kind: 'loading' }
   | { kind: 'status'; label: string; tone: 'muted' | 'error' }
   | { kind: 'map'; map: FileDependencyMap }
+
+export type WitnessStep = { kind: 'file'; path: string } | { kind: 'elided'; count: number }
+
+export type FileReachability =
+  | { kind: 'loading' }
+  | { kind: 'status'; label: string; tone: 'muted' | 'error' }
+  | {
+    kind: 'entry'
+    status: RepositoryFileReachabilityStatus
+    label: string
+    root: { path: string; label: string } | null
+    witness: WitnessStep[]
+    reasons: string[]
+    meta: string | null
+  }
+
+export const reachabilityProfiles: { value: RepositoryReachabilityProfile; label: string }[] = [
+  { label: 'All roots', value: 'All' },
+  { label: 'Production', value: 'Production' },
+]
+
+const reachabilityLabels: Record<RepositoryFileReachabilityStatus, string> = {
+  NoKnownReferences: 'No known references',
+  Reachable: 'Reachable',
+  UnknownDueToGaps: 'Unknown due to gaps',
+}
+
+const rootKindLabels: Record<RepositoryDependencyRootKind, string> = {
+  Configured: 'Configured root',
+  FrameworkRoute: 'Framework route',
+  PackageEntry: 'Package entry',
+  Script: 'Script',
+  Test: 'Test',
+  Workflow: 'Workflow',
+}
+
+const WITNESS_HEAD = 1
+const WITNESS_TAIL = 2
 
 const edgeLabels: Record<RepositoryDependencyEdgeKind, string> = {
   DynamicImport: 'dynamic import',
@@ -130,4 +172,52 @@ function blastRadius(radius: RepositoryBlastRadiusResponse) {
 
 function depthLabel(depth: number) {
   return depth === 1 ? 'Direct (depth 1)' : `Depth ${depth}`
+}
+
+export function fileReachabilityPresentation({
+  path,
+  refreshError,
+  refreshing,
+  response,
+}: {
+  path: string
+  refreshError: string | null
+  refreshing: boolean
+  response: RepositoryDependencyReachabilityResponse | null
+}): FileReachability | null {
+  if (response?.status === 'Unsupported') return null
+  const failed = refreshError !== null || response?.status === 'Failed'
+  const detail = response?.reachability
+  if (!detail) {
+    if (failed) return { kind: 'status', label: 'Reachability unavailable', tone: 'error' }
+    return response ? { kind: 'status', label: 'Finding entry roots…', tone: 'muted' } : { kind: 'loading' }
+  }
+  const entry = detail.entries.find((candidate) => candidate.path === path)
+  if (!entry) return { kind: 'status', label: 'This file is not in the reachability map.', tone: 'muted' }
+  const updating = refreshing || response.status === 'Updating' || response.status === 'Pending'
+  const reachable = entry.status === 'Reachable'
+  return {
+    kind: 'entry',
+    label: reachabilityLabels[entry.status],
+    meta: failed ? 'Update failed; showing earlier reachability' : updating ? 'Updating…' : null,
+    reasons: entry.status === 'UnknownDueToGaps' ? entry.reasons.map(sentenceCase) : [],
+    root: reachable && entry.root
+      ? { label: `${rootKindLabels[entry.root.kind]} from ${entry.root.source}`, path: entry.root.path }
+      : null,
+    status: entry.status,
+    witness: reachable ? conciseWitness(entry.witness_path) : [],
+  }
+}
+
+export function conciseWitness(path: string[]): WitnessStep[] {
+  if (path.length <= WITNESS_HEAD + WITNESS_TAIL + 1) return path.map((step) => ({ kind: 'file', path: step }))
+  return [
+    ...path.slice(0, WITNESS_HEAD).map((step) => ({ kind: 'file' as const, path: step })),
+    { count: path.length - WITNESS_HEAD - WITNESS_TAIL, kind: 'elided' },
+    ...path.slice(-WITNESS_TAIL).map((step) => ({ kind: 'file' as const, path: step })),
+  ]
+}
+
+function sentenceCase(text: string) {
+  return text.charAt(0).toUpperCase() + text.slice(1)
 }

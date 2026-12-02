@@ -1,0 +1,143 @@
+import type { RepoViews } from '@/api/repo-views'
+import type { ReadableRepoSummary, RepoParams } from '@/api/types'
+import type { RepositoryDependencyFindingResponse, RequestSummaryResponse } from '@/api/types.generated'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { useCachedResource } from '@/lib/use-cached-resource'
+import { cn } from '@/lib/utils'
+import { loadRepositoryRequestDependencies } from '@/routes/-repo-dependency-actions'
+import { ChevronRight, Network } from 'lucide-react'
+import { useCallback } from 'react'
+import { useRepoViews } from './repo-layout-context'
+import {
+  repositoryRequestDependenciesIdentity,
+  repositoryRequestDependenciesResource,
+} from './repository-dependency-map-resources'
+import { requestDependencyDiffPresentation } from './repository-request-dependency-diff-model'
+
+const highlightTones = {
+  danger: 'text-danger-strong',
+  muted: 'text-muted-foreground',
+  success: 'text-success-strong',
+} as const
+
+export function RepositoryRequestDependencyDiff({
+  params,
+  repo,
+  request,
+  viewerId,
+}: {
+  params: RepoParams
+  repo: ReadableRepoSummary
+  request: RequestSummaryResponse
+  viewerId: string | null
+}) {
+  const views = useRepoViews()
+  const readsFullView = views.full !== null && views.mayRead(repo.access.view, views.full)
+  const change = request.permissions.can_read_change ? request.change : null
+  const identity = readsFullView && change && repo.lifecycle_state === 'Ready'
+    ? repositoryRequestDependenciesIdentity(repo, viewerId, request.id)
+    : null
+  const { owner, repo: repoName } = params
+  const requestId = request.id
+  const load = useCallback((signal: AbortSignal) => loadRepositoryRequestDependencies({
+    data: { owner, repo: repoName, request_id: requestId },
+    signal,
+  }), [owner, repoName, requestId])
+  const resource = useCachedResource({
+    fallbackError: 'Dependency changes unavailable.',
+    identity,
+    load,
+    resource: repositoryRequestDependenciesResource,
+    version: change?.head_oid ?? '',
+  })
+  if (!identity) return null
+  const presentation = requestDependencyDiffPresentation({
+    refreshError: resource.error,
+    refreshing: resource.refreshing,
+    response: resource.value,
+  })
+  if (presentation.kind === 'hidden') return null
+  if (presentation.kind === 'failed') {
+    return (
+      <section aria-label="Dependency changes" className="flex flex-wrap items-center gap-2 px-(--app-inset) py-2 text-xs text-muted-foreground">
+        <Network aria-hidden="true" className="size-3.5" />
+        <span className="text-danger-strong">{presentation.label}</span>
+        <Button className="h-6 px-1.5 text-xs" onClick={resource.retry} size="sm" type="button" variant="ghost">Retry</Button>
+      </section>
+    )
+  }
+  return (
+    <details aria-label="Dependency changes" className="group px-(--app-inset) py-2 text-xs">
+      <summary className="flex w-fit cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden="true" className="size-3.5 transition-transform group-open:rotate-90" />
+        <Network aria-hidden="true" className="size-3.5" />
+        <span className="font-medium text-foreground">Dependencies</span>
+        <span className="font-mono tabular-nums">{presentation.edges}</span>
+        {presentation.highlights.map((item) => (
+          <span className={highlightTones[item.tone]} key={item.label}>{item.label}</span>
+        ))}
+        {presentation.meta && <span>{presentation.meta}</span>}
+      </summary>
+      <div className="mt-2 max-w-4xl pl-5">
+        <CrossingList crossings={presentation.newCrossings} title="New crossings" tone="danger" views={views} />
+        <CrossingList crossings={presentation.resolvedCrossings} title="Resolved crossings" tone="success" views={views} />
+        {presentation.unreferencedFiles.length > 0 && (
+          <div className="mt-3">
+            <p className="font-medium text-foreground">Files with no known references after this change</p>
+            <ul aria-label="Files with no known references after this change" className="mt-1">
+              {presentation.unreferencedFiles.map((path) => (
+                <li className="break-all border-t border-border py-1.5 font-mono text-muted-foreground" key={path}>{path}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {presentation.newCrossings.length === 0 && presentation.resolvedCrossings.length === 0
+          && presentation.unreferencedFiles.length === 0 && (
+          <p className="text-muted-foreground">Imports changed; no files became hidden from their importers&apos; readers.</p>
+        )}
+      </div>
+    </details>
+  )
+}
+
+function CrossingList({
+  crossings,
+  title,
+  tone,
+  views,
+}: {
+  crossings: RepositoryDependencyFindingResponse[]
+  title: string
+  tone: 'danger' | 'success'
+  views: Pick<RepoViews, 'name'>
+}) {
+  if (crossings.length === 0) return null
+  return (
+    <div className="mt-3 first:mt-0">
+      <p className={cn('font-medium', highlightTones[tone])}>{title}</p>
+      <ul aria-label={title} className="mt-1">
+        {crossings.map((crossing) => (
+          <li className="border-t border-border py-1.5" key={`${crossing.source_path}\0${crossing.target_path}`}>
+            <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 font-mono">
+              <span className="break-all text-foreground">{crossing.source_path}</span>
+              <span aria-label="imports" className="text-muted-foreground">→</span>
+              <span className={cn('break-all', crossing.severity === 'Anyone' ? 'text-danger-strong' : 'text-warning-strong')}>
+                {crossing.target_path}
+              </span>
+            </p>
+            <p className="mt-0.5 flex flex-wrap items-center gap-2 text-muted-foreground">
+              <span>
+                {views.name(crossing.source_label)} imports {views.name(crossing.target_label)}; hidden from{' '}
+                {crossing.exposed_views.map((view) => views.name(view)).join(', ')}
+              </span>
+              <Badge variant={crossing.severity === 'Anyone' ? 'danger' : 'warning'}>
+                {crossing.severity === 'Anyone' ? 'Open view' : 'Assigned readers'}
+              </Badge>
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
