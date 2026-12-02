@@ -4,13 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const workspaceFile = 'web/pnpm-workspace.yaml'
 const expiryByPackage = new Map([['@pierre/theme', '2027-01-28']])
-const advisoryExceptions = new Map([
-  ['GHSA-fc5q-39xc-vjpf', {
-    expiry: '2026-12-09',
-    approver: 'Adam Blumoff',
-    reason: 'picomatch ReDoS with no fixed release, reached only by build tooling',
-  }],
-])
+const advisoryExceptions = new Map()
 
 function blockList(lines, start, name) {
   const indent = lines[start].length - lines[start].trimStart().length
