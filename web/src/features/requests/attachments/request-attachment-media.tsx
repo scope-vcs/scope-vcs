@@ -100,7 +100,7 @@ function PhotoAttachment({
               <OriginalDownload attachment={attachment} />
               <Dialog.Close asChild><Button aria-label="Close photo viewer" size="icon-sm" type="button" variant="ghost"><X /></Button></Dialog.Close>
             </div>
-            <div className="grid min-h-0 place-items-center overflow-auto bg-black/5 p-3">
+            <div className="grid min-h-0 place-items-center overflow-auto bg-muted/30 p-3">
               <img
                 alt={alt}
                 className="max-h-full max-w-full object-contain"

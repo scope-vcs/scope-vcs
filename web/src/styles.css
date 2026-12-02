@@ -117,6 +117,7 @@ body {
   --color-success-strong: var(--success-strong);
   --color-success-soft: var(--success-soft);
   --color-success-border: var(--success-border);
+  --color-success-foreground: var(--success-foreground);
   --color-danger: var(--danger);
   --color-danger-strong: var(--danger-strong);
   --color-danger-soft: var(--danger-soft);
@@ -168,6 +169,7 @@ body {
   --success-strong: #386c4a;
   --success-soft: #e6efe6;
   --success-border: #b8cfbb;
+  --success-foreground: #faf9f5;
   --danger: #bc5965;
   --danger-strong: #9f3f4c;
   --danger-soft: #f6e2e2;
@@ -185,6 +187,8 @@ body {
   --log-match-current: #e5c35c;
   --shadow-card: 0 1px 2px rgba(27, 26, 23, 0.06);
   --shadow-pop: 0 18px 44px -18px rgba(27, 26, 23, 0.22), 0 7px 18px -10px rgba(27, 26, 23, 0.12);
+  --terminal-surface: #e9e6de;
+  --terminal-foreground: #1c1a16;
 }
 
 .dark {
@@ -211,6 +215,7 @@ body {
   --success-strong: #83b28e;
   --success-soft: #17211a;
   --success-border: #2c4a33;
+  --success-foreground: #141311;
   --danger: #d96c75;
   --danger-strong: #e4868e;
   --danger-soft: #261719;
@@ -228,6 +233,8 @@ body {
   --log-match-current: #8a6f2c;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-pop: 0 20px 54px -18px rgba(0, 0, 0, 0.72), 0 8px 20px -10px rgba(0, 0, 0, 0.62);
+  --terminal-surface: #090b0e;
+  --terminal-foreground: #eceae5;
 }
 
 :root,
@@ -239,9 +246,6 @@ body {
   --app-inset: 20px;
   --app-chrome-base: 113px;
   --app-chrome: var(--app-chrome-base);
-
-  --terminal-surface: #090b0e;
-  --terminal-foreground: #eceae5;
 }
 
 @media (min-width: 40rem) {
@@ -305,6 +309,8 @@ body {
 
 .prerendered-code diffs-container {
   color-scheme: inherit;
+  --diffs-light: var(--foreground);
+  --diffs-light-bg: var(--background);
   --diffs-dark: var(--foreground);
   --diffs-dark-bg: var(--background);
   --diffs-font-family: var(--font-mono);
@@ -315,11 +321,6 @@ body {
   --diffs-gap-inline: 8px;
   display: block;
   min-width: 0;
-}
-
-.code-source-view diffs-container {
-  --diffs-light: var(--foreground);
-  --diffs-light-bg: var(--background);
 }
 
 .request-discussion-thread {

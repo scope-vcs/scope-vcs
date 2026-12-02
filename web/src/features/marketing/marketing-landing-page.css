@@ -114,7 +114,7 @@
 
 .landing-terminal.is-called button {
   border-color: var(--success);
-  color: #fff;
+  color: var(--terminal-foreground);
 }
 
 .lens-ring path { stroke-width: 1; }
