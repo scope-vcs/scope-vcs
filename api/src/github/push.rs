@@ -84,7 +84,6 @@ impl GitHubPushRemote {
             .arg("-C")
             .arg(repo)
             .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_CONFIG_COUNT", "2")
             .env("GIT_CONFIG_KEY_0", "http.extraHeader")
             .env("GIT_CONFIG_VALUE_0", &self.authorization)
