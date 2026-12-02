@@ -68,9 +68,9 @@ pub(in crate::use_cases) fn job_outcome<T>(
         Err(JobFailure::RateLimited {
             error,
             reset_at_unix,
-        }) => Some(GitHubJobOutcome::Failed {
+        }) => Some(GitHubJobOutcome::RateLimited {
             error,
-            retry_at_unix: Some(reset_at_unix),
+            reset_at_unix,
         }),
         Err(JobFailure::GiveUp(error)) => Some(GitHubJobOutcome::Failed {
             error,

@@ -17,7 +17,7 @@ const github: GitHubConnectionResponse = {
   issue_import: null,
 }
 const runImport = { run_count: 100, imported_count: 0, queued_at_unix: 1, finished_at_unix: null }
-const issueImport = { view: 'private', imported_count: 0, already_imported_count: 0, skipped_issues: [], queued_at_unix: 1, finished_at_unix: null }
+const issueImport = { view: 'private', imported_count: 0, already_imported_count: 0, skipped_count: 0, queued_at_unix: 1, finished_at_unix: null }
 
 test('the imports summary names the run count and only imports still working or that gave up', () => {
   assert.deepEqual(githubImportsSummary(github), { runs: '100 recent runs', statuses: [] })

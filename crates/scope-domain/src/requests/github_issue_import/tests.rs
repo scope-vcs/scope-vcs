@@ -1,5 +1,8 @@
 use super::*;
-use crate::{github::account::GitHubAccountType, requests::RequestDiscussionAuthor};
+use crate::{
+    github::account::GitHubAccountType,
+    requests::{REQUEST_DISCUSSION_BODY_MAX_BYTES, RequestDiscussionAuthor},
+};
 
 const ISSUE_URL: &str = "https://github.com/octo/app/issues/142";
 
@@ -28,18 +31,11 @@ fn comment(id: u64, author: GitHubAccount, body: &str, created_at_unix: u64) -> 
     }
 }
 
-fn read(comments: Vec<GitHubIssueComment>) -> GitHubIssueComments {
-    GitHubIssueComments::Read {
-        comments,
-        later_comments_unread: false,
-    }
-}
-
 fn import_into(
     view: &str,
     facts: OpenRequestFromAskFacts,
     issue: GitHubIssue,
-    comments: GitHubIssueComments,
+    comments: Vec<GitHubIssueComment>,
 ) -> Result<GitHubIssueImportResult, DomainError> {
     import_github_issue(
         facts,
@@ -63,7 +59,7 @@ fn import(issue: GitHubIssue, comments: Vec<GitHubIssueComment>) -> GitHubIssueI
         "private",
         OpenRequestFromAskFacts::default(),
         issue,
-        read(comments),
+        comments,
     )
     .unwrap()
 }
@@ -174,59 +170,29 @@ fn an_issue_that_already_has_a_request_is_left_alone() {
             title: String::new(),
             ..issue()
         },
-        read(Vec::new()),
+        Vec::new(),
     )
     .unwrap();
     assert_eq!(result, GitHubIssueImportResult::AlreadyImported);
-    assert_eq!(result.step(), Ok(GitHubIssueImportStep::AlreadyImported));
+    assert_eq!(result.step(), GitHubIssueImportStep::AlreadyImported);
 }
 
 #[test]
-fn a_long_title_is_cut_on_a_character_boundary_and_ends_with_an_ellipsis() {
-    let exact = "é".repeat(REQUEST_TITLE_MAX_BYTES / 2);
-    assert_eq!(
-        imported(import(
-            GitHubIssue {
-                title: exact.clone(),
-                ..issue()
-            },
-            Vec::new()
-        ))
-        .request
-        .title,
-        exact
-    );
-
-    let title = imported(import(
-        GitHubIssue {
-            title: format!("a{exact}"),
-            ..issue()
-        },
-        Vec::new(),
-    ))
-    .request
-    .title;
-    assert_eq!(title, format!("a{}…", "é".repeat(126)));
-    assert!(title.len() <= REQUEST_TITLE_MAX_BYTES);
-}
-
-#[test]
-fn text_over_a_cap_is_cut_and_ends_with_a_line_linking_the_original() {
-    let notice =
-        |url: &str| format!("\n\n_Truncated on import. [Read the original on GitHub]({url})._");
-    let long_comment = comment(
-        31,
-        account(9, "ines-r"),
-        &"x".repeat(REQUEST_DISCUSSION_BODY_MAX_BYTES + 1),
-        200,
-    );
+fn text_over_a_cap_is_cut_on_a_character_boundary() {
+    let fits = "é".repeat(REQUEST_TITLE_MAX_BYTES / 2);
     let imported = imported(import(
         GitHubIssue {
+            title: format!("a{fits}"),
             body: "é".repeat(REQUEST_ASK_TEXT_MAX_BYTES / 2 + 1),
             ..issue()
         },
         vec![
-            long_comment.clone(),
+            comment(
+                31,
+                account(9, "ines-r"),
+                &format!("a{}", "é".repeat(REQUEST_DISCUSSION_BODY_MAX_BYTES / 2)),
+                200,
+            ),
             comment(
                 32,
                 account(9, "ines-r"),
@@ -236,15 +202,15 @@ fn text_over_a_cap_is_cut_and_ends_with_a_line_linking_the_original() {
         ],
     ));
 
-    let ask = imported.request.ask.unwrap().text_markdown;
-    let kept = ask.strip_suffix(&notice(ISSUE_URL)).unwrap();
-    assert!(ask.len() <= REQUEST_ASK_TEXT_MAX_BYTES);
-    assert!(ask.len() > REQUEST_ASK_TEXT_MAX_BYTES - 'é'.len_utf8());
-    assert!(kept.chars().all(|character| character == 'é'));
-
-    let cut = &imported.discussions[0].body_markdown;
-    assert_eq!(cut.len(), REQUEST_DISCUSSION_BODY_MAX_BYTES);
-    assert!(cut.ends_with(&notice(&long_comment.source_url)));
+    assert_eq!(imported.request.title, format!("a{}", "é".repeat(127)));
+    assert_eq!(
+        imported.request.ask.unwrap().text_markdown,
+        "é".repeat(REQUEST_ASK_TEXT_MAX_BYTES / 2)
+    );
+    assert_eq!(
+        imported.discussions[0].body_markdown,
+        format!("a{}", "é".repeat(REQUEST_DISCUSSION_BODY_MAX_BYTES / 2 - 1))
+    );
     assert_eq!(
         imported.discussions[1].body_markdown,
         "x".repeat(REQUEST_DISCUSSION_BODY_MAX_BYTES)
@@ -252,61 +218,43 @@ fn text_over_a_cap_is_cut_and_ends_with_a_line_linking_the_original() {
 }
 
 #[test]
-fn an_issue_scope_cannot_hold_is_skipped_with_a_reason_to_show() {
-    let none = OpenRequestFromAskFacts::default();
-    for (facts, unimportable, comments, expected) in [
+fn an_issue_scope_cannot_hold_is_skipped_with_a_reason_to_log() {
+    for (unimportable, expected) in [
         (
-            none,
             GitHubIssue {
                 title: " \n".to_string(),
                 ..issue()
             },
-            read(Vec::new()),
             "Scope cannot hold this issue: title is required.",
         ),
         (
-            none,
             GitHubIssue {
                 created_at_unix: None,
                 ..issue()
             },
-            read(Vec::new()),
             "GitHub did not say when this issue was opened.",
         ),
         (
-            none,
             GitHubIssue {
                 source_url: "http://github.com/octo/app/issues/142".to_string(),
                 ..issue()
             },
-            read(Vec::new()),
             "Scope cannot hold this issue: an ask's source must be an https URL.",
         ),
-        (
-            none,
-            issue(),
-            GitHubIssueComments::IssueGone,
-            "GitHub no longer has this issue.",
-        ),
     ] {
-        let result = import_into("private", facts, unimportable, comments).unwrap();
+        let result = import(unimportable, Vec::new());
         assert_eq!(
             result,
             GitHubIssueImportResult::Skipped {
                 reason: expected.to_string()
             }
         );
-        assert_eq!(
-            result.step(),
-            Ok(GitHubIssueImportStep::Skipped {
-                reason: expected.to_string()
-            })
-        );
+        assert_eq!(result.step(), GitHubIssueImportStep::Skipped);
     }
 }
 
 #[test]
-fn a_view_the_repository_no_longer_has_refuses_the_import_instead_of_skipping_the_issue() {
+fn a_view_the_repository_no_longer_has_fails_the_import_instead_of_skipping_the_issue() {
     for facts in [
         OpenRequestFromAskFacts::default(),
         OpenRequestFromAskFacts {
@@ -314,16 +262,15 @@ fn a_view_the_repository_no_longer_has_refuses_the_import_instead_of_skipping_th
             ..OpenRequestFromAskFacts::default()
         },
     ] {
-        let refusal = "This repository no longer has the partners view. Choose another view and \
-                       import again.";
-        let result = import_into("partners", facts, issue(), read(Vec::new())).unwrap();
+        let error = import_into("partners", facts, issue(), Vec::new()).unwrap_err();
         assert_eq!(
-            result,
-            GitHubIssueImportResult::Refused {
-                reason: refusal.to_string()
-            }
+            (error.kind, error.message.as_str()),
+            (
+                DomainErrorKind::Conflict,
+                "This repository no longer has the partners view. Choose another view and import \
+                 again."
+            )
         );
-        assert_eq!(result.step(), Err(refusal.to_string()));
     }
 }
 
@@ -336,47 +283,8 @@ fn a_failure_that_is_not_about_the_issue_fails_the_import() {
             ..OpenRequestFromAskFacts::default()
         },
         issue(),
-        read(Vec::new()),
+        Vec::new(),
     )
     .unwrap_err();
     assert_eq!(error.kind, DomainErrorKind::Conflict);
-}
-
-#[test]
-fn comments_github_has_past_the_ones_read_leave_a_line_on_the_last_one_linking_the_issue() {
-    let comments = vec![
-        comment(31, account(9, "ines-r"), "Which version?", 200),
-        comment(
-            32,
-            account(7, "tomasz-k"),
-            &"x".repeat(REQUEST_DISCUSSION_BODY_MAX_BYTES),
-            300,
-        ),
-        comment(33, account(9, "ines-r"), " ", 400),
-    ];
-    let notice =
-        format!("\n\n_Later comments were not imported. [Read the rest on GitHub]({ISSUE_URL})._");
-
-    let cut_off = imported(
-        import_into(
-            "private",
-            OpenRequestFromAskFacts::default(),
-            issue(),
-            GitHubIssueComments::Read {
-                comments: comments.clone(),
-                later_comments_unread: true,
-            },
-        )
-        .unwrap(),
-    );
-    assert_eq!(cut_off.discussions[0].body_markdown, "Which version?");
-    let last = &cut_off.discussions[1].body_markdown;
-    assert_eq!(last.len(), REQUEST_DISCUSSION_BODY_MAX_BYTES);
-    assert!(last.ends_with(&notice), "{}", &last[last.len() - 120..]);
-
-    let complete = imported(import(issue(), comments));
-    assert_eq!(
-        complete.discussions[1].body_markdown,
-        "x".repeat(REQUEST_DISCUSSION_BODY_MAX_BYTES)
-    );
 }

@@ -10,8 +10,8 @@ use scope_domain::{
     },
     github::import::GitHubImportState,
     github::issue_import::{
-        GitHubIssueImport, GitHubIssueImportProgress, GitHubIssueImportStep, GitHubIssuePosition,
-        GitHubSkippedIssue, default_github_issue_import_view, start_github_issue_import,
+        GitHubIssueImport, GitHubIssueImportProgress, GitHubIssueImportStep,
+        default_github_issue_import_view, start_github_issue_import,
     },
     repository::access::RepositoryAccess,
     views::{ViewDefinition, ViewId, ViewIncludes, ViewReaders, Views},
@@ -63,6 +63,7 @@ fn start(
         connection,
         current,
         ViewId::parse(view).unwrap(),
+        5,
         NOW + 10,
     )
 }
@@ -77,7 +78,8 @@ fn a_maintainer_imports_into_a_view_they_read_once_no_import_is_still_working() 
             queued.view.as_str(),
             queued.state,
             queued.attempts,
-            queued.progress.clone(),
+            queued.first_ask_number,
+            queued.progress,
             queued.queued_at_unix,
         ),
         (
@@ -85,6 +87,7 @@ fn a_maintainer_imports_into_a_view_they_read_once_no_import_is_still_working() 
             "partners",
             GitHubImportState::Queued,
             0,
+            5,
             GitHubIssueImportProgress::default(),
             NOW + 10
         )
@@ -176,54 +179,28 @@ fn issues_go_to_the_full_view_unless_the_github_repository_is_public() {
 }
 
 #[test]
-fn progress_counts_each_issue_once_and_resumes_after_the_newest_issue_it_read() {
-    let at = |created_at_unix, number| {
-        Some(GitHubIssuePosition {
-            created_at_unix,
-            number,
-        })
-    };
-    let mut progress = GitHubIssueImportProgress::default();
-    assert!(!progress.has_read(at(0, 1)));
-    progress.record(1, at(100, 1), GitHubIssueImportStep::Imported);
-    progress.record(9, at(300, 9), GitHubIssueImportStep::AlreadyImported);
-    let skipped = |reason: &str| GitHubIssueImportStep::Skipped {
-        reason: reason.into(),
-    };
-    progress.record(3, at(200, 3), skipped("GitHub no longer has this issue."));
-    progress.record(3, at(200, 3), skipped("Read twice."));
-    progress.record(
-        4,
-        None,
-        skipped("GitHub did not say when this issue was opened."),
-    );
+fn an_import_counts_each_issue_once_even_when_a_retry_reads_it_again() {
+    let mut import = start(owner(), Some(&connected(42)), None, "partners").unwrap();
+    import.record(GitHubIssueImportStep::Imported, None);
+    import.record(GitHubIssueImportStep::AlreadyImported, Some(4));
+    import.record(GitHubIssueImportStep::AlreadyImported, Some(5));
+    import.record(GitHubIssueImportStep::Skipped, None);
     assert_eq!(
-        progress,
+        import.progress,
         GitHubIssueImportProgress {
             imported_count: 1,
             already_imported_count: 1,
-            skipped: vec![
-                GitHubSkippedIssue {
-                    number: 3,
-                    reason: "GitHub no longer has this issue.".into(),
-                },
-                GitHubSkippedIssue {
-                    number: 4,
-                    reason: "GitHub did not say when this issue was opened.".into(),
-                },
-            ],
-            read_through: GitHubIssuePosition {
-                created_at_unix: 300,
-                number: 9,
-            },
+            skipped_count: 1,
         }
     );
-    for read in [at(299, 12), at(300, 8), at(300, 9)] {
-        assert!(progress.has_read(read), "{read:?}");
-    }
-    for unread in [at(300, 10), at(301, 2), None] {
-        assert!(!progress.has_read(unread), "{unread:?}");
-    }
+    import.progress.restart_reading();
+    assert_eq!(
+        import.progress,
+        GitHubIssueImportProgress {
+            imported_count: 1,
+            ..GitHubIssueImportProgress::default()
+        }
+    );
 }
 
 #[test]

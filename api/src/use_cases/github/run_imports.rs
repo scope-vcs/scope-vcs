@@ -97,7 +97,9 @@ pub(super) async fn finish_claimed_import<T>(
     let Some(outcome) = job_outcome(imported, github_retry_at(attempts, now_unix)) else {
         return;
     };
-    if let GitHubJobOutcome::Failed { error, .. } = &outcome {
+    if let GitHubJobOutcome::Failed { error, .. } | GitHubJobOutcome::RateLimited { error, .. } =
+        &outcome
+    {
         tracing::warn!(repo_id, attempts, %error, "importing {subject} failed");
     }
     match finish(outcome, now_unix).await {

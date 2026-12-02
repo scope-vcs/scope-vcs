@@ -1,8 +1,8 @@
 use super::GitHubApp;
-use super::client::{MAX_LIST_PAGES, PAGE_SIZE, parse_time};
+use super::client::{PAGE_SIZE, parse_time};
 use super::reviews::{GitHubUser, github_account};
 use crate::error::ApiError;
-use scope_domain::requests::{GitHubIssue, GitHubIssueComment, GitHubIssueComments};
+use scope_domain::requests::{GitHubIssue, GitHubIssueComment};
 use serde::{Deserialize, de::IgnoredAny};
 
 #[derive(Deserialize)]
@@ -13,6 +13,7 @@ struct Issue {
     user: Option<GitHubUser>,
     html_url: String,
     created_at: String,
+    comments: u64,
     pull_request: Option<IgnoredAny>,
 }
 
@@ -26,9 +27,13 @@ struct IssueComment {
 }
 
 pub(crate) struct GitHubIssuePage {
-    pub(crate) issues: Vec<GitHubIssue>,
-    pub(crate) last_listed_number: Option<u64>,
+    pub(crate) issues: Vec<ListedIssue>,
     pub(crate) more: bool,
+}
+
+pub(crate) struct ListedIssue {
+    pub(crate) issue: GitHubIssue,
+    pub(crate) has_comments: bool,
 }
 
 impl GitHubApp {
@@ -50,17 +55,19 @@ impl GitHubApp {
             .await?
             .map(|listed| GitHubIssuePage {
                 more: listed.len() == PAGE_SIZE,
-                last_listed_number: listed.last().map(|issue| issue.number),
                 issues: listed
                     .into_iter()
                     .filter(|issue| issue.pull_request.is_none())
-                    .map(|issue| GitHubIssue {
-                        number: issue.number,
-                        title: issue.title,
-                        body: issue.body.unwrap_or_default(),
-                        author: github_account(issue.user),
-                        source_url: issue.html_url,
-                        created_at_unix: parse_time(&issue.created_at),
+                    .map(|issue| ListedIssue {
+                        has_comments: issue.comments > 0,
+                        issue: GitHubIssue {
+                            number: issue.number,
+                            title: issue.title,
+                            body: issue.body.unwrap_or_default(),
+                            author: github_account(issue.user),
+                            source_url: issue.html_url,
+                            created_at_unix: parse_time(&issue.created_at),
+                        },
                     })
                     .collect(),
             }))
@@ -71,7 +78,7 @@ impl GitHubApp {
         installation_id: u64,
         full_name: &str,
         issue_number: u64,
-    ) -> Result<Option<GitHubIssueComments>, ApiError> {
+    ) -> Result<Option<Vec<GitHubIssueComment>>, ApiError> {
         Ok(self
             .installation_pages::<Vec<IssueComment>, _>(
                 installation_id,
@@ -80,9 +87,8 @@ impl GitHubApp {
                 |page| page,
             )
             .await?
-            .map(|comments| GitHubIssueComments::Read {
-                later_comments_unread: comments.len() == MAX_LIST_PAGES * PAGE_SIZE,
-                comments: comments
+            .map(|comments| {
+                comments
                     .into_iter()
                     .map(|comment| GitHubIssueComment {
                         id: comment.id,
@@ -91,7 +97,7 @@ impl GitHubApp {
                         source_url: comment.html_url,
                         created_at_unix: parse_time(&comment.created_at),
                     })
-                    .collect(),
+                    .collect()
             }))
     }
 }

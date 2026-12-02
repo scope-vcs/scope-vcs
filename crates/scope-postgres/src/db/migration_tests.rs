@@ -10,6 +10,7 @@ use std::sync::Arc;
 mod current_schema_baseline;
 mod github_connections;
 mod github_discussion_authors;
+mod github_issue_import_counts;
 mod github_pushes_and_workflow_runs;
 mod github_request_checks;
 mod github_run_imports;
