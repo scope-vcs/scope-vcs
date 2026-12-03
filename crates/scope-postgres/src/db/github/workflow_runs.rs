@@ -242,7 +242,7 @@ impl RepositoryStore {
             ),
             values,
         ))
-        .all(self.read_db.as_ref())
+        .all(self.db.as_ref())
         .await?
         .into_iter()
         .map(ListedRow::into_read)
@@ -339,7 +339,7 @@ impl RepositoryStore {
         repo_id: &str,
         github_repository_id: u64,
     ) -> Result<Vec<String>, PostgresError> {
-        self.read_db
+        self.db
             .query_all_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT DISTINCT workflow_name FROM scope_github_workflow_runs

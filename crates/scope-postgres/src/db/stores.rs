@@ -16,7 +16,6 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct MetadataStore {
     pub(super) db: Arc<DatabaseConnection>,
-    pub(super) read_db: Arc<DatabaseConnection>,
     pub(super) direct_database_url: Option<Arc<str>>,
     pub(super) notifiers: MetadataNotifiers,
     pub(super) merge_turn_releases: MergeTurnReleases,
@@ -34,7 +33,6 @@ pub struct JobStore {
 #[derive(Clone)]
 pub struct AdminStore {
     pub(super) db: Arc<DatabaseConnection>,
-    pub(super) read_db: Arc<DatabaseConnection>,
 }
 
 #[derive(Clone)]
@@ -51,7 +49,6 @@ pub struct CleanupStore {
 #[derive(Clone)]
 pub struct RepositoryStore {
     pub(super) db: Arc<DatabaseConnection>,
-    pub(super) read_db: Arc<DatabaseConnection>,
     pub(super) direct_database_url: Option<Arc<str>>,
     pub(super) repo_change_notifier: QueuedNotifier,
     pub(super) merge_turn_releases: MergeTurnReleases,
@@ -60,7 +57,6 @@ pub struct RepositoryStore {
 #[derive(Clone)]
 pub struct RequestStore {
     pub(super) db: Arc<DatabaseConnection>,
-    pub(super) read_db: Arc<DatabaseConnection>,
 }
 
 #[derive(Clone)]
@@ -85,7 +81,6 @@ impl MetadataStore {
     pub fn admin(&self) -> AdminStore {
         AdminStore {
             db: Arc::clone(&self.db),
-            read_db: Arc::clone(&self.read_db),
         }
     }
 
@@ -105,7 +100,6 @@ impl MetadataStore {
     pub fn repositories(&self) -> RepositoryStore {
         RepositoryStore {
             db: Arc::clone(&self.db),
-            read_db: Arc::clone(&self.read_db),
             direct_database_url: self.direct_database_url.clone(),
             repo_change_notifier: self.notifiers.repo_changes.clone(),
             merge_turn_releases: self.merge_turn_releases.clone(),
@@ -115,7 +109,6 @@ impl MetadataStore {
     pub fn requests(&self) -> RequestStore {
         RequestStore {
             db: Arc::clone(&self.db),
-            read_db: Arc::clone(&self.read_db),
         }
     }
 

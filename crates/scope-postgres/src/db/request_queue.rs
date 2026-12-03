@@ -107,7 +107,7 @@ impl RequestStore {
             input.views,
             input.request_views.as_deref(),
         );
-        let snapshot = begin_metadata_read_snapshot(self.read_db.as_ref()).await?;
+        let snapshot = begin_metadata_read_snapshot(self.db.as_ref()).await?;
         let rows = QueueModel::find_by_statement(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             sql,

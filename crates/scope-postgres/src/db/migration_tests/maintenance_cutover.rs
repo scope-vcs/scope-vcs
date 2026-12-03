@@ -94,8 +94,6 @@ async fn maintenance_migrations_apply_while_a_writer_stays_connected() {
     let database_url = target.schema_database_url();
     let pooled_config = MetadataPoolConfig {
         direct_database_url: Some(format!("{database_url}&application_name=scope-direct")),
-        read_database_url: Some(format!("{database_url}&application_name=scope-read")),
-        read_max_connections: 1,
         statement_cache_capacity: Some(16),
         ..MetadataPoolConfig::new(database_url)
     };
@@ -107,15 +105,6 @@ async fn maintenance_migrations_apply_while_a_writer_stays_connected() {
     .err()
     .unwrap();
     assert!(uncached.to_string().contains("statement cache capacity"));
-    let (unmigrated_replica, _replica_db, _replica_lease) = isolated_database().await;
-    let stale_replica = connect_postgres_store(MetadataPoolConfig {
-        read_database_url: Some(unmigrated_replica.schema_database_url()),
-        ..pooled_config.clone()
-    })
-    .await
-    .err()
-    .unwrap();
-    assert!(stale_replica.to_string().contains("have not been applied"));
 
     let pooled_store = connect_postgres_store(pooled_config).await.unwrap();
     pooled_store.admin().readiness_check().await.unwrap();
@@ -143,26 +132,6 @@ async fn maintenance_migrations_apply_while_a_writer_stays_connected() {
         .await
         .unwrap();
     assert_eq!(direct_sessions, 1);
-    pooled_store.read_db.close_by_ref().await.unwrap();
-    assert!(pooled_store.admin().readiness_check().await.is_err());
-    pooled_store
-        .admin()
-        .primary_readiness_check()
-        .await
-        .unwrap();
-    assert!(
-        repositories
-            .github_workflow_names("nobody/missing", 1)
-            .await
-            .is_err()
-    );
-    assert!(
-        repositories
-            .owner_profile("nobody", None)
-            .await
-            .unwrap()
-            .is_none()
-    );
 
     db.execute_unprepared(
         "

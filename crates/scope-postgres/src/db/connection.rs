@@ -13,9 +13,7 @@ pub const DEFAULT_METADATA_POOL_MAX_CONNECTIONS: u32 = 24;
 pub struct MetadataPoolConfig {
     pub database_url: String,
     pub direct_database_url: Option<String>,
-    pub read_database_url: Option<String>,
     pub max_connections: u32,
-    pub read_max_connections: u32,
     pub statement_cache_capacity: Option<usize>,
 }
 
@@ -24,16 +22,9 @@ impl MetadataPoolConfig {
         Self {
             database_url,
             direct_database_url: None,
-            read_database_url: None,
             max_connections: DEFAULT_METADATA_POOL_MAX_CONNECTIONS,
-            read_max_connections: DEFAULT_METADATA_POOL_MAX_CONNECTIONS,
             statement_cache_capacity: None,
         }
-    }
-
-    pub fn without_read_replica(mut self) -> Self {
-        self.read_database_url = None;
-        self
     }
 
     fn pooled_through_pgbouncer(&self) -> bool {
@@ -79,25 +70,8 @@ pub(super) async fn connect_postgres_store_with_options(
         db.close().await?;
         return Err(error.into());
     }
-    let read_db = match config
-        .read_database_url
-        .as_deref()
-        .filter(|url| *url != config.database_url)
-    {
-        Some(read_url) => match connect_read_replica(&config, read_url).await {
-            Ok(read_db) => Some(read_db),
-            Err(error) => {
-                db.close().await?;
-                return Err(error);
-            }
-        },
-        None => None,
-    };
-    let db = Arc::new(db);
-    let read_db = read_db.map_or_else(|| Arc::clone(&db), Arc::new);
     Ok(MetadataStore {
-        db,
-        read_db,
+        db: Arc::new(db),
         merge_turn_releases: Default::default(),
         direct_database_url: Some(Arc::from(
             config.direct_database_url.unwrap_or(config.database_url),
@@ -106,23 +80,6 @@ pub(super) async fn connect_postgres_store_with_options(
         #[cfg(any(test, feature = "test-support"))]
         _test_schema: None,
     })
-}
-
-async fn connect_read_replica(
-    config: &MetadataPoolConfig,
-    read_url: &str,
-) -> anyhow::Result<DatabaseConnection> {
-    let read_db = connect_writer_database(
-        read_url,
-        config.session_options(read_url.parse()?),
-        config.read_max_connections,
-    )
-    .await?;
-    if let Err(error) = crate::migrations::assert_exact_state(&read_db).await {
-        read_db.close().await?;
-        return Err(error.into());
-    }
-    Ok(read_db)
 }
 
 pub(super) async fn connect_writer_database(

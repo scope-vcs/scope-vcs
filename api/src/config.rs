@@ -8,9 +8,6 @@ pub(crate) const SCOPE_API_PUBLIC_URL_ENV: &str = "SCOPE_API_PUBLIC_URL";
 pub(crate) const DATABASE_URL_ENV: &str = "DATABASE_URL";
 pub(crate) const SCOPE_DATABASE_MAX_CONNECTIONS_ENV: &str = "SCOPE_DATABASE_MAX_CONNECTIONS";
 pub(crate) const SCOPE_DIRECT_DATABASE_URL_ENV: &str = "SCOPE_DIRECT_DATABASE_URL";
-pub(crate) const SCOPE_READ_DATABASE_URL_ENV: &str = "SCOPE_READ_DATABASE_URL";
-pub(crate) const SCOPE_READ_DATABASE_MAX_CONNECTIONS_ENV: &str =
-    "SCOPE_READ_DATABASE_MAX_CONNECTIONS";
 pub(crate) const SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV: &str =
     "SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY";
 pub(crate) const SCOPE_RUNTIME_ROLE_ENV: &str = "SCOPE_RUNTIME_ROLE";
@@ -105,26 +102,19 @@ fn metadata_pool_config(
         }
         Ok(value)
     };
-    let connections = |name, default: u32| -> anyhow::Result<u32> {
-        positive(name)?.map_or(Ok(default), |value| {
-            u32::try_from(value).map_err(|_| anyhow::anyhow!("{name} is too large"))
-        })
-    };
-    let max_connections = connections(
-        SCOPE_DATABASE_MAX_CONNECTIONS_ENV,
-        DEFAULT_METADATA_POOL_MAX_CONNECTIONS,
+    let max_connections = positive(SCOPE_DATABASE_MAX_CONNECTIONS_ENV)?.map_or(
+        Ok(DEFAULT_METADATA_POOL_MAX_CONNECTIONS),
+        |value| {
+            u32::try_from(value)
+                .map_err(|_| anyhow::anyhow!("{SCOPE_DATABASE_MAX_CONNECTIONS_ENV} is too large"))
+        },
     )?;
     Ok(MetadataPoolConfig {
         database_url: url(DATABASE_URL_ENV)?.ok_or_else(|| {
             anyhow::anyhow!("{DATABASE_URL_ENV} is required for Scope metadata storage")
         })?,
         direct_database_url: url(SCOPE_DIRECT_DATABASE_URL_ENV)?,
-        read_database_url: url(SCOPE_READ_DATABASE_URL_ENV)?,
         max_connections,
-        read_max_connections: connections(
-            SCOPE_READ_DATABASE_MAX_CONNECTIONS_ENV,
-            max_connections,
-        )?,
         statement_cache_capacity: positive(SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV)?,
     })
 }
@@ -187,7 +177,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_pool_config_separates_pooled_direct_and_replica_connections() {
+    fn metadata_pool_config_separates_pooled_and_direct_connections() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| {
                 Ok(pairs
@@ -198,10 +188,10 @@ mod tests {
         };
         let direct =
             metadata_pool_config(env(&[(DATABASE_URL_ENV, "postgres://primary")])).unwrap();
+        assert_eq!(direct.database_url, "postgres://primary");
         assert_eq!(direct.direct_database_url, None);
-        assert_eq!(direct.read_database_url, None);
         assert_eq!(
-            direct.read_max_connections,
+            direct.max_connections,
             DEFAULT_METADATA_POOL_MAX_CONNECTIONS
         );
         assert_eq!(direct.statement_cache_capacity, None);
@@ -209,9 +199,8 @@ mod tests {
         let pooled = metadata_pool_config(env(&[
             (DATABASE_URL_ENV, "postgres://pgbouncer"),
             (SCOPE_DIRECT_DATABASE_URL_ENV, "postgres://primary"),
-            (SCOPE_READ_DATABASE_URL_ENV, "postgres://replica"),
             (SCOPE_DATABASE_MAX_CONNECTIONS_ENV, " 10 "),
-            (SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV, "64"),
+            (SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV, " 64 "),
         ]))
         .unwrap();
         assert_eq!(pooled.database_url, "postgres://pgbouncer");
@@ -219,14 +208,7 @@ mod tests {
             pooled.direct_database_url.as_deref(),
             Some("postgres://primary")
         );
-        assert_eq!(
-            pooled.read_database_url.as_deref(),
-            Some("postgres://replica")
-        );
-        assert_eq!(
-            (pooled.max_connections, pooled.read_max_connections),
-            (10, 10)
-        );
+        assert_eq!(pooled.max_connections, 10);
         assert_eq!(pooled.statement_cache_capacity, Some(64));
 
         for (invalid, name) in [
@@ -234,9 +216,9 @@ mod tests {
             (
                 &[
                     (DATABASE_URL_ENV, "postgres://primary"),
-                    (SCOPE_READ_DATABASE_MAX_CONNECTIONS_ENV, "0"),
+                    (SCOPE_DATABASE_MAX_CONNECTIONS_ENV, "0"),
                 ][..],
-                SCOPE_READ_DATABASE_MAX_CONNECTIONS_ENV,
+                SCOPE_DATABASE_MAX_CONNECTIONS_ENV,
             ),
             (
                 &[
@@ -247,7 +229,8 @@ mod tests {
             ),
             (
                 &[
-                    (DATABASE_URL_ENV, "postgres://primary"),
+                    (DATABASE_URL_ENV, "postgres://pgbouncer"),
+                    (SCOPE_DIRECT_DATABASE_URL_ENV, "postgres://primary"),
                     (SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV, "0"),
                 ][..],
                 SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV,

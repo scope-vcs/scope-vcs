@@ -35,7 +35,6 @@ pub(super) async fn connect_store(target: &TestDatabaseTarget) -> anyhow::Result
 
     Ok(MetadataStore {
         db: Arc::clone(&lease.database),
-        read_db: Arc::clone(&lease.database),
         direct_database_url: Some(Arc::from(lease.database_url.clone())),
         notifiers: Default::default(),
         merge_turn_releases: Default::default(),

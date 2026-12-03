@@ -95,13 +95,7 @@ impl AppState {
         let git_public_url = git_public_url_from_env(None)?;
         let storage = StorageRuntime::from_env(StorageSource::S3)?;
         crate::git::request_refs::sweep_revision_jobs(&storage.data_dir)?;
-        let metadata_config = metadata_pool_config_from_env()?;
-        let metadata_config = if runtime_role.serves_api() {
-            metadata_config
-        } else {
-            metadata_config.without_read_replica()
-        };
-        let metadata = MetadataStore::connect_with_config(metadata_config).await?;
+        let metadata = MetadataStore::connect_with_config(metadata_pool_config_from_env()?).await?;
         let state = Self::connect(
             AppServices {
                 storage,
