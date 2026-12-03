@@ -108,7 +108,10 @@ fn stale_temporary_materialization_is_removed() {
     let materialization = root.join("repo-materializing.tmp");
     fs::create_dir_all(&materialization).unwrap();
 
-    prune_stale_materializations(&root, SystemTime::now(), Duration::ZERO).unwrap();
+    RepositoryGitCache::new(root.clone(), 100)
+        .unwrap()
+        .prune_stale_materializations(SystemTime::now(), Duration::ZERO)
+        .unwrap();
 
     assert!(!materialization.exists());
     crate::git::storage::remove_dir_if_exists(&root).unwrap();
@@ -526,10 +529,11 @@ fn recursive_eviction_does_not_block_other_leases_or_delete_a_replacement() {
     fs::create_dir_all(&path).unwrap();
     fs::write(path.join("old"), "old").unwrap();
     let deleting_path = path.clone();
+    let deleting_registry = Arc::clone(&registry);
     let (started_tx, started_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
     let worker = thread::spawn(move || {
-        evict_unleased(&deleting_path, |retired| {
+        deleting_registry.evict_unleased(&deleting_path, |retired| {
             started_tx.send(()).unwrap();
             release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             remove_dir_if_exists(retired)

@@ -5,13 +5,18 @@ use crate::{
         StdoutActivity, diagnostic_suffix, join_reader, join_writer, read_stderr_diagnostic,
         read_stdout,
     },
+    wakeup::{Wakeup, Worker},
 };
 use std::{
+    future::Future,
     io::{Read, Write},
     process::{ChildStdin, Command, ExitStatus, Output, Stdio},
-    sync::mpsc,
-    thread,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Waker},
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 
@@ -112,10 +117,8 @@ impl ProcessLimits {
             .map(Expiry::StdoutIdle)
     }
 
-    fn poll_interval(&self, activity: &StdoutActivity) -> Duration {
-        self.timeout
-            .saturating_sub(activity.elapsed())
-            .min(Duration::from_millis(1))
+    fn deadline(&self, activity: &StdoutActivity) -> Instant {
+        activity.deadline(self.timeout, self.stdout_idle_timeout)
     }
 }
 
@@ -215,8 +218,10 @@ fn run_inner(
             action: action.to_string(),
         });
     }
-    let (child, stdin_writer) = spawn_with_stdin(command, StdinSource::from(input), action)?;
-    wait_for_output(child, stdin_writer, limits, action, cancellation)
+    let wakeup = Wakeup::new();
+    let (child, stdin_writer) =
+        spawn_with_stdin(command, StdinSource::from(input), action, &wakeup)?;
+    wait_for_output(child, stdin_writer, limits, action, cancellation, &wakeup)
 }
 
 pub fn run_with_stdin_reader<R>(
@@ -228,9 +233,14 @@ pub fn run_with_stdin_reader<R>(
 where
     R: Read + Send + 'static,
 {
-    let (child, stdin_writer) =
-        spawn_with_stdin(command, StdinSource::Reader(Box::new(input)), action)?;
-    wait_for_output(child, stdin_writer, limits, action, None)
+    let wakeup = Wakeup::new();
+    let (child, stdin_writer) = spawn_with_stdin(
+        command,
+        StdinSource::Reader(Box::new(input)),
+        action,
+        &wakeup,
+    )?;
+    wait_for_output(child, stdin_writer, limits, action, None, &wakeup)
 }
 
 pub fn run_with_stdout<T, E, F>(
@@ -245,7 +255,9 @@ where
     E: Send + 'static,
     F: FnOnce(Box<dyn Read + Send>, ProcessCancellation) -> Result<T, E> + Send + 'static,
 {
-    let (mut child, stdin_writer) = spawn_with_stdin(command, StdinSource::from(input), action)?;
+    let wakeup = Wakeup::new();
+    let (mut child, stdin_writer) =
+        spawn_with_stdin(command, StdinSource::from(input), action, &wakeup)?;
     let stdout = child
         .stdout
         .take()
@@ -264,15 +276,13 @@ where
     let consumer_cancellation = cancellation.clone();
     let activity = StdoutActivity::start();
     let stdout = activity.reader(stdout);
-    let mut stdout_consumer = Some(thread::spawn(move || {
-        consume(Box::new(stdout), consumer_cancellation)
-    }));
+    let mut stdout_consumer =
+        Some(wakeup.spawn(move || consume(Box::new(stdout), consumer_cancellation)));
     let stderr_reader =
-        thread::spawn(move || read_stderr_diagnostic(stderr, STDERR_DIAGNOSTIC_BYTES));
+        wakeup.spawn(move || read_stderr_diagnostic(stderr, STDERR_DIAGNOSTIC_BYTES));
 
-    let mut status = None;
     let mut value = None;
-    let (status, value) = loop {
+    let value = loop {
         if let Some(finished) = stdout_consumer.take_if(|consumer| consumer.is_finished()) {
             match finished.join() {
                 Ok(Ok(consumed)) => value = Some(consumed),
@@ -295,34 +305,13 @@ where
                 }
             }
         }
-        if status.is_none() {
-            status = match child.try_wait() {
-                Ok(status) => status,
-                Err(source) => {
-                    cancellation.cancel();
-                    child.terminate_and_reap();
-                    join_writer(stdin_writer, action).ok();
-                    if let Some(stdout_consumer) = stdout_consumer {
-                        stdout_consumer.join().ok();
-                    }
-                    join_reader(stderr_reader, action).ok();
-                    return Err(ProcessError::Io {
-                        action: action.to_string(),
-                        source,
-                    }
-                    .into());
-                }
-            };
-        }
-        let stdin_done = stdin_writer
-            .as_ref()
-            .is_none_or(thread::JoinHandle::is_finished);
+        let stdin_done = stdin_writer.as_ref().is_none_or(Worker::is_finished);
         if stderr_reader.is_finished()
             && stdin_done
-            && let Some(exit_status) = status
+            && child.has_exited()
             && let Some(consumed) = value.take()
         {
-            break (exit_status, consumed);
+            break consumed;
         }
         if let Some(expiry) = limits.expiry(&activity) {
             cancellation.cancel();
@@ -334,10 +323,10 @@ where
             let stderr = join_reader(stderr_reader, action).unwrap_or_default();
             return Err(expiry.into_error(action, &stderr).into());
         }
-        thread::sleep(limits.poll_interval(&activity));
+        wakeup.wait_until(limits.deadline(&activity));
     };
 
-    child.disarm();
+    let status = reap(&mut child, action)?;
     join_writer(stdin_writer, action)?;
     let stderr = join_reader(stderr_reader, action)?;
     Ok(StreamedOutput {
@@ -359,12 +348,13 @@ impl From<Option<Vec<u8>>> for StdinSource {
     }
 }
 
-type StdinWriter = thread::JoinHandle<std::io::Result<()>>;
+type StdinWriter = Worker<std::io::Result<()>>;
 
 fn spawn_with_stdin(
     command: &mut Command,
     stdin: StdinSource,
     action: &str,
+    wakeup: &Arc<Wakeup>,
 ) -> Result<(ChildGuard, Option<StdinWriter>), ProcessError> {
     command.stdin(match stdin {
         StdinSource::Null => Stdio::null(),
@@ -380,24 +370,32 @@ fn spawn_with_stdin(
             action: action.to_string(),
             source,
         })?;
+    child.notify_exit(wakeup);
     let stdin_writer = match stdin {
         StdinSource::Null => None,
         StdinSource::Bytes(input) => {
             let mut child_stdin = take_stdin(&mut child, action)?;
-            Some(thread::spawn(move || {
+            Some(wakeup.spawn(move || {
                 child_stdin.write_all(&input)?;
                 child_stdin.flush()
             }))
         }
         StdinSource::Reader(mut input) => {
             let mut child_stdin = take_stdin(&mut child, action)?;
-            Some(thread::spawn(move || {
+            Some(wakeup.spawn(move || {
                 std::io::copy(&mut input, &mut child_stdin)?;
                 child_stdin.flush()
             }))
         }
     };
     Ok((child, stdin_writer))
+}
+
+fn reap(child: &mut ChildGuard, action: &str) -> Result<ExitStatus, ProcessError> {
+    child.reap().map_err(|source| ProcessError::Io {
+        action: action.to_string(),
+        source,
+    })
 }
 
 fn take_stdin(child: &mut ChildGuard, action: &str) -> Result<ChildStdin, ProcessError> {
@@ -416,6 +414,7 @@ fn wait_for_output(
     limits: ProcessLimits,
     action: &str,
     cancellation: Option<&ProcessCancellation>,
+    wakeup: &Arc<Wakeup>,
 ) -> Result<Output, ProcessError> {
     let stdout = child
         .stdout
@@ -431,17 +430,30 @@ fn wait_for_output(
             action: action.to_string(),
             pipe: "stderr",
         })?;
-    let (stdout_limit_sender, stdout_limit_receiver) = mpsc::channel();
+    let stdout_limited = Arc::new(AtomicBool::new(false));
     let activity = StdoutActivity::start();
     let stdout = activity.reader(stdout);
-    let stdout_reader =
-        thread::spawn(move || read_stdout(stdout, limits.max_stdout_bytes, stdout_limit_sender));
+    let stdout_reader = wakeup.spawn({
+        let stdout_limited = Arc::clone(&stdout_limited);
+        let wakeup = Arc::clone(wakeup);
+        move || {
+            read_stdout(stdout, limits.max_stdout_bytes, move || {
+                stdout_limited.store(true, Ordering::Release);
+                wakeup.notify();
+            })
+        }
+    });
     let stderr_reader =
-        thread::spawn(move || read_stderr_diagnostic(stderr, STDERR_DIAGNOSTIC_BYTES));
+        wakeup.spawn(move || read_stderr_diagnostic(stderr, STDERR_DIAGNOSTIC_BYTES));
+    let waker = Waker::from(Arc::clone(wakeup));
+    let mut context = Context::from_waker(&waker);
+    let mut cancelled = cancellation.map(|cancellation| Box::pin(cancellation.cancelled()));
 
-    let mut status = None;
-    let status = loop {
-        if cancellation.is_some_and(ProcessCancellation::is_cancelled) {
+    loop {
+        if cancelled
+            .as_mut()
+            .is_some_and(|cancelled| cancelled.as_mut().poll(&mut context).is_ready())
+        {
             child.terminate_and_reap();
             join_writer(stdin_writer, action).ok();
             join_reader(stdout_reader, action).ok();
@@ -450,7 +462,9 @@ fn wait_for_output(
                 action: action.to_string(),
             });
         }
-        if let Ok(max_stdout_bytes) = stdout_limit_receiver.try_recv() {
+        if let Some(max_stdout_bytes) = limits.max_stdout_bytes
+            && stdout_limited.load(Ordering::Acquire)
+        {
             child.terminate_and_reap();
             join_writer(stdin_writer, action).ok();
             join_reader(stdout_reader, action).ok();
@@ -461,21 +475,13 @@ fn wait_for_output(
                 diagnostic: diagnostic_suffix(&stderr, STDERR_DIAGNOSTIC_BYTES),
             });
         }
-        if status.is_none() {
-            status = child.try_wait().map_err(|source| ProcessError::Io {
-                action: action.to_string(),
-                source,
-            })?;
-        }
-        let stdin_done = stdin_writer
-            .as_ref()
-            .is_none_or(thread::JoinHandle::is_finished);
+        let stdin_done = stdin_writer.as_ref().is_none_or(Worker::is_finished);
         if stdout_reader.is_finished()
             && stderr_reader.is_finished()
             && stdin_done
-            && let Some(status) = status.take()
+            && child.has_exited()
         {
-            break status;
+            break;
         }
         if let Some(expiry) = limits.expiry(&activity) {
             child.terminate_and_reap();
@@ -484,10 +490,10 @@ fn wait_for_output(
             let stderr = join_reader(stderr_reader, action).unwrap_or_default();
             return Err(expiry.into_error(action, &stderr));
         }
-        thread::sleep(limits.poll_interval(&activity));
-    };
+        wakeup.wait_until(limits.deadline(&activity));
+    }
 
-    child.disarm();
+    let status = reap(&mut child, action)?;
     join_writer(stdin_writer, action)?;
     let stdout = join_reader(stdout_reader, action)?;
     let stderr = join_reader(stderr_reader, action)?;

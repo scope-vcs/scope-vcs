@@ -175,6 +175,7 @@ impl AppState {
     }
 
     pub async fn shutdown(&self) {
+        self.repository_engine.blob_readers().close();
         if let Some(listener) = &self.repo_change_listener {
             listener.shutdown().await;
         }

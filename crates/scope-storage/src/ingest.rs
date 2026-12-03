@@ -455,7 +455,7 @@ async fn upload_remote(
     loop {
         match receiver.recv().await {
             Some(StreamMessage::Chunk(bytes)) => {
-                let encrypted = envelope.encrypt_data(&bytes)?;
+                let encrypted = envelope.encrypt_data(bytes).await?;
                 upload.push(&encrypted).await?;
             }
             Some(StreamMessage::End) => {

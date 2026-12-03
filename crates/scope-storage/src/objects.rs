@@ -9,7 +9,7 @@ pub use source_blobs::{
 
 use crate::{
     EncryptionKey, GitStorageError, ObjectBackend, RemoteReader,
-    envelope::{DecryptedFrame, EnvelopeReader, EnvelopeScope, seal},
+    envelope::{DecryptedFrame, EnvelopeReader, EnvelopeScope, crypto_task, seal},
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -97,12 +97,12 @@ impl ObjectFrames {
 #[async_trait]
 impl ObjectStore for EncryptedObjectStore {
     async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), ObjectStoreError> {
-        let envelope = seal(
-            &self.key,
-            EnvelopeScope::object(key),
-            OBJECT_FRAME_BYTES,
-            bytes,
-        )
+        let encryption_key = self.key.clone();
+        let scope = EnvelopeScope::object(key);
+        let envelope = crypto_task(bytes.len(), move || {
+            seal(&encryption_key, scope, OBJECT_FRAME_BYTES, bytes)
+        })
+        .await
         .map_err(|error| envelope_error(key, error))?;
         Ok(self.backend.put(key, Bytes::from(envelope)).await?)
     }

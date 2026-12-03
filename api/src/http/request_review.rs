@@ -1,7 +1,7 @@
 use crate::{
     auth::viewer::Viewer,
     error::ApiError,
-    git::request_refs::with_request_revision_store_repo,
+    git::request_refs::with_request_revision_shelf_repo,
     http::{
         file_diffs::binary_content_response,
         requests::{repo_and_access, visible_request_change},
@@ -159,12 +159,12 @@ async fn request_diff_file_response(
     let incarnation = repo.context.incarnation();
     let inspection_state = state.clone();
     let inspected_path = path.clone();
-    let (file, old_content, new_content) = with_request_revision_store_repo(
+    let (file, old_content, new_content) = with_request_revision_shelf_repo(
         state,
         &incarnation,
         request,
         revision,
-        move |raw_repo, revision| {
+        move |raw_repo, shelf, revision| {
             let access = repo.context.access.clone();
             let file = request_diff_file(
                 &inspection_state,
@@ -179,12 +179,12 @@ async fn request_diff_file_response(
             let old_content = file
                 .old_oid
                 .as_deref()
-                .map(|oid| git_blob_content(raw_repo, oid))
+                .map(|oid| git_blob_content(&inspection_state, shelf, oid))
                 .transpose()?;
             let new_content = file
                 .new_oid
                 .as_deref()
-                .map(|oid| git_blob_content(raw_repo, oid))
+                .map(|oid| git_blob_content(&inspection_state, shelf, oid))
                 .transpose()?;
             Ok((file, old_content, new_content))
         },
@@ -202,10 +202,11 @@ async fn request_diff_file_response(
 }
 
 pub(crate) fn git_blob_content(
+    state: &AppState,
     repo: &FsPath,
     oid: &str,
 ) -> Result<ReviewFileContentResponse, ApiError> {
-    Ok(match request_blob_content(repo, oid)? {
+    Ok(match request_blob_content(state, repo, oid)? {
         RequestBlobContent::Text(text) => ReviewFileContentResponse::Text { text },
         RequestBlobContent::Binary { size_bytes } => binary_content_response(oid, size_bytes),
     })

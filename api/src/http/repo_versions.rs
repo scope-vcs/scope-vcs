@@ -1,7 +1,7 @@
 use crate::{
     auth::viewer::Viewer,
     error::ApiError,
-    git::request_refs::with_request_revision_store_repo,
+    git::request_refs::{with_request_revision_shelf_repo, with_request_revision_store_repo},
     http::{
         file_diffs::review_content_response_for_blob,
         history::repo_and_view,
@@ -233,12 +233,12 @@ async fn request_file(
     } = request_reader(&read, request_id).await?;
     let state = read.state.clone();
     let incarnation = repo.context.incarnation();
-    with_request_revision_store_repo(
+    with_request_revision_shelf_repo(
         read.state,
         &incarnation,
         &request,
         &revision,
-        move |raw_repo, revision| {
+        move |raw_repo, shelf, revision| {
             let policy = request_inspection_policy::resolve_paths(
                 &state,
                 &repo,
@@ -251,7 +251,7 @@ async fn request_file(
             }
             let file = request_tree_file(raw_repo, &revision.new_head_oid, &path)?
                 .ok_or_else(|| ApiError::not_found("file not found"))?;
-            let content = git_blob_content(raw_repo, &file.oid)?;
+            let content = git_blob_content(&state, shelf, &file.oid)?;
             Ok(RepoFileContentResponse {
                 label: policy.label(&path, views).into(),
                 path: path.as_str().to_string(),

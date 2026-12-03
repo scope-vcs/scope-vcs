@@ -1,6 +1,6 @@
 use crate::{
     error::ApiError,
-    git::request_refs::with_request_revision_store_repo,
+    git::request_refs::{with_request_revision_shelf_repo, with_request_revision_store_repo},
     state::AppState,
     use_cases::{
         request_diff_file::{
@@ -277,12 +277,12 @@ async fn inspect_revision_anchors(
         .ok_or_else(|| ApiError::not_found("request revision not found"))?;
     let inspection_state = state.clone();
     let reader = reader.clone();
-    with_request_revision_store_repo(
+    with_request_revision_shelf_repo(
         state,
         &reader.context.incarnation(),
         request,
         &revision,
-        move |raw_repo, revision| {
+        move |raw_repo, shelf, revision| {
             anchors
                 .into_iter()
                 .map(|anchor| {
@@ -291,6 +291,7 @@ async fn inspect_revision_anchors(
                         &inspection_state,
                         &reader,
                         raw_repo,
+                        shelf,
                         revision,
                         (&anchor.range, &anchor.path, side),
                     )?;
@@ -311,12 +312,12 @@ async fn carry_to_latest(
 ) -> Result<Vec<(String, RequestLinePosition)>, ApiError> {
     let inspection_state = state.clone();
     let reader = reader.clone();
-    with_request_revision_store_repo(
+    with_request_revision_shelf_repo(
         state,
         &reader.context.incarnation(),
         request,
         latest,
-        move |raw_repo, revision| {
+        move |raw_repo, shelf, revision| {
             anchors
                 .into_iter()
                 .map(|anchor| {
@@ -324,6 +325,7 @@ async fn carry_to_latest(
                         &inspection_state,
                         &reader,
                         raw_repo,
+                        shelf,
                         revision,
                         (
                             &RequestDiffRange::Request,
@@ -351,6 +353,7 @@ fn side_text(
     state: &AppState,
     reader: &RepositoryReadPolicy,
     raw_repo: &FsPath,
+    shelf: &FsPath,
     revision: &RequestRevision,
     (range, path, side): (&RequestDiffRange, &ScopePath, Option<RequestDiffSide>),
 ) -> Result<Option<Option<String>>, ApiError> {
@@ -367,7 +370,7 @@ fn side_text(
         return Ok(None);
     };
     let text = match side.and_then(|side| request_diff_side_oid(&file, side)) {
-        Some(oid) => match request_blob_content(raw_repo, oid)? {
+        Some(oid) => match request_blob_content(state, shelf, oid)? {
             RequestBlobContent::Text(text) => Some(text),
             RequestBlobContent::Binary { .. } => None,
         },

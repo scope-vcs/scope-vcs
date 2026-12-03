@@ -1,3 +1,4 @@
+pub(crate) mod batch_reader;
 pub(crate) mod blocking;
 pub(crate) mod cache;
 pub(crate) mod check_commit;
@@ -32,7 +33,7 @@ use crate::{
     error::ApiError,
     git::{http_backend::*, upload::*},
     state::AppState,
-    use_cases::git_receive::{self, ReceivePackAccess, RequestRefSeeding},
+    use_cases::git_receive::{self, ReceivePackAccess, ReceivePreparation, RequestRefSeeding},
 };
 use axum::{
     Json,
@@ -540,6 +541,10 @@ async fn handle_git_receive_pack(
         RequestRefSeeding::Advertise,
     )
     .await?;
+    blocking::run(move || receive_pack_advertisement(preparation)).await
+}
+
+fn receive_pack_advertisement(preparation: ReceivePreparation) -> Result<Response, ApiError> {
     let remote_user = preparation.access.author_id().to_string();
     let staging_repo = TemporaryRepository(preparation.staging_repo);
     let mut cgi = git_receive_pack_advertisement(&staging_repo, &remote_user)?;

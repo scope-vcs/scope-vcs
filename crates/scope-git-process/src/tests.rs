@@ -292,6 +292,59 @@ fn cancellation_kills_and_reaps_child_and_descendant_holding_pipes() {
     assert_process_gone(descendant);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn exited_leader_stays_unreaped_until_its_process_group_is_killed() {
+    let pid_file = tempfile::NamedTempFile::new().unwrap();
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg("sleep 30 & printf '%s %s' \"$$\" \"$!\" > \"$1\"")
+        .arg("sh")
+        .arg(pid_file.path());
+    let pid_path = pid_file.path().to_owned();
+    let observer = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (leader, descendant) = loop {
+            let process_ids = std::fs::read_to_string(&pid_path)
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|value| value.parse::<u32>().ok())
+                .collect::<Vec<_>>();
+            if let [leader, descendant] = process_ids.as_slice()
+                && child_process_state(*leader as usize).as_deref() == Some("Z")
+            {
+                break (*leader, *descendant);
+            }
+            assert!(Instant::now() < deadline, "leader did not exit");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let pinned_until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < pinned_until {
+            assert_eq!(
+                child_process_state(leader as usize).as_deref(),
+                Some("Z"),
+                "leader {leader} was reaped while its process group still held output pipes"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (leader, descendant)
+    });
+
+    let error = run(
+        &mut command,
+        None,
+        ProcessLimits::new(Duration::from_secs(1)),
+        "exited leader with live descendant",
+    )
+    .unwrap_err();
+    let (leader, descendant) = observer.join().unwrap();
+
+    assert!(error.is_timeout());
+    assert_process_reaped(leader);
+    assert_process_gone(descendant);
+}
+
 #[cfg(unix)]
 fn assert_process_reaped(pid: u32) {
     let pid = pid as libc::pid_t;
@@ -444,4 +497,33 @@ fn stdout_idle_limit_spares_steady_output_and_stops_a_silent_child() {
     );
     assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), 4);
     assert!(started_at.elapsed() < Duration::from_secs(3));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn waiting_for_a_quiet_child_blocks_instead_of_polling() {
+    let context_switches = || {
+        std::fs::read_to_string("/proc/thread-self/status")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let mut command = Command::new("sh");
+    command.arg("-c").arg("sleep 0.2");
+    let before = context_switches();
+
+    run(
+        &mut command,
+        None,
+        ProcessLimits::new(Duration::from_secs(5)),
+        "quiet child",
+    )
+    .unwrap();
+
+    let switches = context_switches() - before;
+    assert!(switches < 20, "runner woke {switches} times");
 }

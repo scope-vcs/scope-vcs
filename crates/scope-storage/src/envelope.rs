@@ -1,4 +1,5 @@
 use crate::GitStorageError;
+use bytes::Bytes;
 use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
     aead::{Aead, AeadInOut, KeyInit, Payload},
@@ -15,6 +16,19 @@ const HEADER_FIXED_BYTES: usize = MAGIC.len() + 4 + 2 + 8 + 4;
 const FRAME_HEADER_BYTES: usize = 4 + 4 + 1;
 const MAX_KEY_ID_BYTES: usize = 1024;
 const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const INLINE_CRYPTO_BYTES: usize = 64 * 1024;
+
+pub(crate) async fn crypto_task<T: Send + 'static>(
+    bytes: usize,
+    work: impl FnOnce() -> Result<T, GitStorageError> + Send + 'static,
+) -> Result<T, GitStorageError> {
+    if bytes < INLINE_CRYPTO_BYTES {
+        return work();
+    }
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| GitStorageError::Task(error.to_string()))?
+}
 
 const fn magic(version: u32) -> [u8; 8] {
     assert!(version < 100, "envelope magic encodes a two-digit version");
@@ -109,47 +123,71 @@ impl EnvelopeWriter {
         &self.header
     }
 
-    pub(crate) fn encrypt_data(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, GitStorageError> {
+    pub(crate) async fn encrypt_data(
+        &mut self,
+        plaintext: Bytes,
+    ) -> Result<Vec<u8>, GitStorageError> {
         if plaintext.is_empty() {
             return Err(GitStorageError::InvalidEnvelope(
                 "data frames cannot be empty".into(),
             ));
         }
-        self.encrypt_frame(plaintext, 0)
+        let sealer = self.next_frame(plaintext.len(), 0)?;
+        crypto_task(plaintext.len(), move || sealer.encrypt(&plaintext)).await
     }
 
     pub(crate) fn encrypt_final(&mut self) -> Result<Vec<u8>, GitStorageError> {
-        self.encrypt_frame(&[], FINAL_FLAG)
+        self.next_frame(0, FINAL_FLAG)?.encrypt(&[])
     }
 
-    fn encrypt_frame(&mut self, plaintext: &[u8], flags: u8) -> Result<Vec<u8>, GitStorageError> {
-        let mut frame = vec![0_u8; FRAME_HEADER_BYTES + plaintext.len() + TAG_BYTES];
-        frame[FRAME_HEADER_BYTES..FRAME_HEADER_BYTES + plaintext.len()].copy_from_slice(plaintext);
-        self.seal_frame(&mut frame, flags)?;
-        Ok(frame)
-    }
-
-    fn seal_frame(&mut self, frame: &mut [u8], flags: u8) -> Result<(), GitStorageError> {
+    fn next_frame(
+        &mut self,
+        plaintext_len: usize,
+        flags: u8,
+    ) -> Result<FrameSealer, GitStorageError> {
         let counter = self.next_counter;
         self.next_counter = self
             .next_counter
             .checked_add(1)
             .ok_or_else(|| GitStorageError::InvalidEnvelope("too many encryption frames".into()))?;
-        let tag_start = frame.len() - TAG_BYTES;
-        let plaintext_len = u32::try_from(tag_start - FRAME_HEADER_BYTES)
+        let plaintext_len = u32::try_from(plaintext_len)
             .map_err(|_| GitStorageError::InvalidEnvelope("encryption frame exceeds u32".into()))?;
         let frame_header = frame_header(counter, plaintext_len, flags);
-        let aad = associated_data(&self.header, &self.scope, &frame_header);
-        let nonce = nonce(self.nonce_prefix, counter);
+        Ok(FrameSealer {
+            cipher: self.cipher.clone(),
+            nonce: nonce(self.nonce_prefix, counter),
+            aad: associated_data(&self.header, &self.scope, &frame_header),
+            frame_header,
+        })
+    }
+}
+
+struct FrameSealer {
+    cipher: ChaCha20Poly1305,
+    nonce: [u8; 12],
+    aad: Vec<u8>,
+    frame_header: [u8; FRAME_HEADER_BYTES],
+}
+
+impl FrameSealer {
+    fn encrypt(&self, plaintext: &[u8]) -> Result<Vec<u8>, GitStorageError> {
+        let mut frame = vec![0_u8; FRAME_HEADER_BYTES + plaintext.len() + TAG_BYTES];
+        frame[FRAME_HEADER_BYTES..FRAME_HEADER_BYTES + plaintext.len()].copy_from_slice(plaintext);
+        self.seal(&mut frame)?;
+        Ok(frame)
+    }
+
+    fn seal(&self, frame: &mut [u8]) -> Result<(), GitStorageError> {
+        let tag_start = frame.len() - TAG_BYTES;
         let tag = self
             .cipher
             .encrypt_inout_detached(
-                &Nonce::from(nonce),
-                &aad,
+                &Nonce::from(self.nonce),
+                &self.aad,
                 (&mut frame[FRAME_HEADER_BYTES..tag_start]).into(),
             )
             .map_err(|_| GitStorageError::Encryption)?;
-        frame[..FRAME_HEADER_BYTES].copy_from_slice(&frame_header);
+        frame[..FRAME_HEADER_BYTES].copy_from_slice(&self.frame_header);
         frame[tag_start..].copy_from_slice(&tag);
         Ok(())
     }
@@ -179,10 +217,14 @@ pub(crate) fn seal(
     buffer[..header_len].copy_from_slice(&writer.header);
     for index in 0..frames {
         let start = frame_start(index);
-        writer.seal_frame(&mut buffer[start..start + frame_len(index) + overhead], 0)?;
+        writer
+            .next_frame(frame_len(index), 0)?
+            .seal(&mut buffer[start..start + frame_len(index) + overhead])?;
     }
     let final_start = buffer.len() - overhead;
-    writer.seal_frame(&mut buffer[final_start..], FINAL_FLAG)?;
+    writer
+        .next_frame(0, FINAL_FLAG)?
+        .seal(&mut buffer[final_start..])?;
     Ok(buffer)
 }
 
@@ -291,16 +333,19 @@ impl EnvelopeReader {
         read_exact_envelope(source, &mut ciphertext).await?;
         let aad = associated_data(&self.header, &self.scope, &frame_header_bytes);
         let nonce = nonce(self.nonce_prefix, counter);
-        let plaintext = self
-            .cipher
-            .decrypt(
-                &Nonce::from(nonce),
-                Payload {
-                    msg: &ciphertext,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| GitStorageError::InvalidEnvelope("frame authentication failed".into()))?;
+        let cipher = self.cipher.clone();
+        let plaintext = crypto_task(ciphertext.len(), move || {
+            cipher
+                .decrypt(
+                    &Nonce::from(nonce),
+                    Payload {
+                        msg: &ciphertext,
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| GitStorageError::InvalidEnvelope("frame authentication failed".into()))
+        })
+        .await?;
         self.next_counter = self
             .next_counter
             .checked_add(1)

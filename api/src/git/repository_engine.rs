@@ -4,6 +4,7 @@ use crate::git::command::run_git_output;
 use crate::{
     error::ApiError,
     git::{
+        batch_reader::GitBlobReaders,
         cache::{
             GitDerivedCacheCoordinator, GitDerivedCacheNamespace, GitRepoHandle,
             RepositoryGitCache, applied_push_sequence, note_applied_push,
@@ -91,6 +92,10 @@ impl RepositoryEngine {
             .map_err(|error| ApiError::internal_message(error.to_string()))?;
         self.cache
             .prune_to(self.max_bytes.saturating_sub(pack_bytes.retained_bytes))
+    }
+
+    pub(crate) fn blob_readers(&self) -> &GitBlobReaders {
+        self.cache.blob_readers()
     }
 
     pub(crate) fn cache_root(&self) -> &Path {
