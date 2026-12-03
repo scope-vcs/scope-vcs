@@ -3,7 +3,7 @@ use crate::{
     go_replace::GoReplacements,
     paths::is_within,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum GoContext {
@@ -11,8 +11,14 @@ pub(crate) enum GoContext {
     Workspace(usize),
 }
 
+#[derive(Default)]
+pub(crate) struct GoRequirements<'i> {
+    pub(crate) versions: HashMap<&'i str, BTreeSet<&'i str>>,
+    pub(crate) open: bool,
+}
+
 pub(crate) struct GoRules<'i> {
-    pub(crate) required: HashMap<&'i str, BTreeSet<&'i str>>,
+    pub(crate) required: GoRequirements<'i>,
     pub(crate) overrides: GoReplacements<'i>,
     pub(crate) declared: GoReplacements<'i>,
 }
@@ -28,6 +34,11 @@ impl<'i> GoBuilds<'i> {
         workspaces: &'i [GoWorkspace],
         main_modules: &BTreeSet<usize>,
     ) -> Self {
+        let directories = modules
+            .iter()
+            .enumerate()
+            .map(|(index, module)| (module.directory.as_str(), index))
+            .collect::<HashMap<_, _>>();
         let own = (0..modules.len())
             .map(|module| own_contexts(modules, workspaces, module))
             .collect::<Vec<_>>();
@@ -37,13 +48,8 @@ impl<'i> GoBuilds<'i> {
             .copied()
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(|context| (context, rules(modules, workspaces, context)))
+            .map(|context| (context, rules(modules, workspaces, &directories, context)))
             .collect::<BTreeMap<_, _>>();
-        let directories = modules
-            .iter()
-            .enumerate()
-            .map(|(index, module)| (module.directory.as_str(), index))
-            .collect::<HashMap<_, _>>();
         let targets = rules
             .iter()
             .map(|(context, rules)| {
@@ -116,6 +122,7 @@ fn own_contexts(modules: &[GoModule], workspaces: &[GoWorkspace], module: usize)
 fn rules<'i>(
     modules: &'i [GoModule],
     workspaces: &'i [GoWorkspace],
+    directories: &HashMap<&str, usize>,
     context: GoContext,
 ) -> GoRules<'i> {
     let (members, overrides, declared) = match context {
@@ -139,13 +146,51 @@ fn rules<'i>(
             )
         }
     };
-    let mut required = HashMap::<&str, BTreeSet<&str>>::new();
-    for (path, version) in members.iter().flat_map(|member| &member.requirements) {
-        required.entry(path).or_default().insert(version);
-    }
+    let required = requirements(modules, directories, members, [&overrides, &declared]);
     GoRules {
         required,
         overrides,
         declared,
     }
+}
+
+fn requirements<'i>(
+    modules: &'i [GoModule],
+    directories: &HashMap<&str, usize>,
+    mut reached: Vec<&'i GoModule>,
+    replacements: [&GoReplacements<'i>; 2],
+) -> GoRequirements<'i> {
+    let mut seen = reached
+        .iter()
+        .map(|module| module.directory.as_str())
+        .collect::<HashSet<_>>();
+    let mut next = 0;
+    while let Some(module) = reached.get(next).copied() {
+        next += 1;
+        for (path, version) in &module.requirements {
+            for directory in replacements
+                .iter()
+                .flat_map(|rules| rules.local_targets_of(path, version))
+            {
+                if let Some(target) = directories.get(directory)
+                    && seen.insert(directory)
+                {
+                    reached.push(&modules[*target]);
+                }
+            }
+        }
+    }
+    let paths = reached
+        .iter()
+        .map(|module| module.path.as_str())
+        .collect::<HashSet<_>>();
+    let mut required = GoRequirements::default();
+    for (path, version) in reached.iter().flat_map(|module| &module.requirements) {
+        required.versions.entry(path).or_default().insert(version);
+        required.open |= !paths.contains(path.as_str())
+            && replacements
+                .iter()
+                .all(|rules| rules.local_targets_of(path, version).next().is_none());
+    }
+    required
 }

@@ -108,3 +108,54 @@ fn python_conditionally_restored_builtin_imports_are_gaps() {
         ),
     ]);
 }
+
+#[test]
+fn python_targets_bound_from_loader_sources_are_gaps() {
+    assert_rebound_gap(&[
+        (
+            "from importlib import import_module\nfor load in [import_module]:\n    load('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nasync for load in loaders(import_module):\n    load('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nfor load in [import_module]:\n    pass\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nwith open('x') as f, wrap(import_module) as load:\n    load('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nmatch import_module:\n    case load:\n        load('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\n[load('plugin') for load in [import_module]]\n",
+            "load",
+        ),
+        (
+            "import importlib\n[m.import_module('plugin') for m in [importlib]]\n",
+            "m.import_module",
+        ),
+    ]);
+}
+
+#[test]
+fn python_targets_bound_from_unrelated_sources_are_unrelated() {
+    let entries = [
+        "from importlib import import_module\nfor load in [print]:\n    load('plugin')\n",
+        "from importlib import import_module\nwith wrap(import_module) as f, open('x') as load:\n    load('plugin')\n",
+        "from importlib import import_module\nmatch print:\n    case load:\n        load('plugin')\n",
+        "from importlib import import_module\n[import_module('plugin') for import_module in [print]]\n",
+        "import importlib\n[m.other('plugin') for m in [importlib]]\n",
+    ];
+    for entry in entries {
+        let result = analyze(entry);
+
+        assert!(loaded_files(&result).is_empty(), "{entry}");
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}

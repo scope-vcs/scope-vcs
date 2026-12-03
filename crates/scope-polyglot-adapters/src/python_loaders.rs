@@ -4,6 +4,7 @@ use crate::{
     python_imports::{ImportRequest, loader_requests},
     python_lexer::Token,
     python_patterns::CasePattern,
+    python_sequences::{elements, starred, unparenthesized},
 };
 use std::collections::BTreeMap;
 
@@ -78,6 +79,7 @@ struct Frame<'a> {
     owner: Kind,
     bindings: BTreeMap<&'a str, Value<'a>>,
     cleared: Vec<&'a str>,
+    subject: Value<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +92,13 @@ impl<'a> Callee<'a> {
     fn binding(self) -> &'a str {
         match self {
             Self::Name(name) | Self::Attribute(name, _) => name,
+        }
+    }
+
+    fn may_name_loader(self) -> bool {
+        match self {
+            Self::Name(_) => true,
+            Self::Attribute(_, member) => Loader::is_member(member),
         }
     }
 
@@ -122,6 +131,7 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
             owner: Kind::Module,
             bindings: BTreeMap::from([("__import__", Value::Function(Loader::BuiltinImport))]),
             cleared: Vec::new(),
+            subject: Value::Unrelated,
         }],
         deferred: Vec::new(),
         requests: Vec::new(),
@@ -174,6 +184,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             owner,
             bindings: BTreeMap::new(),
             cleared: Vec::new(),
+            subject: Value::Unrelated,
         });
     }
 
@@ -238,9 +249,13 @@ impl<'t, 'a> Tracker<'t, 'a> {
             header => header,
         };
         if let Some(pattern) = CasePattern::parse(header) {
+            let subject = self
+                .frames
+                .last()
+                .map_or(Value::Unrelated, |frame| frame.subject);
             self.push(width, Kind::Branch);
             for name in pattern.captures {
-                self.bind(name, Value::Unrelated);
+                self.bind(name, subject);
             }
             self.bound_calls(pattern.guard);
             return;
@@ -261,15 +276,30 @@ impl<'t, 'a> Tracker<'t, 'a> {
             [Token::Name("for"), targets @ ..] => {
                 self.push(width, Kind::Branch);
                 let end = top_level_position(targets, Token::Name("in")).unwrap_or(targets.len());
+                let value = self.supplied(targets.get(end + 1..).unwrap_or_default());
                 for name in target_names(&targets[..end]) {
-                    self.bind(name, Value::Unrelated);
+                    self.bind(name, value);
+                }
+            }
+            [Token::Name("match"), subject @ ..] => {
+                let subject = self.supplied(subject);
+                self.push(width, Kind::Branch);
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.subject = subject;
                 }
             }
             header => {
                 self.push(width, Kind::Branch);
-                for pair in header.windows(2) {
+                let with = header.first() == Some(&Token::Name("with"));
+                let mut item = 1;
+                for (index, pair) in header.windows(2).enumerate() {
                     if let [Token::Name("as"), Token::Name(name)] = pair {
-                        self.bind(name, Value::Unrelated);
+                        let value = match with {
+                            true => self.supplied(&header[item.min(index)..index]),
+                            false => Value::Unrelated,
+                        };
+                        item = index + 2;
+                        self.bind(name, value);
                         if header.first() == Some(&Token::Name("except"))
                             && let Some(frame) = self.frames.last_mut()
                         {
@@ -278,6 +308,14 @@ impl<'t, 'a> Tracker<'t, 'a> {
                     }
                 }
             }
+        }
+    }
+
+    fn supplied(&self, source: &[Token<'a>]) -> Value<'a> {
+        if self.references_loader(source) {
+            Value::Uncertain
+        } else {
+            Value::Unrelated
         }
     }
 
@@ -495,6 +533,12 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 _ => Callee::Name(name),
             };
             if locals.shadows(index, callee.binding()) {
+                let fed = locals
+                    .sources(index, callee.binding())
+                    .any(|source| self.references_loader(&tokens[source]));
+                if fed && callee.may_name_loader() {
+                    self.uncertain(callee);
+                }
                 continue;
             }
             let call = &tokens[index + 2..];
@@ -541,66 +585,6 @@ fn deleted<'a>(owner: Kind, name: &str) -> Value<'a> {
         (Kind::Module, "__import__") => Value::Function(Loader::BuiltinImport),
         _ => Value::Unrelated,
     }
-}
-
-fn grouped<'t, 'a>(tokens: &'t [Token<'a>]) -> Option<(u8, &'t [Token<'a>])> {
-    let [Token::Open(open), inner @ .., Token::Close] = tokens else {
-        return None;
-    };
-    let mut depth = 0_usize;
-    for token in inner {
-        match token {
-            Token::Open(_) => depth += 1,
-            Token::Close => depth = depth.checked_sub(1)?,
-            Token::Name(_)
-            | Token::Str(_)
-            | Token::Dot
-            | Token::Comma
-            | Token::Colon
-            | Token::Semicolon
-            | Token::Star
-            | Token::Equals
-            | Token::PlusEquals
-            | Token::Walrus
-            | Token::Newline
-            | Token::Indent(_)
-            | Token::Other => {}
-        }
-    }
-    (depth == 0).then_some((*open, inner))
-}
-
-fn unparenthesized<'t, 'a>(mut tokens: &'t [Token<'a>]) -> &'t [Token<'a>] {
-    while let Some((b'(', inner)) = grouped(tokens) {
-        if inner.is_empty() || top_level_position(inner, Token::Comma).is_some() {
-            break;
-        }
-        tokens = inner;
-    }
-    tokens
-}
-
-fn elements<'t, 'a>(tokens: &'t [Token<'a>]) -> Option<Vec<&'t [Token<'a>]>> {
-    let tokens = unparenthesized(tokens);
-    let sequence = match grouped(tokens) {
-        _ if top_level_position(tokens, Token::Comma).is_some() => tokens,
-        Some((b'(' | b'[', inner)) => inner,
-        _ => return None,
-    };
-    let mut parts = Vec::new();
-    let mut rest = sequence;
-    while let Some(comma) = top_level_position(rest, Token::Comma) {
-        parts.push(&rest[..comma]);
-        rest = &rest[comma + 1..];
-    }
-    if !rest.is_empty() {
-        parts.push(rest);
-    }
-    Some(parts)
-}
-
-fn starred(element: &[Token<'_>]) -> bool {
-    element.first() == Some(&Token::Star)
 }
 
 fn parameters<'a>(signature: &[Token<'a>]) -> Vec<&'a str> {

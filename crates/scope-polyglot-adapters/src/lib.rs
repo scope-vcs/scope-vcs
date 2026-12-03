@@ -5,6 +5,7 @@ mod go_embed;
 mod go_manifest;
 mod go_replace;
 mod go_resolve;
+mod go_semver;
 mod go_source;
 mod path_refs;
 mod paths;
@@ -17,6 +18,7 @@ mod python_lexer;
 mod python_loaders;
 mod python_patterns;
 mod python_roots;
+mod python_sequences;
 mod text;
 mod types;
 

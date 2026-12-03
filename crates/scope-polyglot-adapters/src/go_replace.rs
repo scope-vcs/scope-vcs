@@ -1,5 +1,8 @@
-use crate::go::module_relative;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::{go::module_relative, go_context::GoRequirements, go_semver::GoVersion};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GoReplacement {
@@ -75,10 +78,27 @@ impl<'m> GoReplacements<'m> {
             })
     }
 
+    pub(crate) fn local_targets_of<'s>(
+        &'s self,
+        module: &'s str,
+        version: &'s str,
+    ) -> impl Iterator<Item = &'m str> + 's {
+        self.groups
+            .get(module)
+            .into_iter()
+            .flatten()
+            .filter(move |group| group.version.is_none_or(|replaced| replaced == version))
+            .flat_map(|group| group.targets.iter())
+            .filter_map(|target| match target {
+                GoReplaceTarget::Local(directory) => Some(directory.as_str()),
+                GoReplaceTarget::Remote(_) => None,
+            })
+    }
+
     pub(crate) fn find(
         &self,
         import: &'m str,
-        required_versions: impl Fn(&str) -> BTreeSet<&'m str>,
+        required: &GoRequirements<'_>,
         ignored: impl Fn(&str, Option<&str>) -> bool,
         unrequired: &'static str,
     ) -> Option<GoReplacementUse<'m>> {
@@ -86,7 +106,7 @@ impl<'m> GoReplacements<'m> {
             .filter_map(|prefix| self.groups.get(prefix))
             .flatten()
             .filter(|group| !ignored(group.module, group.version))
-            .find_map(|group| group.applies(import, &required_versions, unrequired))
+            .find_map(|group| group.applies(import, required, unrequired))
     }
 }
 
@@ -94,7 +114,7 @@ impl<'m> GoReplacementGroup<'m> {
     fn applies(
         &self,
         import: &'m str,
-        required_versions: impl Fn(&str) -> BTreeSet<&'m str>,
+        required: &GoRequirements<'_>,
         unrequired: &'static str,
     ) -> Option<GoReplacementUse<'m>> {
         let relative = module_relative(import, self.module)?;
@@ -109,20 +129,30 @@ impl<'m> GoReplacementGroup<'m> {
         let Some(version) = self.version else {
             return Some(applies);
         };
-        let required = required_versions(self.module);
         let unknown = |reason| GoReplacementUse::VersionUnknown {
             module: self.module,
             version,
             reason,
         };
-        if required.is_empty() {
-            Some(unknown(unrequired))
-        } else if !required.contains(version) {
-            None
-        } else if required.len() == 1 {
-            Some(applies)
-        } else {
-            Some(unknown("workspace modules require different versions"))
+        let Some(versions) = required.versions.get(self.module) else {
+            return Some(unknown(unrequired));
+        };
+        let selected = versions
+            .iter()
+            .map(|required| GoVersion::parse(required))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|parsed| parsed.into_iter().max());
+        let (Some(selected), Some(replaced)) = (selected, GoVersion::parse(version)) else {
+            return versions
+                .contains(version)
+                .then(|| unknown("its required versions cannot be compared"));
+        };
+        match selected.cmp(&replaced) {
+            Ordering::Equal if required.open => Some(unknown(
+                "requirements outside the repository may select a newer version",
+            )),
+            Ordering::Equal => Some(applies),
+            Ordering::Less | Ordering::Greater => None,
         }
     }
 }

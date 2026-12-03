@@ -1,8 +1,14 @@
 use crate::{python_exports::target_names, python_lexer::Token};
 use std::ops::Range;
 
+struct Scope<'a> {
+    range: Range<usize>,
+    names: Vec<&'a str>,
+    sources: Vec<Range<usize>>,
+}
+
 pub(crate) struct ExpressionLocals<'a> {
-    scopes: Vec<(Range<usize>, Vec<&'a str>)>,
+    scopes: Vec<Scope<'a>>,
     parameters: Vec<usize>,
 }
 
@@ -30,7 +36,18 @@ impl<'a> ExpressionLocals<'a> {
     pub(crate) fn shadows(&self, index: usize, name: &str) -> bool {
         self.scopes
             .iter()
-            .any(|(range, names)| range.contains(&index) && names.contains(&name))
+            .any(|scope| scope.range.contains(&index) && scope.names.contains(&name))
+    }
+
+    pub(crate) fn sources<'s>(
+        &'s self,
+        index: usize,
+        name: &'s str,
+    ) -> impl Iterator<Item = Range<usize>> + 's {
+        self.scopes
+            .iter()
+            .filter(move |scope| scope.range.contains(&index) && scope.names.contains(&name))
+            .flat_map(|scope| scope.sources.iter().cloned())
     }
 }
 
@@ -66,11 +83,7 @@ fn walrus_targets_within<'a>(
         .collect()
 }
 
-fn lambda<'a>(
-    tokens: &[Token<'a>],
-    body: Range<usize>,
-    parameters: &[usize],
-) -> (Range<usize>, Vec<&'a str>) {
+fn lambda<'a>(tokens: &[Token<'a>], body: Range<usize>, parameters: &[usize]) -> Scope<'a> {
     let mut names = parameters
         .iter()
         .filter_map(|index| tokens[*index].name())
@@ -80,7 +93,11 @@ fn lambda<'a>(
             .into_iter()
             .map(|(name, _)| name),
     );
-    (body, names)
+    Scope {
+        range: body,
+        names,
+        sources: Vec::new(),
+    }
 }
 
 fn lambda_signature(tokens: &[Token<'_>], start: usize) -> Option<(Range<usize>, Vec<usize>)> {
@@ -119,7 +136,7 @@ fn lambda_signature(tokens: &[Token<'_>], start: usize) -> Option<(Range<usize>,
     Some((body..end, parameters))
 }
 
-fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<(Range<usize>, Vec<&'a str>)> {
+fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<Scope<'a>> {
     let close = expression_end(tokens, open + 1, |_| false);
     let inner = open + 1..close;
     let mut names = Vec::new();
@@ -127,6 +144,7 @@ fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<(Range<usize>, Ve
     let mut iterable_end = close;
     let mut depth = 0_usize;
     let mut target_start = None;
+    let mut sources = Vec::<Range<usize>>::new();
     for index in inner.clone() {
         let token = tokens[index];
         if matches!(token, Token::Open(_)) {
@@ -138,6 +156,9 @@ fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<(Range<usize>, Ve
             if iterable_start.is_some() && iterable_end == close {
                 iterable_end = index;
             }
+            if let Some(source) = sources.last_mut().filter(|source| source.end == close) {
+                source.end = index;
+            }
             if token == Token::Name("for") {
                 target_start = Some(index + 1);
             }
@@ -145,14 +166,23 @@ fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<(Range<usize>, Ve
             target_start = None;
             names.extend(target_names(&tokens[start..index]));
             iterable_start.get_or_insert(index + 1);
+            sources.push(index + 1..close);
         }
     }
     let Some(iterable_start) = iterable_start else {
         return Vec::new();
     };
     vec![
-        (inner.start..iterable_start, names.clone()),
-        (iterable_end..inner.end, names),
+        Scope {
+            range: inner.start..iterable_start,
+            names: names.clone(),
+            sources: sources.clone(),
+        },
+        Scope {
+            range: iterable_end..inner.end,
+            names,
+            sources,
+        },
     ]
 }
 

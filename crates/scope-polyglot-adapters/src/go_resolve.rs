@@ -227,7 +227,7 @@ impl<'i> GoResolver<'i> {
         module: &GoModule,
         import: &str,
     ) -> GoTarget {
-        let required = |path: &str| rules.required.get(path).cloned().unwrap_or_default();
+        let required = &rules.required;
         let ignored = |path: &str, version: Option<&str>| {
             version.is_some()
                 && self.module_paths.get(path).is_some_and(|directories| {
@@ -265,7 +265,7 @@ impl<'i> GoResolver<'i> {
         module: &GoModule,
         import: &str,
     ) -> GoTarget {
-        let required = |path: &str| rules.required.get(path).cloned().unwrap_or_default();
+        let required = &rules.required;
         if let Some(replacement) = rules.overrides.find(
             import,
             required,
