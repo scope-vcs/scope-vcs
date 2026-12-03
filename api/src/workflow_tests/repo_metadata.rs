@@ -49,9 +49,8 @@ async fn metadata_updates_persist_in_repository_and_public_owner_summaries() {
     assert_eq!(body["description"], "A focused project");
     assert_eq!(body["website_url"], "https://example.com/docs");
     assert_eq!(body["change_version"], before.record.change_version + 1);
-    let event = events.try_recv().unwrap();
     assert_eq!(
-        event.kind,
+        events.try_recv().unwrap().event.kind,
         crate::repo_events::RepoChangeKind::RepositoryChanged {
             reason: "metadata-updated".into()
         }

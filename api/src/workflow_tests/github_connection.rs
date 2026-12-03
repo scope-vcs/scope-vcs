@@ -184,7 +184,7 @@ async fn a_maintainer_connects_through_github_setup() {
         serde_json::json!({ "enabled": false, "latest": null })
     );
     assert_eq!(
-        events.try_recv().unwrap().kind,
+        events.try_recv().unwrap().event.kind,
         crate::repo_events::RepoChangeKind::RepositoryChanged {
             reason: "github-connection-changed".into()
         }
@@ -472,7 +472,7 @@ async fn maintainers_name_the_checks_github_must_pass() {
         body["required_checks"]
     );
     assert_eq!(
-        events.try_recv().unwrap().kind,
+        events.try_recv().unwrap().event.kind,
         crate::repo_events::RepoChangeKind::RepositoryChanged {
             reason: "github-connection-changed".into()
         }
@@ -536,7 +536,7 @@ async fn maintainers_list_review_bots_until_the_repository_disconnects() {
     assert_eq!(body["review_bots"], listed);
     assert_eq!(connection(&state).await["review_bots"], listed);
     assert_eq!(
-        events.try_recv().unwrap().kind,
+        events.try_recv().unwrap().event.kind,
         crate::repo_events::RepoChangeKind::RepositoryChanged {
             reason: "github-connection-changed".into()
         }
@@ -729,7 +729,7 @@ async fn webhooks_disconnect_links_github_confirms_are_gone() {
         let disconnected = connection(&state).await["connection"]["disconnected"].clone();
         assert_eq!(disconnected["reason"], reason, "{event}");
         assert_eq!(
-            events.try_recv().unwrap().kind,
+            events.try_recv().unwrap().event.kind,
             crate::repo_events::RepoChangeKind::RepositoryChanged {
                 reason: "github-connection-changed".into()
             }

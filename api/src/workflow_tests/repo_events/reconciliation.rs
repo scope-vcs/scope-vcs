@@ -3,12 +3,6 @@ use crate::after_commit::AfterCommit;
 use scope_domain::requests::EditRequestIdentityInput;
 use scope_domain::views::ViewId;
 
-async fn advance_reconciliation() {
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(30)).await;
-    tokio::time::resume();
-}
-
 fn synced_through(event: &str) -> u64 {
     let (_, through) = event
         .split_once(r#""through_unix_ms":"#)
@@ -19,15 +13,6 @@ fn synced_through(event: &str) -> u64 {
         .collect::<String>()
         .parse()
         .unwrap()
-}
-
-async fn next_application_event(stream: &mut axum::body::BodyDataStream) -> String {
-    loop {
-        let event = next_event(stream).await;
-        if !event.starts_with(':') {
-            return event;
-        }
-    }
 }
 
 #[tokio::test]

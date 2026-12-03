@@ -3,8 +3,8 @@ use crate::{
     error::ApiError,
     repo_access::find_read_access,
     repo_events::{
-        RepoChangeEvent, RepoChangeKind, RepoChangeReason, repository_change_event, synced_event,
-        unix_now_ms,
+        DeliveredRepoEvent, RepoChangeEvent, RepoChangeKind, RepoChangeReason,
+        affects_repository_access, repository_change_event, synced_event, unix_now_ms,
     },
     state::AppState,
 };
@@ -18,13 +18,16 @@ use scope_domain::{
     account::UserAccount,
     repository::access::RepositoryAccessContext,
     repository::{RepositoryIncarnation, repo_id},
-    requests::request_policy,
+    requests::{Request, RequestPolicyDecision, RequestViewer, request_policy},
 };
 use serde::Deserialize;
 use std::{convert::Infallible, time::Duration};
-use tokio::sync::broadcast::{
-    self,
-    error::{RecvError, TryRecvError},
+use tokio::sync::{
+    OnceCell,
+    broadcast::{
+        self,
+        error::{RecvError, TryRecvError},
+    },
 };
 use tokio_stream::{Stream, StreamExt, iter};
 
@@ -45,117 +48,75 @@ pub(crate) async fn repo_events(
     let user = optional_scope_user(&state, &headers).await?;
     let repo_id = repo_id(&owner, &repo_name);
     let receiver = state.repo_events.subscribe(&repo_id);
-
-    let catch_up = async {
-        let repo = find_read_access(
+    let opened = async {
+        let (access_generation, repo) = current_access(
             &state,
+            &repo_id,
             &owner,
             &repo_name,
             user.as_ref().map(|user| user.id.as_str()),
         )
         .await?;
-        let incarnation = repo.incarnation();
-        let caught_up_ms = unix_now_ms();
-        let mut initial = Vec::new();
-        if let Some(since) = query.since {
-            match state
-                .repo_events
-                .changes_since(&repo_id, since)
-                .filter(|missed| {
-                    missed
-                        .iter()
-                        .all(|event| event.incarnation_id == incarnation.incarnation_id())
-                }) {
-                Some(missed) => {
-                    for event in missed {
-                        initial.extend(
-                            stream_event_for_user(
-                                &state,
-                                &owner,
-                                &repo_name,
-                                &incarnation,
-                                user.as_ref(),
-                                event,
-                            )
-                            .await?,
-                        );
-                    }
-                }
-                None => initial.extend(event_for_access(&repo, lagged_event(&incarnation))),
-            }
-        }
-        initial.extend(event_for_access(
-            &repo,
-            synced_event(&incarnation, caught_up_ms),
-        ));
-        Ok::<_, ApiError>((incarnation, initial))
+        let mut stream_state = RepoEventStreamState {
+            access_generation,
+            finished: false,
+            headers,
+            owner,
+            receiver,
+            reconciliation: reconciliation_interval(),
+            repo,
+            repo_id: repo_id.clone(),
+            repo_name,
+            state: state.clone(),
+            user,
+        };
+        let initial = stream_state.catch_up(query.since).await?;
+        Ok::<_, ApiError>((stream_state, initial))
     };
-    let (incarnation, initial) = match catch_up.await {
-        Ok(caught_up) => caught_up,
+    let (stream_state, initial) = match opened.await {
+        Ok(opened) => opened,
         Err(error) => {
-            drop(receiver);
             state.repo_events.remove_if_idle(&repo_id);
             return Err(error);
         }
     };
-    let updates = stream::unfold(
-        RepoEventStreamState {
-            finished: false,
-            headers,
-            incarnation,
-            owner,
-            receiver,
-            reconciliation: reconciliation_interval(),
-            repo_name,
-            state: state.clone(),
-            user,
-        },
-        |mut stream_state| async move {
-            if stream_state.finished {
-                return None;
-            }
-            loop {
-                let event = tokio::select! {
-                    biased;
-                    _ = stream_state.reconciliation.tick() => {
-                        if let Err(error) = stream_state.revalidate_authentication().await {
-                            stream_state.finished = true;
-                            return Some((Ok(sse_error_event(error)), stream_state));
-                        }
-                        match stream_state.receiver.try_recv() {
-                            Ok(event) => event,
-                            Err(TryRecvError::Empty) => synced_event(&stream_state.incarnation, unix_now_ms()),
-                            Err(TryRecvError::Lagged(_)) => lagged_event(&stream_state.incarnation),
-                            Err(TryRecvError::Closed) => return None,
-                        }
-                    }
-                    event = stream_state.receiver.recv() => match event {
-                        Ok(event) => event,
-                        Err(RecvError::Lagged(_)) => lagged_event(&stream_state.incarnation),
-                        Err(RecvError::Closed) => return None,
-                    },
-                };
-
-                match stream_event_for_user(
-                    &stream_state.state,
-                    &stream_state.owner,
-                    &stream_state.repo_name,
-                    &stream_state.incarnation,
-                    stream_state.user.as_ref(),
-                    event,
-                )
-                .await
-                {
-                    Ok(Some(event)) => return Some((Ok(sse_event(event)), stream_state)),
-                    Ok(None) => continue,
-                    Err(error) => {
+    let updates = stream::unfold(stream_state, |mut stream_state| async move {
+        if stream_state.finished {
+            return None;
+        }
+        loop {
+            let event = tokio::select! {
+                biased;
+                _ = stream_state.reconciliation.tick() => {
+                    if let Err(error) = stream_state.reconcile().await {
                         stream_state.finished = true;
                         return Some((Ok(sse_error_event(error)), stream_state));
                     }
+                    let incarnation = stream_state.repo.incarnation();
+                    match stream_state.receiver.try_recv() {
+                        Ok(event) => event,
+                        Err(TryRecvError::Empty) => synced_event(&incarnation, unix_now_ms()).into(),
+                        Err(TryRecvError::Lagged(_)) => lagged_event(&incarnation).into(),
+                        Err(TryRecvError::Closed) => return None,
+                    }
+                }
+                event = stream_state.receiver.recv() => match event {
+                    Ok(event) => event,
+                    Err(RecvError::Lagged(_)) => lagged_event(&stream_state.repo.incarnation()).into(),
+                    Err(RecvError::Closed) => return None,
+                },
+            };
+
+            match stream_state.deliver(event).await {
+                Ok(Some(event)) => return Some((Ok(sse_event(event)), stream_state)),
+                Ok(None) => continue,
+                Err(error) => {
+                    stream_state.finished = true;
+                    return Some((Ok(sse_error_event(error)), stream_state));
                 }
             }
-        },
-    );
+        }
+    });
 
     Ok(
         Sse::new(iter(initial.into_iter().map(|event| Ok(sse_event(event)))).chain(updates))
@@ -168,18 +129,59 @@ pub(crate) async fn repo_events(
 }
 
 struct RepoEventStreamState {
+    access_generation: u64,
     finished: bool,
     headers: HeaderMap,
-    incarnation: RepositoryIncarnation,
     owner: String,
-    receiver: broadcast::Receiver<RepoChangeEvent>,
+    receiver: broadcast::Receiver<DeliveredRepoEvent>,
     reconciliation: tokio::time::Interval,
+    repo: RepositoryAccessContext,
+    repo_id: String,
     repo_name: String,
     state: AppState,
     user: Option<UserAccount>,
 }
 
 impl RepoEventStreamState {
+    fn user_id(&self) -> Option<&str> {
+        self.user.as_ref().map(|user| user.id.as_str())
+    }
+
+    async fn catch_up(&mut self, since: Option<u64>) -> Result<Vec<RepoChangeEvent>, ApiError> {
+        let incarnation = self.repo.incarnation();
+        let caught_up_ms = unix_now_ms();
+        let mut initial = Vec::new();
+        if let Some(since) = since {
+            match self
+                .state
+                .repo_events
+                .changes_since(&self.repo_id, since)
+                .filter(|missed| {
+                    missed
+                        .iter()
+                        .all(|event| event.incarnation_id == incarnation.incarnation_id())
+                }) {
+                Some(missed) => {
+                    for event in missed {
+                        initial.extend(self.deliver(event.into()).await?);
+                    }
+                }
+                None => initial.extend(event_for_access(&self.repo, lagged_event(&incarnation))),
+            }
+        }
+        self.refresh_access_if_changed().await?;
+        initial.extend(event_for_access(
+            &self.repo,
+            synced_event(&incarnation, caught_up_ms),
+        ));
+        Ok(initial)
+    }
+
+    async fn reconcile(&mut self) -> Result<(), ApiError> {
+        self.revalidate_authentication().await?;
+        self.refresh_access().await
+    }
+
     async fn revalidate_authentication(&mut self) -> Result<(), ApiError> {
         let current_user = optional_scope_user(&self.state, &self.headers).await?;
         if current_user.as_ref().map(|user| &user.id) != self.user.as_ref().map(|user| &user.id) {
@@ -190,6 +192,73 @@ impl RepoEventStreamState {
         self.user = current_user;
         Ok(())
     }
+
+    async fn refresh_access(&mut self) -> Result<(), ApiError> {
+        let (access_generation, repo) = current_access(
+            &self.state,
+            &self.repo_id,
+            &self.owner,
+            &self.repo_name,
+            self.user_id(),
+        )
+        .await?;
+        if repo.incarnation() != self.repo.incarnation() {
+            return Err(ApiError::conflict(
+                "repository was recreated; reconnect event stream",
+            ));
+        }
+        self.access_generation = access_generation;
+        self.repo = repo;
+        Ok(())
+    }
+
+    async fn refresh_access_if_changed(&mut self) -> Result<(), ApiError> {
+        if self.state.repo_events.access_generation(&self.repo_id) == self.access_generation {
+            return Ok(());
+        }
+        self.refresh_access().await
+    }
+
+    async fn deliver(
+        &mut self,
+        delivered: DeliveredRepoEvent,
+    ) -> Result<Option<RepoChangeEvent>, ApiError> {
+        let incarnation = self.repo.incarnation();
+        if delivered.event.repo_id != incarnation.repository_id() {
+            return Ok(None);
+        }
+        let delivered = if delivered.event.incarnation_id == incarnation.incarnation_id() {
+            delivered
+        } else {
+            lagged_event(&incarnation).into()
+        };
+        if affects_repository_access(&delivered.event.kind) {
+            self.refresh_access().await?;
+        } else {
+            self.refresh_access_if_changed().await?;
+        }
+        let request = self.state.repo_events.request_lookup(&delivered);
+        event_for_viewer(
+            &self.state,
+            &self.repo,
+            self.user_id(),
+            delivered.event,
+            &request,
+        )
+        .await
+    }
+}
+
+async fn current_access(
+    state: &AppState,
+    repo_id: &str,
+    owner: &str,
+    repo_name: &str,
+    user_id: Option<&str>,
+) -> Result<(u64, RepositoryAccessContext), ApiError> {
+    let access_generation = state.repo_events.access_generation(repo_id);
+    let repo = find_read_access(state, owner, repo_name, user_id).await?;
+    Ok((access_generation, repo))
 }
 
 fn lagged_event(incarnation: &RepositoryIncarnation) -> RepoChangeEvent {
@@ -205,77 +274,89 @@ fn reconciliation_interval() -> tokio::time::Interval {
     interval
 }
 
-async fn stream_event_for_user(
+async fn event_for_viewer(
     state: &AppState,
-    owner: &str,
-    repo_name: &str,
-    expected_incarnation: &RepositoryIncarnation,
-    user: Option<&UserAccount>,
+    repo: &RepositoryAccessContext,
+    user_id: Option<&str>,
     event: RepoChangeEvent,
+    cached: &OnceCell<Option<Request>>,
 ) -> Result<Option<RepoChangeEvent>, ApiError> {
-    let repo = find_read_access(state, owner, repo_name, user.map(|user| user.id.as_str())).await?;
-    if repo.incarnation() != *expected_incarnation {
-        return Err(ApiError::conflict(
-            "repository was recreated; reconnect event stream",
-        ));
-    }
-    if event.repo_id != expected_incarnation.repository_id() {
+    let Some(event) = event_for_access(repo, event) else {
         return Ok(None);
-    }
-    let event = if event.incarnation_id == expected_incarnation.incarnation_id() {
-        event
-    } else {
-        lagged_event(expected_incarnation)
     };
-    if let RepoChangeKind::RequestTimelineChanged { request_id, .. }
-    | RepoChangeKind::RequestStateChanged { request_id, .. } = &event.kind
-    {
-        let Some(request) = state.metadata.requests().request_by_id(request_id).await? else {
-            return Ok(None);
-        };
-        let viewer = super::requests::request_viewer(
-            state,
-            request_id,
-            repo.access.clone(),
-            user.map(|user| user.id.as_str()),
-        )
-        .await?;
-        let policy = request_policy(&request, viewer, &repo.views);
-        let visible = match &event.kind {
-            RepoChangeKind::RequestStateChanged { .. } => policy.exact_visible,
-            RepoChangeKind::Synced { .. }
-            | RepoChangeKind::Lagged
-            | RepoChangeKind::DependenciesChanged
-            | RepoChangeKind::GitHubWorkflowRunsChanged
-            | RepoChangeKind::GitHubWorkflowRunChanged { .. }
-            | RepoChangeKind::GitHubWorkflowRunsExpired
-            | RepoChangeKind::RepositoryChanged { .. }
-            | RepoChangeKind::RequestTimelineChanged { .. }
-            | RepoChangeKind::RequestAttachmentChanged { .. } => policy.activity_stream_visible,
-        };
-        if !visible {
-            return Ok(None);
+    let request = RequestLookup {
+        state,
+        repo,
+        user_id,
+        cached,
+    };
+    let visible = match &event.kind {
+        RepoChangeKind::RequestStateChanged { request_id, .. } => {
+            request
+                .visible(request_id, |policy| policy.exact_visible)
+                .await?
         }
-    }
-    if let RepoChangeKind::RequestAttachmentChanged {
-        request_id,
-        attachment_id,
-        ..
-    } = &event.kind
-        && state
+        RepoChangeKind::RequestTimelineChanged { request_id, .. } => {
+            request
+                .visible(request_id, |policy| policy.activity_stream_visible)
+                .await?
+        }
+        RepoChangeKind::RequestAttachmentChanged {
+            request_id,
+            attachment_id,
+            ..
+        } => state
             .metadata
             .media()
-            .request_attachment_for_viewer(
-                request_id,
-                attachment_id,
-                user.map(|user| user.id.as_str()),
-            )
+            .request_attachment_for_viewer(request_id, attachment_id, user_id)
             .await?
-            .is_none()
-    {
-        return Ok(None);
+            .is_some(),
+        RepoChangeKind::Synced { .. }
+        | RepoChangeKind::Lagged
+        | RepoChangeKind::DependenciesChanged
+        | RepoChangeKind::GitHubWorkflowRunsChanged
+        | RepoChangeKind::GitHubWorkflowRunChanged { .. }
+        | RepoChangeKind::GitHubWorkflowRunsExpired
+        | RepoChangeKind::RepositoryChanged { .. } => true,
+    };
+    Ok(visible.then_some(event))
+}
+
+struct RequestLookup<'a> {
+    state: &'a AppState,
+    repo: &'a RepositoryAccessContext,
+    user_id: Option<&'a str>,
+    cached: &'a OnceCell<Option<Request>>,
+}
+
+impl RequestLookup<'_> {
+    async fn visible(
+        &self,
+        request_id: &str,
+        flag: fn(RequestPolicyDecision) -> bool,
+    ) -> Result<bool, ApiError> {
+        let requests = self.state.metadata.requests();
+        let Some(request) = self
+            .cached
+            .get_or_try_init(|| async { requests.request_by_id(request_id).await })
+            .await?
+        else {
+            return Ok(false);
+        };
+        let visible_as = |is_invitee| {
+            flag(request_policy(
+                request,
+                RequestViewer::new(self.repo.access.clone(), self.user_id, is_invitee),
+                &self.repo.views,
+            ))
+        };
+        match self.user_id {
+            Some(user_id) if visible_as(false) != visible_as(true) => Ok(visible_as(
+                requests.request_is_invitee(request_id, user_id).await?,
+            )),
+            _ => Ok(visible_as(false)),
+        }
     }
-    Ok(event_for_access(&repo, event))
 }
 
 fn event_for_access(

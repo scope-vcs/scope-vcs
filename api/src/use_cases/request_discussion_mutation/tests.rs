@@ -107,7 +107,8 @@ async fn a_committed_reply_is_published_even_when_response_hydration_fails() {
     assert!(matches!(result, Err(error) if error.kind == crate::error::ErrorKind::NotFound));
     let event = receiver
         .try_recv()
-        .expect("reply commit must be announced before response hydration");
+        .expect("reply commit must be announced before response hydration")
+        .event;
     assert_eq!(event.incarnation_id, context.repo.record.incarnation_id);
     assert_eq!(
         event.kind,

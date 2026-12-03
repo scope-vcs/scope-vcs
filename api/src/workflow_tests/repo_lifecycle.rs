@@ -121,7 +121,7 @@ async fn collaboration_publication_keeps_the_committed_invite_result_and_version
     )
     .await;
     assert_eq!(response, ("invite_version".to_string(), expected_url));
-    let event = events.recv().await.unwrap();
+    let event = events.recv().await.unwrap().event;
     assert_eq!(event.version, committed_version);
     assert_eq!(
         event.incarnation_id,

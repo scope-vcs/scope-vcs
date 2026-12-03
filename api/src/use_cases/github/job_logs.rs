@@ -1,7 +1,7 @@
 use super::workflow_jobs::publish;
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
-use crate::repo_events::{RepoChangeEvent, RepoChangeKind};
+use crate::repo_events::{DeliveredRepoEvent, RepoChangeEvent, RepoChangeKind};
 use crate::{error::ApiError, persistence::unix_now, state::AppState};
 use scope_domain::{
     github::connection::GitHubConnection,
@@ -105,7 +105,7 @@ pub(crate) async fn stored_job_log(
 
 async fn wait_for_log(
     state: &AppState,
-    changes: &mut broadcast::Receiver<RepoChangeEvent>,
+    changes: &mut broadcast::Receiver<DeliveredRepoEvent>,
     job: &GitHubWorkflowJob,
 ) -> Result<Option<GitHubJobLogState>, ApiError> {
     loop {
@@ -118,7 +118,7 @@ async fn wait_for_log(
             return Ok(Some(log));
         }
         loop {
-            match changes.recv().await {
+            match changes.recv().await.map(|delivered| delivered.event) {
                 Ok(RepoChangeEvent {
                     kind: RepoChangeKind::GitHubWorkflowRunChanged { github_run_id },
                     ..

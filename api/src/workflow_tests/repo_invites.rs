@@ -340,7 +340,9 @@ async fn a_new_invite_is_emailed_with_a_link_that_was_never_stored() {
     assert_eq!(to, INVITED_EMAIL);
     assert_eq!(reply_to, TEST_OWNER_EMAIL);
     assert!(text.contains("owner/repo"));
-    assert!(events.recv().await.unwrap().version < events.recv().await.unwrap().version);
+    assert!(
+        events.recv().await.unwrap().event.version < events.recv().await.unwrap().event.version
+    );
     assert_eq!(invite_email_state(&state).await, "sent");
 
     let emailed = emailed_token(text);

@@ -1,5 +1,5 @@
 use super::*;
-use crate::repo_events::{RepoChangeEvent, RepoChangeKind};
+use crate::repo_events::{DeliveredRepoEvent, RepoChangeKind};
 use std::time::Duration;
 use tokio_stream::StreamExt;
 
@@ -147,12 +147,13 @@ async fn request_mutations_refresh_once_after_commit_and_never_after_rejection()
 }
 
 fn assert_one_refresh(
-    events: &mut tokio::sync::broadcast::Receiver<RepoChangeEvent>,
+    events: &mut tokio::sync::broadcast::Receiver<DeliveredRepoEvent>,
     reason: &str,
 ) {
     let event = events
         .try_recv()
-        .expect("committed mutation should publish a refresh");
+        .expect("committed mutation should publish a refresh")
+        .event;
     assert_eq!(event.version, 0);
     assert_eq!(event.repo_id, TEST_REPO_ID);
     assert_eq!(
