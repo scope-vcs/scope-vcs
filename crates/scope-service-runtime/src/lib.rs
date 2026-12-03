@@ -6,7 +6,7 @@ pub mod outbound_http;
 pub mod readiness;
 mod telemetry;
 
-pub use bootstrap::{port_from_env, serve, shutdown_signal, wait_or_shutdown};
+pub use bootstrap::{port_from_env, serve, shutdown_requested, shutdown_signal, wait_or_shutdown};
 pub use telemetry::{Telemetry, init_telemetry, request_tracing};
 
 pub fn unix_now() -> Result<u64, std::time::SystemTimeError> {

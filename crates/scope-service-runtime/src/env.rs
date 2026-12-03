@@ -1,9 +1,4 @@
-use std::{
-    env::VarError,
-    fmt::Display,
-    num::{NonZeroU32, NonZeroUsize},
-    str::FromStr,
-};
+use std::{env::VarError, fmt::Display, num::NonZeroUsize, str::FromStr};
 
 #[cfg(feature = "postgres")]
 use scope_postgres::db::{DEFAULT_METADATA_POOL_MAX_CONNECTIONS, MetadataPoolConfig};
@@ -12,6 +7,8 @@ pub const DATABASE_URL: &str = "DATABASE_URL";
 pub const SCOPE_DIRECT_DATABASE_URL: &str = "SCOPE_DIRECT_DATABASE_URL";
 pub const SCOPE_DATABASE_MAX_CONNECTIONS: &str = "SCOPE_DATABASE_MAX_CONNECTIONS";
 pub const SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY: &str = "SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY";
+const MAX_DATABASE_CONNECTIONS: u32 = 512;
+const MAX_STATEMENT_CACHE_CAPACITY: usize = 10_000;
 
 pub fn var(name: &str) -> anyhow::Result<Option<String>> {
     present(name, std::env::var(name))
@@ -58,6 +55,23 @@ pub fn positive_usize(
     Ok(parse(env, name)?.map_or(default, NonZeroUsize::get))
 }
 
+pub fn bounded_positive<T>(
+    env: impl Fn(&str) -> anyhow::Result<Option<String>>,
+    name: &str,
+    max: T,
+) -> anyhow::Result<Option<T>>
+where
+    T: FromStr + PartialOrd + Display + From<u8>,
+    T::Err: Display,
+{
+    match parse::<T>(env, name)? {
+        Some(value) if value < T::from(1) || value > max => {
+            anyhow::bail!("{name} is invalid: must be from 1 to {max}")
+        }
+        value => Ok(value),
+    }
+}
+
 #[cfg(feature = "postgres")]
 pub fn metadata_pool_config(
     env: impl Fn(&str) -> anyhow::Result<Option<String>>,
@@ -67,10 +81,17 @@ pub fn metadata_pool_config(
             anyhow::anyhow!("{DATABASE_URL} is required for Scope metadata storage")
         })?,
         direct_database_url: non_blank(&env, SCOPE_DIRECT_DATABASE_URL)?,
-        max_connections: parse(&env, SCOPE_DATABASE_MAX_CONNECTIONS)?
-            .map_or(DEFAULT_METADATA_POOL_MAX_CONNECTIONS, NonZeroU32::get),
-        statement_cache_capacity: parse(&env, SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY)?
-            .map(NonZeroUsize::get),
+        max_connections: bounded_positive(
+            &env,
+            SCOPE_DATABASE_MAX_CONNECTIONS,
+            MAX_DATABASE_CONNECTIONS,
+        )?
+        .unwrap_or(DEFAULT_METADATA_POOL_MAX_CONNECTIONS),
+        statement_cache_capacity: bounded_positive(
+            &env,
+            SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY,
+            MAX_STATEMENT_CACHE_CAPACITY,
+        )?,
     })
 }
 
@@ -116,6 +137,23 @@ mod tests {
         assert_eq!(error.to_string(), "N must be valid Unicode");
     }
 
+    #[test]
+    fn bounded_positive_values_reject_zero_and_values_above_the_ceiling() {
+        assert_eq!(bounded_positive(fixed(&[]), "N", 8_u16).unwrap(), None);
+        assert_eq!(
+            bounded_positive(fixed(&[("N", " 8 ")]), "N", 8_u16).unwrap(),
+            Some(8)
+        );
+        assert_eq!(
+            bounded_positive(fixed(&[("N", "1")]), "N", 8_usize).unwrap(),
+            Some(1)
+        );
+        for invalid in ["0", "9", "-1", "70000", "many"] {
+            let error = bounded_positive(fixed(&[("N", invalid)]), "N", 8_u16).unwrap_err();
+            assert!(error.to_string().starts_with("N is invalid"), "{error}");
+        }
+    }
+
     #[cfg(feature = "postgres")]
     #[test]
     fn metadata_pool_config_separates_pooled_and_direct_connections() {
@@ -158,6 +196,20 @@ mod tests {
                     (SCOPE_DATABASE_MAX_CONNECTIONS, "4294967296"),
                 ][..],
                 SCOPE_DATABASE_MAX_CONNECTIONS,
+            ),
+            (
+                &[
+                    (DATABASE_URL, "postgres://primary"),
+                    (SCOPE_DATABASE_MAX_CONNECTIONS, "513"),
+                ][..],
+                SCOPE_DATABASE_MAX_CONNECTIONS,
+            ),
+            (
+                &[
+                    (DATABASE_URL, "postgres://primary"),
+                    (SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY, "10001"),
+                ][..],
+                SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY,
             ),
             (
                 &[

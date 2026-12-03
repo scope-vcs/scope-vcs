@@ -45,9 +45,10 @@ pub(crate) struct Concurrency {
 impl Concurrency {
     fn from_env(env: impl Fn(&str) -> anyhow::Result<Option<String>>) -> anyhow::Result<Self> {
         Ok(Self {
-            storage_operations: env::positive_usize(&env, MAX_STORAGE_OPERATIONS, 32)?,
-            uploads: env::positive_usize(&env, MAX_CONCURRENT_UPLOADS, 16)?,
-            reads: env::positive_usize(&env, MAX_CONCURRENT_READS, 64)?,
+            storage_operations: env::bounded_positive(&env, MAX_STORAGE_OPERATIONS, 1024)?
+                .unwrap_or(32),
+            uploads: env::bounded_positive(&env, MAX_CONCURRENT_UPLOADS, 512)?.unwrap_or(16),
+            reads: env::bounded_positive(&env, MAX_CONCURRENT_READS, 1024)?.unwrap_or(64),
         })
     }
 }
@@ -76,7 +77,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn concurrency_defaults_scale_and_rejects_non_positive_values() {
+    fn concurrency_defaults_scale_and_rejects_values_outside_bounds() {
         assert_eq!(
             Concurrency::from_env(env::fixed(&[])).unwrap(),
             Concurrency {
@@ -98,12 +99,25 @@ mod tests {
                 reads: 256,
             }
         );
-        for name in [
-            MAX_STORAGE_OPERATIONS,
-            MAX_CONCURRENT_UPLOADS,
-            MAX_CONCURRENT_READS,
+        assert_eq!(
+            Concurrency::from_env(env::fixed(&[
+                (MAX_STORAGE_OPERATIONS, "1024"),
+                (MAX_CONCURRENT_UPLOADS, "512"),
+                (MAX_CONCURRENT_READS, "1024"),
+            ]))
+            .unwrap(),
+            Concurrency {
+                storage_operations: 1024,
+                uploads: 512,
+                reads: 1024,
+            }
+        );
+        for (name, above_max) in [
+            (MAX_STORAGE_OPERATIONS, "1025"),
+            (MAX_CONCURRENT_UPLOADS, "513"),
+            (MAX_CONCURRENT_READS, "1025"),
         ] {
-            for invalid in ["0", "-4", "lots"] {
+            for invalid in ["0", "-4", "lots", above_max] {
                 let error = Concurrency::from_env(env::fixed(&[(name, invalid)])).unwrap_err();
                 assert!(error.to_string().contains(name), "{error}");
             }

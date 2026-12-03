@@ -1,7 +1,7 @@
 use scope_domain::requests::attachments::RequestAttachmentLimits;
 use scope_postgres::db::MetadataPoolConfig;
 use scope_service_runtime::env;
-use std::{num::NonZeroU16, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
 pub(crate) const DEFAULT_HEALTH_PORT: u16 = 8080;
 
@@ -106,20 +106,14 @@ pub(crate) struct WorkerConcurrency {
 
 impl WorkerConcurrency {
     fn from_env(env: impl Fn(&str) -> anyhow::Result<Option<String>>) -> anyhow::Result<Self> {
-        let photo_lanes = env::positive_usize(&env, PHOTO_CONCURRENCY, 2)?;
-        let general_lanes = env::positive_usize(&env, GENERAL_CONCURRENCY, 2)?;
+        let photo_lanes = env::bounded_positive(&env, PHOTO_CONCURRENCY, 64)?.unwrap_or(2);
+        let general_lanes = env::bounded_positive(&env, GENERAL_CONCURRENCY, 64)?.unwrap_or(2);
         Ok(Self {
             photo_lanes,
             general_lanes,
-            process_threads: env::parse(&env, PROCESS_THREADS)?.map_or(2, NonZeroU16::get),
-            storage_operations: env::positive_usize(
-                &env,
-                MAX_STORAGE_OPERATIONS,
-                photo_lanes
-                    .saturating_add(general_lanes)
-                    .saturating_mul(2)
-                    .max(4),
-            )?,
+            process_threads: env::bounded_positive(&env, PROCESS_THREADS, 64)?.unwrap_or(2),
+            storage_operations: env::bounded_positive(&env, MAX_STORAGE_OPERATIONS, 1024)?
+                .unwrap_or((photo_lanes + general_lanes) * 2),
         })
     }
 }
@@ -183,21 +177,25 @@ mod tests {
     }
 
     #[test]
-    fn concurrency_rejects_zero_and_invalid_values() {
-        for name in [
-            PHOTO_CONCURRENCY,
-            GENERAL_CONCURRENCY,
-            PROCESS_THREADS,
-            MAX_STORAGE_OPERATIONS,
+    fn concurrency_rejects_values_outside_bounds() {
+        let ceiling = WorkerConcurrency::from_env(env::fixed(&[
+            (PHOTO_CONCURRENCY, "64"),
+            (GENERAL_CONCURRENCY, "64"),
+            (PROCESS_THREADS, "64"),
+        ]))
+        .unwrap();
+        assert_eq!(ceiling.storage_operations, 256);
+        for (name, above_max) in [
+            (PHOTO_CONCURRENCY, "65"),
+            (GENERAL_CONCURRENCY, "65"),
+            (PROCESS_THREADS, "65"),
+            (MAX_STORAGE_OPERATIONS, "1025"),
         ] {
-            for invalid in ["0", "-1", "two"] {
+            for invalid in ["0", "-1", "two", above_max] {
                 let error =
                     WorkerConcurrency::from_env(env::fixed(&[(name, invalid)])).unwrap_err();
                 assert!(error.to_string().contains(name), "{error}");
             }
         }
-        let error =
-            WorkerConcurrency::from_env(env::fixed(&[(PROCESS_THREADS, "65536")])).unwrap_err();
-        assert!(error.to_string().contains(PROCESS_THREADS), "{error}");
     }
 }

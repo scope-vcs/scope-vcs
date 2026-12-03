@@ -1,4 +1,7 @@
-use axum::http::{HeaderMap, header::RANGE};
+use axum::http::{
+    HeaderMap, HeaderValue,
+    header::{IF_RANGE, RANGE},
+};
 use scope_service_runtime::http::ServiceError;
 use std::ops::RangeInclusive;
 
@@ -11,11 +14,15 @@ pub(crate) enum RequestedRange {
 pub(crate) fn requested_range(
     headers: &HeaderMap,
     size_bytes: u64,
+    etag: &HeaderValue,
 ) -> Result<RequestedRange, ServiceError> {
     let mut values = headers.get_all(RANGE).iter();
     let Some(value) = values.next() else {
         return Ok(RequestedRange::Full);
     };
+    if !if_range_matches(headers, etag) {
+        return Ok(RequestedRange::Full);
+    }
     if values.next().is_some() {
         return Err(ServiceError::range_not_satisfiable(size_bytes));
     }
@@ -60,6 +67,15 @@ pub(crate) fn requested_range(
     Ok(RequestedRange::Partial(range))
 }
 
+fn if_range_matches(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let mut values = headers.get_all(IF_RANGE).iter();
+    match (values.next(), values.next()) {
+        (None, _) => true,
+        (Some(value), None) => value == etag,
+        (Some(_), Some(_)) => false,
+    }
+}
+
 fn parse_u64(value: &str, size_bytes: u64) -> Result<u64, ServiceError> {
     if !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(ServiceError::range_not_satisfiable(size_bytes));
@@ -72,14 +88,15 @@ fn parse_u64(value: &str, size_bytes: u64) -> Result<u64, ServiceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderValue;
+
+    const ETAG: HeaderValue = HeaderValue::from_static("\"abc\"");
 
     fn parse(value: Option<&str>, size: u64) -> Result<RequestedRange, ServiceError> {
         let mut headers = HeaderMap::new();
         if let Some(value) = value {
             headers.insert(RANGE, HeaderValue::from_str(value).unwrap());
         }
-        requested_range(&headers, size)
+        requested_range(&headers, size, &ETAG)
     }
 
     #[test]
@@ -123,6 +140,31 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.append(RANGE, HeaderValue::from_static("bytes=0-1"));
         headers.append(RANGE, HeaderValue::from_static("bytes=3-4"));
-        assert!(requested_range(&headers, 100).is_err());
+        assert!(requested_range(&headers, 100, &ETAG).is_err());
+    }
+
+    #[test]
+    fn range_applies_only_when_if_range_strongly_matches_the_etag() {
+        let with_if_range = |if_range: &[&'static str]| {
+            let mut headers = HeaderMap::new();
+            headers.insert(RANGE, HeaderValue::from_static("bytes=3-6"));
+            for value in if_range {
+                headers.append(IF_RANGE, HeaderValue::from_static(value));
+            }
+            requested_range(&headers, 10, &ETAG).unwrap()
+        };
+        assert_eq!(with_if_range(&["\"abc\""]), RequestedRange::Partial(3..=6));
+        for mismatched in [
+            &["W/\"abc\""][..],
+            &["\"stale\""],
+            &["Wed, 21 Oct 2015 07:28:00 GMT"],
+            &["\"abc\"", "\"abc\""],
+        ] {
+            assert_eq!(
+                with_if_range(mismatched),
+                RequestedRange::Full,
+                "{mismatched:?}"
+            );
+        }
     }
 }

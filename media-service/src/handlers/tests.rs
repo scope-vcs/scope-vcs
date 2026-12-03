@@ -1,5 +1,11 @@
 use super::*;
-use axum::body::to_bytes;
+use axum::{
+    body::to_bytes,
+    http::{
+        HeaderName,
+        header::{IF_RANGE, RANGE},
+    },
+};
 use bytes::Bytes;
 use scope_media_storage::WriteAttempt;
 use scope_storage::MemoryBackend;
@@ -38,7 +44,7 @@ async fn full_and_partial_get_emit_exact_headers_and_bytes() {
         RequestedRange::Full,
         Method::GET,
         Some(permit),
-        cache_headers(&object, 400, 100).unwrap(),
+        cache_headers(&object).unwrap(),
         Some("recording.mov"),
     )
     .unwrap();
@@ -46,10 +52,7 @@ async fn full_and_partial_get_emit_exact_headers_and_bytes() {
     assert_eq!(response.headers()[ACCEPT_RANGES], "bytes");
     assert_eq!(response.headers()[CONTENT_LENGTH], "10");
     assert_eq!(response.headers()[CONTENT_TYPE], "video/mp4");
-    assert_eq!(
-        response.headers()[CACHE_CONTROL],
-        "private, max-age=300, immutable"
-    );
+    assert_eq!(response.headers()[CACHE_CONTROL], "private, no-cache");
     assert_eq!(
         response.headers()[ETAG],
         format!("\"{}\"", object.sha256).as_str()
@@ -72,13 +75,14 @@ async fn full_and_partial_get_emit_exact_headers_and_bytes() {
         RequestedRange::Partial(3..=6),
         Method::GET,
         Some(permit),
-        cache_headers(&object, 400, 100).unwrap(),
+        cache_headers(&object).unwrap(),
         None,
     )
     .unwrap();
     assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(response.headers()[CONTENT_RANGE], "bytes 3-6/10");
     assert_eq!(response.headers()[CONTENT_LENGTH], "4");
+    assert_eq!(response.headers()[CACHE_CONTROL], "private, no-cache");
     assert_eq!(to_bytes(response.into_body(), 4).await.unwrap(), "3456");
 }
 
@@ -91,7 +95,7 @@ async fn range_head_has_get_headers_and_no_body() {
         RequestedRange::Partial(3..=6),
         Method::HEAD,
         None,
-        cache_headers(&object, 400, 100).unwrap(),
+        cache_headers(&object).unwrap(),
         None,
     )
     .unwrap();
@@ -101,31 +105,17 @@ async fn range_head_has_get_headers_and_no_body() {
     assert!(to_bytes(response.into_body(), 1).await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn cache_lifetime_never_outlives_the_grant() {
-    let (_, object) = fixture().await;
-    for (expires_at_unix, now_unix, expected) in [
-        (160, 100, "private, max-age=60, immutable"),
-        (101, 100, "private, max-age=1, immutable"),
-        (100, 100, "private, no-store"),
-        (90, 100, "private, no-store"),
-    ] {
-        let headers = cache_headers(&object, expires_at_unix, now_unix).unwrap();
-        assert_eq!(headers[CACHE_CONTROL], expected);
-    }
-}
-
 async fn conditional_get(
-    if_none_match: &[&str],
+    request: &[(HeaderName, &str)],
     read_permits: usize,
 ) -> (Response, Arc<Semaphore>, String) {
     let (storage, object) = fixture().await;
     let read_slots = Arc::new(Semaphore::new(read_permits));
     let strong = format!("\"{}\"", object.sha256);
     let mut request_headers = HeaderMap::new();
-    for value in if_none_match {
+    for (name, value) in request {
         let value = value.replace("{etag}", &strong);
-        request_headers.append(IF_NONE_MATCH, HeaderValue::from_str(&value).unwrap());
+        request_headers.append(name, HeaderValue::from_str(&value).unwrap());
     }
     let response = respond_with_object(
         &storage,
@@ -133,7 +123,7 @@ async fn conditional_get(
         &object,
         &request_headers,
         Method::GET,
-        cache_headers(&object, 400, 100).unwrap(),
+        cache_headers(&object).unwrap(),
         None,
     )
     .await
@@ -141,26 +131,24 @@ async fn conditional_get(
     (response, read_slots, strong)
 }
 
+fn if_none_match(values: &[&'static str]) -> Vec<(HeaderName, &'static str)> {
+    values.iter().map(|value| (IF_NONE_MATCH, *value)).collect()
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_matching_if_none_match_answers_not_modified_without_a_read_slot() {
-    for if_none_match in [
+    for values in [
         &["*"][..],
         &["{etag}"],
         &["W/{etag}"],
         &["\"stale\", W/{etag} , \"other\""],
+        &["\"a,b\", {etag}"],
         &["\"stale\"", "{etag}"],
     ] {
-        let (response, read_slots, etag) = conditional_get(if_none_match, 0).await;
-        assert_eq!(
-            response.status(),
-            StatusCode::NOT_MODIFIED,
-            "{if_none_match:?}"
-        );
+        let (response, read_slots, etag) = conditional_get(&if_none_match(values), 0).await;
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{values:?}");
         assert_eq!(response.headers()[ETAG], etag.as_str());
-        assert_eq!(
-            response.headers()[CACHE_CONTROL],
-            "private, max-age=300, immutable"
-        );
+        assert_eq!(response.headers()[CACHE_CONTROL], "private, no-cache");
         assert_eq!(response.headers()[ACCEPT_RANGES], "bytes");
         assert!(response.headers().get(CONTENT_TYPE).is_none());
         assert_eq!(read_slots.available_permits(), 0);
@@ -169,16 +157,37 @@ async fn a_matching_if_none_match_answers_not_modified_without_a_read_slot() {
 }
 
 #[tokio::test]
-async fn a_mismatched_if_none_match_serves_the_object() {
-    let (response, read_slots, _) =
-        conditional_get(&["\"stale\", W/\"other\"", "\"{etag}-gzip\""], 1).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(read_slots.available_permits(), 0);
-    assert_eq!(
-        to_bytes(response.into_body(), 10).await.unwrap(),
-        "0123456789"
-    );
-    assert_eq!(read_slots.available_permits(), 1);
+async fn a_mismatched_or_malformed_if_none_match_serves_the_object() {
+    for values in [
+        &["\"stale\", W/\"other\"", "\"{etag}-gzip\""][..],
+        &["\"a,*,b\""],
+        &["*, {etag}"],
+        &["*", "{etag}"],
+        &["*", "*"],
+    ] {
+        let (response, read_slots, _) = conditional_get(&if_none_match(values), 1).await;
+        assert_eq!(response.status(), StatusCode::OK, "{values:?}");
+        assert_eq!(read_slots.available_permits(), 0);
+        assert_eq!(
+            to_bytes(response.into_body(), 10).await.unwrap(),
+            "0123456789"
+        );
+        assert_eq!(read_slots.available_permits(), 1);
+    }
+}
+
+#[tokio::test]
+async fn if_range_serves_the_range_only_for_the_strong_etag() {
+    let (partial, _, _) = conditional_get(&[(RANGE, "bytes=3-6"), (IF_RANGE, "{etag}")], 1).await;
+    assert_eq!(partial.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(to_bytes(partial.into_body(), 4).await.unwrap(), "3456");
+    for if_range in ["W/{etag}", "\"stale\""] {
+        let (full, _, _) = conditional_get(&[(RANGE, "bytes=3-6"), (IF_RANGE, if_range)], 1).await;
+        assert_eq!(full.status(), StatusCode::OK, "{if_range}");
+        assert!(full.headers().get(CONTENT_RANGE).is_none());
+        assert_eq!(full.headers()[CACHE_CONTROL], "private, no-cache");
+        assert_eq!(to_bytes(full.into_body(), 10).await.unwrap(), "0123456789");
+    }
 }
 
 #[tokio::test(start_paused = true)]

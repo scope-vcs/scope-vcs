@@ -285,7 +285,7 @@ async fn serve_media(
         &object,
         &headers,
         method,
-        cache_headers(&object, claims.expires_at_unix, now_unix)?,
+        cache_headers(&object)?,
         original_filename.as_deref(),
     )
     .await
@@ -305,7 +305,11 @@ async fn respond_with_object(
     {
         return Ok((StatusCode::NOT_MODIFIED, cache_headers).into_response());
     }
-    let range = requested_range(request_headers, object.plaintext_bytes)?;
+    let range = requested_range(
+        request_headers,
+        object.plaintext_bytes,
+        &cache_headers[ETAG],
+    )?;
     let permit = if method == Method::GET && object.plaintext_bytes > 0 {
         Some(
             admit(
@@ -329,22 +333,10 @@ async fn respond_with_object(
     )
 }
 
-fn cache_headers(
-    object: &RequestMediaObject,
-    grant_expires_at_unix: u64,
-    now_unix: u64,
-) -> Result<HeaderMap, ServiceError> {
-    let cache_control = match grant_expires_at_unix.saturating_sub(now_unix) {
-        0 => "private, no-store".to_owned(),
-        remaining => format!("private, max-age={remaining}, immutable"),
-    };
+fn cache_headers(object: &RequestMediaObject) -> Result<HeaderMap, ServiceError> {
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    headers.insert(
-        CACHE_CONTROL,
-        HeaderValue::try_from(cache_control)
-            .map_err(|_| ServiceError::internal("invalid media cache control"))?,
-    );
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
     headers.insert(
         ETAG,
         HeaderValue::try_from(format!("\"{}\"", object.sha256))
@@ -354,13 +346,29 @@ fn cache_headers(
 }
 
 fn matches_if_none_match(request_headers: &HeaderMap, etag: &HeaderValue) -> bool {
-    request_headers
+    let tags = request_headers
         .get_all(IF_NONE_MATCH)
         .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == *etag)
+        .flat_map(|value| list_elements(value.as_bytes()))
+        .collect::<Vec<_>>();
+    if tags == [b"*".as_slice()] {
+        return true;
+    }
+    !tags.contains(&b"*".as_slice())
+        && tags
+            .iter()
+            .any(|tag| tag.strip_prefix(b"W/").unwrap_or(tag) == etag.as_bytes())
+}
+
+fn list_elements(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut quoted = false;
+    value
+        .split(move |&byte| {
+            quoted ^= byte == b'"';
+            byte == b',' && !quoted
+        })
+        .map(<[u8]>::trim_ascii)
+        .filter(|element| !element.is_empty())
 }
 
 fn media_response(
