@@ -100,7 +100,7 @@ async fn copy_heads(
     target: &Path,
     heads: &[String],
 ) -> Result<(), ApiError> {
-    let permit = state.runtime_budgets.try_git_materialization()?;
+    let permit = state.runtime_budgets.admit_git_materialization().await?;
     let target = target.to_path_buf();
     let heads = heads.to_vec();
     blocking::run(move || {

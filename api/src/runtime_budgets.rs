@@ -18,11 +18,12 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
 };
 
-const DEFAULT_RECEIVE_PACK_CONCURRENCY: usize = 4;
-const DEFAULT_UPLOAD_PACK_CONCURRENCY: usize = 8;
-const DEFAULT_GIT_MATERIALIZATION_CONCURRENCY: usize = 2;
+const DEFAULT_RECEIVE_PACK_CONCURRENCY: usize = 8;
+const DEFAULT_UPLOAD_PACK_CONCURRENCY: usize = 16;
+const DEFAULT_GIT_MATERIALIZATION_CONCURRENCY: usize = 4;
+const DEFAULT_GIT_READ_CONCURRENCY: usize = 16;
 const DEFAULT_GIT_SEGMENT_INGEST_CONCURRENCY: usize = 4;
-const DEFAULT_OBJECT_STORE_CONCURRENCY: usize = 16;
+const DEFAULT_OBJECT_STORE_CONCURRENCY: usize = 32;
 const DEFAULT_GIT_COMPACTION_CONCURRENCY: usize = 1;
 const DEFAULT_GIT_COMMAND_TIMEOUT_SECS: u64 = 30;
 const DEFAULT_GIT_TRANSFER_IDLE_TIMEOUT_SECS: u64 = 120;
@@ -37,6 +38,7 @@ const DEFAULT_GIT_ADMISSION_WAIT_MS: u64 = 2_000;
 const RECEIVE_PACK_CONCURRENCY_ENV: &str = "SCOPE_GIT_RECEIVE_PACK_CONCURRENCY";
 const UPLOAD_PACK_CONCURRENCY_ENV: &str = "SCOPE_GIT_UPLOAD_PACK_CONCURRENCY";
 const GIT_MATERIALIZATION_CONCURRENCY_ENV: &str = "SCOPE_GIT_MATERIALIZATION_CONCURRENCY";
+const GIT_READ_CONCURRENCY_ENV: &str = "SCOPE_GIT_READ_CONCURRENCY";
 const GIT_SEGMENT_INGEST_CONCURRENCY_ENV: &str = "SCOPE_GIT_SEGMENT_INGEST_CONCURRENCY";
 const OBJECT_STORE_CONCURRENCY_ENV: &str = "SCOPE_OBJECT_STORE_CONCURRENCY";
 const GIT_COMPACTION_CONCURRENCY_ENV: &str = "SCOPE_GIT_COMPACTION_CONCURRENCY";
@@ -51,6 +53,7 @@ pub(crate) struct RuntimeBudgetConfig {
     pub(crate) receive_pack_concurrency: usize,
     pub(crate) upload_pack_concurrency: usize,
     pub(crate) git_materialization_concurrency: usize,
+    pub(crate) git_read_concurrency: usize,
     pub(crate) git_segment_ingest_concurrency: usize,
     pub(crate) object_store_concurrency: usize,
     pub(crate) git_compaction_concurrency: usize,
@@ -74,6 +77,10 @@ impl RuntimeBudgetConfig {
             git_materialization_concurrency: parse_positive_usize_env(
                 GIT_MATERIALIZATION_CONCURRENCY_ENV,
                 DEFAULT_GIT_MATERIALIZATION_CONCURRENCY,
+            )?,
+            git_read_concurrency: parse_positive_usize_env(
+                GIT_READ_CONCURRENCY_ENV,
+                DEFAULT_GIT_READ_CONCURRENCY,
             )?,
             git_segment_ingest_concurrency: parse_positive_usize_env(
                 GIT_SEGMENT_INGEST_CONCURRENCY_ENV,
@@ -120,6 +127,7 @@ impl Default for RuntimeBudgetConfig {
             receive_pack_concurrency: DEFAULT_RECEIVE_PACK_CONCURRENCY,
             upload_pack_concurrency: DEFAULT_UPLOAD_PACK_CONCURRENCY,
             git_materialization_concurrency: DEFAULT_GIT_MATERIALIZATION_CONCURRENCY,
+            git_read_concurrency: DEFAULT_GIT_READ_CONCURRENCY,
             git_segment_ingest_concurrency: DEFAULT_GIT_SEGMENT_INGEST_CONCURRENCY,
             object_store_concurrency: DEFAULT_OBJECT_STORE_CONCURRENCY,
             git_compaction_concurrency: DEFAULT_GIT_COMPACTION_CONCURRENCY,
@@ -139,6 +147,7 @@ pub(crate) struct RuntimeBudgets {
     receive_pack: Arc<Semaphore>,
     upload_pack: Arc<Semaphore>,
     git_materialization: Arc<Semaphore>,
+    git_read: Arc<Semaphore>,
     git_segment_ingest: Arc<Semaphore>,
     object_store: Arc<Semaphore>,
     git_compaction_concurrency: usize,
@@ -158,6 +167,7 @@ impl RuntimeBudgets {
             receive_pack: Arc::new(Semaphore::new(config.receive_pack_concurrency)),
             upload_pack: Arc::new(Semaphore::new(config.upload_pack_concurrency)),
             git_materialization: Arc::new(Semaphore::new(config.git_materialization_concurrency)),
+            git_read: Arc::new(Semaphore::new(config.git_read_concurrency)),
             git_segment_ingest: Arc::new(Semaphore::new(config.git_segment_ingest_concurrency)),
             object_store: Arc::new(Semaphore::new(config.object_store_concurrency)),
             git_compaction_concurrency: config.git_compaction_concurrency,
@@ -176,30 +186,17 @@ impl RuntimeBudgets {
         self.admit(&self.upload_pack, "Git upload-pack").await
     }
 
-    pub(crate) fn try_git_materialization(&self) -> Result<RuntimePermit, ApiError> {
-        try_acquire(&self.git_materialization, "Git materialization")
+    pub(crate) async fn admit_git_materialization(&self) -> Result<RuntimePermit, ApiError> {
+        self.admit(&self.git_materialization, "Git materialization")
+            .await
     }
 
-    pub(crate) async fn wait_git_materialization(&self) -> Result<RuntimePermit, ApiError> {
-        tokio::time::timeout(
-            self.git_command_timeout,
-            self.git_materialization.clone().acquire_owned(),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|permit| RuntimePermit { _permit: permit })
-        .ok_or_else(|| {
-            ApiError::too_many_requests("Git materialization capacity is exhausted; retry later")
-        })
+    pub(crate) async fn admit_git_read(&self) -> Result<RuntimePermit, ApiError> {
+        self.admit(&self.git_read, "Git read").await
     }
 
     pub(crate) fn try_git_segment_ingest(&self) -> Result<RuntimePermit, ApiError> {
         try_acquire(&self.git_segment_ingest, "Git segment ingest")
-    }
-
-    pub(crate) fn try_object_store(&self, operation: &str) -> Result<RuntimePermit, ApiError> {
-        try_acquire(&self.object_store, operation)
     }
 
     pub(crate) fn git_compaction_concurrency(&self) -> usize {
@@ -242,9 +239,6 @@ impl RuntimeBudgets {
         semaphore: &Arc<Semaphore>,
         operation: &str,
     ) -> Result<RuntimePermit, ApiError> {
-        if let Ok(permit) = try_acquire(semaphore, operation) {
-            return Ok(permit);
-        }
         tokio::time::timeout(self.git_admission_wait, semaphore.clone().acquire_owned())
             .await
             .ok()
@@ -303,7 +297,7 @@ impl BudgetedObjectStore {
 impl ObjectStore for BudgetedObjectStore {
     async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), ObjectStoreError> {
         self.budgets.check_object_size("write", key, bytes.len())?;
-        let _permit = self.permit("object store write")?;
+        let _permit = self.permit("object store write").await?;
         let started = Instant::now();
         let byte_count = bytes.len();
         let result = self.inner.put(key, bytes).await;
@@ -323,7 +317,7 @@ impl ObjectStore for BudgetedObjectStore {
         max_bytes: u64,
         output: &mut (dyn AsyncWrite + Send + Unpin),
     ) -> Result<u64, ObjectStoreError> {
-        let _permit = self.permit("object store read")?;
+        let _permit = self.permit("object store read").await?;
         let started = Instant::now();
         let limit = max_bytes.min(self.budgets.git_storage_limits.max_object_bytes() as u64);
         let result = self.inner.read_to(key, limit, output).await;
@@ -338,7 +332,7 @@ impl ObjectStore for BudgetedObjectStore {
     }
 
     async fn delete(&self, key: &str) -> Result<(), ObjectStoreError> {
-        let _permit = self.permit("object store delete")?;
+        let _permit = self.permit("object store delete").await?;
         let started = Instant::now();
         let result = self.inner.delete(key).await;
         tracing::info!(
@@ -356,9 +350,10 @@ impl ObjectStore for BudgetedObjectStore {
 }
 
 impl BudgetedObjectStore {
-    fn permit(&self, operation: &str) -> Result<RuntimePermit, ObjectStoreError> {
+    async fn permit(&self, operation: &str) -> Result<RuntimePermit, ObjectStoreError> {
         self.budgets
-            .try_object_store(operation)
+            .admit(&self.budgets.object_store, operation)
+            .await
             .map_err(|error| ObjectStoreError::capacity_exhausted(error.into_operator_diagnostic()))
     }
 }
@@ -409,8 +404,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn object_store_budget_bounds_sizes_and_operations_but_not_readiness() {
+    #[tokio::test(start_paused = true)]
+    async fn object_store_budget_bounds_sizes_and_queues_operations_but_not_readiness() {
         let raw = Arc::new(RecordingReadStore::default());
         let budgets = Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
             object_store_concurrency: 1,
@@ -449,7 +444,7 @@ mod tests {
             assert_eq!(error.message, message);
         }
 
-        let _occupied = budgets.try_object_store("test").unwrap();
+        let occupied = budgets.admit(&budgets.object_store, "test").await.unwrap();
         let exhausted = read_bounded(&store, "object", 1).await.unwrap_err();
         assert_eq!(exhausted.kind, ObjectStoreErrorKind::CapacityExhausted);
         assert_eq!(
@@ -461,31 +456,36 @@ mod tests {
             16,
             "exhausted capacity must prevent the backend read"
         );
+        let (queued, ()) = tokio::join!(read_bounded(&store, "object", 32), async {
+            tokio::task::yield_now().await;
+            drop(occupied);
+        });
+        assert_eq!(queued.unwrap(), vec![42; 16]);
         store
             .readiness_check()
             .await
             .expect("readiness must not wait for an operation permit");
     }
 
-    #[tokio::test]
-    async fn git_admission_waits_briefly_for_a_released_slot_before_rejecting() {
+    #[tokio::test(start_paused = true)]
+    async fn git_materialization_waits_briefly_for_a_released_slot_before_rejecting() {
         let budgets = Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
-            receive_pack_concurrency: 1,
+            git_materialization_concurrency: 1,
             git_admission_wait: Duration::from_millis(500),
             ..Default::default()
         }));
-        let busy = budgets.admit_receive_pack().await.unwrap();
+        let busy = budgets.admit_git_materialization().await.unwrap();
         let waiting = tokio::spawn({
             let budgets = budgets.clone();
-            async move { budgets.admit_receive_pack().await.map(drop) }
+            async move { budgets.admit_git_materialization().await.map(drop) }
         });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(450)).await;
         drop(busy);
         waiting.await.unwrap().unwrap();
 
-        let _busy = budgets.admit_receive_pack().await.unwrap();
-        let started = std::time::Instant::now();
-        let rejected = budgets.admit_receive_pack().await.err().unwrap();
+        let _busy = budgets.admit_git_materialization().await.unwrap();
+        let started = tokio::time::Instant::now();
+        let rejected = budgets.admit_git_materialization().await.err().unwrap();
         assert_eq!(rejected.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
         assert!(started.elapsed() >= Duration::from_millis(500));
     }
@@ -499,24 +499,5 @@ mod tests {
         assert!(limits.idle < limits.total);
         assert!(limits.pack_processing < limits.total);
         assert!(limits.pack_processing > RuntimeBudgetConfig::default().git_command_timeout);
-    }
-
-    #[tokio::test]
-    async fn waiting_for_git_capacity_has_the_existing_command_deadline() {
-        let budgets = RuntimeBudgets::from_config(RuntimeBudgetConfig {
-            git_materialization_concurrency: 1,
-            git_command_timeout: Duration::from_millis(10),
-            ..Default::default()
-        });
-        let _busy = budgets.try_git_materialization().unwrap();
-        assert_eq!(
-            budgets
-                .wait_git_materialization()
-                .await
-                .err()
-                .unwrap()
-                .status(),
-            axum::http::StatusCode::TOO_MANY_REQUESTS
-        );
     }
 }
