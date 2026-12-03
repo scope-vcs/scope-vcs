@@ -1,6 +1,6 @@
 use crate::{
     python_exports::{compound_header, target_names, top_level_position},
-    python_expression_locals::ExpressionLocals,
+    python_expression_locals::{ExpressionLocals, walrus_targets},
     python_imports::{ImportRequest, loader_requests},
     python_lexer::Token,
     python_patterns::CasePattern,
@@ -229,10 +229,10 @@ impl<'t, 'a> Tracker<'t, 'a> {
             for name in pattern.captures {
                 self.bind(name, Value::Unrelated);
             }
-            self.calls(pattern.guard);
+            self.bound_calls(pattern.guard);
             return;
         }
-        self.calls(header);
+        self.bound_calls(header);
         match header {
             [Token::Name("def"), Token::Name(name), signature @ ..] => {
                 self.bind(name, Value::Unrelated);
@@ -265,7 +265,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
 
     fn statements(&mut self, line: &'t [Token<'a>]) {
         for statement in line.split(|token| *token == Token::Semicolon) {
-            self.calls(statement);
+            self.bound_calls(statement);
             self.simple(statement);
         }
     }
@@ -381,6 +381,21 @@ impl<'t, 'a> Tracker<'t, 'a> {
             };
             let loader = module.and_then(|module| Loader::of(module, original));
             self.bind(bound, loader.map_or(Value::Unrelated, Value::Function));
+        }
+    }
+
+    fn bound_calls(&mut self, tokens: &'t [Token<'a>]) {
+        let targets = walrus_targets(tokens)
+            .into_iter()
+            .map(|(name, value)| (name, self.evaluate(&tokens[value])))
+            .collect::<Vec<_>>();
+        for (name, value) in &targets {
+            let during = merge(self.resolve(name).0, Some(*value)).unwrap_or(*value);
+            self.bind(name, during);
+        }
+        self.calls(tokens);
+        for (name, value) in targets {
+            self.bind(name, value);
         }
     }
 

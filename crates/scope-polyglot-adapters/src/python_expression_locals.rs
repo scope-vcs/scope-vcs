@@ -25,6 +25,31 @@ impl<'a> ExpressionLocals<'a> {
     }
 }
 
+pub(crate) fn walrus_targets<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, Range<usize>)> {
+    let lambdas = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, token)| **token == Token::Name("lambda"))
+        .filter_map(|(index, _)| lambda(tokens, index))
+        .map(|(body, _)| body)
+        .collect::<Vec<_>>();
+    tokens
+        .windows(2)
+        .enumerate()
+        .filter(|(index, _)| !lambdas.iter().any(|body| body.contains(index)))
+        .filter_map(|(index, pair)| match pair {
+            [Token::Name(name), Token::Walrus] => {
+                let value = index + 2;
+                let end = expression_end(tokens, value, |token| {
+                    matches!(token, Token::Comma | Token::Name("for"))
+                });
+                Some((*name, value..end))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn lambda<'a>(tokens: &[Token<'a>], start: usize) -> Option<(Range<usize>, Vec<&'a str>)> {
     let mut names = Vec::new();
     let mut depth = 0_usize;

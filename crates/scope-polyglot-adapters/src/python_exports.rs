@@ -1,4 +1,5 @@
 use crate::{
+    python_expression_locals::walrus_targets,
     python_imports::dotted_name,
     python_lexer::{Token, tokenize},
     python_patterns::CasePattern,
@@ -71,6 +72,7 @@ impl PackageExports {
             };
             if let Some(binding) = outer {
                 exports.header(binding, block, &line[..colon]);
+                exports.walrus(&line[..colon]);
             }
             blocks.push((width, block));
             exports.statements(package, binding_within(&blocks), &line[colon + 1..]);
@@ -168,7 +170,17 @@ impl PackageExports {
             return;
         };
         for statement in line.split(|token| *token == Token::Semicolon) {
+            self.walrus(statement);
             self.simple(package, binding, statement);
+        }
+    }
+
+    fn walrus(&mut self, tokens: &[Token<'_>]) {
+        for (name, _) in walrus_targets(tokens) {
+            if name == "__all__" {
+                self.wildcard = WildcardExports::Dynamic;
+            }
+            self.bind(Binding::Conditional, name);
         }
     }
 
@@ -367,6 +379,7 @@ pub(crate) fn compound_header(line: &[Token<'_>]) -> Option<(Block, usize)> {
                     Token::Colon
                         | Token::Equals
                         | Token::PlusEquals
+                        | Token::Walrus
                         | Token::Other
                         | Token::Dot
                         | Token::Comma

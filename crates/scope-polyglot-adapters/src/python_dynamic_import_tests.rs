@@ -241,6 +241,18 @@ fn python_loader_calls_follow_the_binding_in_effect_at_the_call() {
             "if cond:\n    from importlib import import_module as load\nelse:\n    from importlib import import_module as load\nload('plugin')\n",
             vec![PLUGIN],
         ),
+        (
+            "from importlib import import_module as load\nif (load := print):\n    load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\ncallback = lambda: (load := print)\nload('plugin')\n",
+            vec![PLUGIN],
+        ),
+        (
+            "from importlib import import_module\nif (load := import_module):\n    load('plugin')\n",
+            vec![PLUGIN],
+        ),
     ];
     for (entry, expected) in cases {
         let result = analyze(entry);
@@ -283,6 +295,14 @@ fn python_loader_calls_through_possibly_rebound_bindings_are_gaps() {
         ),
         (
             "from importlib import import_module as load\ndef reset():\n    global load\n    load = print\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module as load\nif cond:\n    print(load := print)\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module as load\n(load := print) and load('plugin')\n",
             "load",
         ),
     ];

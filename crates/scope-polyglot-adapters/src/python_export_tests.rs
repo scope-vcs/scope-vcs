@@ -80,6 +80,9 @@ fn python_from_imports_load_the_submodule_when_the_package_does_not_define_the_n
         "from .helper import helper\n",
         "from pkg import helper\n",
         "import pkg.helper as helper\n",
+        "def other(): (helper := 1)\n",
+        "def other():\n    if (helper := 1):\n        pass\n",
+        "callback = lambda: (helper := 1)\n",
     ];
     for initializer in initializers {
         let result = analyze(initializer, "from pkg import helper\n");
@@ -127,6 +130,11 @@ fn python_from_imports_through_dynamic_or_conditional_package_exports_are_uncert
         "match value:\n    case 1:\n        helper = 1\n",
         "match 1:\n    case helper:\n        pass\n",
         "match 1:\n    case [*helper]:\n        pass\n",
+        "if (helper := 1): pass\n",
+        "while (helper := 1):\n    break\n",
+        "(helper := 1)\n",
+        "other = [value for value in range(1) if (helper := value)]\n",
+        "if cond:\n    print(helper := 1)\n",
     ] {
         let result = analyze(initializer, "from pkg import helper\n");
 

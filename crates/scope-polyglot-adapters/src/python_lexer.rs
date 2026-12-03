@@ -11,6 +11,7 @@ pub(crate) enum Token<'a> {
     Star,
     Equals,
     PlusEquals,
+    Walrus,
     Open(u8),
     Close,
     Newline,
@@ -30,6 +31,7 @@ impl<'a> Token<'a> {
             | Self::Star
             | Self::Equals
             | Self::PlusEquals
+            | Self::Walrus
             | Self::Open(_)
             | Self::Close
             | Self::Newline
@@ -132,13 +134,14 @@ fn tokenize_into<'a>(source: &'a str, layout: Layout, tokens: &mut Vec<Token<'a>
 fn operator(bytes: &[u8]) -> (Token<'static>, usize) {
     match bytes {
         [b'+', b'=', ..] => (Token::PlusEquals, 2),
+        [b':', b'=', ..] => (Token::Walrus, 2),
         [b'=', b'=', ..] => (Token::Other, 2),
         [b'=', ..] => (Token::Equals, 1),
         [first @ (b'*' | b'/' | b'<' | b'>'), second, b'=', ..] if first == second => {
             (Token::Other, 3)
         }
         [
-            b':' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'@' | b'<' | b'>' | b'!',
+            b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'@' | b'<' | b'>' | b'!',
             b'=',
             ..,
         ] => (Token::Other, 2),
