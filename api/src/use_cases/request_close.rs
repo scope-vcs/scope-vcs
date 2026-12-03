@@ -12,7 +12,7 @@ use scope_domain::{
     },
 };
 use scope_postgres::{db::RequestStore, error::PostgresError};
-use scope_product_analytics::{ProductEvent, RequestCloseOutcome};
+use scope_product_analytics::{EventSource, ProductEvent, RequestCloseOutcome};
 
 #[tracing::instrument(skip_all, name = "use_case.request.close")]
 pub(crate) async fn close_request(
@@ -22,6 +22,7 @@ pub(crate) async fn close_request(
     user_id: &str,
     reason: Option<RequestCloseReason>,
     named_request_id: Option<String>,
+    source: EventSource,
 ) -> Result<CloseRequestMutation, ApiError> {
     let mutation = crate::use_cases::request_close::persist_close(
         &state.metadata.requests(),
@@ -45,14 +46,17 @@ pub(crate) async fn close_request(
         }
     };
     state.after_commit([
-        AfterCommit::Analytics(ProductEvent::request_closed(
-            user_id,
-            repo.incarnation().incarnation_id(),
-            &request.id,
-            request.view.clone(),
-            request_actor_role(repo.access.clone()),
-            outcome,
-        )),
+        AfterCommit::Analytics(
+            ProductEvent::request_closed(
+                user_id,
+                repo.incarnation().incarnation_id(),
+                &request.id,
+                request.view.clone(),
+                request_actor_role(repo.access.clone()),
+                outcome,
+            )
+            .with_source(source),
+        ),
         AfterCommit::request_summary(&repo.incarnation(), reason),
     ]);
     Ok(mutation)

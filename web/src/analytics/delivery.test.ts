@@ -43,33 +43,6 @@ test('offline delivery stops after the retry cap', async () => {
   assert.equal(attempts, 3)
 })
 
-test('reset drops queued events and aborts a failed request before retry', async () => {
-  const attempts: string[] = []
-  let aborted = false
-  const delivery = new BoundedDelivery({
-    fetcher: async (_url, init) => {
-      const payload = JSON.parse(init?.body as string) as { event: string }
-      attempts.push(payload.event)
-      if (payload.event === 'old') {
-        return new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener('abort', () => {
-            aborted = true
-            reject(new Error('aborted'))
-          }, { once: true })
-        })
-      }
-      return Response.json({ status: 1 })
-    },
-  })
-  delivery.enqueue({ event: 'old' })
-  delivery.enqueue({ event: 'queued-old' })
-  delivery.clear()
-  delivery.enqueue({ event: 'new' })
-  await until(() => attempts.includes('new'))
-  assert.equal(aborted, true)
-  assert.deepEqual(attempts, ['old', 'new'])
-})
-
 test('page hide offers active and queued events to sendBeacon with their original identity', async () => {
   const sent: Blob[] = []
   let aborted = false
@@ -92,20 +65,7 @@ test('page hide offers active and queued events to sendBeacon with their origina
   assert.equal(delivery.enqueue(event), false)
   delivery.resume()
   assert.equal(delivery.enqueue(event), true)
-  delivery.clear()
-})
-
-test('reset prevents active and queued identity data from reaching a later page-hide beacon', () => {
-  const sent: Blob[] = []
-  const delivery = new BoundedDelivery({
-    fetcher: async () => new Promise<Response>(() => {}),
-    beacon: (_url, payload) => { sent.push(payload); return true },
-  })
-  delivery.enqueue(event)
-  delivery.enqueue(event)
-  delivery.clear()
   delivery.flushOnPageHide()
-  assert.deepEqual(sent, [])
 })
 
 async function until(condition: () => boolean) {

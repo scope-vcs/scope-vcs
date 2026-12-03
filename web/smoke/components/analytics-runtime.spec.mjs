@@ -61,9 +61,9 @@ test('browser analytics transport uses the bounded proxy while analytics domains
   assert.equal(await page.evaluate(() => localStorage.length), 0, 'analytics must not store identities')
   const events = deliveries.flatMap(decodeCapture)
   assert.deepEqual(events.map(event => event.event).sort(), [
-    '$identify', '$identify',
     '$pageview', '$pageview', '$pageview',
-    'frontend_error', 'frontend_error',
+    'diagnostics:frontend_error', 'diagnostics:frontend_error',
+    'marketing:cta_click',
   ].sort())
   assert.ok(requests.some(url => new URL(url).pathname === '/e/e/'))
   assert.equal(requests.some(url => new URL(url).hostname.endsWith('posthog.com')), false)
@@ -75,6 +75,8 @@ test('browser analytics transport uses the bounded proxy while analytics domains
     assert.equal(delivery.headers.authorization, undefined)
   }
   for (const event of events) {
+    assert.equal(event.properties.token, 'phc_fixture_only')
+    assert.equal(event.properties.$process_person_profile, false)
     assert.equal(event.properties.environment, 'test')
     assert.equal(event.properties.release, 'fixture-release')
     assert.equal(event.properties.source, 'browser')
@@ -83,8 +85,7 @@ test('browser analytics transport uses the bounded proxy while analytics domains
     assert.equal(JSON.stringify(event).includes('private-repository'), false)
   }
   const pageViews = events.filter(event => event.event === '$pageview')
-  const identifies = events.filter(event => event.event === '$identify')
-  const diagnostics = events.filter(event => event.event === 'frontend_error')
+  const diagnostics = events.filter(event => event.event === 'diagnostics:frontend_error')
   const anonymousPageViews = pageViews.filter(
     event => !event.properties.distinct_id.startsWith('scope_usr_'),
   )
@@ -95,12 +96,6 @@ test('browser analytics transport uses the bounded proxy while analytics domains
   assert.equal(pageViews.filter(
     event => event.properties.distinct_id === 'scope_usr_two',
   ).length, 1)
-  assert.equal(identifies.filter(
-    event => event.properties.distinct_id === 'scope_usr_one',
-  ).length, 2)
-  assert.equal(identifies.filter(
-    event => event.properties.distinct_id === 'scope_usr_two',
-  ).length, 0, 'switching accounts resets, leaving no anonymous events to merge')
   assert.equal(diagnostics.find(
     event => event.properties.error_origin === 'window',
   ).properties.distinct_id, 'scope_usr_one')
@@ -115,7 +110,7 @@ test('browser analytics transport uses the bounded proxy while analytics domains
   const located = await geoip.context.newPage()
   await located.goto(origin, { waitUntil: 'domcontentloaded' })
   await located.waitForFunction(() => window.analyticsReady)
-  assert.equal(geoip.deliveries.flatMap(decodeCapture).length, 7)
+  assert.equal(geoip.deliveries.flatMap(decodeCapture).length, 6)
   for (const delivery of geoip.deliveries) {
     assert.equal(delivery.headers['x-forwarded-for'], '89.160.20.129')
     for (const event of decodeCapture(delivery)) {

@@ -66,9 +66,7 @@ impl ProductAnalytics {
             return;
         };
         event.apply_context(context);
-        if let Err(error) = self.sink.capture(event) {
-            tracing::warn!(error = %error, "product analytics capture failed");
-        }
+        self.sink.capture(event);
     }
 
     pub async fn shutdown(&self) {
@@ -162,7 +160,7 @@ impl ProductEventContext {
 }
 
 pub(super) trait ProductAnalyticsSink: Send + Sync {
-    fn capture(&self, event: ProductEvent) -> Result<(), ProductAnalyticsError>;
+    fn capture(&self, event: ProductEvent);
 
     fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(std::future::ready(()))
@@ -172,18 +170,7 @@ pub(super) trait ProductAnalyticsSink: Send + Sync {
 struct DisabledSink;
 
 impl ProductAnalyticsSink for DisabledSink {
-    fn capture(&self, _event: ProductEvent) -> Result<(), ProductAnalyticsError> {
-        Ok(())
-    }
-}
-
-#[derive(Debug)]
-pub(super) struct ProductAnalyticsError(pub(super) &'static str);
-
-impl std::fmt::Display for ProductAnalyticsError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.0)
-    }
+    fn capture(&self, _event: ProductEvent) {}
 }
 
 fn non_empty_env(name: &str) -> Option<String> {
@@ -225,9 +212,8 @@ impl RecordingProductAnalytics {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ProductAnalyticsSink for RecordingProductAnalytics {
-    fn capture(&self, event: ProductEvent) -> Result<(), ProductAnalyticsError> {
+    fn capture(&self, event: ProductEvent) {
         self.recorded().push(event);
-        Ok(())
     }
 }
 

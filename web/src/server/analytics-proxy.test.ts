@@ -5,7 +5,12 @@ import test from 'node:test'
 import { proxyAnalyticsCapture } from './analytics-proxy'
 
 const ignoreDelivery = () => {}
-const config = { environment: 'test' as const, token: 'phc_fixture', release: null }
+const config = {
+  environment: 'test' as const,
+  release: null,
+  token: 'phc_fixture',
+  upstreamUrl: 'https://eu.i.posthog.com/e/',
+}
 const payload = JSON.stringify({
   event: '$pageview', uuid: 'event-id',
   properties: { distinct_id: 'visitor', route_name: 'home' },
@@ -43,7 +48,7 @@ test('forwards a sanitized browser event without application headers or query ov
   assert.equal(response.headers.get('cache-control'), 'no-store')
   assert.equal(response.headers.get('x-internal'), null)
   assert.ok(received)
-  assert.equal(received.url, 'https://us.i.posthog.com/e/')
+  assert.equal(received.url, 'https://eu.i.posthog.com/e/')
   assert.equal(received.headers.get('authorization'), null)
   assert.equal(received.headers.get('cookie'), null)
   assert.equal(received.headers.get('referer'), null)
@@ -55,6 +60,7 @@ test('forwards a sanitized browser event without application headers or query ov
       event: '$pageview', uuid: 'event-id', properties: {
         distinct_id: 'visitor', route_name: 'home', $current_url: 'https://test.scopevcs.com/',
         $host: 'test.scopevcs.com', $pathname: '/', $geoip_disable: true,
+        $process_person_profile: false,
         token: 'phc_fixture', environment: 'test', release: null, source: 'browser',
       },
     },
@@ -80,7 +86,7 @@ test('decodes a real compressed upstream response without stale transport header
       { body: payload, method: 'POST' },
     ), config, {
       fetchUpstream: (input, init) => {
-        assert.equal(input, 'https://us.i.posthog.com/e/')
+        assert.equal(input, 'https://eu.i.posthog.com/e/')
         return fetch(stubUrl, init)
       },
       observeDelivery: ignoreDelivery,

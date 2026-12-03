@@ -38,8 +38,7 @@ Railway's retention policy. Until location analytics is activated, the web
 analytics proxy removes visitor IP addresses before forwarding to PostHog.
 
 Analytics identifiers are pseudonymous. Signed-out events use a fresh random ID
-held in page memory. Signed-in events use the internal Scope user ID, and events
-captured before sign-in within the same page can be linked to it. Approximate
+held in page memory. Signed-in events use the internal Scope user ID. Approximate
 location will follow the same association and retention as those events.
 
 ## Browser storage

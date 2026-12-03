@@ -12,24 +12,35 @@ function queryReport(key, events) {
   }).find((item) => item.key === key)
   const database = new DatabaseSync(':memory:')
   try {
+    const seconds = (timestamp) => Date.parse(`${timestamp.replace(' ', 'T')}Z`) / 1000
+    const conditional = (name, arity, step, result) => database.aggregate(name, { start: () => [], step, result, varargs: arity === undefined })
+    const pick = (level, values) => {
+      const sorted = values.toSorted((left, right) => left - right)
+      return sorted.length ? sorted[Math.ceil(level * sorted.length) - 1] : null
+    }
     database.function('now', () => '2026-10-21 12:00:00')
-    database.aggregate('quantile', {
-      start: () => [],
-      step: (values, level, value) => [...values, [level, value]],
-      result: (values) => {
-        const sorted = values.map(([, value]) => value).sort((left, right) => left - right)
-        return sorted[Math.ceil(values[0][0] * sorted.length) - 1]
-      },
-    })
+    database.function('toFloat', (value) => value === null ? null : Number(value))
+    database.function('notEmpty', (value) => value !== null && value !== '' ? 1 : 0)
+    database.function('greatest', (left, right) => Math.max(left, right))
+    database.function('dateDiff', (unit, start, end) => start === null || end === null ? null : seconds(end) - seconds(start))
+    conditional('countIf', 1, (count, condition) => condition ? [...count, 1] : count, (count) => count.length)
+    conditional('minIf', 2, (values, value, condition) => condition ? [...values, value] : values,
+      (values) => values.length ? values.reduce((left, right) => (right < left ? right : left)) : null)
+    conditional('avgIf', 2, (values, value, condition) => condition ? [...values, value] : values,
+      (values) => values.length ? values.reduce((total, value) => total + value, 0) / values.length : null)
+    conditional('quantile', 2, (values, level, value) => [...values, [level, value]],
+      (values) => values.length ? pick(values[0][0], values.map(([, value]) => value)) : null)
+    conditional('quantileIf', 3, (values, level, value, condition) => condition ? [...values, [level, value]] : values,
+      (values) => values.length ? pick(values[0][0], values.map(([, value]) => value)) : null)
     database.exec('CREATE TABLE events (event TEXT, timestamp TEXT, distinct_id TEXT, properties TEXT)')
     const insert = database.prepare('INSERT INTO events VALUES (?, ?, ?, ?)')
     for (const { event, timestamp = '2026-10-20 12:00:00', distinctId = 'anonymous', ...properties } of events) {
       insert.run(event, timestamp, distinctId, JSON.stringify({ environment: 'production', ...properties }))
     }
     const sql = report.query.source.query
-      .replace(/quantile\(([\d.]+)\)\(toFloat\(([^)]+)\)\)/g, 'quantile($1, $2)')
-      .replace(/properties\.([A-Za-z0-9_$]+)/g, (_, name) => `json_extract(properties, '$.${name}')`)
-      .replace(/now\(\) - INTERVAL (\d+) DAY/g, "datetime(now(), '-$1 days')")
+      .replace(/(quantileIf|quantile)\(([\d.]+)\)\(/g, '$1($2, ')
+      .replace(/\b(\w+\.)?properties\.([A-Za-z0-9_$]+)/g, (_, table = '', name) => `json_extract(${table}properties, '$.${name}')`)
+      .replace(/([\w.]+(?:\(\))?) ([+-]) INTERVAL (\d+) DAY/g, "datetime($1, '$2$3 days')")
     return database.prepare(sql).all().map((row) => ({ ...row }))
   } finally {
     database.close()
@@ -67,17 +78,173 @@ test('browser geography counts scoped pageviews and retains missing location cov
 
 test('run log timing reports percentiles and stored share per trigger for the last week', () => {
   const timing = (trigger, durationMs, source = 'stored', properties = {}) => ({
-    event: 'run_log_timing', trigger, duration_ms: durationMs, log_source: source, ...properties,
+    event: 'runs:log_timing', trigger, duration_ms: durationMs, log_source: source, ...properties,
   })
   assert.deepEqual(queryReport('run-log-timing', [
     ...[100, 200, 300, 400].map((duration, index) => timing('job_click', duration, index === 0 ? 'fetched' : 'stored')),
     timing('page_load', 900),
     timing('job_click', 9000, 'stored', { timestamp: '2026-10-14 11:59:59' }),
     timing('job_click', 9000, 'stored', { environment: 'test' }),
-    timing('job_click', 9000, 'stored', { event: 'web_vital' }),
+    timing('job_click', 9000, 'stored', { event: 'run_log_timing' }),
   ]), [
     { trigger: 'job_click', samples: 4, p50_ms: 200, p75_ms: 300, p95_ms: 400, stored_percent: 75 },
     { trigger: 'page_load', samples: 1, p50_ms: 900, p75_ms: 900, p95_ms: 900, stored_percent: 100 },
+  ])
+})
+
+test('activation counts a first push into a joined repository as well as initializing one', () => {
+  const journey = (user, created, steps) => [
+    { event: 'account:user_create', distinctId: user, timestamp: created },
+    ...steps.map(([event, timestamp]) => ({ event, distinctId: user, timestamp })),
+  ]
+  assert.deepEqual(queryReport('activation', [
+    ...journey('scope_usr_creator', '2026-10-01 12:00:00', [
+      ['cli:session_create', '2026-10-02 12:00:00'], ['repository:repository_initialize', '2026-10-03 12:00:00'],
+    ]),
+    ...journey('scope_usr_invitee', '2026-10-01 12:00:00', [
+      ['cli:session_create', '2026-10-02 12:00:00'], ['repository:invite_accept', '2026-10-02 13:00:00'],
+      ['repository:push_complete', '2026-10-08 12:00:00'],
+    ]),
+    ...journey('scope_usr_late', '2026-10-01 12:00:00', [
+      ['cli:session_create', '2026-10-02 12:00:00'], ['repository:push_complete', '2026-10-08 12:00:01'],
+    ]),
+    ...journey('scope_usr_unauthenticated_push', '2026-10-01 12:00:00', [
+      ['repository:push_complete', '2026-10-01 13:00:00'], ['cli:session_create', '2026-10-02 12:00:00'],
+    ]),
+    ...journey('scope_usr_recent', '2026-10-15 12:00:00', [
+      ['cli:session_create', '2026-10-15 13:00:00'], ['repository:push_complete', '2026-10-15 14:00:00'],
+    ]),
+    ...journey('scope_usr_internal', '2026-10-01 12:00:00', [
+      ['cli:session_create', '2026-10-02 12:00:00'], ['repository:push_complete', '2026-10-03 12:00:00'],
+    ]),
+  ]), [
+    { step: 1, outcome: 'Account created', users: 4 },
+    { step: 2, outcome: 'CLI authenticated', users: 4 },
+    { step: 3, outcome: 'First push completed', users: 2 },
+  ])
+})
+
+test('request completion reports percentile latencies, closes without merge, auto-merges and draft discussions', () => {
+  const event = (name, requestId, timestamp, properties = {}) => ({
+    event: name, request_id: requestId, timestamp, distinctId: 'scope_usr_author', ...properties,
+  })
+  assert.deepEqual(queryReport('request-completion', [
+    event('discussion:discussion_create', 'req_draft_discussed', '2026-10-01 10:00:00'),
+    event('request:request_submit', 'req_draft_discussed', '2026-10-01 12:00:00'),
+    event('request:request_merge', 'req_draft_discussed', '2026-10-01 13:00:00', { merge_mode: 'manual' }),
+    event('request:request_submit', 'req_auto_merged', '2026-10-02 12:00:00'),
+    event('discussion:discussion_create', 'req_auto_merged', '2026-10-02 12:30:00'),
+    event('request:request_merge', 'req_auto_merged', '2026-10-02 14:00:00', { merge_mode: 'auto_merge' }),
+    event('request:request_submit', 'req_closed', '2026-10-03 12:00:00'),
+    event('request:request_close', 'req_closed', '2026-10-03 13:00:00', { outcome: 'closed' }),
+    event('request:request_submit', 'req_reopened', '2026-10-04 12:00:00'),
+    event('request:request_close', 'req_reopened', '2026-10-04 13:00:00', { outcome: 'closed' }),
+    event('request:request_reopen', 'req_reopened', '2026-10-04 14:00:00'),
+    event('request:request_merge', 'req_reopened', '2026-10-04 15:00:00', { merge_mode: 'manual' }),
+    event('request:request_submit', 'req_open', '2026-10-05 12:00:00'),
+    event('request:request_submit', 'req_stale', '2026-09-01 12:00:00'),
+    event('request:request_merge', 'req_stale', '2026-10-05 12:00:00', { merge_mode: 'auto_merge' }),
+    event('request:request_submit', 'req_internal', '2026-10-05 12:00:00', { repository_id: 'repoi_internal' }),
+  ]), [{
+    submitted_requests: 5, discussed_requests: 2, merged_requests: 3, auto_merged_requests: 1,
+    closed_requests: 1, merge_percent: 60, close_percent: 20,
+    p50_seconds_to_discussion: 0, p50_seconds_to_merge: 7200, p90_seconds_to_merge: 10800,
+  }])
+})
+
+test('operation failures group by operation, reason and source with tail latency', () => {
+  const failure = (durationMs, properties = {}) => ({
+    event: 'operation:failure', operation: 'push', reason: 'conflict', source: 'git', duration_ms: durationMs, ...properties,
+  })
+  assert.deepEqual(queryReport('operation-failures', [
+    ...[10, 20, 30, 40].map((duration) => failure(duration)),
+    failure(5, { operation: 'login', reason: 'authentication_rejected', source: 'cli' }),
+    failure(9000, { timestamp: '2026-09-21 11:59:59' }),
+    failure(9000, { distinctId: 'scope_usr_internal' }),
+    failure(9000, { event: 'operation:success' }),
+  ]), [
+    { operation: 'push', reason: 'conflict', source: 'git', failures: 4, p95_ms: 40 },
+    { operation: 'login', reason: 'authentication_rejected', source: 'cli', failures: 1, p95_ms: 5 },
+  ])
+})
+
+test('frontend diagnostics count unified error events by route, origin, kind and release for the last week', () => {
+  const error = (properties = {}) => ({
+    event: 'diagnostics:frontend_error', route_name: 'request', error_origin: 'window', error_kind: 'TypeError', release: 'v1', ...properties,
+  })
+  assert.deepEqual(queryReport('frontend-diagnostics', [
+    error(), error(),
+    error({ route_name: 'home', error_origin: 'promise', error_kind: 'Error', release: 'v2' }),
+    error({ event: 'frontend_error' }),
+    error({ timestamp: '2026-10-14 11:59:59' }),
+  ]), [
+    { route_name: 'request', error_origin: 'window', error_kind: 'TypeError', release: 'v1', errors: 2 },
+    { route_name: 'home', error_origin: 'promise', error_kind: 'Error', release: 'v2', errors: 1 },
+  ])
+})
+
+test('web vitals report fractional percentiles per route and metric for the last week', () => {
+  const vital = (metric, value, properties = {}) => ({ event: 'diagnostics:web_vital', route_name: 'home', metric, value, ...properties })
+  assert.deepEqual(queryReport('web-vitals', [
+    ...[0.01, 0.02, 0.05, 0.25].map((value) => vital('CLS', value)),
+    vital('LCP', 1200),
+    vital('LCP', 9000, { timestamp: '2026-10-14 11:59:59' }),
+    vital('LCP', 9000, { event: 'web_vital' }),
+  ]), [
+    { route_name: 'home', metric: 'CLS', samples: 4, p50: 0.02, p75: 0.05, p95: 0.25 },
+    { route_name: 'home', metric: 'LCP', samples: 1, p50: 1200, p75: 1200, p95: 1200 },
+  ])
+})
+
+test('request channels attribute lifecycle events, ratings and stacked share to their source', () => {
+  const event = (name, source, properties = {}) => ({ event: `request:${name}`, source, ...properties })
+  assert.deepEqual(queryReport('request-quality-and-channels', [
+    event('request_start', 'cli', { is_stacked: true }),
+    event('request_submit', 'cli', { is_stacked: false }),
+    event('revision_create', 'cli', { is_stacked: true }),
+    event('request_merge', 'cli', { is_stacked: false }),
+    event('rating_create', 'cli', { score: 4 }),
+    event('rating_create', 'cli', { score: 5 }),
+    event('request_merge', 'auto_merge', { is_stacked: true }),
+    event('request_close', 'web'),
+    event('request_reopen', 'web'),
+    event('request_start', 'cli', { is_stacked: true, timestamp: '2026-09-21 11:59:59' }),
+  ]), [
+    { channel: 'auto_merge', starts: 0, submits: 0, revisions: 0, merges: 1, closes: 0, reopens: 0, ratings: 0, avg_score: null, stacked_share_percent: 100 },
+    { channel: 'cli', starts: 1, submits: 1, revisions: 1, merges: 1, closes: 0, reopens: 0, ratings: 2, avg_score: 4.5, stacked_share_percent: 50 },
+    { channel: 'web', starts: 0, submits: 0, revisions: 0, merges: 0, closes: 1, reopens: 1, ratings: 0, avg_score: null, stacked_share_percent: null },
+  ])
+})
+
+test('MCP tool usage counts calls and distinct actors with latency per tool, era and outcome', () => {
+  const call = (distinctId, durationMs, properties = {}) => ({
+    event: 'mcp:tool_call', distinctId, tool: 'request_view', protocol_era: 'modern', outcome: 'ok', duration_ms: durationMs, ...properties,
+  })
+  assert.deepEqual(queryReport('mcp-tool-usage', [
+    call('scope_usr_a', 10), call('scope_usr_a', 20), call('scope_usr_b', 30),
+    call('scope_usr_a', 50, { protocol_era: 'legacy', outcome: 'permission_denied' }),
+    call('scope_usr_c', 9000, { timestamp: '2026-09-21 11:59:59' }),
+    call('scope_usr_internal', 9000),
+  ]), [
+    { tool: 'request_view', protocol_era: 'modern', outcome: 'ok', calls: 3, unique_actors: 2, p50_ms: 20, p95_ms: 30 },
+    { tool: 'request_view', protocol_era: 'legacy', outcome: 'permission_denied', calls: 1, unique_actors: 1, p50_ms: 50, p95_ms: 50 },
+  ])
+})
+
+test('marketing routes relate install calls to action to pageviews on the same route', () => {
+  const pageview = (routeName, properties = {}) => ({ event: '$pageview', route_name: routeName, ...properties })
+  const click = (action, platform, properties = {}) => ({ event: 'marketing:cta_click', route_name: 'home', action, platform, ...properties })
+  assert.deepEqual(queryReport('marketing-and-routes', [
+    ...Array.from({ length: 4 }, () => pageview('home')),
+    pageview('docs'),
+    click('scroll_install', 'posix'),
+    click('copy_install_command', 'posix'),
+    click('copy_install_command', 'windows'),
+    click('copy_install_command', 'posix', { timestamp: '2026-09-21 11:59:59' }),
+    click('copy_install_command', 'posix', { event: 'cta_click' }),
+  ]), [
+    { route_name: 'home', pageviews: 4, install_scrolls: 1, posix_install_copies: 1, windows_install_copies: 1, install_copy_percent: 50 },
+    { route_name: 'docs', pageviews: 1, install_scrolls: 0, posix_install_copies: 0, windows_install_copies: 0, install_copy_percent: 0 },
   ])
 })
 
@@ -158,6 +325,7 @@ test('API transport refuses foreign pagination and reports upstream failure with
 test('cohort exclusions reject SQL fragments and apply to every query before aggregation', () => {
   assert.throws(() => buildProductReports({ excludedUserIds: ["scope_usr_x' OR 1=1"] }), /Invalid/)
   const reports = buildProductReports({ excludedUserIds: ['scope_usr_internal'], excludedRepositoryIds: ['repoi_internal'] })
+  assert.equal(new Set(reports.map((item) => item.key)).size, reports.length)
   for (const item of reports) {
     assert.match(item.query.source.query, /properties.environment = 'production'/)
     assert.match(item.query.source.query, /distinct_id NOT IN \('scope_usr_internal'\)/)

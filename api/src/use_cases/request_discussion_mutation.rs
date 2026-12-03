@@ -23,7 +23,7 @@ use scope_domain::{
 use scope_postgres::db::{
     RequestDiscussionActors, RequestDiscussionReadModel, RequestDiscussionReplyReadModel,
 };
-use scope_product_analytics::ProductEvent;
+use scope_product_analytics::{EventSource, ProductEvent};
 
 mod anchor;
 mod commands;
@@ -45,6 +45,7 @@ pub(crate) struct CreateDiscussionCommand {
     pub(crate) client_discussion_id: String,
     pub(crate) body_markdown: String,
     pub(crate) anchor: Option<DiscussionAnchorInput>,
+    pub(crate) source: EventSource,
 }
 
 pub(crate) struct CreateReplyCommand {
@@ -57,6 +58,7 @@ pub(crate) struct CreateReplyCommand {
     pub(crate) body_markdown: String,
     pub(crate) reply_to_reply_id: Option<String>,
     pub(crate) wait_after_reply: bool,
+    pub(crate) source: EventSource,
 }
 
 pub(crate) struct TransitionDiscussionCommand {
@@ -66,6 +68,7 @@ pub(crate) struct TransitionDiscussionCommand {
     pub(crate) discussion_id: String,
     pub(crate) actor_user_id: String,
     pub(crate) transition: DiscussionTransition,
+    pub(crate) source: EventSource,
 }
 
 pub(crate) struct MarkDiscussionReadCommand {
@@ -132,15 +135,18 @@ pub(crate) async fn create_discussion(
     )
     .await?;
     if mutation.created {
-        state.after_commit([AfterCommit::Analytics(ProductEvent::discussion_created(
-            &command.actor_user_id,
-            context.repo.incarnation().incarnation_id(),
-            &context.request.id,
-            &mutation.discussion.id,
-            context.request.view.clone(),
-            request_actor_role(context.repo.access.clone()),
-            mutation.discussion.anchor.is_some(),
-        ))]);
+        state.after_commit([AfterCommit::Analytics(
+            ProductEvent::discussion_created(
+                &command.actor_user_id,
+                context.repo.incarnation().incarnation_id(),
+                &context.request.id,
+                &mutation.discussion.id,
+                context.request.view.clone(),
+                request_actor_role(context.repo.access.clone()),
+                mutation.discussion.anchor.is_some(),
+            )
+            .with_source(command.source),
+        )]);
     }
     let discussion_id = mutation.discussion.id.clone();
     let through_position = mutation.discussion.last_activity_position;
@@ -175,7 +181,14 @@ pub(crate) async fn create_reply(
         },
     )
     .await?;
-    reply_mutation_result(state, &context, &command.actor_user_id, mutation).await
+    reply_mutation_result(
+        state,
+        &context,
+        &command.actor_user_id,
+        command.source,
+        mutation,
+    )
+    .await
 }
 
 pub(crate) async fn transition_discussion(
@@ -207,14 +220,17 @@ pub(crate) async fn transition_discussion(
     )
     .await?;
     if matches!(command.transition, DiscussionTransition::Resolve) {
-        state.after_commit([AfterCommit::Analytics(ProductEvent::discussion_resolved(
-            &command.actor_user_id,
-            context.repo.incarnation().incarnation_id(),
-            &context.request.id,
-            &command.discussion_id,
-            context.request.view.clone(),
-            request_actor_role(context.repo.access.clone()),
-        ))]);
+        state.after_commit([AfterCommit::Analytics(
+            ProductEvent::discussion_resolved(
+                &command.actor_user_id,
+                context.repo.incarnation().incarnation_id(),
+                &context.request.id,
+                &command.discussion_id,
+                context.request.view.clone(),
+                request_actor_role(context.repo.access.clone()),
+            )
+            .with_source(command.source),
+        )]);
     }
     let through_position = discussion.last_activity_position;
     publish_timeline_change(
@@ -262,7 +278,14 @@ pub(crate) async fn reopen_and_reply(
         },
     )
     .await?;
-    reply_mutation_result(state, &context, &command.actor_user_id, mutation).await
+    reply_mutation_result(
+        state,
+        &context,
+        &command.actor_user_id,
+        command.source,
+        mutation,
+    )
+    .await
 }
 
 pub(crate) async fn mark_read(
@@ -362,6 +385,7 @@ async fn reply_mutation_result(
     state: &AppState,
     context: &MutationContext,
     actor_user_id: &str,
+    source: EventSource,
     mutation: CreateRequestDiscussionReplyMutation,
 ) -> Result<ReplyMutationResult, ApiError> {
     let discussion_id = mutation.discussion.id;
@@ -375,7 +399,8 @@ async fn reply_mutation_result(
                 &discussion_id,
                 context.request.view.clone(),
                 request_actor_role(context.repo.access.clone()),
-            ),
+            )
+            .with_source(source),
         )]);
     }
     publish_timeline_change(state, context, discussion_id.clone(), reply.position);

@@ -1,3 +1,4 @@
+import { captureMarketingCtaClick } from '@/analytics/diagnostics'
 import type { CliInstallCommands, CliPlatform } from '@/api/types'
 import { CopyableCodeBlock } from '@/components/copyable-code-block'
 import { cn } from '@/lib/utils'
@@ -48,6 +49,7 @@ export function CliInstallCommand({
         className={codeBlockClassName}
         copyLabel={`Copy ${option.copyName} install command`}
         key={platform}
+        onCopy={() => captureMarketingCtaClick({ action: 'copy_install_command', platform })}
         value={commands[platform]}
       />
     </div>

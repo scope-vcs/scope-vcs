@@ -1,7 +1,7 @@
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
     auth::{
-        scope::{optional_scope_user, require_scope_user},
+        scope::{caller_event_source, optional_scope_user, require_scope_user},
         tokens::{generate_repository_invite_token, random_token, token_hash},
     },
     error::ApiError,
@@ -12,7 +12,7 @@ use crate::{
     state::AppState,
     use_cases::repository_collaboration::{
         accept_repository_invite as accept_invite, map_committed_mutation,
-        publish_committed_mutation,
+        publish_committed_mutation, record_invite_created,
     },
 };
 use axum::{
@@ -26,6 +26,7 @@ use scope_domain::{
     repository::access::RepositoryAccess,
     requests::{Request, RequestViewer, request_policy},
 };
+use scope_product_analytics::InviteKind;
 
 pub(crate) async fn list_repository_collaboration(
     State(state): State<AppState>,
@@ -52,6 +53,7 @@ pub(crate) async fn create_repository_invite(
     Json(input): Json<CreateRepositoryInviteRequest>,
 ) -> Result<Json<RepositoryInviteResponse>, ApiError> {
     let user = require_owner(&state, &headers, &owner, &repo_name).await?;
+    let actor_user_id = user.id.clone();
     let now = unix_now()?;
     let mutation = state
         .metadata
@@ -67,6 +69,13 @@ pub(crate) async fn create_repository_invite(
             now_unix: now,
         })
         .await?;
+    record_invite_created(
+        &state,
+        &mutation,
+        &actor_user_id,
+        InviteKind::Email,
+        caller_event_source(&headers),
+    );
     let response = publish_committed_mutation(
         &state,
         map_committed_mutation(mutation, |(invite, email)| {
@@ -118,6 +127,7 @@ pub(crate) async fn create_repository_invite_link(
     Path((owner, repo_name, invite_id)): Path<(String, String, String)>,
 ) -> Result<Json<RepositoryInviteLinkResponse>, ApiError> {
     let user = require_owner(&state, &headers, &owner, &repo_name).await?;
+    let actor_user_id = user.id.clone();
     let (secret, link_hash) = generate_repository_invite_token()?;
     let invite_url = repository_invite_url(&secret)?;
     let mutation = state
@@ -132,6 +142,13 @@ pub(crate) async fn create_repository_invite_link(
             now_unix: unix_now()?,
         })
         .await?;
+    record_invite_created(
+        &state,
+        &mutation,
+        &actor_user_id,
+        InviteKind::Link,
+        caller_event_source(&headers),
+    );
     let response = publish_committed_mutation(
         &state,
         map_committed_mutation(mutation, |_| RepositoryInviteLinkResponse { invite_url }),
@@ -258,7 +275,14 @@ pub(crate) async fn accept_repository_invite(
     let user = require_scope_user(&state, &headers).await?;
     let now = unix_now()?;
     let token_hash = token_hash(&token);
-    let (repo, outcome) = accept_invite(&state, &token_hash, user.clone(), now).await?;
+    let (repo, outcome) = accept_invite(
+        &state,
+        &token_hash,
+        user.clone(),
+        now,
+        caller_event_source(&headers),
+    )
+    .await?;
     let member = match outcome {
         AcceptRepositoryInviteOutcome::Accepted(member) => {
             state.after_commit([AfterCommit::repo_change(

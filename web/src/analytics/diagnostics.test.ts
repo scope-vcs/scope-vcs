@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import {
+  captureMarketingCtaClick,
   captureRunLogTiming,
   classifyFrontendError,
   reportFrontendError,
@@ -33,7 +34,7 @@ test('buffered frontend errors and run log timings retain occurrence context thr
   replacement.flushPending()
 
   assert.deepEqual(captures, [{
-    event: 'frontend_error',
+    event: 'diagnostics:frontend_error',
     properties: {
       error_kind: 'unknown_error',
       error_origin: 'hydration',
@@ -42,7 +43,7 @@ test('buffered frontend errors and run log timings retain occurrence context thr
     },
     timestamp: '2026-10-08T18:00:00.000Z',
   }, {
-    event: 'frontend_error',
+    event: 'diagnostics:frontend_error',
     properties: {
       error_kind: 'type_error',
       error_origin: 'route',
@@ -51,7 +52,7 @@ test('buffered frontend errors and run log timings retain occurrence context thr
     },
     timestamp: '2026-10-08T18:00:00.000Z',
   }, {
-    event: 'run_log_timing',
+    event: 'runs:log_timing',
     properties: {
       duration_ms: 640,
       log_bytes: 12,
@@ -96,6 +97,26 @@ test('browser diagnostics have one reporting owner across installations and disp
   installations.push(replacement)
   rejection()
   assert.equal(captures.length, 3)
+})
+
+test('marketing CTA clicks carry the current route and are dropped without one', (t) => {
+  const { installations } = diagnosticBrowser(t)
+  const captures: Array<{ event: string; properties: Record<string, number | string | null> }> = []
+  const installed = installBrowserDiagnostics({
+    capture: (event, properties) => { captures.push({ event, properties }); return true },
+    release: 'web-original',
+    routeName: null,
+  })
+  installations.push(installed)
+
+  captureMarketingCtaClick({ action: 'scroll_install', platform: 'posix' })
+  installed.setRoute('home')
+  captureMarketingCtaClick({ action: 'copy_install_command', platform: 'windows' })
+
+  assert.deepEqual(captures, [{
+    event: 'marketing:cta_click',
+    properties: { action: 'copy_install_command', platform: 'windows', route_name: 'home' },
+  }])
 })
 
 test('frontend errors are reduced to a fixed classification', () => {
@@ -146,15 +167,15 @@ test('web vitals keep the initial document route and wait for safe identity', ()
 
   assert.deepEqual(captures, [
     {
-      event: 'web_vital',
+      event: 'diagnostics:web_vital',
       properties: { metric: 'LCP', route_name: 'request_changes', value: 510 },
     },
     {
-      event: 'web_vital',
+      event: 'diagnostics:web_vital',
       properties: { metric: 'CLS', route_name: 'request_changes', value: 0.03 },
     },
     {
-      event: 'web_vital',
+      event: 'diagnostics:web_vital',
       properties: { metric: 'INP', route_name: 'request_changes', value: 60 },
     },
   ])

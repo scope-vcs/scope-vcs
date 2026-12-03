@@ -1,7 +1,6 @@
 export type AnalyticsEnvironment = 'production' | 'test'
 
 export type AnalyticsRuntimeConfig = {
-  token: string
   environment: AnalyticsEnvironment
   release: string | null
 }
@@ -10,17 +9,15 @@ export function parseAnalyticsRuntimeConfig(value: unknown): AnalyticsRuntimeCon
   if (value === null) return null
   if (!isRecord(value)) return null
 
-  const { environment, release, token } = value
+  const { environment, release } = value
   if (
     (environment !== 'production' && environment !== 'test') ||
-    typeof token !== 'string' ||
-    token.length === 0 ||
     (release !== null && typeof release !== 'string')
   ) {
     return null
   }
 
-  return { environment, release, token }
+  return { environment, release }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

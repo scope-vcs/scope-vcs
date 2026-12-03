@@ -1,5 +1,8 @@
 use crate::{
-    auth::{scope::require_scope_user, viewer::Viewer},
+    auth::{
+        scope::{caller_event_source, require_scope_user},
+        viewer::Viewer,
+    },
     error::ApiError,
     http::{requests::*, responses::*},
     state::AppState,
@@ -32,6 +35,8 @@ use scope_domain::requests::{
 use serde::Deserialize;
 
 mod authors;
+mod cursor;
+use cursor::{encode_discussion_cursor, parse_discussion_cursor};
 
 const DEFAULT_DISCUSSION_LIMIT: usize = 25;
 const MAX_DISCUSSION_LIMIT: usize = 100;
@@ -181,6 +186,7 @@ pub(crate) async fn create_discussion(
                 path: anchor.path,
                 lines: anchor.lines,
             }),
+            source: caller_event_source(&headers),
         },
     )
     .await?;
@@ -265,6 +271,7 @@ pub(crate) async fn create_reply(
             body_markdown: input.body_markdown,
             reply_to_reply_id: input.reply_to_reply_id,
             wait_after_reply: input.wait_after_reply,
+            source: caller_event_source(&headers),
         },
     )
     .await?;
@@ -324,6 +331,7 @@ pub(crate) async fn reopen_and_reply(
             body_markdown: input.body_markdown,
             reply_to_reply_id: input.reply_to_reply_id,
             wait_after_reply: input.wait_after_reply,
+            source: caller_event_source(&headers),
         },
     )
     .await?;
@@ -481,6 +489,7 @@ async fn transition_discussion(
             discussion_id,
             actor_user_id: user.id,
             transition,
+            source: caller_event_source(&headers),
         },
     )
     .await?;
@@ -657,37 +666,4 @@ fn reply_response(
         reply_to,
         created_at_unix: reply.created_at_unix,
     })
-}
-
-#[derive(Debug)]
-struct DiscussionCursor {
-    snapshot_version: u64,
-    position: u64,
-    id: String,
-}
-
-fn parse_discussion_cursor(value: &str) -> Result<DiscussionCursor, ApiError> {
-    let mut parts = value.splitn(3, ':');
-    let snapshot_version = parts
-        .next()
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| ApiError::bad_request("invalid discussion cursor"))?;
-    let position = parts
-        .next()
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| ApiError::bad_request("invalid discussion cursor"))?;
-    let id = parts
-        .next()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| ApiError::bad_request("invalid discussion cursor"))?
-        .to_string();
-    Ok(DiscussionCursor {
-        snapshot_version,
-        position,
-        id,
-    })
-}
-
-fn encode_discussion_cursor(snapshot_version: u64, position: u64, id: &str) -> String {
-    format!("{snapshot_version}:{position}:{id}")
 }

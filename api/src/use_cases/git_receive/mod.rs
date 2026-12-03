@@ -233,8 +233,8 @@ pub(crate) async fn complete(
         actor_user_id: &actor_user_id,
         operation: scope_product_analytics::ProductOperation::Push,
         source: scope_product_analytics::EventSource::Git,
-        repository_id: Some(&repository_id),
-        request_id: None,
+        repository_id: crate::operation_analytics::ObservedId::known(&repository_id),
+        request_id: crate::operation_analytics::ObservedId::default(),
     }
     .run(
         state,

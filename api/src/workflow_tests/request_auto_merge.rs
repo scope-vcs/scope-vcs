@@ -403,11 +403,13 @@ mod reconciliation;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn successful_reconciliation_merges_the_authorized_head_once() {
-    let (state, _source, _remote, request_id, request_head, _server) = pushed_request(
+    let (mut state, _source, _remote, request_id, request_head, _server) = pushed_request(
         "request-auto-merge-native",
         ViewId::parse("private").unwrap(),
     )
     .await;
+    let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
+    state.product_analytics = analytics;
     let app = router(state.clone());
     let (ready, scheduled) = current_authorization(app.clone(), &request_id, &request_head).await;
     assert_eq!(ready["head_oid"], request_head);
@@ -442,6 +444,24 @@ async fn successful_reconciliation_merges_the_authorized_head_once() {
             .commits
             .len(),
         commit_count_before + 1
+    );
+    let names = recording.event_names();
+    let authorized = names
+        .iter()
+        .position(|name| *name == "request:auto_merge_authorize")
+        .unwrap();
+    let merged = names
+        .iter()
+        .position(|name| *name == "request:request_merge")
+        .unwrap();
+    assert_eq!(recording.property(authorized, "source"), Some("web".into()));
+    assert_eq!(
+        recording.property(merged, "merge_mode"),
+        Some("auto_merge".into())
+    );
+    assert_eq!(
+        recording.property(merged, "source"),
+        Some("auto_merge".into())
     );
 
     assert_eq!(reconcile(&state, unix_now()).await, 0);

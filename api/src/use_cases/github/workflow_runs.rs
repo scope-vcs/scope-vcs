@@ -1,7 +1,11 @@
 use crate::after_commit::AfterCommit;
 use crate::{error::ApiError, state::AppState};
-use scope_domain::{github::connection::GitHubConnection, requests::github_retry_at};
+use scope_domain::{
+    github::{connection::GitHubConnection, workflow_runs::GitHubWorkflowRun},
+    requests::{GitHubCheckConclusion, github_retry_at},
+};
 use scope_postgres::db::GitHubWorkflowRunReadJob;
+use scope_product_analytics::ProductEvent;
 
 const READ_BATCH_SIZE: u64 = 20;
 const READ_LEASE_SECS: u64 = 5 * 60;
@@ -119,11 +123,24 @@ async fn read_workflow_run(
 async fn save_runs(
     state: &AppState,
     connection: &GitHubConnection,
-    runs: &[scope_domain::github::workflow_runs::GitHubWorkflowRun],
+    runs: &[GitHubWorkflowRun],
     now_unix: u64,
 ) -> Result<(), ApiError> {
     let repositories = state.metadata.repositories();
+    let mut completed = Vec::new();
     for run in runs {
+        let previous = if run.is_completed() {
+            repositories
+                .github_workflow_run(
+                    &connection.repository_id,
+                    connection.github_repository_id,
+                    run.github_run_id,
+                )
+                .await?
+                .map(|detail| detail.read.run)
+        } else {
+            None
+        };
         repositories
             .save_github_workflow_run(
                 &connection.repository_id,
@@ -132,11 +149,60 @@ async fn save_runs(
                 now_unix,
             )
             .await?;
+        if newly_completed(previous.as_ref(), run, now_unix) {
+            completed.push(run.conclusion);
+        }
     }
     if runs.is_empty() {
         return Ok(());
     }
-    publish(state, connection).await
+    if let Some(incarnation) = state
+        .repository_incarnation(&connection.repository_id)
+        .await?
+    {
+        state.after_commit(
+            completed
+                .into_iter()
+                .map(|conclusion| {
+                    AfterCommit::Analytics(ProductEvent::github_workflow_run_completed(
+                        incarnation.incarnation_id(),
+                        conclusion_name(conclusion),
+                    ))
+                })
+                .chain(std::iter::once(AfterCommit::github_workflow_runs(
+                    &incarnation,
+                ))),
+        );
+    }
+    Ok(())
+}
+
+fn newly_completed(
+    previous: Option<&GitHubWorkflowRun>,
+    run: &GitHubWorkflowRun,
+    now_unix: u64,
+) -> bool {
+    run.is_completed()
+        && !run.retention_over(now_unix)
+        && previous.is_none_or(|previous| {
+            previous.progress() < run.progress()
+                && !(previous.is_completed() && previous.run_attempt == run.run_attempt)
+        })
+}
+
+fn conclusion_name(conclusion: Option<GitHubCheckConclusion>) -> &'static str {
+    match conclusion {
+        None => "unknown",
+        Some(GitHubCheckConclusion::Success) => "success",
+        Some(GitHubCheckConclusion::Neutral) => "neutral",
+        Some(GitHubCheckConclusion::Skipped) => "skipped",
+        Some(GitHubCheckConclusion::Failure) => "failure",
+        Some(GitHubCheckConclusion::Cancelled) => "cancelled",
+        Some(GitHubCheckConclusion::TimedOut) => "timed_out",
+        Some(GitHubCheckConclusion::ActionRequired) => "action_required",
+        Some(GitHubCheckConclusion::Stale) => "stale",
+        Some(GitHubCheckConclusion::StartupFailure) => "startup_failure",
+    }
 }
 
 pub(crate) async fn publish(

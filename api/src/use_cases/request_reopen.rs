@@ -29,7 +29,7 @@ use scope_postgres::{
     db::{RequestStackChildFacts, RequestStore},
     error::PostgresError,
 };
-use scope_product_analytics::ProductEvent;
+use scope_product_analytics::{EventSource, ProductEvent};
 use std::path::Path;
 
 #[tracing::instrument(skip_all, name = "use_case.request.reopen")]
@@ -38,6 +38,7 @@ pub(crate) async fn reopen_request(
     repo: &RepositoryAccessContext,
     request: &Request,
     user_id: &str,
+    source: EventSource,
 ) -> Result<RequestTimelineMutation, ApiError> {
     ensure_request_reopen_allowed(request, user_id, repo.access.is_maintainer())?;
     let git = head_git_facts(state, &repo.incarnation(), request).await?;
@@ -53,13 +54,16 @@ pub(crate) async fn reopen_request(
     )
     .await?;
     state.after_commit([
-        AfterCommit::Analytics(ProductEvent::request_reopened(
-            user_id,
-            repo.incarnation().incarnation_id(),
-            &request.id,
-            request.view.clone(),
-            request_actor_role(repo.access.clone()),
-        )),
+        AfterCommit::Analytics(
+            ProductEvent::request_reopened(
+                user_id,
+                repo.incarnation().incarnation_id(),
+                &request.id,
+                request.view.clone(),
+                request_actor_role(repo.access.clone()),
+            )
+            .with_source(source),
+        ),
         AfterCommit::request_summary(&repo.incarnation(), RepoChangeReason::RequestReopened),
     ]);
     crate::use_cases::request_checks::best_effort_evaluate_saved_head(

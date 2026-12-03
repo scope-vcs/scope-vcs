@@ -8,9 +8,8 @@ export class AnalyticsClient {
   private readonly disabled: boolean
   private distinctId: string = crypto.randomUUID()
   private properties: Properties = {}
-  private anonymousEventQueued = false
 
-  constructor(private readonly token: string, origin: string) {
+  constructor(origin: string) {
     this.disabled = (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true
       || navigator.doNotTrack === '1'
       || navigator.doNotTrack === 'yes'
@@ -35,19 +34,14 @@ export class AnalyticsClient {
   }
 
   identify(scopeUserId: string) {
-    if (this.disabled || scopeUserId === this.distinctId) return
-    const previousId = this.distinctId
+    if (this.disabled) return
     this.distinctId = scopeUserId
     this.properties.$user_id = scopeUserId
-    if (this.anonymousEventQueued) this.capture('$identify', { $anon_distinct_id: previousId })
-    this.anonymousEventQueued = false
   }
 
   reset() {
-    this.delivery.clear()
     this.distinctId = crypto.randomUUID()
     this.properties = {}
-    this.anonymousEventQueued = false
   }
 
   capture(event: string, properties: Properties = {}, occurredAt?: string) {
@@ -58,14 +52,11 @@ export class AnalyticsClient {
         ...this.properties,
         ...properties,
         distinct_id: this.distinctId,
-        token: this.token,
-        $process_person_profile: Boolean(this.properties.$user_id),
+        $process_person_profile: false,
       },
       uuid: crypto.randomUUID(),
       timestamp: occurredAt ?? new Date().toISOString(),
     })
-    if (capture && this.delivery.enqueue(capture) && !this.properties.$user_id) {
-      this.anonymousEventQueued = true
-    }
+    if (capture) this.delivery.enqueue(capture)
   }
 }

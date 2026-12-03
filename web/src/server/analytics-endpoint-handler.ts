@@ -1,6 +1,6 @@
 import type { AnalyticsProxyOptions } from './analytics-proxy'
 import { proxyAnalyticsCapture } from './analytics-proxy'
-import { getAnalyticsRuntimeConfig } from './analytics-runtime-config'
+import { getAnalyticsServerConfig, publicAnalyticsConfig } from './analytics-runtime-config'
 
 export async function analyticsEndpointResponse(
   request: Request,
@@ -9,10 +9,10 @@ export async function analyticsEndpointResponse(
   const url = new URL(request.url)
   if (url.pathname !== '/e' && !url.pathname.startsWith('/e/')) return null
 
-  const config = getAnalyticsRuntimeConfig(url, options.runtime)
+  const config = getAnalyticsServerConfig(url, options.runtime)
   if (url.pathname === '/e/config') {
     if (request.method !== 'GET') return methodNotAllowed('GET')
-    return Response.json(config, {
+    return Response.json(publicAnalyticsConfig(config), {
       headers: { 'cache-control': 'no-store' },
     })
   }

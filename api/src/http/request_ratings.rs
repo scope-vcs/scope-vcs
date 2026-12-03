@@ -2,7 +2,10 @@ use super::requests::{actor_request, repo_metadata_and_access, visible_request};
 use super::responses::request_actor_summary_response;
 use crate::after_commit::AfterCommit;
 use crate::{
-    auth::viewer::Viewer, error::ApiError, persistence::unix_now, repo_events::RepoChangeReason,
+    auth::{scope::caller_event_source, viewer::Viewer},
+    error::ApiError,
+    persistence::unix_now,
+    repo_events::RepoChangeReason,
     state::AppState,
 };
 use axum::{
@@ -53,13 +56,16 @@ pub(crate) async fn create_request_rating(
         })
         .await?;
     state.after_commit([
-        AfterCommit::Analytics(ProductEvent::request_rated(
-            &user.id,
-            &repo.record.incarnation_id,
-            &request.id,
-            request.view,
-            rating.score,
-        )),
+        AfterCommit::Analytics(
+            ProductEvent::request_rated(
+                &user.id,
+                &repo.record.incarnation_id,
+                &request.id,
+                request.view,
+                rating.score,
+            )
+            .with_source(caller_event_source(&headers)),
+        ),
         AfterCommit::request_summary(&repo.incarnation(), RepoChangeReason::RequestRated),
     ]);
     let users = state

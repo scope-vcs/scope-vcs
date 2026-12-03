@@ -130,19 +130,28 @@ async fn acceptance_grants_member_access_and_can_be_repeated_safely() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["repo"]["access"]["actor"], "Member");
     let accepted_events = [
+        "repository:invite_create",
+        "repository:invite_create",
         "account:user_create",
         "account:user_create",
         "repository:invite_accept",
     ];
     assert_eq!(recording.event_names(), accepted_events);
+    assert_eq!(recording.property(0, "invite_kind"), Some("email".into()));
+    assert_eq!(recording.property(1, "invite_kind"), Some("link".into()));
     assert_eq!(
-        recording.property(2, "repository_id"),
+        recording.property(1, "repository_id"),
         Some(serde_json::Value::String("repoi_workflow_test".into()))
     );
     assert_eq!(
-        recording.property(2, "actor_role"),
+        recording.property(4, "repository_id"),
+        Some(serde_json::Value::String("repoi_workflow_test".into()))
+    );
+    assert_eq!(
+        recording.property(4, "actor_role"),
         Some(serde_json::Value::String("member".into()))
     );
+    assert_eq!(recording.property(4, "source"), Some("web".into()));
 
     let (status, repeated) = accept(&state, &token, &invitee_header()).await;
     assert_eq!(status, StatusCode::OK);

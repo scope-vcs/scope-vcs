@@ -20,7 +20,7 @@ export async function loadAnalyticsBootstrap(signal: AbortSignal) {
   const config = await fetchAnalyticsRuntimeConfig(signal)
   if (!config) return { client: null, eventContext: null }
 
-  const client = new AnalyticsClient(config.token, window.location.origin)
+  const client = new AnalyticsClient(window.location.origin)
   const eventContext = analyticsEventContext(config)
   registerAnalyticsEventContext(client, eventContext)
   return { client, eventContext }

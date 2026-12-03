@@ -1,5 +1,5 @@
 use crate::{
-    auth::scope::{optional_scope_user, require_clerk_scope_user},
+    auth::scope::{caller_event_source, optional_scope_user, require_clerk_scope_user},
     error::ApiError,
     http::responses::{HealthResponse, ReadinessCheckResponse, ReadinessResponse, user_response},
     state::AppState,
@@ -69,6 +69,11 @@ pub(crate) async fn delete_account(
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     let user = require_clerk_scope_user(&state, &headers).await?;
-    crate::use_cases::account_deletion::delete_account(&state, &user).await?;
+    crate::use_cases::account_deletion::delete_account(
+        &state,
+        &user,
+        caller_event_source(&headers),
+    )
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
