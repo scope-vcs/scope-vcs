@@ -12,7 +12,7 @@ use std::{fs, path::Path};
 const MAX_ROOT_SOURCE_BYTES: u64 = 1024 * 1024;
 const PACKAGE_MANIFEST: &str = "package.json";
 const PACKAGE_ENTRY_FIELDS: &[&str] = &["main", "module", "browser"];
-const SCRIPT_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "ts", "tsx"];
+const SCRIPT_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
 const RESOLVE_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 const TOKEN_SEPARATORS: &[char] = &[
     ';', '&', '|', '(', ')', '"', '\'', '`', '=', ',', '[', ']', '{', '}', '<', '>',

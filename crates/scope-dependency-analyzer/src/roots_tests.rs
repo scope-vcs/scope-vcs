@@ -107,6 +107,32 @@ fn package_fields_scripts_workflows_conventions_and_config_become_roots() {
 }
 
 #[test]
+fn scripts_naming_module_and_jsx_extensions_become_roots() {
+    let snapshot = tempfile::tempdir().unwrap();
+    let root = snapshot.path();
+    write(
+        root,
+        "package.json",
+        r#"{"scripts": {"check": "tsx tools/check.mts && node tools/legacy.cts && node tools/view.jsx"}}"#,
+    );
+    for path in ["tools/check.mts", "tools/legacy.cts", "tools/view.jsx"] {
+        write(root, path, "export {};\n");
+    }
+
+    let roots = discover_js_ts_roots(root, None, None);
+
+    use DependencyRootKind::Script;
+    assert_eq!(
+        found(&roots),
+        [
+            ("tools/check.mts", Script, "package.json#scripts.check"),
+            ("tools/legacy.cts", Script, "package.json#scripts.check"),
+            ("tools/view.jsx", Script, "package.json#scripts.check"),
+        ]
+    );
+}
+
+#[test]
 fn unmaterialized_manifests_are_never_read_and_symlinked_snapshots_yield_no_roots() {
     let snapshot = tempfile::tempdir().unwrap();
     let root = snapshot.path();

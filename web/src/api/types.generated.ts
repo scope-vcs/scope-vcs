@@ -66,7 +66,7 @@ export type RepositoryFileReachabilityStatus = "Reachable" | "NoKnownReferences"
 
 export type RepositoryDependencyRootResponse = { path: string, kind: RepositoryDependencyRootKind, source: string, };
 
-export type RepositoryFileReachabilityEntryResponse = { path: string, status: RepositoryFileReachabilityStatus, witness_path: Array<string>, root: RepositoryDependencyRootResponse | null, reasons: Array<string>, excluded_generated_or_vendored: boolean, };
+export type RepositoryFileReachabilityEntryResponse = { path: string, status: RepositoryFileReachabilityStatus, witness_path: Array<string>, witness_omitted_count: number, root: RepositoryDependencyRootResponse | null, reasons: Array<string>, excluded_generated_or_vendored: boolean, };
 
 export type RepositoryDependencyReachabilityDetailResponse = { commit_oid: string, profile: RepositoryReachabilityProfile, roots: Array<RepositoryDependencyRootResponse>, entries: Array<RepositoryFileReachabilityEntryResponse>, reachable_count: number, no_known_references_count: number, unknown_count: number, };
 

@@ -358,6 +358,27 @@ fn witness_paths_stay_bounded_on_deep_import_chains() {
         ]
     );
     assert_eq!(
+        reachability
+            .entry("src/f005.ts")
+            .unwrap()
+            .witness_omitted_count,
+        0
+    );
+    assert_eq!(
+        reachability
+            .entry("src/f006.ts")
+            .unwrap()
+            .witness_omitted_count,
+        1
+    );
+    assert_eq!(
+        reachability
+            .entry("src/f499.ts")
+            .unwrap()
+            .witness_omitted_count,
+        494
+    );
+    assert_eq!(
         reachability.entry("src/f499.ts").unwrap().witness_path,
         [
             "src/f000.ts",

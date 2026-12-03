@@ -125,6 +125,7 @@ function reachabilityEntry(entry: Partial<RepositoryFileReachabilityEntryRespons
     reasons: [],
     root: null,
     status: 'NoKnownReferences',
+    witness_omitted_count: 0,
     witness_path: [],
     ...entry,
   }
@@ -180,13 +181,22 @@ test('a reachable file names its root and a clickable witness path', () => {
 })
 
 test('long witness paths keep the root and the last two hops', () => {
-  assert.deepEqual(conciseWitness(['a', 'b', 'c', 'd', 'e', 'f']), [
+  assert.deepEqual(conciseWitness(['a', 'b', 'c', 'd', 'e', 'f'], 0), [
     { kind: 'file', path: 'a' },
     { count: 3, kind: 'elided' },
     { kind: 'file', path: 'e' },
     { kind: 'file', path: 'f' },
   ])
-  assert.equal(conciseWitness(['a', 'b', 'c', 'd']).length, 4)
+  assert.equal(conciseWitness(['a', 'b', 'c', 'd'], 0).length, 4)
+})
+
+test('a truncated witness counts every hop the server omitted', () => {
+  assert.deepEqual(conciseWitness(['a', 'v', 'w', 'x', 'y', 'z'], 94), [
+    { kind: 'file', path: 'a' },
+    { count: 97, kind: 'elided' },
+    { kind: 'file', path: 'y' },
+    { kind: 'file', path: 'z' },
+  ])
 })
 
 test('unreferenced and unknown files use neutral wording and list gap reasons', () => {

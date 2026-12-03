@@ -49,7 +49,7 @@ export function RepositoryRequestDependencyDiff({
     identity,
     load,
     resource: repositoryRequestDependenciesResource,
-    version: change?.head_oid ?? '',
+    version: change ? `${change.head_oid}:${change.base_version}` : '',
   })
   if (!identity) return null
   const presentation = requestDependencyDiffPresentation({

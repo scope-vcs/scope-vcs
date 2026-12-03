@@ -205,15 +205,17 @@ export function fileReachabilityPresentation({
       ? { label: `${rootKindLabels[entry.root.kind]} from ${entry.root.source}`, path: entry.root.path }
       : null,
     status: entry.status,
-    witness: reachable ? conciseWitness(entry.witness_path) : [],
+    witness: reachable ? conciseWitness(entry.witness_path, entry.witness_omitted_count) : [],
   }
 }
 
-export function conciseWitness(path: string[]): WitnessStep[] {
-  if (path.length <= WITNESS_HEAD + WITNESS_TAIL + 1) return path.map((step) => ({ kind: 'file', path: step }))
+export function conciseWitness(path: string[], omittedCount: number): WitnessStep[] {
+  if (omittedCount === 0 && path.length <= WITNESS_HEAD + WITNESS_TAIL + 1) {
+    return path.map((step) => ({ kind: 'file', path: step }))
+  }
   return [
     ...path.slice(0, WITNESS_HEAD).map((step) => ({ kind: 'file' as const, path: step })),
-    { count: path.length - WITNESS_HEAD - WITNESS_TAIL, kind: 'elided' },
+    { count: path.length - WITNESS_HEAD - WITNESS_TAIL + omittedCount, kind: 'elided' },
     ...path.slice(-WITNESS_TAIL).map((step) => ({ kind: 'file' as const, path: step })),
   ]
 }

@@ -83,6 +83,8 @@ pub struct FileReachabilityEntry {
     pub path: String,
     pub status: FileReachabilityStatus,
     pub witness_path: Vec<String>,
+    #[serde(default)]
+    pub witness_omitted_count: usize,
     pub root: Option<DependencyRoot>,
     pub reasons: Vec<String>,
     pub excluded_generated_or_vendored: bool,
@@ -126,6 +128,7 @@ pub fn is_generated_or_vendored_path(path: &str) -> bool {
 struct Traversal {
     parent: Vec<Option<usize>>,
     origin: Vec<Option<usize>>,
+    depth: Vec<usize>,
 }
 
 impl DependencyGraph {
@@ -165,6 +168,8 @@ impl DependencyGraph {
                             index,
                             &selected[root].path,
                         ),
+                        witness_omitted_count: (traversal.depth[index] + 1)
+                            .saturating_sub(MAX_WITNESS_NODES),
                         root: Some(selected[root].clone()),
                         reasons: Vec::new(),
                         excluded_generated_or_vendored: false,
@@ -196,6 +201,7 @@ impl DependencyGraph {
                         path: node.key.clone(),
                         status,
                         witness_path: Vec::new(),
+                        witness_omitted_count: 0,
                         root: None,
                         reasons,
                         excluded_generated_or_vendored: excluded,
@@ -219,6 +225,7 @@ impl DependencyGraph {
         let mut traversal = Traversal {
             parent: vec![None; self.nodes.len()],
             origin: vec![None; self.nodes.len()],
+            depth: vec![0; self.nodes.len()],
         };
         let mut queue = VecDeque::new();
         for (root_index, root) in roots.iter().enumerate() {
@@ -236,6 +243,7 @@ impl DependencyGraph {
                 if traversal.origin[target].is_none() {
                     traversal.origin[target] = traversal.origin[node];
                     traversal.parent[target] = Some(node);
+                    traversal.depth[target] = traversal.depth[node] + 1;
                     queue.push_back(target);
                 }
             }
