@@ -1,5 +1,6 @@
 use crate::{
     paths::{ancestors, extension, file_name, is_within, join, parent_directory},
+    python_builtins::{BuiltinPrecedence, builtin_precedence},
     python_lexer::{Token, tokenize},
     python_roots::{PythonProject, python_projects},
     types::{
@@ -32,6 +33,7 @@ enum Resolution {
     Ambiguous(Vec<String>),
     PackageScriptSibling(String),
     ScriptDirectoryConflict { script: String, root: String },
+    InterpreterDependentBuiltin(String),
     Unresolved,
 }
 
@@ -178,6 +180,16 @@ impl PythonIndex<'_> {
                 );
                 return;
             }
+            Resolution::InterpreterDependentBuiltin(module) => {
+                result.gap(
+                    source,
+                    format!(
+                        "Python import {} names {module}, which is a built-in module only on some interpreters, so whether a tracked file shadows it depends on the target interpreter",
+                        request.describe()
+                    ),
+                );
+                return;
+            }
             Resolution::Unresolved => {
                 result.gap(
                     source,
@@ -240,9 +252,19 @@ impl PythonIndex<'_> {
             .map(|member| dotted_join(&request.module, member));
         if request.level == 0 {
             let top_level = request.module.split('.').next().unwrap_or_default();
-            return self
+            let builtin = builtin_precedence(top_level);
+            if builtin == Some(BuiltinPrecedence::Always) {
+                return Resolution::External(top_level.to_owned());
+            }
+            return match self
                 .resolve_absolute(directory, qualified.as_deref().unwrap_or(&request.module))
-                .unwrap_or_else(|| Resolution::External(top_level.to_owned()));
+            {
+                Some(_) if builtin.is_some() => {
+                    Resolution::InterpreterDependentBuiltin(top_level.to_owned())
+                }
+                Some(resolution) => resolution,
+                None => Resolution::External(top_level.to_owned()),
+            };
         }
         let Some(base) = relative_base(directory, request.level) else {
             return Resolution::Unresolved;

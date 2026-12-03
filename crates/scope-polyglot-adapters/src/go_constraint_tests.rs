@@ -1,0 +1,208 @@
+use crate::{tests::*, *};
+use std::collections::BTreeSet;
+
+fn include(source: &str, target: &str) -> AdapterEdge {
+    edge(file(source), file(target), AdapterEdgeKind::Include)
+}
+
+fn reaches(result: &AdapterResult, from: &str) -> BTreeSet<String> {
+    let mut seen = BTreeSet::from([(AdapterNodeKind::File, from.to_owned())]);
+    let mut frontier = vec![(AdapterNodeKind::File, from.to_owned())];
+    while let Some((kind, key)) = frontier.pop() {
+        for edge in result
+            .edges
+            .iter()
+            .filter(|edge| edge.source_kind == kind && edge.source_key == key)
+        {
+            let next = (edge.target_kind, edge.target_key.clone());
+            if seen.insert(next.clone()) {
+                frontier.push(next);
+            }
+        }
+    }
+    seen.into_iter()
+        .filter(|(kind, _)| *kind == AdapterNodeKind::File)
+        .map(|(_, key)| key)
+        .collect()
+}
+
+#[test]
+fn go_build_ignored_generators_stay_out_of_their_directory_package() {
+    for constraint in [
+        "//go:build ignore",
+        "// +build ignore",
+        "//go:build  ignore ",
+    ] {
+        let (files, tracked) = snapshot(&[
+            ("go.mod", "module example.com/app\n"),
+            (
+                "main.go",
+                "package main\n\nimport \"example.com/app/lib\"\n",
+            ),
+            ("lib/lib.go", "package lib\n"),
+            (
+                "lib/generate.go",
+                &format!(
+                    "// Copyright\n\n{constraint}\n\npackage main\n\nimport \"example.com/app/tools/gen\"\n"
+                ),
+            ),
+            ("tools/gen/gen.go", "package gen\n"),
+        ]);
+
+        let result = analyze_go(&files, &tracked);
+
+        assert_eq!(
+            reaches(&result, "main.go"),
+            BTreeSet::from(["main.go".to_owned(), "lib/lib.go".to_owned()]),
+            "{constraint}"
+        );
+        assert!(
+            reaches(&result, "lib/generate.go").contains("tools/gen/gen.go"),
+            "{constraint}"
+        );
+        assert_eq!(
+            result
+                .entries
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["main.go"],
+            "{constraint}"
+        );
+        assert!(result.analyzed_files.contains("lib/generate.go"));
+        assert!(result.gaps.is_empty(), "{constraint}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn go_build_constraints_other_than_ignore_keep_package_membership() {
+    let (files, tracked) = snapshot(&[
+        ("go.mod", "module example.com/app\n"),
+        (
+            "lib/linux.go",
+            "//go:build linux && !ignore\n\npackage lib\n",
+        ),
+        ("lib/late.go", "package lib\n\n//go:build ignore\n"),
+        (
+            "lib/modern.go",
+            "//go:build linux\n// +build ignore\n\npackage lib\n",
+        ),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    for path in ["lib/linux.go", "lib/late.go", "lib/modern.go"] {
+        assert!(
+            result.edges.contains(&edge(
+                package("go:lib"),
+                file(path),
+                AdapterEdgeKind::PackageMember
+            )),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn go_directories_holding_only_build_ignored_files_are_not_packages() {
+    let (files, tracked) = snapshot(&[
+        ("go.mod", "module example.com/app\n"),
+        (
+            "main.go",
+            "package main\n\nimport \"example.com/app/gen\"\n",
+        ),
+        ("gen/gen.go", "//go:build ignore\n\npackage main\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            "main.go",
+            "unresolved Go package import: example.com/app/gen"
+        )])
+    );
+}
+
+#[test]
+fn go_embed_directives_include_matching_tracked_files() {
+    let (files, tracked) = snapshot(&[
+        (
+            "cmd/main.go",
+            concat!(
+                "package main\n\n",
+                "import (\n\t\"fmt\"\n\t_ \"embed\"\n)\n\n",
+                "//go:embed assets/index.html\n",
+                "var index string\n\n",
+                "//go:embed static \"quoted name.txt\" `raw.txt`\n",
+                "//go:embed all:hidden templates/*.tmpl t[a-b]?.sql\n",
+                "//go:embed missing/*.css ../escape.txt\n",
+                "//go:embed \"unterminated\n",
+                "//go:embed bad[.txt\n",
+            ),
+        ),
+        ("cmd/assets/index.html", ""),
+        ("cmd/static/app.js", ""),
+        ("cmd/static/css/site.css", ""),
+        ("cmd/static/.hidden", ""),
+        ("cmd/static/_draft/note.txt", ""),
+        ("cmd/quoted name.txt", ""),
+        ("cmd/raw.txt", ""),
+        ("cmd/hidden/.env", ""),
+        ("cmd/hidden/_partial.html", ""),
+        ("cmd/templates/page.tmpl", ""),
+        ("cmd/templates/.secret.tmpl", ""),
+        ("cmd/templates/nested/deep.tmpl", ""),
+        ("cmd/ta1.sql", ""),
+        ("cmd/tc1.sql", ""),
+        ("escape.txt", ""),
+        (
+            "other/main.go",
+            "package main\n\n//go:embed ../escape.txt\n",
+        ),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    let main = "cmd/main.go";
+    let includes = result
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == AdapterEdgeKind::Include)
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        includes,
+        [
+            "cmd/assets/index.html",
+            "cmd/static/app.js",
+            "cmd/static/css/site.css",
+            "cmd/quoted name.txt",
+            "cmd/raw.txt",
+            "cmd/hidden/.env",
+            "cmd/hidden/_partial.html",
+            "cmd/templates/page.tmpl",
+            "cmd/templates/.secret.tmpl",
+            "cmd/ta1.sql",
+        ]
+        .into_iter()
+        .map(|target| include(main, target))
+        .collect()
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([
+            gap(
+                main,
+                "Go embed pattern matches no tracked file: missing/*.css"
+            ),
+            gap(main, "invalid Go embed pattern: ../escape.txt"),
+            gap(main, "invalid Go embed pattern: bad[.txt"),
+            gap(
+                main,
+                "malformed Go embed directive: //go:embed \"unterminated"
+            ),
+        ])
+    );
+}

@@ -137,6 +137,7 @@ fn edge_kind(kind: AdapterEdgeKind) -> EdgeKind {
         AdapterEdgeKind::PackageMember => EdgeKind::PackageMember,
         AdapterEdgeKind::ConfigReference => EdgeKind::ConfigReference,
         AdapterEdgeKind::ManifestDependency => EdgeKind::Dependency,
+        AdapterEdgeKind::Include => EdgeKind::Include,
     }
 }
 

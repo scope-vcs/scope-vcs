@@ -19,6 +19,7 @@ pub enum AdapterEdgeKind {
     PackageMember,
     ConfigReference,
     ManifestDependency,
+    Include,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

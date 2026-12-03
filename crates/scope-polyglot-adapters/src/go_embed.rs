@@ -1,0 +1,214 @@
+use crate::{
+    paths::parent_directory,
+    types::{
+        AdapterEdgeKind, AdapterEdgePrecision, AdapterLanguage, AdapterNodeKind, AdapterResult,
+    },
+};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GlobToken {
+    Literal(char),
+    AnyCharacter,
+    AnySequence,
+    Class {
+        negated: bool,
+        ranges: Vec<(char, char)>,
+    },
+}
+
+pub(crate) fn link_go_embeds(
+    result: &mut AdapterResult,
+    source: &str,
+    content: &str,
+    tracked_paths: &BTreeSet<String>,
+) {
+    let directory = parent_directory(source);
+    for pattern in embed_patterns(content) {
+        let pattern = match pattern {
+            Ok(pattern) => pattern,
+            Err(directive) => {
+                result.gap(source, format!("malformed Go embed directive: {directive}"));
+                continue;
+            }
+        };
+        let Some(embedded) = embedded_files(directory, &pattern, tracked_paths) else {
+            result.gap(source, format!("invalid Go embed pattern: {pattern}"));
+            continue;
+        };
+        if embedded.is_empty() {
+            result.gap(
+                source,
+                format!("Go embed pattern matches no tracked file: {pattern}"),
+            );
+        }
+        for path in embedded {
+            result.node(AdapterNodeKind::File, path, AdapterLanguage::Go);
+            result.edge(
+                (AdapterNodeKind::File, source),
+                (AdapterNodeKind::File, path),
+                AdapterEdgeKind::Include,
+                AdapterEdgePrecision::Confirmed,
+            );
+        }
+    }
+}
+
+fn embed_patterns(content: &str) -> Vec<Result<String, &str>> {
+    content
+        .lines()
+        .filter_map(|line| {
+            let arguments = line.trim_start().strip_prefix("//go:embed")?;
+            (arguments.is_empty() || arguments.starts_with([' ', '\t']))
+                .then(|| directive_arguments(arguments).ok_or(line.trim()))
+        })
+        .flat_map(|parsed| match parsed {
+            Ok(patterns) => patterns.into_iter().map(Ok).collect::<Vec<_>>(),
+            Err(directive) => vec![Err(directive)],
+        })
+        .collect()
+}
+
+fn directive_arguments(arguments: &str) -> Option<Vec<String>> {
+    let mut patterns = Vec::new();
+    let mut rest = arguments.trim_start();
+    while let Some(first) = rest.chars().next() {
+        let (pattern, remainder) = match first {
+            '`' => {
+                let end = rest[1..].find('`')? + 1;
+                (rest[1..end].to_owned(), &rest[end + 1..])
+            }
+            '"' => double_quoted(&rest[1..])?,
+            _ => {
+                let end = rest.find([' ', '\t']).unwrap_or(rest.len());
+                (rest[..end].to_owned(), &rest[end..])
+            }
+        };
+        if !remainder.is_empty() && !remainder.starts_with([' ', '\t']) {
+            return None;
+        }
+        patterns.push(pattern);
+        rest = remainder.trim_start();
+    }
+    (!patterns.is_empty()).then_some(patterns)
+}
+
+fn double_quoted(rest: &str) -> Option<(String, &str)> {
+    let mut value = String::new();
+    let mut characters = rest.char_indices();
+    while let Some((index, character)) = characters.next() {
+        match character {
+            '"' => return Some((value, &rest[index + 1..])),
+            '\\' => value.push(match characters.next()?.1 {
+                escaped @ ('\\' | '"') => escaped,
+                _ => return None,
+            }),
+            _ => value.push(character),
+        }
+    }
+    None
+}
+
+fn embedded_files<'t>(
+    directory: &str,
+    pattern: &str,
+    tracked_paths: &'t BTreeSet<String>,
+) -> Option<Vec<&'t str>> {
+    let (all, glob) = pattern
+        .strip_prefix("all:")
+        .map_or((false, pattern), |glob| (true, glob));
+    let segments = glob
+        .split('/')
+        .map(|segment| match segment {
+            "" | "." | ".." => None,
+            segment => glob_tokens(segment),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let prefix = if directory.is_empty() {
+        String::new()
+    } else {
+        format!("{directory}/")
+    };
+    Some(
+        tracked_paths
+            .range(prefix.clone()..)
+            .take_while(|path| path.starts_with(&prefix))
+            .map(String::as_str)
+            .filter(|path| {
+                let names = path[prefix.len()..].split('/').collect::<Vec<_>>();
+                names.len() >= segments.len()
+                    && segments.iter().zip(&names).all(|(tokens, name)| {
+                        glob_matches(tokens, &name.chars().collect::<Vec<_>>())
+                    })
+                    && (all
+                        || names[segments.len()..]
+                            .iter()
+                            .all(|name| !name.starts_with(['.', '_'])))
+            })
+            .collect(),
+    )
+}
+
+fn glob_tokens(segment: &str) -> Option<Vec<GlobToken>> {
+    let mut tokens = Vec::new();
+    let mut characters = segment.chars().peekable();
+    while let Some(character) = characters.next() {
+        tokens.push(match character {
+            '*' => GlobToken::AnySequence,
+            '?' => GlobToken::AnyCharacter,
+            '\\' => GlobToken::Literal(characters.next()?),
+            '[' => {
+                let negated = characters.next_if_eq(&'^').is_some();
+                let mut ranges = Vec::new();
+                loop {
+                    if !ranges.is_empty() && characters.next_if_eq(&']').is_some() {
+                        break;
+                    }
+                    let low = class_character(&mut characters)?;
+                    let high = if characters.next_if_eq(&'-').is_some() {
+                        class_character(&mut characters)?
+                    } else {
+                        low
+                    };
+                    if low > high {
+                        return None;
+                    }
+                    ranges.push((low, high));
+                }
+                GlobToken::Class { negated, ranges }
+            }
+            literal => GlobToken::Literal(literal),
+        });
+    }
+    Some(tokens)
+}
+
+fn class_character(characters: &mut impl Iterator<Item = char>) -> Option<char> {
+    match characters.next()? {
+        '-' | ']' => None,
+        '\\' => characters.next(),
+        character => Some(character),
+    }
+}
+
+fn glob_matches(tokens: &[GlobToken], name: &[char]) -> bool {
+    let Some((token, rest)) = tokens.split_first() else {
+        return name.is_empty();
+    };
+    match token {
+        GlobToken::AnySequence => (0..=name.len()).any(|skip| glob_matches(rest, &name[skip..])),
+        GlobToken::AnyCharacter => name
+            .split_first()
+            .is_some_and(|(_, tail)| glob_matches(rest, tail)),
+        GlobToken::Literal(literal) => name
+            .split_first()
+            .is_some_and(|(first, tail)| first == literal && glob_matches(rest, tail)),
+        GlobToken::Class { negated, ranges } => name.split_first().is_some_and(|(first, tail)| {
+            ranges
+                .iter()
+                .any(|(low, high)| (low..=high).contains(&first))
+                != *negated
+                && glob_matches(rest, tail)
+        }),
+    }
+}

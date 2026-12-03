@@ -1,5 +1,6 @@
 use crate::{
-    go_source::{go_imports, go_package_name},
+    go_embed::link_go_embeds,
+    go_source::{go_build_ignored, go_imports, go_package_name},
     paths::{depth, extension, file_name, is_within, join, parent_directory},
     types::{
         AdapterEdgeKind, AdapterEdgePrecision, AdapterInputFile, AdapterLanguage, AdapterNodeKind,
@@ -61,6 +62,7 @@ enum GoFileRole {
     Production,
     InternalTest,
     ExternalTest,
+    BuildIgnored,
 }
 
 impl GoFileRole {
@@ -130,13 +132,19 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
             .cmp(&left.0.len())
             .then_with(|| left.cmp(right))
     });
+    let build_ignored = files
+        .iter()
+        .filter(|file| is_go_source(&file.path))
+        .filter(|file| file.content.as_deref().is_some_and(go_build_ignored))
+        .map(|file| file.path.as_str())
+        .collect::<BTreeSet<_>>();
     let index = GoIndex {
         modules,
         workspaces,
         prefixes,
         package_directories: tracked_paths
             .iter()
-            .filter(|path| is_go_source(path))
+            .filter(|path| is_go_source(path) && !build_ignored.contains(path.as_str()))
             .map(|path| parent_directory(path).to_owned())
             .collect(),
     };
@@ -144,7 +152,11 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
         let Some(content) = result.source(file, AdapterLanguage::Go, MAX_SOURCE_BYTES) else {
             continue;
         };
-        let role = GoFileRole::of(&file.path, go_package_name(content));
+        let role = if build_ignored.contains(file.path.as_str()) {
+            GoFileRole::BuildIgnored
+        } else {
+            GoFileRole::of(&file.path, go_package_name(content))
+        };
         if role == GoFileRole::Production && go_package_name(content) == Some("main") {
             result.entry(&file.path, GO_MAIN_PACKAGE_ENTRY);
         }
@@ -155,7 +167,7 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
         let memberships = match role {
             GoFileRole::Production => [Some((member, owner)), Some((owner, member))],
             GoFileRole::InternalTest => [Some((member, owner)), None],
-            GoFileRole::ExternalTest => [None, None],
+            GoFileRole::ExternalTest | GoFileRole::BuildIgnored => [None, None],
         };
         for (source, target) in memberships.into_iter().flatten() {
             result.node(AdapterNodeKind::Package, &package, AdapterLanguage::Go);
@@ -166,8 +178,12 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
                 AdapterEdgePrecision::Confirmed,
             );
         }
+        let imports = go_imports(content);
+        if imports.contains(&"embed") {
+            link_go_embeds(&mut result, &file.path, content, tracked_paths);
+        }
         let importer = index.owning_module(directory);
-        for import in go_imports(content).into_iter().filter(|path| *path != "C") {
+        for import in imports.into_iter().filter(|path| *path != "C") {
             let (kind, key) = match index.resolve(importer, import) {
                 GoTarget::Package(target) => (AdapterNodeKind::Package, package_key(&target)),
                 GoTarget::External => (AdapterNodeKind::External, import.to_owned()),

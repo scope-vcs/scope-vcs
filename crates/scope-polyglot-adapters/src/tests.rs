@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-fn snapshot(files: &[(&str, &str)]) -> (Vec<AdapterInputFile>, BTreeSet<String>) {
+pub(crate) fn snapshot(files: &[(&str, &str)]) -> (Vec<AdapterInputFile>, BTreeSet<String>) {
     let inputs = files
         .iter()
         .map(|(path, content)| AdapterInputFile {
@@ -13,14 +13,14 @@ fn snapshot(files: &[(&str, &str)]) -> (Vec<AdapterInputFile>, BTreeSet<String>)
     (inputs, tracked)
 }
 
-fn unmaterialized(path: &str) -> AdapterInputFile {
+pub(crate) fn unmaterialized(path: &str) -> AdapterInputFile {
     AdapterInputFile {
         path: path.into(),
         content: None,
     }
 }
 
-fn edge(
+pub(crate) fn edge(
     source: (AdapterNodeKind, &str),
     target: (AdapterNodeKind, &str),
     kind: AdapterEdgeKind,
@@ -35,12 +35,13 @@ fn edge(
             AdapterEdgeKind::ConfigReference => AdapterEdgePrecision::Heuristic,
             AdapterEdgeKind::Import
             | AdapterEdgeKind::PackageMember
-            | AdapterEdgeKind::ManifestDependency => AdapterEdgePrecision::Confirmed,
+            | AdapterEdgeKind::ManifestDependency
+            | AdapterEdgeKind::Include => AdapterEdgePrecision::Confirmed,
         },
     }
 }
 
-fn reference(source: &str, target: &str) -> AdapterEdge {
+pub(crate) fn reference(source: &str, target: &str) -> AdapterEdge {
     edge(
         (AdapterNodeKind::File, source),
         (AdapterNodeKind::File, target),
@@ -48,7 +49,7 @@ fn reference(source: &str, target: &str) -> AdapterEdge {
     )
 }
 
-fn import(source: &str, target: (AdapterNodeKind, &str)) -> AdapterEdge {
+pub(crate) fn import(source: &str, target: (AdapterNodeKind, &str)) -> AdapterEdge {
     edge(
         (AdapterNodeKind::File, source),
         target,
@@ -56,22 +57,22 @@ fn import(source: &str, target: (AdapterNodeKind, &str)) -> AdapterEdge {
     )
 }
 
-fn gap(path: &str, reason: &str) -> AdapterGap {
+pub(crate) fn gap(path: &str, reason: &str) -> AdapterGap {
     AdapterGap {
         path: path.into(),
         reason: reason.into(),
     }
 }
 
-fn file(path: &str) -> (AdapterNodeKind, &str) {
+pub(crate) fn file(path: &str) -> (AdapterNodeKind, &str) {
     (AdapterNodeKind::File, path)
 }
 
-fn package(key: &str) -> (AdapterNodeKind, &str) {
+pub(crate) fn package(key: &str) -> (AdapterNodeKind, &str) {
     (AdapterNodeKind::Package, key)
 }
 
-fn external(key: &str) -> (AdapterNodeKind, &str) {
+pub(crate) fn external(key: &str) -> (AdapterNodeKind, &str) {
     (AdapterNodeKind::External, key)
 }
 

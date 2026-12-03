@@ -124,3 +124,40 @@ pub(crate) fn go_imports(source: &str) -> Vec<&str> {
     }
     imports
 }
+
+pub(crate) fn go_build_ignored(source: &str) -> bool {
+    let mut go_build = None;
+    let mut plus_build_ignored = false;
+    let mut in_block = false;
+    for line in source.lines() {
+        let mut line = line.trim();
+        if in_block {
+            let Some(end) = line.find("*/") else {
+                continue;
+            };
+            in_block = false;
+            line = line[end + 2..].trim();
+        }
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(comment) = line.strip_prefix("/*") {
+            in_block = !comment.contains("*/");
+            continue;
+        }
+        let Some(comment) = line.strip_prefix("//") else {
+            break;
+        };
+        if let Some(expression) = constraint(comment, "go:build") {
+            go_build.get_or_insert(expression);
+        } else if let Some(expression) = constraint(comment.trim_start(), "+build") {
+            plus_build_ignored |= expression == "ignore";
+        }
+    }
+    go_build.map_or(plus_build_ignored, |expression| expression == "ignore")
+}
+
+fn constraint<'a>(comment: &'a str, directive: &str) -> Option<&'a str> {
+    let rest = comment.strip_prefix(directive)?;
+    (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| rest.trim())
+}

@@ -654,3 +654,94 @@ fn binary_graph_reaches_package_initializers_from_python_module_entry_points() {
         ["pkg/__main__.py", "pkg/__init__.py", "pkg/boot.py"]
     );
 }
+
+#[test]
+fn binary_graph_reaches_go_embedded_assets_and_skips_build_ignored_generators() {
+    let directory = tempfile::tempdir().expect("snapshot");
+    let root = directory.path().join("source");
+    let files = write_repository(
+        &root,
+        &[
+            ("go.mod", "module example.com/app\n"),
+            (
+                "main.go",
+                "package main\n\nimport (\n\t_ \"embed\"\n\t\"example.com/app/lib\"\n)\n\n//go:embed assets/index.html\nvar index string\n",
+            ),
+            ("assets/index.html", "<html></html>\n"),
+            ("lib/lib.go", "package lib\n"),
+            (
+                "lib/generate.go",
+                "//go:build ignore\n\npackage main\n\nimport \"example.com/app/tools/gen\"\n",
+            ),
+            ("tools/gen/gen.go", "package gen\n"),
+        ],
+    )
+    .expect("fixture");
+    let manifest = directory.path().join("manifest.json");
+    write_snapshot_manifest(&manifest, &SnapshotManifest { files }).expect("manifest");
+
+    let graph = run_graph(&root, &manifest, None).expect("graph");
+    graph.validate().expect("graph invariants");
+
+    let main = graph.direct_dependencies("main.go").expect("main.go node");
+    assert!(
+        main.iter()
+            .any(|neighbor| neighbor.key == "assets/index.html"
+                && neighbor.edge_kind == EdgeKind::Include
+                && neighbor.precision == DependencyEdgePrecision::Confirmed)
+    );
+    assert!(
+        graph
+            .roots
+            .iter()
+            .all(|root| root.path != "lib/generate.go")
+    );
+    let reachability = graph.compute_reachability(&graph.roots, ReachabilityProfile::Production);
+    let status = |path: &str| reachability.entry(path).map(|entry| entry.status);
+    for path in ["main.go", "assets/index.html", "lib/lib.go"] {
+        assert_eq!(
+            status(path),
+            Some(FileReachabilityStatus::Reachable),
+            "{path}"
+        );
+    }
+    for path in ["lib/generate.go", "tools/gen/gen.go"] {
+        assert_ne!(
+            status(path),
+            Some(FileReachabilityStatus::Reachable),
+            "{path}"
+        );
+    }
+
+    let public = ViewId::parse("public").expect("public view");
+    let private = ViewId::parse("private").expect("private view");
+    let mut config = RepoConfig::with_default_view(public.clone());
+    for path in ["/assets/**", "/tools/**"] {
+        config.files.rules.push(RepoConfigFileRule {
+            path: path.into(),
+            view: private.clone(),
+        });
+    }
+    let matrix = graph
+        .view_closure_matrix(&config, 20)
+        .expect("closure matrix");
+    let crossing = matrix
+        .cells
+        .iter()
+        .find(|cell| cell.source_label == public && cell.target_label == private)
+        .expect("public to private cell");
+    let mut crossed = crossing
+        .sample_edges
+        .iter()
+        .map(|finding| (finding.source_path.as_str(), finding.target_path.as_str()))
+        .collect::<Vec<_>>();
+    crossed.sort_unstable();
+    assert_eq!(
+        crossed,
+        [
+            ("lib/generate.go", "tools/gen/gen.go"),
+            ("main.go", "assets/index.html")
+        ]
+    );
+    assert_eq!(matrix.total_crossings, 2);
+}
