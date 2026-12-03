@@ -13,19 +13,27 @@ use crate::{
 use scope_domain::{
     repository::{RepoRecord, RepositoryIncarnation},
     requests::{
-        Request, RequestAutoMergeIntent, RequestAutoMergeReadiness, RequestAutoMergeStopReason,
-        RequestState, RequestViewer, request_auto_merge_readiness, request_policy,
+        Request, RequestActorRole, RequestAutoMergeIntent, RequestAutoMergeReadiness,
+        RequestAutoMergeStopReason, RequestState, RequestViewer, StoppedAutoMergeIntent,
+        request_auto_merge_readiness, request_policy,
     },
 };
 use scope_postgres::db::{AuthorizeRequestAutoMergeCommand, CancelRequestAutoMergeCommand};
+use scope_product_analytics::{EventSource, ProductEvent};
 use std::time::Duration;
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
 
+pub(crate) struct AutoMergeActor<'a> {
+    pub(crate) user_id: &'a str,
+    pub(crate) role: RequestActorRole,
+    pub(crate) source: EventSource,
+}
+
 pub(crate) async fn authorize(
     state: &AppState,
     request_id: &str,
-    actor_user_id: &str,
+    actor: AutoMergeActor<'_>,
     expected_revision_id: String,
     expected_head_oid: String,
 ) -> Result<(), ApiError> {
@@ -34,7 +42,7 @@ pub(crate) async fn authorize(
         .requests()
         .authorize_request_auto_merge(AuthorizeRequestAutoMergeCommand {
             request_id: request_id.to_string(),
-            actor_user_id: actor_user_id.to_string(),
+            actor_user_id: actor.user_id.to_string(),
             expected_revision_id,
             expected_head_oid,
             intent_id: generate_prefixed_id("auto_merge")?,
@@ -43,14 +51,26 @@ pub(crate) async fn authorize(
         })
         .await?;
     publish_change(state, &mutation.intent).await?;
-    state.after_commit([AfterCommit::Wake(Wakeup::AutoMerge)]);
+    state.after_commit([
+        AfterCommit::Analytics(
+            ProductEvent::request_auto_merge_authorized(
+                actor.user_id,
+                &mutation.intent.repository_incarnation_id,
+                &mutation.request.id,
+                mutation.request.view.clone(),
+                actor.role,
+            )
+            .with_source(actor.source),
+        ),
+        AfterCommit::Wake(Wakeup::AutoMerge),
+    ]);
     Ok(())
 }
 
 pub(crate) async fn cancel(
     state: &AppState,
     request_id: &str,
-    actor_user_id: &str,
+    actor: AutoMergeActor<'_>,
     expected_intent_id: String,
 ) -> Result<(), ApiError> {
     let mutation = state
@@ -58,13 +78,24 @@ pub(crate) async fn cancel(
         .requests()
         .cancel_request_auto_merge(CancelRequestAutoMergeCommand {
             request_id: request_id.to_string(),
-            actor_user_id: actor_user_id.to_string(),
+            actor_user_id: actor.user_id.to_string(),
             expected_intent_id,
             event_id: generate_prefixed_id("event_auto_merge")?,
             now_unix: unix_now()?,
         })
         .await?;
-    publish_change(state, &mutation.intent).await
+    publish_change(state, &mutation.intent).await?;
+    state.after_commit([AfterCommit::Analytics(
+        ProductEvent::request_auto_merge_canceled(
+            actor.user_id,
+            &mutation.intent.repository_incarnation_id,
+            &mutation.request.id,
+            mutation.request.view.clone(),
+            actor.role,
+        )
+        .with_source(actor.source),
+    )]);
+    Ok(())
 }
 
 async fn publish_change(state: &AppState, intent: &RequestAutoMergeIntent) -> Result<(), ApiError> {
@@ -191,6 +222,7 @@ async fn reconcile_claim(
             claim_token: claim.claim_token.clone(),
             fulfilled_event_id: generate_prefixed_id("event_auto_merge_fulfilled")?,
         }),
+        source: EventSource::AutoMerge,
     };
     match request_merge::merge_request_inner(state, &command).await {
         Ok(_) => {
@@ -359,6 +391,36 @@ async fn stop(
         .await?
     {
         publish_change(state, &mutation.intent).await?;
+        after_auto_merges_stopped(state, mutation.stopped());
     }
     Ok(())
+}
+
+pub(crate) fn after_auto_merges_stopped(
+    state: &AppState,
+    stopped: impl IntoIterator<Item = StoppedAutoMergeIntent>,
+) {
+    state.after_commit(stopped.into_iter().map(|stopped| {
+        AfterCommit::Analytics(ProductEvent::request_auto_merge_stopped(
+            &stopped.repository_incarnation_id,
+            &stopped.request_id,
+            stop_reason_name(stopped.reason),
+        ))
+    }));
+}
+
+fn stop_reason_name(reason: RequestAutoMergeStopReason) -> &'static str {
+    match reason {
+        RequestAutoMergeStopReason::RequestChanged => "request_changed",
+        RequestAutoMergeStopReason::RequestClosed => "request_closed",
+        RequestAutoMergeStopReason::AccessRevoked => "access_revoked",
+        RequestAutoMergeStopReason::ChecksFailed => "checks_failed",
+        RequestAutoMergeStopReason::ChecksConfigurationError => "checks_configuration_error",
+        RequestAutoMergeStopReason::MergeConflict => "merge_conflict",
+        RequestAutoMergeStopReason::RequestBranchMissing => "request_branch_missing",
+        RequestAutoMergeStopReason::ParentRewritten => "parent_rewritten",
+        RequestAutoMergeStopReason::ParentClosed => "parent_closed",
+        RequestAutoMergeStopReason::AncestorBlocked => "ancestor_blocked",
+        RequestAutoMergeStopReason::NeedsMainUpdate => "needs_main_update",
+    }
 }

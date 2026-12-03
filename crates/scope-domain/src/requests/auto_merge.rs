@@ -246,6 +246,23 @@ pub struct RequestAutoMergeMutation {
     pub event: RequestEvent,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoppedAutoMergeIntent {
+    pub repository_incarnation_id: String,
+    pub request_id: String,
+    pub reason: RequestAutoMergeStopReason,
+}
+
+impl RequestAutoMergeMutation {
+    pub fn stopped(&self) -> Option<StoppedAutoMergeIntent> {
+        Some(StoppedAutoMergeIntent {
+            repository_incarnation_id: self.intent.repository_incarnation_id.clone(),
+            request_id: self.intent.request_id.clone(),
+            reason: self.intent.reason?,
+        })
+    }
+}
+
 pub fn request_auto_merge_can_enable(
     request: &Request,
     revision: Option<&RequestRevision>,

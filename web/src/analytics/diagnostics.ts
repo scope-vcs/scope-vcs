@@ -26,7 +26,11 @@ type FrontendErrorReport = {
 }
 
 export type DiagnosticCapture = (
-  event: 'frontend_error' | 'run_log_timing' | 'web_vital',
+  event:
+    | 'diagnostics:frontend_error'
+    | 'diagnostics:web_vital'
+    | 'marketing:cta_click'
+    | 'runs:log_timing',
   properties: Record<string, number | string | null>,
   occurredAt?: string,
 ) => boolean | void
@@ -47,6 +51,11 @@ export type RunLogTiming = {
   durationMs: number
   source: 'fetched' | 'stored'
   logBytes: number
+}
+
+export type MarketingCtaClick = {
+  action: 'copy_install_command' | 'scroll_install'
+  platform: 'posix' | 'windows'
 }
 
 type RunLogTimingReport = {
@@ -120,7 +129,7 @@ function currentInstallation() {
 
 function captureError(installation: DiagnosticInstallation, report: FrontendErrorReport) {
   if (!report.routeName) return true
-  return installation.capture('frontend_error', {
+  return installation.capture('diagnostics:frontend_error', {
     error_kind: report.kind,
     error_origin: report.origin,
     release: report.release === undefined ? documentRelease ?? null : report.release,
@@ -162,10 +171,20 @@ export function captureRunLogTiming(timing: RunLogTiming) {
 }
 
 function captureRunLogTimingReport(installation: DiagnosticInstallation, report: RunLogTimingReport) {
-  return installation.capture('run_log_timing', report.properties, report.occurredAt) !== false
+  return installation.capture('runs:log_timing', report.properties, report.occurredAt) !== false
 }
 
 export function captureWebVital(properties: Record<string, number | string | null>) {
   const installation = currentInstallation()
-  return installation ? installation.capture('web_vital', properties) : false
+  return installation ? installation.capture('diagnostics:web_vital', properties) : false
+}
+
+export function captureMarketingCtaClick({ action, platform }: MarketingCtaClick) {
+  const installation = currentInstallation()
+  if (!installation?.routeName) return
+  installation.capture('marketing:cta_click', {
+    action,
+    platform,
+    route_name: installation.routeName,
+  })
 }

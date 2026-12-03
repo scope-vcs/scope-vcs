@@ -1,7 +1,7 @@
 use crate::{
     error::ApiError,
     git::{import::ReceivePackUpdate, pool_pack::StagedPoolPack, repository_git::RepositoryGit},
-    operation_analytics::ObservedOperation,
+    operation_analytics::{ObservedId, ObservedOperation, request_stack_depth},
     state::AppState,
 };
 use scope_domain::{
@@ -11,7 +11,7 @@ use scope_domain::{
     requests::{Request, request_actor_role},
 };
 use scope_postgres::db::{ExpectedRequestAutoMerge, ExpectedRequestMergeEvidence};
-use scope_product_analytics::{EventSource, ProductEvent, ProductOperation};
+use scope_product_analytics::{EventSource, ProductEvent, ProductOperation, RequestMergeMode};
 #[cfg(test)]
 use {scope_domain::repository::Repository, scope_postgres::db::MergeRequestContentCommand};
 
@@ -33,6 +33,17 @@ pub(crate) struct MergeRequestCommand {
     pub(crate) actor_user_id: String,
     pub(crate) expected_head_oid: Option<String>,
     pub(crate) expected_auto_merge: Option<ExpectedRequestAutoMerge>,
+    pub(crate) source: EventSource,
+}
+
+impl MergeRequestCommand {
+    fn merge_mode(&self) -> RequestMergeMode {
+        if self.expected_auto_merge.is_some() {
+            RequestMergeMode::AutoMerge
+        } else {
+            RequestMergeMode::Manual
+        }
+    }
 }
 
 pub(crate) struct MergeRequestResult {
@@ -64,19 +75,27 @@ pub(crate) async fn merge_request(
     state: &AppState,
     command: MergeRequestCommand,
 ) -> Result<MergeRequestResult, ApiError> {
-    ObservedOperation {
+    let observed = ObservedOperation {
         actor_user_id: &command.actor_user_id,
         operation: ProductOperation::Merge,
-        source: EventSource::Api,
-        repository_id: None,
-        request_id: None,
-    }
-    .run(state, async {
-        Box::pin(merge_request_inner(state, &command))
-            .await
-            .map_err(RequestMergeFailure::into_api_error)
-    })
-    .await
+        source: command.source,
+        repository_id: ObservedId::default(),
+        request_id: ObservedId::default(),
+    };
+    observed
+        .run(state, async {
+            let checked = authorize_merge(state, &command)
+                .await
+                .map_err(RequestMergeFailure::into_api_error)?;
+            observed
+                .repository_id
+                .resolve(&checked.context.record.incarnation_id);
+            observed.request_id.resolve(&checked.request.id);
+            Box::pin(merge_authorized(state, &command, checked))
+                .await
+                .map_err(RequestMergeFailure::into_api_error)
+        })
+        .await
 }
 
 pub(crate) async fn merge_request_inner(
@@ -84,6 +103,14 @@ pub(crate) async fn merge_request_inner(
     command: &MergeRequestCommand,
 ) -> Result<MergeRequestResult, RequestMergeFailure> {
     let checked = authorize_merge(state, command).await?;
+    merge_authorized(state, command, checked).await
+}
+
+async fn merge_authorized(
+    state: &AppState,
+    command: &MergeRequestCommand,
+    checked: CheckedMerge,
+) -> Result<MergeRequestResult, RequestMergeFailure> {
     crate::use_cases::github::check_results::confirm_recent_github_checks(state, &checked.request)
         .await?;
     ensure_checks_cleared(state, command, &checked).await?;
@@ -96,7 +123,10 @@ pub(crate) async fn merge_request_inner(
         &request.id,
         request.view.clone(),
         request_actor_role(context.access.clone()),
-    );
+        command.merge_mode(),
+        request_stack_depth(&request),
+    )
+    .with_source(command.source);
     let merged_event_id = crate::persistence_ids::generate_prefixed_id("event_request_merged")
         .map_err(RequestMergeFailure::Other)?;
     let incarnation = context.incarnation();

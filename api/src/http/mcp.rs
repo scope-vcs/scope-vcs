@@ -1,4 +1,5 @@
 use super::origins::{public_app_origin, public_mcp_resource};
+use crate::after_commit::AfterCommit;
 use crate::{
     auth::{
         agent::{AgentCaller, require_agent_caller},
@@ -20,8 +21,10 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use scope_api_contract::routes;
 use scope_domain::account::agent_access::AgentScope;
+use scope_product_analytics::{McpProtocolEra, McpToolOutcome, ProductEvent};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Instant;
 
 mod tools;
 
@@ -39,6 +42,7 @@ const INVALID_PARAMS: i64 = -32602;
 const HEADER_MISMATCH: i64 = -32020;
 const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 const CACHE_TTL_MS: u64 = 5 * 60 * 1000;
+const UNKNOWN_TOOL: &str = "unknown";
 const INSTRUCTIONS: &str = "Read Scope repositories and contribution requests. Name a repository as owner/name. Identify a request by the req_ ID that request_list returns.";
 
 #[derive(Deserialize)]
@@ -53,6 +57,15 @@ struct RpcRequest {
 enum Era {
     Modern,
     Legacy,
+}
+
+impl Era {
+    fn analytics(self) -> McpProtocolEra {
+        match self {
+            Self::Modern => McpProtocolEra::Modern,
+            Self::Legacy => McpProtocolEra::Legacy,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -166,25 +179,55 @@ async fn call_tool(
     caller: AgentCaller,
     resource: &str,
 ) -> Response {
+    let started_at = Instant::now();
+    let actor_user_id = caller.user.id.clone();
+    let (tool, outcome, response) =
+        answer_tool_call(state, era, id, params, caller, resource).await;
+    state.after_commit([AfterCommit::Analytics(ProductEvent::mcp_tool_called(
+        &actor_user_id,
+        tool,
+        era.analytics(),
+        outcome,
+        started_at.elapsed().as_millis().min(u64::MAX as u128) as u64,
+    ))]);
+    response
+}
+
+async fn answer_tool_call(
+    state: &AppState,
+    era: Era,
+    id: Value,
+    params: Value,
+    caller: AgentCaller,
+    resource: &str,
+) -> (&'static str, McpToolOutcome, Response) {
     let call = match serde_json::from_value::<ToolCall>(params) {
         Ok(call) => call,
         Err(error) => {
-            return rpc_error(
-                StatusCode::OK,
-                Some(id),
-                INVALID_PARAMS,
-                &format!("invalid tools/call params: {error}"),
-                None,
+            return (
+                UNKNOWN_TOOL,
+                McpToolOutcome::InvalidArguments,
+                rpc_error(
+                    StatusCode::OK,
+                    Some(id),
+                    INVALID_PARAMS,
+                    &format!("invalid tools/call params: {error}"),
+                    None,
+                ),
             );
         }
     };
     let Some(operation) = tools::Operation::named(&call.name) else {
-        return rpc_error(
-            StatusCode::OK,
-            Some(id),
-            INVALID_PARAMS,
-            &format!("unknown tool: {}", call.name),
-            None,
+        return (
+            UNKNOWN_TOOL,
+            McpToolOutcome::InvalidArguments,
+            rpc_error(
+                StatusCode::OK,
+                Some(id),
+                INVALID_PARAMS,
+                &format!("unknown tool: {}", call.name),
+                None,
+            ),
         );
     };
     let scope = operation.scope();
@@ -194,12 +237,20 @@ async fn call_tool(
             call.name,
             scope.key()
         ));
-        return challenged(error, &insufficient_scope_challenge(resource, scope));
+        return (
+            operation.name(),
+            McpToolOutcome::PermissionDenied,
+            challenged(error, &insufficient_scope_challenge(resource, scope)),
+        );
     }
     let outcome = operation
         .run(state, Viewer::signed_in(caller.user), call.arguments)
         .await;
-    result(era, id, tools::call_result(outcome))
+    (
+        operation.name(),
+        tools::analytics_outcome(&outcome),
+        result(era, id, tools::call_result(outcome)),
+    )
 }
 
 fn request_era(

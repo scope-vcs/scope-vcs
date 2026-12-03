@@ -52,6 +52,7 @@ pub struct DeletedAccount {
     pub deleted_repositories: Vec<AccountDeletionChange>,
     pub changed_repositories: Vec<AccountDeletionChange>,
     pub contributed_repositories: Vec<RepositoryIncarnation>,
+    pub stopped_auto_merges: Vec<scope_domain::requests::StoppedAutoMergeIntent>,
 }
 
 const CONTRIBUTED_REPOSITORIES_SQL: &str = r#"
@@ -233,13 +234,15 @@ impl AuthStore {
             if was_member {
                 super::request_attention::remove_member_attention(&tx, &repo.record.id, user_id)
                     .await?;
-                super::request_auto_merge::stop_auto_merges_for_revoked_actor(
-                    &tx,
-                    &repo.record.id,
-                    user_id,
-                    now_unix,
-                )
-                .await?;
+                deleted.stopped_auto_merges.extend(
+                    super::request_auto_merge::stop_auto_merges_for_revoked_actor(
+                        &tx,
+                        &repo.record.id,
+                        user_id,
+                        now_unix,
+                    )
+                    .await?,
+                );
             }
             deleted.changed_repositories.push(AccountDeletionChange {
                 incarnation: repo.incarnation(),

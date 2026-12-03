@@ -240,7 +240,9 @@ async fn deleting_a_closed_request_branch_is_tried_again_when_github_refuses() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_runs_page_lists_github_workflow_runs_and_links_request_branches() {
-    let request = owner_request("github-workflow-runs", &[]).await;
+    let mut request = owner_request("github-workflow-runs", &[]).await;
+    let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
+    request.state.product_analytics = analytics;
     let (state, fake, head) = (&request.state, &request.fake, request.head());
     let started = unix_now();
     let on_request = workflow_run_started_at(21, &request.branch(), &head, None, started);
@@ -304,11 +306,27 @@ async fn the_runs_page_lists_github_workflow_runs_and_links_request_branches() {
         completed.clone(),
     )
     .await;
+    deliver_event(
+        state,
+        "workflow_run",
+        "completed",
+        GITHUB_REPOSITORY_ID,
+        completed.clone(),
+    )
+    .await;
     let listed = github_json(state, "GET", "/workflow-runs").await;
     assert_eq!(
         listed["github"]["workflow_runs"][1]["conclusion"],
         "success"
     );
+    let completions = recording
+        .event_names()
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| **name == "github:workflow_run_complete")
+        .map(|(index, _)| recording.property(index, "conclusion").unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(completions, ["failure", "success"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

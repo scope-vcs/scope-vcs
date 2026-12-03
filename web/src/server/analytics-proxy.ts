@@ -2,10 +2,9 @@ import { serverLog } from './log'
 import { isIP } from 'node:net'
 import { sanitizeCapture } from '../analytics/privacy'
 import type { CaptureResult } from '../analytics/types'
-import type { AnalyticsRuntimeConfig } from '../analytics/config'
+import type { AnalyticsServerConfig } from './analytics-runtime-config'
 import { publicRequestOrigin } from './public-origin'
 
-const POSTHOG_CAPTURE_UPSTREAM = 'https://us.i.posthog.com/e/'
 const MAX_REQUEST_BYTES = 1024 * 1024
 const MAX_RESPONSE_BYTES = 64 * 1024
 const REQUEST_TIMEOUT_MS = 5_000
@@ -29,7 +28,7 @@ type AnalyticsDeliveryObservation = {
 
 export async function proxyAnalyticsCapture(
   request: Request,
-  config: AnalyticsRuntimeConfig,
+  config: AnalyticsServerConfig,
   options: AnalyticsProxyOptions = {},
 ) {
   const startedAt = performance.now()
@@ -73,7 +72,7 @@ export async function proxyAnalyticsCapture(
     if (clientIp) headers.set('x-forwarded-for', clientIp)
 
     try {
-      const upstream = await fetchUpstream(POSTHOG_CAPTURE_UPSTREAM, {
+      const upstream = await fetchUpstream(config.upstreamUrl, {
         body: JSON.stringify(capture),
         headers,
         method: 'POST',
@@ -121,7 +120,7 @@ function analyticsClientIp(request: Request, runtime: NonNullable<AnalyticsProxy
 function prepareCapture(
   body: Uint8Array,
   origin: string,
-  config: AnalyticsRuntimeConfig,
+  config: AnalyticsServerConfig,
   clientIp: string | null,
 ) {
   try {

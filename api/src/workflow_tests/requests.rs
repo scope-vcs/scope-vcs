@@ -262,7 +262,7 @@ async fn rejected_draft_merge_records_only_a_stable_failure() {
     assert_eq!(recording.property(0, "request_id"), None);
 
     let missing = api_request(
-        router(state),
+        router(state.clone()),
         "POST",
         "/v1/repos/owner/repo/requests/private-filename.rs/merge",
         Some(&bearer_header()),
@@ -279,6 +279,32 @@ async fn rejected_draft_merge_records_only_a_stable_failure() {
         Some(serde_json::Value::String("not_found".into()))
     );
     assert_eq!(recording.property(1, "request_id"), None);
+
+    let app = router(state.clone());
+    submit_request(app.clone(), "req_draft_merge", &bearer_header()).await;
+    let unready = api_request(
+        app,
+        "POST",
+        "/v1/repos/owner/repo/requests/req_draft_merge/merge",
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    assert_eq!(unready.status(), StatusCode::CONFLICT);
+    let names = recording.event_names();
+    assert_eq!(names[2..], ["request:request_submit", "operation:failure"]);
+    assert_eq!(recording.property(2, "source"), Some("web".into()));
+    assert_eq!(recording.property(3, "source"), Some("web".into()));
+    assert_eq!(
+        recording.property(3, "request_id"),
+        Some("req_draft_merge".into())
+    );
+    assert!(
+        recording
+            .property(3, "repository_id")
+            .and_then(|id| id.as_str().map(|id| id.starts_with("repoi_")))
+            .unwrap()
+    );
 }
 
 #[tokio::test]

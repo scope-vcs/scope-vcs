@@ -58,7 +58,7 @@ async fn integration_conflict_marker_fences_main_and_request_then_propagates_and
             RequestStackStatus::Main
         );
     }
-    let blocked = store
+    let (blocked, _) = store
         .requests()
         .mark_request_integration_conflict(
             &parent.id,

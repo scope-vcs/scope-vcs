@@ -35,6 +35,7 @@ test('privacy boundary removes route parameters, query values, and unknown prope
       $host: 'scopevcs.com',
       $geoip_disable: false,
       $pathname: '/adam/private-repo/code',
+      $process_person_profile: true,
       $referrer: 'https://scopevcs.com/adam/private-repo',
       distinct_id: 'anonymous-id',
       owner: 'adam',
@@ -55,9 +56,9 @@ test('privacy boundary removes route parameters, query values, and unknown prope
       $host: 'scopevcs.com',
       $geoip_disable: true,
       $pathname: '/repository/code',
+      $process_person_profile: false,
       distinct_id: 'anonymous-id',
       route_name: 'repository_code',
-      token: 'phc_project',
       utm_source: 'docs',
     },
     uuid: 'event-id',
@@ -65,43 +66,19 @@ test('privacy boundary removes route parameters, query values, and unknown prope
 })
 
 test('privacy boundary rejects every browser event outside the contract', () => {
-  const capture = {
-    event: '$autocapture',
-    properties: { distinct_id: 'anonymous-id' },
-    uuid: 'event-id',
+  for (const event of ['$autocapture', '$identify']) {
+    const capture = {
+      event,
+      properties: { distinct_id: 'anonymous-id', route_name: 'home' },
+      uuid: 'event-id',
+    }
+    assert.equal(sanitizeCapture(capture, siteOrigin), null, event)
   }
-  assert.equal(sanitizeCapture(capture, siteOrigin), null)
-})
-
-test('identify keeps identity linkage but drops person and URL properties', () => {
-  const capture: CaptureResult = {
-    $set: { email: 'private@example.com' },
-    event: '$identify',
-    properties: {
-      $anon_distinct_id: 'anonymous-id',
-      $current_url: 'https://scopevcs.com/adam/private-repo',
-      distinct_id: 'scope_usr_123',
-      email: 'private@example.com',
-      token: 'phc_project',
-    },
-    uuid: 'event-id',
-  }
-
-  assert.deepEqual(sanitizeCapture(capture, siteOrigin), {
-    event: '$identify',
-    properties: {
-      $anon_distinct_id: 'anonymous-id',
-      $geoip_disable: true,
-      distinct_id: 'scope_usr_123',
-      token: 'phc_project',
-    },
-    uuid: 'event-id',
-  })
 })
 
 test('frontend errors retain only fixed classification and deployment context', () => {
   const capture: CaptureResult = {
-    event: 'frontend_error',
+    event: 'diagnostics:frontend_error',
     properties: {
       distinct_id: 'scope_usr_123',
       environment: 'test',
@@ -121,9 +98,10 @@ test('frontend errors retain only fixed classification and deployment context', 
   }
 
   assert.deepEqual(sanitizeCapture(capture, siteOrigin), {
-    event: 'frontend_error',
+    event: 'diagnostics:frontend_error',
     properties: {
       $geoip_disable: true,
+      $process_person_profile: false,
       distinct_id: 'scope_usr_123',
       environment: 'test',
       error_kind: 'type_error',
@@ -131,7 +109,6 @@ test('frontend errors retain only fixed classification and deployment context', 
       release: 'web-abc123',
       route_name: 'request_changes',
       source: 'browser',
-      token: 'phc_project',
     },
     uuid: 'event-id',
     timestamp: '2026-10-08T18:00:00.000Z',
@@ -140,7 +117,7 @@ test('frontend errors retain only fixed classification and deployment context', 
 
 test('web vitals require a known metric, finite value, and safe route alias', () => {
   const capture = (properties: CaptureResult['properties']): CaptureResult => ({
-    event: 'web_vital', properties, uuid: 'event-id',
+    event: 'diagnostics:web_vital', properties, uuid: 'event-id',
   })
 
   assert.deepEqual(sanitizeCapture(capture({
@@ -150,9 +127,10 @@ test('web vitals require a known metric, finite value, and safe route alias', ()
     target: '#private-repository-name',
     value: 1234.5,
   }), siteOrigin), {
-    event: 'web_vital',
+    event: 'diagnostics:web_vital',
     properties: {
       $geoip_disable: true,
+      $process_person_profile: false,
       distinct_id: 'anonymous-id',
       metric: 'LCP',
       route_name: 'request_changes',
@@ -173,7 +151,7 @@ test('web vitals require a known metric, finite value, and safe route alias', ()
 
 test('run log timings keep a fixed contract on the run route', () => {
   const capture = (properties: CaptureResult['properties']): CaptureResult => ({
-    event: 'run_log_timing',
+    event: 'runs:log_timing',
     properties: {
       distinct_id: 'anonymous-id',
       duration_ms: 412,
@@ -188,9 +166,10 @@ test('run log timings keep a fixed contract on the run route', () => {
   })
 
   assert.deepEqual(sanitizeCapture(capture({ job_name: 'private-job', run_id: '123' }), siteOrigin), {
-    event: 'run_log_timing',
+    event: 'runs:log_timing',
     properties: {
       $geoip_disable: true,
+      $process_person_profile: false,
       distinct_id: 'anonymous-id',
       duration_ms: 412,
       log_bytes: 2048,
@@ -209,6 +188,40 @@ test('run log timings keep a fixed contract on the run route', () => {
     { duration_ms: -1 },
     { duration_ms: 600_001 },
     { log_bytes: Number.POSITIVE_INFINITY },
+  ]) {
+    assert.equal(sanitizeCapture(capture(invalid), siteOrigin), null, JSON.stringify(invalid))
+  }
+})
+
+test('marketing CTA clicks keep only a fixed action, platform, and route alias', () => {
+  const capture = (properties: CaptureResult['properties']): CaptureResult => ({
+    event: 'marketing:cta_click',
+    properties: {
+      action: 'copy_install_command',
+      distinct_id: 'anonymous-id',
+      platform: 'windows',
+      route_name: 'home',
+      ...properties,
+    },
+    uuid: 'event-id',
+  })
+
+  assert.deepEqual(sanitizeCapture(capture({ command: 'curl private' }), siteOrigin), {
+    event: 'marketing:cta_click',
+    properties: {
+      $geoip_disable: true,
+      $process_person_profile: false,
+      action: 'copy_install_command',
+      distinct_id: 'anonymous-id',
+      platform: 'windows',
+      route_name: 'home',
+    },
+    uuid: 'event-id',
+  })
+  for (const invalid of [
+    { action: 'open_source' },
+    { platform: 'macos' },
+    { route_name: 'private-route' },
   ]) {
     assert.equal(sanitizeCapture(capture(invalid), siteOrigin), null, JSON.stringify(invalid))
   }

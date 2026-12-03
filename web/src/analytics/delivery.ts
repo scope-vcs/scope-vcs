@@ -33,7 +33,7 @@ export class BoundedDelivery {
     return true
   }
 
-  clear() {
+  private clear() {
     this.generation++
     this.current?.abort()
     this.activePayload = null

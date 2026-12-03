@@ -1,7 +1,10 @@
 use crate::after_commit::AfterCommit;
 use crate::{
-    error::ApiError, operation_analytics::ObservedOperation, persistence::unix_now,
-    repo_events::RepoChangeReason, state::AppState,
+    error::ApiError,
+    operation_analytics::{ObservedId, ObservedOperation, request_stack_depth},
+    persistence::unix_now,
+    repo_events::RepoChangeReason,
+    state::AppState,
 };
 use scope_domain::{
     repository::access::RepositoryAccessContext,
@@ -19,24 +22,29 @@ pub(crate) async fn submit_request(
     repo: &RepositoryAccessContext,
     request: &Request,
     actor_user_id: &str,
+    source: EventSource,
 ) -> Result<RequestLifecycleMutation, ApiError> {
     let mutation = ObservedOperation {
         actor_user_id,
         operation: ProductOperation::Submit,
-        source: EventSource::Api,
-        repository_id: Some(repo.incarnation().incarnation_id()),
-        request_id: Some(&request.id),
+        source,
+        repository_id: ObservedId::known(repo.incarnation().incarnation_id()),
+        request_id: ObservedId::known(&request.id),
     }
     .run(state, persist(state, request, actor_user_id))
     .await?;
     state.after_commit([
-        AfterCommit::Analytics(ProductEvent::request_submitted(
-            actor_user_id,
-            repo.incarnation().incarnation_id(),
-            &request.id,
-            request.view.clone(),
-            request_actor_role(repo.access.clone()),
-        )),
+        AfterCommit::Analytics(
+            ProductEvent::request_submitted(
+                actor_user_id,
+                repo.incarnation().incarnation_id(),
+                &request.id,
+                request.view.clone(),
+                request_actor_role(repo.access.clone()),
+                request_stack_depth(&mutation.request),
+            )
+            .with_source(source),
+        ),
         AfterCommit::request_summary(&repo.incarnation(), RepoChangeReason::RequestSubmitted),
     ]);
     Ok(mutation)

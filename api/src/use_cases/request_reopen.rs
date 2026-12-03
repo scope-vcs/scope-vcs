@@ -21,15 +21,15 @@ use scope_domain::{
     repository::{RepositoryIncarnation, access::RepositoryAccessContext},
     requests::{
         ReopenParentPin, ReopenRequestFacts, ReopenRequestInput, Request, RequestState,
-        RequestTimelineMutation, ensure_request_reopen_allowed, reopen_request as reopen,
-        reopened_onto_landed_parent, request_actor_role,
+        RequestTimelineMutation, StoppedAutoMergeIntent, ensure_request_reopen_allowed,
+        reopen_request as reopen, reopened_onto_landed_parent, request_actor_role,
     },
 };
 use scope_postgres::{
     db::{RequestStackChildFacts, RequestStore},
     error::PostgresError,
 };
-use scope_product_analytics::ProductEvent;
+use scope_product_analytics::{EventSource, ProductEvent};
 use std::path::Path;
 
 #[tracing::instrument(skip_all, name = "use_case.request.reopen")]
@@ -38,10 +38,11 @@ pub(crate) async fn reopen_request(
     repo: &RepositoryAccessContext,
     request: &Request,
     user_id: &str,
+    source: EventSource,
 ) -> Result<RequestTimelineMutation, ApiError> {
     ensure_request_reopen_allowed(request, user_id, repo.access.is_maintainer())?;
     let git = head_git_facts(state, &repo.incarnation(), request).await?;
-    let mutation = persist_reopen(
+    let (mutation, stopped_auto_merges) = persist_reopen(
         &state.metadata.requests(),
         ReopenRequestInput {
             request_id: request.id.clone(),
@@ -53,15 +54,19 @@ pub(crate) async fn reopen_request(
     )
     .await?;
     state.after_commit([
-        AfterCommit::Analytics(ProductEvent::request_reopened(
-            user_id,
-            repo.incarnation().incarnation_id(),
-            &request.id,
-            request.view.clone(),
-            request_actor_role(repo.access.clone()),
-        )),
+        AfterCommit::Analytics(
+            ProductEvent::request_reopened(
+                user_id,
+                repo.incarnation().incarnation_id(),
+                &request.id,
+                request.view.clone(),
+                request_actor_role(repo.access.clone()),
+            )
+            .with_source(source),
+        ),
         AfterCommit::request_summary(&repo.incarnation(), RepoChangeReason::RequestReopened),
     ]);
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(state, stopped_auto_merges);
     crate::use_cases::request_checks::best_effort_evaluate_saved_head(
         state,
         &repo.record,
@@ -221,7 +226,7 @@ async fn persist_reopen(
     store: &RequestStore,
     input: ReopenRequestInput,
     git: HeadGitFacts,
-) -> Result<RequestTimelineMutation, PostgresError> {
+) -> Result<(RequestTimelineMutation, Vec<StoppedAutoMergeIntent>), PostgresError> {
     let tx = store
         .begin_request_with_stack(&input.request_id, &input.actor_user_id)
         .await?;
@@ -243,7 +248,7 @@ async fn persist_reopen(
         facts,
         input,
     )?;
-    let request = tx
+    let (request, stopped_auto_merges) = tx
         .save_reopen(
             request,
             &event,
@@ -254,7 +259,10 @@ async fn persist_reopen(
         )
         .await?;
     tx.commit().await?;
-    Ok(RequestTimelineMutation { request, event })
+    Ok((
+        RequestTimelineMutation { request, event },
+        stopped_auto_merges,
+    ))
 }
 
 #[cfg(test)]

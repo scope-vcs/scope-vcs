@@ -480,6 +480,10 @@ pub(crate) async fn publish_request_checks_change(
     if mutation.queued_github_push {
         state.after_commit([AfterCommit::Wake(Wakeup::GitHubPushes)]);
     }
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(
+        state,
+        mutation.stopped_auto_merge.clone(),
+    );
     state
         .after_commit_request_state(incarnation, &mutation.evaluation.request_id)
         .await;

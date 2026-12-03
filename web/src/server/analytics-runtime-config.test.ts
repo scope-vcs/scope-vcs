@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { getAnalyticsRuntimeConfig } from './analytics-runtime-config'
+import { getAnalyticsServerConfig } from './analytics-runtime-config'
 
 const enabled = {
   POSTHOG_PROJECT_TOKEN: ' phc_public ',
@@ -8,14 +8,20 @@ const enabled = {
   SCOPE_ANALYTICS_ORIGIN: 'https://scopevcs.com',
   SCOPE_ANALYTICS_RELEASE: ' abc123 ',
 }
+const enabledConfig = {
+  environment: 'production',
+  release: 'abc123',
+  token: 'phc_public',
+  upstreamUrl: 'https://us.i.posthog.com/e/',
+}
 
-test('returns safe public configuration only at the configured origin', () => {
+test('enables delivery only at the configured origin', () => {
   assert.deepEqual(
-    getAnalyticsRuntimeConfig('https://scopevcs.com/e/config', enabled),
-    { environment: 'production', release: 'abc123', token: 'phc_public' },
+    getAnalyticsServerConfig('https://scopevcs.com/e/config', enabled),
+    enabledConfig,
   )
   assert.equal(
-    getAnalyticsRuntimeConfig('https://preview.scopevcs.com/e/config', enabled),
+    getAnalyticsServerConfig('https://preview.scopevcs.com/e/config', enabled),
     null,
   )
 })
@@ -27,31 +33,49 @@ test('enables the HTTPS origin behind Railway TLS termination', () => {
     RAILWAY_ENVIRONMENT_NAME: 'production',
   }
   assert.deepEqual(
-    getAnalyticsRuntimeConfig('http://scopevcs.com/e/config', railway),
-    { environment: 'production', release: 'abc123', token: 'phc_public' },
+    getAnalyticsServerConfig('http://scopevcs.com/e/config', railway),
+    enabledConfig,
   )
-  assert.equal(getAnalyticsRuntimeConfig('http://scopevcs.com/e/config', enabled), null)
+  assert.equal(getAnalyticsServerConfig('http://scopevcs.com/e/config', enabled), null)
 })
 
 test('defaults analytics off when runtime configuration is incomplete or invalid', () => {
-  assert.equal(getAnalyticsRuntimeConfig('https://scopevcs.com/e/config', {}), null)
-  assert.equal(getAnalyticsRuntimeConfig('https://scopevcs.com/e/config', {
+  assert.equal(getAnalyticsServerConfig('https://scopevcs.com/e/config', {}), null)
+  assert.equal(getAnalyticsServerConfig('https://scopevcs.com/e/config', {
     ...enabled,
     SCOPE_ANALYTICS_ENVIRONMENT: 'staging',
   }), null)
-  assert.equal(getAnalyticsRuntimeConfig('https://scopevcs.com/e/config', {
+  assert.equal(getAnalyticsServerConfig('https://scopevcs.com/e/config', {
     ...enabled,
     SCOPE_ANALYTICS_ORIGIN: 'https://scopevcs.com/app',
   }), null)
+  for (const host of ['ftp://eu.i.posthog.com', 'not a url', 'https://user:secret@eu.i.posthog.com', 'https://eu.i.posthog.com/?x=1']) {
+    assert.equal(getAnalyticsServerConfig('https://scopevcs.com/e/config', {
+      ...enabled,
+      POSTHOG_HOST: host,
+    }), null, host)
+  }
+})
+
+test('delivers captures to the configured PostHog host', () => {
+  for (const [host, upstreamUrl] of [
+    [' https://eu.i.posthog.com/ ', 'https://eu.i.posthog.com/e/'],
+    ['http://posthog.internal:8000/ingest//', 'http://posthog.internal:8000/ingest/e/'],
+  ] as const) {
+    assert.equal(getAnalyticsServerConfig('https://scopevcs.com/e/config', {
+      ...enabled,
+      POSTHOG_HOST: host,
+    })?.upstreamUrl, upstreamUrl, host)
+  }
 })
 
 test('prevents a production destination from being enabled in Railway staging', () => {
-  assert.equal(getAnalyticsRuntimeConfig('https://scopevcs.com/e/config', {
+  assert.equal(getAnalyticsServerConfig('https://scopevcs.com/e/config', {
     ...enabled,
     RAILWAY_ENVIRONMENT_NAME: 'staging',
   }), null)
 
-  assert.deepEqual(getAnalyticsRuntimeConfig('https://test.scopevcs.com/e/config', {
+  assert.deepEqual(getAnalyticsServerConfig('https://test.scopevcs.com/e/config', {
     ...enabled,
     RAILWAY_ENVIRONMENT_NAME: 'staging',
     SCOPE_ANALYTICS_ENVIRONMENT: 'test',
@@ -60,11 +84,12 @@ test('prevents a production destination from being enabled in Railway staging', 
     environment: 'test',
     release: 'abc123',
     token: 'phc_public',
+    upstreamUrl: 'https://us.i.posthog.com/e/',
   })
 })
 
 test('prevents a test destination from being enabled in Railway production', () => {
-  assert.equal(getAnalyticsRuntimeConfig('https://scopevcs.com/e/config', {
+  assert.equal(getAnalyticsServerConfig('https://scopevcs.com/e/config', {
     ...enabled,
     RAILWAY_ENVIRONMENT_NAME: 'production',
     SCOPE_ANALYTICS_ENVIRONMENT: 'test',

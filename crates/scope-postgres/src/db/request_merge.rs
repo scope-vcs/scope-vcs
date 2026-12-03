@@ -25,8 +25,8 @@ use {
             MergeCommitFacts, MergeDecision, MergeFacts, MergeGitHead, MergeReadinessFacts,
             MergeRefusal, MergeRequestInput, MergeRequestLanding, MergeStep, RequestActor,
             RequestLifecycleMutation, RequestMainPushCompletion, RequestViewer,
-            StoredAutoMergeClaim, decide_merge, fulfill_request_auto_merge, lands_with_main,
-            merge_request, request_checks_outcome, request_main_push_completion,
+            StoppedAutoMergeIntent, StoredAutoMergeClaim, decide_merge, fulfill_request_auto_merge,
+            lands_with_main, merge_request, request_checks_outcome, request_main_push_completion,
         },
     },
 };
@@ -42,11 +42,18 @@ pub struct MergeRequestContentMutation {
 pub struct MergeRequestContentsOutcome {
     pub landed: Vec<MergeRequestContentMutation>,
     pub rejected: Option<PostgresError>,
+    pub stopped_auto_merges: Vec<StoppedAutoMergeIntent>,
 }
 
 struct RejectedMerge {
     error: PostgresError,
-    keeps_auto_merge_stop: bool,
+    auto_merge_stop: Option<StoppedAutoMergeIntent>,
+}
+
+struct LandedMerge {
+    mutation: MergeRequestContentMutation,
+    checks: evidence::LockedMergeChecks,
+    stopped_auto_merges: Vec<StoppedAutoMergeIntent>,
 }
 
 impl<E> From<E> for RejectedMerge
@@ -56,16 +63,16 @@ where
     fn from(error: E) -> Self {
         Self {
             error: error.into(),
-            keeps_auto_merge_stop: false,
+            auto_merge_stop: None,
         }
     }
 }
 
 impl RejectedMerge {
-    fn after_auto_merge_stop(error: PostgresError) -> Self {
+    fn after_auto_merge_stop(error: PostgresError, stop: StoppedAutoMergeIntent) -> Self {
         Self {
             error,
-            keeps_auto_merge_stop: true,
+            auto_merge_stop: Some(stop),
         }
     }
 }
@@ -94,6 +101,7 @@ impl RequestStore {
             return Ok(MergeRequestContentsOutcome {
                 landed: Vec::new(),
                 rejected: None,
+                stopped_auto_merges: Vec::new(),
             });
         };
         let repo_id = scope_domain::repository::repo_id(&first.owner, &first.name);
@@ -109,21 +117,21 @@ impl RequestStore {
         let tx = self.db.begin().await?;
         acquire_aggregate_lock(&tx, "repository", &repo_id).await?;
         let mut landed = Vec::with_capacity(commands.len());
-        let mut landed_checks = Vec::with_capacity(commands.len());
         let mut rejected = None;
+        let mut rejected_auto_merge_stop = None;
         let mut keeps_writes = false;
         for (index, command) in commands.into_iter().enumerate() {
             tx.execute_unprepared(&format!("SAVEPOINT merge_{index}"))
                 .await?;
             match merge_one_request(&tx, &repo_id, command, started).await {
-                Ok((mutation, checks)) => {
-                    landed.push(mutation);
-                    landed_checks.push(checks);
+                Ok(merge) => {
+                    landed.push(merge);
                     keeps_writes = true;
                 }
                 Err(rejection) => {
-                    if rejection.keeps_auto_merge_stop {
+                    if rejection.auto_merge_stop.is_some() {
                         keeps_writes = true;
+                        rejected_auto_merge_stop = rejection.auto_merge_stop;
                     } else {
                         tx.execute_unprepared(&format!("ROLLBACK TO SAVEPOINT merge_{index}"))
                             .await?;
@@ -134,21 +142,18 @@ impl RequestStore {
             }
         }
         let committed_at = commit_unix.saturating_add(started.elapsed().as_secs());
-        if let Some((expired, error)) =
-            landed_checks
-                .iter()
-                .enumerate()
-                .find_map(|(index, checks)| {
-                    checks
-                        .ensure_fresh(committed_at)
-                        .err()
-                        .map(|error| (index, error))
-                })
-        {
+        if let Some((expired, error)) = landed.iter().enumerate().find_map(|(index, merge)| {
+            merge
+                .checks
+                .ensure_fresh(committed_at)
+                .err()
+                .map(|error| (index, error))
+        }) {
             tx.execute_unprepared(&format!("ROLLBACK TO SAVEPOINT merge_{expired}"))
                 .await?;
             landed.truncate(expired);
             rejected = Some(error);
+            rejected_auto_merge_stop = None;
             keeps_writes = expired > 0;
         }
         if keeps_writes {
@@ -156,7 +161,16 @@ impl RequestStore {
         } else {
             tx.rollback().await?;
         }
-        Ok(MergeRequestContentsOutcome { landed, rejected })
+        let stopped_auto_merges = landed
+            .iter()
+            .flat_map(|merge| merge.stopped_auto_merges.iter().cloned())
+            .chain(rejected_auto_merge_stop)
+            .collect();
+        Ok(MergeRequestContentsOutcome {
+            landed: landed.into_iter().map(|merge| merge.mutation).collect(),
+            rejected,
+            stopped_auto_merges,
+        })
     }
 }
 
@@ -165,7 +179,7 @@ async fn merge_one_request(
     repo_id: &str,
     command: MergeRequestContentCommand,
     started: std::time::Instant,
-) -> Result<(MergeRequestContentMutation, evidence::LockedMergeChecks), RejectedMerge> {
+) -> Result<LandedMerge, RejectedMerge> {
     let MergeRequestContentCommand {
         stack_children,
         owner,
@@ -322,7 +336,10 @@ async fn merge_one_request(
                 PostgresError::internal_message("stopped an auto-merge that was not locked")
             })?;
             persist_existing_auto_merge_mutation(tx, locked.model, &stop).await?;
-            return Err(RejectedMerge::after_auto_merge_stop(error.into()));
+            let stopped = stop.stopped().ok_or_else(|| {
+                PostgresError::internal_message("a stopped auto-merge has no reason")
+            })?;
+            return Err(RejectedMerge::after_auto_merge_stop(error.into(), stopped));
         }
     };
     let checks = checks?;
@@ -370,23 +387,26 @@ async fn merge_one_request(
         }
         _ => outcome.request,
     };
+    let mut stopped_auto_merges = Vec::new();
     super::request_stack::retarget_children(
         tx,
         &request_mutation.request,
         &stack_children,
         &context.views,
         now_unix,
+        &mut stopped_auto_merges,
     )
     .await?;
     checks.ensure_fresh(now_unix.saturating_add(started.elapsed().as_secs()))?;
-    Ok((
-        MergeRequestContentMutation {
+    Ok(LandedMerge {
+        mutation: MergeRequestContentMutation {
             request: request_mutation,
             git_head,
             queued_main_publication: persisted.queued_main_publication,
         },
         checks,
-    ))
+        stopped_auto_merges,
+    })
 }
 
 mod evidence;
@@ -420,11 +440,13 @@ pub(super) async fn complete_main_push(
     main_oid: &str,
     completion: LandedRequestCompletion,
     now_unix: u64,
+    stopped: &mut Vec<StoppedAutoMergeIntent>,
 ) -> Result<usize, PostgresError> {
     let advanced_by_user_id = completion.actor_user_id.clone();
     let kind = MainAdvanceKind::Push;
     let completed =
-        complete_landed_requests(tx, repo_id, main_oid, kind, completion, now_unix).await?;
+        complete_landed_requests(tx, repo_id, main_oid, kind, completion, now_unix, stopped)
+            .await?;
     record_main_advance(tx, repo_id, &advanced_by_user_id, kind, now_unix).await?;
     Ok(completed)
 }
@@ -479,6 +501,7 @@ pub(super) async fn land_request_merged_on_github(
     merge_commit_oid: &str,
     stack_children: Vec<super::RequestStackChildFacts>,
     now_unix: u64,
+    stopped: &mut Vec<StoppedAutoMergeIntent>,
 ) -> Result<bool, PostgresError> {
     let (Some(request), Some(actor_user_id)) = (
         request_by_id(tx, request_id).await?,
@@ -501,6 +524,7 @@ pub(super) async fn land_request_merged_on_github(
             }],
         },
         now_unix,
+        stopped,
     )
     .await?;
     Ok(completed == 1)
@@ -513,6 +537,7 @@ pub(super) async fn complete_landed_requests(
     advance_kind: MainAdvanceKind,
     completion: LandedRequestCompletion,
     now_unix: u64,
+    stopped: &mut Vec<StoppedAutoMergeIntent>,
 ) -> Result<usize, PostgresError> {
     if completion.candidates.is_empty() {
         return Ok(0);
@@ -614,6 +639,7 @@ pub(super) async fn complete_landed_requests(
             &candidate.stack_children,
             &repo.views,
             now_unix,
+            stopped,
         )
         .await?;
         completed += 1;

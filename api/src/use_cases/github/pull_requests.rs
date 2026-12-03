@@ -128,13 +128,17 @@ async fn run_claimed(
     };
     match finish {
         Ok(GitHubPullRequestFinish::ClaimLost) => {}
-        Ok(finish) => {
-            publish_pull_request_change(
+        Ok(GitHubPullRequestFinish::Recorded) => {
+            publish_pull_request_change(state, &carrier, false).await;
+        }
+        Ok(GitHubPullRequestFinish::RecordedAndLanded {
+            stopped_auto_merges,
+        }) => {
+            crate::use_cases::request_auto_merge::after_auto_merges_stopped(
                 state,
-                &carrier,
-                finish == GitHubPullRequestFinish::RecordedAndLanded,
-            )
-            .await;
+                stopped_auto_merges,
+            );
+            publish_pull_request_change(state, &carrier, true).await;
         }
         Err(error) => tracing::warn!(
             request_id = carrier.request_id,

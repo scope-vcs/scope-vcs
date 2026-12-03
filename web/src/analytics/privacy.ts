@@ -5,17 +5,8 @@ import {
 } from './routes'
 
 const transportPropertyNames = [
-  '$anon_distinct_id',
-  '$device_id',
-  '$is_identified',
-  '$lib',
-  '$lib_version',
-  '$process_person_profile',
-  '$session_id',
   '$user_id',
-  '$window_id',
   'distinct_id',
-  'token',
 ] as const
 
 const campaignPropertyNames = [
@@ -41,6 +32,8 @@ const errorOrigins = new Set(['hydration', 'promise', 'route', 'window'])
 const webVitalMetrics = new Set(['CLS', 'INP', 'LCP'])
 const runLogTriggers = new Set(['job_click', 'list_click', 'page_load'])
 const runLogSources = new Set(['fetched', 'stored'])
+const marketingCtaActions = new Set(['copy_install_command', 'scroll_install'])
+const installPlatforms = new Set(['posix', 'windows'])
 
 type PageViewContext = {
   origin: string
@@ -86,23 +79,20 @@ export function sanitizeCapture(
 ): CaptureResult | null {
   if (!capture) return null
 
-  if (capture.event === '$identify') {
-    return withoutPersonMutations(
-      capture,
-      transportProperties(capture.properties),
-    )
-  }
-
-  if (capture.event === 'frontend_error') {
+  if (capture.event === 'diagnostics:frontend_error') {
     return sanitizeFrontendError(capture)
   }
 
-  if (capture.event === 'web_vital') {
+  if (capture.event === 'diagnostics:web_vital') {
     return sanitizeWebVital(capture)
   }
 
-  if (capture.event === 'run_log_timing') {
+  if (capture.event === 'runs:log_timing') {
     return sanitizeRunLogTiming(capture)
+  }
+
+  if (capture.event === 'marketing:cta_click') {
+    return sanitizeMarketingCtaClick(capture)
   }
 
   if (capture.event !== '$pageview') return null
@@ -140,7 +130,10 @@ function withoutPersonMutations(
 }
 
 function transportProperties(properties: Properties) {
-  const allowed: Properties = { $geoip_disable: true }
+  const allowed: Properties = {
+    $geoip_disable: true,
+    $process_person_profile: false,
+  }
   for (const propertyName of transportPropertyNames) {
     const value = properties[propertyName]
     if (isPostHogProperty(value)) allowed[propertyName] = value
@@ -230,6 +223,25 @@ function sanitizeRunLogTiming(capture: CaptureResult) {
     log_source: logSource,
     route_name: routeName,
     trigger,
+  })
+}
+
+function sanitizeMarketingCtaClick(capture: CaptureResult) {
+  const { action, platform } = capture.properties
+  const route = safeRoute(capture.properties.route_name)
+  if (
+    !route
+    || !isMember(marketingCtaActions, action)
+    || !isMember(installPlatforms, platform)
+  ) {
+    return null
+  }
+
+  return withoutPersonMutations(capture, {
+    ...transportProperties(capture.properties),
+    action,
+    platform,
+    route_name: route.name,
   })
 }
 

@@ -1,5 +1,7 @@
 use super::*;
-use scope_domain::views::ViewId;
+use crate::use_cases::request_auto_merge::AutoMergeActor;
+use scope_domain::{requests::RequestActorRole, views::ViewId};
+use scope_product_analytics::EventSource;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_retries_a_transient_check_evaluation_failure() {
@@ -38,7 +40,11 @@ async fn reconciliation_retries_a_transient_check_evaluation_failure() {
     crate::use_cases::request_auto_merge::authorize(
         &state,
         &request_id,
-        &test_owner_id(),
+        AutoMergeActor {
+            user_id: &test_owner_id(),
+            role: RequestActorRole::Owner,
+            source: EventSource::Web,
+        },
         revision.id,
         request_head.clone(),
     )
@@ -99,11 +105,13 @@ async fn reconciliation_retries_a_transient_check_evaluation_failure() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
-    let (state, _source, _remote, request_id, request_head, _server) = pushed_request(
+    let (mut state, _source, _remote, request_id, request_head, _server) = pushed_request(
         "request-auto-merge-revoked",
         ViewId::parse("private").unwrap(),
     )
     .await;
+    let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
+    state.product_analytics = analytics;
     let member_id = "user_auto_merge_member";
     state
         .metadata
@@ -145,8 +153,12 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
     crate::use_cases::request_auto_merge::authorize(
         &state,
         &request_id,
-        member_id,
-        revision.id,
+        AutoMergeActor {
+            user_id: member_id,
+            role: RequestActorRole::Member,
+            source: EventSource::Cli,
+        },
+        revision.id.clone(),
         request_head.clone(),
     )
     .await
@@ -174,6 +186,61 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
         intent.reason,
         Some(scope_domain::requests::RequestAutoMergeStopReason::AccessRevoked)
     );
+    let stopped = recording
+        .event_names()
+        .iter()
+        .position(|name| *name == "request:auto_merge_stop")
+        .unwrap();
+    assert_eq!(
+        recording.property(stopped, "stop_reason"),
+        Some("access_revoked".into())
+    );
+    assert_eq!(
+        recording.property(stopped, "source"),
+        Some("auto_merge".into())
+    );
+
+    state
+        .metadata
+        .repositories()
+        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
+            repo.collaboration.members.push(test_repository_member(
+                TEST_REPO_ID,
+                member_id,
+                RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                ),
+            ));
+        })
+        .await
+        .unwrap();
+    crate::use_cases::request_auto_merge::authorize(
+        &state,
+        &request_id,
+        AutoMergeActor {
+            user_id: member_id,
+            role: RequestActorRole::Member,
+            source: EventSource::Cli,
+        },
+        revision.id.clone(),
+        request_head.clone(),
+    )
+    .await
+    .unwrap();
+    let removed = api_request(
+        router(state.clone()),
+        "DELETE",
+        &format!("/v1/repos/{TEST_REPO_ID}/members/{member_id}"),
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    assert_eq!(removed.status(), StatusCode::OK);
+    assert_eq!(
+        recorded_stop_reasons(&recording),
+        ["access_revoked", "access_revoked"]
+    );
+    assert_eq!(reconcile(&state, unix_now()).await, 0);
     assert!(
         state
             .metadata

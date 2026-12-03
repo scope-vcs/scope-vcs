@@ -1,6 +1,9 @@
 use crate::after_commit::AfterCommit;
 use crate::{
-    auth::{scope::require_scope_user, viewer::Viewer},
+    auth::{
+        scope::{caller_event_source, require_scope_user},
+        viewer::Viewer,
+    },
     error::ApiError,
     http::responses::*,
     persistence::unix_now,
@@ -209,7 +212,14 @@ pub(crate) async fn submit_request(
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let (user, repo, request) =
         actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
-    let mutation = request_submit::submit_request(&state, &repo, &request, &user.id).await?;
+    let mutation = request_submit::submit_request(
+        &state,
+        &repo,
+        &request,
+        &user.id,
+        caller_event_source(&headers),
+    )
+    .await?;
     request_mutation_response(&state, &repo, &user.id, mutation.request).await
 }
 
@@ -220,8 +230,14 @@ pub(crate) async fn reopen_request(
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let (user, repo, request) =
         actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
-    let mutation =
-        crate::use_cases::request_reopen::reopen_request(&state, &repo, &request, &user.id).await?;
+    let mutation = crate::use_cases::request_reopen::reopen_request(
+        &state,
+        &repo,
+        &request,
+        &user.id,
+        caller_event_source(&headers),
+    )
+    .await?;
     request_mutation_response(&state, &repo, &user.id, mutation.request).await
 }
 
@@ -242,6 +258,7 @@ pub(crate) async fn merge_request(
             expected_head_oid: input
                 .map(|Json(input)| input.expected_head_oid.as_str().to_string()),
             expected_auto_merge: None,
+            source: caller_event_source(&headers),
         },
     )
     .await?;
@@ -289,6 +306,7 @@ pub(crate) async fn close_request(
         referenced_request_ids(&state, &repo.record.id, query.named_request.as_slice())
             .await?
             .pop(),
+        caller_event_source(&headers),
     )
     .await?;
     match mutation {
@@ -373,6 +391,7 @@ pub(crate) async fn start_request(
             event_id: crate::persistence_ids::generate_prefixed_id("event_request_started")?,
             now_unix,
         },
+        caller_event_source(&headers),
     )
     .await?;
     let viewer =

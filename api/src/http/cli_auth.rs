@@ -12,7 +12,7 @@ use crate::{
             CliSessionsResponse,
         },
     },
-    operation_analytics::ObservedOperation,
+    operation_analytics::{ObservedId, ObservedOperation},
     persistence::unix_now,
     state::AppState,
 };
@@ -55,8 +55,8 @@ pub(crate) async fn complete_cli_browser_login(
         actor_user_id: &user.id,
         operation: ProductOperation::Login,
         source: EventSource::Cli,
-        repository_id: None,
-        request_id: None,
+        repository_id: ObservedId::default(),
+        request_id: ObservedId::default(),
     }
     .run(
         &state,

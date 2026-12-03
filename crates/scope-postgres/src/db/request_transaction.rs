@@ -3,9 +3,7 @@ use super::{
     github::pull_requests::{queue_carrier_for_pushed_head, requeue_carrier},
     github::pushes::latest_github_push,
     request_access::{ensure_user_exists, lock_request_repository},
-    request_auto_merge::{
-        StoredIntent, lock_active_intent_for_request, persist_existing_auto_merge_mutation,
-    },
+    request_auto_merge::{StoredIntent, lock_active_intent_for_request, persist_auto_merge_stop},
     request_discussion_rows::{
         discussion_by_client_id, discussion_by_id, insert_discussion, insert_reply, read_state,
         reply_by_client_id, reply_by_id, save_discussion, save_read_state,
@@ -29,7 +27,8 @@ use scope_domain::{
         RequestAutoMergeMutation, RequestDiscussion, RequestDiscussionMutation,
         RequestDiscussionReadState, RequestDiscussionReply, RequestEvent, RequestLifecycleMutation,
         RequestLink, RequestLinksMutation, RequestRevision, RequestTimelineMutation,
-        attachments::RequestAttachmentBindingTarget, reopened_onto_landed_parent,
+        StoppedAutoMergeIntent, attachments::RequestAttachmentBindingTarget,
+        reopened_onto_landed_parent,
     },
 };
 use sea_orm::{DatabaseTransaction, TransactionTrait};
@@ -250,20 +249,23 @@ impl RequestTransaction {
         mutation: &CloseRequestMutation,
         stopped_auto_merge: Option<(LockedAutoMerge, &RequestAutoMergeMutation)>,
         now_unix: u64,
-    ) -> Result<(), PostgresError> {
+    ) -> Result<Vec<StoppedAutoMergeIntent>, PostgresError> {
+        let mut stopped = Vec::new();
         match mutation {
             CloseRequestMutation::DeletedDraft { request, .. } => {
-                persist_deleted_draft(&self.tx, request, now_unix).await
+                persist_deleted_draft(&self.tx, request, now_unix).await?;
             }
             CloseRequestMutation::Closed { request, event } => {
                 persist_lifecycle_mutation(&self.tx, request, std::slice::from_ref(event)).await?;
-                super::request_stack::close_children(&self.tx, request, now_unix).await?;
-                if let Some((locked, stopped)) = stopped_auto_merge {
-                    persist_existing_auto_merge_mutation(&self.tx, locked.0.model, stopped).await?;
+                super::request_stack::close_children(&self.tx, request, now_unix, &mut stopped)
+                    .await?;
+                if let Some((locked, mutation)) = stopped_auto_merge {
+                    persist_auto_merge_stop(&self.tx, locked.0.model, mutation, &mut stopped)
+                        .await?;
                 }
-                Ok(())
             }
         }
+        Ok(stopped)
     }
 
     pub async fn stack_parent(&self) -> Result<Option<Request>, PostgresError> {
@@ -303,7 +305,8 @@ impl RequestTransaction {
         landed_parent: Option<&super::RequestStackChildFacts>,
         stack_children: &[super::RequestStackChildFacts],
         now_unix: u64,
-    ) -> Result<Request, PostgresError> {
+    ) -> Result<(Request, Vec<StoppedAutoMergeIntent>), PostgresError> {
+        let mut stopped = Vec::new();
         persist_lifecycle_mutation(&self.tx, &request, std::slice::from_ref(event)).await?;
         for effect in REOPENED_REQUEST_EFFECTS {
             match effect {
@@ -321,6 +324,7 @@ impl RequestTransaction {
                             fact,
                             &self.repository.views,
                             now_unix,
+                            &mut stopped,
                         )
                         .await?;
                     }
@@ -331,6 +335,7 @@ impl RequestTransaction {
                         &request,
                         stack_children,
                         now_unix,
+                        &mut stopped,
                     )
                     .await?;
                 }
@@ -340,7 +345,7 @@ impl RequestTransaction {
                 }
             }
         }
-        Ok(request)
+        Ok((request, stopped))
     }
 
     pub async fn discussion(

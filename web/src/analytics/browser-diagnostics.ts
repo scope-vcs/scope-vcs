@@ -48,7 +48,7 @@ export function createDocumentVitalAttribution(capture: DiagnosticCapture) {
     flush() {
       if (!initialRouteName) return
       for (const [metric, value] of pending) {
-        if (capture('web_vital', {
+        if (capture('diagnostics:web_vital', {
           metric,
           route_name: initialRouteName,
           value,

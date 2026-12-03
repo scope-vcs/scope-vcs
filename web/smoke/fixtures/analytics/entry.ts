@@ -15,7 +15,7 @@ if (bootstrap.client) {
     { name: 'request_changes', path: '/repository/request/changes' },
     { origin: location.origin, referrer: 'https://search.example/private?q=secret', search: '?path=private.rs' },
   ))
-  const captureError = (errorOrigin: 'route' | 'window') => client.capture('frontend_error', {
+  const captureError = (errorOrigin: 'route' | 'window') => client.capture('diagnostics:frontend_error', {
     error_kind: 'type_error', error_origin: errorOrigin, route_name: 'request_changes',
     message: 'SECRET source text', repository: 'owner/private-repository',
   })
@@ -23,20 +23,19 @@ if (bootstrap.client) {
   capturePageView()
   await window.analyticsDelivered(1)
   applyAnalyticsIdentityTransition(client, 'scope_usr_one', bootstrap.eventContext)
-  await window.analyticsDelivered(2)
   captureError('window')
-  await window.analyticsDelivered(3)
+  await window.analyticsDelivered(2)
 
   applyAnalyticsIdentityTransition(client, null, bootstrap.eventContext)
   capturePageView()
-  await window.analyticsDelivered(4)
+  await window.analyticsDelivered(3)
   applyAnalyticsIdentityTransition(client, 'scope_usr_one', bootstrap.eventContext)
-  await window.analyticsDelivered(5)
   applyAnalyticsIdentityTransition(client, 'scope_usr_two', bootstrap.eventContext)
   capturePageView()
   captureError('route')
+  client.capture('marketing:cta_click', { action: 'copy_install_command', platform: 'posix', route_name: 'home' })
 
   client.capture('unexpected_event', { secret: 'SECRET source text' })
-  await window.analyticsDelivered(7)
+  await window.analyticsDelivered(6)
 }
 Object.assign(window, { analyticsReady: true, analyticsEnabled: Boolean(bootstrap.client) })

@@ -102,16 +102,22 @@ test('rejects unsupported capture formats before delivering anything', async () 
   assert.equal(deliveries.length, 0)
 })
 
-test('serves disabled runtime configuration without caching it', async () => {
-  const response = await analyticsEndpointResponse(
-    new Request('https://scopevcs.com/e/config'),
-  )
+test('serves runtime configuration without the project token or caching', async () => {
+  for (const [requestRuntime, body] of [
+    [{}, 'null'],
+    [runtime, '{"environment":"test","release":null}'],
+  ] as const) {
+    const response = await analyticsEndpointResponse(
+      new Request('https://test.scopevcs.com/e/config'),
+      { runtime: requestRuntime },
+    )
 
-  assert.ok(response)
-  assert.equal(response.status, 200)
-  assert.equal(response.headers.get('cache-control'), 'no-store')
-  assert.equal(response.headers.get('content-type'), 'application/json')
-  assert.equal(await response.text(), 'null')
+    assert.ok(response)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    assert.equal(response.headers.get('content-type'), 'application/json')
+    assert.equal(await response.text(), body)
+  }
 })
 
 test('rejects unlisted analytics proxy paths', async () => {

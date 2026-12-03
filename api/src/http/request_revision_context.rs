@@ -1,11 +1,15 @@
 use crate::after_commit::AfterCommit;
 use crate::{
-    auth::{scope::require_scope_user, viewer::Viewer},
+    auth::{
+        scope::{caller_event_source, require_scope_user},
+        viewer::Viewer,
+    },
     error::ApiError,
     git::request_refs::{
         create_request_receive_pack_staging_repo, request_revision_git_facts,
         with_request_revision_store_repo,
     },
+    operation_analytics::request_stack_depth,
     persistence::unix_now,
     persistence_ids::generate_prefixed_id,
     state::AppState,
@@ -23,7 +27,7 @@ use scope_api_contract::{RequestRevisionContextRequest, RequestRevisionContextRe
 use scope_domain::requests::{RecordRequestRevisionInput, RequestBase};
 use scope_postgres::db::RequestBasePublicationFacts;
 use scope_postgres::db::RequestRevisionContextPublication;
-use scope_product_analytics::ProductEvent;
+use scope_product_analytics::{ProductEvent, RequestRevisionKind};
 
 pub(crate) async fn publish(
     State(state): State<AppState>,
@@ -176,8 +180,15 @@ pub(crate) async fn publish(
             incarnation.incarnation_id(),
             &request.id,
             request.view.clone(),
+            caller_event_source(&headers),
+            RequestRevisionKind::ContextReparent,
+            request_stack_depth(&mutation.request),
         ))]);
     }
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(
+        &state,
+        mutation.stopped_auto_merges.iter().cloned(),
+    );
     state.after_commit([AfterCommit::request_summary(
         &incarnation,
         crate::repo_events::RepoChangeReason::RequestRevised,

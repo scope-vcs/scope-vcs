@@ -1,6 +1,6 @@
 use crate::{
     auth::viewer::Viewer,
-    error::ApiError,
+    error::{ApiError, ErrorKind},
     http::{
         repos::{get_file_content, get_owner_repositories},
         request_checks::get_request_checks,
@@ -15,6 +15,7 @@ use axum::{
     extract::{Path, Query, State},
 };
 use scope_domain::account::agent_access::AgentScope;
+use scope_product_analytics::McpToolOutcome;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -59,7 +60,7 @@ impl Operation {
             .find(|operation| operation.name() == name)
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::RepoList => "repo_list",
             Self::RequestList => "request_list",
@@ -243,6 +244,25 @@ pub(super) fn definitions() -> Vec<Value> {
             })
         })
         .collect()
+}
+
+pub(super) fn analytics_outcome(outcome: &Result<Value, ToolError>) -> McpToolOutcome {
+    match outcome {
+        Ok(_) => McpToolOutcome::Ok,
+        Err(ToolError::Arguments(_)) => McpToolOutcome::InvalidArguments,
+        Err(ToolError::Api(error)) => match error.kind {
+            ErrorKind::Unauthorized | ErrorKind::Forbidden => McpToolOutcome::PermissionDenied,
+            ErrorKind::NotFound => McpToolOutcome::NotFound,
+            ErrorKind::BadRequest | ErrorKind::PayloadTooLarge | ErrorKind::RangeNotSatisfiable => {
+                McpToolOutcome::InvalidArguments
+            }
+            ErrorKind::Conflict
+            | ErrorKind::RequestTimeout
+            | ErrorKind::TooManyRequests
+            | ErrorKind::ServiceUnavailable
+            | ErrorKind::Internal => McpToolOutcome::Error,
+        },
+    }
 }
 
 pub(super) fn call_result(outcome: Result<Value, ToolError>) -> Value {

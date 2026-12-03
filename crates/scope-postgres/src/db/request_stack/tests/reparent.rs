@@ -114,6 +114,14 @@ async fn reparenting_main_request_commits_revision_and_ends_evidence_and_intent(
             intent.reason,
             Some(RequestAutoMergeStopReason::RequestChanged)
         );
+        assert_eq!(
+            accepted.stopped_auto_merges,
+            [scope_domain::requests::StoppedAutoMergeIntent {
+                repository_incarnation_id: "repoi_test".into(),
+                request_id: child.id.clone(),
+                reason: RequestAutoMergeStopReason::RequestChanged,
+            }]
+        );
     }
 }
 

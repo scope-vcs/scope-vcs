@@ -1,7 +1,7 @@
 use crate::after_commit::AfterCommit;
 use crate::{
     auth::{
-        scope::{optional_scope_user, require_scope_user},
+        scope::{caller_event_source, optional_scope_user, require_scope_user},
         tokens::{generate_first_push_token, generate_git_push_token},
         viewer::Viewer,
     },
@@ -28,6 +28,7 @@ use scope_domain::policy::ScopePath;
 use scope_domain::repository::access::RepositoryActor;
 use scope_domain::{projection::NativeCommitLabels, views::ViewId};
 use scope_postgres::db::RepoSummaryRead;
+use scope_product_analytics::ProductEvent;
 use tracing::Instrument as _;
 
 pub(crate) async fn get_owner_repositories(
@@ -141,11 +142,13 @@ pub(crate) async fn delete_repo(
         .repositories()
         .delete_repo(&owner, &repo_name, &incarnation, &user.id, unix_now()?)
         .await?;
-    state.after_commit([AfterCommit::repo_change(
-        &incarnation,
-        delete_version,
-        RepoChangeReason::RepoDeleted,
-    )]);
+    state.after_commit([
+        AfterCommit::repo_change(&incarnation, delete_version, RepoChangeReason::RepoDeleted),
+        AfterCommit::Analytics(
+            ProductEvent::repository_deleted(&user.id, incarnation.incarnation_id())
+                .with_source(caller_event_source(&headers)),
+        ),
+    ]);
 
     crate::use_cases::content_cleanup::best_effort_drain_pending_repo_storage_deletions(&state)
         .await;

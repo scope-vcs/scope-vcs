@@ -34,11 +34,10 @@ repositories.
 
 **Product analytics.** The website records page views, error types and
 performance measurements. The API records outcomes such as pushes, submitted
-requests and completed workflow runs. Events use a random page-memory ID for
-signed-out visitors and an opaque internal user ID for signed-in users, never
-your name or email. Signed-in events can be associated with your Scope account.
-Events captured before sign-in in the same page can be linked to that user ID.
-These IDs are pseudonymous. Events exclude names, email addresses, repository
+requests, completed workflow runs and the results of agent tool calls. Events
+use a random page-memory ID for signed-out visitors and an opaque internal user
+ID for signed-in users, never your name or email. Signed-in events can be
+associated with your Scope account. These IDs are pseudonymous. Events exclude names, email addresses, repository
 names, source code, file paths, request titles and discussion content. The
 website keeps its analytics ID in page memory only. Nothing is written to
 cookies or browser storage for analytics. Browser analytics stops completely if

@@ -366,7 +366,7 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
             .unwrap();
         let publication = input(&parent, "extended_parent", "extension", 20);
         let child_facts = vec![fact(&publication.new_head_oid, &child, true)];
-        let parent = store
+        let extension = store
             .requests()
             .record_request_revision_with_stack(
                 publication,
@@ -375,8 +375,9 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
                 child_facts,
             )
             .await
-            .unwrap()
-            .request;
+            .unwrap();
+        assert_eq!(extension.stopped_auto_merges, []);
+        let parent = extension.request;
         let extended = load(&store, &child.id).await;
         assert_eq!(
             extended.change().unwrap().stack_status,
@@ -422,11 +423,11 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
                 .unwrap(),
             revision
         );
-        let expected = match hard_change {
+        let (expected, mut returned) = match hard_change {
             "rewrite" => {
                 let publication = input(&parent, "rewritten_parent", "rewrite", 21);
                 let facts = vec![fact(&publication.new_head_oid, &extended, false)];
-                store
+                let rewrite = store
                     .requests()
                     .record_request_revision_with_stack(
                         publication,
@@ -436,11 +437,22 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
                     )
                     .await
                     .unwrap();
-                RequestAutoMergeStopReason::ParentRewritten
+                (
+                    RequestAutoMergeStopReason::ParentRewritten,
+                    rewrite.stopped_auto_merges,
+                )
             }
             "close" => {
-                crate::db::test_support::request_fixtures::closed(
-                    &store.requests(),
+                let tx = store
+                    .requests()
+                    .begin_request_with_stack(&parent.id, "user_owner")
+                    .await
+                    .unwrap();
+                let facts = tx.close_facts().await.unwrap();
+                let closed = scope_domain::requests::close_request(
+                    tx.request().clone(),
+                    facts.events,
+                    facts.revisions,
                     scope_domain::requests::CloseRequestInput {
                         actor_is_maintainer: true,
                         reason: None,
@@ -450,12 +462,14 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
                         now_unix: 21,
                     },
                 )
-                .await;
-                RequestAutoMergeStopReason::ParentClosed
+                .unwrap();
+                let stopped = tx.save_close(&closed, None, 21).await.unwrap();
+                tx.commit().await.unwrap();
+                (RequestAutoMergeStopReason::ParentClosed, stopped)
             }
             _ => {
                 let intent = authorize(&store, &parent, 21).await;
-                store
+                let (_, mut returned) = store
                     .requests()
                     .mark_request_integration_conflict(
                         &parent.id,
@@ -478,9 +492,22 @@ async fn parent_extensions_preserve_child_intents_and_hard_dependencies_stop_wit
                     stopped.reason,
                     Some(RequestAutoMergeStopReason::MergeConflict)
                 );
-                RequestAutoMergeStopReason::AncestorBlocked
+                assert_eq!(
+                    returned.remove(0),
+                    stopped_intent(&parent, RequestAutoMergeStopReason::MergeConflict)
+                );
+                (RequestAutoMergeStopReason::AncestorBlocked, returned)
             }
         };
+        returned.sort_by(|left, right| left.request_id.cmp(&right.request_id));
+        assert_eq!(
+            returned,
+            [
+                stopped_intent(&child, expected),
+                stopped_intent(&grandchild, RequestAutoMergeStopReason::AncestorBlocked),
+            ],
+            "{hard_change}"
+        );
         let stopped = store
             .requests()
             .request_auto_merge_intent(&child.id)
@@ -589,4 +616,15 @@ async fn failed_check_configuration_blocks_authorization_of_an_open_parent_depen
         store.requests().request_events_for_tests().await.unwrap(),
         events
     );
+}
+
+fn stopped_intent(
+    request: &Request,
+    reason: RequestAutoMergeStopReason,
+) -> scope_domain::requests::StoppedAutoMergeIntent {
+    scope_domain::requests::StoppedAutoMergeIntent {
+        repository_incarnation_id: "repoi_test".into(),
+        request_id: request.id.clone(),
+        reason,
+    }
 }

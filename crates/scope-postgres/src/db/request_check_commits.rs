@@ -89,11 +89,13 @@ impl RequestStore {
         let queued_github_push = push_to_github
             && queue_tested_commit_push(&tx, &request, &evaluation.tested_oid, command.now_unix)
                 .await?;
-        stop_auto_merge_for_evaluation(&tx, active_auto_merge, &request, &evaluation).await?;
+        let stopped_auto_merge =
+            stop_auto_merge_for_evaluation(&tx, active_auto_merge, &request, &evaluation).await?;
         tx.commit().await?;
         Ok(Some(RequestChecksMutation {
             evaluation,
             queued_github_push,
+            stopped_auto_merge,
         }))
     }
 

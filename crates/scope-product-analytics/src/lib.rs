@@ -4,13 +4,19 @@ use serde_json::{Map, Value};
 use transport::ProductEventContext;
 
 mod transport;
+mod types;
 
 pub use transport::ProductAnalytics;
 #[cfg(any(test, feature = "test-support"))]
 pub use transport::RecordingProductAnalytics;
+pub use types::{
+    AnalyticsEnvironment, CliArtifactDownload, CliInstaller, CliSessionMethod, EventSource,
+    InviteKind, McpProtocolEra, McpToolOutcome, OperationFailureReason, ProductActor,
+    ProductOperation, RequestCloseOutcome, RequestMergeMode, RequestRevisionKind,
+};
 
 const SCOPE_USER_ID_PREFIX: &str = "scope_usr_";
-const SCOPE_SYSTEM_DISTINCT_ID: &str = "scope_system";
+pub(crate) const SCOPE_SYSTEM_DISTINCT_ID: &str = "scope_system";
 const REPOSITORY_INCARNATION_ID_PREFIX: &str = "repoi_";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +30,25 @@ pub struct ProductEvent {
 impl ProductEvent {
     pub fn account_created(actor_user_id: &str) -> Self {
         Self::new("account:user_create", ProductActor::User(actor_user_id))
+    }
+
+    pub fn account_deleted(actor_user_id: &str) -> Self {
+        Self::new("account:user_delete", ProductActor::User(actor_user_id))
+    }
+
+    pub fn repository_deleted(actor_user_id: &str, repository_id: &str) -> Self {
+        Self::repository_event("repository:repository_delete", actor_user_id, repository_id)
+    }
+
+    pub fn repository_invite_created(
+        actor_user_id: &str,
+        repository_id: &str,
+        kind: InviteKind,
+    ) -> Self {
+        let mut event =
+            Self::repository_event("repository:invite_create", actor_user_id, repository_id);
+        event.insert_string("invite_kind", kind.as_str());
+        event
     }
 
     pub fn repository_initialized(actor_user_id: &str, repository_id: &str) -> Self {
@@ -72,15 +97,18 @@ impl ProductEvent {
         request_id: &str,
         view: ViewId,
         actor_role: RequestActorRole,
+        stack_depth: u32,
     ) -> Self {
-        Self::request_event(
+        let mut event = Self::request_event(
             "request:request_start",
             actor_user_id,
             repository_id,
             request_id,
             view,
             actor_role,
-        )
+        );
+        event.insert_stack_depth(stack_depth);
+        event
     }
 
     pub fn request_submitted(
@@ -89,15 +117,18 @@ impl ProductEvent {
         request_id: &str,
         view: ViewId,
         actor_role: RequestActorRole,
+        stack_depth: u32,
     ) -> Self {
-        Self::request_event(
+        let mut event = Self::request_event(
             "request:request_submit",
             actor_user_id,
             repository_id,
             request_id,
             view,
             actor_role,
-        )
+        );
+        event.insert_stack_depth(stack_depth);
+        event
     }
 
     pub fn request_merged(
@@ -106,9 +137,49 @@ impl ProductEvent {
         request_id: &str,
         view: ViewId,
         actor_role: RequestActorRole,
+        merge_mode: RequestMergeMode,
+        stack_depth: u32,
+    ) -> Self {
+        let mut event = Self::request_event(
+            "request:request_merge",
+            actor_user_id,
+            repository_id,
+            request_id,
+            view,
+            actor_role,
+        );
+        event.insert_string("merge_mode", merge_mode.as_str());
+        event.insert_stack_depth(stack_depth);
+        event
+    }
+
+    pub fn request_revised(
+        actor_user_id: &str,
+        repository_id: &str,
+        request_id: &str,
+        view: ViewId,
+        source: EventSource,
+        revision_kind: RequestRevisionKind,
+        stack_depth: u32,
+    ) -> Self {
+        let mut event = Self::new("request:revision_create", ProductActor::User(actor_user_id));
+        event.insert_repository_id(repository_id);
+        event.insert_string("request_id", request_id);
+        event.insert_request_view(view);
+        event.insert_string("revision_kind", revision_kind.as_str());
+        event.insert_stack_depth(stack_depth);
+        event.with_source(source)
+    }
+
+    pub fn request_auto_merge_authorized(
+        actor_user_id: &str,
+        repository_id: &str,
+        request_id: &str,
+        view: ViewId,
+        actor_role: RequestActorRole,
     ) -> Self {
         Self::request_event(
-            "request:request_merge",
+            "request:auto_merge_authorize",
             actor_user_id,
             repository_id,
             request_id,
@@ -117,17 +188,34 @@ impl ProductEvent {
         )
     }
 
-    pub fn request_revised(
+    pub fn request_auto_merge_canceled(
         actor_user_id: &str,
         repository_id: &str,
         request_id: &str,
         view: ViewId,
+        actor_role: RequestActorRole,
     ) -> Self {
-        let mut event = Self::new("request:revision_create", ProductActor::User(actor_user_id));
+        Self::request_event(
+            "request:auto_merge_cancel",
+            actor_user_id,
+            repository_id,
+            request_id,
+            view,
+            actor_role,
+        )
+    }
+
+    pub fn request_auto_merge_stopped(
+        repository_id: &str,
+        request_id: &str,
+        stop_reason: &str,
+    ) -> Self {
+        let mut event = Self::new("request:auto_merge_stop", ProductActor::System)
+            .with_source(EventSource::AutoMerge);
         event.insert_repository_id(repository_id);
         event.insert_string("request_id", request_id);
-        event.insert_request_view(view);
-        event.with_source(EventSource::Git)
+        event.insert_string("stop_reason", stop_reason);
+        event
     }
 
     pub fn request_rated(
@@ -242,6 +330,52 @@ impl ProductEvent {
         )
     }
 
+    pub fn mcp_tool_called(
+        actor_user_id: &str,
+        tool: &'static str,
+        protocol_era: McpProtocolEra,
+        outcome: McpToolOutcome,
+        duration_ms: u64,
+    ) -> Self {
+        let mut event = Self::new("mcp:tool_call", ProductActor::User(actor_user_id))
+            .with_source(EventSource::Mcp);
+        event.insert_string("tool", tool);
+        event.insert_string("protocol_era", protocol_era.as_str());
+        event.insert_string("outcome", outcome.as_str());
+        event.insert_number("duration_ms", duration_ms.into());
+        event
+    }
+
+    pub fn github_repository_connected(actor_user_id: &str, repository_id: &str) -> Self {
+        Self::repository_event("github:repository_connect", actor_user_id, repository_id)
+    }
+
+    pub fn github_repository_disconnected(actor_user_id: &str, repository_id: &str) -> Self {
+        Self::repository_event("github:repository_disconnect", actor_user_id, repository_id)
+    }
+
+    pub fn github_required_checks_updated(
+        actor_user_id: &str,
+        repository_id: &str,
+        check_count: usize,
+    ) -> Self {
+        let mut event = Self::repository_event(
+            "github:required_checks_update",
+            actor_user_id,
+            repository_id,
+        );
+        event.insert_number("check_count", check_count.into());
+        event
+    }
+
+    pub fn github_workflow_run_completed(repository_id: &str, conclusion: &str) -> Self {
+        let mut event = Self::new("github:workflow_run_complete", ProductActor::System)
+            .with_source(EventSource::GitHub);
+        event.insert_repository_id(repository_id);
+        event.insert_string("conclusion", conclusion);
+        event
+    }
+
     pub fn operation_failed(
         actor: ProductActor<'_>,
         operation: ProductOperation,
@@ -316,6 +450,11 @@ impl ProductEvent {
         self.insert_string("repository_id", repository_id);
     }
 
+    fn insert_stack_depth(&mut self, stack_depth: u32) {
+        self.insert_number("stack_depth", stack_depth.into());
+        self.insert_bool("is_stacked", stack_depth > 1);
+    }
+
     fn insert_request_view(&mut self, view: ViewId) {
         self.insert_string("request_audience", view.as_str());
     }
@@ -365,168 +504,6 @@ impl ProductEvent {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProductActor<'a> {
-    User(&'a str),
-    System,
-}
-
-impl ProductActor<'_> {
-    fn distinct_id(&self) -> &str {
-        match self {
-            Self::User(user_id) => user_id,
-            Self::System => SCOPE_SYSTEM_DISTINCT_ID,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnalyticsEnvironment {
-    Production,
-    Test,
-}
-
-impl AnalyticsEnvironment {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Production => "production",
-            Self::Test => "test",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EventSource {
-    Api,
-    Cli,
-    CliDownloads,
-    Git,
-}
-
-impl EventSource {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Api => "api",
-            Self::Cli => "cli",
-            Self::CliDownloads => "cli_downloads",
-            Self::Git => "git",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct CliArtifactDownload<'a> {
-    pub version: &'a str,
-    pub artifact: &'a str,
-    pub target_triple: &'a str,
-    pub os: &'a str,
-    pub arch: &'a str,
-    pub installer: CliInstaller,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CliInstaller {
-    Shell,
-    PowerShell,
-    Direct,
-}
-
-impl CliInstaller {
-    pub fn from_query(value: Option<&str>) -> Self {
-        match value {
-            Some("sh") => Self::Shell,
-            Some("ps1") => Self::PowerShell,
-            _ => Self::Direct,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Shell => "sh",
-            Self::PowerShell => "ps1",
-            Self::Direct => "direct",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CliSessionMethod {
-    Browser,
-    Device,
-    ExchangeGrant,
-}
-
-impl CliSessionMethod {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Browser => "browser",
-            Self::Device => "device",
-            Self::ExchangeGrant => "exchange_grant",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RequestCloseOutcome {
-    Closed,
-    DraftDeleted,
-}
-
-impl RequestCloseOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Closed => "closed",
-            Self::DraftDeleted => "draft_deleted",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProductOperation {
-    Login,
-    Push,
-    Submit,
-    Merge,
-}
-
-impl ProductOperation {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Login => "login",
-            Self::Push => "push",
-            Self::Submit => "submit",
-            Self::Merge => "merge",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OperationFailureReason {
-    AuthenticationRejected,
-    PermissionDenied,
-    NotFound,
-    InvalidInput,
-    Conflict,
-    RateLimited,
-    Unavailable,
-    Internal,
-}
-
-impl OperationFailureReason {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::AuthenticationRejected => "authentication_rejected",
-            Self::PermissionDenied => "permission_denied",
-            Self::NotFound => "not_found",
-            Self::InvalidInput => "invalid_input",
-            Self::Conflict => "conflict",
-            Self::RateLimited => "rate_limited",
-            Self::Unavailable => "unavailable",
-            Self::Internal => "internal",
-        }
-    }
-}
-
 fn is_opaque_id(value: &str, prefix: &str) -> bool {
     value.strip_prefix(prefix).is_some_and(|suffix| {
         !suffix.is_empty()
@@ -561,6 +538,7 @@ mod tests {
             "req_private",
             ViewId::parse("private").unwrap(),
             RequestActorRole::Owner,
+            2,
         ));
 
         let event = &recording.events()[0];
@@ -571,6 +549,7 @@ mod tests {
             Map::from_iter([
                 ("actor_role".to_string(), Value::String("owner".to_string())),
                 ("environment".to_string(), Value::String("test".to_string())),
+                ("is_stacked".to_string(), Value::Bool(true)),
                 (
                     "release".to_string(),
                     Value::String("release_sha".to_string())
@@ -588,6 +567,7 @@ mod tests {
                     Value::String("req_private".to_string())
                 ),
                 ("source".to_string(), Value::String("api".to_string())),
+                ("stack_depth".to_string(), Value::Number(2.into())),
             ]),
         );
     }

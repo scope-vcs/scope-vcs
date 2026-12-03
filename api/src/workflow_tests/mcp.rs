@@ -183,7 +183,10 @@ async fn only_active_agent_tokens_issued_for_this_endpoint_reach_the_tools() {
 
 #[tokio::test]
 async fn a_tool_needs_its_permission_and_reads_only_what_the_signed_in_user_can() {
-    let (state, app) = signed_in_app().await;
+    let (mut state, _) = signed_in_app().await;
+    let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
+    state.product_analytics = analytics;
+    let app = router(state.clone());
     let resource = public_mcp_resource().unwrap();
     grant(
         &state,
@@ -242,6 +245,36 @@ async fn a_tool_needs_its_permission_and_reads_only_what_the_signed_in_user_can(
             .get("content")
             .is_none()
     );
+
+    let unknown = rpc(
+        &app,
+        Some(OWNER_AGENT),
+        &[],
+        legacy_call("repo_delete", json!({})),
+    )
+    .await;
+    assert_eq!(unknown.status(), StatusCode::OK);
+    assert_eq!(recording.event_names(), ["mcp:tool_call"; 4]);
+    let calls = (0..4)
+        .map(|index| {
+            (
+                recording.property(index, "tool").unwrap(),
+                recording.property(index, "outcome").unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        [
+            ("file_read".into(), "permission_denied".into()),
+            ("file_read".into(), "ok".into()),
+            ("file_read".into(), "not_found".into()),
+            ("unknown".into(), "invalid_arguments".into()),
+        ]
+    );
+    assert_eq!(recording.property(0, "protocol_era"), Some("legacy".into()));
+    assert_eq!(recording.property(0, "source"), Some("mcp".into()));
+    assert!(recording.property(0, "duration_ms").unwrap().is_u64());
 }
 
 #[tokio::test]

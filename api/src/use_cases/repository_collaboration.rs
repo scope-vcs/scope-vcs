@@ -5,13 +5,14 @@ use scope_domain::{
     repository::access::RepositoryAccessContext,
 };
 use scope_postgres::db::RepositoryCollaborationMutation;
-use scope_product_analytics::ProductEvent;
+use scope_product_analytics::{EventSource, InviteKind, ProductEvent};
 
 pub(crate) async fn accept_repository_invite(
     state: &AppState,
     token_hash: &str,
     user: UserAccount,
     now_unix: u64,
+    source: EventSource,
 ) -> Result<(RepositoryAccessContext, AcceptRepositoryInviteOutcome), ApiError> {
     let (repo, outcome) = state
         .metadata
@@ -20,10 +21,28 @@ pub(crate) async fn accept_repository_invite(
         .await?;
     if matches!(outcome, AcceptRepositoryInviteOutcome::Accepted(_)) {
         state.after_commit([AfterCommit::Analytics(
-            ProductEvent::repository_invite_accepted(&user.id, &repo.record.incarnation_id),
+            ProductEvent::repository_invite_accepted(&user.id, &repo.record.incarnation_id)
+                .with_source(source),
         )]);
     }
     Ok((repo, outcome))
+}
+
+pub(crate) fn record_invite_created<T>(
+    state: &AppState,
+    mutation: &RepositoryCollaborationMutation<T>,
+    actor_user_id: &str,
+    kind: InviteKind,
+    source: EventSource,
+) {
+    state.after_commit([AfterCommit::Analytics(
+        ProductEvent::repository_invite_created(
+            actor_user_id,
+            mutation.incarnation.incarnation_id(),
+            kind,
+        )
+        .with_source(source),
+    )]);
 }
 
 pub(crate) fn map_committed_mutation<T, U>(

@@ -13,6 +13,7 @@ use crate::{
         staging::{create_seeded_receive_pack_staging_repo, install_ready_pre_receive_hook},
         storage::discard_dir,
     },
+    operation_analytics::request_stack_depth,
     persistence::unix_now,
     repo_events::RepoChangeReason,
     state::AppState,
@@ -27,7 +28,7 @@ use scope_domain::{
 };
 use scope_git::DEFAULT_GIT_BRANCH;
 use scope_postgres::db::{GitPushState, PushedRevisionObjects};
-use scope_product_analytics::ProductEvent;
+use scope_product_analytics::{EventSource, ProductEvent, RequestRevisionKind};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -490,9 +491,16 @@ pub(super) async fn persist_request_ref_revision(
                     incarnation.incarnation_id(),
                     &request.id,
                     request_view,
+                    EventSource::Git,
+                    RequestRevisionKind::Push,
+                    request_stack_depth(&mutation.request),
                 )),
                 AfterCommit::request_summary(&incarnation, RepoChangeReason::RequestRevised),
             ]);
+            crate::use_cases::request_auto_merge::after_auto_merges_stopped(
+                state,
+                mutation.stopped_auto_merges.iter().cloned(),
+            );
 
             retain_staged_pool_pack(
                 state,

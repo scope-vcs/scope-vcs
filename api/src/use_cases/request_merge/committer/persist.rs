@@ -53,13 +53,19 @@ pub(super) async fn persist_batch(
         persist_ms = started.elapsed().as_millis(),
         "request merge batch persisted"
     );
-    let MergeRequestContentsOutcome { landed, rejected } = match outcome {
+    let MergeRequestContentsOutcome {
+        landed,
+        rejected,
+        stopped_auto_merges,
+    } = match outcome {
         Ok(outcome) => outcome,
         Err(error) => MergeRequestContentsOutcome {
             landed: Vec::new(),
             rejected: Some(error),
+            stopped_auto_merges: Vec::new(),
         },
     };
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(state, stopped_auto_merges);
     let all_landed = landed.len() == persisting.len();
     let mut persisting = persisting.into_iter();
     let mut landed_in = None;

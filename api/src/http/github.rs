@@ -13,7 +13,7 @@ use super::responses::{
 };
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
-    auth::scope::require_scope_user,
+    auth::scope::{caller_event_source, require_scope_user},
     error::ApiError,
     github::{
         setup_tokens::GrantedRepository,
@@ -44,6 +44,7 @@ use scope_domain::{
     views::ViewId,
 };
 use scope_postgres::db::{GitHubWorkflowRunCursor, GitHubWorkflowRunPageQuery};
+use scope_product_analytics::ProductEvent;
 use serde::Deserialize;
 
 const WORKFLOW_RUN_PAGE_SIZE: usize = 50;
@@ -175,7 +176,7 @@ pub(crate) async fn connect_github_repository(
                 github_private: repository.private,
                 acknowledge_public: input.acknowledge_public,
                 run_import_count: input.run_import_count,
-                user_id,
+                user_id: user_id.clone(),
                 now_unix: unix_now()?,
             },
             async || {
@@ -193,6 +194,10 @@ pub(crate) async fn connect_github_repository(
     state.after_commit([
         AfterCommit::Wake(Wakeup::GitHubPushes),
         AfterCommit::Wake(Wakeup::GitHubRunImports),
+        AfterCommit::Analytics(
+            ProductEvent::github_repository_connected(&user_id, incarnation.incarnation_id())
+                .with_source(caller_event_source(&headers)),
+        ),
     ]);
     changed(&state, &context, &incarnation).await
 }
@@ -208,6 +213,10 @@ pub(crate) async fn disconnect_github_repository(
         .repositories()
         .disconnect_github_repository(&context.record.id, &user_id)
         .await?;
+    state.after_commit([AfterCommit::Analytics(
+        ProductEvent::github_repository_disconnected(&user_id, incarnation.incarnation_id())
+            .with_source(caller_event_source(&headers)),
+    )]);
     changed(&state, &context, &incarnation).await
 }
 
@@ -218,11 +227,19 @@ pub(crate) async fn set_github_required_checks(
     Json(input): Json<SetGitHubRequiredChecksRequest>,
 ) -> Result<Json<GitHubConnectionResponse>, ApiError> {
     let (user_id, context) = maintainer(&state, &headers, &owner, &repo).await?;
-    let (_, incarnation) = state
+    let (names, incarnation) = state
         .metadata
         .repositories()
         .set_github_required_checks(&context.record.id, &user_id, input.names)
         .await?;
+    state.after_commit([AfterCommit::Analytics(
+        ProductEvent::github_required_checks_updated(
+            &user_id,
+            incarnation.incarnation_id(),
+            names.len(),
+        )
+        .with_source(caller_event_source(&headers)),
+    )]);
     changed(&state, &context, &incarnation).await
 }
 

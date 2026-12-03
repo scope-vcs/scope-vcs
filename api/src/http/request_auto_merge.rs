@@ -3,7 +3,10 @@ use super::{
     responses::{git_oid_response, request_actor_summary_response},
 };
 use crate::{
-    auth::viewer::Viewer, error::ApiError, state::AppState, use_cases::request_auto_merge,
+    auth::{scope::caller_event_source, viewer::Viewer},
+    error::ApiError,
+    state::AppState,
+    use_cases::request_auto_merge::{self, AutoMergeActor},
 };
 use axum::{
     Json,
@@ -15,7 +18,7 @@ use scope_api_contract::{
     RequestAutoMergeIntentResponse, RequestAutoMergeResponse,
 };
 use scope_domain::requests::{
-    RequestViewer, request_auto_merge_can_cancel, request_auto_merge_can_enable,
+    RequestViewer, request_actor_role, request_auto_merge_can_cancel, request_auto_merge_can_enable,
 };
 
 pub(crate) async fn get(
@@ -34,12 +37,16 @@ pub(crate) async fn authorize(
     Path((owner, repo_name, request_id)): Path<(String, String, String)>,
     Json(input): Json<AuthorizeRequestAutoMergeRequest>,
 ) -> Result<Json<RequestAutoMergeResponse>, ApiError> {
-    let (user, _, request) =
+    let (user, repo, request) =
         actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
     request_auto_merge::authorize(
         &state,
         &request.id,
-        &user.id,
+        AutoMergeActor {
+            user_id: &user.id,
+            role: request_actor_role(repo.access),
+            source: caller_event_source(&headers),
+        },
         input.expected_revision_id,
         input.expected_head_oid.as_str().to_string(),
     )
@@ -61,9 +68,19 @@ pub(crate) async fn cancel(
     Path((owner, repo_name, request_id)): Path<(String, String, String)>,
     Json(input): Json<CancelRequestAutoMergeRequest>,
 ) -> Result<Json<RequestAutoMergeResponse>, ApiError> {
-    let (user, _, request) =
+    let (user, repo, request) =
         actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
-    request_auto_merge::cancel(&state, &request.id, &user.id, input.expected_intent_id).await?;
+    request_auto_merge::cancel(
+        &state,
+        &request.id,
+        AutoMergeActor {
+            user_id: &user.id,
+            role: request_actor_role(repo.access),
+            source: caller_event_source(&headers),
+        },
+        input.expected_intent_id,
+    )
+    .await?;
     let snapshot = super::request_state::load(
         &state,
         &Viewer::resolve(&state, &headers).await?,
