@@ -35,7 +35,7 @@ async fn recording_configuration_error_stops_matching_active_intent_immediately(
     assert!(snapshot.users.contains_key("user_owner"));
     assert_eq!(snapshot.revision.as_ref().unwrap().id, revision);
 
-    requests
+    let recorded = requests
         .record_request_checks(RecordRequestChecksCommand {
             expected_canonical_main_oid: store
                 .requests()
@@ -59,6 +59,14 @@ async fn recording_configuration_error_stops_matching_active_intent_immediately(
         })
         .await
         .unwrap();
+    assert_eq!(
+        recorded.stopped_auto_merge,
+        Some(StoppedAutoMergeIntent {
+            repository_incarnation_id: "repoi_test".into(),
+            request_id: "req_1".into(),
+            reason: RequestAutoMergeStopReason::ChecksConfigurationError,
+        })
+    );
 
     let stopped = requests
         .request_auto_merge_intent("req_1")
@@ -219,6 +227,7 @@ async fn irrelevant_or_replayed_configuration_errors_do_not_stop_auto_merge() {
         replayed.evaluation.state,
         RequestCheckEvaluationState::NoChecks
     );
+    assert_eq!(replayed.stopped_auto_merge, None);
     let active = requests
         .request_auto_merge_intent("req_1")
         .await

@@ -295,6 +295,7 @@ async fn main_push_landing_requires_push_authority_even_for_a_member() {
                 candidates: vec![candidate("req_1")],
             },
             8,
+            &mut Vec::new(),
         )
         .await
         .unwrap();

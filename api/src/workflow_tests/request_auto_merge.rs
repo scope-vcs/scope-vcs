@@ -193,6 +193,18 @@ fn assert_stopped(response: &serde_json::Value, reason: &str) {
     assert_eq!(response["intent"]["reason"], reason);
 }
 
+fn recorded_stop_reasons(
+    recording: &scope_product_analytics::RecordingProductAnalytics,
+) -> Vec<serde_json::Value> {
+    recording
+        .event_names()
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| **name == "request:auto_merge_stop")
+        .map(|(index, _)| recording.property(index, "stop_reason").unwrap())
+        .collect()
+}
+
 fn push_head(repo: &FsPath, remote: &str, branch: &str, label: &str) {
     run_git(
         Some(repo),
@@ -260,7 +272,9 @@ async fn pushed_request(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn authorization_is_bound_to_the_exact_revision_and_only_the_current_intent_cancels() {
-    let (state, revision_id) = open_owner_request(AUTO_REQUEST_ID).await;
+    let (mut state, revision_id) = open_owner_request(AUTO_REQUEST_ID).await;
+    let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
+    state.product_analytics = analytics;
     let app = router(state.clone());
     let bearer = bearer_header();
 
@@ -310,7 +324,7 @@ async fn authorization_is_bound_to_the_exact_revision_and_only_the_current_inten
     assert_eq!(stale_cancel.status(), StatusCode::CONFLICT);
 
     let canceled = auto_merge_json(
-        app,
+        app.clone(),
         "DELETE",
         AUTO_REQUEST_ID,
         Some(&serde_json::json!({ "expected_intent_id": intent_id }).to_string()),
@@ -320,6 +334,20 @@ async fn authorization_is_bound_to_the_exact_revision_and_only_the_current_inten
     assert_eq!(canceled["intent"]["status"], "Cancelled");
     assert_eq!(canceled["can_cancel"], false);
     assert_eq!(reconcile(&state, unix_now()).await, 0);
+
+    authorize(app.clone(), AUTO_REQUEST_ID, &revision_id, SECOND_HEAD).await;
+    let closed = api_request(
+        app.clone(),
+        "DELETE",
+        &format!("/v1/repos/{TEST_REPO_ID}/requests/{AUTO_REQUEST_ID}"),
+        Some(&bearer),
+        None,
+    )
+    .await;
+    assert_eq!(closed.status(), StatusCode::OK);
+    let stopped = auto_merge_json(app, "GET", AUTO_REQUEST_ID, None, StatusCode::OK).await;
+    assert_stopped(&stopped, "RequestClosed");
+    assert_eq!(recorded_stop_reasons(&recording), ["request_closed"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -370,13 +398,34 @@ async fn an_active_authorization_stops_after_a_new_push() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_merge_fulfills_an_active_authorization() {
-    let (state, _source, _remote, request_id, request_head, _server) = pushed_request(
+    let (mut state, source, _remote, request_id, request_head, _server) = pushed_request(
         "request-auto-merge-manual",
         ViewId::parse("private").unwrap(),
     )
     .await;
+    let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
+    state.product_analytics = analytics;
+    let (origin, _recording_server) = spawn_test_server(&state).await;
+    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
     let app = router(state);
     let bearer = bearer_header();
+    configure_bearer_header(&source, &remote, &bearer);
+    current_authorization(app.clone(), &request_id, &request_head).await;
+    commit_file(
+        &source,
+        "auto-merge-revision.txt",
+        "revised after authorization\n",
+    );
+    push_head(
+        &source,
+        &remote,
+        AUTO_REQUEST_NAME,
+        "revise auto merge request",
+    );
+    let stopped = auto_merge_json(app.clone(), "GET", &request_id, None, StatusCode::OK).await;
+    assert_stopped(&stopped, "RequestChanged");
+    assert_eq!(recorded_stop_reasons(&recording), ["request_changed"]);
+    let request_head = git_head_oid(&source);
     let (_, active) = current_authorization(app.clone(), &request_id, &request_head).await;
     assert_eq!(active["intent"]["status"], "Active");
 

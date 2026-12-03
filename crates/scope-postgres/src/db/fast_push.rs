@@ -122,6 +122,7 @@ impl RepositoryStore {
         else {
             return Ok(None);
         };
+        let mut stopped_auto_merges = Vec::new();
         let completed_landed_requests = complete_main_push(
             &tx,
             &repo_id,
@@ -131,6 +132,7 @@ impl RepositoryStore {
                 candidates: landed_request_candidates,
             },
             now_unix,
+            &mut stopped_auto_merges,
         )
         .await?;
         tx.commit().await?;
@@ -138,6 +140,7 @@ impl RepositoryStore {
             result: persisted.git_head,
             completed_landed_requests,
             queued_main_publication: persisted.queued_main_publication,
+            stopped_auto_merges,
         }))
     }
 }

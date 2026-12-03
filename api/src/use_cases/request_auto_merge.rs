@@ -14,8 +14,8 @@ use scope_domain::{
     repository::{RepoRecord, RepositoryIncarnation},
     requests::{
         Request, RequestActorRole, RequestAutoMergeIntent, RequestAutoMergeReadiness,
-        RequestAutoMergeStopReason, RequestState, RequestViewer, request_auto_merge_readiness,
-        request_policy,
+        RequestAutoMergeStopReason, RequestState, RequestViewer, StoppedAutoMergeIntent,
+        request_auto_merge_readiness, request_policy,
     },
 };
 use scope_postgres::db::{AuthorizeRequestAutoMergeCommand, CancelRequestAutoMergeCommand};
@@ -391,15 +391,22 @@ async fn stop(
         .await?
     {
         publish_change(state, &mutation.intent).await?;
-        state.after_commit([AfterCommit::Analytics(
-            ProductEvent::request_auto_merge_stopped(
-                &mutation.intent.repository_incarnation_id,
-                &mutation.intent.request_id,
-                stop_reason_name(reason),
-            ),
-        )]);
+        after_auto_merges_stopped(state, mutation.stopped());
     }
     Ok(())
+}
+
+pub(crate) fn after_auto_merges_stopped(
+    state: &AppState,
+    stopped: impl IntoIterator<Item = StoppedAutoMergeIntent>,
+) {
+    state.after_commit(stopped.into_iter().map(|stopped| {
+        AfterCommit::Analytics(ProductEvent::request_auto_merge_stopped(
+            &stopped.repository_incarnation_id,
+            &stopped.request_id,
+            stop_reason_name(stopped.reason),
+        ))
+    }));
 }
 
 fn stop_reason_name(reason: RequestAutoMergeStopReason) -> &'static str {

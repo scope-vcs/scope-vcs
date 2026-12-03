@@ -240,7 +240,13 @@ impl RepositoryStore {
         owner_user_id: &str,
         member_user_id: &str,
         now_unix: u64,
-    ) -> Result<RepositoryCollaborationMutation<RepositoryMember>, PostgresError> {
+    ) -> Result<
+        (
+            RepositoryCollaborationMutation<RepositoryMember>,
+            Vec<scope_domain::requests::StoppedAutoMergeIntent>,
+        ),
+        PostgresError,
+    > {
         let tx = self.db.begin().await?;
         let mut repo = lock_owned_collaboration(&tx, owner, name).await?;
         let before = repo.clone();
@@ -248,7 +254,7 @@ impl RepositoryStore {
         save_collaboration_state(&tx, &before, &repo).await?;
         let repo_id = &repo.record.id;
         super::request_attention::remove_member_attention(&tx, repo_id, member_user_id).await?;
-        super::request_auto_merge::stop_auto_merges_for_revoked_actor(
+        let stopped = super::request_auto_merge::stop_auto_merges_for_revoked_actor(
             &tx,
             repo_id,
             member_user_id,
@@ -256,9 +262,9 @@ impl RepositoryStore {
         )
         .await?;
         tx.commit().await?;
-        Ok(RepositoryCollaborationMutation::committed(
-            &repo.record,
-            removed,
+        Ok((
+            RepositoryCollaborationMutation::committed(&repo.record, removed),
+            stopped,
         ))
     }
 

@@ -342,7 +342,11 @@ pub(super) async fn record_integration_conflict(
         )
         .await
     {
-        Ok(_) => {
+        Ok((_, stopped_auto_merges)) => {
+            crate::use_cases::request_auto_merge::after_auto_merges_stopped(
+                state,
+                stopped_auto_merges,
+            );
             state.after_commit([AfterCommit::request_summary(
                 &committed.incarnation(),
                 RepoChangeReason::RequestStackUpdated,

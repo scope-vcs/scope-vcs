@@ -122,6 +122,14 @@ async fn deleting_an_account_keeps_its_work_in_other_repositories() {
         shared_version + 1
     );
     assert!(deleted.contributed_repositories.is_empty());
+    assert_eq!(
+        deleted.stopped_auto_merges,
+        [scope_domain::requests::StoppedAutoMergeIntent {
+            repository_incarnation_id: "repoi_owner_shared".into(),
+            request_id: "open".into(),
+            reason: scope_domain::requests::RequestAutoMergeStopReason::AccessRevoked,
+        }]
+    );
     let survivors = query_json(
         &store,
         r#"jsonb_build_object(

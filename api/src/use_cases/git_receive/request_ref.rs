@@ -497,6 +497,10 @@ pub(super) async fn persist_request_ref_revision(
                 )),
                 AfterCommit::request_summary(&incarnation, RepoChangeReason::RequestRevised),
             ]);
+            crate::use_cases::request_auto_merge::after_auto_merges_stopped(
+                state,
+                mutation.stopped_auto_merges.iter().cloned(),
+            );
 
             retain_staged_pool_pack(
                 state,

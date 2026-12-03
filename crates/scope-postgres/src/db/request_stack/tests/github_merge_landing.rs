@@ -125,6 +125,7 @@ async fn a_parent_merged_on_github_lands_with_every_child_moved_to_main_or_not_a
             }],
         },
         33,
+        &mut Vec::new(),
     )
     .await
     .unwrap();
@@ -140,7 +141,12 @@ async fn a_parent_merged_on_github_lands_with_every_child_moved_to_main_or_not_a
     tx.rollback().await.unwrap();
 
     let landed = finish(asking_again, "claim_2", MAIN, squashed(&[&first, &second])).await;
-    assert_eq!(landed.unwrap(), GitHubPullRequestFinish::RecordedAndLanded);
+    assert_eq!(
+        landed.unwrap(),
+        GitHubPullRequestFinish::RecordedAndLanded {
+            stopped_auto_merges: Vec::new(),
+        }
+    );
     let parent = load(store, &parent.id).await;
     assert_eq!(parent.state(), RequestState::Merged);
     assert_eq!(parent.merged_main_oid(), Some(oid(MAIN).as_str()));
@@ -218,7 +224,9 @@ async fn a_parent_merged_on_github_lands_with_every_child_moved_to_main_or_not_a
         .await;
     assert_eq!(
         child_landed.unwrap(),
-        GitHubPullRequestFinish::RecordedAndLanded
+        GitHubPullRequestFinish::RecordedAndLanded {
+            stopped_auto_merges: Vec::new(),
+        }
     );
     assert_eq!(load(store, &second.id).await.state(), RequestState::Merged);
 }

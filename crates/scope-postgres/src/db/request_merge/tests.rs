@@ -227,7 +227,9 @@ async fn a_native_merge_by_a_member_without_push_access_lands_a_waiting_github_m
         finish_merged(&store, &requeued, "claim_3", 'c')
             .await
             .unwrap(),
-        crate::db::GitHubPullRequestFinish::RecordedAndLanded
+        crate::db::GitHubPullRequestFinish::RecordedAndLanded {
+            stopped_auto_merges: Vec::new(),
+        }
     );
     let landed = store
         .requests()

@@ -497,9 +497,16 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
     let mut stale = fact(&parent.change().unwrap().head_oid, &child, true);
     stale.base_version += 1;
     assert!(
-        retarget_children(&tx, &merged.request, &[stale], &Views::builtin(), 14)
-            .await
-            .is_err()
+        retarget_children(
+            &tx,
+            &merged.request,
+            &[stale],
+            &Views::builtin(),
+            14,
+            &mut Vec::new(),
+        )
+        .await
+        .is_err()
     );
     tx.rollback().await.unwrap();
     assert_eq!(
@@ -524,6 +531,7 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
         &[fact(&parent.change().unwrap().head_oid, &child, true)],
         &Views::builtin(),
         14,
+        &mut Vec::new(),
     )
     .await
     .unwrap();

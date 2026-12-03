@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::requests::tests::postgres_store;
 use scope_domain::requests::{GitHubCheckConclusion, GitHubCheckStatus};
-use sea_orm::ConnectionTrait;
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 const REPO: &str = "owner/repo";
 
@@ -45,10 +45,12 @@ async fn an_older_read_of_a_run_does_not_replace_a_newer_one() {
         conclusion: Some(GitHubCheckConclusion::Success),
         ..run(1, "main", 10, 50)
     };
-    repositories
-        .save_github_workflow_run(REPO, 42, &completed, 100)
-        .await
-        .unwrap();
+    assert!(
+        repositories
+            .save_github_workflow_run(REPO, 42, &completed, 100)
+            .await
+            .unwrap()
+    );
     let stored = || async {
         repositories
             .github_workflow_run_page(page(REPO, 42, 10))
@@ -57,25 +59,71 @@ async fn an_older_read_of_a_run_does_not_replace_a_newer_one() {
             .remove(0)
             .run
     };
-    repositories
-        .save_github_workflow_run(REPO, 42, &run(1, "main", 10, 40), 100)
-        .await
-        .unwrap();
-    assert_eq!(stored().await, completed);
-    repositories
-        .save_github_workflow_run(REPO, 42, &run(1, "main", 10, 50), 100)
-        .await
-        .unwrap();
-    assert_eq!(stored().await, completed);
+    for stale in [
+        run(1, "main", 10, 40),
+        run(1, "main", 10, 50),
+        completed.clone(),
+    ] {
+        assert!(
+            !repositories
+                .save_github_workflow_run(REPO, 42, &stale, 100)
+                .await
+                .unwrap()
+        );
+        assert_eq!(stored().await, completed);
+    }
     let rerun = GitHubWorkflowRun {
         run_attempt: 2,
         ..run(1, "main", 60, 60)
     };
-    repositories
-        .save_github_workflow_run(REPO, 42, &rerun, 100)
-        .await
-        .unwrap();
+    assert!(
+        !repositories
+            .save_github_workflow_run(REPO, 42, &rerun, 100)
+            .await
+            .unwrap()
+    );
     assert_eq!(stored().await, rerun);
+    let rerun_completed = GitHubWorkflowRun {
+        status: GitHubCheckStatus::Completed,
+        conclusion: Some(GitHubCheckConclusion::Failure),
+        updated_at_unix: 70,
+        ..rerun
+    };
+    assert!(
+        repositories
+            .save_github_workflow_run(REPO, 42, &rerun_completed, 100)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn overlapping_saves_of_a_completed_run_claim_its_completion_once() {
+    let store = postgres_store();
+    let completed = GitHubWorkflowRun {
+        status: GitHubCheckStatus::Completed,
+        conclusion: Some(GitHubCheckConclusion::Success),
+        ..run(1, "main", 10, 50)
+    };
+    let first = store.db.begin().await.unwrap();
+    assert!(
+        save_workflow_run(&first, REPO, 42, &completed, 100)
+            .await
+            .unwrap()
+    );
+    let first_pid = crate::db::locks::backend_pid(&first).await;
+    let overlapping = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .repositories()
+                .save_github_workflow_run(REPO, 42, &completed, 100)
+                .await
+        }
+    });
+    crate::db::locks::wait_for_transaction_waiter(&store, first_pid).await;
+    first.commit().await.unwrap();
+    assert!(!overlapping.await.unwrap().unwrap());
 }
 
 #[tokio::test]

@@ -50,6 +50,13 @@ impl GitHubWorkflowRun {
             updated_at_unix: self.updated_at_unix,
         }
     }
+
+    pub fn completes_after(&self, previous: Option<GitHubWorkflowRunProgress>) -> bool {
+        self.is_completed()
+            && previous.is_none_or(|previous| {
+                (previous.run_attempt, previous.stage) < (self.run_attempt, self.status.stage())
+            })
+    }
 }
 
 #[cfg(test)]

@@ -54,6 +54,7 @@ pub struct RepositoryMutationResult<R> {
     pub result: R,
     pub completed_landed_requests: usize,
     pub queued_main_publication: bool,
+    pub stopped_auto_merges: Vec<scope_domain::requests::StoppedAutoMergeIntent>,
 }
 
 pub struct RepositoryMutation<R> {
@@ -159,11 +160,20 @@ impl RepositoryTransaction {
             mutation.landing_file_mutation,
         )
         .await?;
+        let mut stopped_auto_merges = Vec::new();
         let completed_landed_requests = if let Some(completion) = mutation.landed_requests {
             let head = repo.git_head.as_ref().ok_or_else(|| {
                 PostgresError::internal_message("landed requests require an accepted Git head")
             })?;
-            complete_main_push(&tx, &repo.record.id, &head.head_oid, completion, now_unix).await?
+            complete_main_push(
+                &tx,
+                &repo.record.id,
+                &head.head_oid,
+                completion,
+                now_unix,
+                &mut stopped_auto_merges,
+            )
+            .await?
         } else {
             0
         };
@@ -182,6 +192,7 @@ impl RepositoryTransaction {
             result: mutation.result,
             completed_landed_requests,
             queued_main_publication,
+            stopped_auto_merges,
         })
     }
 }

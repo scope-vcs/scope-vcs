@@ -158,7 +158,7 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
             role: RequestActorRole::Member,
             source: EventSource::Cli,
         },
-        revision.id,
+        revision.id.clone(),
         request_head.clone(),
     )
     .await
@@ -199,6 +199,48 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
         recording.property(stopped, "source"),
         Some("auto_merge".into())
     );
+
+    state
+        .metadata
+        .repositories()
+        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
+            repo.collaboration.members.push(test_repository_member(
+                TEST_REPO_ID,
+                member_id,
+                RepositoryMemberPermissions::read_only(
+                    scope_domain::views::ViewId::parse("private").unwrap(),
+                ),
+            ));
+        })
+        .await
+        .unwrap();
+    crate::use_cases::request_auto_merge::authorize(
+        &state,
+        &request_id,
+        AutoMergeActor {
+            user_id: member_id,
+            role: RequestActorRole::Member,
+            source: EventSource::Cli,
+        },
+        revision.id.clone(),
+        request_head.clone(),
+    )
+    .await
+    .unwrap();
+    let removed = api_request(
+        router(state.clone()),
+        "DELETE",
+        &format!("/v1/repos/{TEST_REPO_ID}/members/{member_id}"),
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    assert_eq!(removed.status(), StatusCode::OK);
+    assert_eq!(
+        recorded_stop_reasons(&recording),
+        ["access_revoked", "access_revoked"]
+    );
+    assert_eq!(reconcile(&state, unix_now()).await, 0);
     assert!(
         state
             .metadata

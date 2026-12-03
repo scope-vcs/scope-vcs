@@ -46,6 +46,10 @@ pub(crate) async fn delete_account(
             RepoChangeReason::ContributorDeleted,
         )]);
     }
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(
+        state,
+        deleted.stopped_auto_merges,
+    );
     best_effort_drain_pending_repo_storage_deletions(state).await;
     Ok(())
 }

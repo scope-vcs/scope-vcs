@@ -11,9 +11,9 @@ use crate::error::PostgresError;
 use scope_domain::requests::{
     AuthorizeRequestAutoMergeInput, CancelRequestAutoMergeInput, MergeGateInput, RequestActor,
     RequestAutoMergeIntent, RequestAutoMergeMutation, RequestAutoMergeStopReason,
-    RequestMergeSubject, RequestViewer, authorize_request_auto_merge, cancel_request_auto_merge,
-    evaluate_merge_gate, request_auto_merge_readiness, request_checks_outcome,
-    stop_request_auto_merge,
+    RequestMergeSubject, RequestViewer, StoppedAutoMergeIntent, authorize_request_auto_merge,
+    cancel_request_auto_merge, evaluate_merge_gate, request_auto_merge_readiness,
+    request_checks_outcome, stop_request_auto_merge,
 };
 use sea_orm::{
     ActiveModelTrait,
@@ -386,7 +386,8 @@ pub(super) async fn stop_auto_merges_for_revoked_actor(
     repo_id: &str,
     actor_user_id: &str,
     now_unix: u64,
-) -> Result<(), PostgresError> {
+) -> Result<Vec<StoppedAutoMergeIntent>, PostgresError> {
+    let mut stopped = Vec::new();
     let mut rows = entities::request_auto_merge_intent::Entity::find()
         .filter(entities::request_auto_merge_intent::Column::RepoId.eq(repo_id))
         .filter(entities::request_auto_merge_intent::Column::ActorUserId.eq(actor_user_id))
@@ -422,9 +423,9 @@ pub(super) async fn stop_auto_merges_for_revoked_actor(
             automatic_event_id("stopped", &intent.id),
             transition_time,
         )?;
-        persist_existing_auto_merge_mutation(tx, stored, &mutation).await?;
+        persist_auto_merge_stop(tx, stored, &mutation, &mut stopped).await?;
     }
-    Ok(())
+    Ok(stopped)
 }
 
 pub(super) async fn persist_new_auto_merge_mutation(
@@ -451,6 +452,17 @@ pub(super) async fn persist_existing_auto_merge_mutation(
     save_request_row(tx, &mutation.request).await?;
     insert_request_event_row(tx, &mutation.event).await?;
     stored.with_transition(&mutation.intent)?.update(tx).await?;
+    Ok(())
+}
+
+pub(super) async fn persist_auto_merge_stop(
+    tx: &DatabaseTransaction,
+    stored: entities::request_auto_merge_intent::Model,
+    mutation: &RequestAutoMergeMutation,
+    stopped: &mut Vec<StoppedAutoMergeIntent>,
+) -> Result<(), PostgresError> {
+    persist_existing_auto_merge_mutation(tx, stored, mutation).await?;
+    stopped.extend(mutation.stopped());
     Ok(())
 }
 

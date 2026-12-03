@@ -7,8 +7,9 @@ use super::super::{
     },
 };
 use crate::error::PostgresError;
-use scope_domain::{
-    github::workflow_jobs::GitHubJobsRead, github::workflow_runs::GitHubWorkflowRun,
+use scope_domain::github::{
+    workflow_jobs::GitHubJobsRead,
+    workflow_runs::{GitHubWorkflowRun, GitHubWorkflowRunProgress},
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, Value};
 use std::collections::HashMap;
@@ -121,7 +122,7 @@ impl RepositoryStore {
         github_repository_id: u64,
         run: &GitHubWorkflowRun,
         now_unix: u64,
-    ) -> Result<(), PostgresError> {
+    ) -> Result<bool, PostgresError> {
         save_workflow_run(
             self.db.as_ref(),
             repo_id,
@@ -365,9 +366,9 @@ pub(in crate::db) async fn save_workflow_run<C: ConnectionTrait>(
     github_repository_id: u64,
     run: &GitHubWorkflowRun,
     now_unix: u64,
-) -> Result<(), PostgresError> {
+) -> Result<bool, PostgresError> {
     if run.retention_over(now_unix) {
-        return Ok(());
+        return Ok(false);
     }
     let progress = run.progress();
     let values: Vec<Value> = vec![
@@ -388,7 +389,7 @@ pub(in crate::db) async fn save_workflow_run<C: ConnectionTrait>(
         u32_to_i32(progress.run_attempt, "GitHub run attempt")?.into(),
         i16::from(progress.stage).into(),
     ];
-    conn.execute_raw(Statement::from_sql_and_values(
+    let Some(saved) = SavedRunRow::find_by_statement(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO scope_github_workflow_runs (github_run_id, repo_id,
                 github_repository_id, workflow_name, head_branch, request_id, head_oid, event, status,
@@ -415,11 +416,41 @@ pub(in crate::db) async fn save_workflow_run<C: ConnectionTrait>(
                          SELECT 1 FROM scope_github_connections connection
                           WHERE connection.repo_id = EXCLUDED.repo_id
                             AND connection.github_repository_id = EXCLUDED.github_repository_id
-                            AND connection.status = 'Connected'))",
+                            AND connection.status = 'Connected'))
+             RETURNING old.run_attempt AS previous_run_attempt, old.stage AS previous_stage,
+                old.github_updated_at_unix AS previous_updated_at_unix",
         values,
     ))
-    .await?;
-    Ok(())
+    .one(conn)
+    .await?
+    else {
+        return Ok(false);
+    };
+    Ok(run.completes_after(saved.previous_progress()?))
+}
+
+#[derive(FromQueryResult)]
+struct SavedRunRow {
+    previous_run_attempt: Option<i32>,
+    previous_stage: Option<i16>,
+    previous_updated_at_unix: Option<i64>,
+}
+
+impl SavedRunRow {
+    fn previous_progress(self) -> Result<Option<GitHubWorkflowRunProgress>, PostgresError> {
+        let (Some(run_attempt), Some(stage), Some(updated_at_unix)) = (
+            self.previous_run_attempt,
+            self.previous_stage,
+            self.previous_updated_at_unix,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(GitHubWorkflowRunProgress {
+            run_attempt: i32_to_u32(run_attempt, "GitHub run attempt")?,
+            stage: u8::try_from(stage).map_err(PostgresError::internal)?,
+            updated_at_unix: i64_to_u64(updated_at_unix, "GitHub run update")?,
+        }))
+    }
 }
 
 pub(super) async fn workflow_runs_by_id<C: ConnectionTrait>(

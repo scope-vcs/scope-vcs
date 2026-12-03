@@ -9,7 +9,8 @@ use scope_domain::{
     requests::{
         GitHubBranch, GitHubCheckResults, GitHubPushDestination, Request, RequestCheckEvaluation,
         RequestCheckPlan, RequestCheckResults, RequestCheckReviewer, RequestRevision,
-        ensure_approving_reviewed_head, stop_request_auto_merge_for_check_evaluation,
+        StoppedAutoMergeIntent, ensure_approving_reviewed_head,
+        stop_request_auto_merge_for_check_evaluation,
     },
     views::ViewId,
 };
@@ -39,6 +40,7 @@ pub struct ApproveRequestChecksCommand {
 pub struct RequestChecksMutation {
     pub evaluation: RequestCheckEvaluation,
     pub queued_github_push: bool,
+    pub stopped_auto_merge: Option<StoppedAutoMergeIntent>,
 }
 
 impl RequestStore {
@@ -114,6 +116,7 @@ impl RequestStore {
             return Ok(RequestChecksMutation {
                 evaluation,
                 queued_github_push: false,
+                stopped_auto_merge: None,
             });
         }
         save_evaluation(&tx, &command.evaluation).await?;
@@ -126,12 +129,14 @@ impl RequestStore {
                 command.evaluation.updated_at_unix,
             )
             .await?;
-        stop_auto_merge_for_evaluation(&tx, active_auto_merge, &request, &command.evaluation)
-            .await?;
+        let stopped_auto_merge =
+            stop_auto_merge_for_evaluation(&tx, active_auto_merge, &request, &command.evaluation)
+                .await?;
         tx.commit().await?;
         Ok(RequestChecksMutation {
             evaluation: command.evaluation,
             queued_github_push,
+            stopped_auto_merge,
         })
     }
 
@@ -167,6 +172,7 @@ impl RequestStore {
         Ok(RequestChecksMutation {
             evaluation,
             queued_github_push,
+            stopped_auto_merge: None,
         })
     }
 
@@ -381,7 +387,7 @@ pub(super) async fn stop_auto_merge_for_evaluation(
     active_auto_merge: Option<super::request_auto_merge::StoredIntent>,
     request: &Request,
     evaluation: &RequestCheckEvaluation,
-) -> Result<(), PostgresError> {
+) -> Result<Option<StoppedAutoMergeIntent>, PostgresError> {
     if let Some(stored) = active_auto_merge
         && let Some(stopped) = stop_request_auto_merge_for_check_evaluation(
             request,
@@ -392,8 +398,9 @@ pub(super) async fn stop_auto_merge_for_evaluation(
     {
         super::request_auto_merge::persist_existing_auto_merge_mutation(tx, stored.model, &stopped)
             .await?;
+        return Ok(stopped.stopped());
     }
-    Ok(())
+    Ok(None)
 }
 
 pub(super) async fn queue_tested_commit_push(

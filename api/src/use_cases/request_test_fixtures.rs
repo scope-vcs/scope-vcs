@@ -127,6 +127,7 @@ pub(crate) async fn close_submitted_request(store: &RequestStore, closer: &str) 
         )
         .await
         .unwrap()
+        .0
     else {
         panic!("submitted request was deleted")
     };

@@ -4,7 +4,10 @@ use serde_json::{Value, json};
 use std::{
     future::Future,
     pin::Pin,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -97,7 +100,7 @@ pub(super) struct PostHogSink {
     sender: mpsc::Sender<Message>,
     worker: Mutex<Option<JoinHandle<()>>>,
     closed: AtomicBool,
-    dropped: AtomicU64,
+    dropped: Arc<AtomicU64>,
 }
 
 impl PostHogSink {
@@ -118,12 +121,18 @@ impl PostHogSink {
 
     fn start(token: String, transport: impl BatchTransport) -> Self {
         let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
-        let worker = tokio::spawn(run(receiver, transport, token));
+        let dropped = Arc::new(AtomicU64::new(0));
+        let delivery = Delivery {
+            transport,
+            token,
+            dropped: dropped.clone(),
+        };
+        let worker = tokio::spawn(run(receiver, delivery));
         Self {
             sender,
             worker: Mutex::new(Some(worker)),
             closed: AtomicBool::new(false),
-            dropped: AtomicU64::new(0),
+            dropped,
         }
     }
 
@@ -193,7 +202,30 @@ impl ProductAnalyticsSink for PostHogSink {
     }
 }
 
-async fn run(mut receiver: mpsc::Receiver<Message>, transport: impl BatchTransport, token: String) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BatchDropReason {
+    InvalidBatch,
+    Rejected,
+    RetriesExhausted,
+}
+
+impl BatchDropReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidBatch => "invalid_batch",
+            Self::Rejected => "rejected",
+            Self::RetriesExhausted => "retries_exhausted",
+        }
+    }
+}
+
+struct Delivery<T> {
+    transport: T,
+    token: String,
+    dropped: Arc<AtomicU64>,
+}
+
+async fn run<T: BatchTransport>(mut receiver: mpsc::Receiver<Message>, delivery: Delivery<T>) {
     let mut pending = Vec::with_capacity(BATCH_SIZE);
     let mut flush_at = None;
     loop {
@@ -202,7 +234,7 @@ async fn run(mut receiver: mpsc::Receiver<Message>, transport: impl BatchTranspo
             Some(deadline) => match timeout_at(deadline, receiver.recv()).await {
                 Ok(message) => message,
                 Err(_) => {
-                    deliver(&transport, &token, std::mem::take(&mut pending)).await;
+                    delivery.deliver(std::mem::take(&mut pending)).await;
                     flush_at = None;
                     continue;
                 }
@@ -213,7 +245,7 @@ async fn run(mut receiver: mpsc::Receiver<Message>, transport: impl BatchTranspo
                 flush_at.get_or_insert_with(|| Instant::now() + FLUSH_INTERVAL);
                 pending.push(event);
                 if pending.len() >= BATCH_SIZE {
-                    deliver(&transport, &token, std::mem::take(&mut pending)).await;
+                    delivery.deliver(std::mem::take(&mut pending)).await;
                     flush_at = None;
                 }
             }
@@ -224,45 +256,60 @@ async fn run(mut receiver: mpsc::Receiver<Message>, transport: impl BatchTranspo
                         pending.push(event);
                     }
                 }
-                drain(&transport, &token, pending).await;
+                delivery.drain(pending).await;
                 finished.send(()).ok();
                 return;
             }
             None => {
-                drain(&transport, &token, pending).await;
+                delivery.drain(pending).await;
                 return;
             }
         }
     }
 }
 
-async fn drain(transport: &impl BatchTransport, token: &str, mut pending: Vec<Value>) {
-    while !pending.is_empty() {
-        let rest = pending.split_off(pending.len().min(BATCH_SIZE));
-        deliver(transport, token, pending).await;
-        pending = rest;
-    }
-}
-
-async fn deliver(transport: &impl BatchTransport, token: &str, batch: Vec<Value>) {
-    let body = json!({
-        "api_key": token,
-        "historical_migration": false,
-        "batch": batch,
-    });
-    let Ok(body) = serde_json::to_vec(&body) else {
-        tracing::warn!("PostHog product analytics batch could not be encoded");
-        return;
-    };
-    for retry_delay in RETRY_DELAYS.into_iter().map(Some).chain([None]) {
-        match transport.post(body.clone()).await {
-            PostOutcome::Delivered | PostOutcome::Rejected => return,
-            PostOutcome::Retryable => {}
+impl<T: BatchTransport> Delivery<T> {
+    async fn drain(&self, mut pending: Vec<Value>) {
+        while !pending.is_empty() {
+            let rest = pending.split_off(pending.len().min(BATCH_SIZE));
+            self.deliver(pending).await;
+            pending = rest;
         }
-        let Some(delay) = retry_delay else {
-            return;
-        };
-        sleep(delay).await;
+    }
+
+    async fn deliver(&self, batch: Vec<Value>) {
+        let count = batch.len();
+        if let Err(reason) = self.post(batch).await {
+            let dropped_total =
+                self.dropped.fetch_add(count as u64, Ordering::Relaxed) + count as u64;
+            tracing::warn!(
+                dropped_count = count,
+                dropped_total,
+                reason = reason.as_str(),
+                "dropped product analytics batch"
+            );
+        }
+    }
+
+    async fn post(&self, batch: Vec<Value>) -> Result<(), BatchDropReason> {
+        let body = json!({
+            "api_key": self.token,
+            "historical_migration": false,
+            "batch": batch,
+        });
+        let body = serde_json::to_vec(&body).map_err(|_| BatchDropReason::InvalidBatch)?;
+        for retry_delay in RETRY_DELAYS.into_iter().map(Some).chain([None]) {
+            match self.transport.post(body.clone()).await {
+                PostOutcome::Delivered => return Ok(()),
+                PostOutcome::Rejected => return Err(BatchDropReason::Rejected),
+                PostOutcome::Retryable => {}
+            }
+            let Some(delay) = retry_delay else {
+                break;
+            };
+            sleep(delay).await;
+        }
+        Err(BatchDropReason::RetriesExhausted)
     }
 }
 
@@ -270,7 +317,7 @@ async fn deliver(transport: &impl BatchTransport, token: &str, batch: Vec<Value>
 mod tests {
     use super::*;
     use axum::{Json, Router, http::StatusCode, routing::post};
-    use std::{collections::VecDeque, sync::Arc};
+    use std::collections::VecDeque;
 
     #[derive(Clone, Copy)]
     enum Reply {
@@ -337,7 +384,7 @@ mod tests {
             sender,
             worker: Mutex::new(None),
             closed: AtomicBool::new(false),
-            dropped: AtomicU64::new(0),
+            dropped: Arc::new(AtomicU64::new(0)),
         };
         assert_eq!(
             sink.enqueue(ProductEvent::account_created("scope_usr_one")),
@@ -376,18 +423,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn transient_rejection_retries_the_same_events_and_permanent_rejection_does_not() {
+    async fn transient_rejection_retries_the_same_events_and_lost_batches_count_as_dropped() {
         let (sink, mut posts) = scripted(&[
             Reply::Answer(PostOutcome::Retryable),
             Reply::Answer(PostOutcome::Delivered),
             Reply::Answer(PostOutcome::Rejected),
+            Reply::Answer(PostOutcome::Retryable),
+            Reply::Answer(PostOutcome::Retryable),
+            Reply::Answer(PostOutcome::Retryable),
         ]);
         capture_accounts(&sink, BATCH_SIZE);
         let first = posts.recv().await.unwrap();
         let retry = posts.recv().await.unwrap();
+        assert_eq!(sink.dropped.load(Ordering::Relaxed), 0);
         capture_accounts(&sink, BATCH_SIZE);
         let rejected = posts.recv().await.unwrap();
+        capture_accounts(&sink, 3);
         sink.shutdown().await;
+        let mut exhausted = Vec::new();
+        while let Some(posted) = posts.recv().await {
+            exhausted.push(batch_users(&posted).len());
+        }
 
         assert_eq!(retry.at - first.at, RETRY_DELAYS[0]);
         assert_eq!(first.body, retry.body);
@@ -398,7 +454,8 @@ mod tests {
             first.body["batch"][1]["uuid"]
         );
         assert_eq!(batch_users(&rejected).len(), BATCH_SIZE);
-        assert!(posts.recv().await.is_none());
+        assert_eq!(exhausted, [3; RETRY_DELAYS.len() + 1]);
+        assert_eq!(sink.dropped.load(Ordering::Relaxed), BATCH_SIZE as u64 + 3);
     }
 
     #[tokio::test(start_paused = true)]

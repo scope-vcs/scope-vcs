@@ -129,27 +129,15 @@ async fn save_runs(
     let repositories = state.metadata.repositories();
     let mut completed = Vec::new();
     for run in runs {
-        let previous = if run.is_completed() {
-            repositories
-                .github_workflow_run(
-                    &connection.repository_id,
-                    connection.github_repository_id,
-                    run.github_run_id,
-                )
-                .await?
-                .map(|detail| detail.read.run)
-        } else {
-            None
-        };
-        repositories
+        if repositories
             .save_github_workflow_run(
                 &connection.repository_id,
                 connection.github_repository_id,
                 run,
                 now_unix,
             )
-            .await?;
-        if newly_completed(previous.as_ref(), run, now_unix) {
+            .await?
+        {
             completed.push(run.conclusion);
         }
     }
@@ -175,19 +163,6 @@ async fn save_runs(
         );
     }
     Ok(())
-}
-
-fn newly_completed(
-    previous: Option<&GitHubWorkflowRun>,
-    run: &GitHubWorkflowRun,
-    now_unix: u64,
-) -> bool {
-    run.is_completed()
-        && !run.retention_over(now_unix)
-        && previous.is_none_or(|previous| {
-            previous.progress() < run.progress()
-                && !(previous.is_completed() && previous.run_attempt == run.run_attempt)
-        })
 }
 
 fn conclusion_name(conclusion: Option<GitHubCheckConclusion>) -> &'static str {

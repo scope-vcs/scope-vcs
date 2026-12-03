@@ -225,11 +225,12 @@ pub(crate) async fn delete_repository_member(
 ) -> Result<Json<RepositoryMemberResponse>, ApiError> {
     let now_unix = unix_now()?;
     let user = require_owner(&state, &headers, &owner, &repo_name).await?;
-    let mutation = state
+    let (mutation, stopped_auto_merges) = state
         .metadata
         .repositories()
         .remove_repository_member(&owner, &repo_name, &user.id, &member_user_id, now_unix)
         .await?;
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(&state, stopped_auto_merges);
     let member_user = state.metadata.repositories().user(&member_user_id).await?;
     let member = publish_committed_mutation(
         &state,

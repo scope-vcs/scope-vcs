@@ -185,6 +185,10 @@ pub(crate) async fn publish(
             request_stack_depth(&mutation.request),
         ))]);
     }
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(
+        &state,
+        mutation.stopped_auto_merges.iter().cloned(),
+    );
     state.after_commit([AfterCommit::request_summary(
         &incarnation,
         crate::repo_events::RepoChangeReason::RequestRevised,

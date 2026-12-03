@@ -21,8 +21,8 @@ use scope_domain::{
     repository::{RepositoryIncarnation, access::RepositoryAccessContext},
     requests::{
         ReopenParentPin, ReopenRequestFacts, ReopenRequestInput, Request, RequestState,
-        RequestTimelineMutation, ensure_request_reopen_allowed, reopen_request as reopen,
-        reopened_onto_landed_parent, request_actor_role,
+        RequestTimelineMutation, StoppedAutoMergeIntent, ensure_request_reopen_allowed,
+        reopen_request as reopen, reopened_onto_landed_parent, request_actor_role,
     },
 };
 use scope_postgres::{
@@ -42,7 +42,7 @@ pub(crate) async fn reopen_request(
 ) -> Result<RequestTimelineMutation, ApiError> {
     ensure_request_reopen_allowed(request, user_id, repo.access.is_maintainer())?;
     let git = head_git_facts(state, &repo.incarnation(), request).await?;
-    let mutation = persist_reopen(
+    let (mutation, stopped_auto_merges) = persist_reopen(
         &state.metadata.requests(),
         ReopenRequestInput {
             request_id: request.id.clone(),
@@ -66,6 +66,7 @@ pub(crate) async fn reopen_request(
         ),
         AfterCommit::request_summary(&repo.incarnation(), RepoChangeReason::RequestReopened),
     ]);
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(state, stopped_auto_merges);
     crate::use_cases::request_checks::best_effort_evaluate_saved_head(
         state,
         &repo.record,
@@ -225,7 +226,7 @@ async fn persist_reopen(
     store: &RequestStore,
     input: ReopenRequestInput,
     git: HeadGitFacts,
-) -> Result<RequestTimelineMutation, PostgresError> {
+) -> Result<(RequestTimelineMutation, Vec<StoppedAutoMergeIntent>), PostgresError> {
     let tx = store
         .begin_request_with_stack(&input.request_id, &input.actor_user_id)
         .await?;
@@ -247,7 +248,7 @@ async fn persist_reopen(
         facts,
         input,
     )?;
-    let request = tx
+    let (request, stopped_auto_merges) = tx
         .save_reopen(
             request,
             &event,
@@ -258,7 +259,10 @@ async fn persist_reopen(
         )
         .await?;
     tx.commit().await?;
-    Ok(RequestTimelineMutation { request, event })
+    Ok((
+        RequestTimelineMutation { request, event },
+        stopped_auto_merges,
+    ))
 }
 
 #[cfg(test)]

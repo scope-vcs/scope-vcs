@@ -5,7 +5,7 @@ use super::{
         request_actor,
     },
     request_auto_merge::{
-        automatic_event_id, lock_active_intent_for_request, persist_existing_auto_merge_mutation,
+        automatic_event_id, lock_active_intent_for_request, persist_auto_merge_stop,
     },
     request_revision_rows::insert_revision,
     request_rows::{
@@ -360,7 +360,7 @@ impl RequestStore {
             .await?;
         }
         super::request_checks::clear_current_evaluation(&tx, &mutation.request.id).await?;
-        let mutation = if let Some(stored) = active_auto_merge {
+        let mut mutation = if let Some(stored) = active_auto_merge {
             let stopped = stop_request_auto_merge(
                 &mutation.request,
                 &stored.intent,
@@ -368,9 +368,11 @@ impl RequestStore {
                 automatic_event_id("stopped", &stored.intent.id),
                 now_unix,
             )?;
-            persist_existing_auto_merge_mutation(&tx, stored.model, &stopped).await?;
+            let mut stopped_auto_merges = mutation.stopped_auto_merges;
+            persist_auto_merge_stop(&tx, stored.model, &stopped, &mut stopped_auto_merges).await?;
             RequestRevisionMutation {
                 request: stopped.request,
+                stopped_auto_merges,
                 ..mutation
             }
         } else {
@@ -384,7 +386,14 @@ impl RequestStore {
             mutation.revision.created_at_unix,
         )
         .await?;
-        super::request_stack::refresh_children(&tx, &mutation.request, &children, now_unix).await?;
+        super::request_stack::refresh_children(
+            &tx,
+            &mutation.request,
+            &children,
+            now_unix,
+            &mut mutation.stopped_auto_merges,
+        )
+        .await?;
         if let Some(context) = &context {
             super::request_revision_context::save_receipt(&tx, context, &mutation).await?;
         }

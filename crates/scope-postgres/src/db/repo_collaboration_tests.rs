@@ -484,7 +484,7 @@ async fn collaboration_mutations_touch_no_history_or_main_packs() {
     .unwrap();
     assert_eq!(revoked.change_version, version + 7);
 
-    let removed = without_history(
+    let (removed, _) = without_history(
         &store,
         "removing a member",
         repositories.remove_repository_member("owner", "repo", &owner.id, "member", NOW),

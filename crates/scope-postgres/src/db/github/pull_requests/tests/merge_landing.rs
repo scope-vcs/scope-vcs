@@ -155,7 +155,9 @@ async fn a_merge_is_recorded_only_with_its_landing_asks_again_when_main_moved_an
         finish_merged(&store, &after_main_push, "claim_4", MAIN)
             .await
             .unwrap(),
-        GitHubPullRequestFinish::RecordedAndLanded
+        GitHubPullRequestFinish::RecordedAndLanded {
+            stopped_auto_merges: Vec::new(),
+        }
     );
     assert_eq!(request_state(&store).await, RequestState::Merged);
 }

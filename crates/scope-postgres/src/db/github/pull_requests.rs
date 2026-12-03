@@ -18,11 +18,13 @@ use scope_domain::requests::{
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitHubPullRequestFinish {
     ClaimLost,
     Recorded,
-    RecordedAndLanded,
+    RecordedAndLanded {
+        stopped_auto_merges: Vec<scope_domain::requests::StoppedAutoMergeIntent>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -232,6 +234,7 @@ impl RequestStore {
         if progress.has_ended_on_github() != had_ended_on_github {
             child_carriers.recompute_bases(&tx, now_unix).await?;
         }
+        let mut stopped_auto_merges = Vec::new();
         let landed = match (landing_step, main, merge_checked_against_main) {
             (GitHubMergeLandingStep::Land, Some(main), Some(checked)) => {
                 land_request_merged_on_github(
@@ -241,6 +244,7 @@ impl RequestStore {
                     &checked.main.merge_commit_oid,
                     checked.stack_children,
                     now_unix,
+                    &mut stopped_auto_merges,
                 )
                 .await?
             }
@@ -248,7 +252,9 @@ impl RequestStore {
         };
         tx.commit().await?;
         Ok(if landed {
-            GitHubPullRequestFinish::RecordedAndLanded
+            GitHubPullRequestFinish::RecordedAndLanded {
+                stopped_auto_merges,
+            }
         } else {
             GitHubPullRequestFinish::Recorded
         })

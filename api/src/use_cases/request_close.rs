@@ -7,8 +7,8 @@ use scope_domain::{
     repository::access::RepositoryAccessContext,
     requests::{
         CloseRequestInput, CloseRequestMutation, Request, RequestAutoMergeStopReason,
-        RequestCloseAs, RequestCloseReason, close_request as close, request_actor_role,
-        request_auto_merge_event_id, stop_request_auto_merge,
+        RequestCloseAs, RequestCloseReason, StoppedAutoMergeIntent, close_request as close,
+        request_actor_role, request_auto_merge_event_id, stop_request_auto_merge,
     },
 };
 use scope_postgres::{db::RequestStore, error::PostgresError};
@@ -24,7 +24,7 @@ pub(crate) async fn close_request(
     named_request_id: Option<String>,
     source: EventSource,
 ) -> Result<CloseRequestMutation, ApiError> {
-    let mutation = crate::use_cases::request_close::persist_close(
+    let (mutation, stopped_auto_merges) = crate::use_cases::request_close::persist_close(
         &state.metadata.requests(),
         CloseRequestCommand {
             request_id: request.id.clone(),
@@ -59,6 +59,7 @@ pub(crate) async fn close_request(
         ),
         AfterCommit::request_summary(&repo.incarnation(), reason),
     ]);
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(state, stopped_auto_merges);
     Ok(mutation)
 }
 
@@ -75,7 +76,7 @@ pub(crate) struct CloseRequestCommand {
 pub(crate) async fn persist_close(
     store: &RequestStore,
     command: CloseRequestCommand,
-) -> Result<CloseRequestMutation, PostgresError> {
+) -> Result<(CloseRequestMutation, Vec<StoppedAutoMergeIntent>), PostgresError> {
     let tx = store
         .begin_request_with_stack(&command.request_id, &command.actor_user_id)
         .await?;
@@ -111,18 +112,19 @@ pub(crate) async fn persist_close(
         }
         _ => None,
     };
-    tx.save_close(
-        &mutation,
-        facts.active_auto_merge.zip(stopped.as_ref()),
-        now_unix,
-    )
-    .await?;
+    let stopped_auto_merges = tx
+        .save_close(
+            &mutation,
+            facts.active_auto_merge.zip(stopped.as_ref()),
+            now_unix,
+        )
+        .await?;
     if let (CloseRequestMutation::Closed { request, .. }, Some(stopped)) = (&mut mutation, stopped)
     {
         *request = stopped.request;
     }
     tx.commit().await?;
-    Ok(mutation)
+    Ok((mutation, stopped_auto_merges))
 }
 
 #[cfg(test)]

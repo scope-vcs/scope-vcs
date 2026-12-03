@@ -191,10 +191,11 @@ WHERE event = 'mcp:tool_call' AND timestamp >= now() - INTERVAL 30 DAY
 GROUP BY tool, protocol_era, outcome
 ORDER BY calls DESC, tool, protocol_era, outcome`),
     report('collaboration-and-churn', 'Scope: collaboration, integrations and churn',
-      'Invitations, GitHub connections and workflow runs, auto-merge stops, and account or repository deletions in the last 30 days. Detail is the invite kind, workflow conclusion or auto-merge stop reason where the event carries one.', `
+      'Invitations, GitHub connections, required check updates and workflow runs, auto-merge authorizations, cancellations and stops, and account or repository deletions in the last 30 days. Detail is the invite kind, required check count, workflow conclusion or auto-merge stop reason where the event carries one.', `
 SELECT event,
   CASE event
     WHEN 'repository:invite_create' THEN properties.invite_kind
+    WHEN 'github:required_checks_update' THEN toString(properties.check_count)
     WHEN 'github:workflow_run_complete' THEN properties.conclusion
     WHEN 'request:auto_merge_stop' THEN properties.stop_reason
     ELSE ''
@@ -203,7 +204,8 @@ SELECT event,
 FROM product_events
 WHERE event IN ('repository:invite_create', 'repository:invite_accept', 'account:user_delete',
     'repository:repository_delete', 'github:repository_connect', 'github:repository_disconnect',
-    'github:workflow_run_complete', 'request:auto_merge_stop')
+    'github:required_checks_update', 'github:workflow_run_complete', 'request:auto_merge_authorize',
+    'request:auto_merge_cancel', 'request:auto_merge_stop')
   AND timestamp >= now() - INTERVAL 30 DAY
 GROUP BY event, detail
 ORDER BY event, events DESC, detail`),

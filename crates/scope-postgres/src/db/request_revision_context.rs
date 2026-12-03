@@ -89,6 +89,7 @@ pub(super) async fn receipt<C: ConnectionTrait>(
         request: request.clone(),
         event,
         revision,
+        stopped_auto_merges: Vec::new(),
     }))
 }
 

@@ -151,6 +151,10 @@ pub(crate) async fn persist_main_push(
         if git_head.queued_main_publication {
             state.after_commit([AfterCommit::Wake(Wakeup::GitHubPushes)]);
         }
+        crate::use_cases::request_auto_merge::after_auto_merges_stopped(
+            state,
+            git_head.stopped_auto_merges,
+        );
         return Ok(PersistedGitPush {
             incarnation: incarnation.clone(),
             head: git_head.result,
@@ -250,6 +254,10 @@ pub(crate) async fn persist_main_push(
     if git_head.queued_main_publication {
         state.after_commit([AfterCommit::Wake(Wakeup::GitHubPushes)]);
     }
+    crate::use_cases::request_auto_merge::after_auto_merges_stopped(
+        state,
+        git_head.stopped_auto_merges,
+    );
     Ok(PersistedGitPush {
         incarnation: incarnation.clone(),
         head: git_head.result,

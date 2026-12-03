@@ -89,6 +89,7 @@ pub struct RequestRevisionMutation {
     pub request: Request,
     pub event: RequestEvent,
     pub revision: RequestRevision,
+    pub stopped_auto_merges: Vec<super::StoppedAutoMergeIntent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -379,6 +380,7 @@ pub fn record_request_revision(
         request,
         event,
         revision,
+        stopped_auto_merges: Vec::new(),
     })
 }
 

@@ -126,6 +126,7 @@ async fn a_reparent_while_a_stack_waits_for_its_locks_cannot_deadlock() {
         &root,
         &[fact(&root.change().unwrap().head_oid, &middle, true)],
         17,
+        &mut Vec::new(),
     )
     .await;
     stale.rollback().await.unwrap();

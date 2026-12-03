@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
 import { buildProductReports } from './reports.mjs'
@@ -20,6 +21,7 @@ function queryReport(key, events) {
     }
     database.function('now', () => '2026-10-21 12:00:00')
     database.function('toFloat', (value) => value === null ? null : Number(value))
+    database.function('toString', (value) => value === null ? null : String(value))
     database.function('notEmpty', (value) => value !== null && value !== '' ? 1 : 0)
     database.function('greatest', (left, right) => Math.max(left, right))
     database.function('dateDiff', (unit, start, end) => start === null || end === null ? null : seconds(end) - seconds(start))
@@ -229,6 +231,44 @@ test('MCP tool usage counts calls and distinct actors with latency per tool, era
     { tool: 'request_view', protocol_era: 'modern', outcome: 'ok', calls: 3, unique_actors: 2, p50_ms: 20, p95_ms: 30 },
     { tool: 'request_view', protocol_era: 'legacy', outcome: 'permission_denied', calls: 1, unique_actors: 1, p50_ms: 50, p95_ms: 50 },
   ])
+})
+
+test('collaboration and churn details auto-merge, required check and invitation activity for the last month', () => {
+  const event = (name, distinctId, properties = {}) => ({ event: name, distinctId, ...properties })
+  assert.deepEqual(queryReport('collaboration-and-churn', [
+    event('request:auto_merge_authorize', 'scope_usr_a'),
+    event('request:auto_merge_authorize', 'scope_usr_b'),
+    event('request:auto_merge_cancel', 'scope_usr_a'),
+    event('request:auto_merge_stop', 'scope_system', { stop_reason: 'checks_failed' }),
+    event('request:auto_merge_stop', 'scope_system', { stop_reason: 'checks_failed' }),
+    event('request:auto_merge_stop', 'scope_system', { stop_reason: 'base_moved' }),
+    event('github:required_checks_update', 'scope_usr_a', { check_count: 3 }),
+    event('github:workflow_run_complete', 'scope_system', { conclusion: 'success' }),
+    event('repository:invite_create', 'scope_usr_a', { invite_kind: 'email' }),
+    event('request:auto_merge_authorize', 'scope_usr_c', { timestamp: '2026-09-21 11:59:59' }),
+    event('request:auto_merge_cancel', 'scope_usr_internal'),
+    event('request:request_merge', 'scope_usr_a'),
+  ]), [
+    { event: 'github:required_checks_update', detail: '3', events: 1, actors: 1 },
+    { event: 'github:workflow_run_complete', detail: 'success', events: 1, actors: 1 },
+    { event: 'repository:invite_create', detail: 'email', events: 1, actors: 1 },
+    { event: 'request:auto_merge_authorize', detail: '', events: 2, actors: 2 },
+    { event: 'request:auto_merge_cancel', detail: '', events: 1, actors: 1 },
+    { event: 'request:auto_merge_stop', detail: 'checks_failed', events: 2, actors: 1 },
+    { event: 'request:auto_merge_stop', detail: 'base_moved', events: 1, actors: 1 },
+  ])
+})
+
+test('every product event emitted by the server or allowed through the browser privacy boundary feeds a report', () => {
+  const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
+  const serverSource = source('crates/scope-product-analytics/src/lib.rs').split('#[cfg(test)]\nmod tests')[0]
+  const serverEvents = [...serverSource.matchAll(/"([a-z_]+:[a-z_]+)"/g)].map(([, name]) => name)
+  const browserEvents = [...source('web/src/analytics/privacy.ts').matchAll(/capture\.event [!=]== '([^']+)'/g)].map(([, name]) => name)
+  assert.ok(serverEvents.length > 0 && browserEvents.length > 0)
+  const queries = buildProductReports().map((item) => item.query.source.query)
+  const unreported = [...new Set([...serverEvents, ...browserEvents])]
+    .filter((name) => !queries.some((query) => query.includes(`'${name}'`)))
+  assert.deepEqual(unreported, [])
 })
 
 test('marketing routes relate install calls to action to pageviews on the same route', () => {

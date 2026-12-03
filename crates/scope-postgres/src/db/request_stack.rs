@@ -1,14 +1,14 @@
 use super::{
     RequestStore, acquire_aggregate_lock, entities,
     request_auto_merge::{
-        automatic_event_id, lock_active_intent_for_request, persist_existing_auto_merge_mutation,
+        automatic_event_id, lock_active_intent_for_request, persist_auto_merge_stop,
     },
     request_rows::{request_by_id, save_request_row},
 };
 use crate::error::PostgresError;
 use scope_domain::requests::{
     REQUEST_STACK_MAX_ANCESTORS, Request, RequestBase, RequestParentGitFacts,
-    refresh_request_stack, stop_request_auto_merge,
+    StoppedAutoMergeIntent, refresh_request_stack, stop_request_auto_merge,
 };
 use scope_domain::views::Views;
 use sea_orm::{
@@ -101,7 +101,7 @@ impl RequestStore {
         expected_base_version: u64,
         expected_main_oid: &str,
         now_unix: u64,
-    ) -> Result<Request, PostgresError> {
+    ) -> Result<(Request, Vec<StoppedAutoMergeIntent>), PostgresError> {
         let tx = self.db.begin().await.map_err(PostgresError::internal)?;
         let observed = request_by_id(&tx, request_id)
             .await?
@@ -134,10 +134,11 @@ impl RequestStore {
             expected_base_version,
             now_unix,
         )?;
-        let request = persist_refresh(&tx, mutation, now_unix).await?;
-        refresh_descendants(&tx, &request, now_unix).await?;
+        let mut stopped = Vec::new();
+        let request = persist_refresh(&tx, mutation, now_unix, &mut stopped).await?;
+        refresh_descendants(&tx, &request, now_unix, &mut stopped).await?;
         tx.commit().await.map_err(PostgresError::internal)?;
-        Ok(request)
+        Ok((request, stopped))
     }
 }
 
@@ -191,6 +192,7 @@ pub(super) async fn refresh_children(
     parent: &Request,
     facts: &[RequestStackChildFacts],
     now_unix: u64,
+    stopped: &mut Vec<StoppedAutoMergeIntent>,
 ) -> Result<(), PostgresError> {
     let direct = children(tx, &parent.id).await?;
     let by_id = facts
@@ -234,7 +236,7 @@ pub(super) async fn refresh_children(
             },
             now_unix,
         )?;
-        let updated = persist_refresh(tx, mutation, now_unix).await?;
+        let updated = persist_refresh(tx, mutation, now_unix, stopped).await?;
         for descendant in children(tx, &updated.id).await? {
             let contains = descendant.change()?.stack_status
                 != scope_domain::requests::RequestStackStatus::ParentRewritten;
@@ -248,6 +250,7 @@ async fn persist_refresh(
     tx: &DatabaseTransaction,
     mutation: scope_domain::requests::RequestStackRefreshMutation,
     now_unix: u64,
+    stopped_auto_merges: &mut Vec<StoppedAutoMergeIntent>,
 ) -> Result<Request, PostgresError> {
     let mut request = mutation.request;
     if let Some(stop_reason) = mutation.effects.stop_auto_merge
@@ -260,7 +263,7 @@ async fn persist_refresh(
             automatic_event_id("stopped", &stored.intent.id),
             now_unix.max(request.updated_at_unix),
         )?;
-        persist_existing_auto_merge_mutation(tx, stored.model, &stopped).await?;
+        persist_auto_merge_stop(tx, stored.model, &stopped, stopped_auto_merges).await?;
         request = stopped.request;
     } else {
         save_request_row(tx, &request).await?;
@@ -281,19 +284,21 @@ pub(super) async fn close_children(
     tx: &DatabaseTransaction,
     parent: &Request,
     now_unix: u64,
+    stopped: &mut Vec<StoppedAutoMergeIntent>,
 ) -> Result<(), PostgresError> {
     let facts = children(tx, &parent.id)
         .await?
         .into_iter()
         .map(|child| descendant_facts(parent, child, true))
         .collect::<Result<Vec<_>, PostgresError>>()?;
-    refresh_children(tx, parent, &facts, now_unix).await
+    refresh_children(tx, parent, &facts, now_unix, stopped).await
 }
 
 async fn refresh_descendants(
     tx: &DatabaseTransaction,
     parent: &Request,
     now_unix: u64,
+    stopped: &mut Vec<StoppedAutoMergeIntent>,
 ) -> Result<(), PostgresError> {
     let facts = children(tx, &parent.id)
         .await?
@@ -304,7 +309,7 @@ async fn refresh_descendants(
             descendant_facts(parent, child, parent_contains_pin)
         })
         .collect::<Result<Vec<_>, PostgresError>>()?;
-    refresh_children(tx, parent, &facts, now_unix).await
+    refresh_children(tx, parent, &facts, now_unix, stopped).await
 }
 
 fn descendant_facts(
@@ -394,6 +399,7 @@ pub(super) async fn retarget_children(
     facts: &[RequestStackChildFacts],
     views: &Views,
     now_unix: u64,
+    stopped: &mut Vec<StoppedAutoMergeIntent>,
 ) -> Result<(), PostgresError> {
     let direct = children(tx, &parent.id).await?;
     let by_id = facts
@@ -409,14 +415,14 @@ pub(super) async fn retarget_children(
         let fact = by_id.get(child.id.as_str()).ok_or_else(|| {
             PostgresError::conflict("request children changed during preparation")
         })?;
-        retarget_child(tx, parent, child, fact, views, now_unix).await?;
+        retarget_child(tx, parent, child, fact, views, now_unix, stopped).await?;
     }
     let remaining = children(tx, &parent.id).await?;
     let remaining_facts = remaining
         .iter()
         .filter_map(|child| by_id.get(child.id.as_str()).map(|fact| (*fact).clone()))
         .collect::<Vec<_>>();
-    refresh_children(tx, parent, &remaining_facts, now_unix).await
+    refresh_children(tx, parent, &remaining_facts, now_unix, stopped).await
 }
 
 pub(super) async fn retarget_child(
@@ -426,6 +432,7 @@ pub(super) async fn retarget_child(
     fact: &RequestStackChildFacts,
     views: &Views,
     now_unix: u64,
+    stopped: &mut Vec<StoppedAutoMergeIntent>,
 ) -> Result<Request, PostgresError> {
     if fact.head_oid != child.change()?.head_oid
         || fact.base_version != child.change()?.base_version
@@ -493,6 +500,7 @@ pub(super) async fn retarget_child(
                 request: mutation.request,
             },
             now_unix,
+            stopped,
         )
         .await?
     };
@@ -505,7 +513,7 @@ pub(super) async fn retarget_child(
     tx.execute_raw(sea_orm::Statement::from_sql_and_values(sea_orm::DatabaseBackend::Postgres,
         "UPDATE scope_request_auto_merge_intents SET next_attempt_at_unix = $2 WHERE request_id = $1 AND status = 'Active'",
         [request.id.clone().into(), super::integer_columns::u64_to_i64(now_unix, "auto-merge wake time")?.into()])).await.map_err(PostgresError::internal)?;
-    refresh_descendants(tx, &request, now_unix).await?;
+    refresh_descendants(tx, &request, now_unix, stopped).await?;
     Ok(request)
 }
 
