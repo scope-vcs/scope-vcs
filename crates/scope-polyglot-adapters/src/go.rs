@@ -175,26 +175,16 @@ impl GoIndex {
     }
 
     fn resolve(&self, importer: Option<&GoModule>, import: &str) -> GoTarget {
-        let owned = importer.into_iter().flat_map(|module| {
-            module
-                .replacements
-                .iter()
-                .map(|(old, local)| (old.as_str(), local.as_str()))
-                .chain([(module.path.as_str(), module.directory.as_str())])
-        });
-        if let Some((_, directory, rest)) = owned
-            .filter_map(|(prefix, directory)| {
-                module_relative(import, prefix).map(|rest| (prefix.len(), directory, rest))
+        if let Some((directory, rest)) = importer.and_then(|module| {
+            module.replacements.iter().find_map(|(old, local)| {
+                module_relative(import, old).map(|rest| (local.as_str(), rest))
             })
-            .max_by_key(|(length, _, _)| *length)
-        {
+        }) {
             return self.package(directory, rest);
         }
-        let others = self
+        let mut matching = self
             .prefixes
             .iter()
-            .filter(|(_, directory)| importer.is_none_or(|module| module.directory != *directory));
-        let mut matching = others
             .filter_map(|(path, directory)| {
                 module_relative(import, path).map(|rest| (path, directory, rest))
             })
@@ -205,9 +195,14 @@ impl GoIndex {
         let candidates = matching
             .take_while(|(path, _, _)| *path == longest)
             .collect::<Vec<_>>();
-        match candidates.as_slice() {
-            [(_, directory, rest)] => self.package(directory, rest),
-            _ => GoTarget::Ambiguous(
+        let owned = candidates.iter().find(|(_, directory, _)| {
+            importer.is_some_and(|module| module.directory == **directory)
+        });
+        match (owned, candidates.as_slice()) {
+            (Some((_, directory, rest)), _) | (None, [(_, directory, rest)]) => {
+                self.package(directory, rest)
+            }
+            (None, _) => GoTarget::Ambiguous(
                 candidates
                     .iter()
                     .map(|(_, directory, _)| module_directory_label(directory).to_owned())

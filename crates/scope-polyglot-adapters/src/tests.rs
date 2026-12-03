@@ -600,3 +600,49 @@ fn go_modules_sharing_a_module_path_keep_their_packages_apart() {
         )])
     );
 }
+
+#[test]
+fn python_imports_resolve_parent_packages_before_their_children() {
+    let entry = "main.py";
+    let (files, tracked) = snapshot(&[
+        (
+            "pyproject.toml",
+            "[tool.setuptools.packages.find]\nwhere = [\"src\"]\n",
+        ),
+        (entry, "import pkg.child\n"),
+        ("src/pkg/child.py", ""),
+        ("pkg/__init__.py", ""),
+        ("pkg/child.py", ""),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    assert_eq!(
+        result.edges,
+        BTreeSet::from([
+            import(entry, file("pkg/__init__.py")),
+            import(entry, file("pkg/child.py")),
+        ])
+    );
+    assert!(result.gaps.is_empty());
+}
+
+#[test]
+fn go_imports_prefer_the_most_specific_workspace_module() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        ("go.mod", "module example.com/app\n"),
+        ("modules/lib/go.mod", "module example.com/app/lib\n"),
+        (entry, "package main\n\nimport \"example.com/app/lib\"\n"),
+        ("modules/lib/lib.go", "package lib\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert!(
+        result
+            .edges
+            .contains(&import(entry, package("go:modules/lib")))
+    );
+    assert!(result.gaps.is_empty());
+}

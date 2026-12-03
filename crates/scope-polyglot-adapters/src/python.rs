@@ -37,8 +37,24 @@ enum Resolution {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Module {
     target: ModuleTarget,
-    base: String,
-    dotted: String,
+    initializers: Vec<String>,
+}
+
+impl Module {
+    fn from_segments(mut targets: Vec<ModuleTarget>) -> Option<Self> {
+        let target = targets.pop()?;
+        let initializers = targets
+            .into_iter()
+            .filter_map(|parent| match parent {
+                ModuleTarget::File(path) => Some(path),
+                ModuleTarget::Namespace(_) => None,
+            })
+            .collect();
+        Some(Self {
+            target,
+            initializers,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,10 +172,10 @@ impl PythonIndex<'_> {
                 return;
             }
         };
-        let initializers = self
-            .package_initializers(&module)
-            .into_iter()
-            .map(|path| (AdapterNodeKind::File, path));
+        let initializers = module
+            .initializers
+            .iter()
+            .map(|path| (AdapterNodeKind::File, path.clone()));
         for (kind, key) in initializers.chain([module.target.node()]) {
             if kind == AdapterNodeKind::File && key == source {
                 continue;
@@ -172,14 +188,6 @@ impl PythonIndex<'_> {
                 AdapterEdgePrecision::Confirmed,
             );
         }
-    }
-
-    fn package_initializers(&self, module: &Module) -> Vec<String> {
-        let segments = module.dotted.split('.').collect::<Vec<_>>();
-        (1..segments.len())
-            .filter_map(|count| join(&module.base, &segments[..count].join("/")))
-            .filter_map(|package| self.initializer(&package))
-            .collect()
     }
 
     fn initializer(&self, package: &str) -> Option<String> {
@@ -267,41 +275,66 @@ impl PythonIndex<'_> {
     }
 
     fn search(&self, roots: &[&str], dotted: &str) -> Option<Module> {
-        let mut candidate = dotted;
-        loop {
-            if let Some(module) = roots
-                .iter()
-                .find_map(|root| self.resolve_module(root, candidate))
-            {
-                return Some(module);
-            }
-            candidate = &candidate[..candidate.rfind('.')?];
-        }
+        Module::from_segments(self.resolve_segments(roots, dotted))
     }
 
     fn resolve_module(&self, base: &str, dotted: &str) -> Option<Module> {
-        let path = join(base, &dotted.replace('.', "/"))?;
-        let module_files = (!dotted.is_empty())
-            .then(|| [".py", ".pyi"].map(|suffix| format!("{path}{suffix}")))
-            .into_iter()
-            .flatten();
-        let package_files = ["__init__.py", "__init__.pyi"]
-            .into_iter()
-            .filter_map(|init| join(&path, init));
-        let target = package_files
-            .chain(module_files)
-            .find(|candidate| self.tracked_paths.contains(candidate))
-            .map(ModuleTarget::File)
-            .or_else(|| {
+        if dotted.is_empty() {
+            let target = self.initializer(base).map(ModuleTarget::File).or_else(|| {
                 self.package_directories
-                    .contains(&path)
-                    .then_some(ModuleTarget::Namespace(path))
+                    .contains(base)
+                    .then(|| ModuleTarget::Namespace(base.to_owned()))
             })?;
-        Some(Module {
-            target,
-            base: base.to_owned(),
-            dotted: dotted.to_owned(),
-        })
+            return Module::from_segments(vec![target]);
+        }
+        let targets = self.resolve_segments(&[base], dotted);
+        (targets.len() == dotted.split('.').count())
+            .then(|| Module::from_segments(targets))
+            .flatten()
+    }
+
+    fn resolve_segments(&self, roots: &[&str], dotted: &str) -> Vec<ModuleTarget> {
+        let mut directories = roots
+            .iter()
+            .map(|root| (*root).to_owned())
+            .collect::<Vec<_>>();
+        let mut targets = Vec::new();
+        for segment in dotted.split('.') {
+            let Some((target, children)) = self.resolve_segment(&directories, segment) else {
+                break;
+            };
+            targets.push(target);
+            directories = children;
+        }
+        targets
+    }
+
+    fn resolve_segment(
+        &self,
+        directories: &[String],
+        segment: &str,
+    ) -> Option<(ModuleTarget, Vec<String>)> {
+        let mut portions = Vec::new();
+        for path in directories
+            .iter()
+            .filter_map(|directory| join(directory, segment))
+        {
+            if let Some(initializer) = self.initializer(&path) {
+                return Some((ModuleTarget::File(initializer), vec![path]));
+            }
+            if let Some(module) = [".py", ".pyi"]
+                .map(|suffix| format!("{path}{suffix}"))
+                .into_iter()
+                .find(|candidate| self.tracked_paths.contains(candidate))
+            {
+                return Some((ModuleTarget::File(module), Vec::new()));
+            }
+            if self.package_directories.contains(&path) {
+                portions.push(path);
+            }
+        }
+        let first = portions.first()?.clone();
+        Some((ModuleTarget::Namespace(first), portions))
     }
 }
 
