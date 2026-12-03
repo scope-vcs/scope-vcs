@@ -23,6 +23,7 @@ pub(crate) struct GoModule {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GoWorkspace {
     pub(crate) directory: String,
+    pub(crate) go_version: Option<(u32, u32)>,
     pub(crate) modules: BTreeSet<String>,
     pub(crate) replacements: Vec<GoReplacement>,
 }
@@ -31,6 +32,10 @@ impl GoModule {
     pub(crate) fn vendors_by_default(&self) -> bool {
         self.go_version >= Some((1, 14))
     }
+}
+
+pub(crate) fn imports_only_listed_vendor_packages(go_version: Option<(u32, u32)>) -> bool {
+    go_version >= Some((1, 23))
 }
 
 pub(crate) fn parse_go_mod(directory: &str, content: &str) -> Result<GoModule, String> {
@@ -61,10 +66,12 @@ pub(crate) fn parse_go_mod(directory: &str, content: &str) -> Result<GoModule, S
 }
 
 pub(crate) fn parse_go_work(directory: &str, content: &str) -> GoWorkspace {
+    let mut go_version = None;
     let mut modules = BTreeSet::new();
     let mut replacements = Vec::new();
-    for (keyword, fields) in directives(content, &["use", "replace"]) {
+    for (keyword, fields) in directives(content, &["go", "use", "replace"]) {
         match keyword {
+            "go" => go_version = fields.first().and_then(|version| parse_go_version(version)),
             "use" => modules.extend(
                 fields
                     .first()
@@ -76,6 +83,7 @@ pub(crate) fn parse_go_work(directory: &str, content: &str) -> GoWorkspace {
     }
     GoWorkspace {
         directory: directory.to_owned(),
+        go_version,
         modules,
         replacements,
     }

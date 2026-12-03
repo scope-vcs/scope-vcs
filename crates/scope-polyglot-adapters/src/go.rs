@@ -264,6 +264,15 @@ pub fn analyze_go(
                     );
                     continue;
                 }
+                GoTarget::UnlistedVendorPackage(root) => {
+                    result.gap(
+                        &file.path,
+                        format!(
+                            "Go package import {import} cannot build because vendor/modules.txt in {root} does not list it, and Go 1.23 and later ignore unlisted vendored packages"
+                        ),
+                    );
+                    continue;
+                }
                 GoTarget::ConflictingReplacements { module, targets } => {
                     result.gap(
                         &file.path,

@@ -100,3 +100,38 @@ fn python_closure_reads_bind_to_enclosing_function_locals_assigned_later() {
         "load = __import__\ndef use():\n    load('plugin')\n    load = print\nuse()\n",
     ]);
 }
+
+#[test]
+fn python_aliases_escaping_a_returned_function_settle_against_its_final_bindings() {
+    assert_rebound_gap(&[
+        (
+            "def outer():\n    load = __import__\n    def init():\n        global alias\n        alias = load\n    init()\nouter()\nalias('plugin')\n",
+            "alias",
+        ),
+        (
+            "def outer():\n    load = print\n    def init():\n        global alias\n        alias = load\n    load = __import__\n    init()\nouter()\nalias('plugin')\n",
+            "alias",
+        ),
+        (
+            "def outer():\n    alias = print\n    def mid():\n        load = print\n        def inner():\n            nonlocal alias\n            alias = load\n        load = __import__\n        inner()\n    mid()\n    alias('plugin')\nouter()\n",
+            "alias",
+        ),
+    ]);
+    assert_unrelated(&[
+        "def outer():\n    load = print\n    def init():\n        global alias\n        alias = load\n    init()\nouter()\nalias('plugin')\n",
+    ]);
+}
+
+#[test]
+fn python_class_body_deletions_restore_global_lookups() {
+    assert_loads_plugin(&[
+        "load = __import__\nclass C:\n    load = print\n    del load\n    module = load('plugin')\n",
+    ]);
+    assert_rebound_gap(&[(
+        "load = __import__\nclass C:\n    load = print\n    if cond:\n        del load\n    module = load('plugin')\n",
+        "load",
+    )]);
+    assert_unrelated(&[
+        "load = __import__\ndef f():\n    load = print\n    del load\n    load('plugin')\nf()\n",
+    ]);
+}

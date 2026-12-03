@@ -137,6 +137,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         self.links
             .retain(|link| link.scope < scope && link.source.scope() < scope);
         self.deferred = pending;
+        self.retire(scope, &frame);
         for call in settled {
             let last = call.called(frame.bindings.get(call.binding()).copied(), |loader| {
                 frame
@@ -313,6 +314,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
     fn delete(&mut self, targets: &[Token<'a>]) {
         let targets = unparenthesized(targets);
         if let [Token::Name(name)] = targets {
+            if let Some((value, sources)) = self.class_fallback(name) {
+                return self.bind_sourced(name, value, sources);
+            }
             let owner = self.frames.last().map_or(Kind::Module, |frame| frame.owner);
             return self.bind(name, deleted(owner, name));
         }

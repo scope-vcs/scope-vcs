@@ -1,7 +1,7 @@
 use crate::{
     go::{module_directory_label, module_relative},
-    go_context::{GoBuilds, GoContext, GoRules},
-    go_manifest::{GoModule, GoWorkspace},
+    go_context::{GoBuilds, GoContext, GoRequirements, GoRules},
+    go_manifest::{GoModule, GoWorkspace, imports_only_listed_vendor_packages},
     go_replace::{GoReplaceTarget, GoReplacementUse, module_prefixes},
     go_standard::is_standard_package,
     paths::{is_within, join, parent_directory},
@@ -28,29 +28,41 @@ pub(crate) enum GoTarget {
     },
     UnreadableVendorManifest(String),
     InconsistentVendorTree(String),
+    UnlistedVendorPackage(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GoVendorManifest {
+pub(crate) enum GoVendorMode {
     Module,
     Workspace,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum GoVendorManifest {
+    Listed {
+        mode: GoVendorMode,
+        packages: BTreeSet<String>,
+    },
     Unmaterialized,
     Unlisted,
 }
 
 impl GoVendorManifest {
     pub(crate) fn parse(content: Option<&str>) -> Self {
-        match content {
-            None => Self::Unmaterialized,
-            Some(content)
-                if without_bom(content)
-                    .lines()
-                    .any(|line| line.trim() == "## workspace") =>
-            {
-                Self::Workspace
-            }
-            Some(_) => Self::Module,
-        }
+        let Some(content) = content else {
+            return Self::Unmaterialized;
+        };
+        let lines = without_bom(content).lines().map(str::trim);
+        let mode = if lines.clone().any(|line| line == "## workspace") {
+            GoVendorMode::Workspace
+        } else {
+            GoVendorMode::Module
+        };
+        let packages = lines
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(ToOwned::to_owned)
+            .collect();
+        Self::Listed { mode, packages }
     }
 }
 
@@ -187,7 +199,8 @@ impl<'i> GoResolver<'i> {
             | GoTarget::VersionDependentReplacement { .. }
             | GoTarget::ConflictingReplacements { .. }
             | GoTarget::UnreadableVendorManifest(_)
-            | GoTarget::InconsistentVendorTree(_)) => target,
+            | GoTarget::InconsistentVendorTree(_)
+            | GoTarget::UnlistedVendorPackage(_)) => target,
         }
     }
 
@@ -216,8 +229,7 @@ impl<'i> GoResolver<'i> {
                 main.vendors_by_default()
                     .then(|| {
                         self.vendored(
-                            &main.directory,
-                            GoVendorManifest::Module,
+                            (&main.directory, GoVendorMode::Module, main.go_version),
                             main.requirements.is_empty() && main.replacements.is_empty(),
                             module,
                             import,
@@ -230,8 +242,11 @@ impl<'i> GoResolver<'i> {
             GoContext::Workspace(workspace) => {
                 let workspace = &self.index.workspaces[workspace];
                 self.vendored(
-                    &workspace.directory,
-                    GoVendorManifest::Workspace,
+                    (
+                        &workspace.directory,
+                        GoVendorMode::Workspace,
+                        workspace.go_version,
+                    ),
                     false,
                     module,
                     import,
@@ -244,38 +259,40 @@ impl<'i> GoResolver<'i> {
 
     fn vendored(
         &self,
-        root: &str,
-        mode: GoVendorManifest,
+        (root, mode, go_version): (&str, GoVendorMode, Option<(u32, u32)>),
         unlisted_consistent: bool,
         importer: &GoModule,
         import: &str,
         main_module: impl Fn(&str) -> bool,
     ) -> Option<GoTarget> {
-        let manifest = match self.index.vendor_manifests.get(root)? {
+        let label = || module_directory_label(root).to_owned();
+        let packages = match self.index.vendor_manifests.get(root)? {
             GoVendorManifest::Unmaterialized => {
-                return Some(GoTarget::UnreadableVendorManifest(
-                    module_directory_label(root).to_owned(),
-                ));
+                return Some(GoTarget::UnreadableVendorManifest(label()));
             }
-            GoVendorManifest::Unlisted => GoVendorManifest::Module,
-            manifest @ (GoVendorManifest::Module | GoVendorManifest::Workspace) => *manifest,
+            GoVendorManifest::Listed {
+                mode: listed,
+                packages,
+            } if *listed == mode => Some(packages),
+            GoVendorManifest::Unlisted if mode == GoVendorMode::Module => {
+                if !unlisted_consistent {
+                    return Some(GoTarget::InconsistentVendorTree(label()));
+                }
+                None
+            }
+            GoVendorManifest::Listed { .. } | GoVendorManifest::Unlisted => return None,
         };
-        if manifest != mode {
-            return None;
-        }
-        if self.index.vendor_manifests.get(root) == Some(&GoVendorManifest::Unlisted)
-            && !unlisted_consistent
-        {
-            return Some(GoTarget::InconsistentVendorTree(
-                module_directory_label(root).to_owned(),
-            ));
-        }
         if let Some(target) = self.longest_module(Some(importer), import, main_module) {
             return Some(target);
         }
-        join(root, &format!("vendor/{import}"))
-            .filter(|directory| self.index.package_directories.contains(directory))
-            .map(GoTarget::Package)
+        let directory = join(root, &format!("vendor/{import}"))
+            .filter(|directory| self.index.package_directories.contains(directory))?;
+        if imports_only_listed_vendor_packages(go_version)
+            && !packages.is_some_and(|packages| packages.contains(import))
+        {
+            return Some(GoTarget::UnlistedVendorPackage(label()));
+        }
+        Some(GoTarget::Package(directory))
     }
 
     fn resolve_in_workspace(
@@ -286,6 +303,9 @@ impl<'i> GoResolver<'i> {
         import: &str,
     ) -> GoTarget {
         let required = &rules.required;
+        let selected = self.longest_module(Some(module), import, |directory| {
+            workspace.modules.contains(directory)
+        });
         let ignored = |path: &str, version: Option<&str>| {
             version.is_some()
                 && self.module_paths.get(path).is_some_and(|directories| {
@@ -293,6 +313,7 @@ impl<'i> GoResolver<'i> {
                         .iter()
                         .any(|directory| workspace.modules.contains(*directory))
                 })
+                || unselected_replacement(&selected, required, path)
         };
         if let Some(replacement) =
             rules
@@ -301,9 +322,7 @@ impl<'i> GoResolver<'i> {
         {
             return self.replaced(replacement);
         }
-        if let Some(target) = self.longest_module(Some(module), import, |directory| {
-            workspace.modules.contains(directory)
-        }) {
+        if let Some(target) = selected {
             return target;
         }
         if let Some(replacement) =
@@ -324,18 +343,18 @@ impl<'i> GoResolver<'i> {
         import: &str,
     ) -> GoTarget {
         let required = &rules.required;
+        let selected = self.longest_module(Some(module), import, |directory| {
+            directory == main.directory
+        });
         if let Some(replacement) = rules.overrides.find(
             import,
             required,
-            |path, _| path == main.path,
+            |path, _| path == main.path || unselected_replacement(&selected, required, path),
             UNREQUIRED_BY_MODULE,
         ) {
             return self.replaced(replacement);
         }
-        self.longest_module(Some(module), import, |directory| {
-            directory == main.directory
-        })
-        .unwrap_or(GoTarget::External)
+        selected.unwrap_or(GoTarget::External)
     }
 
     fn replaced(&self, replacement: GoReplacementUse<'_>) -> GoTarget {
@@ -421,4 +440,12 @@ impl<'i> GoResolver<'i> {
         .take_while(|current| *current != module_directory)
         .any(|current| self.index.module_roots.contains(current))
     }
+}
+
+fn unselected_replacement(
+    selected: &Option<GoTarget>,
+    required: &GoRequirements<'_>,
+    path: &str,
+) -> bool {
+    matches!(selected, Some(GoTarget::Package(_))) && !required.versions.contains_key(path)
 }

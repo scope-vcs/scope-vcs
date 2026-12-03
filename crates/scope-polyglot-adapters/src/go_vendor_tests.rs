@@ -323,3 +323,52 @@ fn go_vendor_manifests_without_content_are_gaps() {
         );
     }
 }
+
+#[test]
+fn go_1_23_vendor_trees_import_only_packages_listed_in_modules_txt() {
+    let entry = "main.go";
+    let unlisted = "Go package import example.com/dep cannot build because vendor/modules.txt in . does not list it, and Go 1.23 and later ignore unlisted vendored packages";
+    for (go_mod, manifest, gap_message) in [
+        ("module example.com/app\n\ngo 1.23\n", None, Some(unlisted)),
+        (
+            "module example.com/app\n\ngo 1.23\n\nrequire example.com/dep v1.0.0\n",
+            Some("# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n"),
+            None,
+        ),
+        (
+            "module example.com/app\n\ngo 1.23\n\nrequire example.com/other v1.0.0\n",
+            Some("# example.com/other v1.0.0\n## explicit\nexample.com/other\n"),
+            Some(unlisted),
+        ),
+        ("module example.com/app\n\ngo 1.20\n", None, None),
+    ] {
+        let mut entries = vec![
+            ("go.mod", go_mod),
+            ("vendor/example.com/dep/dep.go", "package dep\n"),
+            (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ];
+        entries.extend(manifest.map(|manifest| ("vendor/modules.txt", manifest)));
+        let (files, tracked) = snapshot(&entries);
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        match gap_message {
+            Some(message) => {
+                assert!(entry_imports(&result, entry).is_empty(), "{go_mod}");
+                assert_eq!(
+                    result.gaps,
+                    BTreeSet::from([gap(entry, message)]),
+                    "{go_mod}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    entry_imports(&result, entry),
+                    BTreeSet::from([import(entry, package("go:vendor/example.com/dep"))]),
+                    "{go_mod}"
+                );
+                assert!(result.gaps.is_empty(), "{go_mod}: {:?}", result.gaps);
+            }
+        }
+    }
+}

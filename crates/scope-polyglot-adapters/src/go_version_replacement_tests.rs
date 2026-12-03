@@ -201,3 +201,38 @@ fn go_version_replacements_below_open_requirements_stay_external() {
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }
+
+#[test]
+fn go_main_module_packages_take_precedence_over_unrequired_replacements() {
+    let entry = "main.go";
+    for (go_mod, expected) in [
+        (
+            "module example.com/app\n\ngo 1.20\n\nreplace example.com/app/sub => ./fork\n",
+            "go:sub",
+        ),
+        (
+            "module example.com/app\n\ngo 1.20\n\nrequire example.com/app/sub v0.0.0\n\nreplace example.com/app/sub => ./fork\n",
+            "go:fork",
+        ),
+    ] {
+        let (files, tracked) = snapshot(&[
+            ("go.mod", go_mod),
+            (entry, "package main\n\nimport \"example.com/app/sub\"\n"),
+            ("sub/sub.go", "package sub\n"),
+            ("fork/go.mod", "module example.com/app/sub\n\ngo 1.20\n"),
+            ("fork/sub.go", "package sub\n"),
+        ]);
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert_eq!(
+            go_imports_of(&result)
+                .into_iter()
+                .filter(|edge| edge.source_key == entry)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([import(entry, package(expected))]),
+            "{go_mod}"
+        );
+        assert!(result.gaps.is_empty(), "{go_mod}: {:?}", result.gaps);
+    }
+}

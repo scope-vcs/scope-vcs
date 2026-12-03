@@ -1,7 +1,7 @@
 use crate::{
     python_expression_locals::{ExpressionLocals, Lookup},
     python_lexer::Token,
-    python_loader_scopes::Kind,
+    python_loader_scopes::{Frame, Kind},
     python_loader_values::{Callee, Loader, Value, merge},
     python_loaders::{Tracker, state},
     python_sequences::unparenthesized,
@@ -291,6 +291,44 @@ impl<'t, 'a> Tracker<'t, 'a> {
                     None => None,
                 };
                 call.value = merge(call.value, current);
+            }
+        }
+    }
+
+    pub(crate) fn retire(&mut self, scope: usize, popped: &Frame<'a>) {
+        let mut escaped = Vec::new();
+        for (index, frame) in self.frames.iter_mut().enumerate() {
+            for (name, sources) in &mut frame.sources {
+                let (retired, kept) = sources
+                    .drain(..)
+                    .partition::<Vec<_>, _>(|source| source.scope >= scope);
+                *sources = kept;
+                escaped.extend(retired.into_iter().map(|source| (index, *name, source)));
+            }
+            frame.sources.retain(|_, sources| !sources.is_empty());
+            frame.subject_sources.retain(|source| source.scope < scope);
+        }
+        let settled = escaped
+            .into_iter()
+            .filter_map(|(index, name, source)| {
+                let receiver = popped.bindings.get(source.binding()).copied();
+                let value = source.value(receiver, |loader| {
+                    popped
+                        .bindings
+                        .get(loader.attribute())
+                        .copied()
+                        .unwrap_or_else(|| self.state(loader))
+                })?;
+                Some((index, name, value))
+            })
+            .collect::<Vec<_>>();
+        for (index, name, value) in settled {
+            let previous = self.frames[index].bindings.get(name).copied();
+            let merged = merge(previous, Some(value)).unwrap_or(value);
+            if previous != Some(merged) {
+                self.frames[index].bindings.insert(name, merged);
+                self.wrote(name);
+                self.observe_name(self.scope_of(index), name, merged);
             }
         }
     }

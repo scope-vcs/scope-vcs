@@ -146,11 +146,35 @@ impl<'a> Tracker<'_, 'a> {
     }
 
     pub(crate) fn region(&self, scope: usize) -> Range<usize> {
-        let end = self.frames[scope + 1..]
+        let start = scope.min(self.frames.len());
+        let end = self.frames[start..]
             .iter()
+            .skip(1)
             .position(|frame| frame.kind != Kind::Branch)
-            .map_or(self.frames.len(), |offset| scope + 1 + offset);
-        scope..end
+            .map_or(self.frames.len(), |offset| start + 1 + offset);
+        start..end
+    }
+
+    pub(crate) fn class_fallback(&self, name: &str) -> Option<(Value<'a>, Vec<Source<'a>>)> {
+        let scope = self
+            .frames
+            .iter()
+            .rposition(|frame| frame.kind != Kind::Branch)?;
+        let class = &self.frames[scope];
+        if class.kind != Kind::Class || class.declared.contains_key(name) {
+            return None;
+        }
+        let Some(global) = self.frames[..scope]
+            .iter()
+            .rposition(|frame| frame.owner == Kind::Module && frame.bindings.contains_key(name))
+        else {
+            return Some((Value::Unrelated, Vec::new()));
+        };
+        let frame = &self.frames[global];
+        Some((
+            frame.bindings[name],
+            frame.sources.get(name).cloned().unwrap_or_default(),
+        ))
     }
 
     pub(crate) fn scope_of(&self, index: usize) -> usize {
