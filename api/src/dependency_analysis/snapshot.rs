@@ -123,9 +123,14 @@ async fn restore_pack(
             anyhow::bail!("dependency snapshot Git restoration timed out")
         }
     };
-    install_fetched(bare, fetched, remaining_git_time(deadline)?, cancellation)
-        .await
-        .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))
+    install_fetched(
+        bare.to_path_buf(),
+        fetched,
+        remaining_git_time(deadline)?,
+        cancellation,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))
 }
 
 async fn write_stored_files(

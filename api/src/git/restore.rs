@@ -2,7 +2,7 @@ use crate::{
     error::ApiError,
     git::{
         command::{
-            prepare_git_subprocess, record_git_exit, run_git, run_pack_sized_git,
+            prepare_git_subprocess, record_git_exit, run_git, run_git_output, run_pack_sized_git,
             truncated_git_stderr,
         },
         pool_install::install_main_head,
@@ -73,13 +73,25 @@ async fn restore_main_head_inner(
     )
     .await?;
     install_main_head(state, incarnation, repo_root, head).await?;
-    advance_head_and_verify(
+    advance_head(
         repository_id,
         repo_root,
         &head.head_oid,
         "restoring Git main head",
-        "verifying restored Git main head",
     )
+    .await?;
+    let verified_repository = repository_id.to_string();
+    let verified_root = repo_root.to_path_buf();
+    let head_oid = head.head_oid.clone();
+    crate::git::blocking::run(move || {
+        timed_git_restore_phase(&verified_repository, "fsck", || {
+            run_pack_sized_git(
+                Some(&verified_root),
+                &["fsck", "--connectivity-only", &head_oid],
+                "verifying restored Git main head",
+            )
+        })
+    })
     .await?;
     run_timed_git_restore_phase_async(
         repository_id,
@@ -96,12 +108,11 @@ async fn restore_main_head_inner(
     Ok(())
 }
 
-pub(crate) async fn advance_head_and_verify(
+pub(crate) async fn advance_head(
     repository_id: &str,
     repo_root: &Path,
     head_oid: &str,
-    update_ref_context: &'static str,
-    fsck_context: &'static str,
+    context: &'static str,
 ) -> Result<(), ApiError> {
     run_timed_git_restore_phase_async(
         repository_id,
@@ -112,22 +123,62 @@ pub(crate) async fn advance_head_and_verify(
             format!("refs/heads/{DEFAULT_GIT_BRANCH}"),
             head_oid.to_string(),
         ],
-        update_ref_context,
+        context,
     )
-    .await?;
-    let repository_id = repository_id.to_string();
-    let repo_root = repo_root.to_path_buf();
-    let head_oid = head_oid.to_string();
-    crate::git::blocking::run(move || {
-        timed_git_restore_phase(&repository_id, "fsck", || {
-            run_pack_sized_git(
-                Some(&repo_root),
-                &["fsck", "--connectivity-only", &head_oid],
-                fsck_context,
-            )
-        })
-    })
     .await
+}
+
+pub(crate) fn main_head(repo_root: &Path) -> Result<String, ApiError> {
+    let output = run_git_output(
+        Some(repo_root),
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{DEFAULT_GIT_BRANCH}^{{commit}}"),
+        ],
+        "reading repository Git cache main head",
+    )?;
+    if !output.status.success() {
+        return Err(ApiError::infrastructure_unavailable(
+            "repository Git cache main head is unreadable",
+        ));
+    }
+    String::from_utf8(output.stdout)
+        .map(|head| head.trim().to_string())
+        .map_err(ApiError::internal)
+}
+
+pub(crate) fn verify_connected_since(
+    repository_id: &str,
+    repo_root: &Path,
+    previous_head: &str,
+    head_oid: &str,
+) -> Result<(), ApiError> {
+    timed_git_restore_phase(repository_id, "verify_catch_up", || {
+        let output = run_git_output(
+            Some(repo_root),
+            &[
+                "rev-list",
+                "--objects",
+                "--missing=print",
+                head_oid,
+                &format!("^{previous_head}"),
+            ],
+            "verifying caught-up repository Git objects",
+        )?;
+        let missing = output
+            .stdout
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(b"?"));
+        if output.status.success() && !missing {
+            Ok(())
+        } else {
+            Err(ApiError::infrastructure_unavailable(format!(
+                "caught-up main head {head_oid} is missing objects since {previous_head}"
+            )))
+        }
+    })
 }
 
 pub(crate) fn install_verified_git_pack(

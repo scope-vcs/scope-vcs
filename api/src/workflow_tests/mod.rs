@@ -629,6 +629,19 @@ fn test_repo_incarnation() -> scope_domain::repository::RepositoryIncarnation {
         .expect("test repository identity is valid")
 }
 
+fn request_object_shelves(
+    state: &AppState,
+    incarnation: &scope_domain::repository::RepositoryIncarnation,
+) -> Vec<PathBuf> {
+    let prefix = request_object_shelf_prefix(incarnation);
+    fs::read_dir(state.repository_engine.cache_root())
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|entry| entry.path())
+        .collect()
+}
+
 fn git_head_oid(repo: &FsPath) -> String {
     git_stdout_text(repo, &["rev-parse", "HEAD"], "read git head")
         .unwrap()

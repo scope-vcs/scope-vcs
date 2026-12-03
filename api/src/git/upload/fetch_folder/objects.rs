@@ -51,6 +51,7 @@ pub(super) async fn install_objects(
             repos.shared.clone(),
             repos.authored.clone(),
         ]);
+        shelf_leases.extend(repos.leases()?);
         {
             let target = folder.share()?;
             let borrowed = alternates.clone();
