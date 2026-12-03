@@ -1,8 +1,8 @@
 use super::{DependencyEdgePrecision, DependencyGraph, DependencyNodeKind};
 use crate::{
     dependency_analysis::{
-        DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding, LabeledPath,
-        anyone_mask, crossing_severity,
+        DependencyAnalysisError, DependencyCrossingSeverity, DependencyEdgeKind, DependencyFinding,
+        LabeledPath, anyone_mask, crossing_severity,
     },
     repo_config::RepoConfig,
     views::ViewId,
@@ -150,16 +150,36 @@ impl DependencyGraph {
             if node.kind != DependencyNodeKind::File {
                 continue;
             }
-            for edge in self.forward_range(source) {
-                let target = self.forward_targets[edge] as usize;
-                if self.forward_precisions[edge] == DependencyEdgePrecision::Confirmed
-                    && self.nodes[target].kind == DependencyNodeKind::File
-                    && pairs.last() != Some(&(source, target))
-                {
-                    pairs.push((source, target));
+            for target in self.confirmed_targets(source) {
+                match self.nodes[target].kind {
+                    DependencyNodeKind::File => pairs.push((source, target)),
+                    DependencyNodeKind::Package => pairs.extend(
+                        self.package_member_files(target)
+                            .filter(|member| *member != source)
+                            .map(|member| (source, member)),
+                    ),
+                    DependencyNodeKind::External => {}
                 }
             }
         }
+        pairs.sort_unstable();
+        pairs.dedup();
         pairs
+    }
+
+    fn confirmed_targets(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
+        self.forward_range(node)
+            .filter(|edge| self.forward_precisions[*edge] == DependencyEdgePrecision::Confirmed)
+            .map(|edge| self.forward_targets[edge] as usize)
+    }
+
+    fn package_member_files(&self, package: usize) -> impl Iterator<Item = usize> + '_ {
+        self.forward_range(package)
+            .filter(|edge| {
+                self.forward_kinds[*edge] == DependencyEdgeKind::PackageMember
+                    && self.forward_precisions[*edge] == DependencyEdgePrecision::Confirmed
+            })
+            .map(|edge| self.forward_targets[edge] as usize)
+            .filter(|member| self.nodes[*member].kind == DependencyNodeKind::File)
     }
 }

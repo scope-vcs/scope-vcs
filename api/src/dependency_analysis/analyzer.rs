@@ -2,14 +2,12 @@ use super::snapshot::Snapshot;
 use scope_dependency_analyzer::MANIFEST_FLAG;
 use scope_domain::{
     dependency_analysis::{
-        AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyGap, ExtractorVersions,
-        JS_TS_EXTRACTOR, RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION, StoredDependencyAnalysis,
+        AnalyzerOutput, DependencyGap, ExtractorVersions, StoredDependencyAnalysis,
     },
     dependency_graph::DependencyGraph,
 };
 use scope_git_process::ProcessCancellation;
 use std::{
-    collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
@@ -18,8 +16,8 @@ use std::{
 #[cfg(not(test))]
 const SCOPE_ANALYZER_BIN_ENV: &str = "SCOPE_ANALYZER_BIN";
 const SCOPE_ANALYZER_BINARY: &str = "scope-analyzer";
-const POLYGLOT_LANGUAGES: &str = "js-ts,rust";
-const POLYGLOT_FAILURE_GAP: &str = "Rust dependency analysis did not finish, so only JavaScript and TypeScript dependencies are shown.";
+const POLYGLOT_LANGUAGES: &str = "js-ts,rust,python,go,path-refs";
+const POLYGLOT_FAILURE_GAP: &str = "Rust, Python, Go, and path reference dependency analysis did not finish, so only JavaScript and TypeScript dependencies are shown.";
 
 pub(super) struct SnapshotAnalysis {
     pub(super) output: AnalyzerOutput,
@@ -46,13 +44,7 @@ pub(super) fn analyze_snapshot(
 
 pub(super) fn active_extractor_versions() -> ExtractorVersions {
     if polyglot_available() {
-        ExtractorVersions::from(BTreeMap::from([
-            (
-                JS_TS_EXTRACTOR.to_owned(),
-                DEPENDENCY_ANALYZER_VERSION.to_owned(),
-            ),
-            (RUST_EXTRACTOR.to_owned(), RUST_EXTRACTOR_VERSION.to_owned()),
-        ]))
+        ExtractorVersions::polyglot_default()
     } else {
         ExtractorVersions::js_ts_default()
     }
@@ -161,8 +153,8 @@ fn decode_polyglot_graph(stdout: &[u8], commit_oid: &str) -> anyhow::Result<Depe
     if graph.commit_oid != commit_oid {
         anyhow::bail!("polyglot dependency graph is for another commit");
     }
-    if graph.extractor_versions.get(RUST_EXTRACTOR).is_none() {
-        anyhow::bail!("polyglot dependency graph has no Rust extractor version");
+    if !graph.extractor_versions.includes_polyglot_extractor() {
+        anyhow::bail!("polyglot dependency graph has no recognized polyglot extractor versions");
     }
     Ok(graph)
 }
@@ -218,6 +210,12 @@ fn run_analyzer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scope_domain::dependency_analysis::{
+        DEPENDENCY_ANALYZER_VERSION, GO_EXTRACTOR, GO_EXTRACTOR_VERSION, JS_TS_EXTRACTOR,
+        PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION, PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION,
+        RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
+    };
+    use std::collections::BTreeMap;
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -277,31 +275,46 @@ mod tests {
                 "--format",
                 "graph",
                 "--languages",
-                "js-ts,rust",
+                "js-ts,rust,python,go,path-refs",
             ]
         );
     }
 
     #[test]
-    fn polyglot_output_must_be_a_valid_rust_graph_for_the_requested_commit() {
-        let polyglot = [
-            (JS_TS_EXTRACTOR, DEPENDENCY_ANALYZER_VERSION),
-            (RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION),
-        ];
+    fn requested_polyglot_languages_are_the_extractors_the_cache_key_expects() {
+        let mut requested = POLYGLOT_LANGUAGES.split(',').collect::<Vec<_>>();
+        requested.sort_unstable();
         assert_eq!(
-            decode_polyglot_graph(&graph(COMMIT, &polyglot), COMMIT)
-                .unwrap()
-                .commit_oid,
-            COMMIT
+            requested,
+            ExtractorVersions::polyglot_default()
+                .extractors()
+                .collect::<Vec<_>>()
         );
-        assert!(decode_polyglot_graph(&graph(&"b".repeat(40), &polyglot), COMMIT).is_err());
-        assert!(
-            decode_polyglot_graph(
-                &graph(COMMIT, &[(JS_TS_EXTRACTOR, DEPENDENCY_ANALYZER_VERSION)]),
+    }
+
+    #[test]
+    fn polyglot_output_must_be_a_valid_graph_with_registered_extractors_for_the_commit() {
+        let js_ts = (JS_TS_EXTRACTOR, DEPENDENCY_ANALYZER_VERSION);
+        let rust = (RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION);
+        let python = (PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION);
+        let go = (GO_EXTRACTOR, GO_EXTRACTOR_VERSION);
+        let path_refs = (PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION);
+        for extractors in [
+            vec![js_ts, rust],
+            vec![js_ts, rust, python, go, path_refs],
+            vec![js_ts, python],
+            vec![go, path_refs],
+        ] {
+            assert_eq!(
+                decode_polyglot_graph(&graph(COMMIT, &extractors), COMMIT)
+                    .unwrap()
+                    .commit_oid,
                 COMMIT
-            )
-            .is_err()
-        );
+            );
+        }
+        assert!(decode_polyglot_graph(&graph(&"b".repeat(40), &[js_ts, rust]), COMMIT).is_err());
+        assert!(decode_polyglot_graph(&graph(COMMIT, &[js_ts]), COMMIT).is_err());
+        assert!(decode_polyglot_graph(&graph(COMMIT, &[js_ts, ("cobol", "1")]), COMMIT).is_err());
         assert!(decode_polyglot_graph(b"{}", COMMIT).is_err());
     }
 

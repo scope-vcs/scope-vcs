@@ -1,0 +1,147 @@
+use crate::{
+    model::{EdgeKind, EdgePrecision, GraphBuilder, GraphNode, Language},
+    snapshot::Snapshot,
+};
+use scope_polyglot_adapters::{
+    AdapterEdgeKind, AdapterEdgePrecision, AdapterInputFile, AdapterNodeKind, AdapterResult,
+    analyze_go, analyze_path_references, analyze_python, is_go_input, is_python_input,
+    scans_path_references,
+};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy)]
+enum Adapter {
+    Python,
+    Go,
+    PathRefs,
+}
+
+impl Adapter {
+    fn for_language(language: Language) -> Option<Self> {
+        match language {
+            Language::Python => Some(Self::Python),
+            Language::Go => Some(Self::Go),
+            Language::PathRefs => Some(Self::PathRefs),
+            Language::Rust | Language::JsTs => None,
+        }
+    }
+
+    fn language(self) -> Language {
+        match self {
+            Self::Python => Language::Python,
+            Self::Go => Language::Go,
+            Self::PathRefs => Language::PathRefs,
+        }
+    }
+
+    fn accepts(self, path: &str) -> bool {
+        match self {
+            Self::Python => is_python_input(path),
+            Self::Go => is_go_input(path),
+            Self::PathRefs => scans_path_references(path),
+        }
+    }
+
+    fn run(self, files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) -> AdapterResult {
+        match self {
+            Self::Python => analyze_python(files, tracked_paths),
+            Self::Go => analyze_go(files, tracked_paths),
+            Self::PathRefs => analyze_path_references(files, tracked_paths),
+        }
+    }
+
+    fn external_id(self, key: &str) -> String {
+        match self {
+            Self::Python => format!("py-external:{key}"),
+            Self::Go => format!("go-external:{key}"),
+            Self::PathRefs => format!("path-external:{key}"),
+        }
+    }
+}
+
+pub(crate) fn analyze(snapshot: &Snapshot, languages: &[Language], graph: &mut GraphBuilder) {
+    let adapters = languages
+        .iter()
+        .filter_map(|language| Adapter::for_language(*language))
+        .collect::<Vec<_>>();
+    if adapters.is_empty() {
+        return;
+    }
+    let tracked_paths = snapshot
+        .paths()
+        .map(ToOwned::to_owned)
+        .collect::<BTreeSet<_>>();
+    let files = tracked_paths
+        .iter()
+        .filter(|path| adapters.iter().any(|adapter| adapter.accepts(path)))
+        .filter_map(|path| match snapshot.read(path) {
+            Ok(content) => Some(AdapterInputFile {
+                path: path.clone(),
+                content: Some(content),
+            }),
+            Err(reason) => {
+                graph.gap(path.as_str(), reason);
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    for adapter in adapters {
+        record(graph, adapter, adapter.run(&files, &tracked_paths));
+    }
+}
+
+fn record(graph: &mut GraphBuilder, adapter: Adapter, result: AdapterResult) {
+    for path in &result.analyzed_files {
+        graph.analyzed(path);
+        graph.node(GraphNode::file(path));
+    }
+    for node in &result.nodes {
+        graph.node(graph_node(adapter, node.kind, &node.key));
+    }
+    for edge in &result.edges {
+        let source = graph.node(graph_node(adapter, edge.source_kind, &edge.source_key));
+        let target = graph.node(graph_node(adapter, edge.target_kind, &edge.target_key));
+        graph.edge(
+            &source,
+            &target,
+            edge_kind(edge.kind),
+            precision(edge.precision),
+        );
+    }
+    for gap in result.gaps {
+        graph.gap(gap.path, gap.reason);
+    }
+}
+
+fn graph_node(adapter: Adapter, kind: AdapterNodeKind, key: &str) -> GraphNode {
+    match kind {
+        AdapterNodeKind::File => GraphNode::file(key),
+        AdapterNodeKind::Package => GraphNode::package(
+            key.to_owned(),
+            key.split_once(':').map_or(key, |(_, name)| name),
+            adapter.language(),
+        ),
+        AdapterNodeKind::External => {
+            GraphNode::external(adapter.external_id(key), key, adapter.language())
+        }
+    }
+}
+
+fn edge_kind(kind: AdapterEdgeKind) -> EdgeKind {
+    match kind {
+        AdapterEdgeKind::Import => EdgeKind::Import,
+        AdapterEdgeKind::PackageMember => EdgeKind::PackageMember,
+        AdapterEdgeKind::ConfigReference => EdgeKind::ConfigReference,
+        AdapterEdgeKind::ManifestDependency => EdgeKind::Dependency,
+    }
+}
+
+fn precision(precision: AdapterEdgePrecision) -> EdgePrecision {
+    match precision {
+        AdapterEdgePrecision::Confirmed => EdgePrecision::Confirmed,
+        AdapterEdgePrecision::Heuristic => EdgePrecision::Heuristic,
+    }
+}
+
+#[cfg(test)]
+mod tests;

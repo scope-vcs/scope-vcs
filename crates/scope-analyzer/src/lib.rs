@@ -2,6 +2,7 @@ mod graph;
 mod js_ts;
 pub mod model;
 mod paths;
+mod polyglot;
 mod rust_cargo;
 mod snapshot;
 
@@ -19,18 +20,22 @@ pub fn analyze(
     languages.dedup();
     let mut graph = GraphBuilder::default();
     let mut unsupported_files = Vec::new();
-    for language in &languages {
-        match language {
-            Language::Rust => match Snapshot::open(snapshot_root, manifest) {
-                Ok(mut snapshot) => {
-                    graph.extend_gaps(snapshot.take_gaps());
+    if languages.contains(&Language::JsTs) {
+        unsupported_files = js_ts::analyze(snapshot_root, manifest, &mut graph);
+    }
+    if languages.iter().any(|language| language.reads_snapshot()) {
+        match Snapshot::open(snapshot_root, manifest) {
+            Ok(mut snapshot) => {
+                graph.extend_gaps(snapshot.take_gaps());
+                if languages.contains(&Language::Rust) {
                     rust_cargo::analyze(&snapshot, &mut graph);
                 }
-                Err(reason) => graph.gap("", format!("Rust analysis did not run: {reason}")),
-            },
-            Language::JsTs => {
-                unsupported_files = js_ts::analyze(snapshot_root, manifest, &mut graph);
+                polyglot::analyze(&snapshot, &languages, &mut graph);
             }
+            Err(reason) => graph.gap(
+                "",
+                format!("Snapshot dependency analysis did not run: {reason}"),
+            ),
         }
     }
     let analyzer_version = graph::extractor_versions(&languages).canonical_key();

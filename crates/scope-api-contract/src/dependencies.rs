@@ -103,6 +103,8 @@ wire_enum!(RepositoryDependencyEdgeKind => DomainDependencyEdgeKind {
     TestInclude,
     TestCrateReference,
     TestExternCrate,
+    PackageMember,
+    ConfigReference,
 });
 
 impl From<DependencyGap> for RepositoryDependencyGapResponse {

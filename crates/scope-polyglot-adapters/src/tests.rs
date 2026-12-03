@@ -1,0 +1,407 @@
+use super::*;
+use std::collections::BTreeSet;
+
+fn snapshot(files: &[(&str, &str)]) -> (Vec<AdapterInputFile>, BTreeSet<String>) {
+    let inputs = files
+        .iter()
+        .map(|(path, content)| AdapterInputFile {
+            path: (*path).into(),
+            content: Some((*content).into()),
+        })
+        .collect::<Vec<_>>();
+    let tracked = files.iter().map(|(path, _)| (*path).to_owned()).collect();
+    (inputs, tracked)
+}
+
+fn unmaterialized(path: &str) -> AdapterInputFile {
+    AdapterInputFile {
+        path: path.into(),
+        content: None,
+    }
+}
+
+fn edge(
+    source: (AdapterNodeKind, &str),
+    target: (AdapterNodeKind, &str),
+    kind: AdapterEdgeKind,
+) -> AdapterEdge {
+    AdapterEdge {
+        source_kind: source.0,
+        source_key: source.1.into(),
+        target_kind: target.0,
+        target_key: target.1.into(),
+        kind,
+        precision: match kind {
+            AdapterEdgeKind::ConfigReference => AdapterEdgePrecision::Heuristic,
+            AdapterEdgeKind::Import
+            | AdapterEdgeKind::PackageMember
+            | AdapterEdgeKind::ManifestDependency => AdapterEdgePrecision::Confirmed,
+        },
+    }
+}
+
+fn reference(source: &str, target: &str) -> AdapterEdge {
+    edge(
+        (AdapterNodeKind::File, source),
+        (AdapterNodeKind::File, target),
+        AdapterEdgeKind::ConfigReference,
+    )
+}
+
+fn import(source: &str, target: (AdapterNodeKind, &str)) -> AdapterEdge {
+    edge(
+        (AdapterNodeKind::File, source),
+        target,
+        AdapterEdgeKind::Import,
+    )
+}
+
+fn gap(path: &str, reason: &str) -> AdapterGap {
+    AdapterGap {
+        path: path.into(),
+        reason: reason.into(),
+    }
+}
+
+fn file(path: &str) -> (AdapterNodeKind, &str) {
+    (AdapterNodeKind::File, path)
+}
+
+fn package(key: &str) -> (AdapterNodeKind, &str) {
+    (AdapterNodeKind::Package, key)
+}
+
+fn external(key: &str) -> (AdapterNodeKind, &str) {
+    (AdapterNodeKind::External, key)
+}
+
+#[test]
+fn path_references_keep_tracked_targets_alive_without_confirming_them() {
+    let (mut files, tracked) = snapshot(&[
+        (
+            "deploy/Dockerfile",
+            "FROM python:3.12\nCOPY requirements.txt /app/\nCOPY scripts/build.sh /app/build.sh\nRUN ./scripts/build.sh && cat /etc/passwd\n",
+        ),
+        (
+            ".github/workflows/deploy.yml",
+            "jobs:\n  deploy:\n    steps:\n      - run: ./scripts/deploy.sh --env=prod\n      - uses: actions/checkout@v4\n      - run: curl https://example.com/scripts/build.sh\n",
+        ),
+        (
+            "web/styles/main.css",
+            "@font-face { src: url('../fonts/inter.woff2') format('woff2'); }\n.hero { background: url(../images/hero.png?v=2); }\n",
+        ),
+        (
+            "web/index.html",
+            "<script src=\"./app.js\"></script>\n<link href=\"styles/main.css\" rel=\"stylesheet\">\n",
+        ),
+        (
+            "Makefile",
+            "deploy:\n\tbash scripts/deploy.sh $(ENV)\nbuild: scripts/build.sh\n\t../outside.sh\n",
+        ),
+        (
+            "config/app.json",
+            "{\"schema\": \"./schema.json\", \"script\": \"scripts/deploy.sh\", \"self\": \"app.json\"}",
+        ),
+        ("config/schema.json", "{}"),
+        ("pnpm-lock.yaml", "scripts/build.sh: ./scripts/deploy.sh\n"),
+        ("requirements.txt", "requests\n"),
+        ("scripts/build.sh", "echo build\n"),
+        ("scripts/deploy.sh", "echo deploy\n"),
+        ("web/app.js", "start()\n"),
+        ("web/fonts/inter.woff2", ""),
+        ("web/images/hero.png", ""),
+    ]);
+    files.push(unmaterialized("infra/compose.yaml"));
+
+    let result = analyze_path_references(&files, &tracked);
+
+    assert_eq!(
+        result.edges,
+        BTreeSet::from([
+            reference(".github/workflows/deploy.yml", "scripts/deploy.sh"),
+            reference("Makefile", "scripts/build.sh"),
+            reference("Makefile", "scripts/deploy.sh"),
+            reference("config/app.json", "config/schema.json"),
+            reference("config/app.json", "scripts/deploy.sh"),
+            reference("deploy/Dockerfile", "requirements.txt"),
+            reference("deploy/Dockerfile", "scripts/build.sh"),
+            reference("web/index.html", "web/app.js"),
+            reference("web/index.html", "web/styles/main.css"),
+            reference("web/styles/main.css", "web/fonts/inter.woff2"),
+            reference("web/styles/main.css", "web/images/hero.png"),
+        ])
+    );
+    assert!(!result.analyzed_files.contains("pnpm-lock.yaml"));
+    assert!(!result.analyzed_files.contains("requirements.txt"));
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            "infra/compose.yaml",
+            "source content is not materialized"
+        )])
+    );
+}
+
+#[test]
+fn path_reference_scanning_is_bounded_per_file() {
+    let targets = (0..600)
+        .map(|index| format!("assets/{index:03}.svg"))
+        .collect::<Vec<_>>();
+    let listing = targets
+        .iter()
+        .map(|target| format!("\"{target}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let oversized = format!("\"{}\"", "assets/000.svg ".repeat(40_000));
+    let mut entries = vec![
+        ("manifest.json", listing.as_str()),
+        ("huge.json", oversized.as_str()),
+    ];
+    entries.extend(targets.iter().map(|target| (target.as_str(), "")));
+    let (files, tracked) = snapshot(&entries);
+
+    let result = analyze_path_references(&files, &tracked);
+
+    assert_eq!(result.edges.len(), 512);
+    assert!(
+        result
+            .edges
+            .iter()
+            .all(|edge| edge.source_key == "manifest.json")
+    );
+    assert!(!result.analyzed_files.contains("huge.json"));
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([
+            gap("huge.json", "source exceeds the 524288 byte analysis limit"),
+            gap(
+                "manifest.json",
+                "path references exceed the 512 per-file limit"
+            ),
+        ])
+    );
+}
+
+#[test]
+fn python_imports_resolve_through_pyproject_source_roots() {
+    let engine = "src/app/core/engine.py";
+    let (files, tracked) = snapshot(&[
+        (
+            "pyproject.toml",
+            "[project]\nname = \"app\"\n\n[tool.setuptools.packages.find]\nwhere = [\"src\"]  # layout\n",
+        ),
+        (
+            engine,
+            concat!(
+                "\"\"\"\nimport fake_in_docstring\n\"\"\"\n",
+                "from __future__ import annotations\n",
+                "from ..utils import helper\n",
+                "from . import models, missing_name\n",
+                "from app.core import (\n    service as svc,\n    settings,\n)\n",
+                "import app.cli, requests.adapters as adapters\n",
+                "import numpy.linalg \\\n    , yaml\n",
+                "import app.plugins\n",
+                "from .missing import thing\n",
+                "from ..... import beyond\n",
+                "text = 'from fake import nothing'\n",
+                "if TYPE_CHECKING: from app.core.types import Alias\n",
+                "import importlib\n",
+                "plugin = importlib.import_module(name)\n",
+                "loader = importlib.import_module(\"app.plugins.loader\")\n",
+                "legacy = __import__(f\"app.{name}\")\n",
+            ),
+        ),
+        ("src/app/__init__.py", ""),
+        ("src/app/cli/__init__.py", ""),
+        ("src/app/core/__init__.py", ""),
+        ("src/app/core/models.py", ""),
+        ("src/app/core/service.py", ""),
+        ("src/app/core/settings.pyi", ""),
+        ("src/app/core/types.py", ""),
+        ("src/app/plugins/loader.py", ""),
+        ("src/app/utils/helper.py", ""),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    let edges = result
+        .edges
+        .iter()
+        .filter(|edge| edge.source_key == engine)
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        edges,
+        BTreeSet::from([
+            import(engine, external("__future__")),
+            import(engine, external("importlib")),
+            import(engine, external("numpy")),
+            import(engine, external("requests")),
+            import(engine, external("yaml")),
+            import(engine, file("src/app/cli/__init__.py")),
+            import(engine, file("src/app/core/__init__.py")),
+            import(engine, file("src/app/core/models.py")),
+            import(engine, file("src/app/core/service.py")),
+            import(engine, file("src/app/core/settings.pyi")),
+            import(engine, file("src/app/core/types.py")),
+            import(engine, file("src/app/plugins/loader.py")),
+            import(engine, file("src/app/utils/helper.py")),
+            import(engine, package("py:src/app/plugins")),
+        ])
+    );
+    assert!(
+        result
+            .edges
+            .iter()
+            .all(|edge| edge.precision == AdapterEdgePrecision::Confirmed)
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([
+            gap(
+                engine,
+                "dynamic import with a non-literal module: __import__"
+            ),
+            gap(
+                engine,
+                "dynamic import with a non-literal module: import_module"
+            ),
+            gap(
+                engine,
+                "unresolved relative import: from ..... import beyond"
+            ),
+            gap(
+                engine,
+                "unresolved relative import: from .missing import thing"
+            ),
+        ])
+    );
+}
+
+#[test]
+fn python_source_roots_come_from_setup_cfg_and_poetry() {
+    let test = "tests/test_tools.py";
+    let (files, tracked) = snapshot(&[
+        (
+            "services/api/setup.cfg",
+            "[metadata]\nname = api\n\n[options]\npackage_dir =\n    = lib\n",
+        ),
+        (
+            "tools/pyproject.toml",
+            "[tool.poetry]\npackages = [\n  { include = \"tool\", from = \"source\" },\n]\n",
+        ),
+        ("services/api/lib/apimod.py", ""),
+        ("tools/source/tool/__init__.py", ""),
+        ("tools/source/tool/run.py", ""),
+        (
+            test,
+            "import apimod\nfrom tool.run import main\nimport tool\n",
+        ),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    assert_eq!(
+        result.edges,
+        BTreeSet::from([
+            import(test, file("services/api/lib/apimod.py")),
+            import(test, file("tools/source/tool/__init__.py")),
+            import(test, file("tools/source/tool/run.py")),
+        ])
+    );
+    assert!(result.gaps.is_empty());
+}
+
+#[test]
+fn go_packages_connect_sibling_files_and_resolve_module_imports() {
+    let main = "cmd/server/main.go";
+    let store = "internal/store/store.go";
+    let cache = "internal/store/cache.go";
+    let (mut files, mut tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app // root\n\ngo 1.22\n\nrequire github.com/pkg/errors v0.9.1\n\nreplace (\n\texample.com/legacy => ./third_party/legacy\n\tgithub.com/x/y => github.com/z/y v1.0.0\n)\n",
+        ),
+        ("libs/shared/go.mod", "module example.com/shared\n"),
+        (
+            main,
+            concat!(
+                "package main\n\n",
+                "import (\n",
+                "\t\"fmt\"\n",
+                "\tnethttp \"net/http\"\n",
+                "\t_ \"embed\"\n",
+                "\t. \"strings\"\n",
+                "\t// \"example.com/app/commented\"\n",
+                "\t/* \"example.com/app/blocked\" */\n",
+                "\t\"example.com/app/internal/store\"\n",
+                "\t\"example.com/shared/log\"\n",
+                "\t\"example.com/legacy/codec\"\n",
+                "\t\"example.com/app/internal/missing\"\n",
+                "\t`github.com/pkg/errors`\n",
+                "\t\"C\"\n",
+                ")\n\n",
+                "func main() { _ = \"example.com/app/late\" }\n",
+                "import \"example.com/app/after\"\n",
+            ),
+        ),
+        (store, "package store\n\nimport \"sync\"\n"),
+        (cache, "package store\n"),
+        ("internal/store/testdata/fixture.go", "package fixture\n"),
+        ("internal/missing/README.md", ""),
+        ("libs/shared/log/log.go", "package log\n"),
+        ("third_party/legacy/codec/codec.go", "package codec\n"),
+    ]);
+    files.push(unmaterialized("internal/store/lazy.go"));
+    tracked.insert("internal/store/lazy.go".into());
+
+    let result = analyze_go(&files, &tracked);
+
+    let member = |path, key| {
+        [
+            edge(file(path), package(key), AdapterEdgeKind::PackageMember),
+            edge(package(key), file(path), AdapterEdgeKind::PackageMember),
+        ]
+    };
+    let mut expected = BTreeSet::from([
+        import(main, external("embed")),
+        import(main, external("fmt")),
+        import(main, external("github.com/pkg/errors")),
+        import(main, external("net/http")),
+        import(main, external("strings")),
+        import(main, package("go:example.com/app/internal/store")),
+        import(main, package("go:example.com/app/third_party/legacy/codec")),
+        import(main, package("go:example.com/shared/log")),
+        import(store, external("sync")),
+    ]);
+    expected.extend(member(main, "go:example.com/app/cmd/server"));
+    expected.extend(member(store, "go:example.com/app/internal/store"));
+    expected.extend(member(cache, "go:example.com/app/internal/store"));
+    expected.extend(member(
+        "libs/shared/log/log.go",
+        "go:example.com/shared/log",
+    ));
+    expected.extend(member(
+        "third_party/legacy/codec/codec.go",
+        "go:example.com/app/third_party/legacy/codec",
+    ));
+    assert_eq!(result.edges, expected);
+    assert!(
+        !result
+            .analyzed_files
+            .contains("internal/store/testdata/fixture.go")
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([
+            gap(
+                main,
+                "unresolved Go package import: example.com/app/internal/missing"
+            ),
+            gap(
+                "internal/store/lazy.go",
+                "source content is not materialized"
+            ),
+        ])
+    );
+}

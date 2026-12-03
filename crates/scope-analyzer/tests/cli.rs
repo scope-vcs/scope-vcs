@@ -1,7 +1,10 @@
 use scope_analyzer::model::{EdgeKind, EdgePrecision, Language, PolyglotOutput};
+use scope_dependency_analyzer::{SnapshotManifest, SnapshotManifestEntry, write_snapshot_manifest};
 use scope_domain::{
     dependency_analysis::{
-        DEPENDENCY_ANALYZER_VERSION, JS_TS_EXTRACTOR, RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
+        DEPENDENCY_ANALYZER_VERSION, GO_EXTRACTOR, GO_EXTRACTOR_VERSION, JS_TS_EXTRACTOR,
+        PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION, PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION,
+        RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
     },
     dependency_graph::{
         DependencyEdgePrecision, DependencyGraph, DependencyNodeCoverage, DependencyNodeKind,
@@ -302,4 +305,219 @@ fn binary_requires_a_commit_for_graph_output() {
 
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("--format graph requires --commit"));
+}
+
+const MIXED_REPOSITORY: &[(&str, &str)] = &[
+    (
+        "Cargo.toml",
+        "[package]\nname = \"solo\"\n\n[dependencies]\nserde = \"1\"\n",
+    ),
+    ("src/lib.rs", "mod child;\n"),
+    ("src/child.rs", "use serde::Serialize;\n"),
+    ("web/index.ts", "import './util';"),
+    ("web/util.ts", "export {};"),
+    ("python/pyproject.toml", "[project]\nname = \"pyapp\"\n"),
+    ("python/src/pyapp/__init__.py", ""),
+    (
+        "python/src/pyapp/main.py",
+        "import requests\nimport pyapp.plugins\nfrom pyapp import secret_store\n",
+    ),
+    ("python/src/pyapp/secret_store.py", "TOKEN = 1\n"),
+    ("python/src/pyapp/plugins/csv_export.py", ""),
+    ("go/go.mod", "module example.com/svc\n"),
+    (
+        "go/main.go",
+        "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/svc/internal/vault\"\n)\n",
+    ),
+    ("go/helper.go", "package main\n"),
+    ("go/internal/vault/vault.go", "package vault\n"),
+    ("go/internal/vault/keys.go", "package vault\n"),
+    (
+        "Dockerfile",
+        "FROM alpine\nCOPY ./scripts/deploy.sh /deploy.sh\nRUN /deploy.sh\n",
+    ),
+    ("scripts/deploy.sh", "echo deploy\n"),
+];
+
+fn write_mixed_repository(root: &Path) -> io::Result<Vec<SnapshotManifestEntry>> {
+    MIXED_REPOSITORY
+        .iter()
+        .map(|(path, contents)| {
+            let absolute = root.join(path);
+            fs::create_dir_all(
+                absolute
+                    .parent()
+                    .ok_or_else(|| io::Error::other("fixture parent"))?,
+            )?;
+            fs::write(&absolute, contents)?;
+            Ok(SnapshotManifestEntry {
+                path: (*path).to_owned(),
+                size_bytes: contents.len() as u64,
+                materialized: true,
+            })
+        })
+        .collect()
+}
+
+fn mixed_config(public: ViewId, private: &ViewId) -> RepoConfig {
+    let mut config = RepoConfig::with_default_view(public);
+    for path in [
+        "/scripts/**",
+        "/go/internal/**",
+        "/python/src/pyapp/secret_store.py",
+    ] {
+        config.files.rules.push(RepoConfigFileRule {
+            path: path.into(),
+            view: private.clone(),
+        });
+    }
+    config
+}
+
+fn run_graph(
+    root: &Path,
+    manifest: &Path,
+    languages: Option<&str>,
+) -> Result<DependencyGraph, String> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_scope-analyzer"));
+    command
+        .arg(root)
+        .arg("--manifest")
+        .arg(manifest)
+        .args(["--commit", COMMIT, "--format", "graph"]);
+    if let Some(languages) = languages {
+        command.args(["--languages", languages]);
+    }
+    let output = command.output().map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    DependencyGraph::from_bytes(&output.stdout).map_err(|error| error.to_string())
+}
+
+#[test]
+fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
+    let directory = tempfile::tempdir().expect("snapshot");
+    let root = directory.path().join("source");
+    let files = write_mixed_repository(&root).expect("fixture");
+    let manifest = directory.path().join("manifest.json");
+    write_snapshot_manifest(&manifest, &SnapshotManifest { files }).expect("manifest");
+
+    let graph = run_graph(&root, &manifest, Some("js-ts,rust,python,go,path-refs"))
+        .expect("explicit languages graph");
+    graph.validate().expect("graph invariants");
+    assert_eq!(
+        graph,
+        run_graph(&root, &manifest, None).expect("default languages graph"),
+        "omitting --languages runs every analyzer"
+    );
+    for (extractor, version) in [
+        (JS_TS_EXTRACTOR, DEPENDENCY_ANALYZER_VERSION),
+        (RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION),
+        (PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION),
+        (GO_EXTRACTOR, GO_EXTRACTOR_VERSION),
+        (PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION),
+    ] {
+        assert_eq!(graph.extractor_versions.get(extractor), Some(version));
+    }
+    let node = |kind: DependencyNodeKind, key: &str| {
+        let index = graph
+            .node_index(kind, key)
+            .unwrap_or_else(|| panic!("missing {kind:?} node {key}"));
+        &graph.nodes[index]
+    };
+    for (path, language) in [
+        ("src/lib.rs", "rust"),
+        ("web/index.ts", "typescript"),
+        ("python/src/pyapp/main.py", "python"),
+        ("go/main.go", "go"),
+        ("Dockerfile", "dockerfile"),
+    ] {
+        let file = node(DependencyNodeKind::File, path);
+        assert_eq!(file.coverage, DependencyNodeCoverage::Analyzed, "{path}");
+        assert_eq!(file.language.as_deref(), Some(language), "{path}");
+    }
+    for (kind, key, language) in [
+        (DependencyNodeKind::Package, "cargo:solo", RUST_EXTRACTOR),
+        (
+            DependencyNodeKind::Package,
+            "py:python/src/pyapp/plugins",
+            PYTHON_EXTRACTOR,
+        ),
+        (
+            DependencyNodeKind::Package,
+            "go:example.com/svc/internal/vault",
+            GO_EXTRACTOR,
+        ),
+        (
+            DependencyNodeKind::External,
+            "cargo-external:serde",
+            RUST_EXTRACTOR,
+        ),
+        (
+            DependencyNodeKind::External,
+            "py-external:requests",
+            PYTHON_EXTRACTOR,
+        ),
+        (
+            DependencyNodeKind::External,
+            "go-external:fmt",
+            GO_EXTRACTOR,
+        ),
+    ] {
+        assert_eq!(node(kind, key).language.as_deref(), Some(language), "{key}");
+    }
+    let dockerfile = graph
+        .direct_dependencies("Dockerfile")
+        .expect("Dockerfile node");
+    assert!(
+        dockerfile
+            .iter()
+            .any(|neighbor| neighbor.key == "scripts/deploy.sh"
+                && neighbor.edge_kind == EdgeKind::ConfigReference
+                && neighbor.precision == DependencyEdgePrecision::Heuristic)
+    );
+
+    let public = ViewId::parse("public").expect("public view");
+    let private = ViewId::parse("private").expect("private view");
+    let matrix = graph
+        .view_closure_matrix(&mixed_config(public.clone(), &private), 20)
+        .expect("closure matrix");
+    let crossing = matrix
+        .cells
+        .iter()
+        .find(|cell| cell.source_label == public && cell.target_label == private)
+        .expect("public to private cell");
+    let mut crossed = crossing
+        .sample_edges
+        .iter()
+        .map(|finding| (finding.source_path.as_str(), finding.target_path.as_str()))
+        .collect::<Vec<_>>();
+    crossed.sort_unstable();
+    assert_eq!(
+        crossed,
+        [
+            ("go/main.go", "go/internal/vault/keys.go"),
+            ("go/main.go", "go/internal/vault/vault.go"),
+            (
+                "python/src/pyapp/main.py",
+                "python/src/pyapp/secret_store.py"
+            ),
+        ]
+    );
+    assert_eq!(matrix.total_crossings, 3);
+
+    let reachability = graph.compute_reachability(
+        &[DependencyRoot::new(
+            "Dockerfile",
+            DependencyRootKind::Configured,
+            "test",
+        )],
+        ReachabilityProfile::All,
+    );
+    let deploy = reachability
+        .entry("scripts/deploy.sh")
+        .expect("deploy script entry");
+    assert_eq!(deploy.status, FileReachabilityStatus::Reachable);
+    assert_eq!(deploy.witness_path, ["Dockerfile", "scripts/deploy.sh"]);
 }

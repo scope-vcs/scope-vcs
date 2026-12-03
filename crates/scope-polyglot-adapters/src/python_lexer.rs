@@ -1,0 +1,130 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Token<'a> {
+    Name(&'a str),
+    Str { value: &'a str, formatted: bool },
+    Dot,
+    Comma,
+    Colon,
+    Semicolon,
+    Star,
+    Open(u8),
+    Close,
+    Newline,
+    Other,
+}
+
+const STRING_PREFIXES: &[&str] = &["b", "br", "f", "fr", "r", "rb", "rf", "rt", "t", "tr", "u"];
+
+pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
+    let bytes = source.as_bytes();
+    let mut tokens = Vec::new();
+    let mut depth = 0_usize;
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b' ' | b'\t' | b'\r' | b'\x0c' => index += 1,
+            b'#' => index = line_end(bytes, index),
+            b'\\' => index += continuation_length(bytes, index),
+            b'\n' => {
+                if depth == 0 && tokens.last().is_some_and(|last| *last != Token::Newline) {
+                    tokens.push(Token::Newline);
+                }
+                index += 1;
+            }
+            b'"' | b'\'' => {
+                let (end, value) = read_string(source, index);
+                tokens.push(Token::Str {
+                    value,
+                    formatted: false,
+                });
+                index = end;
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                tokens.push(Token::Open(byte));
+                index += 1;
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                tokens.push(Token::Close);
+                index += 1;
+            }
+            _ if is_identifier_byte(byte) => {
+                let start = index;
+                while bytes.get(index).copied().is_some_and(is_identifier_byte) {
+                    index += 1;
+                }
+                let word = &source[start..index];
+                let quoted = matches!(bytes.get(index), Some(b'"' | b'\''));
+                if quoted && STRING_PREFIXES.contains(&word.to_ascii_lowercase().as_str()) {
+                    let (end, value) = read_string(source, index);
+                    let formatted = word.contains(['f', 'F', 't', 'T']);
+                    tokens.push(Token::Str { value, formatted });
+                    index = end;
+                } else {
+                    tokens.push(Token::Name(word));
+                }
+            }
+            _ => {
+                tokens.push(punctuation(byte));
+                index += 1;
+            }
+        }
+    }
+    tokens
+}
+
+fn punctuation(byte: u8) -> Token<'static> {
+    match byte {
+        b'.' => Token::Dot,
+        b',' => Token::Comma,
+        b':' => Token::Colon,
+        b';' => Token::Semicolon,
+        b'*' => Token::Star,
+        _ => Token::Other,
+    }
+}
+
+fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+fn line_end(bytes: &[u8], start: usize) -> usize {
+    bytes[start..]
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(bytes.len(), |offset| start + offset)
+}
+
+fn continuation_length(bytes: &[u8], index: usize) -> usize {
+    match (bytes.get(index + 1), bytes.get(index + 2)) {
+        (Some(b'\n'), _) => 2,
+        (Some(b'\r'), Some(b'\n')) => 3,
+        _ => 1,
+    }
+}
+
+fn read_string(source: &str, start: usize) -> (usize, &str) {
+    let bytes = source.as_bytes();
+    let quote = bytes[start];
+    let triple = bytes.get(start + 1) == Some(&quote) && bytes.get(start + 2) == Some(&quote);
+    let opening = if triple { 3 } else { 1 };
+    let mut index = start + opening;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'\\' {
+            index += 2;
+        } else if triple && bytes[index..].starts_with(&[quote, quote, quote]) {
+            return (index + 3, &source[start + opening..index]);
+        } else if !triple && byte == quote {
+            return (index + 1, &source[start + opening..index]);
+        } else if !triple && byte == b'\n' {
+            return (index, &source[start + opening..index]);
+        } else {
+            index += 1;
+        }
+    }
+    (
+        bytes.len(),
+        source.get(start + opening..).unwrap_or_default(),
+    )
+}

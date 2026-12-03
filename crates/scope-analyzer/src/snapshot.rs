@@ -59,6 +59,10 @@ impl Snapshot {
         self.files.get(path).copied()
     }
 
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.files.keys().map(String::as_str)
+    }
+
     pub(crate) fn contains_file(&self, path: &str) -> bool {
         self.files.contains_key(path)
     }

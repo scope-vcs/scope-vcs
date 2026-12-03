@@ -19,6 +19,20 @@ pub const RUST_EXTRACTOR: &str = "rust";
 pub const RUST_EXTRACTOR_VERSION: &str = "syn@2.0.119+cargo-1";
 pub const MAX_RUST_INCLUDE_CANDIDATE_BYTES: u64 = 2 * 1024 * 1024;
 const RUST_INCLUDE_CANDIDATE_EXTENSIONS: &[&str] = &["inc", "in"];
+pub const PYTHON_EXTRACTOR: &str = "python";
+pub const PYTHON_EXTRACTOR_VERSION: &str = "scope-python-1";
+pub const GO_EXTRACTOR: &str = "go";
+pub const GO_EXTRACTOR_VERSION: &str = "scope-go-1";
+pub const PATH_REF_EXTRACTOR: &str = "path-refs";
+pub const PATH_REF_EXTRACTOR_VERSION: &str = "scope-path-refs-1";
+const POLYGLOT_EXTRACTOR_VERSIONS: [(&str, &str); 4] = [
+    (RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION),
+    (PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION),
+    (GO_EXTRACTOR, GO_EXTRACTOR_VERSION),
+    (PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION),
+];
+
+const LOCKFILE_NAMES: &[&str] = &["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml"];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -32,8 +46,33 @@ impl ExtractorVersions {
         )]))
     }
 
+    pub fn polyglot_default() -> Self {
+        let mut versions = Self::js_ts_default();
+        versions.0.extend(
+            POLYGLOT_EXTRACTOR_VERSIONS
+                .iter()
+                .map(|(extractor, version)| ((*extractor).to_owned(), (*version).to_owned())),
+        );
+        versions
+    }
+
+    pub fn extractors(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
     pub fn get(&self, extractor: &str) -> Option<&str> {
         self.0.get(extractor).map(String::as_str)
+    }
+
+    pub fn includes_polyglot_extractor(&self) -> bool {
+        let polyglot = |extractor: &str| {
+            POLYGLOT_EXTRACTOR_VERSIONS
+                .iter()
+                .any(|(registered, _)| *registered == extractor)
+        };
+        self.extractors()
+            .all(|extractor| extractor == JS_TS_EXTRACTOR || polyglot(extractor))
+            && self.extractors().any(polyglot)
     }
 
     pub fn canonical_key(&self) -> String {
@@ -101,6 +140,8 @@ pub enum DependencyEdgeKind {
     TestInclude,
     TestCrateReference,
     TestExternCrate,
+    PackageMember,
+    ConfigReference,
 }
 
 impl DependencyEdgeKind {
@@ -125,6 +166,8 @@ impl DependencyEdgeKind {
             Self::TestInclude => "test-include",
             Self::TestCrateReference => "test-crate-reference",
             Self::TestExternCrate => "test-extern-crate",
+            Self::PackageMember => "package-member",
+            Self::ConfigReference => "config-reference",
         }
     }
 
@@ -148,7 +191,9 @@ impl DependencyEdgeKind {
             | Self::TestModule
             | Self::TestInclude
             | Self::TestCrateReference
-            | Self::TestExternCrate => self,
+            | Self::TestExternCrate
+            | Self::PackageMember
+            | Self::ConfigReference => self,
         }
     }
 
@@ -172,7 +217,9 @@ impl DependencyEdgeKind {
             | Self::Module
             | Self::Include
             | Self::CrateReference
-            | Self::ExternCrate => false,
+            | Self::ExternCrate
+            | Self::PackageMember
+            | Self::ConfigReference => false,
         }
     }
 }
@@ -344,20 +391,38 @@ fn is_rust_include_candidate(path: &str) -> bool {
 }
 
 pub fn analyzer_language(path: &str) -> Option<&'static str> {
-    let path = Path::new(path);
-    if path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("Cargo.toml"))
-    {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if LOCKFILE_NAMES.contains(&name) {
+        return None;
+    }
+    if name.eq_ignore_ascii_case("Cargo.toml") || name == "pyproject.toml" {
         return Some("toml");
     }
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match name {
+        "setup.cfg" => return Some("ini"),
+        "go.mod" => return Some("go-mod"),
+        "Makefile" | "makefile" | "GNUmakefile" => return Some("make"),
+        _ => {}
+    }
+    if name.starts_with("Dockerfile") || name.starts_with("Containerfile") {
+        return Some("dockerfile");
+    }
+    let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
         "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
         "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
         "json" | "jsonc" => Some("json"),
         "rs" => Some("rust"),
+        "py" | "pyi" => Some("python"),
+        "go" => Some("go"),
+        "dockerfile" => Some("dockerfile"),
+        "mk" => Some("make"),
+        "sh" | "bash" | "zsh" => Some("shell"),
+        "css" => Some("css"),
+        "scss" => Some("scss"),
+        "html" | "htm" => Some("html"),
+        "toml" => Some("toml"),
+        "yaml" | "yml" => Some("yaml"),
         _ => None,
     }
 }

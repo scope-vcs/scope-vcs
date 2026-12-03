@@ -96,16 +96,21 @@ fn node_input(node: &GraphNode, analyzed: &BTreeSet<&str>) -> DependencyGraphNod
         NodeKind::Package => DependencyGraphNodeInput {
             kind: DependencyNodeKind::Package,
             key: node.id.clone(),
-            language: Some(Language::Rust.extractor().to_owned()),
+            language: extractor_language(node),
             coverage: DependencyNodeCoverage::Package,
         },
         NodeKind::External => DependencyGraphNodeInput {
             kind: DependencyNodeKind::External,
             key: node.id.clone(),
-            language: Some(Language::Rust.extractor().to_owned()),
+            language: extractor_language(node),
             coverage: DependencyNodeCoverage::External,
         },
     }
+}
+
+fn extractor_language(node: &GraphNode) -> Option<String> {
+    node.language
+        .map(|language| language.extractor().to_owned())
 }
 
 fn file_input(path: &str, analyzed: &BTreeSet<&str>) -> DependencyGraphNodeInput {

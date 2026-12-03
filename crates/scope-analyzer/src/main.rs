@@ -14,7 +14,7 @@ use std::{
 const MAX_ANALYZER_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 const ANALYZER_THREADS: usize = 2;
 const USAGE: &str = "usage: scope-analyzer <snapshot_root> [--manifest <manifest_path>] \
-     [--languages rust,js-ts] [--format polyglot | --format graph --commit <oid>]";
+     [--languages js-ts,rust,python,go,path-refs] [--format polyglot | --format graph --commit <oid>]";
 
 enum OutputFormat {
     Polyglot,
