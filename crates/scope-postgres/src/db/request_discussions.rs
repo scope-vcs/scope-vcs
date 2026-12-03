@@ -59,13 +59,7 @@ impl RequestStore {
         selected_revision_id: Option<&str>,
         limit: u64,
     ) -> Result<RequestRevisionWindow, PostgresError> {
-        revision_window_for_request(
-            self.read_db.as_ref(),
-            request_id,
-            selected_revision_id,
-            limit,
-        )
-        .await
+        revision_window_for_request(self.db.as_ref(), request_id, selected_revision_id, limit).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "request_discussions_page"))]

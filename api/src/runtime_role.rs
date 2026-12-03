@@ -1,4 +1,4 @@
-use crate::config::SCOPE_RUNTIME_ROLE_ENV;
+use crate::config::{SCOPE_RUNTIME_ROLE_ENV, env_var};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RuntimeRole {
@@ -10,7 +10,7 @@ pub enum RuntimeRole {
 
 impl RuntimeRole {
     pub fn from_env() -> anyhow::Result<Self> {
-        Self::parse(std::env::var(SCOPE_RUNTIME_ROLE_ENV).ok().as_deref())
+        Self::parse(env_var(SCOPE_RUNTIME_ROLE_ENV)?.as_deref())
     }
 
     fn parse(value: Option<&str>) -> anyhow::Result<Self> {

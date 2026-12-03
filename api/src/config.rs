@@ -40,7 +40,7 @@ pub(crate) const MAX_UPLOAD_PACK_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_PENDING_IMPORT_BLOB_BYTES: usize = 25 * 1024 * 1024;
 
 pub(crate) fn git_public_url_from_env(local_fallback: Option<&str>) -> anyhow::Result<String> {
-    git_public_url(std::env::var(SCOPE_API_PUBLIC_URL_ENV).ok(), local_fallback)
+    git_public_url(env_var(SCOPE_API_PUBLIC_URL_ENV)?, local_fallback)
 }
 
 fn git_public_url(
@@ -81,39 +81,51 @@ pub(crate) fn git_cache_max_bytes_from_env() -> anyhow::Result<usize> {
 }
 
 pub(crate) fn metadata_pool_config_from_env() -> anyhow::Result<MetadataPoolConfig> {
-    metadata_pool_config(|name| std::env::var(name).ok())
+    metadata_pool_config(env_var)
+}
+
+pub(crate) fn env_var(name: &str) -> anyhow::Result<Option<String>> {
+    match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => anyhow::bail!("{name} must be valid Unicode"),
+    }
 }
 
 fn metadata_pool_config(
-    env: impl Fn(&str) -> Option<String>,
+    env: impl Fn(&str) -> anyhow::Result<Option<String>>,
 ) -> anyhow::Result<MetadataPoolConfig> {
-    let url = |name| env(name).filter(|value| !value.trim().is_empty());
-    let connections = |name, default: u32| -> anyhow::Result<u32> {
-        let value = parse_usize(name, env(name))?.unwrap_or(default as usize);
-        if value == 0 {
+    let url = |name| -> anyhow::Result<Option<String>> {
+        Ok(env(name)?.filter(|value| !value.trim().is_empty()))
+    };
+    let positive = |name| -> anyhow::Result<Option<usize>> {
+        let value = parse_usize(name, env(name)?)?;
+        if value == Some(0) {
             anyhow::bail!("{name} must be greater than zero");
         }
-        u32::try_from(value).map_err(|_| anyhow::anyhow!("{name} is too large"))
+        Ok(value)
+    };
+    let connections = |name, default: u32| -> anyhow::Result<u32> {
+        positive(name)?.map_or(Ok(default), |value| {
+            u32::try_from(value).map_err(|_| anyhow::anyhow!("{name} is too large"))
+        })
     };
     let max_connections = connections(
         SCOPE_DATABASE_MAX_CONNECTIONS_ENV,
         DEFAULT_METADATA_POOL_MAX_CONNECTIONS,
     )?;
     Ok(MetadataPoolConfig {
-        database_url: url(DATABASE_URL_ENV).ok_or_else(|| {
+        database_url: url(DATABASE_URL_ENV)?.ok_or_else(|| {
             anyhow::anyhow!("{DATABASE_URL_ENV} is required for Scope metadata storage")
         })?,
-        direct_database_url: url(SCOPE_DIRECT_DATABASE_URL_ENV),
-        read_database_url: url(SCOPE_READ_DATABASE_URL_ENV),
+        direct_database_url: url(SCOPE_DIRECT_DATABASE_URL_ENV)?,
+        read_database_url: url(SCOPE_READ_DATABASE_URL_ENV)?,
         max_connections,
         read_max_connections: connections(
             SCOPE_READ_DATABASE_MAX_CONNECTIONS_ENV,
             max_connections,
         )?,
-        statement_cache_capacity: parse_usize(
-            SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV,
-            env(SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV),
-        )?,
+        statement_cache_capacity: positive(SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV)?,
     })
 }
 
@@ -126,7 +138,7 @@ pub(crate) fn parse_positive_usize_env(name: &str, default: usize) -> anyhow::Re
 }
 
 pub(crate) fn parse_usize_env(name: &str, default: usize) -> anyhow::Result<usize> {
-    Ok(parse_usize(name, std::env::var(name).ok())?.unwrap_or(default))
+    Ok(parse_usize(name, env_var(name)?)?.unwrap_or(default))
 }
 
 fn parse_usize(name: &str, value: Option<String>) -> anyhow::Result<Option<usize>> {
@@ -134,6 +146,7 @@ fn parse_usize(name: &str, value: Option<String>) -> anyhow::Result<Option<usize
         .filter(|value| !value.trim().is_empty())
         .map(|value| {
             value
+                .trim()
                 .parse::<usize>()
                 .map_err(|error| anyhow::anyhow!("{name} must be an integer: {error}"))
         })
@@ -177,10 +190,10 @@ mod tests {
     fn metadata_pool_config_separates_pooled_direct_and_replica_connections() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| {
-                pairs
+                Ok(pairs
                     .iter()
                     .find(|(key, _)| *key == name)
-                    .map(|(_, value)| value.to_string())
+                    .map(|(_, value)| value.to_string()))
             }
         };
         let direct =
@@ -197,8 +210,8 @@ mod tests {
             (DATABASE_URL_ENV, "postgres://pgbouncer"),
             (SCOPE_DIRECT_DATABASE_URL_ENV, "postgres://primary"),
             (SCOPE_READ_DATABASE_URL_ENV, "postgres://replica"),
-            (SCOPE_DATABASE_MAX_CONNECTIONS_ENV, "10"),
-            (SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV, "0"),
+            (SCOPE_DATABASE_MAX_CONNECTIONS_ENV, " 10 "),
+            (SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV, "64"),
         ]))
         .unwrap();
         assert_eq!(pooled.database_url, "postgres://pgbouncer");
@@ -214,7 +227,7 @@ mod tests {
             (pooled.max_connections, pooled.read_max_connections),
             (10, 10)
         );
-        assert_eq!(pooled.statement_cache_capacity, Some(0));
+        assert_eq!(pooled.statement_cache_capacity, Some(64));
 
         for (invalid, name) in [
             (&[][..], DATABASE_URL_ENV),
@@ -229,6 +242,13 @@ mod tests {
                 &[
                     (DATABASE_URL_ENV, "postgres://primary"),
                     (SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV, "off"),
+                ][..],
+                SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV,
+            ),
+            (
+                &[
+                    (DATABASE_URL_ENV, "postgres://primary"),
+                    (SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV, "0"),
                 ][..],
                 SCOPE_DATABASE_STATEMENT_CACHE_CAPACITY_ENV,
             ),

@@ -62,7 +62,8 @@ impl Snapshot {
 
 pub async fn run() -> anyhow::Result<()> {
     run_with_snapshot(Snapshot::from_env(), async {
-        MetadataStore::connect_with_config(metadata_pool_config_from_env()?).await
+        MetadataStore::connect_with_config(metadata_pool_config_from_env()?.without_read_replica())
+            .await
     })
     .await
 }

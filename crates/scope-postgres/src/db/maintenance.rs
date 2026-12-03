@@ -7,13 +7,20 @@ use std::sync::Arc;
 impl AdminStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "readiness_check"))]
     pub async fn readiness_check(&self) -> Result<(), PostgresError> {
-        crate::migrations::assert_exact_state(self.db.as_ref())
-            .await
-            .map_err(PostgresError::internal)?;
+        self.primary_readiness_check().await?;
         if !Arc::ptr_eq(&self.db, &self.read_db) {
-            self.read_db.ping().await?;
+            crate::migrations::assert_exact_state(self.read_db.as_ref())
+                .await
+                .map_err(PostgresError::internal)?;
         }
         Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "primary_readiness_check"))]
+    pub async fn primary_readiness_check(&self) -> Result<(), PostgresError> {
+        crate::migrations::assert_exact_state(self.db.as_ref())
+            .await
+            .map_err(PostgresError::internal)
     }
 }
 

@@ -217,7 +217,11 @@ impl BackgroundWork {
                 let gated = matches!(readiness, Readiness::SchemaRequired);
                 match tokio::spawn(async move {
                     if gated
-                        && let Err(error) = readiness_state.metadata.admin().readiness_check().await
+                        && let Err(error) = readiness_state
+                            .metadata
+                            .admin()
+                            .primary_readiness_check()
+                            .await
                     {
                         return (unchanged, Err(error.into()));
                     }

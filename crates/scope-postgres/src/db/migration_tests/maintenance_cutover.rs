@@ -33,15 +33,16 @@ async fn ordinary_startup_refuses_pending_maintenance_migration() {
 }
 
 #[tokio::test]
-async fn direct_sessions_disable_jit_while_pgbouncer_sessions_keep_no_session_state() {
+async fn direct_sessions_disable_jit_while_pgbouncer_sessions_keep_named_statements() {
     let (target, _db, _lease) = isolated_database().await;
     let database_url = target.schema_database_url();
     let direct = MetadataPoolConfig::new(database_url.clone());
     let pgbouncer = MetadataPoolConfig {
-        statement_cache_capacity: Some(0),
+        direct_database_url: Some(database_url.clone()),
+        statement_cache_capacity: Some(16),
         ..direct.clone()
     };
-    for (config, session_state) in [(direct, true), (pgbouncer, false)] {
+    for (config, jit_off) in [(direct, true), (pgbouncer, false)] {
         let writer = connect_writer_database(
             &database_url,
             config.session_options(database_url.parse().unwrap()),
@@ -59,8 +60,8 @@ async fn direct_sessions_disable_jit_while_pgbouncer_sessions_keep_no_session_st
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(row.try_get::<bool>("", "jit_off").unwrap(), session_state);
-        assert_eq!(row.try_get::<bool>("", "prepared").unwrap(), session_state);
+        assert_eq!(row.try_get::<bool>("", "jit_off").unwrap(), jit_off);
+        assert!(row.try_get::<bool>("", "prepared").unwrap());
     }
 }
 
@@ -91,23 +92,40 @@ async fn maintenance_migrations_apply_while_a_writer_stays_connected() {
     worker_store.admin().readiness_check().await.unwrap();
 
     let database_url = target.schema_database_url();
-    let pooled_store = connect_postgres_store(MetadataPoolConfig {
+    let pooled_config = MetadataPoolConfig {
         direct_database_url: Some(format!("{database_url}&application_name=scope-direct")),
         read_database_url: Some(format!("{database_url}&application_name=scope-read")),
         read_max_connections: 1,
-        statement_cache_capacity: Some(0),
+        statement_cache_capacity: Some(16),
         ..MetadataPoolConfig::new(database_url)
+    };
+    let uncached = connect_postgres_store(MetadataPoolConfig {
+        statement_cache_capacity: Some(0),
+        ..pooled_config.clone()
     })
     .await
+    .err()
     .unwrap();
+    assert!(uncached.to_string().contains("statement cache capacity"));
+    let (unmigrated_replica, _replica_db, _replica_lease) = isolated_database().await;
+    let stale_replica = connect_postgres_store(MetadataPoolConfig {
+        read_database_url: Some(unmigrated_replica.schema_database_url()),
+        ..pooled_config.clone()
+    })
+    .await
+    .err()
+    .unwrap();
+    assert!(stale_replica.to_string().contains("have not been applied"));
+
+    let pooled_store = connect_postgres_store(pooled_config).await.unwrap();
     pooled_store.admin().readiness_check().await.unwrap();
     let repositories = pooled_store.repositories();
     assert!(
         repositories
-            .owner_profile("nobody", None)
+            .github_workflow_names("nobody/missing", 1)
             .await
             .unwrap()
-            .is_none()
+            .is_empty()
     );
     let direct_sessions = repositories
         .with_repo_storage_lock("fenced", || async {
@@ -127,12 +145,23 @@ async fn maintenance_migrations_apply_while_a_writer_stays_connected() {
     assert_eq!(direct_sessions, 1);
     pooled_store.read_db.close_by_ref().await.unwrap();
     assert!(pooled_store.admin().readiness_check().await.is_err());
-    assert!(repositories.owner_profile("nobody", None).await.is_err());
+    pooled_store
+        .admin()
+        .primary_readiness_check()
+        .await
+        .unwrap();
     assert!(
-        !repositories
-            .repository_exists("nobody/missing")
+        repositories
+            .github_workflow_names("nobody/missing", 1)
+            .await
+            .is_err()
+    );
+    assert!(
+        repositories
+            .owner_profile("nobody", None)
             .await
             .unwrap()
+            .is_none()
     );
 
     db.execute_unprepared(
