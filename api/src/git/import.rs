@@ -15,7 +15,7 @@ pub(crate) use self::pushed_tree::{
 };
 #[cfg(test)]
 pub(crate) use self::repo_io::git_refs;
-pub(crate) use self::repo_io::{StagedGitPack, stage_git_pack};
+pub(crate) use self::repo_io::{PackedRevisions, StagedGitPack, pack_revisions};
 #[cfg(test)]
 pub(crate) use self::segment_upload::GitSegmentUploadHeartbeat;
 pub(crate) use self::segment_upload::best_effort_delete_staged_git_segment;

@@ -190,10 +190,10 @@ async fn a_prepared_main_push_does_not_block_another_push_and_then_fails_as_stal
     .unwrap();
     held.base_git_frontier = Some(Some(base.frontier()));
     let held_pack = held.staged_pack.pack.clone();
-    let crate::git::pool_pack::LocalPoolPack::Files(held_files) = &held.staged_pack.local else {
+    let crate::git::pool_pack::LocalPoolPack::File(held_file) = &held.staged_pack.local else {
         panic!("a small main push stages an inline pool pack");
     };
-    let held_local_pack = held_files.pack.clone();
+    let held_local_pack = held_file.pack.clone();
     assert!(held_local_pack.exists());
 
     let (origin, _server) = spawn_test_server(&state).await;

@@ -57,11 +57,8 @@ impl Drop for GitSegmentUploadHeartbeat {
 pub(super) async fn begin_git_segment_upload(
     state: &AppState,
     repository_id: &str,
-) -> Result<(GitSegmentReservation, GitSegmentUploadHeartbeat), ApiError> {
-    let reservation = state
-        .git_segment_store
-        .reserve(repository_id)
-        .map_err(|error| ApiError::infrastructure_unavailable(error.to_string()))?;
+    reservation: &GitSegmentReservation,
+) -> Result<GitSegmentUploadHeartbeat, ApiError> {
     state
         .metadata
         .repositories()
@@ -73,8 +70,10 @@ pub(super) async fn begin_git_segment_upload(
             crate::persistence::unix_now()?,
         )
         .await?;
-    let heartbeat = GitSegmentUploadHeartbeat::start(state, reservation.segment_id.clone());
-    Ok((reservation, heartbeat))
+    Ok(GitSegmentUploadHeartbeat::start(
+        state,
+        reservation.segment_id.clone(),
+    ))
 }
 
 pub(crate) async fn best_effort_delete_staged_git_segment(

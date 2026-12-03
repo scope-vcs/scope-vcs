@@ -1,15 +1,14 @@
-use crate::{error::DomainError, repo_actions::ensure_repo_member, repository::Repository};
+use crate::{error::DomainError, repository::access::RepositoryAccessContext};
 
 pub const MAX_REPOSITORY_DESCRIPTION_CHARS: usize = 160;
 const MAX_REPOSITORY_WEBSITE_URL_CHARS: usize = 2048;
 
 pub fn update_repo_metadata(
-    repo: &mut Repository,
-    user_id: &str,
+    repo: &mut RepositoryAccessContext,
     description: Option<String>,
     website_url: Option<String>,
 ) -> Result<bool, DomainError> {
-    ensure_repo_member(repo, user_id)?;
+    repo.ensure_member()?;
     let description = optional_text(description);
     let website_url = optional_text(website_url);
     if let Some(description) = &description
@@ -40,7 +39,7 @@ pub fn update_repo_metadata(
     }
     repo.record.description = description;
     repo.record.website_url = website_url;
-    repo.bump_change_version();
+    repo.record.bump_change_version();
     Ok(true)
 }
 
@@ -61,12 +60,18 @@ mod tests {
     use super::*;
     use crate::{
         account::UserAccount,
-        repository::collaboration::{RepositoryMember, RepositoryMemberPermissions},
-        views::ViewId,
+        repository::{
+            Repository, access::repository_access_for_user_id,
+            collaboration::RepositoryMemberPermissions,
+        },
+        views::{ViewId, Views},
     };
 
-    fn repository() -> Repository {
-        Repository::new(
+    fn repository_as(
+        user_id: &str,
+        member: Option<RepositoryMemberPermissions>,
+    ) -> RepositoryAccessContext {
+        let record = Repository::new(
             &UserAccount {
                 id: "owner-id".into(),
                 handle: "owner".into(),
@@ -78,6 +83,23 @@ mod tests {
             "repoi_test",
         )
         .unwrap()
+        .record;
+        let views = Views::builtin();
+        RepositoryAccessContext {
+            access: repository_access_for_user_id(
+                &record.owner_user_id,
+                record.lifecycle_state,
+                member,
+                user_id,
+                &views,
+            ),
+            views,
+            record,
+        }
+    }
+
+    fn repository() -> RepositoryAccessContext {
+        repository_as("owner-id", None)
     }
 
     #[test]
@@ -86,7 +108,6 @@ mod tests {
         assert!(
             update_repo_metadata(
                 &mut repo,
-                "owner-id",
                 Some("  A useful project  ".into()),
                 Some(" https://example.com/docs ".into())
             )
@@ -102,14 +123,13 @@ mod tests {
         assert!(
             !update_repo_metadata(
                 &mut repo,
-                "owner-id",
                 Some("A useful project".into()),
                 Some("https://example.com/docs".into())
             )
             .unwrap()
         );
         assert_eq!(repo.record.change_version, 2);
-        assert!(update_repo_metadata(&mut repo, "owner-id", Some(" \n ".into()), None).unwrap());
+        assert!(update_repo_metadata(&mut repo, Some(" \n ".into()), None).unwrap());
         assert_eq!(repo.record.description, None);
         assert_eq!(repo.record.website_url, None);
     }
@@ -129,7 +149,6 @@ mod tests {
             assert!(
                 update_repo_metadata(
                     &mut repo,
-                    "owner-id",
                     Some("New description".into()),
                     Some(website.into())
                 )
@@ -144,25 +163,23 @@ mod tests {
             "two\nlines".into(),
             "two\u{2028}lines".into(),
         ] {
-            assert!(update_repo_metadata(&mut repo, "owner-id", Some(description), None).is_err());
+            assert!(update_repo_metadata(&mut repo, Some(description), None).is_err());
         }
-        assert!(update_repo_metadata(&mut repo, "owner-id", Some("é".repeat(160)), None).unwrap());
+        assert!(update_repo_metadata(&mut repo, Some("é".repeat(160)), None).unwrap());
     }
 
     #[test]
     fn every_member_can_edit_but_an_outsider_cannot() {
-        let mut repo = repository();
-        repo.collaboration.members.push(RepositoryMember {
-            user_id: "member-id".into(),
-            repo_id: repo.record.id.clone(),
-            permissions: RepositoryMemberPermissions::read_only(ViewId::private()),
-            created_at_unix: 1,
-            updated_at_unix: 1,
-        });
-        assert!(
-            update_repo_metadata(&mut repo, "member-id", Some("By a member".into()), None).unwrap()
+        let mut member = repository_as(
+            "member-id",
+            Some(RepositoryMemberPermissions::read_only(ViewId::private())),
         );
-        assert!(update_repo_metadata(&mut repo, "outsider-id", None, None).is_err());
-        assert_eq!(repo.record.description.as_deref(), Some("By a member"));
+        assert!(update_repo_metadata(&mut member, Some("By a member".into()), None).unwrap());
+        assert_eq!(member.record.description.as_deref(), Some("By a member"));
+
+        let mut outsider = repository_as("outsider-id", None);
+        assert!(update_repo_metadata(&mut outsider, Some("By an outsider".into()), None).is_err());
+        assert_eq!(outsider.record.description, None);
+        assert_eq!(outsider.record.change_version, 1);
     }
 }

@@ -107,6 +107,37 @@ fn streaming_stdout_timeout_kills_the_child() {
 }
 
 #[test]
+fn streaming_stdout_timeout_cancels_a_stalled_consumer() {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg("printf ready; sleep 5");
+    let started_at = Instant::now();
+
+    let error = run_with_stdout(
+        &mut command,
+        None,
+        ProcessLimits::new(Duration::from_millis(50)),
+        "stalled consumer",
+        |_stdout, cancellation| {
+            let stalled_at = Instant::now();
+            while stalled_at.elapsed() < Duration::from_secs(5) {
+                if cancellation.is_cancelled() {
+                    return Err("cancelled");
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        },
+    )
+    .unwrap_err();
+
+    assert!(matches!(
+        error,
+        StreamingProcessError::Process(ProcessError::TimedOut { .. })
+    ));
+    assert!(started_at.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
 fn streaming_stdout_consumer_failure_kills_the_child() {
     let mut command = Command::new("sh");
     command.arg("-c").arg("printf ready; sleep 5");

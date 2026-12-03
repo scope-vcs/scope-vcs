@@ -1,8 +1,7 @@
 use crate::{
     error::ApiError,
-    git::{
-        command::git_command_output_with_timeout,
-        import::{StagedGitPack, best_effort_delete_staged_git_segment, stage_git_pack},
+    git::import::{
+        PackedRevisions, StagedGitPack, best_effort_delete_staged_git_segment, pack_revisions,
     },
     persistence_ids::generate_prefixed_id,
     state::AppState,
@@ -14,7 +13,6 @@ use scope_domain::repository::{
 use std::{
     fs,
     path::{Path as FsPath, PathBuf},
-    process::Command,
     time::Instant,
 };
 
@@ -26,15 +24,13 @@ pub(crate) struct StagedPoolPack {
 }
 
 pub(crate) enum LocalPoolPack {
-    Files(PoolPackFiles),
+    File(PoolPackFile),
     Segment(StagedGitPack),
 }
 
-pub(crate) struct PoolPackFiles {
+pub(crate) struct PoolPackFile {
     _directory: tempfile::TempDir,
-    pub(crate) checksum: String,
     pub(crate) pack: PathBuf,
-    pub(crate) index: PathBuf,
 }
 
 pub(crate) struct PoolPackRevision {
@@ -68,8 +64,8 @@ impl StagedPoolPack {
         incarnation: &RepositoryIncarnation,
     ) -> RetainedLocalPack {
         match &self.local {
-            LocalPoolPack::Files(files) => RetainedLocalPack {
-                path: files.pack.clone(),
+            LocalPoolPack::File(file) => RetainedLocalPack {
+                path: file.pack.clone(),
                 _verified: None,
             },
             LocalPoolPack::Segment(staged) => match state
@@ -122,50 +118,48 @@ pub(crate) async fn stage_pool_pack(
     let revisions = std::iter::once(revision.head_oid.clone())
         .chain(revision.prerequisites.iter().map(|oid| format!("^{oid}")))
         .collect::<Vec<_>>();
-    let files = {
-        let staging_repo = staging_repo.to_path_buf();
-        let revisions = revisions.clone();
-        crate::git::blocking::run(move || write_pool_pack_files(&staging_repo, &revisions)).await?
-    };
-    let bytes = fs::metadata(&files.pack).map_err(ApiError::internal)?.len();
-    let max_object_bytes = state
-        .runtime_budgets
-        .git_storage_limits()
-        .max_object_bytes();
-    if bytes > max_object_bytes as u64 {
-        return Err(ApiError::payload_too_large(format!(
-            "Git pack exceeds the {max_object_bytes} byte repository storage limit"
-        )));
-    }
-    let (id, storage, local) = if bytes <= MAX_INLINE_POOL_PACK_BYTES {
-        let id = generate_prefixed_id("git_pool_pack")?;
-        let (files, sealed) = {
-            let store = state.git_segment_store.clone();
-            let repository_id = repository_id.to_string();
-            let id = id.clone();
-            crate::git::blocking::run(move || {
-                let pack = fs::read(&files.pack).map_err(ApiError::internal)?;
-                let sealed = store
-                    .seal_inline_pack(&repository_id, &id, pack)
-                    .map_err(|error| ApiError::internal_message(error.to_string()))?;
-                Ok((files, sealed))
-            })
-            .await?
-        };
-        (
-            id,
-            GitPoolPackStorage::Inline { sealed },
-            LocalPoolPack::Files(files),
-        )
-    } else {
-        drop(files);
-        let staged = stage_git_pack(state, repository_id, staging_repo, &revisions).await?;
-        let segment = staged.staged_segment.segment.clone();
-        (
-            segment.segment_id.clone(),
-            GitPoolPackStorage::Segment(segment),
-            LocalPoolPack::Segment(staged),
-        )
+    let packed = pack_revisions(
+        state,
+        repository_id,
+        staging_repo,
+        &revisions,
+        MAX_INLINE_POOL_PACK_BYTES,
+    )
+    .await?;
+    let (id, bytes, storage, local) = match packed {
+        PackedRevisions::Inline(pack) => {
+            let id = generate_prefixed_id("git_pool_pack")?;
+            let bytes = pack.len() as u64;
+            let (file, sealed) = {
+                let store = state.git_segment_store.clone();
+                let staging_repo = staging_repo.to_path_buf();
+                let repository_id = repository_id.to_string();
+                let id = id.clone();
+                crate::git::blocking::run(move || {
+                    let file = write_pool_pack_file(&staging_repo, &pack)?;
+                    let sealed = store
+                        .seal_inline_pack(&repository_id, &id, pack)
+                        .map_err(|error| ApiError::internal_message(error.to_string()))?;
+                    Ok((file, sealed))
+                })
+                .await?
+            };
+            (
+                id,
+                bytes,
+                GitPoolPackStorage::Inline { sealed },
+                LocalPoolPack::File(file),
+            )
+        }
+        PackedRevisions::Segment(staged) => {
+            let segment = staged.staged_segment.segment.clone();
+            (
+                segment.segment_id.clone(),
+                segment.plaintext_bytes,
+                GitPoolPackStorage::Segment(segment),
+                LocalPoolPack::Segment(*staged),
+            )
+        }
     };
     tracing::info!(
         repository_id,
@@ -187,10 +181,7 @@ pub(crate) async fn stage_pool_pack(
     })
 }
 
-fn write_pool_pack_files(
-    staging_repo: &FsPath,
-    revisions: &[String],
-) -> Result<PoolPackFiles, ApiError> {
+fn write_pool_pack_file(staging_repo: &FsPath, pack: &[u8]) -> Result<PoolPackFile, ApiError> {
     let parent = staging_repo
         .parent()
         .ok_or_else(|| ApiError::internal_message("staging repository has no parent"))?;
@@ -198,28 +189,12 @@ fn write_pool_pack_files(
         .prefix(".pool-pack-")
         .tempdir_in(parent)
         .map_err(ApiError::internal)?;
-    let input = revisions
-        .iter()
-        .map(|revision| format!("{revision}\n"))
-        .collect::<String>();
-    let output = git_command_output_with_timeout(
-        Command::new("git")
-            .arg("-C")
-            .arg(staging_repo)
-            .args(["pack-objects", "--revs", "-q"])
-            .arg(directory.path().join("pool")),
-        Some(input.into_bytes()),
-        crate::runtime_budgets::RuntimeBudgets::default_git_pack_processing_timeout(),
-    )?;
-    let checksum = String::from_utf8(output)
-        .map_err(ApiError::internal)?
-        .trim()
-        .to_string();
-    let base = directory.path().join(format!("pool-{checksum}"));
-    Ok(PoolPackFiles {
-        pack: base.with_extension("pack"),
-        index: base.with_extension("idx"),
-        checksum,
+    let pack_directory = directory.path().join("pack");
+    fs::create_dir(&pack_directory).map_err(ApiError::internal)?;
+    let path = pack_directory.join("pool.pack");
+    fs::write(&path, pack).map_err(ApiError::internal)?;
+    Ok(PoolPackFile {
         _directory: directory,
+        pack: path,
     })
 }
