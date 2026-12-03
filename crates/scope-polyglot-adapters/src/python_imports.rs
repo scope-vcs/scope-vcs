@@ -143,7 +143,7 @@ pub(crate) fn loader_requests(
     let arguments = call_arguments(call);
     match loader {
         Loader::ImportModule => vec![dynamic_import(callee, &arguments)],
-        Loader::BuiltinImport => builtin_import(callee, &arguments),
+        Loader::BuiltinImport | Loader::ImportlibImport => builtin_import(callee, &arguments),
     }
 }
 

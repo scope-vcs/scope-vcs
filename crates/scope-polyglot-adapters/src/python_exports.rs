@@ -56,6 +56,7 @@ impl PackageExports {
         let mut exports = Self::default();
         let tokens = tokenize(source);
         let mut blocks: Vec<(usize, Block)> = Vec::new();
+        let mut globals = BTreeSet::new();
         for line in tokens.split(|token| *token == Token::Newline) {
             let (width, line) = match line {
                 [Token::Indent(width), rest @ ..] => (*width, rest),
@@ -69,7 +70,7 @@ impl PackageExports {
             }
             let outer = binding_within(&blocks);
             let Some((block, colon)) = compound_header(line) else {
-                exports.statements(packages, outer, line);
+                exports.statements(packages, outer, line, &mut globals);
                 continue;
             };
             if let Some(binding) = outer {
@@ -77,9 +78,21 @@ impl PackageExports {
                 exports.walrus(&line[..colon]);
             }
             blocks.push((width, block));
-            exports.statements(packages, binding_within(&blocks), &line[colon + 1..]);
+            let body = &line[colon + 1..];
+            exports.statements(packages, binding_within(&blocks), body, &mut globals);
         }
+        exports.rebound_from_nested_scopes(globals);
         exports
+    }
+
+    fn rebound_from_nested_scopes(&mut self, globals: BTreeSet<String>) {
+        for name in globals {
+            if name == "__all__" {
+                self.wildcard = WildcardExports::Dynamic;
+            }
+            self.names.remove(&name);
+            self.uncertain.insert(name);
+        }
     }
 
     pub(crate) fn wildcard(&self) -> &WildcardExports {
@@ -172,16 +185,25 @@ impl PackageExports {
         }
     }
 
-    fn statements(&mut self, packages: &[String], binding: Option<Binding>, line: &[Token<'_>]) {
+    fn statements(
+        &mut self,
+        packages: &[String],
+        binding: Option<Binding>,
+        line: &[Token<'_>],
+        globals: &mut BTreeSet<String>,
+    ) {
         let Some(binding) = binding else {
             if line.contains(&ALL) {
                 self.wildcard = WildcardExports::Dynamic;
             }
             for statement in line.split(|token| *token == Token::Semicolon) {
                 if let [Token::Name("global"), names @ ..] = statement {
-                    for name in names.iter().filter_map(|token| token.name()) {
-                        self.uncertain.insert(name.to_owned());
-                    }
+                    globals.extend(
+                        names
+                            .iter()
+                            .filter_map(|token| token.name())
+                            .map(str::to_owned),
+                    );
                 }
             }
             return;

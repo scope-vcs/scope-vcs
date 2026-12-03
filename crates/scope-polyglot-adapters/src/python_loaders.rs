@@ -10,7 +10,6 @@ use crate::{
     python_patterns::CasePattern,
     python_sequences::{dotted_path, elements, parameters, starred, unparenthesized, with_items},
 };
-use std::collections::BTreeMap;
 
 #[derive(Clone)]
 pub(crate) struct DeferredCall<'t, 'a> {
@@ -23,7 +22,7 @@ pub(crate) struct DeferredCall<'t, 'a> {
 
 enum Target<'a> {
     Name(&'a str),
-    Attribute(Loader),
+    Attribute(Vec<Loader>),
 }
 
 pub(crate) struct Tracker<'t, 'a> {
@@ -39,17 +38,11 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
     let lines = logical_lines(tokens);
     let mut tracker = Tracker {
         frames: vec![Frame {
-            bindings: BTreeMap::from([
-                ("__import__", Value::Builtin),
-                (
-                    Loader::ImportModule.attribute(),
-                    Value::Function(Loader::ImportModule),
-                ),
-                (
-                    Loader::BuiltinImport.attribute(),
-                    Value::Function(Loader::BuiltinImport),
-                ),
-            ]),
+            bindings: Loader::ALL
+                .into_iter()
+                .map(|loader| (loader.attribute(), Value::Function(loader)))
+                .chain([("__import__", Value::Builtin)])
+                .collect(),
             ..Frame::new(0, Kind::Module, Kind::Module)
         }],
         deferred: Vec::new(),
@@ -128,24 +121,30 @@ impl<'t, 'a> Tracker<'t, 'a> {
     fn store(&mut self, target: Target<'a>, value: Value<'a>) {
         match target {
             Target::Name(name) => self.bind(name, value),
-            Target::Attribute(loader) => self.bind_attribute(loader, value),
+            Target::Attribute(loaders) => {
+                for loader in loaders {
+                    self.bind_attribute(loader, value);
+                }
+            }
         }
     }
 
-    fn attribute_target(&self, target: &[Token<'a>]) -> Option<(Loader, bool)> {
+    fn attribute_target(&self, target: &[Token<'a>]) -> Option<(Vec<Loader>, bool)> {
         let [owner, member] = dotted_path(target)?[..] else {
             return None;
         };
-        match self.resolve(owner).0? {
-            Value::Module(module) => Loader::of(module, member).map(|loader| (loader, true)),
-            Value::Uncertain => Loader::named(member).map(|loader| (loader, false)),
-            Value::Function(_) | Value::Builtin | Value::Unrelated => None,
-        }
+        let (loaders, certain) = match self.resolve(owner).0? {
+            Value::Module(module) => (Loader::of(module, member).into_iter().collect(), true),
+            Value::Uncertain => (Loader::named(member), false),
+            Value::Function(_) | Value::Builtin | Value::Unrelated => return None,
+        };
+        (!loaders.is_empty()).then_some((loaders, certain))
     }
 
     fn write_attribute(&mut self, target: &[Token<'a>], value: Value<'a>) {
-        if let Some((loader, certain)) = self.attribute_target(target) {
-            self.bind_attribute(loader, if certain { value } else { Value::Uncertain });
+        if let Some((loaders, certain)) = self.attribute_target(target) {
+            let value = if certain { value } else { Value::Uncertain };
+            self.store(Target::Attribute(loaders), value);
         }
     }
 
@@ -370,13 +369,13 @@ impl<'t, 'a> Tracker<'t, 'a> {
             bindings.push((Target::Name(name), self.evaluate(value)));
             return;
         }
-        if let Some((loader, certain)) = self.attribute_target(target) {
+        if let Some((loaders, certain)) = self.attribute_target(target) {
             let value = if certain {
                 self.evaluate(value)
             } else {
                 Value::Uncertain
             };
-            bindings.push((Target::Attribute(loader), value));
+            bindings.push((Target::Attribute(loaders), value));
             return;
         }
         if let (Some(targets), Some(values)) = (elements(target), elements(value))
@@ -410,8 +409,8 @@ impl<'t, 'a> Tracker<'t, 'a> {
         if let [Token::Name(name)] = target {
             return bindings.push((Target::Name(name), value));
         }
-        if let Some((loader, _)) = self.attribute_target(target) {
-            return bindings.push((Target::Attribute(loader), Value::Uncertain));
+        if let Some((loaders, _)) = self.attribute_target(target) {
+            return bindings.push((Target::Attribute(loaders), Value::Uncertain));
         }
         for element in elements(target).unwrap_or_default() {
             if element.len() < target.len() {

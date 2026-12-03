@@ -46,6 +46,7 @@ fn python_from_imports_of_attributes_the_package_defines_skip_the_same_named_sub
         "try:\n    helper = 0\nexcept ImportError:\n    pass\nhelper = 1\n",
         "helper = 1\nif cond:\n    helper = 2\n",
         "match = 1\nhelper = 2\n",
+        "if cond:\n    helper = 0\nhelper = 1\n",
     ];
     for initializer in initializers {
         let result = analyze(initializer, "from pkg import helper\n");
@@ -142,6 +143,9 @@ fn python_from_imports_through_dynamic_or_conditional_package_exports_are_uncert
         "def initialize():\n    global helper\n    helper = 42\ninitialize()\n",
         "def initialize(): global helper; helper = 42\ninitialize()\n",
         "class Setup:\n    def run(self):\n        global other, helper\n        from json import loads as helper\nSetup().run()\n",
+        "helper = 42\ndef cleanup():\n    global helper\n    del helper\ncleanup()\n",
+        "def cleanup():\n    global helper\n    del helper\nhelper = 42\ncleanup()\n",
+        "def cleanup(): global helper; del helper\nhelper = 42\ncleanup()\n",
     ] {
         let result = analyze(initializer, "from pkg import helper\n");
 
@@ -295,6 +299,8 @@ fn python_wildcard_imports_through_dynamic_all_are_uncertain() {
         "def configure():\n    __all__.append('helper')\n",
         "__all__ = []\ndef init_all():\n    __all__.append('helper')\ninit_all()\n",
         "def init_all():\n    global __all__\n    __all__ = ['helper']\ninit_all()\n",
+        "__all__ = ['other']\ndef cleanup():\n    global __all__\n    del __all__\ncleanup()\n",
+        "def cleanup():\n    global __all__\n    del __all__\n__all__ = ['other']\ncleanup()\n",
         "__all__ = ['other']\ndef init_all():\n    __all__[:] = ['helper']\n",
         "__all__ = ['hel\\N{LATIN SMALL LETTER P}er']\n",
         "__all__ = ['hel\\qer']\n",

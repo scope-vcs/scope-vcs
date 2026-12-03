@@ -282,7 +282,42 @@ fn python_unknown_wildcard_imports_make_loader_bindings_gaps() {
 
 #[test]
 fn python_importlib_wildcard_import_still_loads() {
-    assert_loads_plugin(&["from importlib import *\nimport_module('plugin')\n"]);
+    assert_loads_plugin(&[
+        "from importlib import *\nimport_module('plugin')\n",
+        "from importlib import *\n__import__('plugin')\n",
+    ]);
+}
+
+#[test]
+fn python_importlib_builtin_import_loads_like_the_builtin() {
+    assert_loads_plugin(&[
+        "from importlib import __import__ as load\nload('plugin')\n",
+        "from importlib import __import__\n__import__('plugin')\n",
+        "import importlib\nimportlib.__import__('plugin')\n",
+        "import importlib as il\nil.__import__('plugin')\n",
+        "import importlib\nload = importlib.__import__\nload('plugin')\n",
+        "import importlib\nimportlib.__import__ = print\n__import__('plugin')\n",
+        "import builtins, importlib\nbuiltins.__import__ = print\nimportlib.__import__('plugin')\n",
+    ]);
+}
+
+#[test]
+fn python_rebound_importlib_builtin_import_stops_loading() {
+    assert_unrelated(&[
+        "import importlib\nimportlib.__import__ = print\nimportlib.__import__('plugin')\n",
+        "import importlib\nimportlib.__import__ = print\nfrom importlib import __import__ as load\nload('plugin')\n",
+        "import importlib\nimportlib.__import__ = print\nfrom importlib import *\n__import__('plugin')\n",
+    ]);
+    assert_rebound_gap(&[
+        (
+            "import importlib\nif cond:\n    importlib.__import__ = print\nimportlib.__import__('plugin')\n",
+            "importlib.__import__",
+        ),
+        (
+            "import importlib\ndef reset():\n    importlib.__import__ = print\nreset()\nimportlib.__import__('plugin')\n",
+            "importlib.__import__",
+        ),
+    ]);
 }
 
 pub(crate) fn assert_unrelated(entries: &[&str]) {

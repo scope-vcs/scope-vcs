@@ -2,6 +2,7 @@
 pub(crate) enum Loader {
     ImportModule,
     BuiltinImport,
+    ImportlibImport,
 }
 
 impl Loader {
@@ -9,38 +10,54 @@ impl Loader {
         match (module, member) {
             ("importlib", "import_module") => Some(Self::ImportModule),
             ("builtins", "__import__") => Some(Self::BuiltinImport),
+            ("importlib", "__import__") => Some(Self::ImportlibImport),
             _ => None,
         }
     }
 
-    pub(crate) fn named(member: &str) -> Option<Self> {
-        match member {
-            "import_module" => Some(Self::ImportModule),
-            "__import__" => Some(Self::BuiltinImport),
-            _ => None,
-        }
+    pub(crate) const ALL: [Self; 3] = [
+        Self::ImportModule,
+        Self::BuiltinImport,
+        Self::ImportlibImport,
+    ];
+
+    pub(crate) fn named(member: &str) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|loader| loader.member() == member)
+            .collect()
     }
 
     pub(crate) fn attribute_named(attribute: &str) -> Option<Self> {
-        [Self::ImportModule, Self::BuiltinImport]
+        Self::ALL
             .into_iter()
             .find(|loader| loader.attribute() == attribute)
     }
 
     pub(crate) fn is_member(member: &str) -> bool {
-        Self::named(member).is_some()
+        Self::ALL
+            .into_iter()
+            .any(|loader| loader.member() == member)
+    }
+
+    fn member(self) -> &'static str {
+        match self {
+            Self::ImportModule => "import_module",
+            Self::BuiltinImport | Self::ImportlibImport => "__import__",
+        }
     }
 
     pub(crate) fn attribute(self) -> &'static str {
         match self {
             Self::ImportModule => "importlib.import_module",
             Self::BuiltinImport => "builtins.__import__",
+            Self::ImportlibImport => "importlib.__import__",
         }
     }
 
     pub(crate) fn wildcard_exports(module: &str) -> &'static [&'static str] {
         match module {
-            "importlib" => &["import_module", "invalidate_caches", "reload"],
+            "importlib" => &["__import__", "import_module", "invalidate_caches", "reload"],
             _ => &[],
         }
     }
