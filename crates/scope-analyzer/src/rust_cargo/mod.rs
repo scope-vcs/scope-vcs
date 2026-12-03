@@ -117,7 +117,12 @@ fn record_findings(
             continue;
         };
         graph.node(GraphNode::file(&child));
-        graph.edge(&source, &child, EdgeKind::Module, EdgePrecision::Confirmed);
+        graph.edge(
+            &source,
+            &child,
+            test_scoped(EdgeKind::Module, module.test_only),
+            EdgePrecision::Confirmed,
+        );
         children.push(PendingSource {
             file: child,
             module_directory,
@@ -140,7 +145,7 @@ fn record_findings(
         graph.edge(
             &source,
             &include.path,
-            EdgeKind::Include,
+            test_scoped(EdgeKind::Include, include.test_only),
             EdgePrecision::Confirmed,
         );
         if include.kind == IncludeKind::RustSource && include.path.ends_with(".rs") {
@@ -167,7 +172,12 @@ fn record_crate_references(
 ) {
     for reference in references {
         if let Some(target) = root.externs(reference.test_only).get(&reference.name) {
-            graph.edge(source, target, reference.kind, reference.precision);
+            graph.edge(
+                source,
+                target,
+                test_scoped(reference.kind, reference.test_only),
+                reference.precision,
+            );
         } else if reference.kind == EdgeKind::ExternCrate
             && !matches!(
                 reference.name.as_str(),
@@ -183,6 +193,10 @@ fn record_crate_references(
             );
         }
     }
+}
+
+fn test_scoped(kind: EdgeKind, test_only: bool) -> EdgeKind {
+    if test_only { kind.in_test_code() } else { kind }
 }
 
 fn resolve_module(

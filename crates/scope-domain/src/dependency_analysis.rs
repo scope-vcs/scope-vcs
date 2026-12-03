@@ -8,7 +8,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     path::Path,
 };
 use thiserror::Error;
@@ -95,6 +95,10 @@ pub enum DependencyEdgeKind {
     Include,
     CrateReference,
     ExternCrate,
+    TestModule,
+    TestInclude,
+    TestCrateReference,
+    TestExternCrate,
 }
 
 impl DependencyEdgeKind {
@@ -115,6 +119,58 @@ impl DependencyEdgeKind {
             Self::Include => "include",
             Self::CrateReference => "crate-reference",
             Self::ExternCrate => "extern-crate",
+            Self::TestModule => "test-module",
+            Self::TestInclude => "test-include",
+            Self::TestCrateReference => "test-crate-reference",
+            Self::TestExternCrate => "test-extern-crate",
+        }
+    }
+
+    pub fn in_test_code(self) -> Self {
+        match self {
+            Self::Module => Self::TestModule,
+            Self::Include => Self::TestInclude,
+            Self::CrateReference => Self::TestCrateReference,
+            Self::ExternCrate => Self::TestExternCrate,
+            Self::Import
+            | Self::TypeImport
+            | Self::ReExport
+            | Self::TypeReExport
+            | Self::DynamicImport
+            | Self::Require
+            | Self::SideEffectImport
+            | Self::PackageRoot
+            | Self::Dependency
+            | Self::DevDependency
+            | Self::BuildDependency
+            | Self::TestModule
+            | Self::TestInclude
+            | Self::TestCrateReference
+            | Self::TestExternCrate => self,
+        }
+    }
+
+    pub fn is_test_only(self) -> bool {
+        match self {
+            Self::DevDependency
+            | Self::TestModule
+            | Self::TestInclude
+            | Self::TestCrateReference
+            | Self::TestExternCrate => true,
+            Self::Import
+            | Self::TypeImport
+            | Self::ReExport
+            | Self::TypeReExport
+            | Self::DynamicImport
+            | Self::Require
+            | Self::SideEffectImport
+            | Self::PackageRoot
+            | Self::Dependency
+            | Self::BuildDependency
+            | Self::Module
+            | Self::Include
+            | Self::CrateReference
+            | Self::ExternCrate => false,
         }
     }
 }
@@ -262,12 +318,6 @@ impl StoredDependencyAnalysis {
             discovered_roots: sorted_roots(output.discovered_roots),
         })
     }
-
-    pub fn exclude_unsupported_files_analyzed_by(&mut self, graph: &DependencyGraph) {
-        let analyzed = graph.analyzed_files().collect::<BTreeSet<_>>();
-        self.unsupported_files
-            .retain(|path| !analyzed.contains(path.as_str()));
-    }
 }
 
 pub fn is_analyzer_input(path: &str) -> bool {
@@ -301,69 +351,7 @@ pub fn evaluate_dependency_analysis(
     analysis: &StoredDependencyAnalysis,
     config: &RepoConfig,
 ) -> Result<DependencyReport, DependencyAnalysisError> {
-    let views = config.views();
-    let anyone = anyone_mask(views);
-    let mut labels = HashMap::<&str, LabeledPath>::new();
-    for path in analysis
-        .edges
-        .iter()
-        .flat_map(|edge| [edge.source_path.as_str(), edge.target_path.as_str()])
-    {
-        if !labels.contains_key(path) {
-            labels.insert(path, LabeledPath::new(config, path)?);
-        }
-    }
-    let mut findings = Vec::new();
-    for edge in &analysis.edges {
-        let (Some(source), Some(target)) = (
-            labels.get(edge.source_path.as_str()),
-            labels.get(edge.target_path.as_str()),
-        ) else {
-            continue;
-        };
-        let exposed = source.readers & !target.readers;
-        if exposed == 0 {
-            continue;
-        }
-        findings.push(DependencyFinding {
-            source_path: edge.source_path.clone(),
-            target_path: edge.target_path.clone(),
-            source_label: source.label.clone(),
-            target_label: target.label.clone(),
-            exposed_views: views.views_in_mask(exposed).into_iter().cloned().collect(),
-            severity: crossing_severity(exposed, anyone),
-        });
-    }
-    findings.sort_by(|left, right| {
-        (left.severity, &left.source_path, &left.target_path).cmp(&(
-            right.severity,
-            &right.source_path,
-            &right.target_path,
-        ))
-    });
-    findings.dedup_by(|left, right| {
-        left.source_path == right.source_path && left.target_path == right.target_path
-    });
-    let affected_source_count = findings
-        .iter()
-        .map(|finding| finding.source_path.as_str())
-        .collect::<BTreeSet<_>>()
-        .len();
-    let anyone_crossing_count = findings
-        .iter()
-        .filter(|finding| finding.severity == DependencyCrossingSeverity::Anyone)
-        .count();
-
-    Ok(DependencyReport {
-        commit_oid: analysis.commit_oid.clone(),
-        analyzer_version: analysis.analyzer_version.clone(),
-        analyzed_file_count: analysis.analyzed_files.len(),
-        unsupported_files: analysis.unsupported_files.clone(),
-        gaps: analysis.gaps.clone(),
-        findings,
-        affected_source_count,
-        anyone_crossing_count,
-    })
+    DependencyGraph::from_analysis(analysis).dependency_report(&analysis.analyzer_version, config)
 }
 
 pub(crate) struct LabeledPath {

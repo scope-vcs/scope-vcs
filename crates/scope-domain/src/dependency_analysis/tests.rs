@@ -206,6 +206,13 @@ fn edge_kinds_round_trip_the_analyzer_vocabulary() {
         (DependencyEdgeKind::Include, "include"),
         (DependencyEdgeKind::CrateReference, "crate-reference"),
         (DependencyEdgeKind::ExternCrate, "extern-crate"),
+        (DependencyEdgeKind::TestModule, "test-module"),
+        (DependencyEdgeKind::TestInclude, "test-include"),
+        (
+            DependencyEdgeKind::TestCrateReference,
+            "test-crate-reference",
+        ),
+        (DependencyEdgeKind::TestExternCrate, "test-extern-crate"),
         (DependencyEdgeKind::Require, "require"),
         (DependencyEdgeKind::SideEffectImport, "side-effect-import"),
     ] {
@@ -266,9 +273,10 @@ fn rust_sources_and_cargo_manifests_are_analyzer_inputs() {
 }
 
 #[test]
-fn files_a_polyglot_graph_analyzed_are_no_longer_unsupported() {
+fn a_polyglot_graph_report_includes_every_language_and_its_coverage() {
     use crate::dependency_graph::{
-        DependencyGraph, DependencyGraphNodeInput, DependencyNodeCoverage, DependencyNodeKind,
+        DependencyEdgePrecision, DependencyGraph, DependencyGraphEdgeInput,
+        DependencyGraphNodeInput, DependencyNodeCoverage, DependencyNodeKind,
     };
     let file = |path: &str, coverage| DependencyGraphNodeInput {
         kind: DependencyNodeKind::File,
@@ -276,30 +284,61 @@ fn files_a_polyglot_graph_analyzed_are_no_longer_unsupported() {
         language: None,
         coverage,
     };
+    let module = |source: &str, target: &str, precision| DependencyGraphEdgeInput {
+        source_kind: DependencyNodeKind::File,
+        source_key: source.into(),
+        target_kind: DependencyNodeKind::File,
+        target_key: target.into(),
+        kind: DependencyEdgeKind::Module,
+        precision,
+    };
+    let gap = DependencyGap {
+        path: "public/lib.rs".into(),
+        reason: "Module missing has no source file.".into(),
+    };
     let graph = DependencyGraph::from_parts(
         "a".repeat(40),
         ExtractorVersions::js_ts_default(),
         vec![
-            file("src/main.rs", DependencyNodeCoverage::Analyzed),
-            file("src/other.rs", DependencyNodeCoverage::Unsupported),
+            file("public/lib.rs", DependencyNodeCoverage::Analyzed),
+            file("private/secret.rs", DependencyNodeCoverage::Analyzed),
+            file("private/guess.rs", DependencyNodeCoverage::Analyzed),
+            file("public/notes.py", DependencyNodeCoverage::Unsupported),
         ],
-        Vec::new(),
-        Vec::new(),
+        vec![
+            module(
+                "public/lib.rs",
+                "private/secret.rs",
+                DependencyEdgePrecision::Confirmed,
+            ),
+            module(
+                "public/lib.rs",
+                "private/guess.rs",
+                DependencyEdgePrecision::Heuristic,
+            ),
+        ],
+        vec![gap.clone()],
     );
-    let mut analysis = StoredDependencyAnalysis::from_output(
-        "a".repeat(40),
-        AnalyzerOutput {
-            analyzer_version: DEPENDENCY_ANALYZER_VERSION.into(),
-            analyzed_files: Vec::new(),
-            unsupported_files: vec!["src/main.rs".into(), "src/other.rs".into()],
-            edges: Vec::new(),
-            gaps: Vec::new(),
-            discovered_roots: Vec::new(),
-        },
-    )
-    .unwrap();
 
-    analysis.exclude_unsupported_files_analyzed_by(&graph);
+    let report = graph
+        .dependency_report(DEPENDENCY_ANALYZER_VERSION, &config())
+        .unwrap();
 
-    assert_eq!(analysis.unsupported_files, ["src/other.rs"]);
+    assert_eq!(
+        report.findings,
+        [DependencyFinding {
+            source_path: "public/lib.rs".into(),
+            target_path: "private/secret.rs".into(),
+            source_label: ViewId::public(),
+            target_label: ViewId::private(),
+            exposed_views: vec![ViewId::public()],
+            severity: DependencyCrossingSeverity::Anyone,
+        }]
+    );
+    assert_eq!(report.analyzer_version, DEPENDENCY_ANALYZER_VERSION);
+    assert_eq!(report.analyzed_file_count, 3);
+    assert_eq!(report.unsupported_files, ["public/notes.py"]);
+    assert_eq!(report.gaps, [gap]);
+    assert_eq!(report.affected_source_count, 1);
+    assert_eq!(report.anyone_crossing_count, 1);
 }

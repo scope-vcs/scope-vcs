@@ -1,8 +1,8 @@
-use super::DependencyGraph;
+use super::{DependencyGraph, DependencyNodeCoverage, DependencyNodeKind};
 use crate::{
     dependency_analysis::{
-        DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding, LabeledPath,
-        anyone_mask, crossing_severity,
+        DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding, DependencyReport,
+        LabeledPath, anyone_mask, crossing_severity,
     },
     repo_config::RepoConfig,
     views::ViewId,
@@ -19,6 +19,36 @@ type FindingKey<'a> = (
 );
 
 impl DependencyGraph {
+    pub fn dependency_report(
+        &self,
+        analyzer_version: &str,
+        config: &RepoConfig,
+    ) -> Result<DependencyReport, DependencyAnalysisError> {
+        let findings = self.crossing_findings(config)?;
+        Ok(DependencyReport {
+            commit_oid: self.commit_oid.clone(),
+            analyzer_version: analyzer_version.to_string(),
+            analyzed_file_count: self.analyzed_files().count(),
+            unsupported_files: self
+                .nodes
+                .iter()
+                .filter(|node| {
+                    node.kind == DependencyNodeKind::File
+                        && node.coverage == DependencyNodeCoverage::Unsupported
+                })
+                .map(|node| node.key.clone())
+                .collect(),
+            gaps: self.gaps.clone(),
+            affected_source_count: findings
+                .iter()
+                .map(|finding| finding.source_path.as_str())
+                .collect::<BTreeSet<_>>()
+                .len(),
+            anyone_crossing_count: anyone_count(&findings),
+            findings,
+        })
+    }
+
     pub fn crossing_findings(
         &self,
         config: &RepoConfig,

@@ -90,6 +90,10 @@ const edgeLabels: Record<RepositoryDependencyEdgeKind, string> = {
   ReExport: 're-export',
   Require: 'require',
   SideEffectImport: 'side-effect import',
+  TestCrateReference: 'test crate reference',
+  TestExternCrate: 'test extern crate',
+  TestInclude: 'test include',
+  TestModule: 'test module',
   TypeImport: 'type import',
   TypeReExport: 'type re-export',
 }

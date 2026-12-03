@@ -6,10 +6,7 @@ use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use scope_domain::{
     content::SourceBlob,
-    dependency_analysis::{
-        AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, StoredDependencyAnalysis,
-        evaluate_dependency_analysis,
-    },
+    dependency_analysis::{AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, StoredDependencyAnalysis},
     dependency_graph::{DependencyGraph, bounded_dependency_error},
     policy::ScopePath,
     repo_config::RepoConfig,
@@ -270,15 +267,9 @@ impl JobStore {
                 "dependency analyzer output version does not match its claim",
             ));
         }
-        let mut analysis = StoredDependencyAnalysis::from_output(&claim.git_head.head_oid, output)
+        let analysis = StoredDependencyAnalysis::from_output(&claim.git_head.head_oid, output)
             .map_err(PostgresError::internal)?;
-        let graph = match graph {
-            Some(graph) => {
-                analysis.exclude_unsupported_files_analyzed_by(&graph);
-                graph
-            }
-            None => DependencyGraph::from_analysis(&analysis),
-        };
+        let graph = graph.unwrap_or_else(|| DependencyGraph::from_analysis(&analysis));
         self.persist_dependency_analysis_claim(
             claim,
             analysis,
@@ -337,8 +328,10 @@ impl JobStore {
             &repository,
             "repo_config",
         )?)?;
-        let report =
-            evaluate_dependency_analysis(&analysis, &config).map_err(PostgresError::internal)?;
+        let graph = graph_store::store_dependency_graph(&tx, claim, &config, graph, now).await?;
+        let report = graph
+            .dependency_report(&analysis.analyzer_version, &config)
+            .map_err(PostgresError::internal)?;
         tx.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             r#"
@@ -387,7 +380,6 @@ impl JobStore {
             ],
         ))
         .await?;
-        graph_store::store_dependency_graph(&tx, claim, &config, graph, now).await?;
         let deleted = tx
             .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,

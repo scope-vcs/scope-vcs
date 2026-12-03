@@ -47,6 +47,7 @@ pub(super) struct EncodedDependencyGraph {
     keep_current_head: bool,
     extractor_versions_key: String,
     bytes: Vec<u8>,
+    graph: DependencyGraph,
 }
 
 impl EncodedDependencyGraph {
@@ -70,6 +71,7 @@ impl EncodedDependencyGraph {
             keep_current_head,
             extractor_versions_key: graph.extractor_versions.canonical_key(),
             bytes: encode_graph_bytes(&graph)?,
+            graph,
         })
     }
 }
@@ -80,17 +82,18 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
     config: &RepoConfig,
     graph: EncodedDependencyGraph,
     now: i64,
-) -> Result<(), PostgresError> {
+) -> Result<DependencyGraph, PostgresError> {
     let view_id = config.views().full();
     let manifest_hash = view_manifest_hash(view_id, &[("head", &claim.git_head.head_oid)]);
-    let kept_key = if graph.keep_current_head {
+    let kept = if graph.keep_current_head {
         refresh_current_head_graph(conn, claim, view_id.as_str(), &manifest_hash, now).await?
     } else {
         None
     };
-    let extractor_key = kept_key
-        .clone()
-        .unwrap_or_else(|| graph.extractor_versions_key.clone());
+    let extractor_key = kept.as_ref().map_or_else(
+        || graph.extractor_versions_key.clone(),
+        |(key, _)| key.clone(),
+    );
     conn.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "DELETE FROM scope_dependency_graphs
@@ -104,8 +107,8 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
         ],
     ))
     .await?;
-    if kept_key.is_some() {
-        return Ok(());
+    if let Some((_, bytes)) = kept {
+        return decode_graph_bytes(&bytes);
     }
     conn.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
@@ -134,7 +137,7 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
         ],
     ))
     .await?;
-    Ok(())
+    Ok(graph.graph)
 }
 
 async fn refresh_current_head_graph<C: ConnectionTrait>(
@@ -143,7 +146,7 @@ async fn refresh_current_head_graph<C: ConnectionTrait>(
     view_id: &str,
     manifest_hash: &str,
     now: i64,
-) -> Result<Option<String>, PostgresError> {
+) -> Result<Option<(String, Vec<u8>)>, PostgresError> {
     conn.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "UPDATE scope_dependency_graphs
@@ -155,7 +158,7 @@ async fn refresh_current_head_graph<C: ConnectionTrait>(
                AND incarnation_id = $4 AND head_oid = $7 AND codec_version = $8
              ORDER BY updated_at_unix DESC LIMIT 1
          )
-         RETURNING extractor_versions_key",
+         RETURNING extractor_versions_key, graph_bytes",
         [
             claim.incarnation.repository_id().into(),
             view_id.into(),
@@ -168,7 +171,12 @@ async fn refresh_current_head_graph<C: ConnectionTrait>(
         ],
     ))
     .await?
-    .map(|row| super::database_value::<String>(&row, "extractor_versions_key"))
+    .map(|row| {
+        Ok((
+            super::database_value::<String>(&row, "extractor_versions_key")?,
+            super::database_value::<Vec<u8>>(&row, "graph_bytes")?,
+        ))
+    })
     .transpose()
 }
 

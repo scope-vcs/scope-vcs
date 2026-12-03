@@ -99,6 +99,10 @@ wire_enum!(RepositoryDependencyEdgeKind => DomainDependencyEdgeKind {
     Include,
     CrateReference,
     ExternCrate,
+    TestModule,
+    TestInclude,
+    TestCrateReference,
+    TestExternCrate,
 });
 
 impl From<DependencyGap> for RepositoryDependencyGapResponse {

@@ -1,7 +1,7 @@
 use super::*;
 use scope_domain::{
     dependency_analysis::{
-        ExtractorVersions, JS_TS_EXTRACTOR, RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
+        DependencyGap, ExtractorVersions, JS_TS_EXTRACTOR, RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
     },
     dependency_graph::{
         DependencyEdgePrecision, DependencyGraph, DependencyGraphEdgeInput,
@@ -176,4 +176,96 @@ async fn a_rust_only_repository_is_ready_when_its_polyglot_graph_analyzed_the_so
     let report = read_report(&store).await.report.unwrap();
     assert!(report.unsupported_files.is_empty());
     assert!(!report.is_unsupported());
+}
+
+#[tokio::test]
+async fn rust_crossings_coverage_and_gaps_reach_the_persisted_report_and_survive_reuse() {
+    let store = seeded_store().await;
+    store
+        .repositories()
+        .mutate_repository_for_tests(REPO_ID, |repository| {
+            repository.repo_config.files.rules.push(RepoConfigFileRule {
+                path: "/src/secret.rs".into(),
+                view: ViewId::parse("private").unwrap(),
+            });
+            repository.bump_content_version();
+        })
+        .await
+        .unwrap();
+    let head = "a".repeat(40);
+    let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    let js_ts_output = AnalyzerOutput {
+        analyzer_version: DEPENDENCY_ANALYZER_VERSION.into(),
+        analyzed_files: Vec::new(),
+        unsupported_files: vec!["src/lib.rs".into(), "src/secret.rs".into()],
+        edges: Vec::new(),
+        gaps: Vec::new(),
+        discovered_roots: Vec::new(),
+    };
+    let gap = DependencyGap {
+        path: "src/lib.rs".into(),
+        reason: "Module missing has no source file at src/missing.rs or src/missing/mod.rs.".into(),
+    };
+    let rust_file = |path: &str| DependencyGraphNodeInput {
+        kind: DependencyNodeKind::File,
+        key: path.into(),
+        language: Some("rust".into()),
+        coverage: DependencyNodeCoverage::Analyzed,
+    };
+    let graph = DependencyGraph::from_parts(
+        head.as_str(),
+        polyglot_versions(),
+        vec![rust_file("src/lib.rs"), rust_file("src/secret.rs")],
+        vec![DependencyGraphEdgeInput {
+            source_kind: DependencyNodeKind::File,
+            source_key: "src/lib.rs".into(),
+            target_kind: DependencyNodeKind::File,
+            target_key: "src/secret.rs".into(),
+            kind: DependencyEdgeKind::Module,
+            precision: DependencyEdgePrecision::Confirmed,
+        }],
+        vec![gap.clone()],
+    );
+    let crossing = DependencyFinding {
+        source_path: "src/lib.rs".into(),
+        target_path: "src/secret.rs".into(),
+        source_label: ViewId::parse("public").unwrap(),
+        target_label: ViewId::parse("private").unwrap(),
+        exposed_views: vec![ViewId::parse("public").unwrap()],
+        severity: DependencyCrossingSeverity::Anyone,
+    };
+
+    store
+        .jobs()
+        .complete_dependency_analysis_claim(&claim, js_ts_output, Some(graph), NOW + 1)
+        .await
+        .unwrap();
+
+    let check = read_report(&store).await;
+    assert_eq!(check.status, DependencyCheckStatus::Ready);
+    let report = check.report.unwrap();
+    assert_eq!(report.findings, std::slice::from_ref(&crossing));
+    assert_eq!(report.analyzed_file_count, 2);
+    assert!(report.unsupported_files.is_empty());
+    assert_eq!(report.gaps, std::slice::from_ref(&gap));
+    assert_eq!(report.affected_source_count, 1);
+    assert_eq!(report.anyone_crossing_count, 1);
+
+    store
+        .repositories()
+        .mutate_repository_for_tests(REPO_ID, Repository::bump_content_version)
+        .await
+        .unwrap();
+    let reused = claim_job(&store, "worker-b", NOW + 2, 30).await.unwrap();
+    assert!(reused.reusable_analysis.is_some());
+    store
+        .jobs()
+        .complete_reused_dependency_analysis_claim(&reused, NOW + 3)
+        .await
+        .unwrap();
+
+    let report = read_report(&store).await.report.unwrap();
+    assert_eq!(report.findings, [crossing]);
+    assert_eq!(report.analyzed_file_count, 2);
+    assert_eq!(report.gaps, [gap]);
 }

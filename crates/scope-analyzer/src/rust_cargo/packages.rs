@@ -105,7 +105,15 @@ fn load_manifests(snapshot: &Snapshot, graph: &mut GraphBuilder) -> Vec<(String,
                 graph.analyzed(path);
                 manifests.push((path.to_owned(), manifest));
             }
-            Err(reason) => graph.gap(path, format!("Cargo manifest was not analyzed: {reason}")),
+            Err(reason) => {
+                graph.gap(path, format!("Cargo manifest was not analyzed: {reason}"));
+                graph.gap(
+                    "",
+                    format!(
+                        "Rust dependencies may be incomplete anywhere in the repository because {path} was not analyzed."
+                    ),
+                );
+            }
         }
     }
     manifests
