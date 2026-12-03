@@ -242,10 +242,6 @@ fn python_loader_calls_follow_the_binding_in_effect_at_the_call() {
             vec![PLUGIN],
         ),
         (
-            "from importlib import import_module as load\nif (load := print):\n    load('plugin')\n",
-            vec![],
-        ),
-        (
             "from importlib import import_module as load\ncallback = lambda: (load := print)\nload('plugin')\n",
             vec![PLUGIN],
         ),
@@ -303,6 +299,14 @@ fn python_loader_calls_through_possibly_rebound_bindings_are_gaps() {
         ),
         (
             "from importlib import import_module as load\n(load := print) and load('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module as load\nif False and (load := print): pass\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module as load\nif (load := print):\n    load('plugin')\n",
             "load",
         ),
     ];
@@ -527,6 +531,8 @@ fn python_loader_names_bound_by_lambdas_and_comprehensions_shadow_the_enclosing_
         "from importlib import import_module\n[import_module('plugin') for import_module in [print]]\n",
         "from importlib import import_module\nx = {k: import_module('plugin') for k, import_module in pairs}\n",
         "from importlib import import_module\nlist(import_module('plugin') for _ in [1] for import_module in [print])\n",
+        "from importlib import import_module as load\nf = lambda: ((load := print), load('plugin'))\nf()\n",
+        "from importlib import import_module as load\nf = lambda: (load('plugin'), (load := print))\nf()\n",
     ];
     for entry in entries {
         let result = analyze(entry);

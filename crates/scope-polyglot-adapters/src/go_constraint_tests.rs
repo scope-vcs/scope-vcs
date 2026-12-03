@@ -484,3 +484,31 @@ fn go_assembly_headers_are_followed_transitively_through_cycles() {
         ]
     );
 }
+
+#[test]
+fn go_assembly_includes_are_read_after_removing_comments() {
+    let (files, tracked) = snapshot(&[
+        ("go.mod", "module example.com/app\n"),
+        ("main.go", "package main\n\nfunc main() {}\n"),
+        (
+            "value_amd64.s",
+            "#include /* shared constants */ \"constants/value.h\"\n/*\n#include \"ignored.h\"\n*/\nDATA msg<>+0(SB)/8, $\"//x/*\"\n// #include \"ignored.h\"\n",
+        ),
+        ("constants/value.h", "#define VALUE 42\n"),
+        ("ignored.h", ""),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert!(
+        result
+            .edges
+            .contains(&include("value_amd64.s", "constants/value.h"))
+    );
+    assert!(
+        !result
+            .edges
+            .contains(&include("value_amd64.s", "ignored.h"))
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}

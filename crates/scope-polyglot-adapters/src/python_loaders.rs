@@ -389,14 +389,11 @@ impl<'t, 'a> Tracker<'t, 'a> {
             .into_iter()
             .map(|(name, value)| (name, self.evaluate(&tokens[value])))
             .collect::<Vec<_>>();
-        for (name, value) in &targets {
-            let during = merge(self.resolve(name).0, Some(*value)).unwrap_or(*value);
-            self.bind(name, during);
+        for (name, value) in targets {
+            let conditional = merge(self.resolve(name).0, Some(value)).unwrap_or(value);
+            self.bind(name, conditional);
         }
         self.calls(tokens);
-        for (name, value) in targets {
-            self.bind(name, value);
-        }
     }
 
     fn calls(&mut self, tokens: &'t [Token<'a>]) {

@@ -50,7 +50,7 @@ const BRANCH_KEYWORDS: &[&str] = &[
 const SOFT_BRANCH_KEYWORDS: &[&str] = &["match", "case"];
 
 impl PackageExports {
-    pub(crate) fn scan(package: &str, source: &str) -> Self {
+    pub(crate) fn scan(packages: &[String], source: &str) -> Self {
         let mut exports = Self::default();
         let tokens = tokenize(source);
         let mut blocks: Vec<(usize, Block)> = Vec::new();
@@ -67,7 +67,7 @@ impl PackageExports {
             }
             let outer = binding_within(&blocks);
             let Some((block, colon)) = compound_header(line) else {
-                exports.statements(package, outer, line);
+                exports.statements(packages, outer, line);
                 continue;
             };
             if let Some(binding) = outer {
@@ -75,7 +75,7 @@ impl PackageExports {
                 exports.walrus(&line[..colon]);
             }
             blocks.push((width, block));
-            exports.statements(package, binding_within(&blocks), &line[colon + 1..]);
+            exports.statements(packages, binding_within(&blocks), &line[colon + 1..]);
         }
         exports
     }
@@ -162,7 +162,7 @@ impl PackageExports {
         }
     }
 
-    fn statements(&mut self, package: &str, binding: Option<Binding>, line: &[Token<'_>]) {
+    fn statements(&mut self, packages: &[String], binding: Option<Binding>, line: &[Token<'_>]) {
         let Some(binding) = binding else {
             if line.contains(&ALL) {
                 self.wildcard = WildcardExports::Dynamic;
@@ -171,7 +171,7 @@ impl PackageExports {
         };
         for statement in line.split(|token| *token == Token::Semicolon) {
             self.walrus(statement);
-            self.simple(package, binding, statement);
+            self.simple(packages, binding, statement);
         }
     }
 
@@ -184,13 +184,13 @@ impl PackageExports {
         }
     }
 
-    fn simple(&mut self, package: &str, binding: Binding, statement: &[Token<'_>]) {
+    fn simple(&mut self, packages: &[String], binding: Binding, statement: &[Token<'_>]) {
         if statement.first() != Some(&Token::Name("del")) && statement.contains(&ALL) {
             self.wildcard = std::mem::take(&mut self.wildcard).assigned(binding, statement);
         }
         match statement {
-            [Token::Name("import"), rest @ ..] => self.import(package, binding, rest),
-            [Token::Name("from"), rest @ ..] => self.from(package, binding, rest),
+            [Token::Name("import"), rest @ ..] => self.import(packages, binding, rest),
+            [Token::Name("from"), rest @ ..] => self.from(packages, binding, rest),
             [Token::Name("del"), rest @ ..] => {
                 for target in rest.split(|token| *token == Token::Comma) {
                     let mut tokens = target
@@ -222,20 +222,20 @@ impl PackageExports {
         }
     }
 
-    fn import(&mut self, package: &str, binding: Binding, rest: &[Token<'_>]) {
+    fn import(&mut self, packages: &[String], binding: Binding, rest: &[Token<'_>]) {
         for part in rest.split(|token| *token == Token::Comma) {
             let (module, used) = dotted_name(part);
             let bound = match &part[used..] {
                 [Token::Name("as"), Token::Name(alias)] => *alias,
                 _ => module.split('.').next().unwrap_or_default(),
             };
-            if !bound.is_empty() && !loads_submodule(0, &module, None, package, bound) {
+            if !bound.is_empty() && !loads_submodule(0, &module, None, packages, bound) {
                 self.bind(binding, bound);
             }
         }
     }
 
-    fn from(&mut self, package: &str, binding: Binding, rest: &[Token<'_>]) {
+    fn from(&mut self, packages: &[String], binding: Binding, rest: &[Token<'_>]) {
         let level = rest
             .iter()
             .take_while(|token| **token == Token::Dot)
@@ -257,7 +257,7 @@ impl PackageExports {
                 (Some("as"), Some(alias)) => alias,
                 _ => original,
             };
-            if !loads_submodule(level, &module, Some(original), package, bound) {
+            if !loads_submodule(level, &module, Some(original), packages, bound) {
                 self.bind(binding, bound);
             }
         }
@@ -334,20 +334,20 @@ fn loads_submodule(
     level: usize,
     module: &str,
     original: Option<&str>,
-    package: &str,
+    packages: &[String],
     bound: &str,
 ) -> bool {
-    let segments = module
-        .split('.')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>();
     match level {
-        0 => {
-            segments.windows(2).any(|pair| pair == [package, bound])
-                || (segments.last() == Some(&package) && original == Some(bound))
-        }
-        1 => match segments.first() {
-            Some(first) => *first == bound,
+        0 => packages.iter().any(|package| {
+            let submodule = format!("{package}.{bound}");
+            module == submodule
+                || module
+                    .strip_prefix(&submodule)
+                    .is_some_and(|rest| rest.starts_with('.'))
+                || (module == package && original == Some(bound))
+        }),
+        1 => match module.split('.').find(|segment| !segment.is_empty()) {
+            Some(first) => first == bound,
             None => original == Some(bound),
         },
         _ => false,

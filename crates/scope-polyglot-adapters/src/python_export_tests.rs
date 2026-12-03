@@ -414,3 +414,23 @@ fn python_test_files_run_their_contiguous_enclosing_package_initializers() {
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }
+
+#[test]
+fn python_initializer_re_exports_from_a_same_named_foreign_package_define_the_attribute() {
+    let (files, tracked) = snapshot(&[
+        (INIT, "from other.pkg import helper\n"),
+        (HELPER, "import secret\n"),
+        ("secret.py", ""),
+        ("other/__init__.py", ""),
+        ("other/pkg/__init__.py", "helper = 42\n"),
+        (ENTRY, "from pkg import helper\n"),
+    ]);
+
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        imports_from(&result, ENTRY),
+        BTreeSet::from([import(ENTRY, file(INIT))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}

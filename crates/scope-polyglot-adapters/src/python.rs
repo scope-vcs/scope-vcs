@@ -130,11 +130,12 @@ pub fn analyze_python(
         .flat_map(|path| ancestors(path))
         .map(ToOwned::to_owned)
         .collect::<BTreeSet<_>>();
+    let projects = python_projects(files, &package_directories);
     let index = PythonIndex {
         tracked_paths,
-        projects: python_projects(files, &package_directories),
+        exports: package_exports(files, &projects),
+        projects,
         package_directories,
-        exports: package_exports(files),
     };
     let mut result = AdapterResult::with_edge_budget(edge_budget);
     for file in files.iter().filter(|file| is_python_source(&file.path)) {
@@ -573,17 +574,40 @@ fn link_module(result: &mut AdapterResult, source: &str, module: &Module) {
     }
 }
 
-fn package_exports(files: &[AdapterInputFile]) -> BTreeMap<String, PackageExports> {
+fn package_exports(
+    files: &[AdapterInputFile],
+    projects: &[PythonProject],
+) -> BTreeMap<String, PackageExports> {
     files
         .iter()
         .filter(|file| matches!(file_name(&file.path), "__init__.py" | "__init__.pyi"))
         .filter_map(|file| {
             let content = file.content.as_deref()?;
-            let package = file_name(parent_directory(&file.path));
+            let packages = package_names(projects, parent_directory(&file.path));
             (content.len() <= MAX_SOURCE_BYTES)
-                .then(|| (file.path.clone(), PackageExports::scan(package, content)))
+                .then(|| (file.path.clone(), PackageExports::scan(&packages, content)))
         })
         .collect()
+}
+
+fn package_names(projects: &[PythonProject], directory: &str) -> Vec<String> {
+    let mut names = projects
+        .iter()
+        .flat_map(|project| project.roots.iter().chain(&project.pytest_roots))
+        .map(String::as_str)
+        .chain([""])
+        .filter(|root| is_within(root, directory) && *root != directory)
+        .map(|root| {
+            directory
+                .strip_prefix(root)
+                .unwrap_or(directory)
+                .trim_start_matches('/')
+                .replace('/', ".")
+        })
+        .collect::<Vec<_>>();
+    names.sort();
+    names.dedup();
+    names
 }
 
 fn dotted_join(module: &str, member: &str) -> String {

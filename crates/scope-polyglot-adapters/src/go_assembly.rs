@@ -97,6 +97,7 @@ fn link_assembly_includes(
     let mut pending = vec![(assembly.to_owned(), content)];
     while let Some((source, content)) = pending.pop() {
         for header in assembly_includes(content) {
+            let header = header.as_str();
             if result.edge_budget_exhausted() {
                 return;
             }
@@ -131,8 +132,9 @@ fn link_assembly_includes(
         }
     }
 }
-fn assembly_includes(content: &str) -> Vec<&str> {
-    content
+
+fn assembly_includes(content: &str) -> Vec<String> {
+    without_comments(content)
         .lines()
         .filter_map(|line| {
             let directive = line.trim_start().strip_prefix('#')?.trim_start();
@@ -143,7 +145,47 @@ fn assembly_includes(content: &str) -> Vec<&str> {
                 _ => return None,
             };
             let operand = operand.strip_prefix(open)?;
-            operand.find(close).map(|end| &operand[..end])
+            operand.find(close).map(|end| operand[..end].to_owned())
         })
         .collect()
+}
+
+fn without_comments(content: &str) -> String {
+    let mut stripped = String::with_capacity(content.len());
+    let mut characters = content.chars().peekable();
+    let mut quote = None;
+    while let Some(character) = characters.next() {
+        if let Some(open) = quote {
+            stripped.push(character);
+            if character == '\\' {
+                stripped.extend(characters.next_if(|next| *next != '\n'));
+            } else if character == open || character == '\n' {
+                quote = None;
+            }
+            continue;
+        }
+        match (character, characters.peek()) {
+            ('/', Some('/')) => while characters.next_if(|next| *next != '\n').is_some() {},
+            ('/', Some('*')) => {
+                characters.next();
+                stripped.push(' ');
+                let mut previous = None;
+                for inner in characters.by_ref() {
+                    if inner == '\n' {
+                        stripped.push('\n');
+                    }
+                    if previous == Some('*') && inner == '/' {
+                        break;
+                    }
+                    previous = Some(inner);
+                }
+            }
+            ('"' | '\'', _) => {
+                quote = Some(character);
+                stripped.push(character);
+            }
+            _ => stripped.push(character),
+        }
+    }
+    stripped
 }

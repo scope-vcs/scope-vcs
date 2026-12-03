@@ -26,16 +26,23 @@ impl<'a> ExpressionLocals<'a> {
 }
 
 pub(crate) fn walrus_targets<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, Range<usize>)> {
-    let lambdas = tokens
-        .iter()
-        .enumerate()
-        .filter(|(_, token)| **token == Token::Name("lambda"))
-        .filter_map(|(index, _)| lambda(tokens, index))
+    walrus_targets_within(tokens, 0..tokens.len())
+}
+
+fn walrus_targets_within<'a>(
+    tokens: &[Token<'a>],
+    within: Range<usize>,
+) -> Vec<(&'a str, Range<usize>)> {
+    let lambdas = within
+        .clone()
+        .filter(|index| tokens[*index] == Token::Name("lambda"))
+        .filter_map(|index| lambda_signature(tokens, index))
         .map(|(body, _)| body)
         .collect::<Vec<_>>();
-    tokens
+    tokens[within.clone()]
         .windows(2)
         .enumerate()
+        .map(|(offset, pair)| (within.start + offset, pair))
         .filter(|(index, _)| !lambdas.iter().any(|body| body.contains(index)))
         .filter_map(|(index, pair)| match pair {
             [Token::Name(name), Token::Walrus] => {
@@ -51,6 +58,19 @@ pub(crate) fn walrus_targets<'a>(tokens: &[Token<'a>]) -> Vec<(&'a str, Range<us
 }
 
 fn lambda<'a>(tokens: &[Token<'a>], start: usize) -> Option<(Range<usize>, Vec<&'a str>)> {
+    let (body, mut names) = lambda_signature(tokens, start)?;
+    names.extend(
+        walrus_targets_within(tokens, body.clone())
+            .into_iter()
+            .map(|(name, _)| name),
+    );
+    Some((body, names))
+}
+
+fn lambda_signature<'a>(
+    tokens: &[Token<'a>],
+    start: usize,
+) -> Option<(Range<usize>, Vec<&'a str>)> {
     let mut names = Vec::new();
     let mut depth = 0_usize;
     let mut nested = 0_usize;
