@@ -42,7 +42,7 @@ pub(crate) struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     fn owns(&self, name: &str) -> bool {
-        self.bindings.contains_key(name) || self.locals.contains(name)
+        self.bindings.contains_key(name) || self.kind != Kind::Class && self.locals.contains(name)
     }
 
     pub(crate) fn new(indent: usize, kind: Kind, owner: Kind) -> Self {
@@ -164,10 +164,7 @@ impl<'a> Tracker<'_, 'a> {
         if class.kind != Kind::Class || class.declared.contains_key(name) {
             return None;
         }
-        let Some(global) = self.frames[..scope]
-            .iter()
-            .rposition(|frame| frame.owner == Kind::Module && frame.bindings.contains_key(name))
-        else {
+        let Some(global) = self.global(name) else {
             return Some((Value::Unrelated, Vec::new()));
         };
         let frame = &self.frames[global];
@@ -248,6 +245,12 @@ impl<'a> Tracker<'_, 'a> {
         index.and_then(|index| self.frames[index].bindings.get(name).copied())
     }
 
+    fn global(&self, name: &str) -> Option<usize> {
+        self.frames
+            .iter()
+            .rposition(|frame| frame.owner == Kind::Module && frame.bindings.contains_key(name))
+    }
+
     pub(crate) fn find(&self, name: &str, lookup: Lookup) -> (Option<usize>, bool) {
         let Lookup {
             deferred: mut crossed,
@@ -261,6 +264,12 @@ impl<'a> Tracker<'_, 'a> {
             if frame.owns(name) {
                 return (Some(index), crossed);
             }
+            if frame.kind == Kind::Class && frame.locals.contains(name) {
+                let enclosed = self.frames[..index]
+                    .iter()
+                    .any(|frame| frame.kind == Kind::Function);
+                return (self.global(name), crossed || enclosed);
+            }
             crossed |= frame.kind == Kind::Function;
             skipping |= matches!(frame.kind, Kind::Function | Kind::Class);
             match frame
@@ -268,12 +277,7 @@ impl<'a> Tracker<'_, 'a> {
                 .get(name)
                 .filter(|_| frame.kind != Kind::Branch)
             {
-                Some(Kind::Module) => {
-                    let global = self.frames.iter().rposition(|frame| {
-                        frame.owner == Kind::Module && frame.bindings.contains_key(name)
-                    });
-                    return (global, crossed);
-                }
+                Some(Kind::Module) => return (self.global(name), crossed),
                 Some(Kind::Function) => nonlocal = true,
                 _ => {}
             }

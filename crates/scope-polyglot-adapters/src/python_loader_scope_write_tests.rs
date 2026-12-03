@@ -149,3 +149,26 @@ fn python_nested_class_bodies_skip_enclosing_class_bindings() {
         "load = __import__\nclass Outer:\n    pass\n    class Inner:\n        load = print\n        module = load('plugin')\n",
     ]);
 }
+
+#[test]
+fn python_class_local_names_read_before_assignment_skip_enclosing_functions() {
+    assert_loads_plugin(&[
+        "load = __import__\ndef outer():\n    load = print\n    class C:\n        x = load('plugin')\n        load = print\nouter()\n",
+        "load = __import__\ndef outer():\n    load = print\n    class C:\n        load = len\n        del load\n        x = load('plugin')\nouter()\n",
+    ]);
+    assert_rebound_gap(&[
+        (
+            "load = print\ndef outer():\n    load = len\n    class C:\n        x = load('plugin')\n        load = print\nload = __import__\nouter()\n",
+            "load",
+        ),
+        (
+            "load = __import__\ndef outer():\n    load = print\n    class C:\n        load = len\n        if cond:\n            del load\n        x = load('plugin')\nouter()\n",
+            "load",
+        ),
+    ]);
+    assert_unrelated(&[
+        "load = __import__\ndef outer():\n    load = print\n    class C:\n        x = load('plugin')\nouter()\n",
+        "load = __import__\ndef outer():\n    load = print\n    class C:\n        nonlocal load\n        x = load('plugin')\n        load = len\nouter()\n",
+        "load = __import__\ndef outer():\n    load = print\n    class C:\n        load = len\n        x = load('plugin')\nouter()\n",
+    ]);
+}

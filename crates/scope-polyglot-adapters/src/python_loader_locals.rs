@@ -10,14 +10,14 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) type FunctionLocals<'a> = BTreeMap<usize, BTreeSet<&'a str>>;
+pub(crate) type ScopeLocals<'a> = BTreeMap<usize, BTreeSet<&'a str>>;
 
-pub(crate) fn function_locals<'a>(lines: &[Line<'_, 'a>]) -> FunctionLocals<'a> {
+pub(crate) fn scope_locals<'a>(lines: &[Line<'_, 'a>]) -> ScopeLocals<'a> {
     lines
         .iter()
         .enumerate()
         .filter_map(|(index, (width, line))| {
-            let [Token::Name("def"), ..] = unprefixed(line) else {
+            let [Token::Name("def" | "class"), ..] = unprefixed(line) else {
                 return None;
             };
             let (_, colon) = compound_header(line)?;

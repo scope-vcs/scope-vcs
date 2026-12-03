@@ -71,11 +71,29 @@ impl<'m> GoReplacements<'m> {
         self.groups
             .values()
             .flatten()
-            .flat_map(|group| group.targets.iter())
-            .filter_map(|target| match target {
-                GoReplaceTarget::Local(directory) => Some(directory.as_str()),
-                GoReplaceTarget::Remote(_) => None,
-            })
+            .flat_map(|group| group.targets.iter().copied())
+            .filter_map(local_directory)
+    }
+
+    fn targets_of<'s>(
+        &'s self,
+        module: &'s str,
+        version: &'s str,
+    ) -> impl Iterator<Item = &'m GoReplaceTarget> + 's {
+        self.groups
+            .get(module)
+            .into_iter()
+            .flatten()
+            .filter(move |group| group.version.is_none_or(|replaced| replaced == version))
+            .flat_map(|group| group.targets.iter().copied())
+    }
+
+    fn shadows(&self, module: &str, version: Option<&str>) -> bool {
+        self.groups
+            .get(module)
+            .into_iter()
+            .flatten()
+            .any(|group| group.version.is_none() || version.is_some() && group.version == version)
     }
 
     pub(crate) fn local_targets_of<'s>(
@@ -83,18 +101,43 @@ impl<'m> GoReplacements<'m> {
         module: &'s str,
         version: &'s str,
     ) -> impl Iterator<Item = &'m str> + 's {
-        self.groups
-            .get(module)
-            .into_iter()
+        self.targets_of(module, version).filter_map(local_directory)
+    }
+}
+
+pub(crate) struct GoEffectiveReplacements<'r, 'm> {
+    pub(crate) overrides: &'r GoReplacements<'m>,
+    pub(crate) declared: &'r GoReplacements<'m>,
+}
+
+impl<'r, 'm> GoEffectiveReplacements<'r, 'm> {
+    pub(crate) fn local_targets(&self) -> impl Iterator<Item = &'m str> + '_ {
+        let declared = self
+            .declared
+            .groups
+            .values()
             .flatten()
-            .filter(move |group| group.version.is_none_or(|replaced| replaced == version))
-            .flat_map(|group| group.targets.iter())
-            .filter_map(|target| match target {
-                GoReplaceTarget::Local(directory) => Some(directory.as_str()),
-                GoReplaceTarget::Remote(_) => None,
-            })
+            .filter(|group| !self.overrides.shadows(group.module, group.version))
+            .flat_map(|group| group.targets.iter().copied())
+            .filter_map(local_directory);
+        self.overrides.local_targets().chain(declared)
     }
 
+    pub(crate) fn local_targets_of<'s>(
+        &'s self,
+        module: &'s str,
+        version: &'s str,
+    ) -> impl Iterator<Item = &'m str> + 's {
+        let governing = if self.overrides.targets_of(module, version).next().is_some() {
+            self.overrides
+        } else {
+            self.declared
+        };
+        governing.local_targets_of(module, version)
+    }
+}
+
+impl<'m> GoReplacements<'m> {
     pub(crate) fn replaces(
         &self,
         prefix: &str,
@@ -176,6 +219,13 @@ impl<'m> GoReplacementGroup<'m> {
             )),
             Ordering::Less | Ordering::Greater => None,
         }
+    }
+}
+
+fn local_directory(target: &GoReplaceTarget) -> Option<&str> {
+    match target {
+        GoReplaceTarget::Local(directory) => Some(directory),
+        GoReplaceTarget::Remote(_) => None,
     }
 }
 

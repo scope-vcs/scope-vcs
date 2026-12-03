@@ -205,7 +205,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         for (name, owner) in self.declarations.get(&index).cloned().unwrap_or_default() {
             self.declare(name, owner);
         }
-        if let Some(names) = self.function_locals.get(&index).cloned() {
+        if let Some(names) = self.scope_locals.get(&index).cloned() {
             self.predeclare(&names);
         }
         self.statements(&line[colon + 1..]);

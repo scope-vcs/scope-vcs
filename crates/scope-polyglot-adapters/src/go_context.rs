@@ -1,6 +1,6 @@
 use crate::{
     go_manifest::{GoModule, GoWorkspace},
-    go_replace::GoReplacements,
+    go_replace::{GoEffectiveReplacements, GoReplacements},
     paths::is_within,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -22,6 +22,15 @@ pub(crate) struct GoRules<'i> {
     pub(crate) required: GoRequirements<'i>,
     pub(crate) overrides: GoReplacements<'i>,
     pub(crate) declared: GoReplacements<'i>,
+}
+
+impl<'i> GoRules<'i> {
+    fn effective(&self) -> GoEffectiveReplacements<'_, 'i> {
+        GoEffectiveReplacements {
+            overrides: &self.overrides,
+            declared: &self.declared,
+        }
+    }
 }
 
 pub(crate) struct GoBuilds<'i> {
@@ -55,9 +64,8 @@ impl<'i> GoBuilds<'i> {
             .iter()
             .map(|(context, rules)| {
                 let targets = rules
-                    .overrides
+                    .effective()
                     .local_targets()
-                    .chain(rules.declared.local_targets())
                     .filter_map(|directory| directories.get(directory).copied())
                     .filter(|module| !own[*module].contains(context))
                     .collect::<BTreeSet<_>>();
@@ -147,7 +155,15 @@ fn rules<'i>(
             )
         }
     };
-    let required = requirements(modules, directories, members, [&overrides, &declared]);
+    let required = requirements(
+        modules,
+        directories,
+        members,
+        &GoEffectiveReplacements {
+            overrides: &overrides,
+            declared: &declared,
+        },
+    );
     GoRules {
         required,
         overrides,
@@ -159,7 +175,7 @@ fn requirements<'i>(
     modules: &'i [GoModule],
     directories: &HashMap<&str, usize>,
     mut reached: Vec<&'i GoModule>,
-    replacements: [&GoReplacements<'i>; 2],
+    replacements: &GoEffectiveReplacements<'_, 'i>,
 ) -> GoRequirements<'i> {
     let exclusions = reached
         .iter()
@@ -174,10 +190,7 @@ fn requirements<'i>(
     while let Some(module) = reached.get(next).copied() {
         next += 1;
         for (path, version) in &module.requirements {
-            for directory in replacements
-                .iter()
-                .flat_map(|rules| rules.local_targets_of(path, version))
-            {
+            for directory in replacements.local_targets_of(path, version) {
                 if let Some(target) = directories.get(directory)
                     && seen.insert(directory)
                 {
@@ -198,8 +211,9 @@ fn requirements<'i>(
         }
         required.open |= !paths.contains(path.as_str())
             && replacements
-                .iter()
-                .all(|rules| rules.local_targets_of(path, version).next().is_none());
+                .local_targets_of(path, version)
+                .next()
+                .is_none();
     }
     required
 }
