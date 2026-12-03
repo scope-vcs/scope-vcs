@@ -208,6 +208,40 @@ fn go_embed_directives_include_matching_tracked_files() {
 }
 
 #[test]
+fn go_embed_directories_stop_at_nested_module_boundaries() {
+    let (files, tracked) = snapshot(&[
+        ("go.mod", "module example.com/app\n"),
+        (
+            "main.go",
+            "package main\n\nimport _ \"embed\"\n\n//go:embed assets\n//go:embed all:assets/sub\n",
+        ),
+        ("assets/index.html", ""),
+        ("assets/sub/go.mod", "module example.com/sub\n"),
+        ("assets/sub/private.html", ""),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    let includes = result
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == AdapterEdgeKind::Include)
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        includes,
+        BTreeSet::from([include("main.go", "assets/index.html")])
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            "main.go",
+            "Go embed pattern matches no tracked file: all:assets/sub"
+        )])
+    );
+}
+
+#[test]
 fn go_embed_directive_text_inside_strings_and_block_comments_is_not_a_directive() {
     let (files, tracked) = snapshot(&[
         (

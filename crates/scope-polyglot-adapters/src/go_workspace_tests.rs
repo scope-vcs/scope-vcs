@@ -125,3 +125,59 @@ fn go_workspace_module_version_replacements_follow_the_selected_version() {
         assert!(result.gaps.is_empty(), "{selected}: {:?}", result.gaps);
     }
 }
+
+#[test]
+fn go_workspace_members_outside_the_workspace_directory_use_its_replacements() {
+    let entry = "a/main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "workspace/go.work",
+            "use ../a\n\nreplace example.com/dep => ../fork\n",
+        ),
+        (
+            "a/go.mod",
+            "module example.com/a\n\nrequire example.com/dep v1.0.0\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("fork/go.mod", "module example.com/fork\n"),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, package("go:fork"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_sibling_workspaces_disagreeing_on_a_member_import_are_ambiguous() {
+    let entry = "a/main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "one/go.work",
+            "use ../a\n\nreplace example.com/dep => ../fork1\n",
+        ),
+        (
+            "two/go.work",
+            "use ../a\n\nreplace example.com/dep => ../fork2\n",
+        ),
+        ("a/go.mod", "module example.com/a\n"),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("fork1/dep.go", "package dep\n"),
+        ("fork2/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert!(go_imports_of(&result).is_empty());
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            entry,
+            "ambiguous Go package import: example.com/dep resolves differently in go.work workspaces one, two"
+        )])
+    );
+}

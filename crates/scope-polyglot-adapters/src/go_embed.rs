@@ -145,9 +145,16 @@ fn embedded_files<'t>(
                         || names[segments.len()..]
                             .iter()
                             .all(|name| !name.starts_with(['.', '_'])))
+                    && !in_nested_module(&prefix, &names, tracked_paths)
             })
             .collect(),
     )
+}
+
+fn in_nested_module(prefix: &str, names: &[&str], tracked_paths: &BTreeSet<String>) -> bool {
+    (1..names.len()).any(|depth| {
+        tracked_paths.contains(&format!("{prefix}{}/go.mod", names[..depth].join("/")))
+    })
 }
 
 fn glob_tokens(segment: &str) -> Option<Vec<GlobToken>> {

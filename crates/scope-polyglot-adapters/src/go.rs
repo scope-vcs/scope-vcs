@@ -1,5 +1,6 @@
 use crate::{
     go_embed::link_go_embeds,
+    go_replace::{GoReplacement, GoReplacementUse, grouped, replacement},
     go_source::{go_build_ignored, go_imports, go_package_name},
     paths::{depth, extension, file_name, is_within, join, parent_directory},
     types::{
@@ -26,40 +27,13 @@ struct GoWorkspace {
     replacements: Vec<GoReplacement>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct GoReplacement {
-    module: String,
-    version: Option<String>,
-    directory: String,
-}
-
-struct GoReplacementGroup<'m> {
-    module: &'m str,
-    version: Option<&'m str>,
-    directories: BTreeSet<&'m str>,
-}
-
-enum GoReplacementUse<'m> {
-    Applies {
-        directory: &'m str,
-        relative: &'m str,
-    },
-    VersionUnknown {
-        module: &'m str,
-        version: &'m str,
-        reason: &'static str,
-    },
-    Conflict {
-        module: &'m str,
-        directories: Vec<&'m str>,
-    },
-}
-
+#[derive(PartialEq, Eq)]
 enum GoTarget {
     Package(String),
     Missing,
     External,
     Ambiguous(Vec<String>),
+    AmbiguousWorkspaces(Vec<String>),
     VersionDependentReplacement {
         module: String,
         version: String,
@@ -218,6 +192,16 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
                     );
                     continue;
                 }
+                GoTarget::AmbiguousWorkspaces(directories) => {
+                    result.gap(
+                        &file.path,
+                        format!(
+                            "ambiguous Go package import: {import} resolves differently in go.work workspaces {}",
+                            directories.join(", ")
+                        ),
+                    );
+                    continue;
+                }
                 GoTarget::VersionDependentReplacement {
                     module,
                     version,
@@ -278,57 +262,101 @@ impl GoIndex {
             .find(|module| is_within(&module.directory, directory))
     }
 
-    fn workspace(&self, module: &GoModule) -> Option<&GoWorkspace> {
-        self.workspaces.iter().find(|workspace| {
-            is_within(&workspace.directory, &module.directory)
-                && workspace.modules.contains(&module.directory)
-        })
+    fn workspaces(&self, module: &GoModule) -> Vec<&GoWorkspace> {
+        let listing = self
+            .workspaces
+            .iter()
+            .filter(|workspace| workspace.modules.contains(&module.directory));
+        match listing
+            .clone()
+            .find(|workspace| is_within(&workspace.directory, &module.directory))
+        {
+            Some(ancestor) => vec![ancestor],
+            None => listing.collect(),
+        }
     }
 
     fn resolve(&self, importer: Option<&GoModule>, import: &str) -> GoTarget {
-        if let Some(workspace) = importer.and_then(|module| self.workspace(module)) {
-            let members = || {
-                self.modules
+        let Some(module) = importer else {
+            return self
+                .longest_module(None, import, |_| true)
+                .unwrap_or(GoTarget::External);
+        };
+        match self.workspaces(module).as_slice() {
+            [] => self.resolve_in_module(module, import),
+            [workspace] => self.resolve_in_workspace(module, workspace, import),
+            workspaces => {
+                let mut targets = workspaces
                     .iter()
-                    .filter(|candidate| workspace.modules.contains(&candidate.directory))
-            };
-            let required = |module: &str| {
-                members()
-                    .filter_map(|candidate| candidate.requirements.get(module))
-                    .map(String::as_str)
-                    .collect()
-            };
-            let unrequired = "no workspace module requires it";
-            let overrides = grouped(&workspace.replacements);
-            if let Some(replacement) = replacement(&overrides, import, required, unrequired) {
-                return self.replaced(replacement);
-            }
-            if let Some(target) = self.longest_module(importer, import, |directory| {
-                workspace.modules.contains(directory)
-            }) {
-                return target;
-            }
-            let declared = grouped(members().flat_map(|member| &member.replacements));
-            if let Some(replacement) = replacement(&declared, import, required, unrequired) {
-                return self.replaced(replacement);
-            }
-        } else if let Some(module) = importer {
-            let declared = grouped(&module.replacements);
-            let required = |path: &str| {
-                module
-                    .requirements
-                    .get(path)
-                    .map(String::as_str)
-                    .into_iter()
-                    .collect()
-            };
-            if let Some(replacement) =
-                replacement(&declared, import, required, "go.mod does not require it")
-            {
-                return self.replaced(replacement);
+                    .map(|workspace| self.resolve_in_workspace(module, workspace, import))
+                    .collect::<Vec<_>>();
+                targets.dedup();
+                match targets.pop() {
+                    Some(target) if targets.is_empty() => target,
+                    Some(_) | None => GoTarget::AmbiguousWorkspaces(
+                        workspaces
+                            .iter()
+                            .map(|workspace| {
+                                module_directory_label(&workspace.directory).to_owned()
+                            })
+                            .collect(),
+                    ),
+                }
             }
         }
-        self.longest_module(importer, import, |_| true)
+    }
+
+    fn resolve_in_workspace(
+        &self,
+        module: &GoModule,
+        workspace: &GoWorkspace,
+        import: &str,
+    ) -> GoTarget {
+        let members = || {
+            self.modules
+                .iter()
+                .filter(|candidate| workspace.modules.contains(&candidate.directory))
+        };
+        let required = |path: &str| {
+            members()
+                .filter_map(|candidate| candidate.requirements.get(path))
+                .map(String::as_str)
+                .collect()
+        };
+        let unrequired = "no workspace module requires it";
+        let overrides = grouped(&workspace.replacements);
+        if let Some(replacement) = replacement(&overrides, import, required, unrequired) {
+            return self.replaced(replacement);
+        }
+        if let Some(target) = self.longest_module(Some(module), import, |directory| {
+            workspace.modules.contains(directory)
+        }) {
+            return target;
+        }
+        let declared = grouped(members().flat_map(|member| &member.replacements));
+        if let Some(replacement) = replacement(&declared, import, required, unrequired) {
+            return self.replaced(replacement);
+        }
+        self.longest_module(Some(module), import, |_| true)
+            .unwrap_or(GoTarget::External)
+    }
+
+    fn resolve_in_module(&self, module: &GoModule, import: &str) -> GoTarget {
+        let declared = grouped(&module.replacements);
+        let required = |path: &str| {
+            module
+                .requirements
+                .get(path)
+                .map(String::as_str)
+                .into_iter()
+                .collect()
+        };
+        if let Some(replacement) =
+            replacement(&declared, import, required, "go.mod does not require it")
+        {
+            return self.replaced(replacement);
+        }
+        self.longest_module(Some(module), import, |_| true)
             .unwrap_or(GoTarget::External)
     }
 
@@ -404,73 +432,6 @@ impl GoIndex {
     }
 }
 
-fn grouped<'m>(
-    replacements: impl IntoIterator<Item = &'m GoReplacement>,
-) -> Vec<GoReplacementGroup<'m>> {
-    let mut groups = BTreeMap::<(&str, Option<&str>), BTreeSet<&str>>::new();
-    for replacement in replacements {
-        groups
-            .entry((&replacement.module, replacement.version.as_deref()))
-            .or_default()
-            .insert(&replacement.directory);
-    }
-    let mut groups = groups
-        .into_iter()
-        .map(|((module, version), directories)| GoReplacementGroup {
-            module,
-            version,
-            directories,
-        })
-        .collect::<Vec<_>>();
-    groups.sort_by_key(|group| {
-        (
-            std::cmp::Reverse(group.module.len()),
-            group.version.is_none(),
-        )
-    });
-    groups
-}
-
-fn replacement<'m>(
-    groups: &[GoReplacementGroup<'m>],
-    import: &'m str,
-    required_versions: impl Fn(&str) -> BTreeSet<&'m str>,
-    unrequired: &'static str,
-) -> Option<GoReplacementUse<'m>> {
-    groups.iter().find_map(|group| {
-        let relative = module_relative(import, group.module)?;
-        let mut directories = group.directories.iter().copied();
-        let (Some(directory), None) = (directories.next(), directories.next()) else {
-            return Some(GoReplacementUse::Conflict {
-                module: group.module,
-                directories: group.directories.iter().copied().collect(),
-            });
-        };
-        let applies = GoReplacementUse::Applies {
-            directory,
-            relative,
-        };
-        let Some(version) = group.version else {
-            return Some(applies);
-        };
-        let required = required_versions(group.module);
-        let unknown = |reason| GoReplacementUse::VersionUnknown {
-            module: group.module,
-            version,
-            reason,
-        };
-        if required.is_empty() {
-            Some(unknown(unrequired))
-        } else if !required.contains(version) {
-            None
-        } else if required.len() == 1 {
-            Some(applies)
-        } else {
-            Some(unknown("workspace modules require different versions"))
-        }
-    })
-}
-
 fn package_key(directory: &str) -> String {
     format!("go:{}", module_directory_label(directory))
 }
@@ -479,7 +440,7 @@ fn module_directory_label(directory: &str) -> &str {
     if directory.is_empty() { "." } else { directory }
 }
 
-fn module_relative<'a>(import: &'a str, prefix: &str) -> Option<&'a str> {
+pub(crate) fn module_relative<'a>(import: &'a str, prefix: &str) -> Option<&'a str> {
     if import == prefix {
         return Some("");
     }
