@@ -566,7 +566,7 @@ pub fn validate_start_request_view(
             )),
         };
     }
-    if !views.may_read(author_view, view) {
+    if !views.may_read_view(author_view, view) {
         return Err(DomainError::invalid_input(format!(
             "requests in the {} view need an author who can read it",
             views.display_name(view)

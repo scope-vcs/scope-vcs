@@ -21,7 +21,7 @@ pub(super) fn run(remote: Option<&str>, before: Option<&str>) -> Result<()> {
     let client = http_client()?;
     let session = session_from_cache_or_browser(&client, &api_url)?;
     let api = session.api();
-    let views = repository_views(&api::get_repo(api, &target.owner, &target.repo)?.views)?;
+    let views = repository_views(&api::get_repo(api, &target.owner, &target.repo)?)?;
     let page = api::visibility_history(api, &target.owner, &target.repo, before)?;
     execution::emit("visibility.log", &page, lines(&page, &views))
 }
@@ -182,26 +182,22 @@ mod tests {
 
     #[test]
     fn custom_view_lines_use_the_neutralized_repository_view_name() {
-        let views = Views::new(vec![
-            scope_domain::views::Views::builtin()
+        let builtin = Views::builtin();
+        let views = Views::new(
+            builtin.zones().to_vec(),
+            builtin
                 .iter()
-                .next()
-                .unwrap()
-                .clone(),
-            scope_domain::views::Views::builtin()
-                .iter()
-                .nth(1)
-                .unwrap()
-                .clone(),
-            scope_domain::views::ViewDefinition {
-                id: scope_domain::views::ViewId::parse("agent").unwrap(),
-                name: "Ag\u{1b}[31ment".into(),
-                includes: scope_domain::views::ViewIncludes::Some(
-                    [scope_domain::views::ViewId::parse("public").unwrap()].into(),
-                ),
-                readers: scope_domain::views::ViewReaders::Assigned,
-            },
-        ])
+                .cloned()
+                .chain([scope_domain::views::ViewDefinition {
+                    id: scope_domain::views::ViewId::parse("agent").unwrap(),
+                    name: "Ag\u{1b}[31ment".into(),
+                    zones: scope_domain::views::ViewZones::Some(
+                        [scope_domain::views::ZoneId::parse("public").unwrap()].into(),
+                    ),
+                    readers: scope_domain::views::ViewReaders::Assigned,
+                }])
+                .collect(),
+        )
         .unwrap();
         let lines = lines(
             &page_for(

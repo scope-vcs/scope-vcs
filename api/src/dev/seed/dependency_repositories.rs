@@ -1,5 +1,5 @@
 use super::*;
-use scope_domain::views::ViewId;
+use scope_domain::views::ZoneId;
 
 const GALLERY_README: &str = r#"# Dependency warning gallery
 
@@ -76,11 +76,11 @@ impl SeedFile {
         format!("/{}", self.path)
     }
 
-    fn label(self) -> Result<ViewId, ApiError> {
+    fn label(self) -> Result<ZoneId, ApiError> {
         if self.path.starts_with("internal/") {
-            Ok(super::full_view())
+            Ok(super::full_zone())
         } else {
-            super::open_view()
+            super::open_zone()
         }
     }
 }
@@ -250,13 +250,13 @@ fn dependency_repository(
     name: &str,
     files: &[SeedFile],
 ) -> Result<(Repository, SeedPoolPack), ApiError> {
-    let mut repository = repo(owner, name, super::open_view()?)?;
+    let mut repository = repo(owner, name, super::open_zone()?)?;
     repository
         .policy
         .add_rule(
             LabelRule {
                 path: ScopePath::parse("/internal").map_err(ApiError::internal)?,
-                view: super::full_view(),
+                zone: super::full_zone(),
             },
             repository.repo_config.views(),
         )
@@ -267,7 +267,7 @@ fn dependency_repository(
         .rules
         .push(scope_domain::repo_config::RepoConfigFileRule {
             path: "/internal/**".into(),
-            view: super::full_view(),
+            zone: super::full_zone(),
         });
 
     let changes = files

@@ -16,7 +16,7 @@ use scope_domain::{
             RequestMediaChunk,
         },
     },
-    views::ViewId,
+    views::{ViewId, ZoneId},
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 use std::time::Duration;
@@ -45,7 +45,7 @@ fn seeded_fixture(store: MetadataStore) -> Fixture {
     let mut repository = Repository::new(
         &owner,
         "media",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
         "repoi_media_tests",
     )
     .unwrap();

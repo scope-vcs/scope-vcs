@@ -20,7 +20,7 @@ use scope_domain::{
     repo_actions::{create_repo as create_repo_command, delete_repo as delete_repo_command},
     repository::credentials::{FirstPushToken, GitPushToken},
     repository::{Repository, RepositoryIncarnation, repo_id},
-    views::ViewId,
+    views::ZoneId,
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction, EntityTrait, QueryFilter,
@@ -45,7 +45,7 @@ impl<E> From<PostgresError> for RepositoryCreationError<E> {
 pub struct CreateRepositoryCommand {
     pub owner_user_id: String,
     pub name: String,
-    pub default_view: ViewId,
+    pub default_zone: ZoneId,
     pub init_tokens: (FirstPushToken, GitPushToken),
     pub now_unix: u64,
 }
@@ -66,7 +66,7 @@ impl RepositoryStore {
         let CreateRepositoryCommand {
             owner_user_id,
             name,
-            default_view,
+            default_zone,
             init_tokens: (first_push_token, git_push_token),
             now_unix,
         } = command;
@@ -80,7 +80,7 @@ impl RepositoryStore {
         let repo = create_repo_command(
             &owner,
             &name,
-            default_view,
+            default_zone,
             first_push_token,
             git_push_token,
             incarnation_id,
@@ -315,7 +315,7 @@ mod tests {
                     CreateRepositoryCommand {
                         owner_user_id: "user_owner".to_string(),
                         name: "repo".to_string(),
-                        default_view: ViewId::parse("private").unwrap(),
+                        default_zone: ZoneId::parse("private").unwrap(),
                         init_tokens: (first_push_token, git_push_token),
                         now_unix: 1_700_000_000,
                     },
@@ -346,7 +346,7 @@ mod tests {
                     CreateRepositoryCommand {
                         owner_user_id: "user_owner".to_string(),
                         name: "repo".to_string(),
-                        default_view: ViewId::parse("private").unwrap(),
+                        default_zone: ZoneId::parse("private").unwrap(),
                         init_tokens: (first_push_token, git_push_token),
                         now_unix: 1_700_000_000,
                     },
@@ -399,7 +399,7 @@ mod tests {
         };
         let mut catalog = crate::db::CatalogFixture::default();
         let recreated = catalog
-            .create_repository(&owner, "repo", ViewId::parse("private").unwrap())
+            .create_repository(&owner, "repo", ZoneId::parse("private").unwrap())
             .unwrap()
             .clone();
         catalog.users.insert(owner.id.clone(), owner);

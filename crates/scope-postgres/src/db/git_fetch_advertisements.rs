@@ -137,11 +137,12 @@ fn decode_head(row: sea_orm::QueryResult) -> Result<Option<(String, GitFetchHead
 mod tests {
     use super::*;
     use crate::db::{CatalogFixture, test_support::fixtures};
+    use scope_domain::views::ZoneId;
 
     #[tokio::test]
     async fn advertisements_expire_and_skip_undecodable_request_heads() {
         let owner = fixtures::user("owner", "owner");
-        let repo = fixtures::repository(&owner, "repo", ViewId::parse("public").unwrap());
+        let repo = fixtures::repository(&owner, "repo", ZoneId::parse("public").unwrap());
         let mut catalog = CatalogFixture::default();
         catalog.users.insert(owner.id.clone(), owner);
         catalog
@@ -190,7 +191,7 @@ mod tests {
     #[tokio::test]
     async fn an_unchanged_advertisement_is_rewritten_only_when_its_expiry_advances() {
         let owner = fixtures::user("owner", "owner");
-        let repo = fixtures::repository(&owner, "repo", ViewId::parse("public").unwrap());
+        let repo = fixtures::repository(&owner, "repo", ZoneId::parse("public").unwrap());
         let mut catalog = CatalogFixture::default();
         catalog.users.insert(owner.id.clone(), owner);
         catalog

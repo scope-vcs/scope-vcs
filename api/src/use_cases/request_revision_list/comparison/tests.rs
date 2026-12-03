@@ -3,7 +3,7 @@ use crate::git::test_repo::pinned_identity_git as git;
 use crate::use_cases::request_revision_list::tests::read_policy;
 use scope_domain::{
     account::UserAccount, policy::ScopePath, repository::Repository, requests::RequestBase,
-    views::ViewId,
+    views::ZoneId,
 };
 
 #[test]
@@ -76,7 +76,7 @@ fn request_comparison_keeps_cumulative_net_changes_separate_from_push_and_commit
     let repo = Repository::new(
         &owner,
         "repo",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
         "repoi_test",
     )
     .unwrap();

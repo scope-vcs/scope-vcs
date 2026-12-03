@@ -15,10 +15,7 @@ const PRESENTATION: Record<VisibilityKind, { icon: LucideIcon; variant: BadgeVar
 }
 
 function visibilityKind(visibility: VisibilityState, views: RepoViews): VisibilityKind {
-  if (visibility === 'Mixed') return 'mixed'
-  if (visibility === views.anyone) return 'anyone'
-  if (visibility === views.full) return 'full'
-  return 'custom'
+  return visibility === 'Mixed' ? 'mixed' : views.zoneKind(visibility)
 }
 
 export function VisibilityBadge({
@@ -30,7 +27,7 @@ export function VisibilityBadge({
 }) {
   const views = useRepoViews()
   const { icon: Icon, variant } = PRESENTATION[visibilityKind(visibility, views)]
-  const label = visibility === 'Mixed' ? 'mixed' : views.name(visibility)
+  const label = visibility === 'Mixed' ? 'mixed' : views.zoneName(visibility)
   return (
     <Badge
       aria-label={compact ? `${label} visibility` : undefined}
@@ -47,7 +44,7 @@ export function VisibilityBadge({
 
 export function VisibilityLegend() {
   const views = useRepoViews()
-  const custom = views.definitions.some((view) => view.id !== views.anyone && view.id !== views.full)
+  const custom = views.zones.some((zone) => views.zoneKind(zone) === 'custom')
   const entries: { kind: VisibilityKind; label: string }[] = [
     ...(views.anyone ? [{ kind: 'anyone' as const, label: views.name(views.anyone) }] : []),
     ...(custom ? [{ kind: 'custom' as const, label: 'other views' }] : []),

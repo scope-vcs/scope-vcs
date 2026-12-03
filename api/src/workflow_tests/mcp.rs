@@ -5,6 +5,7 @@ use crate::{
     http::origins::public_mcp_resource,
 };
 use scope_api_contract::routes;
+use scope_domain::views::ZoneId;
 use serde_json::{Value, json};
 
 const OWNER_AGENT: &str = "Bearer oat_owner";
@@ -19,7 +20,7 @@ async fn signed_in_app() -> (AppState, axum::Router) {
     let path = ScopePath::parse("/secret.txt").unwrap();
     let content = source_blob(&state, "owner only");
     repo.graph.commits[0].changes.push(FileChange {
-        label: ViewId::parse("private").unwrap(),
+        label: ZoneId::parse("private").unwrap(),
         path: path.clone(),
         old_content: None,
         new_content: Some(content.clone()),

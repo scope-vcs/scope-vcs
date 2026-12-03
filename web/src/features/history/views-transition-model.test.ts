@@ -1,36 +1,43 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import type { HistoryVisibilityChangeResponse, ViewDefinition } from '../../api/types.generated'
+import type { HistoryVisibilityChangeResponse, ViewDefinition, Views } from '../../api/types.generated'
 import { transitionPathLabel, viewsTransitionChanges } from './views-transition-model'
 
-const publicView: ViewDefinition = { id: 'public', name: 'Public', includes: [], readers: 'anyone' }
-const privateView: ViewDefinition = { id: 'private', name: 'Private', includes: 'all', readers: 'assigned' }
-const agent: ViewDefinition = { id: 'agent', name: 'Agent', includes: ['public'], readers: 'assigned' }
-const design: ViewDefinition = { id: 'design', name: 'Design', includes: [], readers: 'assigned' }
+const publicView: ViewDefinition = { id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' }
+const privateView: ViewDefinition = { id: 'private', name: 'Private', zones: 'all', readers: 'assigned' }
+const agent: ViewDefinition = { id: 'agent', name: 'Agent', zones: ['agent', 'public'], readers: 'assigned' }
+const design: ViewDefinition = { id: 'design', name: 'Design', zones: ['design'], readers: 'assigned' }
+const builtin: Views = { zones: ['public', 'private'], views: [publicView, privateView] }
 
-test('a transition lists added, renamed, re-included and removed views by name', () => {
+test('a transition lists added, renamed, re-zoned and removed views and labels by name', () => {
   assert.deepEqual(
-    viewsTransitionChanges({ before: [publicView, privateView], after: [publicView, privateView, agent] }),
-    ['Added Agent, including Public'],
+    viewsTransitionChanges({
+      before: builtin,
+      after: { zones: [...builtin.zones, 'agent'], views: [publicView, privateView, agent] },
+    }),
+    ['Added label Agent', 'Added Agent, showing Agent, Public'],
   )
   assert.deepEqual(
     viewsTransitionChanges({
-      before: [publicView, privateView, agent, design],
-      after: [publicView, privateView, { ...agent, name: 'Bots', includes: ['design'] }],
+      before: { zones: [...builtin.zones, 'agent', 'design'], views: [publicView, privateView, agent, design] },
+      after: {
+        zones: [...builtin.zones, 'agent', 'design'],
+        views: [publicView, privateView, { ...agent, name: 'Bots', zones: ['agent', 'design'] }],
+      },
     }),
-    ['Renamed Agent to Bots', 'Bots now includes Design', 'Bots no longer includes Public', 'Removed Design'],
+    ['Renamed Agent to Bots', 'Bots now shows Design', 'Bots no longer shows Public', 'Removed Design'],
   )
 })
 
 test('a transition reports reader changes and nothing for unchanged views', () => {
   assert.deepEqual(
     viewsTransitionChanges({
-      before: [publicView, privateView],
-      after: [{ ...publicView, readers: 'assigned' }, privateView],
+      before: builtin,
+      after: { ...builtin, views: [{ ...publicView, readers: 'assigned' }, privateView] },
     }),
     ['Public is now readable only by assigned members'],
   )
-  assert.deepEqual(viewsTransitionChanges({ before: [publicView, privateView], after: [publicView, privateView] }), [])
+  assert.deepEqual(viewsTransitionChanges({ before: builtin, after: builtin }), [])
 })
 
 test('paths that only crossed a view boundary say whether they entered or left', () => {

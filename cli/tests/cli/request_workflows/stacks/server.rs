@@ -82,10 +82,11 @@ pub(crate) fn stack_server_with_base(
     let show_bare = bare.clone();
     let revisions = Arc::new(Mutex::new(Vec::<Value>::new()));
     let repo = repository_response(
-        json!({"access":{"actor":"Owner","view":"private","visibility":"private"},"views":[
-            {"id":"public","name":"Public","includes":[],"readers":"anyone"},
-            {"id":"private","name":"Private","includes":"all","readers":"assigned"},
-            {"id":"agent","name":"Agent","includes":["public"],"readers":"assigned"}
+        json!({"access":{"actor":"Owner","view":"private","visibility":"private"},
+            "zones":["public","private","agent"],"views":[
+            {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
+            {"id":"private","name":"Private","zones":"all","readers":"assigned"},
+            {"id":"agent","name":"Agent","zones":["agent","public"],"readers":"assigned"}
         ]}),
     );
     let app = Router::new()

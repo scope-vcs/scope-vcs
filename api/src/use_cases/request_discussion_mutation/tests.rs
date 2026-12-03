@@ -5,7 +5,7 @@ use scope_domain::{
     account::UserAccount,
     repository::RepoLifecycleState,
     requests::{RequestActorRole, StartRequestInput},
-    views::ViewId,
+    views::{ViewId, ZoneId},
 };
 use scope_postgres::db::CatalogFixture;
 
@@ -20,7 +20,7 @@ async fn a_committed_reply_is_published_even_when_response_hydration_fails() {
     };
     let mut catalog = CatalogFixture::default();
     catalog
-        .create_repository(&user, "repo", ViewId::parse("private").unwrap())
+        .create_repository(&user, "repo", ZoneId::parse("private").unwrap())
         .unwrap();
     catalog
         .repositories

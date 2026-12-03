@@ -16,11 +16,14 @@ use super::{
     },
 };
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel,
-    QueryFilter, QueryOrder, QuerySelect,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait,
+    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Statement,
 };
 use std::collections::BTreeMap;
-use {crate::error::PostgresError, scope_domain::repository::Repository};
+use {
+    crate::error::PostgresError,
+    scope_domain::{repo_config::REPO_CONFIG_VERSION, repository::Repository},
+};
 
 pub(super) async fn insert_repository<C>(conn: &C, repo: &Repository) -> Result<(), PostgresError>
 where
@@ -353,6 +356,9 @@ pub(crate) async fn fold_stale_projection_read_models<C>(conn: &C) -> Result<(),
 where
     C: ConnectionTrait,
 {
+    if repository_configs_await_upgrade(conn).await? {
+        return Ok(());
+    }
     let repositories = entities::repository::Entity::find()
         .select_only()
         .column(entities::repository::Column::Id)
@@ -378,4 +384,21 @@ where
         }
     }
     Ok(())
+}
+
+async fn repository_configs_await_upgrade<C>(conn: &C) -> Result<bool, PostgresError>
+where
+    C: ConnectionTrait,
+{
+    conn.query_one_raw(Statement::from_string(
+        DatabaseBackend::Postgres,
+        format!(
+            "SELECT EXISTS (SELECT 1 FROM scope_repositories \
+                WHERE COALESCE((repo_config->>'version')::int, 0) < {REPO_CONFIG_VERSION}) AS awaiting"
+        ),
+    ))
+    .await?
+    .ok_or_else(|| PostgresError::internal_message("Postgres did not return a row"))?
+    .try_get::<bool>("", "awaiting")
+    .map_err(PostgresError::internal)
 }

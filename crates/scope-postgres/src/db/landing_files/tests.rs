@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::{CatalogFixture, MetadataStore, TestDatabaseTarget};
 use scope_domain::{
-    account::UserAccount, content::DEFAULT_GIT_FILE_MODE, repository::Repository, views::ViewId,
+    account::UserAccount, content::DEFAULT_GIT_FILE_MODE, repository::Repository, views::ZoneId,
 };
 use sea_orm::{DatabaseBackend, Statement};
 use sha2::{Digest as _, Sha256};
@@ -20,7 +20,7 @@ fn fixture() -> MetadataStore {
     let repo = Repository::new(
         &owner,
         "repo",
-        ViewId::parse("private").unwrap(),
+        ZoneId::parse("private").unwrap(),
         "repoi_landing",
     )
     .unwrap();

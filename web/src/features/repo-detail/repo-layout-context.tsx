@@ -31,7 +31,7 @@ export function RepoLayoutProvider({
   subscribe: SubscribeToRepoChanges
   summaryIdentity: string
 }) {
-  const views = useMemo(() => repoViews(live.repo.views), [live.repo.views])
+  const views = useMemo(() => repoViews(live.repo), [live.repo])
   const value = useMemo(() => ({ live, subscribe, summaryIdentity, views }), [live, subscribe, summaryIdentity, views])
   return (
     <RepoLayoutContext.Provider value={value}>

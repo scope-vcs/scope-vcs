@@ -12,6 +12,7 @@ use crate::{
     reviewed_updates::content::{
         ReviewedContentChange, apply_request_merge_to_repo, apply_reviewed_update_to_repo,
     },
+    views::ZoneId,
 };
 
 fn blob(label: &str) -> SourceBlob {
@@ -88,10 +89,10 @@ fn seeded() -> Repository {
         email_verified: true,
     };
     let mut repo =
-        Repository::new(&owner, "repo", ViewId::parse("private").unwrap(), "inc").unwrap();
+        Repository::new(&owner, "repo", ZoneId::parse("private").unwrap(), "inc").unwrap();
     repo.repo_config.files.rules = vec![RepoConfigFileRule {
         path: "/docs/**".to_string(),
-        view: ViewId::parse("public").unwrap(),
+        zone: ZoneId::parse("public").unwrap(),
     }];
     let config = repo.repo_config.clone();
     let mut seed = update(
@@ -199,7 +200,7 @@ fn learning_fences_the_persisted_version_and_keeps_in_flight_paths() {
     let stale_a = (path("/docs/a.md"), blob("stale"));
     let stale_rule = LabelRule {
         path: path("/docs/a.md"),
-        view: ViewId::parse("private").unwrap(),
+        zone: ZoneId::parse("private").unwrap(),
     };
     let moved = MainVersion {
         content_version: first.content_version,
@@ -221,7 +222,7 @@ fn learning_fences_the_persisted_version_and_keeps_in_flight_paths() {
     assert_eq!(
         tip.policy
             .label(&path("/docs/a.md"), base.repo_config.views()),
-        ViewId::parse("public").unwrap()
+        ZoneId::parse("public").unwrap()
     );
 }
 

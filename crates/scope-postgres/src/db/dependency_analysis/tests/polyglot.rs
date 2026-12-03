@@ -166,7 +166,7 @@ async fn rust_crossings_coverage_and_gaps_survive_graph_reuse() {
         .mutate_repository_for_tests(REPO_ID, |repository| {
             repository.repo_config.files.rules.push(RepoConfigFileRule {
                 path: "/src/secret.rs".into(),
-                view: ViewId::parse("private").unwrap(),
+                zone: ZoneId::parse("private").unwrap(),
             });
             repository.bump_content_version();
         })
@@ -201,8 +201,8 @@ async fn rust_crossings_coverage_and_gaps_survive_graph_reuse() {
     let crossing = DependencyFinding {
         source_path: "src/lib.rs".into(),
         target_path: "src/secret.rs".into(),
-        source_label: ViewId::parse("public").unwrap(),
-        target_label: ViewId::parse("private").unwrap(),
+        source_label: ZoneId::parse("public").unwrap(),
+        target_label: ZoneId::parse("private").unwrap(),
         exposed_views: vec![ViewId::parse("public").unwrap()],
         severity: DependencyCrossingSeverity::Anyone,
     };

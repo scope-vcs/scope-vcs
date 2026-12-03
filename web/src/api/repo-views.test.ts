@@ -4,46 +4,51 @@ import { parseViewId, repoViews } from './repo-views'
 import type { ViewDefinition } from './types.generated'
 
 const definitions: ViewDefinition[] = [
-  { id: 'public', name: 'Public', includes: [], readers: 'anyone' },
-  { id: 'private', name: 'Private', includes: 'all', readers: 'assigned' },
-  { id: 'agent', name: 'Agent', includes: ['public'], readers: 'assigned' },
-  { id: 'review', name: 'Review', includes: ['agent'], readers: 'assigned' },
-  { id: 'design', name: 'Design', includes: [], readers: 'assigned' },
+  { id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' },
+  { id: 'private', name: 'Private', zones: 'all', readers: 'assigned' },
+  { id: 'frontend', name: 'Frontend', zones: ['public', 'web', 'shared'], readers: 'assigned' },
+  { id: 'backend', name: 'Backend', zones: ['public', 'api', 'shared'], readers: 'assigned' },
+  { id: 'lead', name: 'Lead', zones: ['public', 'web', 'api', 'shared'], readers: 'assigned' },
+  { id: 'partner', name: 'Partner', zones: ['web', 'shared', 'public'], readers: 'assigned' },
 ]
-const views = repoViews(definitions)
+const zones = ['public', 'private', 'web', 'api', 'shared']
+const views = repoViews({ zones, views: definitions })
 
-test('readers see their view and everything it includes, transitively, in definition order', () => {
+test('readers see views whose zones are a strict subset of theirs, in definition order', () => {
   assert.deepEqual(views.readableBy('public').map((view) => view.id), ['public'])
-  assert.deepEqual(views.readableBy('review').map((view) => view.id), ['public', 'agent', 'review'])
-  assert.deepEqual(views.readableBy('design').map((view) => view.id), ['design'])
+  assert.deepEqual(views.readableBy('frontend').map((view) => view.id), ['public', 'frontend'])
+  assert.deepEqual(views.readableBy('lead').map((view) => view.id), ['public', 'frontend', 'backend', 'lead', 'partner'])
   assert.deepEqual(
     views.readableBy('private').map((view) => view.id),
-    ['public', 'private', 'agent', 'review', 'design'],
+    ['public', 'private', 'frontend', 'backend', 'lead', 'partner'],
   )
 })
 
-test('may-read refuses views outside the reader and views the repository does not define', () => {
-  assert.equal(views.mayRead('review', 'public'), true)
-  assert.equal(views.mayRead('agent', 'review'), false)
-  assert.equal(views.mayRead('agent', 'design'), false)
+test('may-read refuses overlapping, equal, full and unknown views', () => {
+  assert.equal(views.mayRead('frontend', 'backend'), false)
+  assert.equal(views.mayRead('frontend', 'partner'), false)
+  assert.equal(views.mayRead('lead', 'private'), false)
   assert.equal(views.mayRead('private', 'missing'), false)
   assert.equal(views.mayRead('missing', 'public'), false)
 })
 
-test('names come from the definitions and fall back to the id for unknown views', () => {
-  assert.equal(views.name('agent'), 'Agent')
-  assert.equal(views.name('removed'), 'removed')
+test('zones are named after a same-named view and classified by their readers', () => {
+  assert.equal(views.zoneName('public'), 'Public')
+  assert.equal(views.zoneName('shared'), 'shared')
+  assert.equal(views.zoneKind('public'), 'anyone')
+  assert.equal(views.zoneKind('private'), 'full')
+  assert.equal(views.zoneKind('shared'), 'custom')
   assert.equal(views.full, 'private')
   assert.equal(views.anyone, 'public')
-  assert.deepEqual(views.includedNames('review'), ['Agent'])
-  assert.deepEqual(views.includedNames('public'), [])
-  assert.equal(views.includedNames('private'), 'all')
+  assert.deepEqual(views.zonesOf('backend'), ['public', 'api', 'shared'])
+  assert.equal(views.zonesOf('private'), 'all')
 })
 
 test('a repository without an anyone view has no anonymous view', () => {
-  const closed = repoViews(definitions.filter((view) => view.readers !== 'anyone'))
+  const closed = repoViews({ zones, views: definitions.filter((view) => view.readers !== 'anyone') })
   assert.equal(closed.anyone, null)
-  assert.equal(closed.mayRead('agent', 'public'), false)
+  assert.equal(closed.zoneKind('public'), 'custom')
+  assert.equal(closed.mayRead('frontend', 'public'), false)
 })
 
 test('view ids follow the domain grammar', () => {

@@ -1,7 +1,19 @@
-use scope_domain::views::{ViewId, Views};
+use scope_domain::views::{ViewId, Views, ZoneId};
 
 fn full_view() -> ViewId {
     Views::builtin().full().clone()
+}
+
+fn full_zone() -> ZoneId {
+    Views::builtin().full_only_zone().clone()
+}
+
+fn open_zone() -> Result<ZoneId, ApiError> {
+    let views = Views::builtin();
+    views
+        .anyone()
+        .and_then(|open| views.view_zones(open).into_iter().next())
+        .ok_or_else(|| ApiError::internal_message("built-in views have no open zone"))
 }
 
 fn open_view() -> Result<ViewId, ApiError> {
@@ -274,7 +286,7 @@ fn published_demo(
     git_segment_store: &scope_storage::GitSegmentStore,
     owner: &UserAccount,
 ) -> Result<(Repository, SeedPoolPack), ApiError> {
-    let mut repo = repo(owner, "public-demo", open_view()?)?;
+    let mut repo = repo(owner, "public-demo", open_zone()?)?;
     let readme = blob(object_store, PUBLIC_DEMO_README_HTML);
     let app = blob(object_store, PUBLIC_DEMO_APP);
     let private_plan = blob(object_store, PUBLIC_DEMO_PLAN);
@@ -283,7 +295,7 @@ fn published_demo(
         .add_rule(
             LabelRule {
                 path: private_path.clone(),
-                view: full_view(),
+                zone: full_zone(),
             },
             repo.repo_config.views(),
         )
@@ -293,9 +305,9 @@ fn published_demo(
         "dev-public-1",
         "Seed public demo",
         vec![
-            add_change("/README.html", readme, open_view()?)?,
-            add_change("/src/app.ts", app, open_view()?)?,
-            add_change(private_path.as_str(), private_plan, full_view())?,
+            add_change("/README.html", readme, open_zone()?)?,
+            add_change("/src/app.ts", app, open_zone()?)?,
+            add_change(private_path.as_str(), private_plan, full_zone())?,
         ],
     ));
     populate_seed_live_files(&mut repo);
@@ -322,7 +334,7 @@ fn update_demo(
     git_segment_store: &scope_storage::GitSegmentStore,
     owner: &UserAccount,
 ) -> Result<(Repository, SeedRequestGallery, SeedPoolPack), ApiError> {
-    let mut repo = repo(owner, "update-demo", open_view()?)?;
+    let mut repo = repo(owner, "update-demo", open_zone()?)?;
     let initial_readme = blob(object_store, UPDATE_DEMO_INITIAL_README);
     let internal_notes = blob(object_store, UPDATE_DEMO_INTERNAL_NOTES);
     let internal_path = ScopePath::parse("/internal/notes.md").map_err(ApiError::internal)?;
@@ -330,7 +342,7 @@ fn update_demo(
         .add_rule(
             LabelRule {
                 path: ScopePath::parse("/internal").map_err(ApiError::internal)?,
-                view: full_view(),
+                zone: full_zone(),
             },
             repo.repo_config.views(),
         )
@@ -340,7 +352,7 @@ fn update_demo(
         .rules
         .push(scope_domain::repo_config::RepoConfigFileRule {
             path: "/internal/**".to_string(),
-            view: full_view(),
+            zone: full_zone(),
         });
     let release_guide = blob(object_store, UPDATE_DEMO_RELEASE_GUIDE);
     repo.graph.commits.push(commit(
@@ -348,15 +360,15 @@ fn update_demo(
         "dev-update-1",
         "Seed update demo",
         vec![
-            add_change("/README.md", initial_readme, open_view()?)?,
-            add_change(internal_path.as_str(), internal_notes, full_view())?,
+            add_change("/README.md", initial_readme, open_zone()?)?,
+            add_change(internal_path.as_str(), internal_notes, full_zone())?,
         ],
     ));
     repo.graph.commits.push(commit(
         &repo,
         "dev-update-2",
         "Document release flow",
-        vec![add_change("/docs/release.md", release_guide, open_view()?)?],
+        vec![add_change("/docs/release.md", release_guide, open_zone()?)?],
     ));
     populate_seed_live_files(&mut repo);
     repo.record.lifecycle_state = RepoLifecycleState::Ready;
@@ -588,7 +600,7 @@ fn seed_owner_request(
     Ok(())
 }
 
-fn repo(owner: &UserAccount, name: &str, label: ViewId) -> Result<Repository, ApiError> {
+fn repo(owner: &UserAccount, name: &str, label: ZoneId) -> Result<Repository, ApiError> {
     Repository::new(
         owner,
         name,
@@ -614,7 +626,7 @@ fn commit(repo: &Repository, id: &str, message: &str, changes: Vec<FileChange>) 
     }
 }
 
-fn add_change(path: &str, new_content: SourceBlob, label: ViewId) -> Result<FileChange, ApiError> {
+fn add_change(path: &str, new_content: SourceBlob, label: ZoneId) -> Result<FileChange, ApiError> {
     Ok(FileChange {
         path: ScopePath::parse(path).map_err(ApiError::internal)?,
         old_content: None,

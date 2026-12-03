@@ -6,7 +6,7 @@ use scope_domain::{
     policy::ScopePath,
     projection::{FileChange, LogicalCommit, LogicalCommitOrigin},
     repository::{RepoLifecycleState, Repository},
-    views::ViewId,
+    views::ZoneId,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
 use std::time::Duration;
@@ -20,7 +20,7 @@ pub(crate) fn user(id: &str, handle: &str) -> UserAccount {
     }
 }
 
-pub(crate) fn repository(owner: &UserAccount, name: &str, visibility: ViewId) -> Repository {
+pub(crate) fn repository(owner: &UserAccount, name: &str, visibility: ZoneId) -> Repository {
     let mut repository = Repository::new(
         owner,
         name,
@@ -73,7 +73,7 @@ pub(crate) fn canonical_commit(
     author_id: &str,
     index: usize,
     path: &str,
-    label: ViewId,
+    label: ZoneId,
 ) -> LogicalCommit {
     let oid = format!("{:040x}", index + 1);
     LogicalCommit {

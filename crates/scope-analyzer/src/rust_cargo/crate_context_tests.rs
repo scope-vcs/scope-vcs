@@ -7,7 +7,7 @@ use scope_domain::{
         ReachabilityProfile, RepositoryReachability, diff_dependency_graphs,
     },
     repo_config::{RepoConfig, RepoConfigFileRule},
-    views::ViewId,
+    views::ZoneId,
 };
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -471,10 +471,10 @@ fn an_unparsable_manifest_does_not_claim_its_rust_crossings_were_resolved() {
     let base = analyze_rust(base_root.path()).to_dependency_graph(COMMIT);
     let head_output = analyze_rust(head_root.path());
     let head = head_output.to_dependency_graph(&"b".repeat(40));
-    let mut config = RepoConfig::with_default_view(ViewId::parse("public").unwrap());
+    let mut config = RepoConfig::with_default_zone(ZoneId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
         path: "/src/secret.rs".into(),
-        view: ViewId::parse("private").unwrap(),
+        zone: ZoneId::parse("private").unwrap(),
     });
 
     assert_eq!(base.crossings(&config, 10).unwrap().crossing_count, 1);

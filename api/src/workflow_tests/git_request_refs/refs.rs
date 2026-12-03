@@ -1,5 +1,5 @@
 use super::*;
-use scope_domain::views::ViewId;
+use scope_domain::views::{ViewId, ZoneId};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shallow_public_clone_omits_another_authors_request_until_it_is_fetched_by_name() {
@@ -128,7 +128,7 @@ async fn public_request_receive_pack_requires_current_repo_read() {
         .metadata
         .repositories()
         .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.policy = Policy::new(ViewId::parse("private").unwrap());
+            repo.policy = Policy::new(ZoneId::parse("private").unwrap());
             repo.graph.commits.clear();
             repo.bump_content_version();
         })
@@ -373,7 +373,7 @@ async fn draft_push_records_revision_activity_without_touching_main() {
                 .add_rule(
                     LabelRule {
                         path: private_path.clone(),
-                        view: scope_domain::views::ViewId::parse("private").unwrap(),
+                        zone: scope_domain::views::ZoneId::parse("private").unwrap(),
                     },
                     &scope_domain::views::Views::builtin(),
                 )
@@ -383,7 +383,7 @@ async fn draft_push_records_revision_activity_without_touching_main() {
                 .rules
                 .push(scope_domain::repo_config::RepoConfigFileRule {
                     path: private_path.as_str().to_string(),
-                    view: ViewId::parse("private").unwrap(),
+                    zone: ZoneId::parse("private").unwrap(),
                 });
             repo.bump_content_version();
         })

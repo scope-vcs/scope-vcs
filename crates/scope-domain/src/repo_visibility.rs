@@ -4,13 +4,13 @@ use super::{
         RepoConfig, RepoConfigFileRule, has_differently_spelled_ancestor, pattern_base_path,
     },
     repo_control::is_repo_control_pattern,
-    views::ViewId,
+    views::ZoneId,
 };
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReviewLabel {
-    View(ViewId),
+    Zone(ZoneId),
     Mixed,
 }
 
@@ -57,7 +57,7 @@ pub fn toggle_visibility_target(
     let before_default = config.files.default.clone();
     match target.kind {
         VisibilityNodeKind::Root => {
-            config.files.default = next_view(config, &config.files.default.clone());
+            config.files.default = next_zone(config, &config.files.default.clone());
         }
         VisibilityNodeKind::Directory => {
             let next = next_directory_visibility(config, &target);
@@ -76,7 +76,7 @@ pub fn toggle_visibility_target(
             }
             let current = effective_config_label_for_path(config, target.path);
             remove_same_base_folder_rule(config, target.path);
-            upsert_visibility_rule(config, target.path.to_string(), next_view(config, &current));
+            upsert_visibility_rule(config, target.path.to_string(), next_zone(config, &current));
         }
     }
     canonicalize_visibility_rules(config);
@@ -86,7 +86,7 @@ pub fn toggle_visibility_target(
         message: format!(
             "{} set to {}",
             target.name,
-            visibility_label(target_visibility(config, &target), config)
+            visibility_label(target_visibility(config, &target))
         ),
     }
 }
@@ -120,8 +120,8 @@ pub fn target_visibility(config: &RepoConfig, target: &VisibilityTarget<'_>) -> 
 pub fn rule_label(config: &RepoConfig, target: &VisibilityTarget<'_>) -> String {
     if target.reserved {
         return match (target.kind, target_visibility(config, target)) {
-            (VisibilityNodeKind::File, ReviewLabel::View(view)) => {
-                format!("forced {}", config_visibility_label(&view))
+            (VisibilityNodeKind::File, ReviewLabel::Zone(zone)) => {
+                format!("forced {}", config_visibility_label(&zone))
             }
             (VisibilityNodeKind::File, ReviewLabel::Mixed)
             | (VisibilityNodeKind::Root | VisibilityNodeKind::Directory, _) => {
@@ -149,20 +149,15 @@ pub fn rule_label(config: &RepoConfig, target: &VisibilityTarget<'_>) -> String 
         .unwrap_or_else(|| "inherited default".to_string())
 }
 
-pub fn visibility_label(label: ReviewLabel, config: &RepoConfig) -> String {
+pub fn visibility_label(label: ReviewLabel) -> String {
     match label {
-        ReviewLabel::View(view) => config
-            .views
-            .get(&view)
-            .map(|definition| definition.name.as_str())
-            .unwrap_or(view.as_str())
-            .to_string(),
+        ReviewLabel::Zone(zone) => zone.to_string(),
         ReviewLabel::Mixed => "mixed".to_string(),
     }
 }
 
-pub fn config_visibility_label(view: &ViewId) -> &str {
-    view.as_str()
+pub fn config_visibility_label(zone: &ZoneId) -> &str {
+    zone.as_str()
 }
 
 pub fn canonicalize_visibility_rules(config: &mut RepoConfig) {
@@ -172,13 +167,13 @@ pub fn canonicalize_visibility_rules(config: &mut RepoConfig) {
         if is_repo_control_pattern(&rule.path) {
             continue;
         }
-        rules_by_path.insert(rule.path.clone(), rule.view.clone());
+        rules_by_path.insert(rule.path.clone(), rule.zone.clone());
     }
     config.files.rules = rules_by_path
         .into_iter()
         .map(|(path, visibility)| RepoConfigFileRule {
             path,
-            view: visibility,
+            zone: visibility,
         })
         .collect();
 
@@ -206,8 +201,9 @@ fn rule_is_redundant(config: &RepoConfig, index: usize, rule: &RepoConfigFileRul
     };
     let decides_another_spelling = !config
         .views
+        .zones()
         .iter()
-        .all(|view| config.views.narrows(&view.id, &rule.view))
+        .all(|zone| config.views.narrows_zone(zone, &rule.zone))
         && has_differently_spelled_ancestor(
             &rule.path,
             config
@@ -218,7 +214,7 @@ fn rule_is_redundant(config: &RepoConfig, index: usize, rule: &RepoConfigFileRul
                 .filter_map(|(other, ancestor)| (other != index).then_some(ancestor.path.as_str())),
         );
     let base = pattern_base_path(&rule.path);
-    if decides_another_spelling || without_rule(base) != rule.view {
+    if decides_another_spelling || without_rule(base) != rule.zone {
         return false;
     }
 
@@ -227,18 +223,18 @@ fn rule_is_redundant(config: &RepoConfig, index: usize, rule: &RepoConfigFileRul
     }
 
     let descendant_probe = format!("{base}/__scope_probe__");
-    without_rule(&descendant_probe) == rule.view
+    without_rule(&descendant_probe) == rule.zone
 }
 
-fn upsert_visibility_rule(config: &mut RepoConfig, path: String, visibility: ViewId) {
+fn upsert_visibility_rule(config: &mut RepoConfig, path: String, visibility: ZoneId) {
     config.files.rules.retain(|rule| rule.path != path);
     config.files.rules.push(RepoConfigFileRule {
         path,
-        view: visibility,
+        zone: visibility,
     });
 }
 
-fn effective_visibilities_by_rule_base(config: &RepoConfig) -> BTreeMap<String, ViewId> {
+fn effective_visibilities_by_rule_base(config: &RepoConfig) -> BTreeMap<String, ZoneId> {
     config
         .files
         .rules
@@ -253,7 +249,7 @@ fn effective_visibilities_by_rule_base(config: &RepoConfig) -> BTreeMap<String, 
 
 fn restore_rule_base_visibilities(
     config: &mut RepoConfig,
-    base_visibilities: &BTreeMap<String, ViewId>,
+    base_visibilities: &BTreeMap<String, ZoneId>,
 ) {
     for (base, visibility) in base_visibilities {
         if effective_config_label_for_path(config, base) != *visibility {
@@ -262,7 +258,7 @@ fn restore_rule_base_visibilities(
     }
 }
 
-fn sort_visibility_rules(config: &mut RepoConfig, base_visibilities: &BTreeMap<String, ViewId>) {
+fn sort_visibility_rules(config: &mut RepoConfig, base_visibilities: &BTreeMap<String, ZoneId>) {
     config.files.rules.sort_by(|left, right| {
         pattern_base_path(&left.path)
             .cmp(pattern_base_path(&right.path))
@@ -277,10 +273,10 @@ fn sort_visibility_rules(config: &mut RepoConfig, base_visibilities: &BTreeMap<S
 
 fn semantic_sort_rank(
     rule: &RepoConfigFileRule,
-    base_visibilities: &BTreeMap<String, ViewId>,
+    base_visibilities: &BTreeMap<String, ZoneId>,
 ) -> u8 {
     let base = pattern_base_path(&rule.path);
-    if base_visibilities.get(base).cloned() == Some(rule.view.clone()) {
+    if base_visibilities.get(base).cloned() == Some(rule.zone.clone()) {
         1
     } else {
         0
@@ -291,14 +287,14 @@ fn rule_sort_rank(path: &str) -> u8 {
     if path.ends_with("/**") { 0 } else { 1 }
 }
 
-fn replace_visibility_rules_in_subtree(config: &mut RepoConfig, folder_path: &str, next: ViewId) {
+fn replace_visibility_rules_in_subtree(config: &mut RepoConfig, folder_path: &str, next: ZoneId) {
     let views = &config.views;
     config.files.rules.retain(|rule| {
         if !pattern_is_inside_subtree(&rule.path, folder_path) {
             return true;
         }
 
-        rule.view != next && views.narrows(&rule.view, &next)
+        rule.zone != next && views.narrows_zone(&rule.zone, &next)
     });
 }
 
@@ -311,8 +307,8 @@ fn remove_same_base_folder_rule(config: &mut RepoConfig, file_path: &str) {
 }
 
 fn aggregate_visibility(
-    visibilities: impl Iterator<Item = ViewId>,
-    fallback: ViewId,
+    visibilities: impl Iterator<Item = ZoneId>,
+    fallback: ZoneId,
 ) -> ReviewLabel {
     let mut selected: Option<ReviewLabel> = None;
     for visibility in visibilities {
@@ -329,35 +325,31 @@ fn aggregate_visibility(
     selected.unwrap_or_else(|| config_visibility_to_review(fallback))
 }
 
-fn effective_config_label_for_path(config: &RepoConfig, path: &str) -> ViewId {
+fn effective_config_label_for_path(config: &RepoConfig, path: &str) -> ZoneId {
     let Ok(scope_path) = ScopePath::parse(path) else {
         return config.files.default.clone();
     };
     config.label_for_path(&scope_path)
 }
 
-fn next_directory_visibility(config: &RepoConfig, target: &VisibilityTarget<'_>) -> ViewId {
+fn next_directory_visibility(config: &RepoConfig, target: &VisibilityTarget<'_>) -> ZoneId {
     match target_visibility(config, target) {
-        ReviewLabel::View(view) => next_view(config, &view),
-        ReviewLabel::Mixed => next_view(
+        ReviewLabel::Zone(zone) => next_zone(config, &zone),
+        ReviewLabel::Mixed => next_zone(
             config,
             &effective_config_label_for_path(config, target.path),
         ),
     }
 }
 
-fn next_view(config: &RepoConfig, current: &ViewId) -> ViewId {
-    let ids = config
-        .views
-        .iter()
-        .map(|definition| &definition.id)
-        .collect::<Vec<_>>();
-    let index = ids.iter().position(|id| *id == current).unwrap_or(0);
-    ids[(index + 1) % ids.len()].clone()
+fn next_zone(config: &RepoConfig, current: &ZoneId) -> ZoneId {
+    let zones = config.views.zones();
+    let index = zones.iter().position(|zone| zone == current).unwrap_or(0);
+    zones[(index + 1) % zones.len()].clone()
 }
 
-fn config_visibility_to_review(view: ViewId) -> ReviewLabel {
-    ReviewLabel::View(view)
+fn config_visibility_to_review(zone: ZoneId) -> ReviewLabel {
+    ReviewLabel::Zone(zone)
 }
 
 fn matching_visibility_rule<'a>(

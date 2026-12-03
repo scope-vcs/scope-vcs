@@ -2,12 +2,12 @@ use super::{LogicalCommit, SourceGraph};
 use crate::{
     content::SourceBlob,
     policy::ScopePath,
-    views::{ViewId, Views},
+    views::{ViewId, Views, ZoneId},
     visibility_changes::VisibilityChangeSet,
 };
 use std::collections::{BTreeMap, HashMap};
 
-pub type LabelledFiles = BTreeMap<ScopePath, (SourceBlob, ViewId)>;
+pub type LabelledFiles = BTreeMap<ScopePath, (SourceBlob, ZoneId)>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LabelledTree(LabelledFiles);
@@ -38,7 +38,7 @@ impl LabelledTree {
             .collect()
     }
 
-    pub(super) fn apply_commit(&mut self, commit: &LogicalCommit) {
+    pub(crate) fn apply_commit(&mut self, commit: &LogicalCommit) {
         for change in &commit.changes {
             match &change.new_content {
                 Some(blob) => self
@@ -49,7 +49,7 @@ impl LabelledTree {
         }
     }
 
-    pub(super) fn relabel(&mut self, set: &VisibilityChangeSet) {
+    pub(crate) fn relabel(&mut self, set: &VisibilityChangeSet) {
         for change in &set.changes {
             if let Some((_, label)) = self.0.get_mut(&change.path) {
                 *label = change.new_label.clone();

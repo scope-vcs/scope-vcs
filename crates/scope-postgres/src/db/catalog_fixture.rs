@@ -13,7 +13,7 @@ use scope_domain::{
         Request, RequestDiscussion, RequestDiscussionReadState, RequestDiscussionReply,
         RequestEvent, RequestLink, RequestRevision,
     },
-    views::ViewId,
+    views::ZoneId,
 };
 use std::collections::BTreeMap;
 
@@ -45,12 +45,12 @@ impl CatalogFixture {
         &mut self,
         owner: &UserAccount,
         name: &str,
-        default_view: ViewId,
+        default_zone: ZoneId,
     ) -> Result<&Repository, CatalogError> {
         let repository = Repository::new(
             owner,
             name,
-            default_view,
+            default_zone,
             format!(
                 "repoi_fixture_{}",
                 scope_domain::repository::repo_id(&owner.handle, name)

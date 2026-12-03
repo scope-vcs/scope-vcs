@@ -17,11 +17,11 @@ import type {
 
 test('request labels name the request view from the repository views', () => {
   const request = (view: string) => ({ view }) as RequestListItemResponse
-  const views = repoViews([
-    { id: 'public', name: 'Public', includes: [], readers: 'anyone' },
-    { id: 'private', name: 'Private', includes: 'all', readers: 'assigned' },
-    { id: 'agent', name: 'Agent', includes: ['public'], readers: 'assigned' },
-  ])
+  const views = repoViews({ zones: ['public', 'private', 'agent'], views: [
+    { id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' },
+    { id: 'private', name: 'Private', zones: 'all', readers: 'assigned' },
+    { id: 'agent', name: 'Agent', zones: ['agent', 'public'], readers: 'assigned' },
+  ] })
   assert.equal(requestViewLabel(request('private'), views), 'Private request')
   assert.equal(requestViewLabel(request('agent'), views), 'Agent request')
 })

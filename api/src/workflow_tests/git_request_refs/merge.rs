@@ -411,7 +411,7 @@ async fn public_merge_rejects_path_made_private_after_request_push() {
                 .rules
                 .push(scope_domain::repo_config::RepoConfigFileRule {
                     path: private_path.as_str().to_string(),
-                    view: ViewId::parse("private").unwrap(),
+                    zone: ZoneId::parse("private").unwrap(),
                 });
             repo.bump_content_version();
         })

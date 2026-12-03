@@ -2,7 +2,6 @@ use super::request_discussions::{
     CONTRIBUTOR_ID as DEV_SEED_CONTRIBUTOR_ID, MAINTAINER_ID as DEV_SEED_MAINTAINER_ID,
 };
 use super::*;
-use scope_domain::views::ViewId;
 use scope_storage::{
     EncryptedObjectStore, EncryptionKey, GitSegmentStore, GitSegmentStoreConfig, MemoryBackend,
     source_blob_bytes,
@@ -69,7 +68,7 @@ async fn seed_catalog_preserves_request_revision_and_merge_invariants() {
                 &ScopePath::parse("/internal/example.ts").unwrap(),
                 repository.repo_config.views()
             ),
-            ViewId::parse("private").unwrap()
+            scope_domain::views::ZoneId::parse("private").unwrap()
         );
         assert_eq!(
             repository.graph.commits[0].changes.len(),

@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::AWAITING_FIRST_PUSH_GIT_ERROR;
+use scope_domain::views::ZoneId;
 
 const READY_PUSH_TOKEN: &str = "scope_git_test";
 const MEMBER_SUBJECT: &str = "user_member";
@@ -35,8 +36,8 @@ enum ReceiveOutcome {
 
 async fn private_only_repo(state: &AppState) {
     let mut repo = test_repo(&test_owner_id());
-    repo.repo_config = repo_config(ViewId::parse("private").unwrap());
-    repo.policy = Policy::new(ViewId::parse("private").unwrap());
+    repo.repo_config = repo_config(ZoneId::parse("private").unwrap());
+    repo.policy = Policy::new(ZoneId::parse("private").unwrap());
     repo.graph.commits.push(LogicalCommit {
         occurred_at_unix: None,
         id: "rv1".to_string(),
@@ -46,7 +47,7 @@ async fn private_only_repo(state: &AppState) {
         author_id: repo.record.owner_user_id.clone(),
         message: "initial".to_string(),
         changes: vec![FileChange {
-            label: ViewId::parse("private").unwrap(),
+            label: ZoneId::parse("private").unwrap(),
             path: ScopePath::parse("/secret.txt").unwrap(),
             old_content: None,
             new_content: Some(source_blob(state, "secret")),

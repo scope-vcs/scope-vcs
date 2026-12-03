@@ -18,7 +18,7 @@ export function RepositoryViewsSection({ views }: { views: RepoViews }) {
               <span className="font-mono text-xs text-muted-foreground">{view.id}</span>
             </span>
             <span className="shrink-0 text-xs text-muted-foreground">
-              {includesText(views, view)} · {readersText(view)}
+              {zonesText(views, view)} · {readersText(view)}
             </span>
           </li>
         ))}
@@ -31,7 +31,7 @@ export function ViewsSection({ children }: { children: ReactNode }) {
   return (
     <SectionRows>
       <SectionRow
-        description="Every file carries one view label. A view shows its own files and the files of the views it includes."
+        description="Every file carries one visibility label. A view shows the files whose labels it lists."
         icon={<Layers className="size-4" />}
         id="views"
         title="Views"
@@ -46,10 +46,10 @@ export function ViewsSection({ children }: { children: ReactNode }) {
   )
 }
 
-function includesText(views: RepoViews, view: ViewDefinition) {
-  const included = views.includedNames(view.id)
-  if (included === 'all') return 'Includes every view'
-  return included.length > 0 ? `Includes ${included.join(', ')}` : 'Its own files only'
+function zonesText(views: RepoViews, view: ViewDefinition) {
+  const shown = views.zonesOf(view.id)
+  if (shown === 'all') return 'Shows every file'
+  return shown.length > 0 ? `Shows ${shown.map(views.zoneName).join(', ')} files` : 'Shows no files'
 }
 
 function readersText(view: ViewDefinition) {

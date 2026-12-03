@@ -137,7 +137,7 @@ fn readable_requests<'a>(
     if access.is_maintainer() {
         visible.extend(
             views
-                .readable_by(access.view.as_ref())
+                .readable_views(access.view.as_ref())
                 .into_iter()
                 .filter(|view| Some(*view) != anyone)
                 .map(|view| RequestListPredicate::View(view.clone())),
@@ -200,7 +200,7 @@ pub fn request_change_visible(
             && viewer
                 .access
                 .reader_view()
-                .is_some_and(|reader| views.may_read(reader, subject.view))
+                .is_some_and(|reader| views.may_read_view(reader, subject.view))
     }
 }
 

@@ -33,15 +33,15 @@ test('dependency insight inputs validate profiles, moves, and request identifier
     assert.throws(() => parsers.parseRepoDependencyReachabilityInput({ ...repo, profile }), /profile/)
   }
   assert.deepEqual(
-    parsers.parseRepoDependencyWhatIfInput({ ...repo, moves: [{ extra: true, path: 'src/a.ts', target_view: 'internal' }] }),
-    { ...repo, moves: [{ path: 'src/a.ts', target_view: 'internal' }] },
+    parsers.parseRepoDependencyWhatIfInput({ ...repo, moves: [{ extra: true, path: 'src/a.ts', target_zone: 'internal' }] }),
+    { ...repo, moves: [{ path: 'src/a.ts', target_zone: 'internal' }] },
   )
-  const move = { path: 'src/a.ts', target_view: 'internal' }
+  const move = { path: 'src/a.ts', target_zone: 'internal' }
   for (const moves of [undefined, [], 'src/a.ts', Array.from({ length: 33 }, () => move)]) {
     assert.throws(() => parsers.parseRepoDependencyWhatIfInput({ ...repo, moves }), /moves/)
   }
-  assert.throws(() => parsers.parseRepoDependencyWhatIfInput({ ...repo, moves: [{ path: '', target_view: 'internal' }] }))
-  assert.throws(() => parsers.parseRepoDependencyWhatIfInput({ ...repo, moves: [{ path: 'a', target_view: 'Not A View' }] }))
+  assert.throws(() => parsers.parseRepoDependencyWhatIfInput({ ...repo, moves: [{ path: '', target_zone: 'internal' }] }))
+  assert.throws(() => parsers.parseRepoDependencyWhatIfInput({ ...repo, moves: [{ path: 'a', target_zone: 'Not A Zone' }] }))
   assert.deepEqual(parsers.parseRepoRequestDependencyDiffInput({ ...request, extra: 1 }), request)
 })
 

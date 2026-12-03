@@ -79,7 +79,7 @@ mod tests {
                 email_verified: true,
             },
             "repo",
-            ViewId::public(),
+            crate::views::ZoneId::public(),
             "repoi_test",
         )
         .unwrap()

@@ -142,7 +142,7 @@ async fn pushed_line_counts_reach_every_request_read_and_exclude_unreadable_file
                         .add_rule(
                             LabelRule {
                                 path: ScopePath::parse(private).unwrap(),
-                                view: scope_domain::views::ViewId::parse("private").unwrap(),
+                                zone: scope_domain::views::ZoneId::parse("private").unwrap(),
                             },
                             &scope_domain::views::Views::builtin(),
                         )

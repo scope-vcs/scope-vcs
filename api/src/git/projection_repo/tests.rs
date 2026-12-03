@@ -1,7 +1,7 @@
 use super::*;
 use super::{build::git_object_field, index::ProjectionIndex};
 use crate::runtime_budgets::RuntimeBudgets;
-use scope_domain::views::ViewId;
+use scope_domain::views::{ViewId, ZoneId};
 use scope_domain::{
     content::SourceBlob,
     content_ref::ContentRef,
@@ -518,7 +518,7 @@ fn projected_change(path: &str, content: &str) -> ProjectedChange {
             git_file_mode: "100644".to_string(),
             size_bytes: content.len() as u64,
         }),
-        label: ViewId::parse("public").unwrap(),
+        label: ZoneId::parse("public").unwrap(),
     }
 }
 
@@ -547,13 +547,13 @@ fn projection_cache_key_uses_labels_and_logical_history() {
         projection_cache_keys(
             &test_incarnation(),
             &first,
-            &[ViewId::parse("public").unwrap()]
+            &[ZoneId::parse("public").unwrap()]
         )
         .unwrap(),
         projection_cache_keys(
             &test_incarnation(),
             &second,
-            &[ViewId::parse("public").unwrap()]
+            &[ZoneId::parse("public").unwrap()]
         )
         .unwrap()
     );
@@ -889,7 +889,7 @@ fn incremental_index_handles_deletes_modes_and_directory_replacement() {
             ProjectedChange {
                 path: ScopePath::parse("/path").unwrap(),
                 new_content: None,
-                label: ViewId::parse("public").unwrap(),
+                label: ZoneId::parse("public").unwrap(),
             },
             projected_change("/path/child", "child"),
         ],
@@ -897,7 +897,7 @@ fn incremental_index_handles_deletes_modes_and_directory_replacement() {
             ProjectedChange {
                 path: ScopePath::parse("/path/child").unwrap(),
                 new_content: None,
-                label: ViewId::parse("public").unwrap(),
+                label: ZoneId::parse("public").unwrap(),
             },
             projected_change("/path", "replacement"),
         ],
@@ -942,6 +942,6 @@ fn test_incarnation() -> RepositoryIncarnation {
     RepositoryIncarnation::new("repo", "repoi_projection").unwrap()
 }
 
-fn labels(projection: &Projection) -> Vec<ViewId> {
+fn labels(projection: &Projection) -> Vec<ZoneId> {
     view_labels(&Views::builtin(), &projection.view_key)
 }

@@ -39,7 +39,7 @@ impl RequestContext {
         target: ScopeRemote,
         repo: RepoSummaryResponse,
     ) -> anyhow::Result<Self> {
-        let views = repository_views(&repo.views)?;
+        let views = repository_views(&repo)?;
         Ok(Self {
             checkout,
             target,

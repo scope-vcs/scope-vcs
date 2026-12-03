@@ -318,7 +318,7 @@ pub fn revoke_cli_session(api: ApiSession<'_>) -> anyhow::Result<()> {
 pub fn create_repo(api: ApiSession<'_>, name: String) -> anyhow::Result<CreateRepoResponse> {
     let request = CreateRepoRequest {
         name,
-        file_default_view: None,
+        file_default_zone: None,
     };
     execute(
         api.request(reqwest::Method::POST, routes::REPOS)

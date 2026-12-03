@@ -1,8 +1,8 @@
 use crate::{
     error::DomainError,
-    repo_config::RepoConfig,
+    repo_config::{HistoryRewriteAction, RepoConfig},
     repository::Repository,
-    views::{ViewId, ViewIncludes, ViewReaders, Views, ViewsTransition},
+    views::{ViewId, ViewReaders, ViewZones, Views, ViewsTransition, ZoneId},
 };
 use std::collections::BTreeMap;
 
@@ -13,16 +13,15 @@ pub(super) fn views_transition(
 ) -> Result<Option<ViewsTransition>, DomainError> {
     let before = repo.repo_config.views();
     let after = next.views();
-    if visibility_shape(before) == visibility_shape(after) {
+    if (before.zones(), view_shapes(before)) == (after.zones(), view_shapes(after)) {
         return Ok(None);
     }
-    after.validate_acyclic()?;
     for removed in before
         .iter()
         .map(|definition| &definition.id)
         .filter(|id| after.get(id).is_none())
     {
-        ensure_view_removable(repo, next, before, removed, open_requests_by_view)?;
+        ensure_view_removable(repo, before, removed, open_requests_by_view)?;
     }
     if before.full() != after.full() {
         return Err(DomainError::conflict(format!(
@@ -30,27 +29,28 @@ pub(super) fn views_transition(
             before.display_name(before.full())
         )));
     }
+    for removed in before.zones().iter().filter(|zone| !after.has_zone(zone)) {
+        ensure_zone_removable(repo, next, before, removed)?;
+    }
     Ok(Some(ViewsTransition {
         before: before.clone(),
         after: after.clone(),
     }))
 }
 
-fn visibility_shape(views: &Views) -> BTreeMap<&ViewId, (&ViewIncludes, &ViewReaders)> {
+fn view_shapes(views: &Views) -> BTreeMap<&ViewId, (&ViewZones, &ViewReaders)> {
     views
         .iter()
-        .map(|definition| (&definition.id, (&definition.includes, &definition.readers)))
+        .map(|definition| (&definition.id, (&definition.zones, &definition.readers)))
         .collect()
 }
 
 fn ensure_view_removable(
     repo: &Repository,
-    next: &RepoConfig,
     before: &Views,
     removed: &ViewId,
     open_requests_by_view: &BTreeMap<ViewId, usize>,
 ) -> Result<(), DomainError> {
-    let name = before.display_name(removed);
     let refusal = if removed == before.full() {
         Some("it is the full view")
     } else if repo
@@ -65,22 +65,45 @@ fn ensure_view_removable(
         .is_some_and(|count| *count > 0)
     {
         Some("requests are still open in it")
-    } else if repo
-        .live_files
-        .keys()
-        .any(|path| &repo.policy.label(path, before) == removed)
-    {
-        Some("files are still labelled with it")
-    } else if next.files.rules.iter().any(|rule| &rule.view == removed) {
-        Some("a file rule still names it")
-    } else if &next.files.default == removed {
-        Some("it is still the default label for new files")
     } else {
         None
     };
     match refusal {
         Some(reason) => Err(DomainError::conflict(format!(
-            "view {name} cannot be removed because {reason}"
+            "view {} cannot be removed because {reason}",
+            before.display_name(removed)
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn ensure_zone_removable(
+    repo: &Repository,
+    next: &RepoConfig,
+    before: &Views,
+    removed: &ZoneId,
+) -> Result<(), DomainError> {
+    let refusal = if repo
+        .live_files
+        .keys()
+        .any(|path| &repo.policy.label(path, before) == removed)
+    {
+        Some("files are still labelled with it")
+    } else if next.files.rules.iter().any(|rule| &rule.zone == removed) {
+        Some("a file rule still names it")
+    } else if &next.files.default == removed {
+        Some("it is still the default zone for new files")
+    } else if next.history.rewrites.iter().any(|rewrite| {
+        let HistoryRewriteAction::RedactHistory { to } = &rewrite.action;
+        to == removed
+    }) {
+        Some("a history rewrite still targets it")
+    } else {
+        None
+    };
+    match refusal {
+        Some(reason) => Err(DomainError::conflict(format!(
+            "zone {removed} cannot be removed because {reason}"
         ))),
         None => Ok(()),
     }

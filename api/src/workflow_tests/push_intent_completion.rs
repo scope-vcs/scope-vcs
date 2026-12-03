@@ -1,6 +1,6 @@
 use super::*;
 use scope_domain::repo_config::RepoConfigFileRule;
-use scope_domain::views::ViewId;
+use scope_domain::views::ZoneId;
 
 async fn stored_config(state: &AppState) -> RepoConfig {
     find_repo(state, TEST_REPO_OWNER, TEST_REPO_NAME)
@@ -10,10 +10,10 @@ async fn stored_config(state: &AppState) -> RepoConfig {
 }
 
 fn readme_private_config() -> RepoConfig {
-    let mut config = repo_config(ViewId::parse("public").unwrap());
+    let mut config = repo_config(ZoneId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
         path: "/README.md".into(),
-        view: ViewId::parse("private").unwrap(),
+        zone: ZoneId::parse("private").unwrap(),
     });
     config
 }
@@ -30,7 +30,7 @@ pub(super) async fn published_git_fixture(label: &str) -> (AppState, TempGitRepo
     apply_first_push_from_staging_repo(
         &state,
         &bare,
-        repo_config(ViewId::parse("public").unwrap()),
+        repo_config(ZoneId::parse("public").unwrap()),
     )
     .await;
     (state, source, head)
@@ -44,8 +44,8 @@ async fn create_push_intent_rejects_stale_local_config_base_hash() {
         .metadata
         .repositories()
         .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.policy = Policy::new(ViewId::parse("private").unwrap());
-            repo.repo_config = repo_config(ViewId::parse("private").unwrap());
+            repo.policy = Policy::new(ZoneId::parse("private").unwrap());
+            repo.repo_config = repo_config(ZoneId::parse("private").unwrap());
             repo.bump_content_version();
         })
         .await
@@ -58,7 +58,7 @@ async fn create_push_intent_rejects_stale_local_config_base_hash() {
         Some(&bearer_header_for(&test_owner_id(), TEST_OWNER_EMAIL)),
         Some(&push_intent_request_json_with_base(
             TEST_PUSH_HEAD_OID,
-            repo_config_fingerprint(&repo_config(ViewId::parse("public").unwrap())).unwrap(),
+            repo_config_fingerprint(&repo_config(ZoneId::parse("public").unwrap())).unwrap(),
             readme_private_config(),
         )),
     )
@@ -72,7 +72,7 @@ async fn create_push_intent_rejects_stale_local_config_base_hash() {
 
     assert_eq!(
         stored_config(&state).await,
-        repo_config(ViewId::parse("private").unwrap())
+        repo_config(ZoneId::parse("private").unwrap())
     );
 }
 
@@ -80,11 +80,11 @@ async fn create_push_intent_rejects_stale_local_config_base_hash() {
 async fn create_push_intent_rejects_oversized_config_for_git_header_transport() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let mut oversized_config = repo_config(ViewId::parse("public").unwrap());
+    let mut oversized_config = repo_config(ZoneId::parse("public").unwrap());
     oversized_config.files.rules = (0..300)
         .map(|index| RepoConfigFileRule {
             path: format!("/private/path-{index}.txt"),
-            view: ViewId::parse("private").unwrap(),
+            zone: ZoneId::parse("private").unwrap(),
         })
         .collect::<Vec<_>>();
 
@@ -164,7 +164,7 @@ async fn incremental_git_pack_layout_restores_after_cache_loss() {
         TEST_REPO_NAME,
         &bare,
         &test_owner_id(),
-        repo_config(ViewId::parse("public").unwrap()),
+        repo_config(ZoneId::parse("public").unwrap()),
         ReviewedUpdateMode::ReadyPush,
     )
     .await
@@ -215,7 +215,7 @@ async fn content_push_rejects_stale_reviewed_config() {
         TEST_REPO_NAME,
         &stale_bare,
         &test_owner_id(),
-        repo_config(ViewId::parse("public").unwrap()),
+        repo_config(ZoneId::parse("public").unwrap()),
         ReviewedUpdateMode::ReadyPush,
     )
     .await
@@ -278,7 +278,7 @@ async fn reviewed_push_cannot_cross_repository_recreation() {
         TEST_REPO_NAME,
         &bare,
         &test_owner_id(),
-        repo_config(ViewId::parse("public").unwrap()),
+        repo_config(ZoneId::parse("public").unwrap()),
         ReviewedUpdateMode::ReadyPush,
     )
     .await

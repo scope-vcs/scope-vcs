@@ -1,8 +1,8 @@
 use crate::error::ApiError;
-use scope_api_contract::ViewId;
 pub(crate) use scope_api_contract::{
     ProjectionPreviewCommitVisibilityResponse, ProjectionPreviewSummaryResponse,
 };
+use scope_api_contract::{ViewId, ZoneId};
 use scope_domain::{
     policy::ScopePath,
     projection_views::{
@@ -36,7 +36,7 @@ pub(crate) struct ProjectionPreviewResponse {
 pub(crate) struct ProjectionPreviewFileResponse {
     pub(crate) path: String,
     pub(crate) oid: String,
-    pub(crate) label: ViewId,
+    pub(crate) label: ZoneId,
 }
 
 #[derive(Debug, Serialize)]
@@ -57,7 +57,7 @@ pub(crate) struct RepoFileResponse {
     pub(crate) path: String,
     pub(crate) oid: String,
     pub(crate) tracked: bool,
-    pub(crate) label: ViewId,
+    pub(crate) label: ZoneId,
 }
 
 #[derive(Debug, Serialize)]
@@ -73,7 +73,7 @@ pub(crate) struct RepoLanguageResponse {
 pub(crate) struct RepoFileContentResponse {
     pub(crate) path: String,
     pub(crate) oid: String,
-    pub(crate) label: ViewId,
+    pub(crate) label: ZoneId,
     pub(crate) size_bytes: u64,
     pub(crate) content: super::ReviewFileContentResponse,
 }

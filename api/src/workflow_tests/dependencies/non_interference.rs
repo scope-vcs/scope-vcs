@@ -2,7 +2,7 @@ use super::*;
 use crate::dependency_analysis::{analyze_claim_for_tests, project_views_for_tests};
 use scope_domain::{
     dependency_analysis::DependencyCheckStatus,
-    views::{ViewDefinition, ViewIncludes, ViewReaders, Views},
+    views::{ViewDefinition, ViewReaders, ViewZones, Views},
 };
 use scope_postgres::db::{DependencyAnalysisClaim, ViewProjectionWriteInput};
 
@@ -42,21 +42,28 @@ pub(super) fn view(id: &str) -> ViewId {
     ViewId::parse(id).unwrap()
 }
 
+pub(super) fn zone(id: &str) -> ZoneId {
+    ZoneId::parse(id).unwrap()
+}
+
 pub(super) fn projection_config() -> scope_domain::repo_config::RepoConfig {
-    let mut config = repo_config(view("private"));
-    let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
+    let mut config = repo_config(zone("private"));
+    let builtin = Views::builtin();
+    let mut zones = builtin.zones().to_vec();
+    zones.push(zone("partner-sdk"));
+    let mut definitions = builtin.iter().cloned().collect::<Vec<_>>();
     definitions.push(ViewDefinition {
         id: view("partners"),
         name: "Partners".to_string(),
-        includes: ViewIncludes::Some([view("public")].into_iter().collect()),
+        zones: ViewZones::Some([zone("public"), zone("partner-sdk")].into()),
         readers: ViewReaders::Assigned,
     });
-    config.views = Views::new(definitions).unwrap();
-    config.files.rules = [("/public/**", "public"), ("/partners/**", "partners")]
+    config.views = Views::new(zones, definitions).unwrap();
+    config.files.rules = [("/public/**", "public"), ("/partners/**", "partner-sdk")]
         .into_iter()
-        .map(|(path, label)| RepoConfigFileRule {
+        .map(|(path, file_zone)| RepoConfigFileRule {
             path: path.to_string(),
-            view: view(label),
+            zone: zone(file_zone),
         })
         .collect();
     config

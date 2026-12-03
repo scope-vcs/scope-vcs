@@ -4,6 +4,7 @@ import type {
   RepositoryViewClosureCellResponse,
   RepositoryViewClosureMatrixResponse,
 } from '../../api/types.generated'
+import { repoViews } from '../../api/repo-views'
 import {
   closurePresentation,
   filterCoverageGaps,
@@ -66,6 +67,16 @@ const detail: Detail = {
   ],
 }
 
+const views = repoViews({
+  views: [
+    { id: 'public', name: 'Public', readers: 'anyone', zones: ['public'] },
+    { id: 'partners', name: 'Partners', readers: 'assigned', zones: ['public', 'partners'] },
+    { id: 'contractors', name: 'Contractors', readers: 'assigned', zones: ['public'] },
+    { id: 'internal', name: 'Internal', readers: 'assigned', zones: 'all' },
+  ],
+  zones: ['public', 'partners', 'internal'],
+})
+
 function present(
   response: Partial<RepositoryViewClosureMatrixResponse> | null,
   { refreshError = null, refreshing = false }: { refreshError?: string | null; refreshing?: boolean } = {},
@@ -74,6 +85,7 @@ function present(
     refreshError,
     refreshing,
     response: response && { error: null, matrix: detail, status: 'Ready', ...response },
+    views,
   })
 }
 
@@ -103,36 +115,36 @@ test('orders views broken-first including inherited crossings and computes direc
   assert.ok(pub)
   assert.equal(pub.selfEdgeCount, 4)
   assert.deepEqual(pub.dependsOn, [
-    { broken: true, edgeCount: 3, tone: 'anyone', viewId: 'internal', viewName: 'Internal' },
+    { broken: true, edgeCount: 3, tone: 'anyone', zoneId: 'internal', zoneName: 'Internal' },
   ])
   assert.deepEqual(pub.usedBy, [
-    { broken: false, edgeCount: 5, tone: 'safe', viewId: 'internal', viewName: 'Internal' },
-    { broken: false, edgeCount: 2, tone: 'safe', viewId: 'partners', viewName: 'Partners' },
+    { broken: false, edgeCount: 5, tone: 'safe', zoneId: 'internal', zoneName: 'Internal' },
+    { broken: false, edgeCount: 2, tone: 'safe', zoneId: 'partners', zoneName: 'Partners' },
   ])
   assert.equal(pub.brokenGroups[0]?.hiddenSampleCount, 2)
 
   const partners = summary.views[1]
   assert.ok(partners)
   assert.deepEqual(
-    partners.brokenGroups.map((group) => [group.sourceViewId, group.targetViewId, group.inherited, group.edgeCount]),
+    partners.brokenGroups.map((group) => [group.sourceZoneId, group.targetZoneId, group.inherited, group.edgeCount]),
     [
       ['partners', 'internal', false, 1],
       ['public', 'internal', true, 3],
     ],
   )
   assert.deepEqual(partners.dependsOn, [
-    { broken: true, edgeCount: 4, tone: 'assigned', viewId: 'internal', viewName: 'Internal' },
-    { broken: false, edgeCount: 2, tone: 'safe', viewId: 'public', viewName: 'Public' },
+    { broken: true, edgeCount: 4, tone: 'assigned', zoneId: 'internal', zoneName: 'Internal' },
+    { broken: false, edgeCount: 2, tone: 'safe', zoneId: 'public', zoneName: 'Public' },
   ])
 
   const contractors = summary.views[2]
   assert.ok(contractors)
   assert.deepEqual(
-    contractors.brokenGroups.map((group) => [group.sourceViewId, group.targetViewId, group.inherited, group.edgeCount]),
+    contractors.brokenGroups.map((group) => [group.sourceZoneId, group.targetZoneId, group.inherited, group.edgeCount]),
     [['public', 'internal', true, 3]],
   )
   assert.deepEqual(contractors.dependsOn, [
-    { broken: true, edgeCount: 3, tone: 'assigned', viewId: 'internal', viewName: 'Internal' },
+    { broken: true, edgeCount: 3, tone: 'assigned', zoneId: 'internal', zoneName: 'Internal' },
   ])
   assert.deepEqual(summary.brokenTargetPaths, ['internal/secret.ts'])
   assert.deepEqual(summary.candidatePaths, ['internal/secret.ts', 'partners/app.ts', 'public/app.ts'])
@@ -214,6 +226,52 @@ test('renders domain-computed inherited safe flows on views that include both si
   assert.ok(contractors)
   assert.equal(contractors.brokenCount, 0)
   assert.deepEqual(contractors.dependsOn, [
-    { broken: false, edgeCount: 2, tone: 'safe', viewId: 'partners', viewName: 'Partners' },
+    { broken: false, edgeCount: 2, tone: 'safe', zoneId: 'partners', zoneName: 'Partners' },
   ])
+})
+
+test('aggregates incoming and self flows from configured zone membership when view ids differ from zone ids', () => {
+  const decoupledViews = repoViews({
+    views: [
+      { id: 'frontend-agent', name: 'Frontend agent', readers: 'assigned', zones: ['shared'] },
+      { id: 'backend-agent', name: 'Backend agent', readers: 'assigned', zones: ['backend'] },
+      { id: 'maintainers', name: 'Maintainers', readers: 'assigned', zones: 'all' },
+    ],
+    zones: ['shared', 'backend', 'secret'],
+  })
+  const presentation = closurePresentation({
+    refreshError: null,
+    refreshing: false,
+    response: {
+      error: null,
+      matrix: {
+        ...detail,
+        cells: [
+          cell('shared', 'shared', 4),
+          cell('backend', 'shared', 2, 'Assigned', ['backend-agent']),
+          cell('shared', 'secret', 1, 'Assigned', ['frontend-agent']),
+        ],
+        total_confirmed_edges: 7,
+        total_crossings: 3,
+        views: [
+          { anyone: false, broken_edge_count: 1, file_count: 5, id: 'frontend-agent', name: 'Frontend agent', safe_flows: [] },
+          { anyone: false, broken_edge_count: 2, file_count: 3, id: 'backend-agent', name: 'Backend agent', safe_flows: [] },
+          { anyone: false, broken_edge_count: 0, file_count: 10, id: 'maintainers', name: 'Maintainers', safe_flows: [] },
+        ],
+      },
+      status: 'Ready',
+    },
+    views: decoupledViews,
+  })
+  assert.equal(presentation.kind, 'ready')
+  const frontend = presentation.summary.views.find((view) => view.viewId === 'frontend-agent')
+  assert.ok(frontend)
+  assert.equal(frontend.selfEdgeCount, 4)
+  assert.deepEqual(frontend.usedBy, [
+    { broken: true, edgeCount: 2, tone: 'assigned', zoneId: 'backend', zoneName: 'backend' },
+  ])
+  assert.deepEqual(
+    frontend.brokenGroups.map((group) => [group.sourceZoneId, group.targetZoneId, group.inherited, group.edgeCount]),
+    [['shared', 'secret', false, 1]],
+  )
 })

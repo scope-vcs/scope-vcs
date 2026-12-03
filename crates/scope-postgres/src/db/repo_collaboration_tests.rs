@@ -15,7 +15,7 @@ use scope_domain::{
         collaboration::{RepositoryMember, RepositoryMemberPermissions},
         git::GitHead,
     },
-    views::{ViewDefinition, ViewId, ViewIncludes, ViewReaders, Views},
+    views::{ViewDefinition, ViewId, ViewReaders, ViewZones, Views, ZoneId},
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction, EntityTrait, QueryFilter,
@@ -39,14 +39,14 @@ async fn fixture_with_views(views: Views) -> MetadataStore {
     let owner = user("owner");
     let member = user("member");
     let invitee = user("invitee");
-    let mut repo = fixtures::repository(&owner, "repo", ViewId::parse("public").unwrap());
+    let mut repo = fixtures::repository(&owner, "repo", ZoneId::parse("public").unwrap());
     repo.repo_config.views = views;
     for index in 0..20 {
         repo.graph.commits.push(fixtures::canonical_commit(
             &owner.id,
             index,
             &format!("/file-{index}.txt"),
-            ViewId::parse("public").unwrap(),
+            ZoneId::parse("public").unwrap(),
         ));
     }
     repo.git_head = Some(GitHead::new(format!("{:040x}", 20), 1, 1));
@@ -152,16 +152,18 @@ const NOW: u64 = 200;
 
 #[tokio::test]
 async fn granting_unused_views_publishes_their_heads_before_reads() {
-    let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
+    let builtin = Views::builtin();
+    let mut definitions = builtin.iter().cloned().collect::<Vec<_>>();
     for id in ["docs", "agent"] {
         definitions.push(ViewDefinition {
             id: ViewId::parse(id).unwrap(),
             name: id.into(),
-            includes: ViewIncludes::Some([ViewId::parse("public").unwrap()].into()),
+            zones: ViewZones::Some([ZoneId::parse("public").unwrap()].into()),
             readers: ViewReaders::Assigned,
         });
     }
-    let store = fixture_with_views(Views::new(definitions).unwrap()).await;
+    let store =
+        fixture_with_views(Views::new(builtin.zones().to_vec(), definitions).unwrap()).await;
     let repositories = store.repositories();
     let before = repositories
         .repository_read_access("owner", "repo", Some("owner"))

@@ -32,6 +32,7 @@ const repo: RepoSummaryResponse = {
   owner_handle: 'acme',
   views: [],
   website_url: null,
+  zones: [],
 }
 
 const withHiddenNeighbor: ViewFileDependencyResult = {

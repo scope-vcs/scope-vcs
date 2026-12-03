@@ -4,7 +4,7 @@ use super::{
     policy::{policy_from_config_for_tree, policy_matches_config},
     views::views_transition,
 };
-use crate::views::ViewId;
+use crate::views::{ViewId, ZoneId};
 use crate::{
     content::SourceBlob,
     error::DomainError,
@@ -199,7 +199,9 @@ pub fn apply_reviewed_update_to_repo(
         if baseline_paths.contains(path) {
             continue;
         }
-        if !old_tree.contains_key(path) && update.config.views().narrows(&new_label, &old_label) {
+        if !old_tree.contains_key(path)
+            && update.config.views().narrows_zone(&new_label, &old_label)
+        {
             continue;
         }
         let old_label = history_rewrite
@@ -406,7 +408,7 @@ fn accept_content_update(
                 .filter(|change| change.old_content.is_none() && change.new_content.is_some())
                 .map(|change| LabelRule {
                     path: change.path.clone(),
-                    view: update.config.label_for_path(&change.path),
+                    zone: update.config.label_for_path(&change.path),
                 }),
             update.config.views(),
         )
@@ -511,9 +513,8 @@ fn validate_commit_origin(
             "request merge preserves commits only for a view narrower than the full view",
         ));
     }
-    let labels = views.labels(view);
-    let editable = |path: &ScopePath, label: &ViewId| {
-        labels.contains(label) && !is_request_protected_path(path)
+    let editable = |path: &ScopePath, zone: &ZoneId| {
+        views.reads_zone(view, zone) && !is_request_protected_path(path)
     };
 
     if changes
@@ -606,14 +607,16 @@ fn validate_commit_origin(
 mod authorization_tests {
     use super::*;
     use crate::{
-        error::DomainErrorKind, repository::access::RepositoryActor, requests::fixtures::access,
-        views::ViewId,
+        error::DomainErrorKind,
+        repository::access::RepositoryActor,
+        requests::fixtures::access,
+        views::{ViewId, ZoneId},
     };
 
     #[test]
     fn reviewed_update_authorization_checks_push_mode_and_config_permission() {
-        let private = RepoConfig::with_default_view(ViewId::private());
-        let public = RepoConfig::with_default_view(ViewId::public());
+        let private = RepoConfig::with_default_zone(ZoneId::private());
+        let public = RepoConfig::with_default_zone(ZoneId::public());
         for (actor, view, can_push, push_mode, proposed, expected) in [
             (
                 RepositoryActor::Public,

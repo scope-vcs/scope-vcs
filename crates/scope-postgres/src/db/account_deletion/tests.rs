@@ -7,7 +7,7 @@ use crate::error::PostgresErrorKind;
 use scope_domain::{
     account::{ExternalIdentity, deletion::CLERK_USER_DELETION_TOMBSTONE_SECS},
     repository::collaboration::RepositoryMember,
-    views::ViewId,
+    views::ZoneId,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use serde_json::{Value, json};
@@ -97,7 +97,7 @@ const CONTRIBUTIONS: &str = r#"
 async fn deleting_an_account_keeps_its_work_in_other_repositories() {
     let owner = user("owner", "owner");
     let leaver = user("leaver", "leaver");
-    let mut shared = repository(&owner, "shared", ViewId::parse("private").unwrap());
+    let mut shared = repository(&owner, "shared", ZoneId::parse("private").unwrap());
     shared.collaboration.members = vec![
         member("owner/shared", "leaver"),
         member("owner/shared", "guest"),
@@ -105,7 +105,7 @@ async fn deleting_an_account_keeps_its_work_in_other_repositories() {
     let shared_version = shared.record.change_version;
     let store = store_with_repositories([
         shared,
-        repository(&leaver, "solo", ViewId::parse("private").unwrap()),
+        repository(&leaver, "solo", ZoneId::parse("private").unwrap()),
     ]);
     store.db.execute_unprepared(CONTRIBUTIONS).await.unwrap();
 
@@ -239,9 +239,9 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
     let owner = user("owner", "owner");
     let leaver = user("leaver", "leaver");
     let store = store_with_repositories([
-        repository(&owner, "public", ViewId::parse("public").unwrap()),
-        repository(&owner, "linked", ViewId::parse("private").unwrap()),
-        repository(&leaver, "solo", ViewId::parse("private").unwrap()),
+        repository(&owner, "public", ZoneId::parse("public").unwrap()),
+        repository(&owner, "linked", ZoneId::parse("private").unwrap()),
+        repository(&leaver, "solo", ZoneId::parse("private").unwrap()),
     ]);
     store
         .db
@@ -368,11 +368,11 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
 #[tokio::test]
 async fn owning_a_repository_with_another_member_blocks_deletion() {
     let leaver = user("leaver", "leaver");
-    let mut team = repository(&leaver, "team", ViewId::parse("private").unwrap());
+    let mut team = repository(&leaver, "team", ZoneId::parse("private").unwrap());
     team.collaboration.members = vec![member("leaver/team", "friend")];
     let store = store_with_repositories([
         team,
-        repository(&leaver, "solo", ViewId::parse("private").unwrap()),
+        repository(&leaver, "solo", ZoneId::parse("private").unwrap()),
     ]);
 
     let refused = store.auth().delete_account("leaver", 10).await.unwrap_err();

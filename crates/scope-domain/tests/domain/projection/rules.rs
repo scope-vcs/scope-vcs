@@ -81,7 +81,7 @@ fn public_projection_keeps_historical_rules_changes() {
     let graph = graph(vec![commit(
         "rv1",
         "add rules",
-        added("/.scope/RULES.md", public(), ""),
+        added("/.scope/RULES.md", public_zone(), ""),
     )]);
 
     let projection = project_graph(&graph, &[], &Views::builtin(), &public());
@@ -94,15 +94,18 @@ fn drifted_stored_labels_refuse_fast_content_updates_and_reconcile_on_reviewed_u
     let mut repo = published_repo_with_public_file("initial", "/Secrets/key.txt", "old-secret");
     repo.repo_config.files.rules = vec![scope_domain::repo_config::RepoConfigFileRule {
         path: "/secrets/**".to_string(),
-        view: private(),
+        zone: private_zone(),
     }];
     repo.repo_config.validate().unwrap();
     let secret_path = ScopePath::parse("/Secrets/key.txt").unwrap();
     assert_eq!(
         repo.policy.label(&secret_path, repo.repo_config.views()),
-        public()
+        public_zone()
     );
-    assert_eq!(repo.repo_config.label_for_path(&secret_path), private());
+    assert_eq!(
+        repo.repo_config.label_for_path(&secret_path),
+        private_zone()
+    );
 
     let config = repo.repo_config.clone();
     let state = ContentPushState {
@@ -143,11 +146,11 @@ fn drifted_stored_labels_refuse_fast_content_updates_and_reconcile_on_reviewed_u
         pushed
             .policy
             .label(&secret_path, pushed.repo_config.views()),
-        private()
+        private_zone()
     );
     assert_eq!(
         pushed.graph.commits.last().unwrap().changes[0].label,
-        private()
+        private_zone()
     );
     assert!(
         project_graph(
@@ -175,7 +178,7 @@ fn drifted_stored_labels_refuse_fast_content_updates_and_reconcile_on_reviewed_u
     assert!(changed);
     assert_eq!(
         saved.policy.label(&secret_path, saved.repo_config.views()),
-        private()
+        private_zone()
     );
     assert!(
         project_graph(

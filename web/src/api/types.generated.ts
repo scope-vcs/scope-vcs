@@ -10,6 +10,8 @@ export type ErrorResponse = { code: ErrorCode, message: string, error_reference?
 
 export type ViewId = string;
 
+export type ZoneId = string;
+
 export type RepositoryActor = "Public" | "Member" | "Owner";
 
 export type RepositoryMemberPermissions = { can_push: boolean, can_change_file_visibility: boolean, view: ViewId, };
@@ -26,7 +28,7 @@ export type RepositoryDependencyCrossingSeverity = "Anyone" | "Assigned";
 
 export type RepositoryDependencyGapResponse = { path: string, reason: string, };
 
-export type RepositoryDependencyFindingResponse = { source_path: string, target_path: string, source_label: ViewId, target_label: ViewId, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity, };
+export type RepositoryDependencyFindingResponse = { source_path: string, target_path: string, source_label: ZoneId, target_label: ZoneId, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity, };
 
 export type RepositoryDependencyNodeKind = "File" | "Package" | "External";
 
@@ -48,11 +50,11 @@ export type RepositoryFileDependencyMapResponse = { status: RepositoryDependency
 
 export type RepositoryViewFileDependencyMapResponse = { view: ViewId, status: RepositoryDependencyCheckStatus, file: RepositoryFileDependencyDetailResponse | null, error: string | null, };
 
-export type RepositoryViewSafeFlowResponse = { target_label: ViewId, edge_count: number, };
+export type RepositoryViewSafeFlowResponse = { target_label: ZoneId, edge_count: number, };
 
 export type RepositoryViewClosureColumnResponse = { id: ViewId, name: string, anyone: boolean, file_count: number, broken_edge_count: number, safe_flows: Array<RepositoryViewSafeFlowResponse>, };
 
-export type RepositoryViewClosureCellResponse = { source_label: ViewId, target_label: ViewId, edge_count: number, crossing: boolean, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity | null, sample_edges: Array<RepositoryDependencyFindingResponse>, };
+export type RepositoryViewClosureCellResponse = { source_label: ZoneId, target_label: ZoneId, edge_count: number, crossing: boolean, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity | null, sample_edges: Array<RepositoryDependencyFindingResponse>, };
 
 export type RepositoryViewClosureMatrixDetailResponse = { commit_oid: string, views: Array<RepositoryViewClosureColumnResponse>, cells: Array<RepositoryViewClosureCellResponse>, total_confirmed_edges: number, total_crossings: number, analyzed_file_count: number, unsupported_file_count: number, languages: Array<string>, gaps: Array<RepositoryDependencyGapResponse>, };
 
@@ -72,7 +74,7 @@ export type RepositoryDependencyReachabilityDetailResponse = { commit_oid: strin
 
 export type RepositoryDependencyReachabilityResponse = { status: RepositoryDependencyCheckStatus, reachability: RepositoryDependencyReachabilityDetailResponse | null, error: string | null, };
 
-export type RepositoryVisibilityMoveRequest = { path: string, target_view: ViewId, };
+export type RepositoryVisibilityMoveRequest = { path: string, target_zone: ZoneId, };
 
 export type RepositoryVisibilityWhatIfRequest = { moves: Array<RepositoryVisibilityMoveRequest>, };
 
@@ -96,19 +98,21 @@ export type FirstPushTokenStatus = "Active" | "Expired" | "Used";
 
 export type FileChangeKind = "Added" | "Modified" | "Deleted" | "Renamed";
 
-export type RepoConfig = { kind: string, version: number, views: Array<ViewDefinition>, files: RepoConfigFiles, history: RepoConfigHistory, dependencies?: RepoConfigDependencies, };
+export type RepoConfig = { kind: string, version: number, zones: Array<ZoneId>, views: Array<ViewDefinition>, files: RepoConfigFiles, history: RepoConfigHistory, dependencies?: RepoConfigDependencies, };
 
-export type ViewDefinition = { id: ViewId, name: string, includes: ViewIncludes, readers: ViewReaders, };
+export type ViewDefinition = { id: ViewId, name: string, zones: ViewZones, readers: ViewReaders, };
 
-export type ViewIncludes = string | Array<ViewId>;
+export type ViewZones = string | Array<ZoneId>;
 
 export type ViewReaders = "anyone" | "assigned";
 
-export type ViewsTransition = { before: Array<ViewDefinition>, after: Array<ViewDefinition>, };
+export type Views = { zones: Array<ZoneId>, views: Array<ViewDefinition>, };
 
-export type RepoConfigFiles = { default: ViewId, rules: Array<RepoConfigFileRule>, };
+export type ViewsTransition = { before: Views, after: Views, };
 
-export type RepoConfigFileRule = { path: string, view: ViewId, };
+export type RepoConfigFiles = { default: ZoneId, rules: Array<RepoConfigFileRule>, };
+
+export type RepoConfigFileRule = { path: string, zone: ZoneId, };
 
 export type RepoConfigHistory = { rewrites: Array<HistoryRewriteRequest>, };
 
@@ -116,7 +120,7 @@ export type RepoConfigDependencies = { roots: Array<string>, };
 
 export type HistoryRewriteRequest = { path: string, action: HistoryRewriteAction, };
 
-export type HistoryRewriteAction = { "kind": "redact-history", to: ViewId, };
+export type HistoryRewriteAction = { "kind": "redact-history", to: ZoneId, };
 
 export type RequestActorRole = "Public" | "Member" | "Owner";
 
@@ -210,11 +214,11 @@ export type CliSessionsResponse = { sessions: Array<CliSessionResponse>, };
 
 export type CliSessionResponse = { id: string, label: string, created_at_unix: number, last_used_at_unix: number | null, expires_at_unix: number, };
 
-export type RepoSummaryResponse = { description: string | null, website_url: string | null, id: string, owner_handle: string, name: string, git_remote_url: string, lifecycle_state: RepoLifecycleState, change_version: number, content_version: number, access: RepositoryAccessResponse, views: Array<ViewDefinition>, open_request_count: number, };
+export type RepoSummaryResponse = { description: string | null, website_url: string | null, id: string, owner_handle: string, name: string, git_remote_url: string, lifecycle_state: RepoLifecycleState, change_version: number, content_version: number, access: RepositoryAccessResponse, zones: Array<ZoneId>, views: Array<ViewDefinition>, open_request_count: number, };
 
 export type OwnerProfileResponse = { handle: string, repositories: Array<RepoSummaryResponse>, };
 
-export type CreateRepoRequest = { name: string, file_default_view: ViewId | null, };
+export type CreateRepoRequest = { name: string, file_default_zone: ZoneId | null, };
 
 export type UpdateRepoMetadataRequest = { description: string | null, website_url: string | null, };
 
@@ -234,7 +238,7 @@ export type FirstPushTokenResponse = { status: FirstPushTokenStatus, created_at_
 
 export type GitPushTokenResponse = { created_at_unix: number, secret: string | null, };
 
-export type RepoFileResponse = { path: string, oid: string, tracked: boolean, label: ViewId, };
+export type RepoFileResponse = { path: string, oid: string, tracked: boolean, label: ZoneId, };
 
 export type RepoFileContentRequest = { path: string, view: ViewId | null, request: string | null, update: string | null, };
 
@@ -244,7 +248,7 @@ export type RepoLanguagesRequest = { view: ViewId | null, };
 
 export type RepoLanguageResponse = { name: string, color: string, bytes: number, };
 
-export type RepoFileContentResponse = { path: string, oid: string, label: ViewId, size_bytes: number, content: ReviewFileContentResponse, };
+export type RepoFileContentResponse = { path: string, oid: string, label: ZoneId, size_bytes: number, content: ReviewFileContentResponse, };
 
 export type RepositoryAccessResponse = { actor: RepositoryActor, view: ViewId | null, can_push: boolean, can_change_file_visibility: boolean, can_manage_members: boolean, can_delete_repo: boolean, };
 
@@ -376,7 +380,7 @@ export type HistoryFeed = "updates" | "all" | "visibility";
 
 export type HistoryEntryDetailResponse = { native_commits: HistoryNativeCommitsResponse | null, view: ViewId, repo_id: string, occurred_at_unix: number | null, id: string, source_id: string, older_source_id: string | null, newer_source_id: string | null, kind: HistoryEntryKind, author: string | null, message: string, file_change_count: number, visibility_summary: HistoryVisibilitySummaryResponse, files: Array<HistoryEntryFileResponse>, visibility_changes: Array<HistoryVisibilityChangeResponse>, views: ViewsTransition | null, };
 
-export type HistoryEntryFileResponse = { path: string, kind: FileChangeKind, old_mode: string | null, new_mode: string | null, old_oid: string | null, new_oid: string | null, label: ViewId, };
+export type HistoryEntryFileResponse = { path: string, kind: FileChangeKind, old_mode: string | null, new_mode: string | null, old_oid: string | null, new_oid: string | null, label: ZoneId, };
 
 export type HistoryNativeCommitsResponse = { view: ViewId, commits: Array<NativeHistoryCommitResponse>, };
 
@@ -384,9 +388,9 @@ export type NativeHistoryCommitResponse = { oid: string, parent_oids: Array<stri
 
 export type HistoryVisibilitySummaryResponse = { entered_count: number, left_count: number, };
 
-export type HistoryVisibilityChangeResponse = { id: string, file: HistoryEntryFileResponse | null, path: string, old_label: ViewId, new_label: ViewId, };
+export type HistoryVisibilityChangeResponse = { id: string, file: HistoryEntryFileResponse | null, path: string, old_label: ZoneId, new_label: ZoneId, };
 
-export type CommitFileResponse = { path: string, old_path: string | null, kind: FileChangeKind, old_mode: string | null, new_mode: string | null, old_oid: string | null, new_oid: string | null, label: ViewId, lines: FileLineChangesResponse, };
+export type CommitFileResponse = { path: string, old_path: string | null, kind: FileChangeKind, old_mode: string | null, new_mode: string | null, old_oid: string | null, new_oid: string | null, label: ZoneId, lines: FileLineChangesResponse, };
 
 export type FileLineChangesResponse = { "kind": "text", additions: number, deletions: number, } | { "kind": "binary" };
 
@@ -394,7 +398,7 @@ export type ProjectionPreviewRequest = { view: ViewId, };
 
 export type ProjectionPreviewResponse = { view: ViewId, repo_id: string, head_oid: string | null, files: Array<ProjectionPreviewFileResponse>, commits: Array<ProjectionPreviewCommitResponse>, summary: ProjectionPreviewSummaryResponse, };
 
-export type ProjectionPreviewFileResponse = { path: string, oid: string, label: ViewId, };
+export type ProjectionPreviewFileResponse = { path: string, oid: string, label: ZoneId, };
 
 export type ProjectionPreviewCommitResponse = { projected_id: string, logical_commit_id: string, parent_projected_ids: Array<string>, author: string | null, message: string, visibility: ProjectionPreviewCommitVisibilityResponse, change_count: number, };
 

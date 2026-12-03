@@ -14,7 +14,7 @@ use scope_domain::{
         CloseRequestMutation, RecordRequestRevisionInput, RequestActorRole,
         RequestDiscussionAnchor, RequestRevisionGitFacts, RequestState,
     },
-    views::ViewId,
+    views::{ViewId, ZoneId},
 };
 
 #[tokio::test]
@@ -438,7 +438,7 @@ fn catalog_with_repo() -> crate::db::CatalogFixture {
     let mut repo = Repository::new(
         &owner,
         "repo",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
         "repoi_test",
     )
     .unwrap();

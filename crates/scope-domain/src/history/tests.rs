@@ -5,7 +5,7 @@ use crate::{
         FileChange, LabelledTree, ProjectionCursor, project_graph, project_graph_after,
         projection_delta_appends,
     },
-    views::{ViewDefinition, ViewIncludes, ViewReaders},
+    views::{ViewDefinition, ViewReaders, ViewZones, ZoneId},
     visibility_changes::VisibilityChange,
 };
 
@@ -23,7 +23,7 @@ fn path(value: &str) -> ScopePath {
     ScopePath::parse(value).unwrap()
 }
 
-fn file(name: &str, visibility: ViewId, old: Option<&str>, new: Option<&str>) -> FileChange {
+fn file(name: &str, visibility: ZoneId, old: Option<&str>, new: Option<&str>) -> FileChange {
     FileChange {
         path: path(name),
         label: visibility,
@@ -57,7 +57,7 @@ fn visibility(
     anchor: Option<&str>,
     source: Option<&str>,
     name: &str,
-    new_label: ViewId,
+    new_label: ZoneId,
     content: Option<&str>,
 ) -> VisibilityChangeSet {
     VisibilityChangeSet::new(
@@ -67,10 +67,10 @@ fn visibility(
         "maintainer".into(),
         vec![VisibilityChange {
             path: path(name),
-            old_label: if new_label == ViewId::public() {
-                ViewId::private()
+            old_label: if new_label == ZoneId::public() {
+                ZoneId::private()
             } else {
-                ViewId::public()
+                ZoneId::public()
             },
             new_label,
             current_content: content.map(blob),
@@ -92,13 +92,13 @@ fn separated_visibility_and_content_fragments_are_one_action_with_exact_diff_bas
     let graph = graph(vec![
         commit(
             "first",
-            vec![file("/doc", ViewId::public(), None, Some("first public"))],
+            vec![file("/doc", ZoneId::public(), None, Some("first public"))],
         ),
         commit(
             "intervening",
             vec![file(
                 "/doc",
-                ViewId::public(),
+                ZoneId::public(),
                 Some("first public"),
                 Some("second public"),
             )],
@@ -106,10 +106,10 @@ fn separated_visibility_and_content_fragments_are_one_action_with_exact_diff_bas
         commit(
             "push",
             vec![
-                file("/other", ViewId::public(), None, Some("public addition")),
+                file("/other", ZoneId::public(), None, Some("public addition")),
                 file(
                     "/doc",
-                    ViewId::private(),
+                    ZoneId::private(),
                     Some("second public"),
                     Some("private edit"),
                 ),
@@ -121,7 +121,7 @@ fn separated_visibility_and_content_fragments_are_one_action_with_exact_diff_bas
         Some("first"),
         Some("push"),
         "/doc",
-        ViewId::private(),
+        ZoneId::private(),
         Some("private edit"),
     )];
     let public = history_view(&graph, &sets, &Views::builtin(), &ViewId::public());
@@ -163,11 +163,11 @@ fn repeated_path_transitions_are_not_collapsed_to_a_net_change() {
     let graph = graph(vec![
         commit(
             "private-base",
-            vec![file("/doc", ViewId::private(), None, Some("baseline"))],
+            vec![file("/doc", ZoneId::private(), None, Some("baseline"))],
         ),
         commit(
             "push",
-            vec![file("/other", ViewId::public(), None, Some("code"))],
+            vec![file("/other", ZoneId::public(), None, Some("code"))],
         ),
     ]);
     let sets = vec![
@@ -176,7 +176,7 @@ fn repeated_path_transitions_are_not_collapsed_to_a_net_change() {
             Some("private-base"),
             Some("push"),
             "/doc",
-            ViewId::public(),
+            ZoneId::public(),
             Some("baseline"),
         ),
         visibility(
@@ -184,7 +184,7 @@ fn repeated_path_transitions_are_not_collapsed_to_a_net_change() {
             Some("private-base"),
             Some("push"),
             "/doc",
-            ViewId::private(),
+            ZoneId::private(),
             Some("baseline"),
         ),
     ];
@@ -205,7 +205,7 @@ fn repeated_path_transitions_are_not_collapsed_to_a_net_change() {
         hidden.file.as_ref().unwrap().old_content,
         Some(blob("baseline"))
     );
-    assert_eq!(hidden.new_label, ViewId::private());
+    assert_eq!(hidden.new_label, ZoneId::private());
 }
 
 #[test]
@@ -213,11 +213,11 @@ fn standalone_actions_stay_between_their_source_anchors_even_when_the_anchor_is_
     let graph = graph(vec![
         commit(
             "private-base",
-            vec![file("/doc", ViewId::private(), None, Some("baseline"))],
+            vec![file("/doc", ZoneId::private(), None, Some("baseline"))],
         ),
         commit(
             "push",
-            vec![file("/other", ViewId::public(), None, Some("code"))],
+            vec![file("/other", ZoneId::public(), None, Some("code"))],
         ),
     ]);
     let sets = vec![visibility(
@@ -225,7 +225,7 @@ fn standalone_actions_stay_between_their_source_anchors_even_when_the_anchor_is_
         Some("private-base"),
         None,
         "/doc",
-        ViewId::public(),
+        ZoneId::public(),
         Some("baseline"),
     )];
     let public = history_view(&graph, &sets, &Views::builtin(), &ViewId::public());
@@ -261,11 +261,11 @@ fn a_push_can_have_visibility_effects_without_any_visible_content_changes() {
     let mut graph = graph(vec![
         commit(
             "base",
-            vec![file("/doc", ViewId::private(), None, Some("baseline"))],
+            vec![file("/doc", ZoneId::private(), None, Some("baseline"))],
         ),
         commit(
             "private-push",
-            vec![file("/private", ViewId::private(), None, Some("hidden"))],
+            vec![file("/private", ZoneId::private(), None, Some("hidden"))],
         ),
     ]);
     graph.commits[1].occurred_at_unix = Some(1_700_000_000);
@@ -274,7 +274,7 @@ fn a_push_can_have_visibility_effects_without_any_visible_content_changes() {
         Some("base"),
         Some("private-push"),
         "/doc",
-        ViewId::public(),
+        ZoneId::public(),
         Some("baseline"),
     )];
     let view = history_view(&graph, &sets, &Views::builtin(), &ViewId::public());
@@ -294,13 +294,13 @@ fn a_file_changed_and_made_public_keeps_its_content_diff_and_transition() {
     let graph = graph(vec![
         commit(
             "base",
-            vec![file("/doc", ViewId::private(), None, Some("old private"))],
+            vec![file("/doc", ZoneId::private(), None, Some("old private"))],
         ),
         commit(
             "push",
             vec![file(
                 "/doc",
-                ViewId::public(),
+                ZoneId::public(),
                 Some("old private"),
                 Some("new public"),
             )],
@@ -311,7 +311,7 @@ fn a_file_changed_and_made_public_keeps_its_content_diff_and_transition() {
         Some("base"),
         Some("push"),
         "/doc",
-        ViewId::public(),
+        ZoneId::public(),
         Some("new public"),
     )];
     let view = history_view(&graph, &sets, &Views::builtin(), &ViewId::public());
@@ -333,14 +333,14 @@ fn a_file_changed_and_made_public_keeps_its_content_diff_and_transition() {
 fn private_events_and_empty_public_deletions_do_not_disclose_paths() {
     let graph = graph(vec![commit(
         "base",
-        vec![file("/private", ViewId::private(), None, Some("secret"))],
+        vec![file("/private", ZoneId::private(), None, Some("secret"))],
     )]);
     let sets = vec![visibility(
         "hide",
         Some("base"),
         None,
         "/private",
-        ViewId::private(),
+        ZoneId::private(),
         Some("secret"),
     )];
     let public = history_view(&graph, &sets, &Views::builtin(), &ViewId::public());
@@ -354,14 +354,14 @@ fn private_events_and_empty_public_deletions_do_not_disclose_paths() {
 fn unresolved_sources_are_standalone_actions_and_missing_anchors_precede_the_graph() {
     let graph = graph(vec![commit(
         "push",
-        vec![file("/doc", ViewId::public(), None, Some("code"))],
+        vec![file("/doc", ZoneId::public(), None, Some("code"))],
     )]);
     let sets = vec![visibility(
         "publish",
         Some("missing"),
         Some("missing"),
         "/baseline",
-        ViewId::public(),
+        ZoneId::public(),
         Some("baseline"),
     )];
     let view = history_view(&graph, &sets, &Views::builtin(), &ViewId::public());
@@ -374,14 +374,14 @@ fn unresolved_sources_are_standalone_actions_and_missing_anchors_precede_the_gra
 fn preview_identity_survives_unrelated_earlier_projection_insertions() {
     let mut graph = graph(vec![commit(
         "base",
-        vec![file("/doc", ViewId::private(), None, Some("baseline"))],
+        vec![file("/doc", ZoneId::private(), None, Some("baseline"))],
     )]);
     let sets = vec![visibility(
         "publish",
         Some("base"),
         None,
         "/doc",
-        ViewId::public(),
+        ZoneId::public(),
         Some("baseline"),
     )];
     let before = history_view(&graph, &sets, &Views::builtin(), &ViewId::public());
@@ -389,7 +389,7 @@ fn preview_identity_survives_unrelated_earlier_projection_insertions() {
         0,
         commit(
             "earlier",
-            vec![file("/other", ViewId::public(), None, Some("earlier"))],
+            vec![file("/other", ZoneId::public(), None, Some("earlier"))],
         ),
     );
     let after = history_view(&graph, &sets, &Views::builtin(), &ViewId::public());
@@ -408,7 +408,7 @@ fn generation_includes_visibility_preview_content() {
         None,
         None,
         "/doc",
-        ViewId::public(),
+        ZoneId::public(),
         Some("one"),
     )];
     let before = history_view(&graph, &sets, &Views::builtin(), &ViewId::public());
@@ -421,12 +421,12 @@ fn generation_includes_visibility_preview_content() {
 fn same_blob_with_a_mode_change_is_a_content_change() {
     let mut executable = blob("script");
     executable.git_file_mode = "100755".into();
-    let mut second = file("/script", ViewId::public(), Some("script"), Some("script"));
+    let mut second = file("/script", ZoneId::public(), Some("script"), Some("script"));
     second.new_content = Some(executable.clone());
     let graph = graph(vec![
         commit(
             "base",
-            vec![file("/script", ViewId::public(), None, Some("script"))],
+            vec![file("/script", ZoneId::public(), None, Some("script"))],
         ),
         commit("mode", vec![second]),
     ]);
@@ -439,7 +439,7 @@ fn same_blob_with_a_mode_change_is_a_content_change() {
 fn visible_occurrence_time_changes_history_generation_without_changing_projection() {
     let mut graph = graph(vec![commit(
         "push",
-        vec![file("/doc", ViewId::public(), None, Some("body"))],
+        vec![file("/doc", ZoneId::public(), None, Some("body"))],
     )]);
     graph.commits[0].occurred_at_unix = Some(1_700_000_000);
     for audience in [ViewId::public(), ViewId::private()] {
@@ -462,14 +462,14 @@ fn visible_occurrence_time_changes_history_generation_without_changing_projectio
 fn standalone_visibility_time_is_recorded_privately_and_redacted_publicly() {
     let graph = graph(vec![commit(
         "push",
-        vec![file("/doc", ViewId::private(), None, Some("body"))],
+        vec![file("/doc", ZoneId::private(), None, Some("body"))],
     )]);
     let mut sets = vec![visibility(
         "publish",
         Some("push"),
         None,
         "/doc",
-        ViewId::public(),
+        ZoneId::public(),
         Some("body"),
     )];
     sets[0].occurred_at_unix = Some(1_700_000_000);
@@ -496,8 +496,8 @@ fn partial_public_push_does_not_disclose_its_occurrence_time() {
     let mut graph = graph(vec![commit(
         "push",
         vec![
-            file("/public", ViewId::public(), None, Some("visible")),
-            file("/secret", ViewId::private(), None, Some("hidden")),
+            file("/public", ZoneId::public(), None, Some("visible")),
+            file("/secret", ZoneId::private(), None, Some("hidden")),
         ],
     )]);
     graph.commits[0].occurred_at_unix = Some(1_700_000_000);
@@ -518,21 +518,21 @@ fn history_folded_in_steps_matches_history_folded_at_once() {
         commit(
             "first",
             vec![
-                file("/doc", ViewId::public(), None, Some("doc")),
-                file("/secret", ViewId::private(), None, Some("secret")),
+                file("/doc", ZoneId::public(), None, Some("doc")),
+                file("/secret", ZoneId::private(), None, Some("secret")),
             ],
         ),
         commit(
             "second",
-            vec![file("/doc", ViewId::public(), Some("doc"), Some("doc two"))],
+            vec![file("/doc", ZoneId::public(), Some("doc"), Some("doc two"))],
         ),
         commit(
             "third",
             vec![
-                file("/secret", ViewId::public(), Some("secret"), Some("shared")),
+                file("/secret", ZoneId::public(), Some("secret"), Some("shared")),
                 file(
                     "/doc",
-                    ViewId::private(),
+                    ZoneId::private(),
                     Some("doc two"),
                     Some("doc three"),
                 ),
@@ -540,14 +540,14 @@ fn history_folded_in_steps_matches_history_folded_at_once() {
         ),
         commit(
             "fourth",
-            vec![file("/new", ViewId::public(), None, Some("new"))],
+            vec![file("/new", ZoneId::public(), None, Some("new"))],
         ),
     ];
     let include = views_change(
         "include",
         Some("third"),
-        agent_views(&[]),
-        agent_views(&["public"]),
+        agent_views(&["agent"]),
+        agent_views(&["agent", "public"]),
         Vec::new(),
     );
     let sets = vec![
@@ -556,7 +556,7 @@ fn history_folded_in_steps_matches_history_folded_at_once() {
             Some("second"),
             Some("third"),
             "/doc",
-            ViewId::private(),
+            ZoneId::private(),
             Some("doc three"),
         ),
         include,
@@ -565,7 +565,7 @@ fn history_folded_in_steps_matches_history_folded_at_once() {
             Some("fourth"),
             None,
             "/doc",
-            ViewId::public(),
+            ZoneId::public(),
             Some("doc three"),
         ),
     ];
@@ -584,10 +584,10 @@ fn history_folded_in_steps_matches_history_folded_at_once() {
         &sets
     ));
 
-    let current = agent_views(&["public"]);
+    let current = agent_views(&["agent", "public"]);
     for view_key in [ViewId::private(), ViewId::public(), agent()] {
         let at_once = project_graph(&whole, &sets, &current, &view_key);
-        let start = ProjectionCursor::start(agent_views(&[]));
+        let start = ProjectionCursor::start(agent_views(&["agent"]));
         let prefix = project_graph_after(&start, &LabelledTree::default(), &first, &[], &view_key);
         let cursor = start.advanced(&prefix, &first, &[]);
         let mut labelled = LabelledTree::default();
@@ -641,20 +641,21 @@ fn agent() -> ViewId {
     ViewId::parse("agent").unwrap()
 }
 
-fn agent_views(includes: &[&str]) -> Views {
-    let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
+fn agent_views(zones: &[&str]) -> Views {
+    let mut definitions = Views::builtin().iter().cloned().collect::<Vec<_>>();
     definitions.push(ViewDefinition {
         id: agent(),
         name: "Agent".into(),
-        includes: ViewIncludes::Some(
-            includes
-                .iter()
-                .map(|id| ViewId::parse(id).unwrap())
-                .collect(),
-        ),
+        zones: ViewZones::Some(zones.iter().map(|id| ZoneId::parse(id).unwrap()).collect()),
         readers: ViewReaders::Assigned,
     });
-    Views::new(definitions).unwrap()
+    Views::new(
+        ["public", "agent", "private"]
+            .map(|id| ZoneId::parse(id).unwrap())
+            .to_vec(),
+        definitions,
+    )
+    .unwrap()
 }
 
 fn views_change(
@@ -682,24 +683,24 @@ fn include_public_history() -> (SourceGraph, Vec<VisibilityChangeSet>) {
         commit(
             "base",
             vec![
-                file("/README.md", ViewId::public(), None, Some("readme")),
-                file("/secret", ViewId::private(), None, Some("secret")),
+                file("/README.md", ZoneId::public(), None, Some("readme")),
+                file("/secret", ZoneId::private(), None, Some("secret")),
             ],
         ),
         commit(
             "later",
-            vec![file("/docs.md", ViewId::public(), None, Some("docs"))],
+            vec![file("/docs.md", ZoneId::public(), None, Some("docs"))],
         ),
     ]);
     let sets = vec![views_change(
         "include",
         Some("base"),
-        agent_views(&[]),
-        agent_views(&["public"]),
+        agent_views(&["agent"]),
+        agent_views(&["agent", "public"]),
         vec![VisibilityChange {
             path: path("/secret"),
-            old_label: ViewId::private(),
-            new_label: agent(),
+            old_label: ZoneId::private(),
+            new_label: ZoneId::parse("agent").unwrap(),
             current_content: Some(blob("secret")),
         }],
     )];
@@ -709,7 +710,7 @@ fn include_public_history() -> (SourceGraph, Vec<VisibilityChangeSet>) {
 #[test]
 fn a_views_change_is_one_entry_listing_the_paths_that_entered_the_view() {
     let (graph, sets) = include_public_history();
-    let current = agent_views(&["public"]);
+    let current = agent_views(&["agent", "public"]);
     let history = history_view(&graph, &sets, &current, &agent());
     assert_eq!(sources(&history), ["later", "include"]);
     let entry = &history.entries[1];
@@ -754,7 +755,7 @@ fn a_views_change_is_one_entry_listing_the_paths_that_entered_the_view() {
 #[test]
 fn every_view_records_a_views_change_even_when_its_files_do_not_change() {
     let (graph, sets) = include_public_history();
-    let current = agent_views(&["public"]);
+    let current = agent_views(&["agent", "public"]);
     let public = history_view(&graph, &sets, &current, &ViewId::public());
     assert_eq!(sources(&public), ["later", "include", "base"]);
     let entry = &public.entries[1];
@@ -779,11 +780,12 @@ fn every_view_records_a_views_change_even_when_its_files_do_not_change() {
 #[test]
 fn history_generation_covers_the_views_transition() {
     let (graph, mut sets) = include_public_history();
-    let current = agent_views(&["public"]);
+    let current = agent_views(&["agent", "public"]);
     let before = history_view(&graph, &sets, &current, &ViewId::public());
-    let mut renamed = Vec::<ViewDefinition>::from(agent_views(&["public"]));
+    let views = agent_views(&["agent", "public"]);
+    let mut renamed = views.iter().cloned().collect::<Vec<_>>();
     renamed[2].name = "Agents".into();
-    sets[0].views.as_mut().unwrap().after = Views::new(renamed).unwrap();
+    sets[0].views.as_mut().unwrap().after = Views::new(views.zones().to_vec(), renamed).unwrap();
     let after = history_view(&graph, &sets, &current, &ViewId::public());
     assert_eq!(after.entries.len(), before.entries.len());
     assert_ne!(before.generation, after.generation);
@@ -792,7 +794,7 @@ fn history_generation_covers_the_views_transition() {
 #[test]
 fn the_full_views_summary_counts_movement_across_the_anyone_view() {
     let change =
-        |id: &str, name: &str, old_label: ViewId, new_label: ViewId| HistoryEntryVisibilityChange {
+        |id: &str, name: &str, old_label: ZoneId, new_label: ZoneId| HistoryEntryVisibilityChange {
             id: id.into(),
             path: path(name),
             old_label,
@@ -809,9 +811,9 @@ fn the_full_views_summary_counts_movement_across_the_anyone_view() {
         message: "Updated visibility".into(),
         files: Vec::new(),
         visibility_changes: vec![
-            change("1", "/opened.md", ViewId::private(), ViewId::public()),
-            change("2", "/also-opened.md", ViewId::private(), ViewId::public()),
-            change("3", "/closed.md", ViewId::public(), ViewId::private()),
+            change("1", "/opened.md", ZoneId::private(), ZoneId::public()),
+            change("2", "/also-opened.md", ZoneId::private(), ZoneId::public()),
+            change("3", "/closed.md", ZoneId::public(), ZoneId::private()),
         ],
         native_commits: None,
         views: None,

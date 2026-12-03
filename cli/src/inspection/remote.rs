@@ -161,7 +161,7 @@ pub(super) fn inspect_remote(
     }
     report.main_push_target = main_push_remote
         .filter(|push| {
-            crate::repository_views::repository_views(&summary.views).is_ok_and(|views| {
+            crate::repository_views::repository_views(&summary).is_ok_and(|views| {
                 crate::push::pushes_main_through(
                     &summary.access,
                     summary.lifecycle_state,

@@ -162,7 +162,7 @@ pub(crate) mod projection_file {
                     path: ScopePath::parse(&self.path).map_err(PostgresError::internal)?,
                     oid: self.oid.clone(),
                     tracked: true,
-                    label: ViewId::parse(&self.visibility).map_err(PostgresError::internal)?,
+                    label: ZoneId::parse(&self.visibility).map_err(PostgresError::internal)?,
                 },
                 blob: SourceBlob {
                     content_ref: decode_content_ref(&self.object_key)?,
@@ -182,6 +182,7 @@ pub(crate) mod projection_file {
 
 pub(crate) mod projection_tree {
     use super::*;
+    use scope_domain::views::ViewId;
     use sha2::{Digest as _, Sha256};
 
     #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]

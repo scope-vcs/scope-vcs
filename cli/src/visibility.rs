@@ -17,7 +17,7 @@ use scope_domain::{
     policy::ScopePath,
     repo_config::{RepoConfig, repo_config_fingerprint},
     repo_visibility::{ReviewLabel, visibility_label},
-    views::ViewId,
+    views::ZoneId,
 };
 use serde::Serialize;
 use std::{fs, path::PathBuf};
@@ -66,7 +66,7 @@ struct PathVisibility {
     path: String,
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    view: Option<ViewId>,
+    zone: Option<ZoneId>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     mixed: bool,
     rule: String,
@@ -85,8 +85,8 @@ struct VisibilityReport {
 #[derive(Serialize)]
 struct VisibilityChange {
     path: String,
-    before_view: ViewId,
-    after_view: ViewId,
+    before_zone: ZoneId,
+    after_zone: ZoneId,
     rule: String,
 }
 
@@ -158,16 +158,16 @@ fn show(repo: &GitRepo, config: RepoConfig) -> Result<()> {
         .collect::<Vec<_>>();
     let mut lines = vec![format!(
         "Local worktree configuration, default {}. Paths include tracked and untracked files; ignored files are excluded.",
-        view_name(&config, &config.files.default)
+        zone_name(&config.files.default)
     )];
     for rule in &config.files.rules {
         lines.push(format!(
             "Rule {}: {}",
             escaped(&rule.path),
-            view_name(&config, &rule.view)
+            zone_name(&rule.zone)
         ));
     }
-    lines.extend(paths.iter().map(|path| path_line(path, &config)));
+    lines.extend(paths.iter().map(path_line));
     execution::emit(
         "visibility.show",
         &VisibilityReport {
@@ -216,7 +216,7 @@ fn explain(repo: &GitRepo, config: &RepoConfig, input: &str) -> Result<()> {
             "present_in_worktree": known,
             "path": report,
         }),
-        vec![path_line(&report, config)],
+        vec![path_line(&report)],
     )
 }
 
@@ -232,13 +232,13 @@ fn preview(repo: &GitRepo, config: &RepoConfig, candidate_path: PathBuf) -> Resu
     let changes = before
         .into_iter()
         .zip(after)
-        .filter(|(before, after)| before.kind == "file" && before.view != after.view)
+        .filter(|(before, after)| before.kind == "file" && before.zone != after.zone)
         .map(|(before, after)| VisibilityChange {
             path: after.path,
-            before_view: before
-                .view
-                .expect("file visibility is always a single view"),
-            after_view: after.view.expect("file visibility is always a single view"),
+            before_zone: before
+                .zone
+                .expect("file visibility is always a single zone"),
+            after_zone: after.zone.expect("file visibility is always a single zone"),
             rule: after.rule,
         })
         .collect::<Vec<_>>();
@@ -250,8 +250,8 @@ fn preview(repo: &GitRepo, config: &RepoConfig, candidate_path: PathBuf) -> Resu
         format!(
             "{}: {} -> {} ({})",
             escaped(&change.path),
-            view_name(config, &change.before_view),
-            view_name(&candidate, &change.after_view),
+            zone_name(&change.before_zone),
+            zone_name(&change.after_zone),
             escaped(&change.rule)
         )
     }));
@@ -281,8 +281,8 @@ fn path_visibilities(config: &RepoConfig, tree: &ReviewTree) -> Vec<PathVisibili
                 ReviewNodeKind::Directory => "directory",
                 ReviewNodeKind::File => "file",
             },
-            view: match &visibilities[node.id] {
-                ReviewLabel::View(view) => Some(view.clone()),
+            zone: match &visibilities[node.id] {
+                ReviewLabel::Zone(zone) => Some(zone.clone()),
                 ReviewLabel::Mixed => None,
             },
             mixed: visibilities[node.id] == ReviewLabel::Mixed,
@@ -292,20 +292,20 @@ fn path_visibilities(config: &RepoConfig, tree: &ReviewTree) -> Vec<PathVisibili
         .collect()
 }
 
-fn path_line(path: &PathVisibility, config: &RepoConfig) -> String {
+fn path_line(path: &PathVisibility) -> String {
     format!(
         "{} {} ({})",
-        path.view
+        path.zone
             .as_ref()
-            .map(|view| view_name(config, view))
+            .map(zone_name)
             .unwrap_or_else(|| "mixed".into()),
         escaped(&path.path),
         escaped(&path.rule)
     )
 }
 
-fn view_name(config: &RepoConfig, view: &ViewId) -> String {
-    terminal_text(&visibility_label(ReviewLabel::View(view.clone()), config))
+fn zone_name(zone: &ZoneId) -> String {
+    terminal_text(&visibility_label(ReviewLabel::Zone(zone.clone())))
 }
 
 fn escaped(value: &str) -> String {

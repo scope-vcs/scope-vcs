@@ -11,7 +11,7 @@ use scope_domain::{
     content_ref::ContentRef,
     projection::{Projection, ProjectionMaterialization},
     repository::RepositoryIncarnation,
-    views::{ViewId, Views},
+    views::{ViewId, Views, ZoneId},
 };
 use scope_git::DEFAULT_GIT_BRANCH;
 use sha1::{Digest, Sha1};
@@ -237,8 +237,8 @@ fn projection_cache_holds(repo_path: &FsPath, head_oid: &str) -> bool {
         && objects.next().is_some_and(|tree| tree.ends_with(" tree"))
 }
 
-fn view_labels(views: &Views, view: &ViewId) -> Vec<ViewId> {
-    views.labels(view).into_iter().collect()
+fn view_labels(views: &Views, view: &ViewId) -> Vec<ZoneId> {
+    views.view_zones(view).into_iter().collect()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -250,7 +250,7 @@ struct ProjectionCacheKeys {
 fn projection_cache_keys(
     incarnation: &RepositoryIncarnation,
     projection: &Projection,
-    labels: &[ViewId],
+    labels: &[ZoneId],
 ) -> Result<ProjectionCacheKeys, ApiError> {
     let commit_oids = scope_git::projection_commit_oids(projection).map_err(ApiError::internal)?;
     let key_for_head = |head_oid| {
@@ -268,7 +268,7 @@ fn projection_cache_keys(
 pub(crate) fn projection_cache_key_for_head(
     incarnation: &RepositoryIncarnation,
     repo_id: &str,
-    labels: &[ViewId],
+    labels: &[ZoneId],
     head_oid: Option<&str>,
 ) -> String {
     let mut hasher = Sha1::new();
@@ -309,7 +309,7 @@ pub(crate) struct ProjectionPrefix {
 fn cached_projection_prefix(
     engine: &std::sync::Arc<crate::git::repository_engine::RepositoryEngine>,
     incarnation: &RepositoryIncarnation,
-    labels: &[ViewId],
+    labels: &[ZoneId],
     identified: &IdentifiedProjection<'_>,
     verified_root: Option<&FsPath>,
 ) -> Result<Option<ProjectionPrefix>, ApiError> {

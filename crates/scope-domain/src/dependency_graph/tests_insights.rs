@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     dependency_analysis::{DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding},
     repo_config::RepoConfig,
-    views::ViewId,
+    views::ZoneId,
 };
 
 fn config(roots: &str) -> RepoConfig {
@@ -10,15 +10,16 @@ fn config(roots: &str) -> RepoConfig {
         format!(
             r#"{{
                 "kind": "scope.repo-config",
-                "version": 4,
+                "version": 5,
+                "zones": ["public","partners","private"],
                 "views": [
-                    {{"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"}},
-                    {{"id":"public","name":"Public","includes":[],"readers":"anyone"}},
-                    {{"id":"partners","name":"Partners","includes":["public"],"readers":"assigned"}}
+                    {{"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"}},
+                    {{"id":"public","name":"Public","zones":["public"],"readers":"anyone"}},
+                    {{"id":"partners","name":"Partners","zones":["public","partners"],"readers":"assigned"}}
                 ],
                 "files": {{
                     "default": "public",
-                    "rules": [{{"path":"/partners/**","view":"partners"}}]
+                    "rules": [{{"path":"/partners/**","zone":"partners"}}]
                 }},
                 "dependencies": {{"roots": {roots}}}
             }}"#
@@ -424,7 +425,7 @@ fn witness_paths_stay_bounded_on_deep_import_chains() {
 }
 
 #[test]
-fn what_if_moves_files_between_views_and_reports_the_exact_crossing_changes() {
+fn what_if_moves_files_between_zones_and_reports_the_exact_crossing_changes() {
     use DependencyEdgePrecision::Confirmed;
     use DependencyNodeCoverage::Analyzed;
     let graph = graph(
@@ -441,13 +442,13 @@ fn what_if_moves_files_between_views_and_reports_the_exact_crossing_changes() {
         Vec::new(),
     );
     let config = config("[]");
-    let partners = ViewId::parse("partners").unwrap();
+    let partners = ZoneId::parse("partners").unwrap();
     let result = graph
         .simulate_visibility_what_if(
             &config,
             &[VisibilityMove {
                 path: "src/util.ts".into(),
-                target_view: partners.clone(),
+                target_zone: partners.clone(),
             }],
             5,
         )
@@ -479,7 +480,7 @@ fn what_if_moves_files_between_views_and_reports_the_exact_crossing_changes() {
             &config,
             &[VisibilityMove {
                 path: "src/main.ts".into(),
-                target_view: partners.clone(),
+                target_zone: partners.clone(),
             }],
             5,
         )
@@ -488,17 +489,17 @@ fn what_if_moves_files_between_views_and_reports_the_exact_crossing_changes() {
     assert_eq!(resolved.resolved_crossings.len(), 1);
     assert_eq!(config.files.rules.len(), 1);
 
-    let unknown = ViewId::parse("nobody").unwrap();
+    let unknown = ZoneId::parse("nobody").unwrap();
     assert_eq!(
         graph.simulate_visibility_what_if(
             &config,
             &[VisibilityMove {
                 path: "src/main.ts".into(),
-                target_view: unknown.clone(),
+                target_zone: unknown.clone(),
             }],
             5,
         ),
-        Err(DependencyAnalysisError::UnknownView(unknown))
+        Err(DependencyAnalysisError::UnknownZone(unknown))
     );
     for path in ["/src/main.ts", "src/../main.ts", ".scope/RULES.md"] {
         assert_eq!(
@@ -506,7 +507,7 @@ fn what_if_moves_files_between_views_and_reports_the_exact_crossing_changes() {
                 &config,
                 &[VisibilityMove {
                     path: path.into(),
-                    target_view: partners.clone(),
+                    target_zone: partners.clone(),
                 }],
                 5,
             ),

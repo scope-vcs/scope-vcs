@@ -8,7 +8,6 @@ use scope_domain::{
     dependency_analysis::{DependencyFinding, DependencyGap},
     repo_config::{HistoryRewriteAction, RepoConfig},
     repo_visibility::ReviewLabel,
-    views::Views,
 };
 use std::collections::BTreeSet;
 
@@ -232,7 +231,7 @@ impl ReviewState {
                 format!(
                     "History rewrite: {} -> {}",
                     rewrite.path,
-                    history_rewrite_action_label(self.config.views(), &rewrite.action)
+                    history_rewrite_action_label(&rewrite.action)
                 )
             })
             .collect()
@@ -663,10 +662,10 @@ fn split_change_paths(changed_paths: &[GitChangedPath]) -> (Vec<String>, Vec<Str
     (added, deleted)
 }
 
-fn history_rewrite_action_label(views: &Views, action: &HistoryRewriteAction) -> String {
+fn history_rewrite_action_label(action: &HistoryRewriteAction) -> String {
     match action {
         HistoryRewriteAction::RedactHistory { to } => {
-            format!("redact history to {}", views.display_name(to))
+            format!("redact history to {to}")
         }
     }
 }

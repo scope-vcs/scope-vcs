@@ -224,7 +224,7 @@ mod tests {
 
     #[tokio::test]
     async fn preserves_existing_catalog_and_issues_redeemable_login() {
-        use scope_domain::{account::UserAccount, repository::Repository, views::ViewId};
+        use scope_domain::{account::UserAccount, repository::Repository, views::ZoneId};
         use scope_postgres::db::{CatalogFixture, TestDatabaseTarget};
 
         let target = TestDatabaseTarget::required().unwrap();
@@ -238,7 +238,7 @@ mod tests {
         let repository = Repository::new(
             &owner,
             "keep-repo",
-            ViewId::parse("private").unwrap(),
+            ZoneId::parse("private").unwrap(),
             "repoi_keep_catalog",
         )
         .unwrap();

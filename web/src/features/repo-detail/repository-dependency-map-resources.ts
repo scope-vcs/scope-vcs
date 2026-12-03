@@ -98,8 +98,8 @@ export function repositoryDependencyWhatIfIdentity(
   repo: RepoSummaryResponse,
   viewerId: string | null,
   path: string,
-  targetView: string,
+  targetZone: string,
 ) {
   const scope = repositoryDependencyIdentity(repo, viewerId)
-  return scope === null ? null : repoResourceKey(scope, 'what-if', path, targetView)
+  return scope === null ? null : repoResourceKey(scope, 'what-if', path, targetZone)
 }

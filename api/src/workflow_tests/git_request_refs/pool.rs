@@ -656,9 +656,10 @@ async fn assert_removed_view_pool_isolation(prepare_before_removal: bool) {
         let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
             .await
             .unwrap();
-        let mut next = repo_config(ViewId::parse("private").unwrap());
+        let mut next = repo_config(ZoneId::parse("private").unwrap());
         if remove_public {
             next.views = scope_domain::views::Views::new(
+                next.views.zones().to_vec(),
                 next.views
                     .iter()
                     .filter(|view| view.id != ViewId::parse("public").unwrap())

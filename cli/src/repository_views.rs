@@ -1,5 +1,5 @@
 use crate::{
-    api::{ApiSession, RepoSummaryResponse, ViewDefinition, get_repo_config},
+    api::{ApiSession, RepoSummaryResponse, get_repo_config},
     repo_config::default_scope_repo_config,
 };
 use anyhow::Context;
@@ -8,19 +8,21 @@ use scope_domain::{
     views::Views,
 };
 
-pub fn repository_views(definitions: &[ViewDefinition]) -> anyhow::Result<Views> {
-    serde_json::to_value(definitions)
-        .and_then(serde_json::from_value)
-        .context("validate repository views")
+pub fn repository_views(summary: &RepoSummaryResponse) -> anyhow::Result<Views> {
+    serde_json::from_value(serde_json::json!({
+        "zones": summary.zones,
+        "views": summary.views,
+    }))
+    .context("validate repository views")
 }
 
 pub fn reads_full_view(summary: &RepoSummaryResponse) -> anyhow::Result<bool> {
-    let views = repository_views(&summary.views)?;
+    let views = repository_views(summary)?;
     Ok(summary
         .access
         .view
         .clone()
-        .is_some_and(|view| views.may_read(&view.into(), views.full())))
+        .is_some_and(|view| views.is_full(&view.into())))
 }
 
 pub fn reader_repo_config(
@@ -32,11 +34,11 @@ pub fn reader_repo_config(
     if reads_full_view(summary)? {
         return Ok(get_repo_config(api, owner, repo)?.config);
     }
-    Ok(summary_repo_config(repository_views(&summary.views)?))
+    Ok(summary_repo_config(repository_views(summary)?))
 }
 
 pub fn summary_repo_config(views: Views) -> RepoConfig {
-    let default = views.full().clone();
+    let default = views.full_only_zone().clone();
     RepoConfig {
         views,
         files: RepoConfigFiles {
@@ -51,7 +53,11 @@ pub fn summary_repo_config(views: Views) -> RepoConfig {
 mod tests {
     use super::*;
 
-    fn summary(view: &str, definitions: serde_json::Value) -> RepoSummaryResponse {
+    fn summary(
+        view: &str,
+        zones: serde_json::Value,
+        definitions: serde_json::Value,
+    ) -> RepoSummaryResponse {
         serde_json::from_value(serde_json::json!({
             "description": null,
             "website_url": null,
@@ -70,33 +76,41 @@ mod tests {
                 "can_manage_members": false,
                 "can_delete_repo": false,
             },
+            "zones": zones,
             "views": definitions,
             "open_request_count": 0,
         }))
         .unwrap()
     }
 
-    fn agent_views() -> serde_json::Value {
-        serde_json::json!([
-            {"id": "public", "name": "Public", "includes": [], "readers": "anyone"},
-            {"id": "private", "name": "Private", "includes": "all", "readers": "assigned"},
-            {"id": "agent", "name": "Agent", "includes": ["public"], "readers": "assigned"},
-        ])
+    fn agent_summary(view: &str) -> RepoSummaryResponse {
+        summary(
+            view,
+            serde_json::json!(["public", "private", "agent"]),
+            serde_json::json!([
+                {"id": "public", "name": "Public", "zones": ["public"], "readers": "anyone"},
+                {"id": "private", "name": "Private", "zones": "all", "readers": "assigned"},
+                {"id": "agent", "name": "Agent", "zones": ["agent", "public"], "readers": "assigned"},
+            ]),
+        )
     }
 
     #[test]
     fn only_readers_of_the_full_view_read_the_repository_config() {
-        assert!(reads_full_view(&summary("private", agent_views())).unwrap());
-        assert!(!reads_full_view(&summary("agent", agent_views())).unwrap());
-        assert!(!reads_full_view(&summary("public", agent_views())).unwrap());
+        assert!(reads_full_view(&agent_summary("private")).unwrap());
+        assert!(!reads_full_view(&agent_summary("agent")).unwrap());
+        assert!(!reads_full_view(&agent_summary("public")).unwrap());
 
-        let custom: Views = serde_json::from_value(serde_json::json!([
-            {"id": "community", "name": "Community", "includes": [], "readers": "anyone"},
-            {"id": "maintainer", "name": "Maintainer", "includes": "all", "readers": "assigned"},
-        ]))
+        let custom: Views = serde_json::from_value(serde_json::json!({
+            "zones": ["community", "vault"],
+            "views": [
+                {"id": "community", "name": "Community", "zones": ["community"], "readers": "anyone"},
+                {"id": "maintainer", "name": "Maintainer", "zones": "all", "readers": "assigned"},
+            ],
+        }))
         .unwrap();
         let synthesized = summary_repo_config(custom);
-        assert_eq!(synthesized.files.default.as_str(), "maintainer");
+        assert_eq!(synthesized.files.default.as_str(), "vault");
         assert!(synthesized.validate().is_ok());
     }
 }

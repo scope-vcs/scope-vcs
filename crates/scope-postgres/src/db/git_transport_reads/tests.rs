@@ -16,7 +16,7 @@ use scope_domain::{
         credentials::GitPushToken,
         git::GitHead,
     },
-    views::ViewId,
+    views::{ViewId, ZoneId},
     visibility_changes::{VisibilityChange, VisibilityChangeSet},
 };
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
@@ -43,7 +43,7 @@ async fn fixture() -> MetadataStore {
     let mut repo = Repository::new(
         &owner,
         "repo",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
         "repoi_repo",
     )
     .unwrap();
@@ -68,7 +68,7 @@ async fn fixture() -> MetadataStore {
                     git_file_mode: "100644".into(),
                     size_bytes: 100,
                 }),
-                label: ViewId::parse("public").unwrap(),
+                label: ZoneId::parse("public").unwrap(),
             }],
         });
     }
@@ -80,8 +80,8 @@ async fn fixture() -> MetadataStore {
             owner.id.clone(),
             vec![VisibilityChange {
                 path: path("/file-5.txt"),
-                old_label: ViewId::parse("public").unwrap(),
-                new_label: ViewId::parse("private").unwrap(),
+                old_label: ZoneId::parse("public").unwrap(),
+                new_label: ZoneId::parse("private").unwrap(),
                 current_content: None,
             }],
             None,
@@ -309,16 +309,16 @@ async fn path_history_reads_only_the_requested_paths() {
     assert_eq!(
         file_changes,
         [
-            (path("/file-19.txt"), ViewId::parse("public").unwrap()),
-            (path("/file-5.txt"), ViewId::parse("public").unwrap()),
+            (path("/file-19.txt"), ZoneId::parse("public").unwrap()),
+            (path("/file-5.txt"), ZoneId::parse("public").unwrap()),
         ]
     );
     assert_eq!(
         history.visibility_changes,
         [(
             path("/file-5.txt"),
-            ViewId::parse("public").unwrap(),
-            ViewId::parse("private").unwrap()
+            ZoneId::parse("public").unwrap(),
+            ZoneId::parse("private").unwrap()
         )]
     );
 

@@ -231,7 +231,7 @@ mod tests {
         let key = [7_u8; 32];
         let digest = "b".repeat(64);
         let config =
-            RepoConfig::with_default_view(scope_domain::views::ViewId::parse("private").unwrap());
+            RepoConfig::with_default_zone(scope_domain::views::ZoneId::parse("private").unwrap());
         let config = serde_json::to_string(&config).unwrap();
         let payload = format!(
             r#"{{"kind":"scope.push-intent","repo_id":"owner/repo","user_id":"owner","head_oid":"next-head","target":{{"canonical":{{"config":{config},"base_config_hash":"config-hash","base_git_frontier":"{digest}"}}}},"expires_at_unix":4000000000}}"#

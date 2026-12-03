@@ -18,7 +18,7 @@ import '../shared/styles.css'
 const initial = {
   id: 'owner/demo', owner_handle: 'owner', name: 'demo', lifecycle_state: 'Ready',
   description: 'Original description', website_url: '', change_version: 0, content_version: 0,
-  views: [{ id: 'public', name: 'Public', includes: [], readers: 'anyone' as const }, { id: 'private', name: 'Private', includes: 'all' as const, readers: 'assigned' as const }],
+  zones: ['public', 'private'], views: [{ id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' as const }, { id: 'private', name: 'Private', zones: 'all' as const, readers: 'assigned' as const }],
   access: { actor: 'Owner', view: 'private', can_manage_members: true },
 } as RepoSummary
 const members = ['alice', 'bob'].map((name) => ({

@@ -9,7 +9,7 @@ use scope_domain::{
         CloseRequestMutation, RecordWorkingRequestUploadInput, Request, RequestActorRole,
         StartRequestInput,
     },
-    views::ViewId,
+    views::{ViewId, ZoneId},
 };
 use scope_postgres::db::{CatalogFixture, MetadataStore, RequestStore};
 
@@ -28,7 +28,7 @@ pub(crate) fn seeded(public_user_is_member: bool) -> AppState {
     let mut repo = Repository::new(
         &owner,
         "repo",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
         "repoi_test",
     )
     .unwrap();

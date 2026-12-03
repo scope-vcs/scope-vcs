@@ -35,7 +35,7 @@ pub(super) fn push(
     let api = session.api();
     let repo = get_repo(api, &target.owner, &target.repo)?;
     progress.cancellation().check()?;
-    let views = repository_views(&repo.views)?;
+    let views = repository_views(&repo)?;
     match main_push_mode(&repo.access, repo.lifecycle_state, &views) {
         MainPushMode::ThroughView(view) if view == target.view => {}
         MainPushMode::Ready | MainPushMode::FirstPush if views.is_full(&target.view) => {

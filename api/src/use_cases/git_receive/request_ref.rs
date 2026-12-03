@@ -586,7 +586,7 @@ fn request_actor_can_edit_ref(
     views: &Views,
     address_view: &ViewId,
 ) -> bool {
-    views.may_read(address_view, &request.view)
+    views.may_read_view(address_view, &request.view)
         && request_policy(
             request,
             RequestViewer::new(access, Some(actor_user_id), is_invitee),

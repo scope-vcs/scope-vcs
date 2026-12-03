@@ -13,7 +13,7 @@ use crate::{
     FileChangeKind, FirstPushTokenStatus, GitOid, RepoConfig, RepoLifecycleState, RepositoryActor,
     RequestActorRole, RequestCloseReason, RequestDiscussionStatus, RequestEventKind,
     RequestEventPayload, RequestMergeabilityStatus, RequestState, SessionIdentity, ViewDefinition,
-    ViewId,
+    ViewId, ZoneId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -112,7 +112,7 @@ pub struct CliSessionStatusResponse {
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct CreateRepoRequest {
     pub name: String,
-    pub file_default_view: Option<ViewId>,
+    pub file_default_zone: Option<ZoneId>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -142,6 +142,7 @@ pub struct RepoSummaryResponse {
     pub change_version: u64,
     pub content_version: u64,
     pub access: RepositoryAccessResponse,
+    pub zones: Vec<ZoneId>,
     pub views: Vec<ViewDefinition>,
     pub open_request_count: usize,
 }
@@ -522,7 +523,7 @@ pub struct CommitFileResponse {
     pub new_mode: Option<String>,
     pub old_oid: Option<String>,
     pub new_oid: Option<String>,
-    pub label: ViewId,
+    pub label: ZoneId,
     pub lines: FileLineChangesResponse,
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use scope_domain::views::ViewId;
+use scope_domain::views::ZoneId;
 
 #[tokio::test]
 async fn history_feed_filters_before_pagination_and_details_remain_addressable() {
@@ -24,13 +24,13 @@ async fn history_feed_filters_before_pagination_and_details_remain_addressable()
     for index in 0..60 {
         let (old_label, new_label) = if index % 2 == 0 {
             (
-                ViewId::parse("public").unwrap(),
-                ViewId::parse("private").unwrap(),
+                ZoneId::parse("public").unwrap(),
+                ZoneId::parse("private").unwrap(),
             )
         } else {
             (
-                ViewId::parse("private").unwrap(),
-                ViewId::parse("public").unwrap(),
+                ZoneId::parse("private").unwrap(),
+                ZoneId::parse("public").unwrap(),
             )
         };
         repo.visibility_change_sets.push(

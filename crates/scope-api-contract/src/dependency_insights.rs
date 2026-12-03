@@ -1,7 +1,7 @@
 use crate::{
     RepositoryDependencyCheckStatus, RepositoryDependencyEdgeKind,
     RepositoryDependencyEdgePrecision, RepositoryDependencyFindingResponse,
-    RepositoryDependencyNodeKind, RepositoryViewClosureMatrixDetailResponse, ViewId,
+    RepositoryDependencyNodeKind, RepositoryViewClosureMatrixDetailResponse, ViewId, ZoneId,
     wire::wire_enum,
 };
 use scope_domain::dependency_graph::{
@@ -115,14 +115,14 @@ pub struct RepositoryDependencyReachabilityResponse {
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RepositoryVisibilityMoveRequest {
     pub path: String,
-    pub target_view: ViewId,
+    pub target_zone: ZoneId,
 }
 
 impl From<RepositoryVisibilityMoveRequest> for VisibilityMove {
     fn from(request: RepositoryVisibilityMoveRequest) -> Self {
         Self {
             path: request.path,
-            target_view: request.target_view.into(),
+            target_zone: request.target_zone.into(),
         }
     }
 }

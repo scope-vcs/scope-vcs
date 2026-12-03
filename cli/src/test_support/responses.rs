@@ -22,7 +22,8 @@ pub(crate) fn repository_response(overrides: Value) -> Value {
             can_manage_members: false,
             can_delete_repo: false,
         },
-        views: scope_api_contract::view_definitions(&scope_domain::views::Views::builtin()),
+        zones: scope_api_contract::Views::from(&scope_domain::views::Views::builtin()).zones,
+        views: scope_api_contract::Views::from(&scope_domain::views::Views::builtin()).views,
         open_request_count: 0,
     })
     .unwrap();

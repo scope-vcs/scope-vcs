@@ -40,7 +40,7 @@ pub(super) struct ViewTip {
 }
 
 enum Warm {
-    Ready(ViewTip),
+    Ready(Box<ViewTip>),
     Missed,
     Damaged(ApiError),
 }
@@ -63,7 +63,7 @@ impl VerifiedProjections {
             .warm_tip(state, proposed, view, native_source_repo)
             .await?
         {
-            Warm::Ready(tip) => tip,
+            Warm::Ready(tip) => *tip,
             Warm::Missed => {
                 self.cold_tip(
                     state,
@@ -246,7 +246,7 @@ impl VerifiedProjections {
             }
         }
         Ok(match restore(native_source_repo, &extended).await {
-            Ok(()) => Warm::Ready(extended),
+            Ok(()) => Warm::Ready(Box::new(extended)),
             Err(error) => Warm::Damaged(error),
         })
     }

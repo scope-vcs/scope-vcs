@@ -10,14 +10,14 @@ use crate::{
     },
     repo_config::{RepoConfig, RepoConfigFileRule},
     repo_control::is_repo_control_pattern,
-    views::ViewId,
+    views::ZoneId,
 };
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct VisibilityMove {
     pub path: String,
-    pub target_view: ViewId,
+    pub target_zone: ZoneId,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -43,9 +43,9 @@ impl DependencyGraph {
     ) -> Result<VisibilityWhatIfResult, DependencyAnalysisError> {
         let mut after_config = config.clone();
         for visibility_move in moves {
-            if config.views().get(&visibility_move.target_view).is_none() {
-                return Err(DependencyAnalysisError::UnknownView(
-                    visibility_move.target_view.clone(),
+            if !config.views().has_zone(&visibility_move.target_zone) {
+                return Err(DependencyAnalysisError::UnknownZone(
+                    visibility_move.target_zone.clone(),
                 ));
             }
             let scope_path = dependency_scope_path(&visibility_move.path)?;
@@ -56,7 +56,7 @@ impl DependencyGraph {
             }
             after_config.files.rules.push(RepoConfigFileRule {
                 path: scope_path.as_str().to_string(),
-                view: visibility_move.target_view.clone(),
+                zone: visibility_move.target_zone.clone(),
             });
         }
         let crossing = CrossingRule::new(config.views());

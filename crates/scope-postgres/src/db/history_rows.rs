@@ -168,7 +168,7 @@ where
                 path,
                 after_live_files.get(path).map(|content| LiveFileRow {
                     content,
-                    view: after_rules.get(path).copied(),
+                    zone: after_rules.get(path).copied(),
                 }),
             )
         }),
@@ -184,7 +184,7 @@ pub(super) fn file_change_from_row(
         path: ScopePath::parse(row.path).map_err(PostgresError::internal)?,
         old_content: decode_optional(row.old_content)?,
         new_content: decode_optional(row.new_content)?,
-        label: scope_domain::views::ViewId::parse(&row.visibility)
+        label: scope_domain::views::ZoneId::parse(&row.visibility)
             .map_err(PostgresError::internal)?,
     })
 }
@@ -208,9 +208,9 @@ pub(super) fn visibility_change_from_row(
 ) -> Result<VisibilityChange, PostgresError> {
     Ok(VisibilityChange {
         path: ScopePath::parse(row.path).map_err(PostgresError::internal)?,
-        old_label: scope_domain::views::ViewId::parse(&row.old_visibility)
+        old_label: scope_domain::views::ZoneId::parse(&row.old_visibility)
             .map_err(PostgresError::internal)?,
-        new_label: scope_domain::views::ViewId::parse(&row.new_visibility)
+        new_label: scope_domain::views::ZoneId::parse(&row.new_visibility)
             .map_err(PostgresError::internal)?,
         current_content: decode_optional(row.current_content)?,
     })

@@ -4,7 +4,7 @@ use crate::{
     policy::ScopePath,
     projection::{ProjectedChange, Projection, ProjectionMaterialization},
     reviewed_updates::content::source_content_matches,
-    views::ViewId,
+    views::ZoneId,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -21,7 +21,7 @@ pub(super) struct ProjectedAction {
 pub(super) struct ProjectionHistory {
     pub actions: HashMap<String, ProjectedAction>,
     pub visibility: HashMap<String, Option<HistoryEntryFile>>,
-    pub boundaries: HashMap<String, Vec<(ScopePath, ViewId)>>,
+    pub boundaries: HashMap<String, Vec<(ScopePath, ZoneId)>>,
 }
 
 impl ProjectionHistory {

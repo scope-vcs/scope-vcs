@@ -17,7 +17,7 @@ use crate::{
         credentials::{FirstPushToken, GitPushToken},
         git::GitHead,
     },
-    views::{ViewId, Views},
+    views::{Views, ZoneId},
     visibility_changes::VisibilityChangeSet,
 };
 use serde::{Deserialize, Serialize};
@@ -99,16 +99,15 @@ impl Repository {
     pub fn new(
         owner: &UserAccount,
         name: &str,
-        default_visibility: ViewId,
+        default_zone: ZoneId,
         incarnation_id: impl Into<String>,
     ) -> Result<Self, CatalogError> {
         let name = validate_repo_name(name)?;
         let id = repo_id(&owner.handle, &name);
         let incarnation = RepositoryIncarnation::new(id.clone(), incarnation_id)?;
-        if Views::builtin().get(&default_visibility).is_none() {
-            return Err(CatalogError::UnknownView(default_visibility));
+        if !Views::builtin().has_zone(&default_zone) {
+            return Err(CatalogError::UnknownZone(default_zone));
         }
-        let config_default = default_visibility.clone();
         Ok(Self {
             record: RepoRecord {
                 id: id.clone(),
@@ -122,10 +121,10 @@ impl Repository {
                 change_version: 1,
                 content_version: 1,
             },
-            repo_config: RepoConfig::with_default_view(config_default),
+            repo_config: RepoConfig::with_default_zone(default_zone.clone()),
             first_push_token: None,
             git_push_token: None,
-            policy: Policy::new(default_visibility),
+            policy: Policy::new(default_zone),
             graph: SourceGraph {
                 repo_id: id,
                 commits: Vec::new(),
@@ -254,6 +253,6 @@ pub enum CatalogError {
     InvalidRepositoryName(String),
     #[error("{0}")]
     InvalidRepositoryIdentity(String),
-    #[error("unknown view {0}")]
-    UnknownView(ViewId),
+    #[error("unknown zone {0}")]
+    UnknownZone(ZoneId),
 }

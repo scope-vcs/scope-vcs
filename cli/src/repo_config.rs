@@ -232,7 +232,7 @@ pub fn repo_config_path(git_root: &Path) -> anyhow::Result<PathBuf> {
 }
 
 pub fn default_scope_repo_config() -> RepoConfig {
-    RepoConfig::with_default_view(Views::builtin().full().clone())
+    RepoConfig::with_default_zone(Views::builtin().full_only_zone().clone())
 }
 
 pub fn worktree_views(git_root: &Path) -> anyhow::Result<Views> {
@@ -244,12 +244,10 @@ pub fn worktree_views(git_root: &Path) -> anyhow::Result<Views> {
         }
         Err(error) => return Err(error).context("read Scope repo config"),
     };
-    if let Some(mut outdated) = outdated_repo_config(&bytes) {
-        return Ok(outdated
-            .get_mut("views")
-            .map(serde_json::Value::take)
-            .and_then(|views| serde_json::from_value(views).ok())
-            .unwrap_or_else(|| default_scope_repo_config().views));
+    if let Some(outdated) = outdated_repo_config(&bytes) {
+        return Ok(
+            serde_json::from_value(outdated).unwrap_or_else(|_| default_scope_repo_config().views)
+        );
     }
     Ok(RepoConfig::parse_json(&bytes)
         .context("parse Scope repo config")?

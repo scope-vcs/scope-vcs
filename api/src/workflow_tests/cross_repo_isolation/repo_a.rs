@@ -1,4 +1,4 @@
-use super::super::custom_views::{custom_view, member_id, view};
+use super::super::custom_views::{custom_view, member_id, view, zone};
 use super::super::*;
 use super::Caller;
 use super::seeds::{
@@ -6,7 +6,7 @@ use super::seeds::{
 };
 use super::write_bodies::{WriteBodies, write_bodies};
 use scope_api_contract::routes;
-use scope_domain::views::{ViewDefinition, Views};
+use scope_domain::views::Views;
 
 pub(super) const OUTSIDER_SUBJECT: &str = "user_isolation_outsider";
 pub(super) const OUTSIDER_EMAIL: &str = "isolation-outsider@example.com";
@@ -57,19 +57,31 @@ fn absent_twin(value: &str) -> String {
 }
 
 fn isolation_config() -> RepoConfig {
-    let mut config = repo_config(ViewId::parse("private").unwrap());
-    let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
-    definitions.extend([
-        custom_view("agent", "Agent", &[]),
-        custom_view("ops", "Ops", &[]),
-    ]);
-    config.views = Views::new(definitions).unwrap();
+    let mut config = repo_config(ZoneId::parse("private").unwrap());
+    let builtin = Views::builtin();
+    config.views = Views::new(
+        builtin
+            .zones()
+            .iter()
+            .cloned()
+            .chain([zone("agent"), zone("ops")])
+            .collect(),
+        builtin
+            .iter()
+            .cloned()
+            .chain([
+                custom_view("agent", "Agent", &[]),
+                custom_view("ops", "Ops", &[]),
+            ])
+            .collect(),
+    )
+    .unwrap();
     config.files.rules = [("/src/**", "agent"), ("/ops/**", "ops")]
         .into_iter()
         .map(
             |(path, label)| scope_domain::repo_config::RepoConfigFileRule {
                 path: path.to_string(),
-                view: view(label),
+                zone: zone(label),
             },
         )
         .collect();

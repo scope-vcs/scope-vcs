@@ -7,7 +7,7 @@ use crate::{error::ApiError, git::content::source_content_bytes_from_repo, state
 use scope_domain::{
     projection::{Projection, project_graph},
     repository::{Repository, RepositoryIncarnation},
-    views::ViewId,
+    views::{ViewId, ZoneId},
 };
 use std::{
     collections::HashMap,
@@ -129,7 +129,7 @@ impl VerifiedProjections {
 fn build_proposed_projection(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
-    labels: &[ViewId],
+    labels: &[ZoneId],
     projection: &Projection,
     native_source_repo: &FsPath,
     verified_root: &FsPath,

@@ -2,7 +2,7 @@ use super::*;
 use crate::after_commit::AfterCommit;
 use crate::repo_events::{RepoChangeKind, RepoChangeReason, repository_change_event};
 use scope_domain::requests::{RequestActorRole, StartRequestInput};
-use scope_domain::views::ViewId;
+use scope_domain::views::{ViewId, ZoneId};
 use std::time::Duration;
 use tokio_stream::StreamExt;
 
@@ -73,7 +73,7 @@ async fn next_application_event(stream: &mut axum::body::BodyDataStream) -> Stri
 }
 
 fn private_repo_with_readme(state: &AppState) -> Repository {
-    let private = ViewId::parse("private").unwrap();
+    let private = ZoneId::parse("private").unwrap();
     let mut repo = repo_with_readme(state);
     repo.repo_config = repo_config(private.clone());
     repo.policy = Policy::new(private.clone());
@@ -210,7 +210,7 @@ async fn repo_events_stay_private_when_only_canonical_rules_are_public() {
         .add_rule(
             LabelRule {
                 path: ScopePath::parse("/.scope/RULES.md").unwrap(),
-                view: scope_domain::views::ViewId::parse("public").unwrap(),
+                zone: ZoneId::parse("public").unwrap(),
             },
             &scope_domain::views::Views::builtin(),
         )

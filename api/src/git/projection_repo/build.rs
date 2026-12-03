@@ -13,7 +13,7 @@ use crate::{
 use scope_domain::{
     projection::{ProjectedCommit, ProjectionMaterialization},
     repository::RepositoryIncarnation,
-    views::ViewId,
+    views::ZoneId,
 };
 use scope_git::DEFAULT_GIT_BRANCH;
 use scope_git_process::ProcessLimits;
@@ -48,7 +48,7 @@ pub(crate) struct ProjectionExtension<'a> {
 pub(crate) fn projection_bare_repo_with_loader(
     cache_root: &FsPath,
     incarnation: &RepositoryIncarnation,
-    labels: &[ViewId],
+    labels: &[ZoneId],
     identified: &IdentifiedProjection<'_>,
     native_source_repo: Option<&FsPath>,
     prefix: Option<ProjectionPrefix>,
@@ -75,7 +75,7 @@ pub(crate) fn projection_bare_repo_with_loader(
 pub(crate) fn extend_projection_repo(
     cache_root: &FsPath,
     incarnation: &RepositoryIncarnation,
-    labels: &[ViewId],
+    labels: &[ZoneId],
     extension: ProjectionExtension<'_>,
     native_source_repo: Option<&FsPath>,
     load_content: impl Fn(&scope_domain::content::SourceBlob) -> Result<Vec<u8>, ApiError>,

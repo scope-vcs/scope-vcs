@@ -77,14 +77,14 @@ async fn main_pushes_keep_file_rules_on_live_files_instead_of_the_repository_pol
             .unwrap();
         let rules = repo.policy.rules().to_vec();
         assert!(rules.contains(&LabelRule {
-            view: repo.repo_config.label_for_path(&readme),
+            zone: repo.repo_config.label_for_path(&readme),
             path: readme.clone(),
         }));
         assert_eq!(
             stored_live_file_views(&store).await,
             rules
                 .iter()
-                .map(|rule| (rule.path.to_string(), Some(rule.view.to_string())))
+                .map(|rule| (rule.path.to_string(), Some(rule.zone.to_string())))
                 .collect::<Vec<_>>()
         );
         assert_eq!(stored_policy_rules(&store).await, serde_json::json!([]));
@@ -145,7 +145,7 @@ async fn relabelling_one_file_rewrites_only_its_row() {
                 .add_rule(
                     LabelRule {
                         path: ScopePath::parse("/README.md").unwrap(),
-                        view: scope_domain::views::ViewId::parse("private").unwrap(),
+                        zone: scope_domain::views::ZoneId::parse("private").unwrap(),
                     },
                     repo.repo_config.views(),
                 )

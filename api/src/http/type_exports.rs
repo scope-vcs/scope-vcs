@@ -58,7 +58,8 @@ use scope_api_contract::{
     RequestStackNavigationResponse, RequestStackNodeResponse, RequestStackParentResponse,
     RequestStackStatus, RequestState, RequestStateResponse, RequestSummaryResponse,
     RetryRequestAttachmentRequest, SessionIdentity, StartRequestRequest, SubmitRequestRequest,
-    UpdateRepoMetadataRequest, UserResponse, ViewDefinition, ViewId, ViewIncludes, ViewReaders,
+    UpdateRepoMetadataRequest, UserResponse, ViewDefinition, ViewId, ViewReaders, ViewZones, Views,
+    ZoneId,
 };
 use scope_api_contract::{
     RepoConfigDependencies, RepositoryBlastRadiusEntryResponse, RepositoryBlastRadiusResponse,
@@ -111,6 +112,7 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
         ErrorFields,
         ErrorResponse,
         ViewId,
+        ZoneId,
         RepositoryActor,
         RepositoryMemberPermissions,
         RepositoryInviteState,
@@ -156,8 +158,9 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
         FileChangeKind,
         RepoConfig,
         ViewDefinition,
-        ViewIncludes,
+        ViewZones,
         ViewReaders,
+        Views,
         ViewsTransition,
         RepoConfigFiles,
         RepoConfigFileRule,

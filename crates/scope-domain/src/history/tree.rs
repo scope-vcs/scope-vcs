@@ -1,12 +1,12 @@
 use super::{HistoryEntry, HistoryEntryFile};
-use crate::{content::SourceBlob, policy::ScopePath, views::ViewId};
+use crate::{content::SourceBlob, policy::ScopePath, views::ZoneId};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryTreeFile {
     pub path: ScopePath,
     pub content: SourceBlob,
-    pub label: ViewId,
+    pub label: ZoneId,
 }
 
 pub fn history_tree<'a>(

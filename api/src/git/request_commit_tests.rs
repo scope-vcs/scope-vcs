@@ -1,7 +1,7 @@
 use scope_domain::{
     policy::Policy,
     projection::NativeCommitLabels,
-    views::{ViewId, Views},
+    views::{Views, ZoneId},
 };
 use std::{fs, path::Path, process::Command};
 
@@ -9,8 +9,8 @@ use scope_domain::{content_ref::ContentRef, policy::ScopePath};
 
 use super::*;
 
-fn agent() -> ViewId {
-    ViewId::parse("agent").unwrap()
+fn agent() -> ZoneId {
+    ZoneId::parse("agent").unwrap()
 }
 
 fn labels() -> NativeCommitLabels {
@@ -147,7 +147,7 @@ fn merge_uses_first_parent_blobs_independently_of_safety_paths() {
         .add_rule(
             scope_domain::policy::LabelRule {
                 path: ScopePath::parse("/tool.sh").unwrap(),
-                view: scope_domain::views::ViewId::parse("public").unwrap(),
+                zone: scope_domain::views::ZoneId::parse("public").unwrap(),
             },
             &scope_domain::views::Views::builtin(),
         )
@@ -155,7 +155,7 @@ fn merge_uses_first_parent_blobs_independently_of_safety_paths() {
     let agent_request_labels = NativeCommitLabels::new(
         [(
             ScopePath::parse("/edit.txt").unwrap(),
-            ViewId::parse("public").unwrap(),
+            ZoneId::parse("public").unwrap(),
         )],
         tool_is_public,
         Views::builtin(),

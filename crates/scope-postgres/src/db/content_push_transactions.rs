@@ -199,7 +199,7 @@ async fn accept_and_persist_content_update(
                 &change.path,
                 change.new_content.as_ref().map(|content| LiveFileRow {
                     content,
-                    view: file_rules.get(&change.path).copied(),
+                    zone: file_rules.get(&change.path).copied(),
                 }),
             )
         }),

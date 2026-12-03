@@ -1,4 +1,4 @@
-use super::non_interference::{projection_config, view};
+use super::non_interference::{projection_config, view, zone};
 use super::*;
 use crate::dependency_analysis::analyze_claim_for_tests;
 use crate::workflow_tests::custom_views::push_config;
@@ -304,7 +304,7 @@ async fn readers_never_see_a_projection_the_current_visibility_config_no_longer_
     let mut narrowed = projection_config();
     narrowed.files.rules.push(RepoConfigFileRule {
         path: "/public/helper.ts".to_string(),
-        view: view("private"),
+        zone: zone("private"),
     });
     expect_json(
         push_config(&state, &git_head_oid(&source), &narrowed).await,

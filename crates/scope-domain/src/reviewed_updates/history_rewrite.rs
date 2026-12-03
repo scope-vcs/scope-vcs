@@ -1,4 +1,4 @@
-use crate::views::{ViewId, Views};
+use crate::views::{ViewId, Views, ZoneId};
 use crate::{
     content::SourceBlob,
     policy::ScopePath,
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct HistoryRewriteResult {
     pub(super) visibility_changes: Vec<VisibilityChange>,
-    pub(super) history_labels: BTreeMap<ScopePath, ViewId>,
+    pub(super) history_labels: BTreeMap<ScopePath, ZoneId>,
 }
 
 pub(super) struct HistoryRewriteInput<'a> {
@@ -21,18 +21,18 @@ pub(super) struct HistoryRewriteInput<'a> {
     pub(super) changed_paths: &'a BTreeSet<ScopePath>,
 }
 
-fn redacted_label(
+fn redacted_zone(
     historical: &Views,
     current: &Views,
     rewrites: &[HistoryRewriteRequest],
     path: &ScopePath,
-    label: &ViewId,
-) -> ViewId {
+    zone: &ZoneId,
+) -> ZoneId {
     rewrites
         .iter()
         .filter(|rewrite| rewrite.matches_path(path))
-        .fold(label.clone(), |label, rewrite| {
-            rewrite.action.redacted_label(historical, current, &label)
+        .fold(zone.clone(), |zone, rewrite| {
+            rewrite.action.redacted_zone(historical, current, &zone)
         })
 }
 
@@ -86,7 +86,7 @@ struct PreservationInvalidation {
 }
 
 impl PreservationInvalidation {
-    fn invalidate(&mut self, views: &Views, exposed: u16, index: usize) {
+    fn invalidate(&mut self, views: &Views, exposed: u64, index: usize) {
         for view in views.views_in_mask(exposed) {
             self.invalidate_view(view, index);
         }
@@ -130,11 +130,11 @@ pub(super) fn apply_history_rewrites(
     let current = config.views();
     let should_redact =
         |path: &ScopePath| rewrites.iter().any(|rewrite| rewrite.matches_path(path));
-    let redact = |historical: &Views, path: &ScopePath, label: &ViewId| {
-        redacted_label(historical, current, rewrites, path, label)
+    let redact = |historical: &Views, path: &ScopePath, zone: &ZoneId| {
+        redacted_zone(historical, current, rewrites, path, zone)
     };
     let mut invalidation = PreservationInvalidation::default();
-    let mut invalidate_exposed = |historical: &Views, path: &ScopePath, label: &ViewId, index| {
+    let mut invalidate_exposed = |historical: &Views, path: &ScopePath, label: &ZoneId, index| {
         let exposed = historical.exposed_views_mask(label, &redact(historical, path, label));
         invalidation.invalidate(historical, exposed, index);
     };
@@ -147,6 +147,16 @@ pub(super) fn apply_history_rewrites(
         .enumerate()
         .map(|(index, commit)| (commit.id.as_str(), index))
         .collect::<BTreeMap<_, _>>();
+    let set_indexes = repo
+        .visibility_change_sets
+        .iter()
+        .map(|set| {
+            set.anchor_commit_id
+                .as_deref()
+                .and_then(|commit_id| commit_indexes.get(commit_id).copied())
+                .map_or(0, |commit_index| commit_index + 1)
+        })
+        .collect::<Vec<_>>();
     for (index, commit) in repo.graph.commits.iter().enumerate() {
         let views = historical.at_commit(index);
         for change in &commit.changes {
@@ -155,14 +165,19 @@ pub(super) fn apply_history_rewrites(
     }
     for (set_index, set) in repo.visibility_change_sets.iter().enumerate() {
         let (before, after) = historical.around_set(set_index);
-        let index = set
-            .anchor_commit_id
-            .as_deref()
-            .and_then(|commit_id| commit_indexes.get(commit_id).copied())
-            .map_or(0, |commit_index| commit_index + 1);
         for change in &set.changes {
-            invalidate_exposed(before, &change.path, &change.old_label, index);
-            invalidate_exposed(after, &change.path, &change.new_label, index);
+            invalidate_exposed(
+                before,
+                &change.path,
+                &change.old_label,
+                set_indexes[set_index],
+            );
+            invalidate_exposed(
+                after,
+                &change.path,
+                &change.new_label,
+                set_indexes[set_index],
+            );
         }
     }
     for (index, commit) in repo.graph.commits.iter().enumerate() {
@@ -175,7 +190,14 @@ pub(super) fn apply_history_rewrites(
             && commits
                 .iter()
                 .flat_map(|native| native.changed_paths.iter())
-                .any(|path| !views.may_read(origin_view, &redact(views, path, origin_view)))
+                .any(
+                    |path| match commit.changes.iter().find(|change| &change.path == path) {
+                        Some(change) => {
+                            !views.reads_zone(origin_view, &redact(views, path, &change.label))
+                        }
+                        None => should_redact(path),
+                    },
+                )
         {
             invalidation.invalidate_view(origin_view, index);
         }
@@ -184,23 +206,14 @@ pub(super) fn apply_history_rewrites(
     let mut redacted_paths = BTreeSet::new();
     for (index, commit) in repo.graph.commits.iter_mut().enumerate() {
         let views = historical.at_commit(index);
-        if let LogicalCommitOrigin::RequestMerge {
-            view: origin_view,
-            commits,
-            preserve_commits,
-            ..
-        } = &mut commit.origin
-        {
-            if invalidation.invalidates(views, origin_view, index) {
-                *preserve_commits = false;
-            }
-            for path in commits
-                .iter()
-                .flat_map(|native| native.changed_paths.iter())
-                .filter(|path| should_redact(path))
-            {
-                redacted_paths.insert(path.clone());
-            }
+        if let LogicalCommitOrigin::RequestMerge { commits, .. } = &commit.origin {
+            redacted_paths.extend(
+                commits
+                    .iter()
+                    .flat_map(|native| native.changed_paths.iter())
+                    .filter(|path| should_redact(path))
+                    .cloned(),
+            );
         }
         for change in &mut commit.changes {
             let label = redact(views, &change.path, &change.label);
@@ -227,11 +240,60 @@ pub(super) fn apply_history_rewrites(
             change.old_label != change.new_label
         });
     }
+
+    let mut redacted_tree = LabelledTree::default();
+    for step in fold_order(&repo.graph, &repo.visibility_change_sets) {
+        match step {
+            FoldIndex::Commit(index) => redacted_tree.apply_commit(&repo.graph.commits[index]),
+            FoldIndex::Set(set_index) => {
+                let set = &mut repo.visibility_change_sets[set_index];
+                if let Some(transition) = &set.views {
+                    let relabelled = set
+                        .changes
+                        .iter()
+                        .map(|change| change.path.clone())
+                        .collect::<BTreeSet<_>>();
+                    for (path, (blob, label)) in redacted_tree.files() {
+                        if !should_redact(path) || relabelled.contains(path) {
+                            continue;
+                        }
+                        let next_label = redact(&transition.after, path, label);
+                        if next_label == *label {
+                            continue;
+                        }
+                        invalidation.invalidate(
+                            &transition.after,
+                            transition.after.exposed_views_mask(label, &next_label),
+                            set_indexes[set_index],
+                        );
+                        redacted_paths.insert(path.clone());
+                        set.changes.push(VisibilityChange {
+                            path: path.clone(),
+                            old_label: label.clone(),
+                            new_label: next_label,
+                            current_content: Some(blob.clone()),
+                        });
+                    }
+                }
+                redacted_tree.relabel(set);
+            }
+        }
+    }
+
+    for (index, commit) in repo.graph.commits.iter_mut().enumerate() {
+        if let LogicalCommitOrigin::RequestMerge {
+            view: origin_view,
+            preserve_commits,
+            ..
+        } = &mut commit.origin
+            && invalidation.invalidates(historical.at_commit(index), origin_view, index)
+        {
+            *preserve_commits = false;
+        }
+    }
     repo.visibility_change_sets
         .retain(|set| !set.changes.is_empty() || set.views.is_some());
 
-    let mut redacted_tree = LabelledTree::default();
-    redacted_tree.fold(&repo.graph, &repo.visibility_change_sets);
     let previous_views = repo.repo_config.views();
     let history_labels = redacted_paths
         .into_iter()

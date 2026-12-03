@@ -3,29 +3,23 @@ use scope_domain::{
     content::{DEFAULT_GIT_FILE_MODE, SourceBlob},
     content_ref::ContentRef,
     repo_config::{RepoConfig, RepoConfigFileRule},
-    views::ViewId,
+    views::ZoneId,
 };
 
 #[tokio::test]
-async fn migration_reconciles_drifted_visibility_labels_and_updates_projections() {
+async fn reconciliation_repairs_drifted_visibility_labels_and_updates_projections() {
     let (_target, db, _lease) = isolated_database().await;
-    let previous_count = migrations::Migrator::migrations()
-        .iter()
-        .position(|migration| migration.name() == "m0123_reconcile_visibility_labels")
-        .unwrap();
-    migrations::Migrator::up(db.as_ref(), Some(previous_count as u32))
-        .await
-        .unwrap();
+    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
 
-    let mut drifted_config = RepoConfig::with_default_view(ViewId::parse("public").unwrap());
+    let mut drifted_config = RepoConfig::with_default_zone(ZoneId::parse("public").unwrap());
     drifted_config.files.rules = vec![RepoConfigFileRule {
         path: "/secrets/**".to_string(),
-        view: ViewId::parse("private").unwrap(),
+        zone: ZoneId::parse("private").unwrap(),
     }];
-    let mut clean_config = RepoConfig::with_default_view(ViewId::parse("public").unwrap());
+    let mut clean_config = RepoConfig::with_default_zone(ZoneId::parse("public").unwrap());
     clean_config.files.rules = vec![RepoConfigFileRule {
         path: "/secrets/**".to_string(),
-        view: ViewId::parse("private").unwrap(),
+        zone: ZoneId::parse("private").unwrap(),
     }];
     let blob = SourceBlob {
         content_ref: ContentRef::git_blob("1111111111111111111111111111111111111111"),
@@ -94,7 +88,12 @@ async fn migration_reconciles_drifted_visibility_labels_and_updates_projections(
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    crate::db::repository_rows::reconcile_drifted_visibility_labels(db.as_ref(), 10)
+        .await
+        .unwrap();
+    crate::db::repository_rows::fold_stale_projection_read_models(db.as_ref())
+        .await
+        .unwrap();
 
     let live_views = db
         .query_all_raw(Statement::from_string(

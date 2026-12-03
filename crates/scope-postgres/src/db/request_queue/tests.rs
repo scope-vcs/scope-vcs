@@ -162,25 +162,32 @@ async fn the_anonymous_queue_follows_the_anyone_view_whatever_its_id() {
     use scope_domain::{
         policy::Policy,
         requests::Request,
-        views::{ViewDefinition, ViewId, ViewIncludes, ViewReaders},
+        views::{ViewDefinition, ViewId, ViewReaders, ViewZones, ZoneId},
     };
     let id = |value: &str| ViewId::parse(value).unwrap();
+    let zone = |value: &str| ZoneId::parse(value).unwrap();
     let views = |anyone: &str| {
-        let view = |value: &str, includes| ViewDefinition {
+        let view = |value: &str, zones| ViewDefinition {
             id: id(value),
             name: value.into(),
-            includes,
+            zones,
             readers: if value == anyone {
                 ViewReaders::Anyone
             } else {
                 ViewReaders::Assigned
             },
         };
-        Views::new(vec![
-            view("maintainer", ViewIncludes::All),
-            view("community", ViewIncludes::Some([].into())),
-            view("partners", ViewIncludes::Some([id("community")].into())),
-        ])
+        Views::new(
+            vec![zone("maintainer"), zone("community"), zone("partners")],
+            vec![
+                view("maintainer", ViewZones::All),
+                view("community", ViewZones::Some([zone("community")].into())),
+                view(
+                    "partners",
+                    ViewZones::Some([zone("community"), zone("partners")].into()),
+                ),
+            ],
+        )
         .unwrap()
     };
     let anonymous_matches = |store: crate::db::MetadataStore| async move {
@@ -233,8 +240,8 @@ async fn the_anonymous_queue_follows_the_anyone_view_whatever_its_id() {
         .repositories()
         .mutate_repository_for_tests("owner/repo", |repo| {
             repo.repo_config.views = views("community");
-            repo.repo_config.files.default = id("maintainer");
-            repo.policy = Policy::new(id("maintainer"));
+            repo.repo_config.files.default = zone("maintainer");
+            repo.policy = Policy::new(zone("maintainer"));
             repo.bump_content_version();
         })
         .await

@@ -1,5 +1,5 @@
 use super::*;
-use scope_domain::views::ViewId;
+use scope_domain::views::ZoneId;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn permissioned_scope_sessions_share_raw_live_head() {
@@ -19,8 +19,8 @@ async fn permissioned_scope_sessions_share_raw_live_head() {
         .repositories()
         .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
             repo.record.lifecycle_state = RepoLifecycleState::AwaitingFirstPush;
-            repo.repo_config = repo_config(ViewId::parse("private").unwrap());
-            repo.policy = Policy::new(ViewId::parse("private").unwrap());
+            repo.repo_config = repo_config(ZoneId::parse("private").unwrap());
+            repo.policy = Policy::new(ZoneId::parse("private").unwrap());
             repo.bump_content_version();
         })
         .await
@@ -28,7 +28,7 @@ async fn permissioned_scope_sessions_share_raw_live_head() {
     apply_first_push_from_staging_repo(
         &state,
         &bare,
-        repo_config(ViewId::parse("private").unwrap()),
+        repo_config(ZoneId::parse("private").unwrap()),
     )
     .await;
 

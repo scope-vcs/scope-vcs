@@ -16,7 +16,7 @@ import { createRoot } from 'react-dom/client'
 const RETAINED_TIMELINES = 8
 const params = { owner: 'dev', repo: 'demo', request_id: 'request' }
 const viewer = { kind: 'user' as const, handle: 'viewer', id: 'viewer' }
-const live = { repo: { id: 'repo', owner_handle: 'dev', name: 'demo', views: [{ id: 'public', name: 'Public', includes: [], readers: 'anyone' as const }], access: { actor: 'Owner' } } } as RepoLiveState
+const live = { repo: { id: 'repo', owner_handle: 'dev', name: 'demo', zones: ['public'], views: [{ id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' as const }], access: { actor: 'Owner' } } } as RepoLiveState
 const discussion = {
   anchor: null,
   author: viewer,

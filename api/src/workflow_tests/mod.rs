@@ -1,4 +1,4 @@
-use scope_domain::views::ViewId;
+use scope_domain::views::{ViewId, ZoneId};
 mod http_surface;
 use crate::{
     app::router,
@@ -663,10 +663,10 @@ fn test_repo(owner_id: &str) -> Repository {
             change_version: 1,
             content_version: 1,
         },
-        repo_config: RepoConfig::with_default_view(ViewId::parse("public").unwrap()),
+        repo_config: RepoConfig::with_default_zone(ZoneId::parse("public").unwrap()),
         first_push_token: None,
         git_push_token: None,
-        policy: Policy::new(ViewId::parse("public").unwrap()),
+        policy: Policy::new(ZoneId::parse("public").unwrap()),
         graph: SourceGraph {
             repo_id: TEST_REPO_ID.to_string(),
             commits: Vec::new(),
@@ -766,7 +766,7 @@ fn repo_with_readme(state: &AppState) -> Repository {
         author_id: repo.record.owner_user_id.clone(),
         message: "initial".to_string(),
         changes: vec![FileChange {
-            label: ViewId::parse("public").unwrap(),
+            label: ZoneId::parse("public").unwrap(),
             path: path.clone(),
             old_content: None,
             new_content: Some(content.clone()),
@@ -777,7 +777,7 @@ fn repo_with_readme(state: &AppState) -> Repository {
 }
 
 fn receive_pack_update(state: &AppState, changes: Vec<(&str, Option<&str>)>) -> ReceivePackUpdate {
-    let config = repo_config(ViewId::parse("public").unwrap());
+    let config = repo_config(ZoneId::parse("public").unwrap());
     let head_oid = "1111111111111111111111111111111111111111";
     ReceivePackUpdate {
         occurred_at_unix: None,
@@ -818,14 +818,14 @@ fn receive_pack_update(state: &AppState, changes: Vec<(&str, Option<&str>)>) -> 
     }
 }
 
-fn repo_config(default_view: ViewId) -> RepoConfig {
-    RepoConfig::with_default_view(default_view)
+fn repo_config(default_zone: ZoneId) -> RepoConfig {
+    RepoConfig::with_default_zone(default_zone)
 }
 
 fn push_intent_request_json(head_oid: &str, config: RepoConfig) -> String {
     push_intent_request_json_with_base(
         head_oid,
-        repo_config_fingerprint(&repo_config(ViewId::parse("public").unwrap())).unwrap(),
+        repo_config_fingerprint(&repo_config(ZoneId::parse("public").unwrap())).unwrap(),
         config,
     )
 }
@@ -889,7 +889,7 @@ fn logical_commit(id: &str, message: &str, changes: Vec<FileChange>) -> LogicalC
 
 fn history_change(
     path: &str,
-    label: ViewId,
+    label: ZoneId,
     old: Option<scope_domain::content::SourceBlob>,
     new: Option<scope_domain::content::SourceBlob>,
 ) -> FileChange {

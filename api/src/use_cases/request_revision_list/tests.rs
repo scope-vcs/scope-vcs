@@ -2,7 +2,7 @@ use super::{
     MAX_IMPORTED_REQUEST_REVISIONS, RequestRevisionListWorkBudget, request_revision_commits,
 };
 use crate::git::test_repo::pinned_identity_git as git;
-use scope_domain::views::ViewId;
+use scope_domain::views::ZoneId;
 use scope_domain::{
     account::UserAccount,
     history::FileChangeKind,
@@ -108,7 +108,7 @@ fn revision_response_keeps_oversized_commit_identity_and_prioritizes_selection()
     let repo = Repository::new(
         &owner,
         "repo",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
         "repoi_test",
     )
     .unwrap();
@@ -208,7 +208,7 @@ fn revision_response_keeps_changed_and_empty_identities_without_a_file_budget() 
     let mut repo = Repository::new(
         &owner,
         "repo",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
         "repoi_test",
     )
     .unwrap();
@@ -235,7 +235,7 @@ fn revision_response_keeps_changed_and_empty_identities_without_a_file_budget() 
         .add_rule(
             LabelRule {
                 path: ScopePath::parse("/file.txt").unwrap(),
-                view: scope_domain::views::ViewId::parse("private").unwrap(),
+                zone: scope_domain::views::ZoneId::parse("private").unwrap(),
             },
             &scope_domain::views::Views::builtin(),
         )
@@ -321,7 +321,7 @@ fn unrelated_root_revision_is_reviewable_and_anchor_visibility_agrees() {
     let mut repo = Repository::new(
         &owner,
         "repo",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
         "repoi_test",
     )
     .unwrap();
@@ -374,7 +374,7 @@ fn unrelated_root_revision_is_reviewable_and_anchor_visibility_agrees() {
         .add_rule(
             LabelRule {
                 path: ScopePath::parse("/root.txt").unwrap(),
-                view: scope_domain::views::ViewId::parse("private").unwrap(),
+                zone: scope_domain::views::ZoneId::parse("private").unwrap(),
             },
             &scope_domain::views::Views::builtin(),
         )

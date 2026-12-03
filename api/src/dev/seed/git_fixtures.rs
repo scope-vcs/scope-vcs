@@ -273,7 +273,7 @@ fn fetch_public_main(
     let fetched = crate::git::projection_repo::projection_bare_repo_with_loader(
         &cache_root,
         &repo.incarnation(),
-        &views.labels(&public).into_iter().collect::<Vec<_>>(),
+        &views.view_zones(&public).into_iter().collect::<Vec<_>>(),
         &identified,
         None,
         None,

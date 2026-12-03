@@ -300,6 +300,7 @@ fn start_fake_scope_with_full(
                     Json(repository_response(json!({
                         "git_remote_url": format!("{api_url}/git/{}/owner/repo", scope.access_view),
                         "access": {"actor": "Member", "view": scope.access_view, "can_push": true},
+                        "zones": fake_zones(&scope),
                         "views": fake_views(&scope),
                     })))
                     }
@@ -314,6 +315,14 @@ fn start_fake_scope_with_full(
     (scope, server)
 }
 
+fn fake_zones(scope: &FakeScope) -> Value {
+    if scope.has_public_view {
+        json!(["public", scope.full_view, "agent"])
+    } else {
+        json!([scope.full_view, "agent"])
+    }
+}
+
 fn fake_views(scope: &FakeScope) -> Value {
     let full_name = if scope.full_view == "private" {
         "Private"
@@ -322,14 +331,14 @@ fn fake_views(scope: &FakeScope) -> Value {
     };
     if scope.has_public_view {
         json!([
-            {"id": "public", "name": "Public", "includes": [], "readers": "anyone"},
-            {"id": scope.full_view, "name": full_name, "includes": "all", "readers": "assigned"},
-            {"id": "agent", "name": "Agent", "includes": ["public"], "readers": "assigned"},
+            {"id": "public", "name": "Public", "zones": ["public"], "readers": "anyone"},
+            {"id": scope.full_view, "name": full_name, "zones": "all", "readers": "assigned"},
+            {"id": "agent", "name": "Agent", "zones": ["agent", "public"], "readers": "assigned"},
         ])
     } else {
         json!([
-            {"id": scope.full_view, "name": full_name, "includes": "all", "readers": "assigned"},
-            {"id": "agent", "name": "Agent", "includes": [], "readers": "assigned"},
+            {"id": scope.full_view, "name": full_name, "zones": "all", "readers": "assigned"},
+            {"id": "agent", "name": "Agent", "zones": ["agent"], "readers": "assigned"},
         ])
     }
 }
@@ -349,7 +358,8 @@ async fn repo_config_response(State(scope): State<FakeScope>) -> Response {
     }
     let config_json = json!({
         "kind": "scope.repo-config",
-        "version": 4,
+        "version": 5,
+        "zones": fake_zones(&scope),
         "views": fake_views(&scope),
         "files": {"default": scope.full_view, "rules": []},
         "history": {"rewrites": []},

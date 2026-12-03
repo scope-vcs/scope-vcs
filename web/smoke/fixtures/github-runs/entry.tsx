@@ -50,7 +50,7 @@ const loads: string[] = []
 const authorizeCalls: RepoParams[] = []
 const repoSummary = (actor: string, openRequests = 0) => ({
   id: 'octo/demo', owner_handle: 'octo', name: 'demo', lifecycle_state: 'Ready', open_request_count: openRequests,
-  views: [{ id: 'public', name: 'Public', includes: [], readers: 'anyone' as const }, { id: 'private', name: 'Private', includes: 'all' as const, readers: 'assigned' as const }],
+  zones: ['public', 'private'], views: [{ id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' as const }, { id: 'private', name: 'Private', zones: 'all' as const, readers: 'assigned' as const }],
   access: { actor, view: 'private' },
 }) as RepoLiveState['repo']
 const live = { repo: repoSummary('Owner') } as RepoLiveState

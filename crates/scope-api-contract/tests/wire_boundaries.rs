@@ -28,7 +28,7 @@ fn public_payload_fields_are_owned_wire_types() {
         let _: RequestEventPayload = event.payload;
         let _: RequestDiscussionStatus = discussion.status;
         let _: FileChangeKind = file.kind;
-        let _: ViewId = file.label;
+        let _: ZoneId = file.label;
     };
     let _request_auto_merge = |response: RequestAutoMergeResponse| {
         if let Some(intent) = response.intent {

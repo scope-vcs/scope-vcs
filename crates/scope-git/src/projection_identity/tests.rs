@@ -1,5 +1,5 @@
 use super::*;
-use scope_domain::views::ViewId;
+use scope_domain::views::{ViewId, ZoneId};
 use scope_domain::{
     content::SourceBlob,
     content_ref::ContentRef,
@@ -592,7 +592,7 @@ fn change(path: &str, new_content: Option<SourceBlob>) -> ProjectedChange {
     ProjectedChange {
         path: ScopePath::parse(path).unwrap(),
         new_content,
-        label: ViewId::parse("public").unwrap(),
+        label: ZoneId::parse("public").unwrap(),
     }
 }
 

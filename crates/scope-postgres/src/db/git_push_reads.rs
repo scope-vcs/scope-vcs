@@ -124,13 +124,13 @@ pub(super) async fn live_file_labels_drifted<C: ConnectionTrait>(
         .await?;
     let mut paths = Vec::with_capacity(rows.len());
     let mut rules = Vec::new();
-    for (path, view) in rows {
+    for (path, zone) in rows {
         let parsed_path =
             scope_domain::policy::ScopePath::parse(path).map_err(PostgresError::internal)?;
-        if let Some(view) = view {
+        if let Some(zone) = zone {
             rules.push(scope_domain::policy::LabelRule {
                 path: parsed_path.clone(),
-                view: scope_domain::views::ViewId::parse(&view).map_err(PostgresError::internal)?,
+                zone: scope_domain::views::ZoneId::parse(&zone).map_err(PostgresError::internal)?,
             });
         }
         paths.push(parsed_path);

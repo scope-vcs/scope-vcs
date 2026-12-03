@@ -1,8 +1,5 @@
 use super::*;
-use scope_domain::{
-    reviewed_updates::content::apply_request_merge_to_repo,
-    views::{ViewDefinition, ViewIncludes, ViewReaders},
-};
+use scope_domain::reviewed_updates::content::apply_request_merge_to_repo;
 
 const BASE: &str = "0000000000000000000000000000000000000000";
 const FIRST: &str = "1111111111111111111111111111111111111111";
@@ -14,23 +11,19 @@ fn agent() -> ViewId {
 }
 
 fn agent_config() -> RepoConfig {
-    let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
-    definitions.push(ViewDefinition {
-        id: agent(),
-        name: "Agent".into(),
-        includes: ViewIncludes::Some([public()].into()),
-        readers: ViewReaders::Assigned,
-    });
-    let mut config = config(public(), None, None);
-    config.views = Views::new(definitions).unwrap();
+    let mut config = config(public_zone(), None, None);
+    config.views = builtin_views_with(
+        &["public", "agent", "private"],
+        vec![assigned_view("agent", "Agent", &["public", "agent"])],
+    );
     config.files.rules = vec![
         RepoConfigFileRule {
             path: "/src/**".into(),
-            view: agent(),
+            zone: zone("agent"),
         },
         RepoConfigFileRule {
             path: "/ops/**".into(),
-            view: private(),
+            zone: private_zone(),
         },
     ];
     config.validate().unwrap();
@@ -189,7 +182,7 @@ fn a_request_merge_through_the_full_view_is_not_a_view_origin() {
 
 #[test]
 fn redacting_history_clears_preservation_only_for_views_that_lose_it() {
-    for (target, agent_keeps_preservation) in [(private(), false), (agent(), true)] {
+    for (target, agent_keeps_preservation) in [(private_zone(), false), (zone("agent"), true)] {
         let mut repo = agent_repo();
         merge(
             &mut repo,
@@ -227,7 +220,7 @@ fn redacting_history_clears_preservation_only_for_views_that_lose_it() {
                 &restored.changes[0].old_label,
                 &restored.changes[0].new_label
             ),
-            (&target, &public())
+            (&target, &public_zone())
         );
     }
 }

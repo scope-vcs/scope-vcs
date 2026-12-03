@@ -204,7 +204,7 @@ mod tests {
     use super::*;
     use scope_domain::{
         account::UserAccount, repo_collaboration::REPOSITORY_INVITE_TTL_SECS,
-        repository::Repository, views::ViewId,
+        repository::Repository, views::ZoneId,
     };
 
     #[test]
@@ -218,7 +218,7 @@ mod tests {
         let repo = Repository::new(
             &owner,
             "repo",
-            ViewId::parse("private").unwrap(),
+            ZoneId::parse("private").unwrap(),
             "repoi_test",
         )
         .unwrap()
