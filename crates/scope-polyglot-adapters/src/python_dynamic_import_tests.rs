@@ -477,6 +477,27 @@ fn python_relative_builtin_imports_with_unknown_globals_report_gaps() {
 }
 
 #[test]
+fn python_builtin_imports_with_huge_relative_levels_report_bounded_gaps() {
+    for entry in [
+        "if False: __import__('x', {'__package__': 'pkg'}, level=1000000000)\n",
+        "if False: __import__('x', level=1000000000)\n",
+        "if False: __import__('x', {'__package__': 'pkg'}, level=99999999999999999999)\n",
+        "if False: __import__('x', level=99999999999999999999)\n",
+    ] {
+        let result = analyze_package_main(entry);
+
+        assert_eq!(result.gaps.len(), 1, "{entry}: {:?}", result.gaps);
+        assert!(
+            result.gaps.iter().all(|gap| gap.path == PACKAGE_MAIN
+                && gap.reason.len() < 256
+                && gap.reason.contains("<relative level ")),
+            "{entry}: {:?}",
+            result.gaps
+        );
+    }
+}
+
+#[test]
 fn python_loader_names_bound_by_lambdas_and_comprehensions_shadow_the_enclosing_loader() {
     let entries = [
         "from importlib import import_module\nf = lambda import_module: import_module('plugin'); f(print)\n",

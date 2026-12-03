@@ -4,7 +4,7 @@ use crate::{
 };
 use scope_dependency_analyzer::{SnapshotManifest, SnapshotManifestEntry, write_snapshot_manifest};
 use scope_domain::{
-    dependency_analysis::is_analyzer_input,
+    dependency_analysis::{is_analyzer_input, is_snapshot_materialized_input},
     dependency_graph::{DependencyRoot, DependencyRootKind},
 };
 use scope_polyglot_adapters::{
@@ -66,6 +66,8 @@ fn every_path_an_adapter_reads_is_materialized_as_an_analyzer_input() {
         let read = is_python_input(path) || is_go_input(path) || scans_path_references(path);
         assert_eq!(read, is_analyzer_input(path), "{path}");
     }
+    assert!(is_go_input("pkg/value_amd64.s"));
+    assert!(is_snapshot_materialized_input("pkg/value_amd64.s", 64));
 }
 
 #[test]
@@ -212,4 +214,51 @@ fn exhausted_adapter_edge_budgets_become_one_repository_wide_gap() {
             .iter()
             .any(|gap| gap.path == "." && gap.reason == EDGE_BUDGET_EXHAUSTED)
     );
+}
+
+#[test]
+fn go_assembly_includes_in_a_production_snapshot_become_confirmed_edges() {
+    let root = tempfile::tempdir().expect("snapshot");
+    let repository = root.path().join("repository");
+    let files: &[(&str, &[u8])] = &[
+        ("go.mod", b"module example.com/app\n"),
+        (
+            "main.go",
+            b"package main\n\nfunc value() int\n\nfunc main() { println(value()) }\n",
+        ),
+        (
+            "value_amd64.s",
+            b"#include \"textflag.h\"\n#include \"constants/value.h\"\n\nTEXT \xc2\xb7value(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
+        ),
+        ("constants/value.h", b"#define VALUE 42\n"),
+    ];
+    write(&repository, files);
+    let manifest_path = root.path().join("manifest.json");
+    write_snapshot_manifest(
+        &manifest_path,
+        &SnapshotManifest {
+            files: files
+                .iter()
+                .map(|(path, contents)| SnapshotManifestEntry {
+                    path: (*path).to_owned(),
+                    size_bytes: contents.len() as u64,
+                    materialized: is_snapshot_materialized_input(path, contents.len() as u64),
+                })
+                .collect(),
+        },
+    )
+    .expect("manifest");
+
+    let output = analyze(&repository, Some(&manifest_path), &[Language::Go]);
+
+    assert!(
+        output
+            .edges
+            .iter()
+            .any(|edge| edge.source == "value_amd64.s"
+                && edge.target == "constants/value.h"
+                && edge.kind == EdgeKind::Include
+                && edge.precision == EdgePrecision::Confirmed)
+    );
+    assert!(output.gaps.is_empty(), "{:?}", output.gaps);
 }

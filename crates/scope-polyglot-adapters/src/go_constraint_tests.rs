@@ -418,9 +418,15 @@ fn go_assembly_and_system_objects_join_their_package() {
     }
     assert_eq!(
         result.gaps.iter().collect::<Vec<_>>(),
-        [&AdapterGap {
-            path: "broken.s".to_owned(),
-            reason: "unresolved Go assembly #include: ../missing.h".to_owned(),
-        }]
+        [
+            &AdapterGap {
+                path: "broken.s".to_owned(),
+                reason: "unresolved Go assembly #include: ../missing.h".to_owned(),
+            },
+            &AdapterGap {
+                path: "unread.s".to_owned(),
+                reason: "Go assembly content is not materialized; its build constraints and #include directives were not inspected".to_owned(),
+            },
+        ]
     );
 }

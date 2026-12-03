@@ -71,10 +71,14 @@ pub(crate) fn link_go_non_go_members(
                 AdapterEdgePrecision::Confirmed,
             );
         }
-        if member == NonGoMember::Assembly
-            && let Some(content) = content
-        {
-            link_assembly_includes(result, path, content, tracked_paths);
+        if member == NonGoMember::Assembly {
+            match content {
+                Some(content) => link_assembly_includes(result, path, content, tracked_paths),
+                None => result.gap(
+                    path,
+                    "Go assembly content is not materialized; its build constraints and #include directives were not inspected",
+                ),
+            }
         }
     }
 }

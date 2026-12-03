@@ -17,8 +17,8 @@ pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@1
 pub const JS_TS_EXTRACTOR: &str = "js-ts";
 pub const RUST_EXTRACTOR: &str = "rust";
 pub const RUST_EXTRACTOR_VERSION: &str = "syn@2.0.119+cargo-1";
-pub const MAX_RUST_INCLUDE_CANDIDATE_BYTES: u64 = 2 * 1024 * 1024;
-const RUST_INCLUDE_CANDIDATE_EXTENSIONS: &[&str] = &["inc", "in"];
+pub const MAX_INCLUDE_CANDIDATE_BYTES: u64 = 2 * 1024 * 1024;
+const INCLUDE_CANDIDATE_EXTENSIONS: &[&str] = &["inc", "in", "s"];
 pub const PYTHON_EXTRACTOR: &str = "python";
 pub const PYTHON_EXTRACTOR_VERSION: &str = "scope-python-1";
 pub const GO_EXTRACTOR: &str = "go";
@@ -377,15 +377,15 @@ pub fn is_analyzer_input(path: &str) -> bool {
 pub fn is_snapshot_materialized_input(path: &str, size_bytes: u64) -> bool {
     is_analyzer_input(path)
         || is_workflow_root_file(path)
-        || (is_rust_include_candidate(path) && size_bytes <= MAX_RUST_INCLUDE_CANDIDATE_BYTES)
+        || (is_include_candidate(path) && size_bytes <= MAX_INCLUDE_CANDIDATE_BYTES)
 }
 
-fn is_rust_include_candidate(path: &str) -> bool {
+fn is_include_candidate(path: &str) -> bool {
     Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            RUST_INCLUDE_CANDIDATE_EXTENSIONS
+            INCLUDE_CANDIDATE_EXTENSIONS
                 .iter()
                 .any(|candidate| extension.eq_ignore_ascii_case(candidate))
         })

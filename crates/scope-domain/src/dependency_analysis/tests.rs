@@ -303,17 +303,16 @@ fn polyglot_sources_manifests_and_path_reference_configs_are_analyzer_inputs() {
 }
 
 #[test]
-fn rust_include_candidates_are_materialized_within_the_source_limit() {
+fn include_candidates_are_materialized_within_the_source_limit() {
     for (path, size_bytes, materialized) in [
         ("src/implementation.inc", 64, true),
         ("src/generated.rs.in", 64, true),
-        ("src/TABLE.INC", MAX_RUST_INCLUDE_CANDIDATE_BYTES, true),
-        (
-            "vendor/huge.inc",
-            MAX_RUST_INCLUDE_CANDIDATE_BYTES + 1,
-            false,
-        ),
-        ("src/main.rs", MAX_RUST_INCLUDE_CANDIDATE_BYTES + 1, true),
+        ("src/TABLE.INC", MAX_INCLUDE_CANDIDATE_BYTES, true),
+        ("vendor/huge.inc", MAX_INCLUDE_CANDIDATE_BYTES + 1, false),
+        ("src/main.rs", MAX_INCLUDE_CANDIDATE_BYTES + 1, true),
+        ("pkg/value_amd64.s", 64, true),
+        ("pkg/value_amd64.s", MAX_INCLUDE_CANDIDATE_BYTES, true),
+        ("pkg/huge_amd64.s", MAX_INCLUDE_CANDIDATE_BYTES + 1, false),
         (".github/workflows/ci.yml", 64, true),
         ("services/go.work", 64, true),
         ("src/message.txt", 64, false),
@@ -326,6 +325,7 @@ fn rust_include_candidates_are_materialized_within_the_source_limit() {
         );
     }
     assert!(!is_analyzer_input("src/implementation.inc"));
+    assert!(!is_analyzer_input("pkg/value_amd64.s"));
 }
 
 #[test]

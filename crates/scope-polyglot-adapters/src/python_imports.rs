@@ -13,12 +13,22 @@ pub(crate) struct ImportRequest {
 
 impl ImportRequest {
     pub(crate) fn describe(&self) -> String {
-        let dots = ".".repeat(self.level);
+        let dots = relative_prefix(self.level);
         match &self.member {
             Some(member) => format!("from {dots}{} import {member}", self.module),
             None if self.wildcard => format!("from {dots}{} import *", self.module),
             None => format!("{dots}{}", self.module),
         }
+    }
+}
+
+const MAX_RENDERED_RELATIVE_LEVEL: usize = 16;
+
+fn relative_prefix(level: usize) -> String {
+    if level <= MAX_RENDERED_RELATIVE_LEVEL {
+        ".".repeat(level)
+    } else {
+        format!("<relative level {level}>")
     }
 }
 
@@ -244,7 +254,10 @@ fn from_list<'a>(argument: Option<&[Token<'a>]>) -> FromList<'a> {
 fn import_level(argument: Option<&[Token<'_>]>) -> Option<usize> {
     match argument {
         None => Some(0),
-        Some([Token::Name(digits)]) => digits.parse().ok(),
+        Some([Token::Name(digits)]) => digits.parse().ok().or_else(|| {
+            (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+                .then_some(usize::MAX)
+        }),
         Some(_) => None,
     }
 }
@@ -266,7 +279,7 @@ fn builtin_import(callee: &str, arguments: &[&[Token<'_>]]) -> Vec<Result<Import
     let Some((level, module)) = importing_package(arguments, level, module) else {
         return vec![Err(format!(
             "dynamic relative import {}{module} with globals whose package does not statically resolve: {callee}",
-            ".".repeat(level)
+            relative_prefix(level)
         ))];
     };
     let module = module.as_str();
