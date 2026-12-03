@@ -12,7 +12,9 @@ use crate::{
     python_loader_sources::{DeferredCall, Source, join},
     python_loader_values::{Callee, Loader, Value, merge},
     python_patterns::CasePattern,
-    python_sequences::{dotted_path, elements, parameters, starred, unparenthesized, with_items},
+    python_sequences::{
+        assigned_value, dotted_path, elements, parameters, starred, unparenthesized, with_items,
+    },
 };
 
 enum Target<'a> {
@@ -522,14 +524,11 @@ impl<'t, 'a> Tracker<'t, 'a> {
     }
 
     fn bound_calls(&mut self, tokens: &'t [Token<'a>]) {
-        let targets = walrus_targets(tokens)
-            .into_iter()
-            .map(|(name, value)| {
-                let value = &tokens[value];
-                (name, self.evaluate(value), self.sources(value))
-            })
-            .collect::<Vec<_>>();
-        for (name, value, sources) in targets {
+        let mut targets = walrus_targets(tokens);
+        targets.sort_by_key(|(_, value)| (value.end, std::cmp::Reverse(value.start)));
+        for (name, value) in targets {
+            let value = assigned_value(&tokens[value]);
+            let (value, sources) = (self.evaluate(value), self.sources(value));
             let conditional = merge(self.resolve(name), Some(value)).unwrap_or(value);
             let sources = join(self.local_sources(name), sources);
             self.bind_sourced(name, conditional, sources);

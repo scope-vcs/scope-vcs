@@ -83,12 +83,9 @@ pub(crate) fn with_items<'t, 'a>(header: &'t [Token<'a>]) -> Vec<WithItem<'t, 'a
     }
 }
 
-pub(crate) fn parameters<'t, 'a>(signature: &'t [Token<'a>]) -> Vec<(&'a str, &'t [Token<'a>])> {
-    let Some(Token::Open(b'(')) = signature.first() else {
-        return Vec::new();
-    };
+fn group_end(tokens: &[Token<'_>]) -> usize {
     let mut depth = 0_usize;
-    let end = signature
+    tokens
         .iter()
         .position(|token| {
             if matches!(token, Token::Open(_)) {
@@ -98,7 +95,31 @@ pub(crate) fn parameters<'t, 'a>(signature: &'t [Token<'a>]) -> Vec<(&'a str, &'
             }
             depth == 0
         })
-        .unwrap_or(signature.len());
+        .unwrap_or(tokens.len())
+}
+
+fn without_type_parameters<'t, 'a>(signature: &'t [Token<'a>]) -> &'t [Token<'a>] {
+    match signature.first() {
+        Some(Token::Open(b'[')) => signature
+            .get(group_end(signature) + 1..)
+            .unwrap_or_default(),
+        _ => signature,
+    }
+}
+
+pub(crate) fn assigned_value<'t, 'a>(mut value: &'t [Token<'a>]) -> &'t [Token<'a>] {
+    while let [Token::Name(_), Token::Walrus, rest @ ..] = unparenthesized(value) {
+        value = rest;
+    }
+    value
+}
+
+pub(crate) fn parameters<'t, 'a>(signature: &'t [Token<'a>]) -> Vec<(&'a str, &'t [Token<'a>])> {
+    let signature = without_type_parameters(signature);
+    let Some(Token::Open(b'(')) = signature.first() else {
+        return Vec::new();
+    };
+    let end = group_end(signature);
     let mut found = Vec::new();
     let mut rest = &signature[1..end];
     loop {

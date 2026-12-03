@@ -53,6 +53,8 @@ mod python_dynamic_import_tests;
 #[cfg(test)]
 mod python_export_tests;
 #[cfg(test)]
+mod python_generic_walrus_tests;
+#[cfg(test)]
 mod python_loader_alias_tests;
 #[cfg(test)]
 mod python_loader_binding_tests;
