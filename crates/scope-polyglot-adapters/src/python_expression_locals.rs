@@ -3,8 +3,7 @@ use std::ops::Range;
 
 struct Scope<'a> {
     range: Range<usize>,
-    names: Vec<&'a str>,
-    sources: Vec<Range<usize>>,
+    names: Vec<(&'a str, Vec<Range<usize>>)>,
 }
 
 pub(crate) struct ExpressionLocals<'a> {
@@ -19,8 +18,8 @@ impl<'a> ExpressionLocals<'a> {
         for (index, token) in tokens.iter().enumerate() {
             if *token == Token::Name("lambda") {
                 if let Some((body, declared)) = lambda_signature(tokens, index) {
-                    scopes.push(lambda(tokens, body, &declared));
-                    parameters.extend(declared);
+                    parameters.extend(declared.iter().map(|(parameter, _)| *parameter));
+                    scopes.push(lambda(tokens, body, declared));
                 }
             } else if matches!(token, Token::Open(_)) {
                 scopes.extend(comprehension(tokens, index));
@@ -34,9 +33,7 @@ impl<'a> ExpressionLocals<'a> {
     }
 
     pub(crate) fn shadows(&self, index: usize, name: &str) -> bool {
-        self.scopes
-            .iter()
-            .any(|scope| scope.range.contains(&index) && scope.names.contains(&name))
+        self.bound(index, name).next().is_some()
     }
 
     pub(crate) fn sources<'s>(
@@ -44,10 +41,20 @@ impl<'a> ExpressionLocals<'a> {
         index: usize,
         name: &'s str,
     ) -> impl Iterator<Item = Range<usize>> + 's {
+        self.bound(index, name).flatten().cloned()
+    }
+
+    fn bound<'s>(
+        &'s self,
+        index: usize,
+        name: &'s str,
+    ) -> impl Iterator<Item = &'s Vec<Range<usize>>> + 's {
         self.scopes
             .iter()
-            .filter(move |scope| scope.range.contains(&index) && scope.names.contains(&name))
-            .flat_map(|scope| scope.sources.iter().cloned())
+            .filter(move |scope| scope.range.contains(&index))
+            .flat_map(|scope| &scope.names)
+            .filter(move |(bound, _)| *bound == name)
+            .map(|(_, sources)| sources)
     }
 }
 
@@ -83,24 +90,29 @@ fn walrus_targets_within<'a>(
         .collect()
 }
 
-fn lambda<'a>(tokens: &[Token<'a>], body: Range<usize>, parameters: &[usize]) -> Scope<'a> {
+fn lambda<'a>(
+    tokens: &[Token<'a>],
+    body: Range<usize>,
+    parameters: Vec<(usize, Option<Range<usize>>)>,
+) -> Scope<'a> {
     let mut names = parameters
-        .iter()
-        .filter_map(|index| tokens[*index].name())
+        .into_iter()
+        .filter_map(|(index, default)| Some((tokens[index].name()?, default.into_iter().collect())))
         .collect::<Vec<_>>();
     names.extend(
         walrus_targets_within(tokens, body.clone())
             .into_iter()
-            .map(|(name, _)| name),
+            .map(|(name, _)| (name, Vec::new())),
     );
-    Scope {
-        range: body,
-        names,
-        sources: Vec::new(),
-    }
+    Scope { range: body, names }
 }
 
-fn lambda_signature(tokens: &[Token<'_>], start: usize) -> Option<(Range<usize>, Vec<usize>)> {
+type LambdaParameter = (usize, Option<Range<usize>>);
+
+fn lambda_signature(
+    tokens: &[Token<'_>],
+    start: usize,
+) -> Option<(Range<usize>, Vec<LambdaParameter>)> {
     let mut parameters = Vec::new();
     let mut depth = 0_usize;
     let mut nested = 0_usize;
@@ -117,14 +129,20 @@ fn lambda_signature(tokens: &[Token<'_>], start: usize) -> Option<(Range<usize>,
         } else if *token == Token::Colon && nested > 0 {
             nested -= 1;
         } else if *token == Token::Colon {
+            close_default(&mut parameters, index);
             colon = Some(index);
             break;
         } else if nested > 0 || *token == Token::Star {
         } else if *token == Token::Comma {
+            close_default(&mut parameters, index);
             expecting = true;
+        } else if *token == Token::Equals
+            && let Some((_, default)) = parameters.last_mut()
+        {
+            *default = Some(index + 1..index + 1);
         } else {
             if let (Token::Name(_), true) = (token, expecting) {
-                parameters.push(index);
+                parameters.push((index, None));
             }
             expecting = false;
         }
@@ -134,6 +152,14 @@ fn lambda_signature(tokens: &[Token<'_>], start: usize) -> Option<(Range<usize>,
         matches!(token, Token::Comma | Token::Name("for"))
     });
     Some((body..end, parameters))
+}
+
+fn close_default(parameters: &mut [LambdaParameter], end: usize) {
+    if let Some((_, Some(default))) = parameters.last_mut()
+        && default.start == default.end
+    {
+        default.end = end;
+    }
 }
 
 fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<Scope<'a>> {
@@ -172,16 +198,18 @@ fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<Scope<'a>> {
     let Some(iterable_start) = iterable_start else {
         return Vec::new();
     };
+    let names = names
+        .into_iter()
+        .map(|name| (name, sources.clone()))
+        .collect::<Vec<_>>();
     vec![
         Scope {
             range: inner.start..iterable_start,
             names: names.clone(),
-            sources: sources.clone(),
         },
         Scope {
             range: iterable_end..inner.end,
             names,
-            sources,
         },
     ]
 }

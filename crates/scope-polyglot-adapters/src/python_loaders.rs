@@ -246,9 +246,13 @@ impl<'t, 'a> Tracker<'t, 'a> {
         match header {
             [Token::Name("def"), Token::Name(name), signature @ ..] => {
                 self.bind(name, Value::Unrelated);
+                let parameters = parameters(signature)
+                    .into_iter()
+                    .map(|(parameter, default)| (parameter, self.supplied(default)))
+                    .collect::<Vec<_>>();
                 self.push(width, Kind::Function);
-                for parameter in parameters(signature) {
-                    self.bind(parameter, Value::Unrelated);
+                for (parameter, value) in parameters {
+                    self.bind(parameter, value);
                 }
             }
             [Token::Name("class"), Token::Name(name), ..] => {
@@ -504,6 +508,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
         };
         let names = &rest[import + 1..];
         if names.contains(&Token::Star) {
+            if module != Some("importlib") {
+                return self.overwritten_by_wildcard();
+            }
             for export in module.map_or(&[][..], Loader::wildcard_exports) {
                 let loader = module.and_then(|module| Loader::of(module, export));
                 let value = loader.map_or(Value::Unrelated, |loader| self.state(loader));
@@ -523,6 +530,20 @@ impl<'t, 'a> Tracker<'t, 'a> {
             let loader = module.and_then(|module| Loader::of(module, original));
             let value = loader.map_or(Value::Unrelated, |loader| self.state(loader));
             self.bind(bound, value);
+        }
+    }
+
+    fn overwritten_by_wildcard(&mut self) {
+        let names = self
+            .frames
+            .iter()
+            .flat_map(|frame| frame.bindings.keys().copied())
+            .filter(|name| !name.contains('.'))
+            .collect::<Vec<_>>();
+        for name in names {
+            if self.resolve(name).0.is_some_and(Value::may_load) {
+                self.bind(name, Value::Uncertain);
+            }
         }
     }
 
@@ -612,26 +633,38 @@ fn deleted<'a>(owner: Kind, name: &str) -> Value<'a> {
     }
 }
 
-fn parameters<'a>(signature: &[Token<'a>]) -> Vec<&'a str> {
-    let mut names = Vec::new();
+fn parameters<'t, 'a>(signature: &'t [Token<'a>]) -> Vec<(&'a str, &'t [Token<'a>])> {
+    let Some(Token::Open(b'(')) = signature.first() else {
+        return Vec::new();
+    };
     let mut depth = 0_usize;
-    let mut expecting = true;
-    for token in signature {
-        if matches!(token, Token::Open(_)) {
-            depth += 1;
-        } else if *token == Token::Close {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                break;
+    let end = signature
+        .iter()
+        .position(|token| {
+            if matches!(token, Token::Open(_)) {
+                depth += 1;
+            } else if *token == Token::Close {
+                depth = depth.saturating_sub(1);
             }
-        } else if depth == 1 && *token == Token::Comma {
-            expecting = true;
-        } else if depth == 1 && *token != Token::Star {
-            if let (Token::Name(name), true) = (token, expecting) {
-                names.push(*name);
-            }
-            expecting = false;
+            depth == 0
+        })
+        .unwrap_or(signature.len());
+    let mut found = Vec::new();
+    let mut rest = &signature[1..end];
+    loop {
+        let comma = top_level_position(rest, Token::Comma).unwrap_or(rest.len());
+        let stars = rest[..comma]
+            .iter()
+            .take_while(|token| **token == Token::Star)
+            .count();
+        if let [Token::Name(name), tail @ ..] = &rest[stars..comma] {
+            let default = top_level_position(tail, Token::Equals)
+                .map_or(&[][..], |equals| &tail[equals + 1..]);
+            found.push((*name, default));
         }
+        let Some(next) = rest.get(comma + 1..) else {
+            return found;
+        };
+        rest = next;
     }
-    names
 }

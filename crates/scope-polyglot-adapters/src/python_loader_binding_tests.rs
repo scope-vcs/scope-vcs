@@ -214,3 +214,73 @@ fn python_possibly_reassigned_loader_attributes_are_gaps() {
         ),
     ]);
 }
+
+#[test]
+fn python_parameters_defaulting_to_loaders_are_gaps() {
+    assert_rebound_gap(&[
+        (
+            "from importlib import import_module\ndef run(load=import_module):\n    load('plugin')\nrun()\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\ndef run(load: object = import_module):\n    load('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\ndef run(*, other=1, load=(import_module)):\n    load('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nf = lambda load=import_module: load('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nf = lambda other=print, load=import_module: load('plugin')\n",
+            "load",
+        ),
+    ]);
+}
+
+#[test]
+fn python_parameters_without_loader_defaults_are_unrelated() {
+    let entries = [
+        "from importlib import import_module\ndef run(load=print):\n    load('plugin')\n",
+        "from importlib import import_module\ndef run(load, other=import_module):\n    load('plugin')\n",
+        "from importlib import import_module\nf = lambda import_module: import_module('plugin')\n",
+        "from importlib import import_module\nf = lambda load=print: load('plugin')\n",
+        "from importlib import import_module\nf = lambda load=print, other=import_module: load('plugin')\n",
+    ];
+    for entry in entries {
+        let result = analyze(entry);
+
+        assert!(loaded_files(&result).is_empty(), "{entry}");
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_unknown_wildcard_imports_make_loader_bindings_gaps() {
+    assert_rebound_gap(&[
+        (
+            "from importlib import import_module\nfrom helpers import *\nimport_module('plugin')\n",
+            "import_module",
+        ),
+        (
+            "from helpers import *\n__import__('plugin')\n",
+            "__import__",
+        ),
+        (
+            "import importlib\nfrom helpers import *\nimportlib.import_module('plugin')\n",
+            "importlib.import_module",
+        ),
+        (
+            "from importlib import import_module as load\nif cond:\n    from helpers import *\nload('plugin')\n",
+            "load",
+        ),
+    ]);
+}
+
+#[test]
+fn python_importlib_wildcard_import_still_loads() {
+    assert_loads_plugin(&["from importlib import *\nimport_module('plugin')\n"]);
+}
