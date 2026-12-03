@@ -120,6 +120,25 @@ test('same-view stack comparisons render child layers at the parent pin without 
   assert.equal(await dependency.getByRole('link', { name: 'Parent foundation' }).count(), 0)
   assert.equal(await dependency.locator('p.font-mono').textContent(), 'Pinned at aaaaaaaaaaaa')
   if (process.env.SCOPE_COMPONENT_SCREENSHOT) await page.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.unavailable-parent.mobile.png`, fullPage: true })
+  await page.evaluate(() => { window.setOpaque(false); window.setAncestorCount(14) })
+  await dependency.getByRole('button', { name: 'Stack 15 of 16', exact: true }).click()
+  await dependency.getByRole('button', { name: 'Stack 15 of 16', exact: true }).click()
+  const deepScroll = await dependency.getByRole('list', { name: 'Stack' }).evaluate((list) => {
+    const current = list.querySelector('[aria-current="page"]')
+    const listRect = list.getBoundingClientRect()
+    const currentRect = current.getBoundingClientRect()
+    return {
+      clientHeight: list.clientHeight,
+      scrollHeight: list.scrollHeight,
+      scrollTop: list.scrollTop,
+      currentVisible: currentRect.top >= listRect.top && currentRect.bottom <= listRect.bottom,
+    }
+  })
+  assert.ok(deepScroll.clientHeight <= 290)
+  assert.ok(deepScroll.scrollHeight > deepScroll.clientHeight)
+  assert.ok(deepScroll.scrollTop > 0)
+  assert.equal(deepScroll.currentVisible, true)
+  await page.evaluate(() => window.setAncestorCount(1))
   for (const view of ['public', 'restricted']) {
     await page.setViewportSize({ width: 1280, height: 900 })
     await page.goto(new URL(`/adam/demo/requests/child/changes?view=${view}`, server.resolvedUrls.local[0]).href)

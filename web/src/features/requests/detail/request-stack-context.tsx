@@ -88,7 +88,7 @@ export function RequestStackContext({ detail, params, childrenLoading = false, c
       </div>
       {open ? (
         <div className="border-t border-border bg-card px-(--app-inset) pt-2 pb-2.5" id={panelId}>
-          <ol aria-label="Stack">
+          <ol aria-label="Stack" className="max-h-72 overflow-y-auto">
             <StackRow dot="main">
               <span className="font-mono text-muted-foreground">main</span>
             </StackRow>
@@ -103,7 +103,7 @@ export function RequestStackContext({ detail, params, childrenLoading = false, c
               </StackRow>
             ))}
             <StackRow dot="current">
-              <span aria-current="page" className="font-medium text-foreground">{request.title}</span>
+              <span aria-current="page" className="font-medium text-foreground" ref={centerInList}>{request.title}</span>
             </StackRow>
             {children.map((node) => (
               <StackRow dot="child" key={node.id}>
@@ -141,6 +141,14 @@ const DOTS = {
   current: 'size-2.5 border-2 border-foreground bg-background',
   child: 'border border-muted-foreground bg-background',
   hidden: 'border border-dashed border-muted-foreground bg-background',
+}
+
+function centerInList(node: HTMLElement | null) {
+  const list = node?.closest('ol')
+  if (!node || !list || list.scrollHeight <= list.clientHeight) return
+  const nodeRect = node.getBoundingClientRect()
+  const listRect = list.getBoundingClientRect()
+  list.scrollTop += nodeRect.top - listRect.top - (list.clientHeight - nodeRect.height) / 2
 }
 
 function StackRow({ children, dot }: { children: ReactNode; dot: keyof typeof DOTS }) {
