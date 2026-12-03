@@ -37,6 +37,8 @@ mod python_dynamic_import_tests;
 #[cfg(test)]
 mod python_export_tests;
 #[cfg(test)]
+mod python_loader_binding_tests;
+#[cfg(test)]
 mod python_root_tests;
 #[cfg(test)]
 mod tests;

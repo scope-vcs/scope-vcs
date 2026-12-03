@@ -25,6 +25,13 @@ impl Loader {
     fn is_member(member: &str) -> bool {
         matches!(member, "import_module" | "__import__")
     }
+
+    fn wildcard_exports(module: &str) -> &'static [&'static str] {
+        match module {
+            "importlib" => &["import_module", "invalidate_caches", "reload"],
+            _ => &[],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +77,7 @@ struct Frame<'a> {
     kind: Kind,
     owner: Kind,
     bindings: BTreeMap<&'a str, Value<'a>>,
+    cleared: Vec<&'a str>,
 }
 
 #[derive(Clone, Copy)]
@@ -113,6 +121,7 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
             kind: Kind::Module,
             owner: Kind::Module,
             bindings: BTreeMap::from([("__import__", Value::Function(Loader::BuiltinImport))]),
+            cleared: Vec::new(),
         }],
         deferred: Vec::new(),
         requests: Vec::new(),
@@ -164,15 +173,19 @@ impl<'t, 'a> Tracker<'t, 'a> {
             kind,
             owner,
             bindings: BTreeMap::new(),
+            cleared: Vec::new(),
         });
     }
 
     fn pop(&mut self) {
-        let Some(frame) = self.frames.pop() else {
+        let Some(mut frame) = self.frames.pop() else {
             return;
         };
         let scope = self.frames.len();
         if frame.kind == Kind::Branch {
+            for name in std::mem::take(&mut frame.cleared) {
+                frame.bindings.insert(name, deleted(frame.owner, name));
+            }
             for (name, value) in frame.bindings {
                 let merged = merge(self.local(name), Some(value)).unwrap_or(value);
                 self.bind(name, merged);
@@ -257,6 +270,11 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 for pair in header.windows(2) {
                     if let [Token::Name("as"), Token::Name(name)] = pair {
                         self.bind(name, Value::Unrelated);
+                        if header.first() == Some(&Token::Name("except"))
+                            && let Some(frame) = self.frames.last_mut()
+                        {
+                            frame.cleared.push(name);
+                        }
                     }
                 }
             }
@@ -280,7 +298,8 @@ impl<'t, 'a> Tracker<'t, 'a> {
                         .iter()
                         .filter(|token| !matches!(token, Token::Open(_) | Token::Close));
                     if let (Some(Token::Name(name)), None) = (tokens.next(), tokens.next()) {
-                        self.bind(name, Value::Unrelated);
+                        let owner = self.frames.last().map_or(Kind::Module, |frame| frame.owner);
+                        self.bind(name, deleted(owner, name));
                     }
                 }
             }
@@ -314,21 +333,48 @@ impl<'t, 'a> Tracker<'t, 'a> {
             segments.push(&rest[..equals]);
             rest = &rest[equals + 1..];
         }
-        let value = self.evaluate(rest);
+        let mut bindings = Vec::new();
         for target in segments {
-            match target {
-                [Token::Name(name)] => self.bind(name, value),
-                target => {
-                    for name in target_names(target) {
-                        self.bind(name, Value::Unrelated);
-                    }
-                }
-            }
+            self.unpack(target, rest, &mut bindings);
+        }
+        for (name, value) in bindings {
+            self.bind(name, value);
         }
     }
 
+    fn unpack(
+        &self,
+        target: &[Token<'a>],
+        value: &[Token<'a>],
+        bindings: &mut Vec<(&'a str, Value<'a>)>,
+    ) {
+        let target = unparenthesized(target);
+        if let [Token::Name(name)] = target {
+            bindings.push((name, self.evaluate(value)));
+            return;
+        }
+        if let (Some(targets), Some(values)) = (elements(target), elements(value))
+            && targets.len() == values.len()
+            && targets
+                .iter()
+                .chain(&values)
+                .all(|element| !starred(element))
+        {
+            for (target, value) in targets.into_iter().zip(values) {
+                self.unpack(target, value, bindings);
+            }
+            return;
+        }
+        let value = if self.evaluate(value).may_load() {
+            Value::Uncertain
+        } else {
+            Value::Unrelated
+        };
+        bindings.extend(target_names(target).into_iter().map(|name| (name, value)));
+    }
+
     fn evaluate(&self, value: &[Token<'a>]) -> Value<'a> {
-        match value {
+        match unparenthesized(value) {
             [Token::Name(name)] => self.resolve(name).0.unwrap_or(Value::Unrelated),
             [Token::Name(owner), Token::Dot, Token::Name(member)] => match self.resolve(owner).0 {
                 Some(Value::Module(module)) => {
@@ -392,6 +438,10 @@ impl<'t, 'a> Tracker<'t, 'a> {
         };
         let names = &rest[import + 1..];
         if names.contains(&Token::Star) {
+            for export in module.map_or(&[][..], Loader::wildcard_exports) {
+                let loader = module.and_then(|module| Loader::of(module, export));
+                self.bind(export, loader.map_or(Value::Unrelated, Value::Function));
+            }
             return;
         }
         for part in names.split(|token| *token == Token::Comma) {
@@ -484,6 +534,73 @@ impl<'t, 'a> Tracker<'t, 'a> {
             callee.describe()
         )));
     }
+}
+
+fn deleted<'a>(owner: Kind, name: &str) -> Value<'a> {
+    match (owner, name) {
+        (Kind::Module, "__import__") => Value::Function(Loader::BuiltinImport),
+        _ => Value::Unrelated,
+    }
+}
+
+fn grouped<'t, 'a>(tokens: &'t [Token<'a>]) -> Option<(u8, &'t [Token<'a>])> {
+    let [Token::Open(open), inner @ .., Token::Close] = tokens else {
+        return None;
+    };
+    let mut depth = 0_usize;
+    for token in inner {
+        match token {
+            Token::Open(_) => depth += 1,
+            Token::Close => depth = depth.checked_sub(1)?,
+            Token::Name(_)
+            | Token::Str(_)
+            | Token::Dot
+            | Token::Comma
+            | Token::Colon
+            | Token::Semicolon
+            | Token::Star
+            | Token::Equals
+            | Token::PlusEquals
+            | Token::Walrus
+            | Token::Newline
+            | Token::Indent(_)
+            | Token::Other => {}
+        }
+    }
+    (depth == 0).then_some((*open, inner))
+}
+
+fn unparenthesized<'t, 'a>(mut tokens: &'t [Token<'a>]) -> &'t [Token<'a>] {
+    while let Some((b'(', inner)) = grouped(tokens) {
+        if inner.is_empty() || top_level_position(inner, Token::Comma).is_some() {
+            break;
+        }
+        tokens = inner;
+    }
+    tokens
+}
+
+fn elements<'t, 'a>(tokens: &'t [Token<'a>]) -> Option<Vec<&'t [Token<'a>]>> {
+    let tokens = unparenthesized(tokens);
+    let sequence = match grouped(tokens) {
+        _ if top_level_position(tokens, Token::Comma).is_some() => tokens,
+        Some((b'(' | b'[', inner)) => inner,
+        _ => return None,
+    };
+    let mut parts = Vec::new();
+    let mut rest = sequence;
+    while let Some(comma) = top_level_position(rest, Token::Comma) {
+        parts.push(&rest[..comma]);
+        rest = &rest[comma + 1..];
+    }
+    if !rest.is_empty() {
+        parts.push(rest);
+    }
+    Some(parts)
+}
+
+fn starred(element: &[Token<'_>]) -> bool {
+    element.first() == Some(&Token::Star)
 }
 
 fn parameters<'a>(signature: &[Token<'a>]) -> Vec<&'a str> {

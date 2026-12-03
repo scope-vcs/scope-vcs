@@ -1,0 +1,110 @@
+use crate::{
+    python_dynamic_import_tests::{ENTRY, PLUGIN, analyze, loaded_files},
+    tests::gap,
+};
+use std::collections::BTreeSet;
+
+fn assert_loads_plugin(entries: &[&str]) {
+    for entry in entries {
+        let result = analyze(entry);
+
+        assert_eq!(
+            loaded_files(&result),
+            BTreeSet::from([PLUGIN.to_owned()]),
+            "{entry}"
+        );
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
+
+fn assert_rebound_gap(entries: &[(&str, &str)]) {
+    for (entry, callee) in entries {
+        let result = analyze(entry);
+
+        assert_eq!(
+            result.gaps,
+            BTreeSet::from([gap(
+                ENTRY,
+                &format!(
+                    "dynamic import through a loader binding that may have been rebound: {callee}"
+                ),
+            )]),
+            "{entry}"
+        );
+        assert!(loaded_files(&result).is_empty(), "{entry}");
+    }
+}
+
+#[test]
+fn python_parenthesized_and_unpacked_loader_targets_keep_their_loader() {
+    assert_loads_plugin(&[
+        "from importlib import import_module\n(load) = import_module\nload('plugin')\n",
+        "from importlib import import_module\n((load)) = (import_module)\nload('plugin')\n",
+        "from importlib import import_module\nload, = (import_module,)\nload('plugin')\n",
+        "from importlib import import_module\n[load] = [import_module]\nload('plugin')\n",
+        "from importlib import import_module\na, load = print, import_module\nload('plugin')\na('other')\n",
+        "from importlib import import_module\n(a, (load, b)) = print, (import_module, len)\nload('plugin')\n",
+        "from importlib import import_module as load\nload, other = load, print\nload('plugin')\n",
+    ]);
+}
+
+#[test]
+fn python_unpacked_loader_targets_without_positional_values_are_gaps() {
+    assert_rebound_gap(&[
+        (
+            "from importlib import import_module\nload, *rest = [import_module, print]\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nload, other = pair(import_module)\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nload, = (import_module)\nload('plugin')\n",
+            "load",
+        ),
+    ]);
+}
+
+#[test]
+fn python_unpacked_targets_without_loader_values_are_unrelated() {
+    let entries = [
+        "from importlib import import_module as load\nload, other = print, len\nload('plugin')\n",
+        "from importlib import import_module as load\nload, *rest = values\nload('plugin')\n",
+        "from importlib import import_module as load\nload, other = import_module_pair()\nload('plugin')\n",
+    ];
+    for entry in entries {
+        let result = analyze(entry);
+
+        assert!(loaded_files(&result).is_empty(), "{entry}");
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_module_level_deletion_restores_the_builtin_import() {
+    assert_loads_plugin(&[
+        "__import__ = print\ndel __import__\n__import__('plugin')\n",
+        "__import__ = print\ndel (__import__)\n__import__('plugin')\n",
+        "from importlib import *\nimport_module('plugin')\n",
+        "import_module = print\nfrom importlib import *\nimport_module('plugin')\n",
+    ]);
+}
+
+#[test]
+fn python_conditionally_restored_builtin_imports_are_gaps() {
+    assert_rebound_gap(&[
+        (
+            "__import__ = print\nif cond:\n    del __import__\n__import__('plugin')\n",
+            "__import__",
+        ),
+        (
+            "__import__ = print\ntry:\n    pass\nexcept Exception as __import__:\n    pass\n__import__('plugin')\n",
+            "__import__",
+        ),
+        (
+            "from importlib import import_module\nif cond:\n    from importlib import *\nimport_module = print\nif cond:\n    from importlib import *\nimport_module('plugin')\n",
+            "import_module",
+        ),
+    ]);
+}

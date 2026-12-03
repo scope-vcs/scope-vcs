@@ -1,10 +1,10 @@
 use crate::{tests::*, *};
 use std::collections::BTreeSet;
 
-const ENTRY: &str = "__main__.py";
-const PLUGIN: &str = "plugin.py";
+pub(crate) const ENTRY: &str = "__main__.py";
+pub(crate) const PLUGIN: &str = "plugin.py";
 
-fn analyze(entry: &str) -> AdapterResult {
+pub(crate) fn analyze(entry: &str) -> AdapterResult {
     let (files, tracked) = snapshot(&[
         (ENTRY, entry),
         (PLUGIN, "import secret\n"),
@@ -15,7 +15,7 @@ fn analyze(entry: &str) -> AdapterResult {
     analyze_python(&files, &tracked, MAX_ADAPTER_EDGES)
 }
 
-fn loaded_files(result: &AdapterResult) -> BTreeSet<String> {
+pub(crate) fn loaded_files(result: &AdapterResult) -> BTreeSet<String> {
     result
         .edges
         .iter()
