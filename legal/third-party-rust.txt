@@ -3437,10 +3437,10 @@ Repository: "https://github.com/rust-phf/rust-phf"
 LICENSE: text ec5d7c32366268f1c8c110c2db8dc745dadc8f35a99a44c6ec3c7ed31b61413a
 
 ==============================================================================
-pin-project-lite 0.2.17
+pin-project-lite 0.2.19
 Declared license: Apache-2.0 OR MIT
 Selected license: MIT
-Source: https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.17.crate
+Source: https://static.crates.io/crates/pin-project-lite/pin-project-lite-0.2.19.crate
 
 Repository: "https://github.com/taiki-e/pin-project-lite"
 LICENSE-APACHE: text 4bf96504d6e83ce5c6fc7167f1795d9ceaa68e70ab86bc5d08ab93184262bbbe
