@@ -26,7 +26,7 @@ use tempfile::TempDir;
 
 const MAX_FILES: usize = 20_000;
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
-const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FILE_BYTES: usize = scope_domain::dependency_analysis::MAX_ANALYZER_FILE_BYTES as usize;
 const MAX_GIT_MAIN_PACKS: usize = 128;
 const MAX_GIT_PACK_BYTES: u64 = 256 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);

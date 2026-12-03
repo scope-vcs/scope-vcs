@@ -40,7 +40,8 @@ mod limits {
     pub(crate) const MAX_FILES: usize = 20_000;
     pub(crate) const MAX_GAPS: usize = 10_000;
     pub(crate) const MAX_PATH_BYTES: usize = 4_096;
-    pub(crate) const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
+    pub(crate) const MAX_SOURCE_BYTES: u64 =
+        scope_domain::dependency_analysis::MAX_ANALYZER_FILE_BYTES;
     pub(crate) const MAX_TOTAL_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
     pub(crate) const MAX_UNSUPPORTED_SOURCES: usize = 5_000;
     pub(crate) const MAX_REFERENCES: usize = 500_000;

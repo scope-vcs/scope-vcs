@@ -10,7 +10,7 @@ use std::{
 };
 
 pub(crate) const MAX_FILES: usize = 100_000;
-pub(crate) const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) const MAX_SOURCE_BYTES: u64 = scope_domain::dependency_analysis::MAX_ANALYZER_FILE_BYTES;
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
 const IGNORED_DIRECTORY_NAMES: &[&str] = &[".git", ".hg", ".svn", "node_modules"];
 const CARGO_BUILD_DIRECTORY: &str = "target";

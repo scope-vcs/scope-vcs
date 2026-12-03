@@ -17,6 +17,7 @@ pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@1
 pub const JS_TS_EXTRACTOR: &str = "js-ts";
 pub const RUST_EXTRACTOR: &str = "rust";
 pub const RUST_EXTRACTOR_VERSION: &str = "syn@2.0.119+cargo-1";
+pub const MAX_ANALYZER_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_INCLUDE_CANDIDATE_BYTES: u64 = 2 * 1024 * 1024;
 const INCLUDE_CANDIDATE_EXTENSIONS: &[&str] = &["h", "inc", "in", "s"];
 pub const PYTHON_EXTRACTOR: &str = "python";
