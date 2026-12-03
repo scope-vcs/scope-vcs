@@ -46,6 +46,12 @@ impl<'a> PathParts<'a> {
         self.directories.last() == Some(&name)
     }
 
+    fn is_go_ignored(&self) -> bool {
+        self.directories.iter().chain([&self.name]).any(|segment| {
+            *segment == "testdata" || segment.starts_with('.') || segment.starts_with('_')
+        })
+    }
+
     fn is_test_named(&self) -> bool {
         let inner = self.stem.rsplit_once('.').map(|(_, marker)| marker);
         matches!(inner, Some("test" | "spec"))
@@ -113,7 +119,9 @@ fn is_test(parts: &PathParts<'_>) -> bool {
 
 fn polyglot_test_source(parts: &PathParts<'_>) -> Option<&'static str> {
     match parts.extension {
-        "go" if parts.stem.ends_with("_test") => Some("go test file convention"),
+        "go" if parts.stem.ends_with("_test") && !parts.is_go_ignored() => {
+            Some("go test file convention")
+        }
         "py" if parts.stem.starts_with("test_")
             || parts.stem.ends_with("_test")
             || parts.stem == "conftest" =>

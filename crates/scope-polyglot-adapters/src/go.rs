@@ -189,11 +189,9 @@ fn is_go_source(path: &str) -> bool {
 }
 
 fn is_ignored(path: &str) -> bool {
-    let directory = parent_directory(path);
-    !directory.is_empty()
-        && directory.split('/').any(|segment| {
-            segment == "testdata" || segment.starts_with('.') || segment.starts_with('_')
-        })
+    path.split('/').any(|segment| {
+        segment == "testdata" || segment.starts_with('.') || segment.starts_with('_')
+    })
 }
 
 impl GoIndex {

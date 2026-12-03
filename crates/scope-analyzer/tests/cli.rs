@@ -335,6 +335,19 @@ const MIXED_REPOSITORY: &[(&str, &str)] = &[
     ),
     ("go/lib/lib.go", "package lib\n"),
     (
+        "go/lib/_scratch.go",
+        "package lib\n\nimport \"example.com/svc/secret\"\n",
+    ),
+    (
+        "go/lib/.hidden.go",
+        "package lib\n\nimport \"example.com/svc/secret\"\n",
+    ),
+    (
+        "go/_main.go",
+        "package main\n\nimport \"example.com/svc/secret\"\n",
+    ),
+    ("go/secret/secret.go", "package secret\n"),
+    (
         "go/lib/lib_test.go",
         "package lib\n\nimport \"example.com/svc/testkit\"\n",
     ),
@@ -383,6 +396,7 @@ fn mixed_config(public: ViewId, private: &ViewId) -> RepoConfig {
     for path in [
         "/scripts/**",
         "/go/internal/**",
+        "/go/secret/**",
         "/go/lib/lib_test.go",
         "/go/testkit/**",
         "/python/src/pyapp/secret_store.py",
@@ -565,6 +579,19 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
         assert_eq!(status(path), FileReachabilityStatus::Reachable, "{path}");
     }
     let everything = graph.compute_reachability(&graph.roots, ReachabilityProfile::All);
+    for path in [
+        "go/lib/_scratch.go",
+        "go/lib/.hidden.go",
+        "go/_main.go",
+        "go/secret/secret.go",
+    ] {
+        assert!(!graph.roots.iter().any(|root| root.path == path), "{path}");
+        assert_ne!(
+            everything.entry(path).map(|entry| entry.status),
+            Some(FileReachabilityStatus::Reachable),
+            "{path}"
+        );
+    }
     for path in [
         "go/lib/lib_test.go",
         "go/lib/ext_test.go",
