@@ -38,11 +38,11 @@ const REPO_B_HIDDEN_FILES: &[(&str, &str)] = &[
 
 const HIDDEN_MARKERS: [&str; 4] = ["private/", "secret", "broken", "tsconfig"];
 
-fn view(id: &str) -> ViewId {
+pub(super) fn view(id: &str) -> ViewId {
     ViewId::parse(id).unwrap()
 }
 
-fn projection_config() -> scope_domain::repo_config::RepoConfig {
+pub(super) fn projection_config() -> scope_domain::repo_config::RepoConfig {
     let mut config = repo_config(view("private"));
     let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
     definitions.push(ViewDefinition {
@@ -117,6 +117,7 @@ async fn projection(state: &AppState, view_id: &str) -> Projection {
             "repo",
             Some(owner_id.as_str()),
             Some(&view(view_id)),
+            None,
         )
         .await
         .unwrap()

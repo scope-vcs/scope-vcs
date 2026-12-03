@@ -9,7 +9,16 @@ import type {
   RepositoryFileDependencyMapResponse,
   RepositoryFileReachabilityStatus,
   RepositoryReachabilityProfile,
+  RepositoryViewFileDependencyMapResponse,
 } from '../../api/types.generated'
+
+export type FileDependencyScope = 'repository' | 'view'
+
+export type ViewFileDependencyResult =
+  | { kind: 'map'; response: RepositoryViewFileDependencyMapResponse; status: RepositoryViewFileDependencyMapResponse['status'] }
+  | { kind: 'absent'; status: 'Ready' }
+
+type FileDependencyResponse = Pick<RepositoryFileDependencyMapResponse, 'error' | 'file' | 'status'>
 
 export type FileDependencyNeighbor = {
   key: string
@@ -27,6 +36,8 @@ export type BlastRadiusGroup = {
 export type FileDependencyMap = {
   imports: FileDependencyNeighbor[]
   importedBy: FileDependencyNeighbor[]
+  emptyImports: string
+  emptyImportedBy: string
   blastRadius: { groups: BlastRadiusGroup[]; note: string }
   coverage: { label: string; analyzed: boolean }
   gaps: RepositoryDependencyGapResponse[]
@@ -102,36 +113,76 @@ const edgeLabels: Record<RepositoryDependencyEdgeKind, string> = {
 
 const kindOrder: Record<RepositoryDependencyNodeKind, number> = { File: 0, Package: 1, External: 2 }
 
+const scopeLabels: Record<FileDependencyScope, {
+  emptyBlastRadius: (hops: string) => string
+  emptyImportedBy: string
+  emptyImports: string
+  unsupported: string
+}> = {
+  repository: {
+    emptyBlastRadius: (hops) => `No files depend on this file ${hops}.`,
+    emptyImportedBy: 'No files import this file.',
+    emptyImports: 'Imports nothing.',
+    unsupported: 'This repository has no JS/TS files to map.',
+  },
+  view: {
+    emptyBlastRadius: () => 'No affected files in this view.',
+    emptyImportedBy: 'No known dependents in this view.',
+    emptyImports: 'No imports in this view.',
+    unsupported: 'This view has no files to map.',
+  },
+}
+
+const absentFileLabel = 'This file is not in the dependency map.'
+
+export function viewFileDependencyPresentation({
+  result,
+  refreshError,
+  refreshing,
+}: {
+  result: ViewFileDependencyResult | null
+  refreshError: string | null
+  refreshing: boolean
+}): FileDependencyPresentation {
+  if (result?.kind === 'absent') return { kind: 'status', label: absentFileLabel, tone: 'muted' }
+  return fileDependencyPresentation({ refreshError, refreshing, response: result?.response ?? null, scope: 'view' })
+}
+
 export function fileDependencyPresentation({
   response,
   refreshError,
   refreshing,
+  scope = 'repository',
 }: {
-  response: RepositoryFileDependencyMapResponse | null
+  response: FileDependencyResponse | null
   refreshError: string | null
   refreshing: boolean
+  scope?: FileDependencyScope
 }): FileDependencyPresentation {
+  const labels = scopeLabels[scope]
   const failed = refreshError !== null || response?.status === 'Failed'
   const failureLabel = refreshError === null && response?.error ? response.error : 'Dependencies unavailable'
   if (response?.status === 'Unsupported') {
-    return { kind: 'status', label: 'This repository has no JS/TS files to map.', tone: 'muted' }
+    return { kind: 'status', label: labels.unsupported, tone: 'muted' }
   }
   const file = response?.file
   if (!file) {
     if (failed) return { kind: 'status', label: failureLabel, tone: 'error' }
     if (!response) return { kind: 'loading' }
     return response.status === 'Ready'
-      ? { kind: 'status', label: 'This file is not in the dependency map.', tone: 'muted' }
+      ? { kind: 'status', label: absentFileLabel, tone: 'muted' }
       : { kind: 'status', label: 'Mapping dependencies on main…', tone: 'muted' }
   }
   const updating = refreshing || response.status === 'Updating' || response.status === 'Pending'
   return {
     kind: 'map',
     map: {
-      blastRadius: blastRadius(file.blast_radius),
+      blastRadius: blastRadius(file.blast_radius, labels.emptyBlastRadius),
       coverage: file.coverage === 'Analyzed'
         ? { analyzed: true, label: file.language ? `${file.language} analyzed` : 'Analyzed' }
         : { analyzed: false, label: 'Not analyzed' },
+      emptyImportedBy: labels.emptyImportedBy,
+      emptyImports: labels.emptyImports,
       gaps: file.gaps,
       importedBy: groupNeighbors(file.direct_dependents),
       imports: groupNeighbors(file.direct_dependencies),
@@ -165,7 +216,7 @@ function groupNeighbors(neighbors: RepositoryDependencyNeighborResponse[]): File
     .sort((left, right) => kindOrder[left.kind] - kindOrder[right.kind] || left.key.localeCompare(right.key))
 }
 
-function blastRadius(radius: RepositoryBlastRadiusResponse) {
+function blastRadius(radius: RepositoryBlastRadiusResponse, emptyNote: (hops: string) => string) {
   const groups = new Map<number, BlastRadiusGroup>()
   for (const entry of radius.entries) {
     if (entry.node_kind !== 'File') continue
@@ -177,7 +228,7 @@ function blastRadius(radius: RepositoryBlastRadiusResponse) {
   const total = radius.total_visited
   const hops = `within ${radius.max_depth} ${radius.max_depth === 1 ? 'hop' : 'hops'}`
   const note = total === 0
-    ? `No files depend on this file ${hops}.`
+    ? emptyNote(hops)
     : radius.truncated
       ? `Showing ${shown} of ${total} affected files ${hops}.`
       : `${total} ${total === 1 ? 'file' : 'files'} affected ${hops}.`

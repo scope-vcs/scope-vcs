@@ -64,6 +64,25 @@ pub enum DependencyCompletion {
     Stale,
 }
 
+pub(super) async fn live_snapshot_files<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+) -> Result<Vec<DependencySnapshotFile>, PostgresError> {
+    super::entities::live_file::Entity::find()
+        .filter(super::entities::live_file::Column::RepoId.eq(repo_id))
+        .order_by_asc(super::entities::live_file::Column::Path)
+        .all(conn)
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(DependencySnapshotFile {
+                path: ScopePath::parse(row.path).map_err(PostgresError::internal)?,
+                blob: decode_json(row.content)?,
+            })
+        })
+        .collect()
+}
+
 pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
     conn: &C,
     job: &QueryResult,
@@ -109,20 +128,7 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
         .await?;
         return Ok(None);
     }
-    let rows = super::entities::live_file::Entity::find()
-        .filter(super::entities::live_file::Column::RepoId.eq(repo_id.clone()))
-        .order_by_asc(super::entities::live_file::Column::Path)
-        .all(conn)
-        .await?;
-    let files = rows
-        .into_iter()
-        .map(|row| {
-            Ok(DependencySnapshotFile {
-                path: ScopePath::parse(row.path).map_err(PostgresError::internal)?,
-                blob: decode_json(row.content)?,
-            })
-        })
-        .collect::<Result<Vec<_>, PostgresError>>()?;
+    let files = live_snapshot_files(conn, &repo_id).await?;
     let reusable_analysis = if load_reusable {
         load_reusable_analysis(
             conn,

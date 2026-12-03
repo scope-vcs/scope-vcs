@@ -422,3 +422,4 @@ async fn dependency_map_endpoints_are_maintainer_only_and_validate_queries() {
 mod insights;
 mod non_interference;
 mod request_diff;
+mod viewer_exposure;

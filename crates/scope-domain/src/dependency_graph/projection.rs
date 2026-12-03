@@ -244,6 +244,31 @@ pub fn resolve_view_projection_status(
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExposedViewProjection {
+    pub status: DependencyCheckStatus,
+    pub error: Option<String>,
+    pub exposes_retained_graph: bool,
+}
+
+pub fn resolve_exposed_view_projection(
+    job: Option<ViewProjectionJob<'_>>,
+    retained: Option<RetainedViewGraph<'_>>,
+    current_view_manifest_hash: &str,
+) -> ExposedViewProjection {
+    let retained = retained.filter(|graph| graph.view_manifest_hash == current_view_manifest_hash);
+    let job = job.map(|job| ViewProjectionJob {
+        revision_is_current: job.view_manifest_hash == current_view_manifest_hash,
+        ..job
+    });
+    let resolved = resolve_view_projection_status(job, retained);
+    ExposedViewProjection {
+        status: resolved.status,
+        error: resolved.error,
+        exposes_retained_graph: retained.is_some(),
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct DivergentResolution {
     pub view_id: ViewId,

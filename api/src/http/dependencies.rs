@@ -20,10 +20,12 @@ use std::ops::RangeInclusive;
 mod insights;
 mod projections;
 mod request_diff;
+mod viewer;
 
 pub(crate) use insights::{get_repository_dependency_reachability, simulate_visibility_what_if};
 pub(crate) use projections::get_repository_dependency_projections;
 pub(crate) use request_diff::get_request_dependency_diff;
+pub(crate) use viewer::get_repository_view_dependency_file;
 
 const DEFAULT_FILE_DEPTH: usize = 3;
 const FILE_DEPTH_RANGE: RangeInclusive<usize> = 1..=10;

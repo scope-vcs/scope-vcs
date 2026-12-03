@@ -137,6 +137,10 @@ pub fn router(state: AppState) -> Router {
             get(http::dependencies::get_repository_dependency_projections),
         )
         .route(
+            routes::REPO_VIEW_DEPENDENCY_FILE,
+            get(http::dependencies::get_repository_view_dependency_file),
+        )
+        .route(
             routes::REPO_REQUEST_DEPENDENCIES,
             get(http::dependencies::get_request_dependency_diff),
         )

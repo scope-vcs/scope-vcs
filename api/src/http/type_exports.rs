@@ -76,9 +76,10 @@ use scope_api_contract::{
     RepositoryReachabilityProfile, RepositoryRequestDependencyDiffDetailResponse,
     RepositoryRequestDependencyDiffResponse, RepositoryViewClosureCellResponse,
     RepositoryViewClosureColumnResponse, RepositoryViewClosureMatrixDetailResponse,
-    RepositoryViewClosureMatrixResponse, RepositoryViewProjectionSummaryResponse,
-    RepositoryVisibilityMoveRequest, RepositoryVisibilityWhatIfDetailResponse,
-    RepositoryVisibilityWhatIfRequest, RepositoryVisibilityWhatIfResponse,
+    RepositoryViewClosureMatrixResponse, RepositoryViewFileDependencyMapResponse,
+    RepositoryViewProjectionSummaryResponse, RepositoryVisibilityMoveRequest,
+    RepositoryVisibilityWhatIfDetailResponse, RepositoryVisibilityWhatIfRequest,
+    RepositoryVisibilityWhatIfResponse,
 };
 use std::{collections::BTreeMap, fs, path::Path};
 use ts_rs::TS;
@@ -131,6 +132,7 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
         RepositoryBlastRadiusResponse,
         RepositoryFileDependencyDetailResponse,
         RepositoryFileDependencyMapResponse,
+        RepositoryViewFileDependencyMapResponse,
         RepositoryViewClosureColumnResponse,
         RepositoryViewClosureCellResponse,
         RepositoryViewClosureMatrixDetailResponse,
@@ -424,6 +426,7 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
     let schemas = response_schemas!(
         RepositoryDependencyCheckResponse,
         RepositoryFileDependencyMapResponse,
+        RepositoryViewFileDependencyMapResponse,
         RepositoryViewClosureMatrixResponse,
         RepositoryDependencyReachabilityResponse,
         RepositoryVisibilityWhatIfRequest,

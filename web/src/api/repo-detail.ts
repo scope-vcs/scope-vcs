@@ -18,6 +18,7 @@ import type {
   RepositoryReachabilityProfile,
   RepositoryRequestDependencyDiffResponse,
   RepositoryViewClosureMatrixResponse,
+  RepositoryViewFileDependencyMapResponse,
   RepositoryVisibilityWhatIfRequest,
   RepositoryVisibilityWhatIfResponse,
   ViewId,
@@ -34,6 +35,7 @@ import {
   RepositoryFileDependencyMapResponseValidator,
   RepositoryRequestDependencyDiffResponseValidator,
   RepositoryViewClosureMatrixResponseValidator,
+  RepositoryViewFileDependencyMapResponseValidator,
   RepositoryVisibilityWhatIfResponseValidator,
 } from './validators.generated'
 
@@ -113,14 +115,34 @@ export async function loadRepoDependencyFileForRequest(
   data: RepoDependencyFileInput,
   signal?: AbortSignal,
 ): Promise<RepositoryFileDependencyMapResponse> {
-  const query = new URLSearchParams({ path: data.path })
-  if (data.depth !== undefined) query.set('depth', String(data.depth))
-  if (data.limit !== undefined) query.set('limit', String(data.limit))
   return createApiClient().get(
-    `${repoRoute(ApiRouteTemplates.repoDependencyFile, data)}?${query}`,
+    `${repoRoute(ApiRouteTemplates.repoDependencyFile, data)}?${dependencyFileQuery(data)}`,
     RepositoryFileDependencyMapResponseValidator,
     { auth: 'required', signal },
   )
+}
+
+export async function loadRepoViewDependencyFileForRequest(
+  data: RepoDependencyFileInput & { view: ViewId },
+  signal?: AbortSignal,
+): Promise<RepositoryViewFileDependencyMapResponse> {
+  const route = buildApiPath(ApiRouteTemplates.repoViewDependencyFile, {
+    owner: data.owner,
+    repo: data.repo,
+    view: data.view,
+  })
+  return createApiClient().get(
+    `${route}?${dependencyFileQuery(data)}`,
+    RepositoryViewFileDependencyMapResponseValidator,
+    { auth: 'optional', signal },
+  )
+}
+
+function dependencyFileQuery(data: RepoDependencyFileInput) {
+  const query = new URLSearchParams({ path: data.path })
+  if (data.depth !== undefined) query.set('depth', String(data.depth))
+  if (data.limit !== undefined) query.set('limit', String(data.limit))
+  return query
 }
 
 export async function loadRepoDependencyClosureForRequest(

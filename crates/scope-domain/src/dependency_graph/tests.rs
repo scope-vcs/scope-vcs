@@ -2,8 +2,9 @@ use super::*;
 use crate::{
     dependency_analysis::{
         AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyCrossingSeverity, DependencyEdge,
-        evaluate_dependency_analysis, view_manifest_hash,
+        evaluate_dependency_analysis, view_manifest_entries, view_manifest_hash,
     },
+    policy::ScopePath,
     repo_config::RepoConfig,
     views::ViewId,
 };
@@ -493,5 +494,39 @@ fn extractor_and_view_manifest_keys_are_canonical() {
     assert_ne!(
         view_manifest_hash(&public, &[("ab", "c")]),
         view_manifest_hash(&public, &[("a", "bc")])
+    );
+}
+
+#[test]
+fn view_manifest_entries_list_only_paths_the_view_shows() {
+    let config = RepoConfig::parse_json(
+        br#"{
+            "kind": "scope.repo-config",
+            "version": 4,
+            "views": [
+                {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
+                {"id":"public","name":"Public","includes":[],"readers":"anyone"}
+            ],
+            "files": {
+                "default": "maintainer",
+                "rules": [{"path":"/public/**","view":"public"}]
+            }
+        }"#,
+    )
+    .unwrap();
+    let paths = ["/public/b.ts", "/private/secret.ts", "/public/a.ts"]
+        .map(|path| ScopePath::parse(path).unwrap());
+    let files = paths.iter().zip(["2", "3", "1"]);
+    assert_eq!(
+        view_manifest_entries(&config, &view("public"), files.clone()),
+        [("public/a.ts", "1"), ("public/b.ts", "2")]
+    );
+    assert_eq!(
+        view_manifest_entries(&config, &view("maintainer"), files),
+        [
+            ("private/secret.ts", "3"),
+            ("public/a.ts", "1"),
+            ("public/b.ts", "2")
+        ]
     );
 }

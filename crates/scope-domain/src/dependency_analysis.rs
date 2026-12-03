@@ -90,6 +90,21 @@ impl From<BTreeMap<String, String>> for ExtractorVersions {
     }
 }
 
+pub fn view_manifest_entries<'a>(
+    config: &RepoConfig,
+    view_id: &ViewId,
+    files: impl IntoIterator<Item = (&'a ScopePath, &'a str)>,
+) -> Vec<(&'a str, &'a str)> {
+    let mut entries = files
+        .into_iter()
+        .filter(|(path, _)| config.view_shows_path(view_id, path))
+        .map(|(path, git_oid)| (path.as_str().trim_start_matches('/'), git_oid))
+        .collect::<Vec<_>>();
+    entries.sort_unstable();
+    entries.dedup();
+    entries
+}
+
 pub fn view_manifest_hash(view_id: &ViewId, entries: &[(&str, &str)]) -> String {
     let mut entries = entries.to_vec();
     entries.sort_unstable();

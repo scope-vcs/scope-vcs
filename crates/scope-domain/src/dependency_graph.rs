@@ -9,6 +9,8 @@ use thiserror::Error;
 mod closure;
 mod crossings;
 mod diff;
+#[cfg(test)]
+mod exposure_tests;
 mod pairs;
 mod projection;
 mod query;
@@ -30,12 +32,12 @@ pub use closure::{ViewClosureCell, ViewClosureColumn, ViewClosureMatrix};
 pub use crossings::{DependencyCrossings, MAX_DEPENDENCY_FINDINGS};
 pub use diff::{DependencyGraphDiff, MAX_DEPENDENCY_DIFF_EDGES, diff_dependency_graphs};
 pub use projection::{
-    BlobExtractionEntry, DivergentResolution, MAX_DEPENDENCY_ERROR_CHARS,
+    BlobExtractionEntry, DivergentResolution, ExposedViewProjection, MAX_DEPENDENCY_ERROR_CHARS,
     ResolvedViewProjectionStatus, RetainedViewGraph, ValidatedViewProjectionWrite,
     ViewProjectionError, ViewProjectionGraphIdentity, ViewProjectionJob, ViewProjectionJobState,
     ViewProjectionOutcome, ViewProjectionSummary, ViewProjectionTarget, bounded_dependency_error,
-    compare_matching_view_projection, compare_view_projection, resolve_view_projection_status,
-    view_projection_target,
+    compare_matching_view_projection, compare_view_projection, resolve_exposed_view_projection,
+    resolve_view_projection_status, view_projection_target,
 };
 pub use query::{BlastRadius, BlastRadiusEntry, DependencyNeighbor, FileDependencyMap};
 pub use reachability::{

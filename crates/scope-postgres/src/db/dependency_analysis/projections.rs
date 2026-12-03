@@ -1,6 +1,8 @@
 use super::{
-    DependencyCompletion, database_u64, database_value, dependency_time, dependency_version,
+    DependencyCompletion, DependencySnapshotFile, database_u64, database_value, dependency_time,
+    dependency_version,
     graph_store::{GRAPH_CODEC_VERSION, encode_graph_bytes},
+    live_snapshot_files,
     reads::{
         CurrentRepository, DependencyGraphCacheKey, MaintainerDependencyGraphState,
         current_repository, full_view_graph_state, maintainer_repository,
@@ -14,13 +16,15 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{
-    dependency_analysis::DependencyCheckStatus,
+    dependency_analysis::{DependencyCheckStatus, view_manifest_entries, view_manifest_hash},
     dependency_graph::{
-        DependencyGraph, ResolvedViewProjectionStatus, RetainedViewGraph,
+        DependencyGraph, ExposedViewProjection, ResolvedViewProjectionStatus, RetainedViewGraph,
         ValidatedViewProjectionWrite, ViewProjectionGraphIdentity, ViewProjectionJob,
         ViewProjectionJobState, ViewProjectionOutcome, ViewProjectionTarget,
-        resolve_view_projection_status, view_projection_target,
+        resolve_exposed_view_projection, resolve_view_projection_status, view_projection_target,
     },
+    policy::ScopePath,
+    repo_config::RepoConfig,
     repository::repo_id,
     views::ViewId,
 };
@@ -97,28 +101,51 @@ fn view_graph_key(
     })
 }
 
+fn view_job<'a>(job: &'a ViewJobRow, current: &CurrentRepository) -> ViewProjectionJob<'a> {
+    ViewProjectionJob {
+        state: job.state,
+        revision_is_current: current.is_current(
+            &job.incarnation_id,
+            job.repo_version,
+            &job.head_oid,
+        ),
+        view_manifest_hash: &job.view_manifest_hash,
+        head_oid: &job.head_oid,
+        last_error: job.last_error.as_deref(),
+    }
+}
+
+fn retained_graph(key: &DependencyGraphCacheKey) -> RetainedViewGraph<'_> {
+    RetainedViewGraph {
+        view_manifest_hash: &key.view_manifest_hash,
+        head_oid: &key.head_oid,
+    }
+}
+
 fn view_status(
     job: Option<&ViewJobRow>,
     graph_key: Option<&DependencyGraphCacheKey>,
     current: &CurrentRepository,
 ) -> ResolvedViewProjectionStatus {
     resolve_view_projection_status(
-        job.map(|job| ViewProjectionJob {
-            state: job.state,
-            revision_is_current: current.is_current(
-                &job.incarnation_id,
-                job.repo_version,
-                &job.head_oid,
-            ),
-            view_manifest_hash: &job.view_manifest_hash,
-            head_oid: &job.head_oid,
-            last_error: job.last_error.as_deref(),
-        }),
-        graph_key.map(|key| RetainedViewGraph {
-            view_manifest_hash: &key.view_manifest_hash,
-            head_oid: &key.head_oid,
-        }),
+        job.map(|job| view_job(job, current)),
+        graph_key.map(retained_graph),
     )
+}
+
+fn current_view_manifest_hash(
+    config: &RepoConfig,
+    view_id: &ViewId,
+    files: &[DependencySnapshotFile],
+) -> String {
+    let entries = view_manifest_entries(
+        config,
+        view_id,
+        files
+            .iter()
+            .map(|file| (&file.path, file.blob.git_oid.as_str())),
+    );
+    view_manifest_hash(view_id, &entries)
 }
 
 const VIEW_JOB_COLUMNS: &str = "view_id, incarnation_id, repo_version, head_oid, \
@@ -466,6 +493,7 @@ impl RepositoryStore {
         name: &str,
         viewer_user_id: Option<&str>,
         requested_view: Option<&ViewId>,
+        requested_path: Option<&ScopePath>,
     ) -> Result<Option<ProjectedViewGraphState>, PostgresError> {
         let repo_id = repo_id(owner, name);
         let Some((tx, context)) = self
@@ -485,6 +513,15 @@ impl RepositoryStore {
             tx.commit().await?;
             return Ok(None);
         };
+        let config = current.repo_config()?;
+        let files = live_snapshot_files(&tx, &repo_id).await?;
+        if let Some(path) = requested_path
+            && !(config.view_shows_path(&view_id, path)
+                && files.iter().any(|file| &file.path == path))
+        {
+            tx.commit().await?;
+            return Ok(None);
+        }
         let state = if context.views.is_full(&view_id) {
             let full = full_view_graph_state(&tx, &repo_id, current).await?;
             ProjectedViewGraphState {
@@ -525,12 +562,21 @@ impl RepositoryStore {
                 .as_ref()
                 .map(|row| view_graph_key(row, &repo_id, &current))
                 .transpose()?;
-            let resolved = view_status(job.as_ref(), graph_key.as_ref(), &current);
+            let manifest_hash = current_view_manifest_hash(&config, &view_id, &files);
+            let ExposedViewProjection {
+                status,
+                error,
+                exposes_retained_graph,
+            } = resolve_exposed_view_projection(
+                job.as_ref().map(|job| view_job(job, &current)),
+                graph_key.as_ref().map(retained_graph),
+                &manifest_hash,
+            );
             ProjectedViewGraphState {
                 view_id,
-                status: resolved.status,
-                error: resolved.error,
-                graph_key,
+                status,
+                error,
+                graph_key: graph_key.filter(|_| exposes_retained_graph),
             }
         };
         tx.commit().await?;

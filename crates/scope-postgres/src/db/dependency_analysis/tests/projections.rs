@@ -4,7 +4,7 @@ use crate::{
     error::PostgresErrorKind,
 };
 use scope_domain::{
-    dependency_analysis::{ExtractorVersions, view_manifest_hash},
+    dependency_analysis::{ExtractorVersions, view_manifest_entries, view_manifest_hash},
     dependency_graph::DependencyGraph,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
@@ -78,7 +78,7 @@ async fn projected(
 ) -> Result<Option<ProjectedViewGraphState>, crate::error::PostgresError> {
     store
         .repositories()
-        .projected_view_dependency_graph_state("dependency-owner", "repo", viewer, view)
+        .projected_view_dependency_graph_state("dependency-owner", "repo", viewer, view, None)
         .await
 }
 
@@ -385,21 +385,20 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     let mut repository = repository();
+    let commit =
+        crate::db::test_support::fixtures::canonical_commit(OWNER_ID, 0, "/public.ts", public());
+    let change = &commit.changes[0];
     repository
-        .graph
-        .commits
-        .push(crate::db::test_support::fixtures::canonical_commit(
-            OWNER_ID,
-            0,
-            "/public.ts",
-            public(),
-        ));
+        .live_files
+        .insert(change.path.clone(), change.new_content.clone().unwrap());
+    repository.graph.commits.push(commit);
     store
         .repositories()
         .replace_repository_for_tests(repository)
         .await
         .unwrap();
     let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    assert_eq!(claim.files.len(), 1);
     store
         .jobs()
         .complete_dependency_analysis_claim(&claim, output(), None, NOW + 1)
@@ -432,6 +431,36 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
         ),
     )
     .await;
+    assert_eq!(
+        projected(&store, None, None).await.unwrap(),
+        Some(ProjectedViewGraphState {
+            view_id: public(),
+            status: DependencyCheckStatus::Pending,
+            error: None,
+            graph_key: None,
+        })
+    );
+
+    let current_manifest = view_manifest_hash(
+        &public(),
+        &view_manifest_entries(
+            &super::repository().repo_config,
+            &public(),
+            claim
+                .files
+                .iter()
+                .map(|file| (&file.path, file.blob.git_oid.as_str())),
+        ),
+    );
+    save(
+        &store,
+        input(
+            DependencyCheckStatus::Ready,
+            Some(public_graph()),
+            current_manifest,
+        ),
+    )
+    .await;
     let anonymous = projected(&store, None, None).await.unwrap().unwrap();
     assert_eq!(anonymous.status, DependencyCheckStatus::Ready);
     let key = anonymous.graph_key.unwrap();
@@ -444,6 +473,25 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
             .unwrap(),
         Some(public_graph())
     );
+    for (path, readable) in [("/public.ts", true), ("/missing.ts", false)] {
+        let path = ScopePath::parse(path).unwrap();
+        assert_eq!(
+            store
+                .repositories()
+                .projected_view_dependency_graph_state(
+                    "dependency-owner",
+                    "repo",
+                    None,
+                    None,
+                    Some(&path)
+                )
+                .await
+                .unwrap()
+                .is_some(),
+            readable,
+            "{path:?}"
+        );
+    }
 
     let owner_full = projected(&store, Some(OWNER_ID), Some(&private))
         .await

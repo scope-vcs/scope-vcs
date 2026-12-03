@@ -155,6 +155,10 @@ impl RepoConfig {
         self.label_for_path_skipping_rule(path, None)
     }
 
+    pub fn view_shows_path(&self, view: &ViewId, path: &ScopePath) -> bool {
+        self.views.shows(view, path, &self.label_for_path(path))
+    }
+
     pub(crate) fn label_for_path_skipping_rule(
         &self,
         path: &ScopePath,

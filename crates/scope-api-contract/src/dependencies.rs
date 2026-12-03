@@ -233,6 +233,15 @@ pub struct RepositoryFileDependencyMapResponse {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct RepositoryViewFileDependencyMapResponse {
+    pub view: ViewId,
+    pub status: RepositoryDependencyCheckStatus,
+    pub file: Option<RepositoryFileDependencyDetailResponse>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RepositoryViewClosureColumnResponse {
     pub id: ViewId,
     pub name: String,

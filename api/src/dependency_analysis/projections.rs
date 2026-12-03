@@ -6,7 +6,7 @@ use crate::state::AppState;
 use scope_domain::{
     dependency_analysis::{
         DEPENDENCY_ANALYZER_VERSION, DependencyAnalysisError, DependencyCheckStatus,
-        is_analyzer_input, view_manifest_hash,
+        is_analyzer_input, view_manifest_entries, view_manifest_hash,
     },
     dependency_graph::DependencyGraph,
     repo_config::RepoConfig,
@@ -91,7 +91,13 @@ pub(crate) async fn run_view_projections(
             anyhow::bail!("dependency view projection was canceled");
         }
         let visible = visible_files(config, &view.id, &claim.files);
-        let entries = manifest_entries(&visible);
+        let entries = view_manifest_entries(
+            config,
+            &view.id,
+            visible
+                .iter()
+                .map(|file| (&file.path, file.blob.git_oid.as_str())),
+        );
         let manifest_hash = view_manifest_hash(&view.id, &entries);
         if settled.get(&view.id) == Some(&manifest_hash) {
             continue;
@@ -125,26 +131,15 @@ fn visible_files(
     view: &ViewId,
     files: &[DependencySnapshotFile],
 ) -> Vec<DependencySnapshotFile> {
-    let views = config.views();
     files
         .iter()
-        .filter(|file| views.shows(view, &file.path, &config.label_for_path(&file.path)))
+        .filter(|file| config.view_shows_path(view, &file.path))
         .cloned()
         .collect()
 }
 
 fn relative_path(file: &DependencySnapshotFile) -> &str {
     file.path.as_str().trim_start_matches('/')
-}
-
-fn manifest_entries(files: &[DependencySnapshotFile]) -> Vec<(&str, &str)> {
-    let mut entries = files
-        .iter()
-        .map(|file| (relative_path(file), file.blob.git_oid.as_str()))
-        .collect::<Vec<_>>();
-    entries.sort_unstable();
-    entries.dedup();
-    entries
 }
 
 fn content_signature(entries: &[(&str, &str)]) -> String {
