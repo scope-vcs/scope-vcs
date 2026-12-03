@@ -114,7 +114,7 @@ fn path_references_keep_tracked_targets_alive_without_confirming_them() {
     ]);
     files.push(unmaterialized("infra/compose.yaml"));
 
-    let result = analyze_path_references(&files, &tracked);
+    let result = analyze_path_references(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result.edges,
@@ -161,7 +161,7 @@ fn path_reference_scanning_is_bounded_per_file() {
     entries.extend(targets.iter().map(|target| (target.as_str(), "")));
     let (files, tracked) = snapshot(&entries);
 
-    let result = analyze_path_references(&files, &tracked);
+    let result = analyze_path_references(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(result.edges.len(), 512);
     assert!(
@@ -223,7 +223,7 @@ fn python_imports_resolve_through_pyproject_source_roots() {
         ("src/app/utils/helper.py", ""),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     let edges = result
         .edges
@@ -301,7 +301,7 @@ fn python_source_roots_come_from_setup_cfg_and_poetry() {
         ),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result.edges,
@@ -331,7 +331,7 @@ fn python_imports_prefer_the_importing_project_and_run_parent_package_initialize
         (script, "import common\n"),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result.edges,
@@ -374,7 +374,7 @@ fn python_scripts_import_their_own_directory_and_package_siblings_are_uncertain(
         ("pkg/helper.py", ""),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result.edges,
@@ -419,7 +419,7 @@ fn python_source_roots_survive_large_multiline_toml_values_in_linear_time() {
         (entry, "import core\nimport shadow\n"),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result.edges,
@@ -479,7 +479,7 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
     files.push(unmaterialized("internal/store/lazy.go"));
     tracked.insert("internal/store/lazy.go".into());
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     let member = |path, key| {
         [
@@ -571,7 +571,7 @@ fn go_ignores_dot_and_underscore_prefixed_source_files() {
         ("_tools/gen.go", "package main\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     let member = |path, key| {
         [
@@ -615,7 +615,7 @@ fn python_imports_prefer_a_package_over_a_same_named_module_file() {
         ("pkg/__init__.py", ""),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result.edges,
@@ -638,7 +638,7 @@ fn go_modules_sharing_a_module_path_keep_their_packages_apart() {
         ("b/lib/lib.go", "package lib\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     let member = |path, key| {
         [
@@ -679,7 +679,7 @@ fn python_imports_resolve_parent_packages_before_their_children() {
         ("pkg/child.py", ""),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result.edges,
@@ -701,7 +701,7 @@ fn go_imports_prefer_the_most_specific_workspace_module() {
         ("modules/lib/lib.go", "package lib\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert!(
         result
@@ -722,7 +722,7 @@ fn python_package_entry_points_run_their_enclosing_initializers() {
         ("tools/__main__.py", ""),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result.edges,
@@ -744,7 +744,7 @@ fn python_script_imports_shadowed_by_a_search_root_are_uncertain() {
         ("helper.py", ""),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert!(result.edges.is_empty());
     assert_eq!(
@@ -769,7 +769,7 @@ fn python_search_roots_keep_their_configured_order() {
         (test, "import common\n"),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result.edges,
@@ -803,7 +803,7 @@ fn go_replacements_apply_only_to_their_required_version() {
             ("local/dep.go", "package dep\n"),
         ]);
 
-        let result = analyze_go(&files, &tracked);
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
         let imports = result
             .edges
@@ -832,7 +832,7 @@ fn go_version_constrained_replacements_without_a_requirement_are_uncertain() {
         ("local/dep.go", "package dep\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert!(
         result
@@ -873,7 +873,7 @@ fn go_workspace_modules_take_precedence_over_module_replacements() {
         ("b/b.go", "package b\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         go_imports_of(&result),
@@ -903,7 +903,7 @@ fn go_module_replacements_apply_outside_workspace_members() {
         ("b/b.go", "package b\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         go_imports_of(&result),
@@ -940,7 +940,7 @@ fn go_workspace_replacements_take_precedence_over_workspace_modules() {
             ("fork/b.go", "package b\n"),
         ]);
 
-        let result = analyze_go(&files, &tracked);
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
         let expected = target.map(|key| import(entry, package(key)));
         assert_eq!(
@@ -965,7 +965,7 @@ fn go_workspace_version_constrained_replacements_without_a_requirement_are_uncer
         ("fork/dep.go", "package dep\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert!(go_imports_of(&result).is_empty());
     assert_eq!(
@@ -983,7 +983,11 @@ fn go_work_files_are_inputs_and_report_missing_content() {
     assert!(is_go_input("services/go.work"));
     assert!(!is_go_input("testdata/go.work"));
     assert!(!is_go_input(".cache/go.work"));
-    let result = analyze_go(&[unmaterialized("go.work")], &BTreeSet::new());
+    let result = analyze_go(
+        &[unmaterialized("go.work")],
+        &BTreeSet::new(),
+        MAX_ADAPTER_EDGES,
+    );
 
     assert_eq!(
         result.gaps,

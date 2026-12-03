@@ -59,12 +59,16 @@ pub fn scans_path_references(path: &str) -> bool {
 pub fn analyze_path_references(
     files: &[AdapterInputFile],
     tracked_paths: &BTreeSet<String>,
+    edge_budget: usize,
 ) -> AdapterResult {
-    let mut result = AdapterResult::default();
+    let mut result = AdapterResult::with_edge_budget(edge_budget);
     for file in files
         .iter()
         .filter(|file| scans_path_references(&file.path))
     {
+        if result.edge_budget_exhausted() {
+            break;
+        }
         let Some(content) = result.source(file, AdapterLanguage::Config, MAX_SCANNED_BYTES) else {
             continue;
         };
@@ -87,6 +91,9 @@ pub fn analyze_path_references(
             references.insert(target);
         }
         for target in references {
+            if result.edge_budget_exhausted() {
+                break;
+            }
             result.edge(
                 (AdapterNodeKind::File, &file.path),
                 (AdapterNodeKind::File, &target),

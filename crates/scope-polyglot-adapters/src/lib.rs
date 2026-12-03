@@ -13,6 +13,8 @@ mod python_roots;
 mod types;
 
 #[cfg(test)]
+mod edge_budget_tests;
+#[cfg(test)]
 mod go_constraint_tests;
 #[cfg(test)]
 mod go_vendor_tests;
@@ -32,5 +34,6 @@ pub use path_refs::{analyze_path_references, scans_path_references};
 pub use python::{analyze_python, is_python_input};
 pub use types::{
     AdapterEdge, AdapterEdgeKind, AdapterEdgePrecision, AdapterEntry, AdapterGap, AdapterInputFile,
-    AdapterLanguage, AdapterNode, AdapterNodeKind, AdapterResult,
+    AdapterLanguage, AdapterNode, AdapterNodeKind, AdapterResult, EDGE_BUDGET_EXHAUSTED,
+    MAX_ADAPTER_EDGES,
 };

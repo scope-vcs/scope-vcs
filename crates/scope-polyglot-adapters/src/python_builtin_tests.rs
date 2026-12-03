@@ -17,7 +17,7 @@ fn python_built_in_modules_take_precedence_over_tracked_files() {
         ("pkg/mod.py", "from . import sys\nimport cmath\n"),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     let imports = |source: &str| {
         result

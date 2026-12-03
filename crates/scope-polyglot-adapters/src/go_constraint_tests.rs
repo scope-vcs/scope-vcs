@@ -49,7 +49,7 @@ fn go_build_ignored_generators_stay_out_of_their_directory_package() {
             ("tools/gen/gen.go", "package gen\n"),
         ]);
 
-        let result = analyze_go(&files, &tracked);
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
         assert_eq!(
             reaches(&result, "main.go"),
@@ -89,7 +89,7 @@ fn go_build_constraints_other_than_ignore_keep_package_membership() {
         ),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     for path in ["lib/linux.go", "lib/late.go", "lib/modern.go"] {
         assert!(
@@ -114,7 +114,7 @@ fn go_directories_holding_only_build_ignored_files_are_not_packages() {
         ("gen/gen.go", "//go:build ignore\n\npackage main\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result.gaps,
@@ -163,7 +163,7 @@ fn go_embed_directives_include_matching_tracked_files() {
         ),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     let main = "cmd/main.go";
     let includes = result
@@ -220,7 +220,7 @@ fn go_embed_directories_stop_at_nested_module_boundaries() {
         ("assets/sub/private.html", ""),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     let includes = result
         .edges
@@ -261,7 +261,7 @@ fn go_embed_directive_text_inside_strings_and_block_comments_is_not_a_directive(
         ("assets/secret.html", ""),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result
@@ -291,7 +291,7 @@ fn go_embed_glob_matching_stays_linear_for_backtracking_heavy_patterns() {
         (&nonmatching, ""),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         result

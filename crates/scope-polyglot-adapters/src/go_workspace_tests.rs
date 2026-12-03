@@ -17,7 +17,7 @@ fn go_module_replacements_govern_imports_from_every_workspace_module() {
         ("fork/dep.go", "package dep\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         go_imports_of(&result),
@@ -43,7 +43,7 @@ fn go_workspace_modules_agreeing_on_a_replacement_resolve_to_it() {
         ("fork/sub/sub.go", "package sub\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         go_imports_of(&result),
@@ -76,7 +76,7 @@ fn go_conflicting_workspace_module_replacements_need_a_go_work_override() {
             ("fork2/dep.go", "package dep\n"),
         ]);
 
-        let result = analyze_go(&files, &tracked);
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
         let expected = target.map(|key| import(entry, package(key)));
         assert_eq!(
@@ -115,7 +115,7 @@ fn go_workspace_module_version_replacements_follow_the_selected_version() {
             ("fork2/dep.go", "package dep\n"),
         ]);
 
-        let result = analyze_go(&files, &tracked);
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
         assert_eq!(
             go_imports_of(&result),
@@ -143,7 +143,7 @@ fn go_workspace_members_outside_the_workspace_directory_use_its_replacements() {
         ("fork/dep.go", "package dep\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         go_imports_of(&result),
@@ -170,7 +170,7 @@ fn go_sibling_workspaces_disagreeing_on_a_member_import_are_ambiguous() {
         ("fork2/dep.go", "package dep\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert!(go_imports_of(&result).is_empty());
     assert_eq!(
@@ -199,7 +199,7 @@ fn go_work_remote_replacements_override_module_local_replacements() {
         ("fork/dep.go", "package dep\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         go_imports_of(&result),
@@ -221,7 +221,7 @@ fn go_module_remote_replacements_shadow_repository_modules_with_the_replaced_pat
         ("dep/dep.go", "package dep\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         go_imports_of(&result),
@@ -247,7 +247,7 @@ fn go_workspace_modules_disagreeing_on_local_and_remote_replacements_conflict() 
         ("fork/dep.go", "package dep\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert!(go_imports_of(&result).is_empty());
     assert_eq!(

@@ -73,8 +73,12 @@ struct GoIndex {
     vendor_roots: BTreeSet<String>,
 }
 
-pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) -> AdapterResult {
-    let mut result = AdapterResult::default();
+pub fn analyze_go(
+    files: &[AdapterInputFile],
+    tracked_paths: &BTreeSet<String>,
+    edge_budget: usize,
+) -> AdapterResult {
+    let mut result = AdapterResult::with_edge_budget(edge_budget);
     let mut modules = Vec::new();
     for file in files
         .iter()
@@ -142,6 +146,9 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
             .collect(),
     };
     for file in files.iter().filter(|file| is_go_source(&file.path)) {
+        if result.edge_budget_exhausted() {
+            break;
+        }
         let Some(content) = result.source(file, AdapterLanguage::Go, MAX_SOURCE_BYTES) else {
             continue;
         };
@@ -177,6 +184,9 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
         }
         let importer = index.owning_module(directory);
         for import in imports.into_iter().filter(|path| *path != "C") {
+            if result.edge_budget_exhausted() {
+                break;
+            }
             let (kind, key) = match index.resolve(importer, import) {
                 GoTarget::Package(target) => (AdapterNodeKind::Package, package_key(&target)),
                 GoTarget::External => (AdapterNodeKind::External, import.to_owned()),
@@ -285,25 +295,20 @@ impl GoIndex {
                 .unwrap_or(GoTarget::External);
         };
         match self.workspaces(module).as_slice() {
-            [] => self.vendored(
-                &module.directory,
-                self.resolve_in_module(module, import),
-                import,
-            ),
-            [workspace] => self.vendored(
-                &workspace.directory,
-                self.resolve_in_workspace(module, workspace, import),
-                import,
-            ),
+            [] => self
+                .vendored(&module.directory, module, import, |directory| {
+                    directory == module.directory
+                })
+                .unwrap_or_else(|| self.resolve_in_module(module, import)),
+            [workspace] => self
+                .vendored_in_workspace(module, workspace, import)
+                .unwrap_or_else(|| self.resolve_in_workspace(module, workspace, import)),
             workspaces => {
                 let mut targets = workspaces
                     .iter()
                     .map(|workspace| {
-                        self.vendored(
-                            &workspace.directory,
-                            self.resolve_in_workspace(module, workspace, import),
-                            import,
-                        )
+                        self.vendored_in_workspace(module, workspace, import)
+                            .unwrap_or_else(|| self.resolve_in_workspace(module, workspace, import))
                     })
                     .collect::<Vec<_>>();
                 targets.dedup();
@@ -322,16 +327,33 @@ impl GoIndex {
         }
     }
 
-    fn vendored(&self, root: &str, target: GoTarget, import: &str) -> GoTarget {
-        if target != GoTarget::External || !self.vendor_roots.contains(root) {
-            return target;
+    fn vendored_in_workspace(
+        &self,
+        module: &GoModule,
+        workspace: &GoWorkspace,
+        import: &str,
+    ) -> Option<GoTarget> {
+        self.vendored(&workspace.directory, module, import, |directory| {
+            workspace.modules.contains(directory)
+        })
+    }
+
+    fn vendored(
+        &self,
+        root: &str,
+        importer: &GoModule,
+        import: &str,
+        main_module: impl Fn(&str) -> bool,
+    ) -> Option<GoTarget> {
+        if !self.vendor_roots.contains(root) {
+            return None;
         }
-        match join(root, &format!("vendor/{import}")) {
-            Some(directory) if self.package_directories.contains(&directory) => {
-                GoTarget::Package(directory)
-            }
-            Some(_) | None => GoTarget::External,
+        if let Some(target) = self.longest_module(Some(importer), import, main_module) {
+            return Some(target);
         }
+        join(root, &format!("vendor/{import}"))
+            .filter(|directory| self.package_directories.contains(directory))
+            .map(GoTarget::Package)
     }
 
     fn resolve_in_workspace(

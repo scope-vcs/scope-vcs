@@ -43,11 +43,16 @@ impl Adapter {
         }
     }
 
-    fn run(self, files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) -> AdapterResult {
+    fn run(
+        self,
+        files: &[AdapterInputFile],
+        tracked_paths: &BTreeSet<String>,
+        edge_budget: usize,
+    ) -> AdapterResult {
         match self {
-            Self::Python => analyze_python(files, tracked_paths),
-            Self::Go => analyze_go(files, tracked_paths),
-            Self::PathRefs => analyze_path_references(files, tracked_paths),
+            Self::Python => analyze_python(files, tracked_paths, edge_budget),
+            Self::Go => analyze_go(files, tracked_paths, edge_budget),
+            Self::PathRefs => analyze_path_references(files, tracked_paths, edge_budget),
         }
     }
 
@@ -87,7 +92,8 @@ pub(crate) fn analyze(snapshot: &Snapshot, languages: &[Language], graph: &mut G
         })
         .collect::<Vec<_>>();
     for adapter in adapters {
-        record(graph, adapter, adapter.run(&files, &tracked_paths));
+        let result = adapter.run(&files, &tracked_paths, graph.remaining_edges());
+        record(graph, adapter, result);
     }
 }
 

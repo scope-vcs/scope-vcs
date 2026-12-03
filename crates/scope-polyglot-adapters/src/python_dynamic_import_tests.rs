@@ -12,7 +12,7 @@ fn analyze(entry: &str) -> AdapterResult {
         ("plugins/__init__.py", ""),
         ("plugins/extra.py", ""),
     ]);
-    analyze_python(&files, &tracked)
+    analyze_python(&files, &tracked, MAX_ADAPTER_EDGES)
 }
 
 fn loaded_files(result: &AdapterResult) -> BTreeSet<String> {

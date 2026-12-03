@@ -102,6 +102,7 @@ struct PythonIndex<'a> {
 pub fn analyze_python(
     files: &[AdapterInputFile],
     tracked_paths: &BTreeSet<String>,
+    edge_budget: usize,
 ) -> AdapterResult {
     let package_directories = tracked_paths
         .iter()
@@ -115,8 +116,11 @@ pub fn analyze_python(
         package_directories,
         exports: package_exports(files),
     };
-    let mut result = AdapterResult::default();
+    let mut result = AdapterResult::with_edge_budget(edge_budget);
     for file in files.iter().filter(|file| is_python_source(&file.path)) {
+        if result.edge_budget_exhausted() {
+            break;
+        }
         let Some(content) = result.source(file, AdapterLanguage::Python, MAX_SOURCE_BYTES) else {
             continue;
         };
@@ -125,6 +129,9 @@ pub fn analyze_python(
             index.link_enclosing_initializers(&mut result, &file.path, directory);
         }
         for request in import_requests(&tokenize(content)) {
+            if result.edge_budget_exhausted() {
+                break;
+            }
             match request {
                 Ok(request) => index.link(&mut result, &file.path, directory, &request),
                 Err(reason) => result.gap(&file.path, reason),

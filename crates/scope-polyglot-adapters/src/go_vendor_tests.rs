@@ -19,7 +19,7 @@ fn go_imports_of_vendored_modules_resolve_to_the_vendor_tree() {
         ("vendor/example.com/b/b.go", "package b\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         go_imports_of(&result),
@@ -41,7 +41,7 @@ fn go_vendor_trees_without_a_manifest_stay_inactive() {
         ("vendor/example.com/dep/dep.go", "package dep\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         go_imports_of(&result),
@@ -63,7 +63,7 @@ fn go_workspace_vendor_trees_replace_module_vendor_trees() {
         (entry, "package main\n\nimport \"example.com/dep\"\n"),
     ]);
 
-    let result = analyze_go(&files, &tracked);
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         go_imports_of(&result)
@@ -71,6 +71,73 @@ fn go_workspace_vendor_trees_replace_module_vendor_trees() {
             .filter(|edge| edge.source_key == entry)
             .collect::<BTreeSet<_>>(),
         BTreeSet::from([import(entry, package("go:vendor/example.com/dep"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+const REPLACED_GO_MOD: &str = "module example.com/app\n\ngo 1.20\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep => ./fork\n";
+const REPLACED_MANIFEST: &str = "# example.com/dep v1.0.0 => ./fork\n## explicit\nexample.com/dep\n# example.com/dep => ./fork\n";
+
+#[test]
+fn go_vendor_trees_take_precedence_over_local_replacements() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        ("go.mod", REPLACED_GO_MOD),
+        ("fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
+        ("fork/dep.go", "package dep\n"),
+        ("vendor/modules.txt", REPLACED_MANIFEST),
+        ("vendor/example.com/dep/dep.go", "package dep\n"),
+        ("internal/internal.go", "package internal\n"),
+        (
+            entry,
+            "package main\n\nimport (\n\t\"example.com/app/internal\"\n\t\"example.com/dep\"\n)\n",
+        ),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result)
+            .into_iter()
+            .filter(|edge| edge.source_key == entry)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            import(entry, package("go:internal")),
+            import(entry, package("go:vendor/example.com/dep")),
+        ])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_workspace_vendor_trees_take_precedence_over_local_replacements() {
+    let entry = "app/main.go";
+    let (files, tracked) = snapshot(&[
+        ("go.work", "go 1.22\n\nuse (\n\t./app\n\t./lib\n)\n"),
+        ("vendor/modules.txt", REPLACED_MANIFEST),
+        ("vendor/example.com/dep/dep.go", "package dep\n"),
+        ("app/go.mod", REPLACED_GO_MOD),
+        ("app/fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
+        ("app/fork/dep.go", "package dep\n"),
+        ("lib/go.mod", "module example.com/lib\n\ngo 1.20\n"),
+        ("lib/lib.go", "package lib\n"),
+        (
+            entry,
+            "package main\n\nimport (\n\t\"example.com/dep\"\n\t\"example.com/lib\"\n)\n",
+        ),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result)
+            .into_iter()
+            .filter(|edge| edge.source_key == entry)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            import(entry, package("go:lib")),
+            import(entry, package("go:vendor/example.com/dep")),
+        ])
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }

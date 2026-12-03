@@ -1,13 +1,15 @@
 use crate::{
     analyze,
-    model::{EdgeKind, EdgePrecision, Language, NodeKind, PolyglotOutput},
+    model::{EdgeKind, EdgePrecision, Language, MAX_EDGES, NodeKind, PolyglotOutput},
 };
 use scope_dependency_analyzer::{SnapshotManifest, SnapshotManifestEntry, write_snapshot_manifest};
 use scope_domain::{
     dependency_analysis::is_analyzer_input,
     dependency_graph::{DependencyRoot, DependencyRootKind},
 };
-use scope_polyglot_adapters::{is_go_input, is_python_input, scans_path_references};
+use scope_polyglot_adapters::{
+    EDGE_BUDGET_EXHAUSTED, is_go_input, is_python_input, scans_path_references,
+};
 use std::fs;
 
 fn write(root: &std::path::Path, files: &[(&str, &[u8])]) {
@@ -171,4 +173,43 @@ fn unmaterialized_adapter_inputs_are_reported_instead_of_read() {
     assert!(output.gaps.iter().any(
         |gap| gap.path == "lazy.py" && gap.reason == "file is not materialized in the snapshot"
     ));
+}
+
+#[test]
+fn exhausted_adapter_edge_budgets_become_one_repository_wide_gap() {
+    let root = tempfile::tempdir().expect("snapshot");
+    let source = b"package assets\n\nimport \"embed\"\n\n//go:embed static/*\nvar files embed.FS\n";
+    let mut files = vec![
+        ("go.mod".to_owned(), b"module example.com/app\n".to_vec()),
+        (
+            "Dockerfile".to_owned(),
+            b"COPY ./assets/static/asset0.txt /\n".to_vec(),
+        ),
+    ];
+    files.extend((0..500).map(|index| (format!("assets/source{index}.go"), source.to_vec())));
+    files.extend((0..500).map(|index| (format!("assets/static/asset{index}.txt"), Vec::new())));
+    let borrowed = files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_slice()))
+        .collect::<Vec<_>>();
+    write(root.path(), &borrowed);
+
+    let output = analyze(root.path(), None, &[Language::Go, Language::PathRefs]);
+
+    assert_eq!(output.edges.len(), MAX_EDGES);
+    assert!(!output.edges.iter().any(|edge| edge.source == "Dockerfile"));
+    let repository_gaps = output
+        .gaps
+        .iter()
+        .filter(|gap| gap.path.is_empty())
+        .map(|gap| gap.reason.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(repository_gaps, [EDGE_BUDGET_EXHAUSTED]);
+    let graph = output.to_dependency_graph("0000000000000000000000000000000000000000");
+    assert!(
+        graph
+            .gaps
+            .iter()
+            .any(|gap| gap.path == "." && gap.reason == EDGE_BUDGET_EXHAUSTED)
+    );
 }

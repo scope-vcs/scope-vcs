@@ -13,7 +13,7 @@ fn analyze(initializer: &str, entry: &str) -> AdapterResult {
         ("pkg/other.py", "def helper():\n    return 1\n"),
         (ENTRY, entry),
     ]);
-    analyze_python(&files, &tracked)
+    analyze_python(&files, &tracked, MAX_ADAPTER_EDGES)
 }
 
 fn imports_from(result: &AdapterResult, source: &str) -> BTreeSet<AdapterEdge> {
@@ -129,7 +129,7 @@ fn python_from_imports_through_unmaterialized_package_initializers_are_uncertain
         .chain([INIT.to_owned()])
         .collect::<BTreeSet<_>>();
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         imports_from(&result, ENTRY),
@@ -155,7 +155,7 @@ fn python_relative_from_imports_respect_attributes_the_package_defines() {
         (ENTRY, "from .pkg import helper\n"),
     ]);
 
-    let result = analyze_python(&files, &tracked);
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
         imports_from(&result, source),

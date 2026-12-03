@@ -243,6 +243,10 @@ impl GraphBuilder {
         *entry = (*entry).max(precision);
     }
 
+    pub(crate) fn remaining_edges(&self) -> usize {
+        MAX_EDGES.saturating_sub(self.edges.len())
+    }
+
     pub(crate) fn gap(&mut self, path: impl Into<String>, reason: impl Into<String>) {
         self.gaps.insert(AnalysisGap::new(path, reason));
     }

@@ -26,6 +26,9 @@ pub(crate) fn link_go_embeds(
 ) {
     let directory = parent_directory(source);
     for pattern in embed_patterns(content) {
+        if result.edge_budget_exhausted() {
+            return;
+        }
         let pattern = match pattern {
             Ok(pattern) => pattern,
             Err(directive) => {
@@ -44,6 +47,9 @@ pub(crate) fn link_go_embeds(
             );
         }
         for path in embedded {
+            if result.edge_budget_exhausted() {
+                return;
+            }
             result.node(AdapterNodeKind::File, path, AdapterLanguage::Go);
             result.edge(
                 (AdapterNodeKind::File, source),

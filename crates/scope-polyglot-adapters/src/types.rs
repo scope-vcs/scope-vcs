@@ -64,18 +64,39 @@ pub struct AdapterInputFile {
     pub content: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdapterResult {
     pub nodes: BTreeSet<AdapterNode>,
     pub edges: BTreeSet<AdapterEdge>,
     pub gaps: BTreeSet<AdapterGap>,
     pub analyzed_files: BTreeSet<String>,
     pub entries: BTreeSet<AdapterEntry>,
+    edge_budget: usize,
+    edge_budget_exhausted: bool,
 }
 
+pub const MAX_ADAPTER_EDGES: usize = 200_000;
+pub const EDGE_BUDGET_EXHAUSTED: &str =
+    "Dependency edge analysis budget was exhausted; remaining dependencies were not analyzed.";
 pub(crate) const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 
 impl AdapterResult {
+    pub(crate) fn with_edge_budget(edge_budget: usize) -> Self {
+        Self {
+            nodes: BTreeSet::new(),
+            edges: BTreeSet::new(),
+            gaps: BTreeSet::new(),
+            analyzed_files: BTreeSet::new(),
+            entries: BTreeSet::new(),
+            edge_budget,
+            edge_budget_exhausted: false,
+        }
+    }
+
+    pub fn edge_budget_exhausted(&self) -> bool {
+        self.edge_budget_exhausted
+    }
+
     pub(crate) fn analyzed(&mut self, path: &str, language: AdapterLanguage) {
         self.analyzed_files.insert(path.to_owned());
         self.node(AdapterNodeKind::File, path, language);
@@ -96,14 +117,25 @@ impl AdapterResult {
         kind: AdapterEdgeKind,
         precision: AdapterEdgePrecision,
     ) {
-        self.edges.insert(AdapterEdge {
+        let edge = AdapterEdge {
             source_kind: source.0,
             source_key: source.1.to_owned(),
             target_kind: target.0,
             target_key: target.1.to_owned(),
             kind,
             precision,
-        });
+        };
+        if self.edges.contains(&edge) {
+            return;
+        }
+        if self.edges.len() >= self.edge_budget {
+            if !self.edge_budget_exhausted {
+                self.edge_budget_exhausted = true;
+                self.gap("", EDGE_BUDGET_EXHAUSTED);
+            }
+            return;
+        }
+        self.edges.insert(edge);
     }
 
     pub(crate) fn entry(&mut self, path: &str, source: &'static str) {
