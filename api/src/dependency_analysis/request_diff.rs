@@ -275,7 +275,7 @@ fn analyzed_graph(
     commit_oid: &str,
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<DependencyGraph> {
-    Ok(analyze_snapshot(snapshot, commit_oid, cancellation)?.graph)
+    analyze_snapshot(snapshot, commit_oid, cancellation)
 }
 
 fn graph_roots(

@@ -547,7 +547,7 @@ async fn github_run_output_needs_the_full_view() {
         assert_eq!(owner, StatusCode::OK, "owner {uri}");
     }
     let refused = listed.iter().map(|uri| ("GET", *uri, None)).chain([
-        ("GET", "/v1/repos/owner/repo/dependencies", None),
+        ("GET", "/v1/repos/owner/repo/dependencies/closure", None),
         ("GET", "/v1/repos/owner/repo/github/workflow-runs/1", None),
         (
             "GET",

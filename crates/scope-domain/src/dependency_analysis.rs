@@ -354,13 +354,6 @@ pub enum DependencyCheckStatus {
     Unsupported,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct DependencyCheck {
-    pub status: DependencyCheckStatus,
-    pub report: Option<DependencyReport>,
-    pub error: Option<String>,
-}
-
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum DependencyAnalysisError {
     #[error("dependency analysis commit OID is required")]

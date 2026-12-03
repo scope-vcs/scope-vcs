@@ -3,7 +3,7 @@ use scope_domain::views::ViewId;
 use scope_domain::{
     dependency_analysis::{
         AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyEdge, DependencyEdgeKind,
-        ExtractorVersions,
+        ExtractorVersions, StoredDependencyAnalysis,
     },
     dependency_graph::{DependencyGraph, DependencyRoot, DependencyRootKind},
     repo_config::RepoConfigFileRule,
@@ -65,8 +65,8 @@ fn map_output() -> AnalyzerOutput {
     output
 }
 
-async fn read_check(state: &AppState, authorization: Option<&str>) -> Response {
-    read_dependencies(state, "", authorization).await
+async fn read_closure(state: &AppState, authorization: Option<&str>) -> Response {
+    read_dependencies(state, "/closure", authorization).await
 }
 
 async fn read_dependencies(
@@ -99,11 +99,14 @@ async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
         .await
         .unwrap()
         .unwrap();
+    let graph = DependencyGraph::from_analysis(
+        &StoredDependencyAnalysis::from_output(&claim.git_head.head_oid, output).unwrap(),
+    );
     assert_eq!(
         state
             .metadata
             .jobs()
-            .complete_dependency_analysis_claim(&claim, output, None, now + 1)
+            .complete_dependency_analysis_claim(&claim, graph, now + 1)
             .await
             .unwrap(),
         DependencyCompletion::Completed
@@ -140,41 +143,33 @@ async fn add_read_only_member(state: &AppState) -> String {
 }
 
 #[tokio::test]
-async fn dependency_report_is_persisted_and_maintainer_only() {
-    let state = dependency_fixture("dependency-report-access").await;
+async fn dependency_closure_is_persisted_and_maintainer_only() {
+    let state = dependency_fixture("dependency-closure-access").await;
     let member = add_read_only_member(&state).await;
     let owner = bearer_header();
-    let pending = read_check(&state, Some(&owner)).await;
+    assert_eq!(
+        read_dependencies(&state, "", Some(&owner)).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let pending = read_closure(&state, Some(&owner)).await;
     assert_eq!(pending.status(), StatusCode::OK);
     let pending = response_json(pending).await;
     assert_eq!(pending["status"], "Pending");
-    assert_eq!(pending["report"], serde_json::Value::Null);
+    assert_eq!(pending["matrix"], serde_json::Value::Null);
 
     let head_oid = complete_analysis(&state, reader_output()).await;
-    let owner_result = response_json(read_check(&state, Some(&owner)).await).await;
-    let member_result = response_json(read_check(&state, Some(&member)).await).await;
+    let owner_result = response_json(read_closure(&state, Some(&owner)).await).await;
+    let member_result = response_json(read_closure(&state, Some(&member)).await).await;
     assert_eq!(owner_result, member_result);
     assert_eq!(owner_result["status"], "Ready");
-    assert_eq!(owner_result["report"]["commit_oid"], head_oid);
-    assert_eq!(owner_result["report"]["affected_source_count"], 1);
-    assert_eq!(owner_result["report"]["anyone_crossing_count"], 1);
+    assert_eq!(owner_result["matrix"]["commit_oid"], head_oid);
+    assert_eq!(owner_result["matrix"]["total_crossings"], 1);
     assert_eq!(
-        owner_result["report"]["findings"],
-        serde_json::json!([{
-            "source_path": "src/b.ts",
-            "target_path": "internal/c.ts",
-            "source_label": "public",
-            "target_label": "private",
-            "exposed_views": ["public"],
-            "severity": "Anyone",
-        }])
-    );
-    assert_eq!(
-        read_check(&state, None).await.status(),
+        read_closure(&state, None).await.status(),
         StatusCode::UNAUTHORIZED
     );
     let outsider = bearer_header_for("dependency_outsider", "dependency-outsider@example.com");
-    let outsider = read_check(&state, Some(&outsider)).await;
+    let outsider = read_closure(&state, Some(&outsider)).await;
     assert_eq!(outsider.status(), StatusCode::NOT_FOUND);
     assert!(
         !response_json(outsider)
@@ -195,7 +190,7 @@ async fn dependency_report_is_persisted_and_maintainer_only() {
             .await
             .unwrap()
             .is_none(),
-        "reading a report must not enqueue another analysis"
+        "reading a closure matrix must not enqueue another analysis"
     );
 
     state
@@ -207,7 +202,7 @@ async fn dependency_report_is_persisted_and_maintainer_only() {
         .await
         .unwrap();
     assert_eq!(
-        read_check(&state, Some(&member)).await.status(),
+        read_closure(&state, Some(&member)).await.status(),
         StatusCode::NOT_FOUND
     );
 }

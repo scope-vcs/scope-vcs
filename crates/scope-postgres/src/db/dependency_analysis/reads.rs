@@ -10,9 +10,7 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{
-    dependency_analysis::{
-        DEPENDENCY_ANALYZER_VERSION, DependencyCheck, DependencyCheckStatus, DependencyReport,
-    },
+    dependency_analysis::{DEPENDENCY_ANALYZER_VERSION, DependencyCheckStatus},
     dependency_graph::DependencyGraph,
     repo_config::RepoConfig,
     repository::repo_id,
@@ -93,56 +91,6 @@ impl DependencyJob {
 }
 
 impl RepositoryStore {
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "dependency_check"))]
-    pub async fn dependency_check(
-        &self,
-        owner: &str,
-        name: &str,
-        user_id: &str,
-    ) -> Result<Option<DependencyCheck>, PostgresError> {
-        let repo_id = repo_id(owner, name);
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let Some(current) = maintainer_repository(&tx, &repo_id, user_id).await? else {
-            tx.commit().await?;
-            return Ok(None);
-        };
-        let report_row = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "SELECT incarnation_id, repo_version, head_oid, report
-                 FROM scope_dependency_reports
-                 WHERE repo_id = $1 AND analyzer_version = $2",
-                [repo_id.clone().into(), DEPENDENCY_ANALYZER_VERSION.into()],
-            ))
-            .await?;
-        let report = report_row
-            .as_ref()
-            .map(|row| decode_json(database_value::<serde_json::Value>(row, "report")?))
-            .transpose()?;
-        let report_is_current = match &report_row {
-            Some(row) => {
-                database_value::<String>(row, "incarnation_id")? == current.incarnation_id
-                    && database_u64(row, "repo_version", "dependency report repository version")?
-                        == current.content_version
-                    && Some(database_value::<String>(row, "head_oid")?) == current.head_oid
-            }
-            None => false,
-        };
-        let job = dependency_job(&tx, &repo_id).await?;
-        let status = job.status(report_is_current, report.is_some(), || {
-            report
-                .as_ref()
-                .is_some_and(DependencyReport::is_unsupported)
-        });
-        let check = DependencyCheck {
-            status,
-            report,
-            error: job.error,
-        };
-        tx.commit().await?;
-        Ok(Some(check))
-    }
-
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "maintainer_dependency_graph_state"))]
     pub async fn maintainer_dependency_graph_state(
         &self,
@@ -205,25 +153,32 @@ pub(super) async fn full_view_graph_state<C: ConnectionTrait>(
     let graph_row = conn
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "SELECT view_manifest_hash, extractor_versions_key, repo_version, head_oid
+            "SELECT view_manifest_hash, extractor_versions_key, repo_version, head_oid,
+                    analyzer_version, unsupported
                  FROM scope_dependency_graphs
                  WHERE repo_id = $1 AND view_id = $2 AND incarnation_id = $3
+                   AND codec_version = $4
                  ORDER BY updated_at_unix DESC LIMIT 1",
             [
                 repo_id.into(),
                 view_id.clone().into(),
                 current.incarnation_id.clone().into(),
+                GRAPH_CODEC_VERSION.into(),
             ],
         ))
         .await?;
     let mut graph_is_current = false;
+    let mut unsupported = false;
     let graph_key = match &graph_row {
         Some(row) => {
             let head_oid = database_value::<String>(row, "head_oid")?;
             graph_is_current =
                 database_u64(row, "repo_version", "dependency graph repository version")?
                     == current.content_version
-                    && current.head_oid.as_deref() == Some(head_oid.as_str());
+                    && current.head_oid.as_deref() == Some(head_oid.as_str())
+                    && database_value::<String>(row, "analyzer_version")?
+                        == DEPENDENCY_ANALYZER_VERSION;
+            unsupported = graph_is_current && database_value::<bool>(row, "unsupported")?;
             Some(DependencyGraphCacheKey {
                 repo_id: repo_id.to_string(),
                 incarnation_id: current.incarnation_id.clone(),
@@ -236,11 +191,6 @@ pub(super) async fn full_view_graph_state<C: ConnectionTrait>(
         None => None,
     };
     let job = dependency_job(conn, repo_id).await?;
-    let unsupported = if job.error.is_none() && !job.exists && graph_is_current {
-        current_report_is_unsupported(conn, repo_id, &current).await?
-    } else {
-        false
-    };
     Ok(MaintainerDependencyGraphState {
         status: job.status(graph_is_current, graph_key.is_some(), || unsupported),
         error: job.error,
@@ -308,33 +258,4 @@ async fn dependency_job<C: ConnectionTrait>(
             .transpose()?
             .flatten(),
     })
-}
-
-async fn current_report_is_unsupported<C: ConnectionTrait>(
-    conn: &C,
-    repo_id: &str,
-    current: &CurrentRepository,
-) -> Result<bool, PostgresError> {
-    let Some(head_oid) = &current.head_oid else {
-        return Ok(false);
-    };
-    let row = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT report FROM scope_dependency_reports
-             WHERE repo_id = $1 AND analyzer_version = $2 AND incarnation_id = $3
-               AND repo_version = $4 AND head_oid = $5",
-            [
-                repo_id.into(),
-                DEPENDENCY_ANALYZER_VERSION.into(),
-                current.incarnation_id.clone().into(),
-                super::dependency_version(current.content_version)?.into(),
-                head_oid.clone().into(),
-            ],
-        ))
-        .await?;
-    Ok(row
-        .map(|row| decode_json::<DependencyReport>(database_value(&row, "report")?))
-        .transpose()?
-        .is_some_and(|report| report.is_unsupported()))
 }

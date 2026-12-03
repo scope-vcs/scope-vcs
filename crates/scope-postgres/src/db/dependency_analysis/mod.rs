@@ -6,7 +6,7 @@ use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use scope_domain::{
     content::SourceBlob,
-    dependency_analysis::{AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, StoredDependencyAnalysis},
+    dependency_analysis::DEPENDENCY_ANALYZER_VERSION,
     dependency_graph::{DependencyGraph, bounded_dependency_error},
     policy::ScopePath,
     repo_config::RepoConfig,
@@ -27,7 +27,6 @@ mod reuse;
 #[cfg(test)]
 mod tests;
 
-use graph_store::DependencyGraphUpdate;
 pub use projections::{
     ProjectedViewGraphState, ViewDependencyProjectionRecord, ViewProjectionWriteInput,
 };
@@ -50,7 +49,7 @@ pub struct DependencyAnalysisClaim {
     pub analyzer_version: String,
     pub lease_generation: String,
     pub files: Vec<DependencySnapshotFile>,
-    pub reusable_analysis: Option<StoredDependencyAnalysis>,
+    pub reusable_graph: bool,
     pub queued_trace: QueuedTrace,
 }
 
@@ -96,7 +95,7 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
     let repository = conn
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "SELECT incarnation_id, change_version, content_version FROM scope_repositories WHERE id = $1",
+            "SELECT incarnation_id, change_version, content_version, repo_config FROM scope_repositories WHERE id = $1",
             [repo_id.clone().into()],
         ))
         .await?
@@ -131,17 +130,22 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
         return Ok(None);
     }
     let files = live_snapshot_files(conn, &repo_id).await?;
-    let reusable_analysis = if load_reusable {
-        load_reusable_analysis(
+    let reusable_graph = if load_reusable {
+        let config: RepoConfig = decode_json(database_value::<serde_json::Value>(
+            &repository,
+            "repo_config",
+        )?)?;
+        graph_store::has_reusable_graph(
             conn,
             &repo_id,
+            &config,
             incarnation.incarnation_id(),
             &head.head_oid,
             &analyzer_version,
         )
         .await?
     } else {
-        None
+        false
     };
     Ok(Some(DependencyAnalysisClaim {
         incarnation,
@@ -152,7 +156,7 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
         analyzer_version,
         lease_generation,
         files,
-        reusable_analysis,
+        reusable_graph,
         queued_trace: QueuedTrace::from_column(database_value(job, "traceparent")?),
     }))
 }
@@ -266,61 +270,11 @@ impl JobStore {
     pub async fn complete_dependency_analysis_claim(
         &self,
         claim: &DependencyAnalysisClaim,
-        output: AnalyzerOutput,
-        graph: Option<DependencyGraph>,
+        graph: DependencyGraph,
         now_unix: u64,
     ) -> Result<DependencyCompletion, PostgresError> {
-        if output.analyzer_version != claim.analyzer_version {
-            return Err(PostgresError::internal_message(
-                "dependency analyzer output version does not match its claim",
-            ));
-        }
-        let analysis = StoredDependencyAnalysis::from_output(&claim.git_head.head_oid, output)
-            .map_err(PostgresError::internal)?;
-        let graph = graph.unwrap_or_else(|| DependencyGraph::from_analysis(&analysis));
-        self.persist_dependency_analysis_claim(
-            claim,
-            analysis,
-            DependencyGraphUpdate::Replace(Box::new(graph)),
-            now_unix,
-        )
-        .await
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "complete_reused_dependency_analysis_claim"))]
-    pub async fn complete_reused_dependency_analysis_claim(
-        &self,
-        claim: &DependencyAnalysisClaim,
-        now_unix: u64,
-    ) -> Result<DependencyCompletion, PostgresError> {
-        let analysis = claim.reusable_analysis.clone().ok_or_else(|| {
-            PostgresError::internal_message("dependency claim has no reusable analysis")
-        })?;
-        self.persist_dependency_analysis_claim(
-            claim,
-            analysis,
-            DependencyGraphUpdate::KeepCurrentHead,
-            now_unix,
-        )
-        .await
-    }
-
-    async fn persist_dependency_analysis_claim(
-        &self,
-        claim: &DependencyAnalysisClaim,
-        analysis: StoredDependencyAnalysis,
-        graph: DependencyGraphUpdate,
-        now_unix: u64,
-    ) -> Result<DependencyCompletion, PostgresError> {
-        if analysis.commit_oid != claim.git_head.head_oid
-            || analysis.analyzer_version != claim.analyzer_version
-        {
-            return Err(PostgresError::internal_message(
-                "dependency analysis identity does not match its claim",
-            ));
-        }
         let now = dependency_time(now_unix)?;
-        let graph = graph_store::EncodedDependencyGraph::encode(&analysis, graph)?;
+        let encoded = graph_store::EncodedDependencyGraph::encode(graph, &claim.git_head.head_oid)?;
         let tx = self.db.begin().await?;
         lock_repository(
             &tx,
@@ -336,58 +290,59 @@ impl JobStore {
             &repository,
             "repo_config",
         )?)?;
-        let graph = graph_store::store_dependency_graph(&tx, claim, &config, graph, now).await?;
-        let report = graph
-            .dependency_report(&analysis.analyzer_version, &config)
-            .map_err(PostgresError::internal)?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            r#"
-                INSERT INTO scope_dependency_analyses (
-                    repo_id, incarnation_id, head_oid, analyzer_version, analysis, completed_at_unix
-                ) VALUES ($1, $2, $3, $4, $5, $6)
-                ON CONFLICT (repo_id) DO UPDATE SET
-                    incarnation_id = EXCLUDED.incarnation_id, head_oid = EXCLUDED.head_oid,
-                    analyzer_version = EXCLUDED.analyzer_version, analysis = EXCLUDED.analysis,
-                    completed_at_unix = EXCLUDED.completed_at_unix
-            "#,
-            [
-                claim.incarnation.repository_id().into(),
-                claim.incarnation.incarnation_id().into(),
-                claim.git_head.head_oid.clone().into(),
-                claim.analyzer_version.clone().into(),
-                serde_json::to_value(&analysis)
-                    .map_err(PostgresError::internal)?
-                    .into(),
-                now.into(),
-            ],
-        ))
+        graph_store::store_dependency_graph(&tx, claim, &config, encoded, now).await?;
+        let deleted = tx
+            .execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "DELETE FROM scope_dependency_analysis_jobs
+             WHERE repo_id = $1 AND lease_generation = $2",
+                [
+                    claim.incarnation.repository_id().into(),
+                    claim.lease_generation.clone().into(),
+                ],
+            ))
+            .await?;
+        if deleted.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(DependencyCompletion::Stale);
+        }
+        tx.commit().await?;
+        Ok(DependencyCompletion::Completed)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "complete_reused_dependency_analysis_claim"))]
+    pub async fn complete_reused_dependency_analysis_claim(
+        &self,
+        claim: &DependencyAnalysisClaim,
+        now_unix: u64,
+    ) -> Result<DependencyCompletion, PostgresError> {
+        if !claim.reusable_graph {
+            return Err(PostgresError::internal_message(
+                "dependency claim has no reusable graph",
+            ));
+        }
+        let now = dependency_time(now_unix)?;
+        let tx = self.db.begin().await?;
+        lock_repository(
+            &tx,
+            claim.incarnation.repository_id(),
+            RepositoryLock::MainWrite,
+        )
         .await?;
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            r#"
-                INSERT INTO scope_dependency_reports (
-                    repo_id, incarnation_id, repo_version, head_oid,
-                    analyzer_version, report, completed_at_unix
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-                ON CONFLICT (repo_id) DO UPDATE SET
-                    incarnation_id = EXCLUDED.incarnation_id, repo_version = EXCLUDED.repo_version,
-                    head_oid = EXCLUDED.head_oid, analyzer_version = EXCLUDED.analyzer_version,
-                    report = EXCLUDED.report, completed_at_unix = EXCLUDED.completed_at_unix
-            "#,
-            [
-                claim.incarnation.repository_id().into(),
-                claim.incarnation.incarnation_id().into(),
-                dependency_version(claim.content_version)?.into(),
-                claim.git_head.head_oid.clone().into(),
-                claim.analyzer_version.clone().into(),
-                serde_json::to_value(&report)
-                    .map_err(PostgresError::internal)?
-                    .into(),
-                now.into(),
-            ],
-        ))
-        .await?;
+        let Some(repository) = current_claim_repository(&tx, claim, now).await? else {
+            tx.commit().await?;
+            return Ok(DependencyCompletion::Stale);
+        };
+        let config: RepoConfig = decode_json(database_value::<serde_json::Value>(
+            &repository,
+            "repo_config",
+        )?)?;
+        if !graph_store::refresh_reused_dependency_graph(&tx, claim, &config, now).await? {
+            tx.rollback().await?;
+            return Err(PostgresError::internal_message(
+                "reusable dependency graph is no longer present",
+            ));
+        }
         let deleted = tx
             .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
@@ -549,30 +504,6 @@ async fn current_claim_repository<C: ConnectionTrait>(
     ))
     .await
     .map_err(PostgresError::internal)
-}
-
-async fn load_reusable_analysis<C: ConnectionTrait>(
-    conn: &C,
-    repo_id: &str,
-    incarnation_id: &str,
-    head_oid: &str,
-    analyzer_version: &str,
-) -> Result<Option<StoredDependencyAnalysis>, PostgresError> {
-    let row = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT analysis FROM scope_dependency_analyses
-             WHERE repo_id = $1 AND incarnation_id = $2 AND head_oid = $3 AND analyzer_version = $4",
-            [
-                repo_id.into(),
-                incarnation_id.into(),
-                head_oid.into(),
-                analyzer_version.into(),
-            ],
-        ))
-        .await?;
-    row.map(|row| decode_json(database_value::<serde_json::Value>(&row, "analysis")?))
-        .transpose()
 }
 
 fn validate_analyzer_version(version: &str) -> Result<(), PostgresError> {

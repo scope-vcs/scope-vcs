@@ -44,28 +44,6 @@ pub struct RepositoryDependencyFindingResponse {
     pub severity: RepositoryDependencyCrossingSeverity,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryDependencyReportResponse {
-    pub commit_oid: String,
-    pub analyzer_version: String,
-    pub analyzed_file_count: usize,
-    pub unsupported_files: Vec<String>,
-    pub gaps: Vec<RepositoryDependencyGapResponse>,
-    pub findings: Vec<RepositoryDependencyFindingResponse>,
-    pub crossing_count: usize,
-    pub affected_source_count: usize,
-    pub anyone_crossing_count: usize,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RepositoryDependencyCheckResponse {
-    pub status: RepositoryDependencyCheckStatus,
-    pub report: Option<RepositoryDependencyReportResponse>,
-    pub error: Option<String>,
-}
-
 wire_enum!(RepositoryDependencyNodeKind => DomainDependencyNodeKind {
     File,
     Package,

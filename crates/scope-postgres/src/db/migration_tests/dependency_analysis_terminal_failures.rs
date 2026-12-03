@@ -37,7 +37,9 @@ async fn existing_failures_stay_retryable_and_terminal_jobs_must_be_unleased_wit
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrations::Migrator::up(db.as_ref(), Some(1))
+        .await
+        .unwrap();
 
     let remaining_reports = db
         .query_one_raw(Statement::from_string(
@@ -50,6 +52,22 @@ async fn existing_failures_stay_retryable_and_terminal_jobs_must_be_unleased_wit
         .try_get::<i64>("", "count")
         .unwrap();
     assert_eq!(remaining_reports, 0);
+
+    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+
+    for dropped in ["scope_dependency_reports", "scope_dependency_analyses"] {
+        let present = db
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                format!("SELECT to_regclass('public.{dropped}')::text AS name"),
+            ))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get::<Option<String>>("", "name")
+            .unwrap();
+        assert_eq!(present, None, "{dropped} should be dropped by m0134");
+    }
 
     let terminal = db
         .query_one_raw(Statement::from_string(

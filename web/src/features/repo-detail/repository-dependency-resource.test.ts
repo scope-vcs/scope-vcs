@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type {
   RepositoryActor,
-  RepositoryDependencyCheckResponse,
   RepositoryDependencyCheckStatus,
   RepositoryDependencyProjectionsResponse,
   RepoSummaryResponse,
@@ -68,15 +67,20 @@ function pollScheduler() {
   }
 }
 
+type TestDependencyResponse = {
+  error: string | null
+  status: RepositoryDependencyCheckStatus
+}
+
 test('polls a pending check until a terminal result is retained', async () => {
   const scheduler = pollScheduler()
-  const resource = createRepositoryDependencyResource({ schedulePoll: scheduler.schedule })
+  const resource = createRepositoryDependencyResource<TestDependencyResponse>({ schedulePoll: scheduler.schedule })
   const identity = 'repo-viewer-access'
-  let status: RepositoryDependencyCheckResponse['status'] = 'Pending'
+  let status: RepositoryDependencyCheckStatus = 'Pending'
   let loads = 0
-  const load = async (): Promise<RepositoryDependencyCheckResponse> => {
+  const load = async (): Promise<TestDependencyResponse> => {
     loads += 1
-    return { error: null, report: null, status }
+    return { error: null, status }
   }
 
   await resource.ensure(identity, '4', load)
@@ -97,10 +101,9 @@ test('polls a pending check until a terminal result is retained', async () => {
 
 test('an event cancels a pending poll while retaining the previous result', async () => {
   const scheduler = pollScheduler()
-  const resource = createRepositoryDependencyResource({ schedulePoll: scheduler.schedule })
-  const pending: RepositoryDependencyCheckResponse = {
+  const resource = createRepositoryDependencyResource<TestDependencyResponse>({ schedulePoll: scheduler.schedule })
+  const pending: TestDependencyResponse = {
     error: null,
-    report: null,
     status: 'Updating',
   }
 
@@ -114,10 +117,9 @@ test('an event cancels a pending poll while retaining the previous result', asyn
 
 test('retries a failed poll without dropping its retained result', async () => {
   const scheduler = pollScheduler()
-  const resource = createRepositoryDependencyResource({ schedulePoll: scheduler.schedule })
-  const updating: RepositoryDependencyCheckResponse = {
+  const resource = createRepositoryDependencyResource<TestDependencyResponse>({ schedulePoll: scheduler.schedule })
+  const updating: TestDependencyResponse = {
     error: null,
-    report: null,
     status: 'Updating',
   }
   await resource.ensure('repo', '4', async () => updating)
@@ -134,16 +136,14 @@ test('retries a failed poll without dropping its retained result', async () => {
 
 test('polls durable job failures less often than active checks', async () => {
   const scheduler = pollScheduler()
-  const resource = createRepositoryDependencyResource({ schedulePoll: scheduler.schedule })
+  const resource = createRepositoryDependencyResource<TestDependencyResponse>({ schedulePoll: scheduler.schedule })
   await resource.ensure('repo', '4', async () => ({
     error: null,
-    report: null,
     status: 'Pending',
   }))
   scheduler.fire()
   await resource.ensure('repo', '4', async () => ({
     error: 'analyzer failed',
-    report: null,
     status: 'Failed',
   }))
 
@@ -155,10 +155,9 @@ test('polls durable job failures less often than active checks', async () => {
 
 test('a viewer change cancels polls so a returning viewer schedules fresh ones', async () => {
   const scheduler = pollScheduler()
-  const resource = createRepositoryDependencyResource({ schedulePoll: scheduler.schedule })
+  const resource = createRepositoryDependencyResource<TestDependencyResponse>({ schedulePoll: scheduler.schedule })
   await resource.ensure('repo', '4', async () => ({
     error: 'analyzer failed',
-    report: null,
     status: 'Failed',
   }))
 
@@ -168,7 +167,6 @@ test('a viewer change cancels polls so a returning viewer schedules fresh ones',
 
   await resource.ensure('repo', '4', async () => ({
     error: null,
-    report: null,
     status: 'Pending',
   }))
   assert.equal(scheduler.pending, true)
