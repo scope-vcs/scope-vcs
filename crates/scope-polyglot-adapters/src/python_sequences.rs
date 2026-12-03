@@ -116,3 +116,15 @@ pub(crate) fn parameters<'t, 'a>(signature: &'t [Token<'a>]) -> Vec<(&'a str, &'
         rest = next;
     }
 }
+
+pub(crate) fn dotted_path<'a>(tokens: &[Token<'a>]) -> Option<Vec<&'a str>> {
+    match unparenthesized(tokens) {
+        [Token::Name(name)] => Some(vec![*name]),
+        [owner @ .., Token::Dot, Token::Name(member)] => {
+            let mut path = dotted_path(owner)?;
+            path.push(member);
+            Some(path)
+        }
+        _ => None,
+    }
+}

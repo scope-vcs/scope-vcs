@@ -415,3 +415,98 @@ fn python_unrelated_writes_through_global_or_nonlocal_declarations_stay_unrelate
         "x = 1\ndef f():\n    global x\n    x = 2\nx('plugin')\n",
     ]);
 }
+
+#[test]
+fn python_generator_body_loader_names_follow_the_enclosing_binding_when_iterated() {
+    assert_rebound_gap(&[
+        (
+            "load = print\npending = (load('plugin') for _ in [1])\nload = __import__\nlist(pending)\n",
+            "load",
+        ),
+        (
+            "load = __import__\npending = (load('plugin') for _ in [1])\nload = print\nlist(pending)\n",
+            "load",
+        ),
+        (
+            "load = print\npending = iter(load('plugin') for _ in [1])\nload = __import__\nlist(pending)\n",
+            "load",
+        ),
+        (
+            "load = print\npending = (x for x in [1] if load('plugin'))\nload = __import__\nlist(pending)\n",
+            "load",
+        ),
+        (
+            "load = print\npending = (y for x in [1] for y in load('plugin'))\nload = __import__\nlist(pending)\n",
+            "load",
+        ),
+        (
+            "def run():\n    load = print\n    pending = (load('plugin') for _ in [1])\n    load = __import__\n    list(pending)\n",
+            "load",
+        ),
+    ]);
+    assert_loads_plugin(&[
+        "load = __import__\npending = (load('plugin') for _ in [1])\nlist(pending)\n",
+        "load = __import__\npending = iter(load('plugin') for _ in [1])\nlist(pending)\n",
+        "load = __import__\npending = (x for x in [load('plugin')])\nload = print\nlist(pending)\n",
+        "load = __import__\nloaded = [load('plugin') for _ in [1]]\nload = print\n",
+        "load = __import__\nloaded = {load('plugin') for _ in [1]}\nload = print\n",
+        "load = __import__\nclass C:\n    load = print\n    pending = (load('plugin') for _ in [1])\nlist(C.pending)\n",
+    ]);
+    assert_unrelated(&[
+        "load = __import__\npending = (load('plugin') for load in [print])\nlist(pending)\n",
+        "load = print\nclass C:\n    load = __import__\n    pending = (load('plugin') for _ in [1])\n",
+    ]);
+}
+
+#[test]
+fn python_parenthesized_loader_attribute_receivers_are_written() {
+    assert_unrelated(&[
+        "import importlib\n(importlib).import_module = print\nimportlib.import_module('plugin')\n",
+        "import importlib\n((importlib).import_module) = print\nimportlib.import_module('plugin')\n",
+        "import importlib\n((importlib)).import_module = print\nimportlib.import_module('plugin')\n",
+        "import importlib\n((importlib).import_module, x) = print, 1\nimportlib.import_module('plugin')\n",
+        "import importlib\n(importlib).import_module: object = print\nimportlib.import_module('plugin')\n",
+        "import importlib\ndel (importlib).import_module\nimportlib.import_module('plugin')\n",
+        "import importlib\ndel ((importlib).import_module)\nimportlib.import_module('plugin')\n",
+        "import importlib\ndel x, (importlib).import_module\nimportlib.import_module('plugin')\n",
+        "import builtins\n(builtins).__import__ = print\n__import__('plugin')\n",
+    ]);
+    assert_rebound_gap(&[
+        (
+            "import importlib\nfor (importlib).import_module in [print]:\n    pass\nimportlib.import_module('plugin')\n",
+            "importlib.import_module",
+        ),
+        (
+            "import importlib\nwith ctx() as ((importlib).import_module, x):\n    pass\nimportlib.import_module('plugin')\n",
+            "importlib.import_module",
+        ),
+        (
+            "import importlib\n(importlib).import_module, *rest = values\nimportlib.import_module('plugin')\n",
+            "importlib.import_module",
+        ),
+    ]);
+    assert_loads_plugin(&[
+        "import importlib.util\n((importlib).util).spec_from_file_location = print\nimportlib.import_module('plugin')\n",
+        "import importlib.util\n(importlib).util.spec_from_file_location = print\nimportlib.import_module('plugin')\n",
+    ]);
+}
+
+#[test]
+fn python_escaped_loader_literals_are_decoded_or_gaps() {
+    assert_loads_plugin(&[
+        "import importlib\nimportlib.import_module('plug\\x69n')\n",
+        "import importlib\nimportlib.import_module('plu' 'gin')\n",
+        "__import__(R'plugin')\n",
+        "__import__('plugin', None, None, ['\\x2a'])\n",
+    ]);
+    for entry in [
+        "import importlib\nimportlib.import_module('plug\\N{LATIN SMALL LETTER I}n')\n",
+        "import importlib\nimportlib.import_module(r'plug\\x69n')\n",
+        "__import__(b'plugin')\n",
+    ] {
+        let result = analyze(entry);
+
+        assert!(loaded_files(&result).is_empty(), "{entry}");
+        assert!(!result.gaps.is_empty(), "{entry}");
+    }
+}

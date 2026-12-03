@@ -1,4 +1,7 @@
-use crate::{python_lexer::Token, python_loader_values::Loader, python_loaders::dynamic_imports};
+use crate::{
+    python_exports::top_level_position, python_lexer::Token, python_loader_values::Loader,
+    python_loaders::dynamic_imports, python_strings::string_value,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImportRequest {
@@ -165,11 +168,8 @@ fn call_arguments<'t, 'a>(tokens: &'t [Token<'a>]) -> Vec<&'t [Token<'a>]> {
     arguments
 }
 
-fn literal<'a>(argument: Option<&[Token<'a>]>) -> Option<&'a str> {
-    match argument? {
-        [Token::Str(value)] => Some(value),
-        _ => None,
-    }
+fn literal(argument: Option<&[Token<'_>]>) -> Option<String> {
+    string_value(argument?)
 }
 
 fn keyword<'t, 'a>(arguments: &[&'t [Token<'a>]], name: &str) -> Option<&'t [Token<'a>]> {
@@ -199,8 +199,8 @@ fn dynamic_import(callee: &str, arguments: &[&[Token<'_>]]) -> Result<ImportRequ
             "dynamic import with a non-literal module: {callee}"
         ));
     };
-    if is_absolute_module(module) {
-        return Ok(absolute(module));
+    if is_absolute_module(&module) {
+        return Ok(absolute(&module));
     }
     let relative = module.trim_start_matches('.');
     let level = module.len() - relative.len();
@@ -210,20 +210,20 @@ fn dynamic_import(callee: &str, arguments: &[&[Token<'_>]]) -> Result<ImportRequ
                 "dynamic relative import {module} with a non-literal package: {callee}"
             ));
         };
-        if let Some(resolved) = relative_to(package, level, relative) {
+        if let Some(resolved) = relative_to(&package, level, relative) {
             return Ok(absolute(&resolved));
         }
     }
     Err(format!("unsupported dynamic import literal: {module}"))
 }
 
-enum FromList<'a> {
+enum FromList {
     Empty,
-    Names(Vec<&'a str>),
+    Names(Vec<String>),
     Dynamic,
 }
 
-fn from_list<'a>(argument: Option<&[Token<'a>]>) -> FromList<'a> {
+fn from_list(argument: Option<&[Token<'_>]>) -> FromList {
     let Some(argument) = argument else {
         return FromList::Empty;
     };
@@ -237,8 +237,10 @@ fn from_list<'a>(argument: Option<&[Token<'a>]>) -> FromList<'a> {
     for item in items.split(|token| *token == Token::Comma) {
         match item {
             [] => {}
-            [Token::Str(value)] => names.push(*value),
-            _ => return FromList::Dynamic,
+            item => match string_value(item) {
+                Some(name) => names.push(name),
+                None => return FromList::Dynamic,
+            },
         }
     }
     if names.is_empty() {
@@ -270,10 +272,10 @@ fn builtin_import(callee: &str, arguments: &[&[Token<'_>]]) -> Vec<Result<Import
             "dynamic import of {module} with a non-literal level: {callee}"
         ))];
     };
-    if !(is_absolute_module(module) || (level > 0 && module.is_empty())) {
+    if !(is_absolute_module(&module) || (level > 0 && module.is_empty())) {
         return vec![Err(format!("unsupported dynamic import literal: {module}"))];
     }
-    let Some((level, module)) = importing_package(arguments, level, module) else {
+    let Some((level, module)) = importing_package(arguments, level, &module) else {
         return vec![Err(format!(
             "dynamic relative import {}{module} with globals whose package does not statically resolve: {callee}",
             relative_prefix(level)
@@ -294,7 +296,7 @@ fn builtin_import(callee: &str, arguments: &[&[Token<'_>]]) -> Vec<Result<Import
                 Ok(if name == "*" {
                     request(None, true)
                 } else {
-                    request(Some(name), false)
+                    request(Some(&name), false)
                 })
             })
             .collect(),
@@ -328,8 +330,8 @@ enum GlobalsPackage {
     Named(String),
 }
 
-enum DictValue<'a> {
-    Str(&'a str),
+enum DictValue {
+    Str(String),
     None,
 }
 
@@ -350,7 +352,7 @@ fn globals_package(argument: Option<&[Token<'_>]>) -> Option<GlobalsPackage> {
     };
     match value("__package__") {
         Some(Some(DictValue::Str(package))) => {
-            return Some(GlobalsPackage::Named((*package).to_owned()));
+            return Some(GlobalsPackage::Named(package.clone()));
         }
         Some(Some(DictValue::None)) | None => {}
         Some(None) => return None,
@@ -362,13 +364,13 @@ fn globals_package(argument: Option<&[Token<'_>]>) -> Option<GlobalsPackage> {
         return None;
     };
     if value("__path__").is_some() {
-        return Some(GlobalsPackage::Named((*name).to_owned()));
+        return Some(GlobalsPackage::Named(name.clone()));
     }
     let (parent, _) = name.rsplit_once('.')?;
     Some(GlobalsPackage::Named(parent.to_owned()))
 }
 
-fn dict_entries<'a>(tokens: &[Token<'a>]) -> Option<Vec<(&'a str, Option<DictValue<'a>>)>> {
+fn dict_entries(tokens: &[Token<'_>]) -> Option<Vec<(String, Option<DictValue>)>> {
     let closed = call_arguments(tokens);
     let mut depth = 0_usize;
     let balanced = tokens.iter().position(|token| {
@@ -387,16 +389,14 @@ fn dict_entries<'a>(tokens: &[Token<'a>]) -> Option<Vec<(&'a str, Option<DictVal
     }
     closed
         .into_iter()
-        .map(|entry| match entry {
-            [Token::Str(key), Token::Colon, value @ ..] => Some((
-                *key,
-                match value {
-                    [Token::Str(text)] => Some(DictValue::Str(text)),
-                    [Token::Name("None")] => Some(DictValue::None),
-                    _ => None,
-                },
-            )),
-            _ => None,
+        .map(|entry| {
+            let colon = top_level_position(entry, Token::Colon)?;
+            let key = string_value(&entry[..colon])?;
+            let value = match &entry[colon + 1..] {
+                [Token::Name("None")] => Some(DictValue::None),
+                value => string_value(value).map(DictValue::Str),
+            };
+            Some((key, value))
         })
         .collect()
 }

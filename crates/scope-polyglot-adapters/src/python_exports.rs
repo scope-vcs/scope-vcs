@@ -4,6 +4,7 @@ use crate::{
     python_lexer::{Token, tokenize},
     python_patterns::CasePattern,
     python_sequences::with_items,
+    python_strings::string_value,
 };
 use std::collections::BTreeSet;
 
@@ -329,11 +330,10 @@ fn string_list(value: &[Token<'_>]) -> Option<BTreeSet<String>> {
     let mut parts = items.split(|token| *token == Token::Comma).peekable();
     while let Some(part) = parts.next() {
         match part {
-            [Token::Str(value)] => {
-                names.insert((*value).to_owned());
-            }
             [] if parts.peek().is_none() => {}
-            _ => return None,
+            part => {
+                names.insert(string_value(part)?);
+            }
         }
     }
     Some(names)

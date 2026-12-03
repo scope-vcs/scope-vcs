@@ -1,9 +1,12 @@
-use crate::text::without_bom;
+use crate::{
+    python_strings::{Encoding, Literal},
+    text::without_bom,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Token<'a> {
     Name(&'a str),
-    Str(&'a str),
+    Str(Literal<'a>),
     Dot,
     Comma,
     Colon,
@@ -89,8 +92,11 @@ fn tokenize_into<'a>(source: &'a str, layout: Layout, tokens: &mut Vec<Token<'a>
                 index += 1;
             }
             b'"' | b'\'' => {
-                let (end, value) = read_string(source, index);
-                tokens.push(Token::Str(value));
+                let (end, body) = read_string(source, index);
+                tokens.push(Token::Str(Literal {
+                    body,
+                    encoding: Encoding::Text,
+                }));
                 index = end;
             }
             b'(' | b'[' | b'{' => {
@@ -114,8 +120,11 @@ fn tokenize_into<'a>(source: &'a str, layout: Layout, tokens: &mut Vec<Token<'a>
                     index = if word.contains(['f', 'F', 't', 'T']) {
                         formatted_string(source, index, is_raw(word), tokens)
                     } else {
-                        let (end, value) = read_string(source, index);
-                        tokens.push(Token::Str(value));
+                        let (end, body) = read_string(source, index);
+                        tokens.push(Token::Str(Literal {
+                            body,
+                            encoding: encoding(word),
+                        }));
                         end
                     };
                 } else {
@@ -233,6 +242,16 @@ fn formatted_string<'a>(
         tokens.push(Token::Other);
     }
     end
+}
+
+fn encoding(prefix: &str) -> Encoding {
+    if prefix.contains(['b', 'B']) {
+        Encoding::Bytes
+    } else if is_raw(prefix) {
+        Encoding::Raw
+    } else {
+        Encoding::Text
+    }
 }
 
 fn is_raw(prefix: &str) -> bool {

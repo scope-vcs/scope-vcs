@@ -22,6 +22,7 @@ mod python_loaders;
 mod python_patterns;
 mod python_roots;
 mod python_sequences;
+mod python_strings;
 mod text;
 mod types;
 

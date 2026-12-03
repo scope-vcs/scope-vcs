@@ -9,34 +9,39 @@ struct Scope<'a> {
 pub(crate) struct ExpressionLocals<'a> {
     scopes: Vec<Scope<'a>>,
     parameters: Vec<usize>,
-    lambdas: Vec<Range<usize>>,
+    deferred: Vec<Range<usize>>,
 }
 
 impl<'a> ExpressionLocals<'a> {
     pub(crate) fn new(tokens: &[Token<'a>]) -> Self {
         let mut scopes = Vec::new();
         let mut parameters = Vec::new();
-        let mut lambdas = Vec::new();
+        let mut deferred = Vec::new();
         for (index, token) in tokens.iter().enumerate() {
             if *token == Token::Name("lambda") {
                 if let Some((body, declared)) = lambda_signature(tokens, index) {
                     parameters.extend(declared.iter().map(|(parameter, _)| *parameter));
-                    lambdas.push(body.clone());
+                    deferred.push(body.clone());
                     scopes.push(lambda(tokens, body, declared));
                 }
-            } else if matches!(token, Token::Open(_)) {
-                scopes.extend(comprehension(tokens, index));
+            } else if let Token::Open(bracket) = token
+                && let Some(found) = comprehension(tokens, index)
+            {
+                if *bracket == b'(' {
+                    deferred.extend(found.iter().map(|scope| scope.range.clone()));
+                }
+                scopes.extend(found);
             }
         }
         Self {
             scopes,
             parameters,
-            lambdas,
+            deferred,
         }
     }
 
-    pub(crate) fn within_lambda(&self, index: usize) -> bool {
-        self.lambdas.iter().any(|body| body.contains(&index))
+    pub(crate) fn deferred(&self, index: usize) -> bool {
+        self.deferred.iter().any(|body| body.contains(&index))
     }
 
     pub(crate) fn declares(&self, index: usize) -> bool {
@@ -173,7 +178,7 @@ fn close_default(parameters: &mut [LambdaParameter], end: usize) {
     }
 }
 
-fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<Scope<'a>> {
+fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Option<[Scope<'a>; 2]> {
     let close = expression_end(tokens, open + 1, |_| false);
     let inner = open + 1..close;
     let mut names = Vec::new();
@@ -206,14 +211,20 @@ fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<Scope<'a>> {
             sources.push(index + 1..close);
         }
     }
-    let Some(iterable_start) = iterable_start else {
-        return Vec::new();
-    };
-    let names = names
+    let iterable_start = iterable_start?;
+    let mut names = names
         .into_iter()
         .map(|name| (name, sources.clone()))
         .collect::<Vec<_>>();
-    vec![
+    if tokens[open] == Token::Open(b'(') {
+        let body = [inner.start..iterable_start, iterable_end..inner.end];
+        names.extend(body.into_iter().flat_map(|range| {
+            walrus_targets_within(tokens, range)
+                .into_iter()
+                .map(|(name, value)| (name, vec![value]))
+        }));
+    }
+    Some([
         Scope {
             range: inner.start..iterable_start,
             names: names.clone(),
@@ -222,7 +233,7 @@ fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<Scope<'a>> {
             range: iterable_end..inner.end,
             names,
         },
-    ]
+    ])
 }
 
 fn expression_end(tokens: &[Token<'_>], start: usize, ends: impl Fn(Token<'_>) -> bool) -> usize {

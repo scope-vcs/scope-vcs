@@ -238,6 +238,14 @@ fn python_wildcard_imports_load_submodules_the_package_lists_in_all() {
         "__all__ = []\n__all__.append('helper')\n",
         "__all__ = []\n__all__.extend(['helper'])\n",
         "if cond:\n    __all__ = get_exports()\n__all__ = ['helper']\n",
+        "__all__ = ['hel\\x70er']\n",
+        "__all__ = ['hel\\160er']\n",
+        "__all__ = ['hel\\u0070er']\n",
+        "__all__ = [\"hel\\U00000070er\"]\n",
+        "__all__ = ['hel' \"per\"]\n",
+        "__all__ = [r'helper']\n",
+        "__all__ = [U'helper']\n",
+        "__all__ = ['''helper''']\n",
     ] {
         let result = analyze(initializer, "from pkg import *\n");
 
@@ -258,6 +266,7 @@ fn python_wildcard_imports_skip_listed_names_the_package_defines_or_omits() {
         "helper = 1\n",
         "__all__ = ['helper']\ndel __all__\n",
         "__all__ = ['other_name']\nother_name = 1\n",
+        "__all__ = [r'hel\\x70er']\n",
     ] {
         let result = analyze(initializer, "from pkg import *\n");
 
@@ -279,6 +288,12 @@ fn python_wildcard_imports_through_dynamic_all_are_uncertain() {
         "__all__ = ['other']\n__all__.append(name)\n",
         "__all__ = ['other']\nif cond:\n    del __all__\n",
         "def configure():\n    __all__.append('helper')\n",
+        "__all__ = ['hel\\N{LATIN SMALL LETTER P}er']\n",
+        "__all__ = ['hel\\qer']\n",
+        "__all__ = ['hel\\xper']\n",
+        "__all__ = [b'helper']\n",
+        "__all__ = [f'helper']\n",
+        "__all__ = ['other']\n__all__.append('hel\\N{LATIN SMALL LETTER P}er')\n",
     ] {
         let result = analyze(initializer, "from pkg import *\n");
 

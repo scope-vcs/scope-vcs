@@ -1,5 +1,5 @@
 use crate::{
-    python_exports::{compound_header, target_names, top_level_position},
+    python_exports::{compound_header, top_level_position},
     python_expression_locals::{ExpressionLocals, walrus_targets},
     python_imports::{ImportRequest, loader_requests},
     python_lexer::Token,
@@ -7,7 +7,7 @@ use crate::{
     python_loader_scopes::{Frame, Kind},
     python_loader_values::{Callee, Loader, Value, merge},
     python_patterns::CasePattern,
-    python_sequences::{elements, parameters, starred, unparenthesized, with_items},
+    python_sequences::{dotted_path, elements, parameters, starred, unparenthesized, with_items},
 };
 use std::collections::BTreeMap;
 
@@ -97,7 +97,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
     }
 
     fn attribute_target(&self, target: &[Token<'a>]) -> Option<(Loader, bool)> {
-        let [Token::Name(owner), Token::Dot, Token::Name(member)] = target else {
+        let [owner, member] = dotted_path(target)?[..] else {
             return None;
         };
         match self.resolve(owner).0? {
@@ -193,8 +193,10 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 self.push(width, Kind::Branch);
                 let end = top_level_position(targets, Token::Name("in")).unwrap_or(targets.len());
                 let value = self.supplied(targets.get(end + 1..).unwrap_or_default());
-                for name in target_names(&targets[..end]) {
-                    self.bind(name, value);
+                let mut bindings = Vec::new();
+                self.opaque(&targets[..end], value, &mut bindings);
+                for (target, value) in bindings {
+                    self.store(target, value);
                 }
             }
             [Token::Name("match"), subject @ ..] => {
@@ -249,21 +251,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         match statement {
             [Token::Name("import"), rest @ ..] => self.import(rest),
             [Token::Name("from"), rest @ ..] => self.from(rest),
-            [Token::Name("del"), rest @ ..] => {
-                for target in rest.split(|token| *token == Token::Comma) {
-                    let target = target
-                        .iter()
-                        .filter(|token| !matches!(token, Token::Open(_) | Token::Close))
-                        .copied()
-                        .collect::<Vec<_>>();
-                    if let [Token::Name(name)] = target[..] {
-                        let owner = self.frames.last().map_or(Kind::Module, |frame| frame.owner);
-                        self.bind(name, deleted(owner, name));
-                    } else {
-                        self.write_attribute(&target, Value::Unrelated);
-                    }
-                }
-            }
+            [Token::Name("del"), rest @ ..] => self.delete(rest),
             [Token::Name(keyword @ ("global" | "nonlocal")), rest @ ..] => {
                 let owner = match *keyword {
                     "global" => Kind::Module,
@@ -273,35 +261,44 @@ impl<'t, 'a> Tracker<'t, 'a> {
                     self.declare(name, owner);
                 }
             }
-            [Token::Name(name), Token::Colon, rest @ ..] => {
-                if let Some(equals) = top_level_position(rest, Token::Equals) {
-                    let value = self.evaluate(&rest[equals + 1..]);
-                    self.bind(name, value);
+            statement => {
+                if let Some(operator) = top_level_position(statement, Token::PlusEquals) {
+                    return self.overwrite(&statement[..operator], Value::Unrelated);
+                }
+                match (
+                    top_level_position(statement, Token::Colon),
+                    top_level_position(statement, Token::Equals),
+                ) {
+                    (Some(colon), Some(equals)) if colon < equals => {
+                        let value = self.evaluate(&statement[equals + 1..]);
+                        self.overwrite(&statement[..colon], value);
+                    }
+                    _ => self.assign(statement),
                 }
             }
-            [Token::Name(name), Token::PlusEquals, ..] => self.bind(name, Value::Unrelated),
-            [
-                Token::Name(_),
-                Token::Dot,
-                Token::Name(_),
-                Token::Colon,
-                rest @ ..,
-            ] => {
-                if let Some(equals) = top_level_position(rest, Token::Equals) {
-                    let value = self.evaluate(&rest[equals + 1..]);
-                    self.write_attribute(&statement[..3], value);
-                }
+        }
+    }
+
+    fn overwrite(&mut self, target: &[Token<'a>], value: Value<'a>) {
+        match unparenthesized(target) {
+            [Token::Name(name)] => self.bind(name, value),
+            target => self.write_attribute(target, value),
+        }
+    }
+
+    fn delete(&mut self, targets: &[Token<'a>]) {
+        let targets = unparenthesized(targets);
+        if let [Token::Name(name)] = targets {
+            let owner = self.frames.last().map_or(Kind::Module, |frame| frame.owner);
+            return self.bind(name, deleted(owner, name));
+        }
+        if self.attribute_target(targets).is_some() {
+            return self.write_attribute(targets, Value::Unrelated);
+        }
+        for target in elements(targets).unwrap_or_default() {
+            if target.len() < targets.len() {
+                self.delete(target);
             }
-            [
-                Token::Name(_),
-                Token::Dot,
-                Token::Name(_),
-                Token::PlusEquals,
-                ..,
-            ] => {
-                self.write_attribute(&statement[..3], Value::Unrelated);
-            }
-            statement => self.assign(statement),
         }
     }
 
@@ -367,16 +364,19 @@ impl<'t, 'a> Tracker<'t, 'a> {
         } else {
             Value::Unrelated
         };
-        bindings.extend(
-            target_names(target)
-                .into_iter()
-                .map(|name| (Target::Name(name), value)),
-        );
-        let attributes = (0..target.len().saturating_sub(2))
-            .filter(|&index| index == 0 || target[index - 1] != Token::Dot)
-            .filter_map(|index| self.attribute_target(&target[index..index + 3]));
-        bindings
-            .extend(attributes.map(|(loader, _)| (Target::Attribute(loader), Value::Uncertain)));
+        let target = unparenthesized(target);
+        let target = target.strip_prefix(&[Token::Star]).unwrap_or(target);
+        if let [Token::Name(name)] = target {
+            return bindings.push((Target::Name(name), value));
+        }
+        if let Some((loader, _)) = self.attribute_target(target) {
+            return bindings.push((Target::Attribute(loader), Value::Uncertain));
+        }
+        for element in elements(target).unwrap_or_default() {
+            if element.len() < target.len() {
+                self.opaque(element, value, bindings);
+            }
+        }
     }
 
     fn evaluate(&self, value: &[Token<'a>]) -> Value<'a> {
@@ -517,7 +517,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 continue;
             }
             let call = &tokens[open + 1..];
-            let (value, scope) = self.resolve_from(callee.binding(), locals.within_lambda(index));
+            let (value, scope) = self.resolve_from(callee.binding(), locals.deferred(index));
             let value = callee.called(value, |loader| self.state(loader));
             match scope {
                 Some(scope) => self.deferred.push(DeferredCall {
