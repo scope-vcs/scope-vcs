@@ -348,9 +348,11 @@ const MIXED_REPOSITORY: &[(&str, &str)] = &[
     ("go/internal/vault/keys.go", "package vault\n"),
     (
         "Dockerfile",
-        "FROM alpine\nCOPY ./scripts/deploy.sh /deploy.sh\nRUN /deploy.sh\n",
+        "FROM alpine\nCOPY ./scripts/deploy.sh /deploy.sh\nCOPY ./tools/main.py /main.py\nRUN /deploy.sh\n",
     ),
     ("scripts/deploy.sh", "echo deploy\n"),
+    ("tools/main.py", "import helper\n"),
+    ("tools/helper.py", "TOKEN = 2\n"),
 ];
 
 fn write_mixed_repository(root: &Path) -> io::Result<Vec<SnapshotManifestEntry>> {
@@ -382,6 +384,7 @@ fn mixed_config(public: ViewId, private: &ViewId) -> RepoConfig {
         "/go/testkit/**",
         "/python/src/pyapp/secret_store.py",
         "/python/src/pyapp/sub/__init__.py",
+        "/tools/helper.py",
     ] {
         config.files.rules.push(RepoConfigFileRule {
             path: path.into(),
@@ -524,9 +527,10 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
                 "python/src/pyapp/main.py",
                 "python/src/pyapp/secret_store.py"
             ),
+            ("tools/main.py", "tools/helper.py"),
         ]
     );
-    assert_eq!(matrix.total_crossings, 4);
+    assert_eq!(matrix.total_crossings, 5);
 
     for (path, source) in [
         ("Dockerfile", "container build file convention"),
@@ -575,4 +579,12 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
         .expect("deploy script entry");
     assert_eq!(deploy.status, FileReachabilityStatus::Reachable);
     assert_eq!(deploy.witness_path, ["Dockerfile", "scripts/deploy.sh"]);
+    let helper = reachability
+        .entry("tools/helper.py")
+        .expect("script sibling entry");
+    assert_eq!(helper.status, FileReachabilityStatus::Reachable);
+    assert_eq!(
+        helper.witness_path,
+        ["Dockerfile", "tools/main.py", "tools/helper.py"]
+    );
 }

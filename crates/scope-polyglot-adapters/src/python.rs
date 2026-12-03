@@ -30,6 +30,7 @@ enum Resolution {
     Module(Module),
     External(String),
     Ambiguous(Vec<String>),
+    PackageScriptSibling(String),
     Unresolved,
 }
 
@@ -137,6 +138,16 @@ impl PythonIndex<'_> {
                 );
                 return;
             }
+            Resolution::PackageScriptSibling(target) => {
+                result.gap(
+                    source,
+                    format!(
+                        "Python import {} resolves to {target} only when {source} runs directly as a script",
+                        request.describe()
+                    ),
+                );
+                return;
+            }
             Resolution::Unresolved => {
                 result.gap(
                     source,
@@ -216,6 +227,9 @@ impl PythonIndex<'_> {
         if let Some(module) = self.search(&local, dotted) {
             return Some(Resolution::Module(module));
         }
+        if let Some(sibling) = self.script_sibling(directory, dotted) {
+            return Some(sibling);
+        }
         let mut foreign = self
             .projects
             .iter()
@@ -238,6 +252,18 @@ impl PythonIndex<'_> {
                     .collect(),
             )),
         }
+    }
+
+    fn script_sibling(&self, directory: &str, dotted: &str) -> Option<Resolution> {
+        if directory.is_empty() {
+            return None;
+        }
+        let module = self.search(&[directory], dotted)?;
+        Some(if self.initializer(directory).is_some() {
+            Resolution::PackageScriptSibling(module.target.path().to_owned())
+        } else {
+            Resolution::Module(module)
+        })
     }
 
     fn search(&self, roots: &[&str], dotted: &str) -> Option<Module> {

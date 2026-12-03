@@ -274,7 +274,29 @@ pub struct BlobExtractionEntry {
     pub payload: serde_json::Value,
 }
 
-type ConfirmedEdge<'a> = (&'a str, &'a str, DependencyEdgeKind);
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum ResolvedTarget<'a> {
+    File(&'a str),
+    Package(usize),
+}
+
+type ResolvedEdge<'a> = (&'a str, ResolvedTarget<'a>, DependencyEdgeKind);
+
+type MemberSets<'a> = HashMap<Vec<&'a str>, usize>;
+
+struct ResolvedEdges<'a> {
+    edges: BTreeSet<ResolvedEdge<'a>>,
+    package_names: HashMap<usize, &'a str>,
+}
+
+impl<'a> ResolvedEdges<'a> {
+    fn name(&self, target: ResolvedTarget<'a>) -> &'a str {
+        match target {
+            ResolvedTarget::File(path) => path,
+            ResolvedTarget::Package(members) => self.package_names[&members],
+        }
+    }
+}
 
 #[derive(Default)]
 struct SourceDivergence<'a> {
@@ -305,25 +327,30 @@ pub fn compare_view_projection(
     if config.views().get(view_id).is_none() {
         return Err(DependencyAnalysisError::UnknownView(view_id.clone()));
     }
-    let full_edges = full_graph.confirmed_file_edges();
-    let view_edges = view_graph.confirmed_file_edges();
     let mut visibility = ViewVisibility::new(config, view_id);
+    let mut member_sets = MemberSets::new();
+    let full = full_graph.resolved_file_edges(&mut visibility, &mut member_sets)?;
+    let view = view_graph.resolved_file_edges(&mut visibility, &mut member_sets)?;
     let mut sources = BTreeMap::<(&str, DependencyEdgeKind), SourceDivergence<'_>>::new();
-    for &(source, target, kind) in full_edges.difference(&view_edges) {
-        if visibility.shows(source)? && visibility.shows(target)? {
+    for &(source, target, kind) in full.edges.difference(&view.edges) {
+        let target_shown = match target {
+            ResolvedTarget::File(path) => visibility.shows(path)?,
+            ResolvedTarget::Package(_) => true,
+        };
+        if visibility.shows(source)? && target_shown {
             sources
                 .entry((source, kind))
                 .or_default()
                 .lost_targets
-                .push(target);
+                .push(full.name(target));
         }
     }
-    for &(source, target, kind) in view_edges.difference(&full_edges) {
+    for &(source, target, kind) in view.edges.difference(&full.edges) {
         sources
             .entry((source, kind))
             .or_default()
             .extra_targets
-            .push(target);
+            .push(view.name(target));
     }
     let divergence =
         |source: &str, full: Option<&str>, projected: Option<&str>, kind| DivergentResolution {
@@ -381,25 +408,87 @@ impl<'a> ViewVisibility<'a> {
 }
 
 impl DependencyGraph {
-    fn confirmed_file_edges(&self) -> BTreeSet<ConfirmedEdge<'_>> {
-        let mut edges = BTreeSet::new();
+    fn resolved_file_edges<'a>(
+        &'a self,
+        visibility: &mut ViewVisibility<'_>,
+        member_sets: &mut MemberSets<'a>,
+    ) -> Result<ResolvedEdges<'a>, DependencyAnalysisError> {
+        let mut package_members = HashMap::<usize, Option<usize>>::new();
+        let mut resolved = ResolvedEdges {
+            edges: BTreeSet::new(),
+            package_names: HashMap::new(),
+        };
         for (source, node) in self.nodes.iter().enumerate() {
             if node.kind != DependencyNodeKind::File {
                 continue;
             }
             for edge in self.forward_range(source) {
-                let target = &self.nodes[self.forward_targets[edge] as usize];
-                if self.forward_precisions[edge] == DependencyEdgePrecision::Confirmed
-                    && target.kind == DependencyNodeKind::File
+                let kind = self.forward_kinds[edge];
+                if self.forward_precisions[edge] != DependencyEdgePrecision::Confirmed
+                    || kind == DependencyEdgeKind::PackageMember
                 {
-                    edges.insert((
-                        node.key.as_str(),
-                        target.key.as_str(),
-                        self.forward_kinds[edge],
-                    ));
+                    continue;
                 }
+                let target_index = self.forward_targets[edge] as usize;
+                let target_node = &self.nodes[target_index];
+                let target = match target_node.kind {
+                    DependencyNodeKind::File => ResolvedTarget::File(target_node.key.as_str()),
+                    DependencyNodeKind::Package => {
+                        let members = match package_members.get(&target_index) {
+                            Some(members) => *members,
+                            None => {
+                                let members = self.visible_package_members(
+                                    target_index,
+                                    visibility,
+                                    member_sets,
+                                )?;
+                                package_members.insert(target_index, members);
+                                members
+                            }
+                        };
+                        let Some(members) = members else {
+                            continue;
+                        };
+                        resolved
+                            .package_names
+                            .entry(members)
+                            .or_insert(target_node.key.as_str());
+                        ResolvedTarget::Package(members)
+                    }
+                    DependencyNodeKind::External => continue,
+                };
+                resolved.edges.insert((node.key.as_str(), target, kind));
             }
         }
-        edges
+        Ok(resolved)
+    }
+
+    fn visible_package_members<'a>(
+        &'a self,
+        package: usize,
+        visibility: &mut ViewVisibility<'_>,
+        member_sets: &mut MemberSets<'a>,
+    ) -> Result<Option<usize>, DependencyAnalysisError> {
+        let mut members = Vec::new();
+        for edge in self.forward_range(package) {
+            let target = &self.nodes[self.forward_targets[edge] as usize];
+            if self.forward_precisions[edge] == DependencyEdgePrecision::Confirmed
+                && matches!(
+                    self.forward_kinds[edge],
+                    DependencyEdgeKind::PackageMember | DependencyEdgeKind::PackageRoot
+                )
+                && target.kind == DependencyNodeKind::File
+                && visibility.shows(&target.key)?
+            {
+                members.push(target.key.as_str());
+            }
+        }
+        if members.is_empty() {
+            return Ok(None);
+        }
+        members.sort_unstable();
+        members.dedup();
+        let next = member_sets.len();
+        Ok(Some(*member_sets.entry(members).or_insert(next)))
     }
 }

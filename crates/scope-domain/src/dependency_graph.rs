@@ -22,6 +22,8 @@ mod tests_insights;
 mod tests_pairs;
 #[cfg(test)]
 mod tests_projection;
+#[cfg(test)]
+mod tests_projection_jobs;
 mod what_if;
 
 pub use closure::{ViewClosureCell, ViewClosureColumn, ViewClosureMatrix};

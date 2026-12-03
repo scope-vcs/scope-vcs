@@ -355,6 +355,76 @@ fn python_imports_prefer_the_importing_project_and_run_parent_package_initialize
 }
 
 #[test]
+fn python_scripts_import_their_own_directory_and_package_siblings_are_uncertain() {
+    let script = "scripts/main.py";
+    let packaged = "pkg/main.py";
+    let (files, tracked) = snapshot(&[
+        (
+            script,
+            "import helper\nimport util.strings\nimport os\nimport shared\n",
+        ),
+        ("scripts/helper.py", ""),
+        ("scripts/util/__init__.py", ""),
+        ("scripts/util/strings.py", ""),
+        ("scripts/shared.py", ""),
+        ("shared.py", ""),
+        (packaged, "import helper\nimport os\n"),
+        ("pkg/__init__.py", ""),
+        ("pkg/helper.py", ""),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    assert_eq!(
+        result.edges,
+        BTreeSet::from([
+            import(script, external("os")),
+            import(script, file("scripts/helper.py")),
+            import(script, file("scripts/util/__init__.py")),
+            import(script, file("scripts/util/strings.py")),
+            import(script, file("shared.py")),
+            import(packaged, external("os")),
+        ])
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            packaged,
+            "Python import helper resolves to pkg/helper.py only when pkg/main.py runs directly as a script"
+        )])
+    );
+}
+
+#[test]
+fn python_source_roots_survive_large_multiline_toml_values_in_linear_time() {
+    let mut pyproject = String::from(
+        "[project]\nname = \"app\"\ndescription = \"\"\"\n[tool.setuptools.packages.find]\nwhere = [\"decoy\"]\n\"\"\"\n[tool.ruff]\nextend-exclude = [\n",
+    );
+    for index in 0..20_000 {
+        pyproject.push_str(&format!("  \"generated/{index:05}]#\",  # ['{{\n"));
+    }
+    pyproject.push_str("]\n[tool.setuptools.packages.find]\nwhere = [\n  \"lib\",  # layout\n]\n");
+    assert!(pyproject.len() > 512 * 1024);
+    let entry = "run.py";
+    let (files, tracked) = snapshot(&[
+        ("pyproject.toml", &pyproject),
+        ("lib/core.py", ""),
+        ("decoy/shadow.py", ""),
+        (entry, "import core\nimport shadow\n"),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    assert_eq!(
+        result.edges,
+        BTreeSet::from([
+            import(entry, external("shadow")),
+            import(entry, file("lib/core.py")),
+        ])
+    );
+}
+
+#[test]
 fn go_packages_connect_sibling_files_and_resolve_module_imports() {
     let main = "cmd/server/main.go";
     let store = "internal/store/store.go";

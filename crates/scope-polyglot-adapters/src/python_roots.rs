@@ -58,43 +58,61 @@ fn deepest_first(mut roots: Vec<String>) -> Vec<String> {
     roots
 }
 
+#[derive(Clone, Copy)]
+enum RootSetting {
+    Paths,
+    PackageDirMap,
+    FirstPath,
+    PoetryPackages,
+    HatchPackages,
+}
+
+impl RootSetting {
+    fn of(key: &str) -> Option<Self> {
+        match key {
+            "tool.setuptools.packages.find.where" | "tool.pytest.ini_options.pythonpath" => {
+                Some(Self::Paths)
+            }
+            "tool.setuptools.package-dir" => Some(Self::PackageDirMap),
+            "tool.setuptools.package-dir." | "tool.poetry.packages.from" => Some(Self::FirstPath),
+            "tool.poetry.packages" => Some(Self::PoetryPackages),
+            "tool.hatch.build.targets.wheel.packages" => Some(Self::HatchPackages),
+            _ => None,
+        }
+    }
+}
+
 fn pyproject_roots(content: &str) -> Vec<String> {
     let mut roots = Vec::new();
-    for (key, value) in toml_assignments(content) {
+    for (setting, value) in toml_assignments(content, RootSetting::of) {
         let strings = quoted_strings(&value);
-        match key.as_str() {
-            "tool.setuptools.packages.find.where" | "tool.pytest.ini_options.pythonpath" => {
-                roots.extend(strings);
-            }
-            "tool.setuptools.package-dir" => {
-                roots.extend(
-                    strings
-                        .windows(2)
-                        .filter(|pair| pair[0].is_empty())
-                        .map(|pair| pair[1].clone()),
-                );
-            }
-            "tool.setuptools.package-dir." | "tool.poetry.packages.from" => {
-                roots.extend(strings.into_iter().take(1));
-            }
-            "tool.poetry.packages" => roots.extend(assigned_strings(&value, "from")),
-            "tool.hatch.build.targets.wheel.packages" => roots.extend(
+        match setting {
+            RootSetting::Paths => roots.extend(strings),
+            RootSetting::PackageDirMap => roots.extend(
+                strings
+                    .windows(2)
+                    .filter(|pair| pair[0].is_empty())
+                    .map(|pair| pair[1].clone()),
+            ),
+            RootSetting::FirstPath => roots.extend(strings.into_iter().take(1)),
+            RootSetting::PoetryPackages => roots.extend(assigned_strings(&value, "from")),
+            RootSetting::HatchPackages => roots.extend(
                 strings
                     .iter()
                     .map(|package| parent_directory(package.trim_end_matches('/')).to_owned()),
             ),
-            _ => {}
         }
     }
     roots
 }
 
-fn toml_assignments(content: &str) -> Vec<(String, String)> {
+fn toml_assignments<T>(content: &str, select: impl Fn(&str) -> Option<T>) -> Vec<(T, String)> {
     let mut assignments = Vec::new();
     let mut table = String::new();
     let mut lines = content.lines();
-    while let Some(line) = lines.next() {
-        let line = strip_toml_comment(line).trim();
+    while let Some(raw) = lines.next() {
+        let mut nesting = TomlNesting::default();
+        let line = nesting.advance(raw).trim();
         if line.starts_with('[') {
             table = line
                 .trim_matches(|character| character == '[' || character == ']')
@@ -112,50 +130,120 @@ fn toml_assignments(content: &str) -> Vec<(String, String)> {
             .map(|segment| segment.trim().trim_matches(['"', '\'']))
             .collect::<Vec<_>>()
             .join(".");
-        let mut value = value.trim().to_owned();
-        while nesting(&value) > 0 {
-            let Some(next) = lines.next() else {
-                break;
-            };
-            value.push(' ');
-            value.push_str(strip_toml_comment(next).trim());
-        }
         let full_key = if table.is_empty() {
             key
         } else {
             format!("{table}.{key}")
         };
-        assignments.push((full_key, value));
+        let selected = select(&full_key);
+        let mut value = match selected {
+            Some(_) => value.trim().to_owned(),
+            None => String::new(),
+        };
+        while nesting.is_open() {
+            let Some(next) = lines.next() else {
+                break;
+            };
+            let next = nesting.advance(next).trim();
+            if selected.is_some() {
+                value.push(' ');
+                value.push_str(next);
+            }
+        }
+        if let Some(selected) = selected {
+            assignments.push((selected, value));
+        }
     }
     assignments
 }
 
-fn strip_toml_comment(line: &str) -> &str {
-    let mut quote = None;
-    for (index, character) in line.char_indices() {
-        match (quote, character) {
-            (None, '"' | '\'') => quote = Some(character),
-            (Some(open), _) if open == character => quote = None,
-            (None, '#') => return &line[..index],
-            (Some(_) | None, _) => {}
-        }
-    }
-    line
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TomlString {
+    Basic,
+    Literal,
+    MultilineBasic,
+    MultilineLiteral,
 }
 
-fn nesting(value: &str) -> isize {
-    let mut quote = None;
-    let mut level = 0_isize;
-    for character in value.chars() {
-        match (quote, character) {
-            (None, '"' | '\'') => quote = Some(character),
-            (Some(open), _) if open == character => quote = None,
-            (None, '[' | '{') => level += 1,
-            (None, ']' | '}') => level -= 1,
-            (Some(_) | None, _) => {}
+impl TomlString {
+    fn quote(self) -> u8 {
+        match self {
+            Self::Basic | Self::MultilineBasic => b'"',
+            Self::Literal | Self::MultilineLiteral => b'\'',
         }
     }
-    level
+
+    fn escapes(self) -> bool {
+        matches!(self, Self::Basic | Self::MultilineBasic)
+    }
+
+    fn multiline(self) -> bool {
+        matches!(self, Self::MultilineBasic | Self::MultilineLiteral)
+    }
+}
+
+#[derive(Default)]
+struct TomlNesting {
+    depth: usize,
+    string: Option<TomlString>,
+}
+
+impl TomlNesting {
+    fn is_open(&self) -> bool {
+        self.depth > 0 || self.string.is_some_and(TomlString::multiline)
+    }
+
+    fn advance<'l>(&mut self, line: &'l str) -> &'l str {
+        let bytes = line.as_bytes();
+        let quote_run = |from: usize, quote: u8| {
+            bytes[from..]
+                .iter()
+                .take_while(|byte| **byte == quote)
+                .count()
+        };
+        let mut index = 0;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            match self.string {
+                Some(string) if string.escapes() && byte == b'\\' => index += 1,
+                Some(string) if byte == string.quote() => {
+                    if !string.multiline() {
+                        self.string = None;
+                    } else {
+                        let run = quote_run(index, byte);
+                        if run >= 3 {
+                            self.string = None;
+                        }
+                        index += run - 1;
+                    }
+                }
+                Some(_) => {}
+                None => match byte {
+                    b'#' => return &line[..index],
+                    b'"' | b'\'' => {
+                        let multiline = quote_run(index, byte) >= 3;
+                        self.string = Some(match (byte, multiline) {
+                            (b'"', false) => TomlString::Basic,
+                            (b'"', true) => TomlString::MultilineBasic,
+                            (_, false) => TomlString::Literal,
+                            (_, true) => TomlString::MultilineLiteral,
+                        });
+                        if multiline {
+                            index += 2;
+                        }
+                    }
+                    b'[' | b'{' => self.depth += 1,
+                    b']' | b'}' => self.depth = self.depth.saturating_sub(1),
+                    _ => {}
+                },
+            }
+            index += 1;
+        }
+        if self.string.is_some_and(|string| !string.multiline()) {
+            self.string = None;
+        }
+        line
+    }
 }
 
 fn quoted_strings(value: &str) -> Vec<String> {
