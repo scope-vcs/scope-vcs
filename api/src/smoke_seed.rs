@@ -76,7 +76,7 @@ async fn run_with_snapshot(
     let seed_user = seed_user_account(target.seed_user);
     let metadata = connect.await?;
     let now_unix = unix_now().map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?;
-    let grant = CliAuthService::new(metadata.auth())
+    let grant = CliAuthService::new(metadata.auth(), Default::default())
         .create_staging_smoke_exchange_grant(&seed_user, now_unix)
         .await
         .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?;
@@ -289,7 +289,7 @@ mod tests {
             Some(owner)
         );
         let token = std::fs::read_to_string(path).unwrap();
-        let session = CliAuthService::new(metadata.auth())
+        let session = CliAuthService::new(metadata.auth(), Default::default())
             .exchange_grant(token.trim(), unix_now().unwrap())
             .await
             .unwrap();

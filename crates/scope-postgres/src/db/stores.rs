@@ -35,6 +35,7 @@ pub struct AdminStore {
 #[derive(Clone)]
 pub struct AuthStore {
     pub(super) db: Arc<DatabaseConnection>,
+    pub(super) postgres_database_url: Option<Arc<str>>,
 }
 
 #[derive(Clone)]
@@ -83,6 +84,7 @@ impl MetadataStore {
     pub fn auth(&self) -> AuthStore {
         AuthStore {
             db: Arc::clone(&self.db),
+            postgres_database_url: self.postgres_database_url.clone(),
         }
     }
 

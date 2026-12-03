@@ -167,6 +167,7 @@ fn grant_agents(state: &AppState) {
                     subject: subject.to_string(),
                     scopes: vec!["read".to_string()],
                     audiences: vec![resource.clone()],
+                    expires_at_unix: None,
                 },
             ),
         );

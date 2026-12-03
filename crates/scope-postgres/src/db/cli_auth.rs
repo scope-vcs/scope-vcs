@@ -1,7 +1,8 @@
 use super::cli_sessions::{cli_session_summary_from_model, insert_cli_session_in_tx};
 use super::{
-    AuthStore, acquire_aggregate_lock,
+    AuthInvalidation, AuthStore, acquire_aggregate_lock,
     auth::{cleanup_expired_cli_rows, login_start_counts},
+    auth_invalidations::notify_auth_invalidation,
     cli_auth_results::{
         BrowserLoginCompletion, CliSessionSummary, CreateCliExchangeGrantCommand, NewCliSession,
         StartBrowserLoginCommand,
@@ -257,6 +258,15 @@ impl AuthStore {
             )
             .exec(&tx)
             .await?;
+        if result.rows_affected > 0 {
+            notify_auth_invalidation(
+                &tx,
+                &AuthInvalidation::CliSession {
+                    session_id: session_id.to_string(),
+                },
+            )
+            .await?;
+        }
         tx.commit().await?;
         if result.rows_affected == 0 {
             return Err(PostgresError::not_found("CLI session not found"));

@@ -7,33 +7,16 @@ async fn request(app: &axum::Router, method: &str, path: &str, bearer: &str) -> 
     api_request(app.clone(), method, path, Some(bearer), None).await
 }
 
-async fn cli_bearer(app: &axum::Router) -> String {
-    let grant = expect_json(
-        request(app, "POST", "/v1/cli/exchange-grants", &bearer_header()).await,
-        StatusCode::OK,
-    )
-    .await;
-    let exchanged = expect_json(
-        api_request(
-            app.clone(),
-            "POST",
-            "/v1/cli/exchange-grants/exchange",
-            None,
-            Some(&serde_json::json!({ "exchange_token": grant["exchange_token"] }).to_string()),
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
-    format!("Bearer {}", exchanged["session_token"].as_str().unwrap())
-}
-
 #[tokio::test]
 async fn deleting_the_account_ends_its_sessions_and_then_its_clerk_user() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
     let app = router(state.clone());
     let cli = cli_bearer(&app).await;
+    for bearer in [&cli, &bearer_header()] {
+        let session = request(&app, "GET", "/v1/session", bearer).await;
+        assert_eq!(session.status(), StatusCode::OK);
+    }
 
     let from_cli = request(&app, "DELETE", "/v1/account", &cli).await;
     assert_eq!(from_cli.status(), StatusCode::UNAUTHORIZED);

@@ -182,7 +182,8 @@ async fn one_address_cannot_use_up_the_login_starts_shared_by_everyone() {
 
 #[tokio::test]
 async fn cli_exchange_grant_is_single_use_and_sessions_are_revocable() {
-    let app = router(test_state_with_jwks());
+    let state = test_state_with_jwks();
+    let app = router(state.clone());
 
     let grant = create_exchange_grant(&app, bearer_header()).await;
     assert_eq!(grant.status(), StatusCode::OK);
@@ -228,17 +229,26 @@ async fn cli_exchange_grant_is_single_use_and_sessions_are_revocable() {
         sessions["sessions"][0]["last_used_at_unix"],
         serde_json::Value::Null
     );
-
-    let revoked = api_request(
+    let session = api_request(
         app.clone(),
-        "DELETE",
-        &format!("/v1/cli/sessions/{session_id}"),
-        Some(&bearer_header()),
+        "GET",
+        "/v1/session",
+        Some(&format!("Bearer {cli_token}")),
         None,
     )
     .await;
-    assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+    assert_eq!(session.status(), StatusCode::OK);
 
+    let user = state
+        .cli_auth()
+        .verify_session_token(cli_token, unix_now())
+        .await
+        .unwrap();
+    state
+        .cli_auth()
+        .revoke_session_for_user(&user, session_id, unix_now())
+        .await
+        .unwrap();
     let session = api_request(
         app.clone(),
         "GET",
@@ -248,6 +258,16 @@ async fn cli_exchange_grant_is_single_use_and_sessions_are_revocable() {
     )
     .await;
     assert_eq!(session.status(), StatusCode::UNAUTHORIZED);
+
+    let revoked_again = api_request(
+        app.clone(),
+        "DELETE",
+        &format!("/v1/cli/sessions/{session_id}"),
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    assert_eq!(revoked_again.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -258,7 +278,7 @@ async fn rotated_cli_tokens_work_briefly_and_their_reuse_after_that_revokes_the_
     };
     let state = test_state_with_jwks();
     let app = router(state.clone());
-    let service = crate::auth::cli::CliAuthService::new(state.metadata.auth());
+    let service = state.cli_auth();
     let next_day = unix_now() + CLI_SESSION_TOKEN_ROTATION_AGE_SECS + 60;
     let grant = response_json(create_exchange_grant(&app, bearer_header()).await).await;
     let exchanged = api_request(
@@ -370,6 +390,10 @@ async fn rotated_cli_tokens_work_briefly_and_their_reuse_after_that_revokes_the_
         rotation.expires_at_unix
     );
 
+    service
+        .verify_session_token(third.as_str(), next_day)
+        .await
+        .unwrap();
     let reuse = service.verify_session_token(&first, next_day).await;
     assert_eq!(
         reuse.unwrap_err().kind,
@@ -383,6 +407,175 @@ async fn rotated_cli_tokens_work_briefly_and_their_reuse_after_that_revokes_the_
         rotate(third.into_string(), proposal(4).into_string()).await,
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn cached_sign_ins_skip_postgres_until_this_api_revokes_rotates_or_reconciles_them() {
+    let state = test_state_with_jwks();
+    let app = router(state.clone());
+    let revoked = cli_bearer(&app).await;
+    let rotated = cli_bearer(&app).await;
+    let session = |bearer: String| {
+        let app = app.clone();
+        async move { api_request(app, "GET", "/v1/session", Some(&bearer), None).await }
+    };
+    let handle = response_json(session(bearer_header()).await).await["user"]["handle"].clone();
+    for bearer in [&revoked, &rotated] {
+        assert_eq!(session(bearer.clone()).await.status(), StatusCode::OK);
+    }
+    state
+        .metadata
+        .admin()
+        .execute_for_tests(
+            "UPDATE scope_cli_sessions SET revoked_at_unix = 1; UPDATE scope_users SET handle = 'renamed'",
+        )
+        .await
+        .unwrap();
+
+    for bearer in [&revoked, &rotated] {
+        assert_eq!(session(bearer.clone()).await.status(), StatusCode::OK);
+    }
+    assert_eq!(
+        response_json(session(bearer_header()).await).await["user"]["handle"],
+        handle
+    );
+
+    let logout = api_request(
+        app.clone(),
+        "DELETE",
+        "/v1/cli/session",
+        Some(&revoked),
+        None,
+    )
+    .await;
+    assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+    assert_eq!(session(revoked).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(session(rotated.clone()).await.status(), StatusCode::OK);
+    let rotation = api_request(
+        app.clone(),
+        "POST",
+        "/v1/cli/session/rotation",
+        Some(&rotated),
+        Some(
+            &serde_json::json!({ "session_token": format!("scope_cli_{}", "a".repeat(64)) })
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(rotation.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(session(rotated).await.status(), StatusCode::UNAUTHORIZED);
+
+    assert_eq!(
+        create_exchange_grant(&app, bearer_header()).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        response_json(session(bearer_header()).await).await["user"]["handle"],
+        "renamed"
+    );
+}
+
+#[tokio::test]
+async fn a_cached_sign_in_ends_when_reconciliation_gives_its_email_to_another_account() {
+    let state = test_state_with_jwks();
+    let app = router(state.clone());
+    let session = |bearer: String| {
+        let app = app.clone();
+        async move {
+            api_request(app, "GET", "/v1/session", Some(&bearer), None)
+                .await
+                .status()
+        }
+    };
+    let first_with = |email| bearer_header_for("user_first_email_owner", email);
+    assert_eq!(
+        session(first_with("moved@example.com")).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        session(first_with("shared@example.com")).await,
+        StatusCode::OK
+    );
+
+    let second = bearer_header_for("user_second_email_owner", "shared@example.com");
+    assert_eq!(session(second).await, StatusCode::OK);
+
+    assert_eq!(
+        session(first_with("shared@example.com")).await,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn another_instance_revoking_a_cli_session_or_deleting_an_account_ends_cached_sign_ins_here()
+{
+    let here = test_state_with_jwks();
+    let there = here.replica_for_tests();
+    let cli = cli_bearer(&router(there.clone())).await;
+    let _listeners = [
+        following_auth_invalidations(&here).await,
+        following_auth_invalidations(&there).await,
+    ];
+    let app = router(here.clone());
+    let session = |bearer: String| {
+        let app = app.clone();
+        async move {
+            api_request(app, "GET", "/v1/session", Some(&bearer), None)
+                .await
+                .status()
+        }
+    };
+    for bearer in [&cli, &bearer_header()] {
+        assert_eq!(session(bearer.clone()).await, StatusCode::OK);
+    }
+
+    there
+        .cli_auth()
+        .revoke_session_token(cli.trim_start_matches("Bearer "), unix_now())
+        .await
+        .unwrap();
+    assert_soon(|| session(cli.clone()), StatusCode::UNAUTHORIZED).await;
+    assert_eq!(session(bearer_header()).await, StatusCode::OK);
+
+    let user = there
+        .metadata
+        .auth()
+        .clerk_subject_user(TEST_CLERK_USER_ID)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::use_cases::account_deletion::delete_account(
+        &there,
+        &user,
+        scope_product_analytics::EventSource::Api,
+    )
+    .await
+    .unwrap();
+    assert_soon(|| session(bearer_header()), StatusCode::UNAUTHORIZED).await;
+}
+
+async fn following_auth_invalidations(state: &AppState) -> crate::background_work::BackgroundWork {
+    let mut work = crate::background_work::BackgroundWork::new(state);
+    work.start_auth_invalidations();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !state.auth_cache.caching() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    work
+}
+
+async fn assert_soon<F: Future<Output = StatusCode>>(status: impl Fn() -> F, expected: StatusCode) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while status().await != expected {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never answered {expected}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]

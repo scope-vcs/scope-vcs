@@ -16,6 +16,9 @@ pub(crate) async fn delete_account(
         .auth()
         .delete_account(&user.id, unix_now()?)
         .await?;
+    state
+        .auth_cache
+        .forget_user(&user.id, std::slice::from_ref(&user.email));
     state.after_commit([
         AfterCommit::Wake(Wakeup::ClerkUserDeletion),
         AfterCommit::Analytics(ProductEvent::account_deleted(&user.id).with_source(source)),

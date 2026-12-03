@@ -1,6 +1,8 @@
 use super::{
     RepositoryStore, begin_metadata_read_snapshot, entities,
     history_rows::{RepositoryProjectionSource, load_repository_projection_sources},
+    integer_columns::i64_to_u64,
+    joined_rows::{joined, prefixed_columns},
     projection_read_models::{live_projection_read_model, repository_views},
     repository_access::load_repo_record,
 };
@@ -13,7 +15,10 @@ use scope_domain::{
     requests::PathHistory,
     views::{ViewId, Views},
 };
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, FromQueryResult, QueryFilter,
+    QuerySelect, Statement,
+};
 
 #[derive(Clone, Debug)]
 pub struct GitReadSource {
@@ -51,21 +56,34 @@ impl RepositoryStore {
         &self,
         incarnation: &RepositoryIncarnation,
     ) -> Result<RepositoryGitState, PostgresError> {
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let record = load_repo_record(&tx, incarnation.repository_id())
+        let row = self
+            .db
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                format!(
+                    "SELECT repository.incarnation_id, repository.content_version, {}
+                     FROM scope_repositories repository
+                     LEFT JOIN scope_git_heads head ON head.repo_id = repository.id
+                     WHERE repository.id = $1",
+                    prefixed_columns::<entities::git_head::Column>("head", "h_"),
+                ),
+                [incarnation.repository_id().into()],
+            ))
             .await?
             .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-        if record.incarnation() != *incarnation {
+        if row.try_get::<String>("", "incarnation_id")? != incarnation.incarnation_id() {
             return Err(PostgresError::conflict("repository was recreated; retry"));
         }
-        let git_head = entities::git_head::Entity::find_by_id(incarnation.repository_id())
-            .one(&tx)
-            .await?
-            .map(entities::git_head::Model::try_into_domain)
-            .transpose()?;
-        tx.commit().await?;
+        let git_head = if joined(&row, "h_repo_id")? {
+            Some(entities::git_head::Model::from_query_result(&row, "h_")?.try_into_domain()?)
+        } else {
+            None
+        };
         Ok(RepositoryGitState {
-            content_version: record.content_version,
+            content_version: i64_to_u64(
+                row.try_get("", "content_version")?,
+                "repository content version",
+            )?,
             git_head,
         })
     }

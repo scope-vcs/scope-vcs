@@ -171,7 +171,9 @@ pub fn postgres_error_kind(kind: scope_postgres::error::PostgresErrorKind) -> Er
         PostgresErrorKind::NotFound => ErrorKind::NotFound,
         PostgresErrorKind::Unavailable => ErrorKind::ServiceUnavailable,
         PostgresErrorKind::ResourceExhausted => ErrorKind::TooManyRequests,
-        PostgresErrorKind::Unauthenticated => ErrorKind::Unauthorized,
+        PostgresErrorKind::Unauthenticated | PostgresErrorKind::CliSessionRevokedForReuse => {
+            ErrorKind::Unauthorized
+        }
     }
 }
 

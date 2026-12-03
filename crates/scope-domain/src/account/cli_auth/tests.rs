@@ -29,8 +29,9 @@ fn a_current_token_is_due_for_rotation_once_it_is_a_day_old() {
                 decision,
                 CliSessionUseDecision::Active {
                     token: ActiveCliSessionToken::Current { rotation_due },
+                    valid_until_unix,
                     ..
-                } if rotation_due == due
+                } if rotation_due == due && valid_until_unix == session().expires_at_unix
             ),
             "{now}"
         );
@@ -46,8 +47,9 @@ fn a_retired_token_works_only_within_its_grace_window_and_then_revokes_the_sessi
         decide_cli_session_use(session(), retired_at(retired), within_grace).unwrap(),
         CliSessionUseDecision::Active {
             token: ActiveCliSessionToken::Superseded,
+            valid_until_unix,
             ..
-        }
+        } if valid_until_unix == after_grace
     ));
     assert!(matches!(
         decide_cli_session_use(session(), retired_at(retired), after_grace).unwrap(),

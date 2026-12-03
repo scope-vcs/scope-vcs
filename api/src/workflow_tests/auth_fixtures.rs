@@ -128,3 +128,31 @@ pub(super) fn scripted_clerk(state: &AppState) -> Arc<ScriptedClerkBackend> {
         }
     }
 }
+
+pub(super) async fn cli_bearer(app: &axum::Router) -> String {
+    let grant = expect_json(
+        api_request(
+            app.clone(),
+            "POST",
+            "/v1/cli/exchange-grants",
+            Some(&bearer_header()),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let exchanged = expect_json(
+        api_request(
+            app.clone(),
+            "POST",
+            "/v1/cli/exchange-grants/exchange",
+            None,
+            Some(&serde_json::json!({ "exchange_token": grant["exchange_token"] }).to_string()),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    format!("Bearer {}", exchanged["session_token"].as_str().unwrap())
+}

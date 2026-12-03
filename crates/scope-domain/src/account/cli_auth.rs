@@ -227,6 +227,7 @@ pub enum CliSessionUseDecision {
     Active {
         user_id: String,
         token: ActiveCliSessionToken,
+        valid_until_unix: u64,
     },
 }
 
@@ -241,17 +242,25 @@ pub fn decide_cli_session_use(
     if state.revoked {
         return Err(DomainError::authentication_failed("CLI session revoked"));
     }
-    let token = match presented {
-        PresentedCliSessionToken::Current => ActiveCliSessionToken::Current {
-            rotation_due: now
-                >= state
-                    .token_issued_at_unix
-                    .saturating_add(CLI_SESSION_TOKEN_ROTATION_AGE_SECS),
-        },
+    let (token, valid_until_unix) = match presented {
+        PresentedCliSessionToken::Current => (
+            ActiveCliSessionToken::Current {
+                rotation_due: now
+                    >= state
+                        .token_issued_at_unix
+                        .saturating_add(CLI_SESSION_TOKEN_ROTATION_AGE_SECS),
+            },
+            state.expires_at_unix,
+        ),
         PresentedCliSessionToken::Retired { retired_at_unix }
             if now < retired_at_unix.saturating_add(CLI_SESSION_RETIRED_TOKEN_GRACE_SECS) =>
         {
-            ActiveCliSessionToken::Superseded
+            (
+                ActiveCliSessionToken::Superseded,
+                state
+                    .expires_at_unix
+                    .min(retired_at_unix.saturating_add(CLI_SESSION_RETIRED_TOKEN_GRACE_SECS)),
+            )
         }
         PresentedCliSessionToken::Retired { .. } => {
             return Ok(CliSessionUseDecision::RevokeForReuse);
@@ -260,6 +269,7 @@ pub fn decide_cli_session_use(
     Ok(CliSessionUseDecision::Active {
         user_id: state.user_id,
         token,
+        valid_until_unix,
     })
 }
 
@@ -331,7 +341,7 @@ pub fn decide_cli_session_rotation(
         CliSessionUseDecision::RevokeForReuse => {
             return Ok(CliSessionRotationDecision::RevokeForReuse);
         }
-        CliSessionUseDecision::Active { user_id, token } => (user_id, token),
+        CliSessionUseDecision::Active { user_id, token, .. } => (user_id, token),
     };
     match (token, proposed) {
         (ActiveCliSessionToken::Current { .. }, ProposedCliSessionTokenUse::Unused) => {

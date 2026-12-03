@@ -1,10 +1,6 @@
 use crate::after_commit::AfterCommit;
 use crate::{
-    auth::{
-        clerk::bearer_token,
-        cli::{CliAuthService, DeviceLoginPoll},
-        scope::require_reconciled_clerk_scope_user,
-    },
+    auth::{clerk::bearer_token, cli::DeviceLoginPoll, scope::require_reconciled_clerk_scope_user},
     config::CLI_SESSION_TOKEN_PREFIX,
     error::ApiError,
     http::{
@@ -31,7 +27,8 @@ pub(crate) async fn start_cli_device_login(
     State(state): State<AppState>,
 ) -> Result<Json<DeviceLoginStartResponse>, ApiError> {
     let app_origin = public_app_origin("build CLI login URL")?;
-    let login = CliAuthService::new(state.metadata.auth())
+    let login = state
+        .cli_auth()
         .start_device_login(&app_origin, unix_now()?)
         .await?;
 
@@ -59,11 +56,9 @@ pub(crate) async fn complete_cli_device_login(
     }
     .run(
         &state,
-        CliAuthService::new(state.metadata.auth()).complete_device_login(
-            &user_code,
-            &user,
-            unix_now()?,
-        ),
+        state
+            .cli_auth()
+            .complete_device_login(&user_code, &user, unix_now()?),
     )
     .await?;
 
@@ -76,7 +71,8 @@ pub(crate) async fn poll_cli_device_login(
     State(state): State<AppState>,
     Path(device_code): Path<String>,
 ) -> Result<Json<DeviceLoginPollResponse>, ApiError> {
-    match CliAuthService::new(state.metadata.auth())
+    match state
+        .cli_auth()
         .poll_device_login(&device_code, unix_now()?)
         .await?
     {
@@ -109,7 +105,8 @@ pub(crate) async fn get_current_cli_session(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<CliSessionStatusResponse>, ApiError> {
-    let session = CliAuthService::new(state.metadata.auth())
+    let session = state
+        .cli_auth()
         .session_status(cli_session_bearer(&headers)?, unix_now()?)
         .await?;
     Ok(Json(CliSessionStatusResponse {
@@ -125,7 +122,8 @@ pub(crate) async fn rotate_current_cli_session(
 ) -> Result<StatusCode, ApiError> {
     let presented = cli_session_bearer(&headers)?;
     let proposed = CliSessionSecret::parse(&request.session_token)?;
-    CliAuthService::new(state.metadata.auth())
+    state
+        .cli_auth()
         .rotate_session_token(presented, &proposed, unix_now()?)
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -135,7 +133,8 @@ pub(crate) async fn revoke_current_cli_session(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    CliAuthService::new(state.metadata.auth())
+    state
+        .cli_auth()
         .revoke_session_token(cli_session_bearer(&headers)?, unix_now()?)
         .await?;
     Ok(StatusCode::NO_CONTENT)

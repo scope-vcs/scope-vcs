@@ -62,9 +62,11 @@ impl RepositoryStore {
         let database_url = self.postgres_database_url.clone().ok_or_else(|| {
             PostgresError::internal_message("repo change listener requires a PostgreSQL URL")
         })?;
-        let listener = subscribe(&database_url).await.map_err(|error| {
-            PostgresError::unavailable(format!("subscribing to repo changes: {error}"))
-        })?;
+        let listener = subscribe(&database_url, POSTGRES_REPO_CHANGE_CHANNEL)
+            .await
+            .map_err(|error| {
+                PostgresError::unavailable(format!("subscribing to repo changes: {error}"))
+            })?;
         let task = tokio::spawn(receive_repo_changes(
             database_url,
             listener,
@@ -172,9 +174,12 @@ async fn notify_together(
     Ok(())
 }
 
-async fn subscribe(database_url: &str) -> Result<PgListener, sqlx::Error> {
+pub(in crate::db) async fn subscribe(
+    database_url: &str,
+    channel: &str,
+) -> Result<PgListener, sqlx::Error> {
     let mut listener = PgListener::connect(database_url).await?;
-    listener.listen(POSTGRES_REPO_CHANGE_CHANNEL).await?;
+    listener.listen(channel).await?;
     Ok(listener)
 }
 
@@ -196,18 +201,18 @@ async fn receive_repo_changes(
             }
             Err(error) => {
                 tracing::warn!(%error, "repo change listener disconnected");
-                listener = resubscribe(&database_url).await;
+                listener = resubscribe(&database_url, POSTGRES_REPO_CHANGE_CHANNEL).await;
                 on_notifications_lost();
             }
         }
     }
 }
 
-async fn resubscribe(database_url: &str) -> PgListener {
+pub(in crate::db) async fn resubscribe(database_url: &str, channel: &str) -> PgListener {
     loop {
-        match subscribe(database_url).await {
+        match subscribe(database_url, channel).await {
             Ok(listener) => return listener,
-            Err(error) => tracing::warn!(%error, "repo change listener failed to resubscribe"),
+            Err(error) => tracing::warn!(%error, channel, "Postgres listener failed to subscribe"),
         }
         tokio::time::sleep(RECONNECT_DELAY).await;
     }
@@ -266,7 +271,7 @@ mod tests {
             .db
             .execute_unprepared(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-                 WHERE datname = current_database() AND query LIKE 'LISTEN%'",
+                 WHERE datname = current_database() AND query LIKE 'LISTEN \"scope_repo_changes\"%'",
             )
             .await
             .unwrap();

@@ -1,6 +1,7 @@
 use super::{
-    AuthStore, acquire_aggregate_lock,
+    AuthInvalidation, AuthStore, acquire_aggregate_lock,
     auth::load_user_by_id,
+    auth_invalidations::notify_auth_invalidation,
     collaboration_rows::{load_repository_collaboration, save_collaboration_state},
     entities,
     repo_lifecycle::delete_locked_repository,
@@ -317,6 +318,14 @@ impl AuthStore {
             .exec(&tx)
             .await
             .map_err(PostgresError::internal)?;
+        notify_auth_invalidation(
+            &tx,
+            &AuthInvalidation::User {
+                user_id: user_id.to_string(),
+                emails: vec![user.email],
+            },
+        )
+        .await?;
         tx.commit().await.map_err(PostgresError::internal)?;
         Ok(deleted)
     }

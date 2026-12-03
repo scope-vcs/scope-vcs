@@ -1,5 +1,6 @@
 use super::{
-    AuthStore, acquire_aggregate_lock,
+    AuthInvalidation, AuthStore, acquire_aggregate_lock,
+    auth_invalidations::notify_auth_invalidation,
     clerk_user_deletions::clerk_user_deletion_recorded,
     entities,
     joined_rows::{joined, prefixed_columns},
@@ -68,6 +69,14 @@ impl AuthStore {
         acquire_aggregate_lock(&tx, "auth-identity", &identity_key).await?;
         acquire_aggregate_lock(&tx, "auth-email", &verified_email).await?;
         let resolution = resolve_clerk_user_in_tx(&tx, identity, &verified_email).await?;
+        notify_auth_invalidation(
+            &tx,
+            &AuthInvalidation::User {
+                user_id: resolution.user.id.clone(),
+                emails: vec![resolution.user.email.clone()],
+            },
+        )
+        .await?;
         tx.commit().await?;
         Ok(resolution)
     }

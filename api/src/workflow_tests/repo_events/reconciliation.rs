@@ -1,6 +1,5 @@
 use super::*;
 use crate::after_commit::AfterCommit;
-use crate::auth::cli::CliAuthService;
 use scope_domain::requests::EditRequestIdentityInput;
 use scope_domain::views::ViewId;
 
@@ -162,7 +161,7 @@ async fn a_reconnect_replays_the_changes_it_missed_or_resyncs_when_they_are_gone
 #[tokio::test]
 async fn an_idle_stream_closes_after_its_cli_session_is_revoked() {
     let state = test_state_with_repo();
-    let service = CliAuthService::new(state.metadata.auth());
+    let service = state.cli_auth();
     let user = test_user(test_owner_id(), TEST_REPO_OWNER, TEST_OWNER_EMAIL);
     let grant = service
         .create_exchange_grant(&user, unix_now())

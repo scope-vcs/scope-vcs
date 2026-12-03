@@ -4,7 +4,6 @@ mod env;
 use crate::demo_seed as seed;
 use crate::{
     AppState,
-    auth::cli::CliAuthService,
     config::{LOCAL_API_ORIGIN, git_public_url_from_env},
     error::ApiError,
     persistence::unix_now,
@@ -101,7 +100,7 @@ async fn mint_cli_session(
     user: &scope_domain::account::UserAccount,
 ) -> Result<Json<CliSessionTokenResponse>, ApiError> {
     let now_unix = unix_now()?;
-    let auth = CliAuthService::new(state.metadata.auth());
+    let auth = state.cli_auth();
     let grant = auth.create_exchange_grant(user, now_unix).await?;
     let token = auth.exchange_grant(&grant.exchange_token, now_unix).await?;
 

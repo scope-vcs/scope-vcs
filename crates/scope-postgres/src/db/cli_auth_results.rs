@@ -48,7 +48,9 @@ pub struct CliSessionSummary {
 }
 
 pub struct VerifiedCliSession {
+    pub session_id: String,
     pub user: UserAccount,
+    pub valid_until_unix: u64,
     pub token_rotation_due: bool,
 }
 
