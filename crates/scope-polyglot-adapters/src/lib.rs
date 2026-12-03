@@ -7,6 +7,7 @@ mod go_replace;
 mod go_resolve;
 mod go_semver;
 mod go_source;
+mod go_standard;
 mod path_refs;
 mod paths;
 mod python;
@@ -33,6 +34,8 @@ mod go_constraint_tests;
 #[cfg(test)]
 mod go_scale_tests;
 #[cfg(test)]
+mod go_standard_tests;
+#[cfg(test)]
 mod go_vendor_tests;
 #[cfg(test)]
 mod go_version_replacement_tests;
@@ -40,6 +43,8 @@ mod go_version_replacement_tests;
 mod go_workspace_tests;
 #[cfg(test)]
 mod python_builtin_tests;
+#[cfg(test)]
+mod python_deferred_loader_tests;
 #[cfg(test)]
 mod python_dynamic_import_tests;
 #[cfg(test)]

@@ -177,6 +177,13 @@ impl PackageExports {
             if line.contains(&ALL) {
                 self.wildcard = WildcardExports::Dynamic;
             }
+            for statement in line.split(|token| *token == Token::Semicolon) {
+                if let [Token::Name("global"), names @ ..] = statement {
+                    for name in names.iter().filter_map(|token| token.name()) {
+                        self.uncertain.insert(name.to_owned());
+                    }
+                }
+            }
             return;
         };
         for statement in line.split(|token| *token == Token::Semicolon) {

@@ -65,6 +65,8 @@ fn python_from_imports_load_the_submodule_when_the_package_does_not_define_the_n
         "",
         "def other():\n    helper = 1\n",
         "def other(): helper = 1\n",
+        "def initialize():\n    helper = 42\ninitialize()\n",
+        "def initialize():\n    global other\n    helper = 42\ninitialize()\n",
         "class Other:\n    helper = 1\n",
         "if True:\n    def other():\n        helper = 1\n",
         "class Other:\n    if True:\n        helper = 1\n\n    def method(self):\n        del helper\n",
@@ -137,6 +139,9 @@ fn python_from_imports_through_dynamic_or_conditional_package_exports_are_uncert
         "(helper := 1)\n",
         "other = [value for value in range(1) if (helper := value)]\n",
         "if cond:\n    print(helper := 1)\n",
+        "def initialize():\n    global helper\n    helper = 42\ninitialize()\n",
+        "def initialize(): global helper; helper = 42\ninitialize()\n",
+        "class Setup:\n    def run(self):\n        global other, helper\n        from json import loads as helper\nSetup().run()\n",
     ] {
         let result = analyze(initializer, "from pkg import helper\n");
 
@@ -288,6 +293,9 @@ fn python_wildcard_imports_through_dynamic_all_are_uncertain() {
         "__all__ = ['other']\n__all__.append(name)\n",
         "__all__ = ['other']\nif cond:\n    del __all__\n",
         "def configure():\n    __all__.append('helper')\n",
+        "__all__ = []\ndef init_all():\n    __all__.append('helper')\ninit_all()\n",
+        "def init_all():\n    global __all__\n    __all__ = ['helper']\ninit_all()\n",
+        "__all__ = ['other']\ndef init_all():\n    __all__[:] = ['helper']\n",
         "__all__ = ['hel\\N{LATIN SMALL LETTER P}er']\n",
         "__all__ = ['hel\\qer']\n",
         "__all__ = ['hel\\xper']\n",

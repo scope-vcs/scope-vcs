@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 struct DeferredCall<'t, 'a> {
     scope: usize,
     callee: Callee<'a>,
+    receiver: Option<Value<'a>>,
     value: Option<Value<'a>>,
     call: &'t [Token<'a>],
 }
@@ -82,10 +83,59 @@ impl<'t, 'a> Tracker<'t, 'a> {
     fn bind_attribute(&mut self, loader: Loader, value: Value<'a>) {
         let owner = self.frames.last().map_or(Kind::Module, |frame| frame.owner);
         if owner == Kind::Module {
-            return self.bind(loader.attribute(), value);
+            self.bind(loader.attribute(), value);
+            return self.observe_attribute();
         }
         for frame in &mut self.frames {
             frame.bindings.insert(loader.attribute(), Value::Uncertain);
+        }
+        if let Some(module) = self.frames.first_mut() {
+            module.escaped.push((loader.attribute(), Value::Uncertain));
+        }
+        self.observe_attribute();
+    }
+
+    pub(crate) fn observe_name(&mut self, scope: usize, name: &str, value: Value<'a>) {
+        let frames = &self.frames;
+        for call in &mut self.deferred {
+            if call.scope == scope && call.callee.binding() == name {
+                call.receiver = Some(value);
+                let current = call
+                    .callee
+                    .called(call.receiver, |loader| state(frames, loader));
+                call.value = merge(call.value, current);
+            }
+        }
+    }
+
+    fn observe_attribute(&mut self) {
+        let frames = &self.frames;
+        for call in &mut self.deferred {
+            let current = call
+                .callee
+                .called(call.receiver, |loader| state(frames, loader));
+            call.value = merge(call.value, current);
+        }
+    }
+
+    fn escaped_writes(&self, call: &mut DeferredCall<'t, 'a>) {
+        for (index, frame) in self.frames.iter().enumerate() {
+            for (name, value) in &frame.escaped {
+                let current = match Loader::attribute_named(name) {
+                    Some(loader) => call.callee.called(call.receiver, |found| {
+                        if found == loader {
+                            *value
+                        } else {
+                            self.state(found)
+                        }
+                    }),
+                    None if index == call.scope && *name == call.callee.binding() => call
+                        .callee
+                        .called(Some(*value), |loader| self.state(loader)),
+                    None => None,
+                };
+                call.value = merge(call.value, current);
+            }
         }
     }
 
@@ -114,11 +164,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
     }
 
     fn state(&self, loader: Loader) -> Value<'a> {
-        self.frames
-            .iter()
-            .rev()
-            .find_map(|frame| frame.bindings.get(loader.attribute()).copied())
-            .unwrap_or(Value::Function(loader))
+        state(&self.frames, loader)
     }
 
     fn pop(&mut self) {
@@ -517,15 +563,20 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 continue;
             }
             let call = &tokens[open + 1..];
-            let (value, scope) = self.resolve_from(callee.binding(), locals.deferred(index));
-            let value = callee.called(value, |loader| self.state(loader));
+            let (receiver, scope) = self.resolve_from(callee.binding(), locals.deferred(index));
+            let value = callee.called(receiver, |loader| self.state(loader));
             match scope {
-                Some(scope) => self.deferred.push(DeferredCall {
-                    scope,
-                    callee,
-                    value,
-                    call,
-                }),
+                Some(scope) => {
+                    let mut deferred = DeferredCall {
+                        scope,
+                        callee,
+                        receiver,
+                        value,
+                        call,
+                    };
+                    self.escaped_writes(&mut deferred);
+                    self.deferred.push(deferred);
+                }
                 None => self.emit(callee, value, call),
             }
         }
@@ -548,6 +599,14 @@ impl<'t, 'a> Tracker<'t, 'a> {
             callee.describe()
         )));
     }
+}
+
+fn state<'a>(frames: &[Frame<'a>], loader: Loader) -> Value<'a> {
+    frames
+        .iter()
+        .rev()
+        .find_map(|frame| frame.bindings.get(loader.attribute()).copied())
+        .unwrap_or(Value::Function(loader))
 }
 
 fn deleted<'a>(owner: Kind, name: &str) -> Value<'a> {

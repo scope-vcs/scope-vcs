@@ -118,7 +118,7 @@ fn lambda<'a>(
     names.extend(
         walrus_targets_within(tokens, body.clone())
             .into_iter()
-            .map(|(name, _)| (name, Vec::new())),
+            .map(|(name, value)| (name, vec![value])),
     );
     Scope { range: body, names }
 }

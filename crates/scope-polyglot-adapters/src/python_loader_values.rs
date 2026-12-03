@@ -21,6 +21,12 @@ impl Loader {
         }
     }
 
+    pub(crate) fn attribute_named(attribute: &str) -> Option<Self> {
+        [Self::ImportModule, Self::BuiltinImport]
+            .into_iter()
+            .find(|loader| loader.attribute() == attribute)
+    }
+
     pub(crate) fn is_member(member: &str) -> bool {
         Self::named(member).is_some()
     }

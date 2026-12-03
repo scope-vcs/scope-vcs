@@ -19,6 +19,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) bindings: BTreeMap<&'a str, Value<'a>>,
     pub(crate) declared: BTreeMap<&'a str, Kind>,
     pub(crate) cleared: Vec<&'a str>,
+    pub(crate) escaped: Vec<(&'a str, Value<'a>)>,
     pub(crate) subject: Value<'a>,
 }
 
@@ -31,6 +32,7 @@ impl<'a> Frame<'a> {
             bindings: BTreeMap::new(),
             declared: BTreeMap::new(),
             cleared: Vec::new(),
+            escaped: Vec::new(),
             subject: Value::Unrelated,
         }
     }
@@ -47,11 +49,22 @@ impl<'a> Tracker<'_, 'a> {
                 .unwrap_or(Value::Unrelated);
             let merged = merge(Some(previous), Some(value)).unwrap_or(value);
             frame.bindings.insert(name, merged);
-            return;
+            let scope = self.scope_of(index);
+            self.frames[scope].escaped.push((name, value));
+            return self.observe_name(scope, name, merged);
         }
         if let Some(frame) = self.frames.last_mut() {
             frame.bindings.insert(name, value);
+            let scope = self.scope_of(self.frames.len() - 1);
+            self.observe_name(scope, name, value);
         }
+    }
+
+    fn scope_of(&self, index: usize) -> usize {
+        self.frames[..=index]
+            .iter()
+            .rposition(|frame| frame.kind != Kind::Branch)
+            .unwrap_or(0)
     }
 
     pub(crate) fn declare(&mut self, name: &'a str, owner: Kind) {
@@ -113,10 +126,7 @@ impl<'a> Tracker<'_, 'a> {
                 continue;
             }
             if let Some(value) = frame.bindings.get(name) {
-                let scope = self.frames[..=index]
-                    .iter()
-                    .rposition(|frame| frame.kind != Kind::Branch)
-                    .unwrap_or(0);
+                let scope = self.scope_of(index);
                 return (Some(*value), crossed.then_some(scope));
             }
             crossed |= frame.kind == Kind::Function;

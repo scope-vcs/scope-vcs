@@ -4,7 +4,7 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-fn assert_loads_plugin(entries: &[&str]) {
+pub(crate) fn assert_loads_plugin(entries: &[&str]) {
     for entry in entries {
         let result = analyze(entry);
 
@@ -17,7 +17,7 @@ fn assert_loads_plugin(entries: &[&str]) {
     }
 }
 
-fn assert_rebound_gap(entries: &[(&str, &str)]) {
+pub(crate) fn assert_rebound_gap(entries: &[(&str, &str)]) {
     for (entry, callee) in entries {
         let result = analyze(entry);
 
@@ -285,7 +285,7 @@ fn python_importlib_wildcard_import_still_loads() {
     assert_loads_plugin(&["from importlib import *\nimport_module('plugin')\n"]);
 }
 
-fn assert_unrelated(entries: &[&str]) {
+pub(crate) fn assert_unrelated(entries: &[&str]) {
     for entry in entries {
         let result = analyze(entry);
 

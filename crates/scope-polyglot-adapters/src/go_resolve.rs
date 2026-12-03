@@ -3,6 +3,7 @@ use crate::{
     go_context::{GoBuilds, GoContext, GoRules},
     go_manifest::{GoModule, GoWorkspace},
     go_replace::{GoReplaceTarget, GoReplacementUse, module_prefixes},
+    go_standard::is_standard_package,
     paths::{is_within, join, parent_directory},
     text::without_bom,
 };
@@ -75,6 +76,7 @@ pub(crate) struct GoResolver<'i> {
 }
 
 const UNREQUIRED_BY_MODULE: &str = "go.mod does not require it";
+const STANDARD_LIBRARY: &str = "the Go standard library";
 const UNREQUIRED_BY_WORKSPACE: &str = "no workspace module requires it";
 
 impl<'i> GoResolver<'i> {
@@ -115,6 +117,9 @@ impl<'i> GoResolver<'i> {
 
     fn uncached(&self, importer: Option<usize>, import: &str) -> GoTarget {
         let Some(importer) = importer else {
+            if is_standard_package(import) {
+                return GoTarget::External;
+            }
             return self
                 .longest_module(None, import, |_| true)
                 .unwrap_or(GoTarget::External);
@@ -160,6 +165,46 @@ impl<'i> GoResolver<'i> {
     }
 
     fn resolve_in(&self, context: GoContext, importer: usize, import: &str) -> GoTarget {
+        let target = self.resolve_in_build(context, importer, import);
+        if !is_standard_package(import) {
+            return target;
+        }
+        if !self.build_provides(context, import) {
+            return GoTarget::External;
+        }
+        match target {
+            GoTarget::Package(directory) => GoTarget::Ambiguous(vec![
+                STANDARD_LIBRARY.to_owned(),
+                module_directory_label(&directory).to_owned(),
+            ]),
+            GoTarget::Missing => GoTarget::External,
+            target @ (GoTarget::External
+            | GoTarget::Ambiguous(_)
+            | GoTarget::AmbiguousWorkspaces(_)
+            | GoTarget::AmbiguousBuilds(_)
+            | GoTarget::VersionDependentReplacement { .. }
+            | GoTarget::ConflictingReplacements { .. }
+            | GoTarget::UnreadableVendorManifest(_)) => target,
+        }
+    }
+
+    fn build_provides(&self, context: GoContext, import: &str) -> bool {
+        let required = &self.builds.rules[&context].required.versions;
+        let main_module = |directory: &str| match context {
+            GoContext::Module(main) => directory == self.index.modules[main].directory,
+            GoContext::Workspace(workspace) => {
+                self.index.workspaces[workspace].modules.contains(directory)
+            }
+        };
+        module_prefixes(import).any(|prefix| {
+            required.contains_key(prefix)
+                || self.module_paths.get(prefix).is_some_and(|directories| {
+                    directories.iter().any(|directory| main_module(directory))
+                })
+        })
+    }
+
+    fn resolve_in_build(&self, context: GoContext, importer: usize, import: &str) -> GoTarget {
         let module = &self.index.modules[importer];
         let rules = &self.builds.rules[&context];
         match context {
