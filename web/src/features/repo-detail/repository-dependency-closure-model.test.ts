@@ -17,15 +17,16 @@ function cell(
   target_label: string,
   edge_count: number,
   severity: RepositoryViewClosureCellResponse['severity'] = null,
+  exposed_views: string[] = severity !== null ? [source_label] : [],
 ): RepositoryViewClosureCellResponse {
   const crossing = severity !== null
   return {
     crossing,
     edge_count,
-    exposed_views: crossing ? [source_label] : [],
+    exposed_views,
     sample_edges: crossing
       ? [{
-          exposed_views: [source_label],
+          exposed_views,
           severity,
           source_label,
           source_path: `${source_label}/app.ts`,
@@ -43,9 +44,9 @@ const detail: Detail = {
   analyzed_file_count: 14,
   cells: [
     cell('public', 'public', 4),
-    cell('public', 'internal', 3, 'Anyone'),
+    cell('public', 'internal', 3, 'Anyone', ['public', 'partners', 'contractors']),
     cell('partners', 'public', 2),
-    cell('partners', 'internal', 1, 'Assigned'),
+    cell('partners', 'internal', 1, 'Assigned', ['partners']),
     cell('internal', 'public', 5),
   ],
   commit_oid: 'b81e09c4ad1f',
@@ -56,10 +57,12 @@ const detail: Detail = {
   languages: ['rust', 'tsx', 'typescript', 'python'],
   total_confirmed_edges: 15,
   total_crossings: 4,
+  unsupported_file_count: 3,
   views: [
-    { anyone: false, file_count: 14, id: 'internal', name: 'Internal' },
-    { anyone: false, file_count: 10, id: 'partners', name: 'Partners' },
-    { anyone: true, file_count: 6, id: 'public', name: 'Public' },
+    { anyone: false, broken_edge_count: 0, file_count: 14, id: 'internal', name: 'Internal' },
+    { anyone: false, broken_edge_count: 4, file_count: 10, id: 'partners', name: 'Partners' },
+    { anyone: false, broken_edge_count: 3, file_count: 8, id: 'contractors', name: 'Contractors' },
+    { anyone: true, broken_edge_count: 3, file_count: 6, id: 'public', name: 'Public' },
   ],
 }
 
@@ -79,18 +82,20 @@ function summaryOf(presentation: ReturnType<typeof present>) {
   return presentation.summary
 }
 
-test('orders views broken-first and computes directional dependsOn and usedBy flows', () => {
+test('orders views broken-first including inherited crossings and computes directional flows', () => {
   const summary = summaryOf(present({}))
   assert.deepEqual(
     summary.views.map((view) => [view.viewId, view.brokenCount, view.brokenTone, view.fileCount]),
     [
       ['public', 3, 'anyone', 6],
-      ['partners', 1, 'assigned', 10],
+      ['partners', 4, 'assigned', 10],
+      ['contractors', 3, 'assigned', 8],
       ['internal', 0, null, 14],
     ],
   )
   assert.equal(summary.healthyViewCount, 1)
   assert.equal(summary.anyoneCrossingCount, 3)
+  assert.equal(summary.unsupportedFileCount, 3)
   assert.equal(summary.meta, 'Checked main at b81e09c')
   assert.deepEqual(summary.languages, ['Python', 'Rust', 'TypeScript'])
 
@@ -105,6 +110,31 @@ test('orders views broken-first and computes directional dependsOn and usedBy fl
     { broken: false, edgeCount: 2, tone: 'safe', viewId: 'partners', viewName: 'Partners' },
   ])
   assert.equal(pub.brokenGroups[0]?.hiddenSampleCount, 2)
+
+  const partners = summary.views[1]
+  assert.ok(partners)
+  assert.deepEqual(
+    partners.brokenGroups.map((group) => [group.sourceViewId, group.targetViewId, group.inherited, group.edgeCount]),
+    [
+      ['partners', 'internal', false, 1],
+      ['public', 'internal', true, 3],
+    ],
+  )
+  assert.deepEqual(partners.dependsOn, [
+    { broken: true, edgeCount: 4, tone: 'assigned', viewId: 'internal', viewName: 'Internal' },
+    { broken: false, edgeCount: 2, tone: 'safe', viewId: 'public', viewName: 'Public' },
+  ])
+
+  const contractors = summary.views[2]
+  assert.ok(contractors)
+  assert.deepEqual(
+    contractors.brokenGroups.map((group) => [group.sourceViewId, group.targetViewId, group.inherited, group.edgeCount]),
+    [['public', 'internal', true, 3]],
+  )
+  assert.deepEqual(contractors.dependsOn, [
+    { broken: true, edgeCount: 3, tone: 'assigned', viewId: 'internal', viewName: 'Internal' },
+  ])
+  assert.deepEqual(summary.brokenTargetPaths, ['internal/secret.ts'])
   assert.deepEqual(summary.candidatePaths, ['internal/secret.ts', 'partners/app.ts', 'public/app.ts'])
 })
 
@@ -112,7 +142,7 @@ test('filters views by query or broken state and filters coverage gaps', () => {
   const summary = summaryOf(present({}))
   assert.deepEqual(
     filterViewBoundaries(summary.views, '', 'broken').map((view) => view.viewId),
-    ['public', 'partners'],
+    ['public', 'partners', 'contractors'],
   )
   assert.deepEqual(
     filterViewBoundaries(summary.views, 'partners/app.ts', 'all').map((view) => view.viewId),
@@ -124,12 +154,12 @@ test('filters views by query or broken state and filters coverage gaps', () => {
   )
 })
 
-test('a repo with analyzed files or gaps stays visible even with zero confirmed edges', () => {
+test('a repo with analyzed files, unsupported files, or gaps stays visible even with zero confirmed edges', () => {
   const summary = summaryOf(present({
-    matrix: { ...detail, cells: [], total_confirmed_edges: 0, total_crossings: 0 },
+    matrix: { ...detail, analyzed_file_count: 0, cells: [], gaps: [], total_confirmed_edges: 0, total_crossings: 0, unsupported_file_count: 5 },
   }))
   assert.equal(summary.edgeCount, 0)
-  assert.equal(summary.gaps.length, 2)
+  assert.equal(summary.unsupportedFileCount, 5)
 })
 
 test('responses without a usable map present their lifecycle state', () => {
@@ -145,6 +175,7 @@ test('responses without a usable map present their lifecycle state', () => {
         gaps: [],
         total_confirmed_edges: 0,
         total_crossings: 0,
+        unsupported_file_count: 0,
       },
     }),
     { kind: 'empty' },

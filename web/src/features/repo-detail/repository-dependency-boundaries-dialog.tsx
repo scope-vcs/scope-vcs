@@ -1,6 +1,7 @@
 import type { RepoViews } from '../../api/repo-views'
 import type { RepositoryDependencyGapResponse, ViewId } from '../../api/types.generated'
 import { NavigationSearch } from '../../components/navigation-search'
+import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { DialogDescription, DialogHeader, DialogTitle } from '../../components/ui/dialog'
 import { Select } from '../../components/ui/select'
@@ -28,6 +29,8 @@ export type ActiveDependencySimulation = {
   path: string
   targetView: ViewId
   pending: boolean
+  refreshing: boolean
+  stale: boolean
   error: string | null
   beforeCrossings: number | null
   afterCrossings: number | null
@@ -57,7 +60,7 @@ export function ViewBoundariesDialogBody({
   onSimulateMove: (path: string, targetView: ViewId) => void
   projections: ProjectionsPresentation | null
   summary: DependencyClosureSummary
-  views: Pick<RepoViews, 'get' | 'includedNames' | 'name'>
+  views: Pick<RepoViews, 'full' | 'get' | 'includedNames' | 'name'>
 }) {
   const [selectedViewId, setSelectedViewId] = useState<ViewId | null>(null)
   const [query, setQuery] = useState('')
@@ -81,6 +84,7 @@ export function ViewBoundariesDialogBody({
         onSelectView={setSelectedViewId}
         onSimulateMove={onSimulateMove}
         projection={projectionRow}
+        projections={projections}
         view={selectedView}
         views={views}
       />
@@ -91,7 +95,7 @@ export function ViewBoundariesDialogBody({
   const visibleViews = filterViewBoundaries(summary.views, query, effectiveFilter)
   const description = summary.crossingCount === 0
     ? `All ${summary.views.length} views are self-contained across ${summary.edgeCount.toLocaleString()} confirmed imports. Select a view to inspect its flows.`
-    : `${summary.crossingCount.toLocaleString()} broken ${summary.crossingCount === 1 ? 'import' : 'imports'} across ${summary.brokenViews.length} of ${summary.views.length} views. Select a view to inspect files and preview fixes.`
+    : `${summary.crossingCount.toLocaleString()} broken ${summary.crossingCount === 1 ? 'import' : 'imports'} affecting ${summary.brokenViews.length} of ${summary.views.length} views. Select a view to inspect files and preview fixes.`
 
   return (
     <>
@@ -105,6 +109,11 @@ export function ViewBoundariesDialogBody({
           onReset={onResetSimulation}
           views={views}
         />
+      )}
+      {projections?.kind === 'failed' && (
+        <p className="border-l-2 border-l-danger py-1 pl-3 text-xs text-danger-strong" role="alert">
+          {projections.label}
+        </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex min-w-44 flex-1">
@@ -137,15 +146,21 @@ export function ViewBoundariesDialogBody({
         </p>
       ) : (
         <ul aria-label="View boundaries" className="divide-y divide-border border-t border-border">
-          {visibleViews.map((view) => (
-            <li key={view.viewId}>
-              <ViewBoundaryOverviewRow
-                onSelect={() => setSelectedViewId(view.viewId)}
-                view={view}
-                views={views}
-              />
-            </li>
-          ))}
+          {visibleViews.map((view) => {
+            const projectionRow = projections?.kind === 'views'
+              ? projections.rows.find((row) => row.viewId === view.viewId) ?? null
+              : null
+            return (
+              <li key={view.viewId}>
+                <ViewBoundaryOverviewRow
+                  onSelect={() => setSelectedViewId(view.viewId)}
+                  projection={projectionRow}
+                  view={view}
+                  views={views}
+                />
+              </li>
+            )
+          })}
         </ul>
       )}
     </>
@@ -154,14 +169,18 @@ export function ViewBoundariesDialogBody({
 
 function ViewBoundaryOverviewRow({
   onSelect,
+  projection,
   view,
   views,
 }: {
   onSelect: () => void
+  projection: ProjectionViewRow | null
   view: ViewBoundaryRow
   views: Pick<RepoViews, 'get' | 'includedNames'>
 }) {
-  const brokenTargets = view.brokenGroups.map((group) => group.targetViewName)
+  const brokenTargets = [...new Set(view.brokenGroups.map((group) => group.targetViewName))]
+  const inheritedOnly = view.brokenGroups.length > 0 && view.brokenGroups.every((group) => group.inherited)
+  const inheritedSources = [...new Set(view.brokenGroups.filter((group) => group.inherited).map((group) => group.sourceViewName))]
   const allowedTargets = view.dependsOn.filter((flow) => !flow.broken)
   const accentClass = view.brokenTone === 'anyone'
     ? 'border-l-2 border-l-danger pl-2.5'
@@ -188,7 +207,10 @@ function ViewBoundaryOverviewRow({
             <CiPill variant={view.brokenTone === 'anyone' ? 'danger' : 'warning'}>
               {view.brokenCount} broken
             </CiPill>
-            <span className="truncate text-foreground">→ {brokenTargets.join(', ')}</span>
+            <span className="truncate text-foreground">
+              → {brokenTargets.join(', ')}
+              {inheritedOnly ? ` (via ${inheritedSources.join(', ')})` : ''}
+            </span>
           </>
         ) : (
           <>
@@ -200,6 +222,7 @@ function ViewBoundaryOverviewRow({
             </span>
           </>
         )}
+        {projection?.error && <CiPill variant="danger">Resolution failed</CiPill>}
       </span>
       <span className="col-start-2 row-start-1 flex items-center gap-1.5 font-mono text-xs whitespace-nowrap text-muted-foreground sm:col-start-3">
         <span>{view.fileCount.toLocaleString()} {view.fileCount === 1 ? 'file' : 'files'}</span>
@@ -218,6 +241,7 @@ function ViewBoundaryDetail({
   onSelectView,
   onSimulateMove,
   projection,
+  projections,
   view,
   views,
 }: {
@@ -229,12 +253,13 @@ function ViewBoundaryDetail({
   onSelectView: (viewId: ViewId) => void
   onSimulateMove: (path: string, targetView: ViewId) => void
   projection: ProjectionViewRow | null
+  projections: ProjectionsPresentation | null
   view: ViewBoundaryRow
-  views: Pick<RepoViews, 'get' | 'includedNames' | 'name'>
+  views: Pick<RepoViews, 'full' | 'get' | 'includedNames' | 'name'>
 }) {
   const maxOut = Math.max(1, ...view.dependsOn.map((flow) => flow.edgeCount))
   const maxIn = Math.max(1, ...view.usedBy.map((flow) => flow.edgeCount))
-  const edgeMeta = projection
+  const edgeMeta = projection && projection.counts !== null
     ? `, ${projection.edgeCount.toLocaleString()} projected ${projection.edgeCount === 1 ? 'import' : 'imports'}`
     : ''
 
@@ -273,7 +298,7 @@ function ViewBoundaryDetail({
       )}
       {view.brokenCount === 0 ? (
         <p className="text-sm text-success-strong">
-          Every internal import in {view.viewName} resolves to a file its readers can see.
+          Every internal import visible in {view.viewName} resolves to a file its readers can see.
         </p>
       ) : (
         <div className="space-y-3">
@@ -287,7 +312,6 @@ function ViewBoundaryDetail({
               key={group.key}
               onSelectFilePath={onSelectFilePath}
               onSimulateMove={onSimulateMove}
-              sourceView={view}
               views={views}
             />
           ))}
@@ -317,26 +341,73 @@ function ViewBoundaryDetail({
           />
         </div>
       </div>
-      {projection && projection.divergences.length > 0 && (
-        <div className="space-y-2 border-t border-border pt-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-xs font-semibold text-foreground">
-              Resolution differences ({projection.divergences.length})
-            </h3>
-            <span className="text-xs text-muted-foreground">Resolves differently than in the full repo</span>
-          </div>
-          <ul aria-label={`${view.viewName} imports that resolve differently`} className="divide-y divide-border">
-            {projection.divergences.map((divergence) => (
-              <DivergenceRow
-                divergence={divergence}
-                key={divergence.key}
-                onSelectFilePath={onSelectFilePath}
-              />
-            ))}
-          </ul>
-        </div>
-      )}
+      <ImportResolutionSection
+        isFullView={views.full === view.viewId}
+        onSelectFilePath={onSelectFilePath}
+        projection={projection}
+        projections={projections}
+        viewName={view.viewName}
+      />
     </>
+  )
+}
+
+function ImportResolutionSection({
+  isFullView,
+  onSelectFilePath,
+  projection,
+  projections,
+  viewName,
+}: {
+  isFullView: boolean
+  onSelectFilePath: (path: string) => void
+  projection: ProjectionViewRow | null
+  projections: ProjectionsPresentation | null
+  viewName: string
+}) {
+  if (isFullView) {
+    return (
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-3 text-xs">
+        <h3 className="font-semibold text-foreground">Import resolution</h3>
+        <span className="text-muted-foreground">Full-repo baseline</span>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-2 border-t border-border pt-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold text-foreground">Import resolution</h3>
+        {projection && <Badge variant={projection.status.variant}>{projection.status.label}</Badge>}
+      </div>
+      {projections === null || projections.kind === 'loading' || projections.kind === 'pending' ? (
+        <p className="text-muted-foreground">Analyzing view import resolution…</p>
+      ) : projections.kind === 'failed' ? (
+        <p className="text-danger-strong" role="alert">{projections.label}</p>
+      ) : projection === null ? (
+        <p className="text-muted-foreground">No separate view projection recorded for {viewName}.</p>
+      ) : (
+        <>
+          {projection.error && <p className="text-danger-strong" role="alert">{projection.error}</p>}
+          {projection.divergenceSummary && (
+            <p className={projection.divergences.length > 0 ? 'text-warning-strong' : 'text-muted-foreground'}>
+              {projection.divergenceSummary}
+            </p>
+          )}
+          {projection.divergences.length > 0 && (
+            <ul aria-label={`${viewName} imports that resolve differently`} className="divide-y divide-border">
+              {projection.divergences.map((divergence) => (
+                <DivergenceRow
+                  divergence={divergence}
+                  key={divergence.key}
+                  onSelectFilePath={onSelectFilePath}
+                />
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
   )
 }
 
@@ -344,13 +415,11 @@ function BrokenBoundaryGroup({
   group,
   onSelectFilePath,
   onSimulateMove,
-  sourceView,
   views,
 }: {
   group: ViewBoundaryGroup
   onSelectFilePath: (path: string) => void
   onSimulateMove: (path: string, targetView: ViewId) => void
-  sourceView: ViewBoundaryRow
   views: Pick<RepoViews, 'name'>
 }) {
   const accent = group.tone === 'anyone' ? 'border-l-danger' : 'border-l-warning'
@@ -359,14 +428,17 @@ function BrokenBoundaryGroup({
     <div className="space-y-1">
       <div className={cn('flex flex-wrap items-center justify-between gap-2 border-b border-border border-l-2 py-1.5 pl-2.5 text-xs', accent)}>
         <span className="font-medium text-foreground">
-          {sourceView.viewName} → {group.targetViewName}
+          {group.sourceViewName} → {group.targetViewName}
+          {group.inherited && (
+            <span className="ml-1.5 font-normal text-muted-foreground">(inherited from {group.sourceViewName})</span>
+          )}
           <span className="ml-2 font-normal text-muted-foreground">
             Hidden from {group.exposedViews.map((id) => views.name(id)).join(', ')}
           </span>
         </span>
         <CiPill variant={group.tone === 'anyone' ? 'danger' : 'warning'}>{group.edgeCount} broken</CiPill>
       </div>
-      <ul aria-label={`${sourceView.viewName} imports from ${group.targetViewName}`} className="divide-y divide-border">
+      <ul aria-label={`${group.sourceViewName} imports from ${group.targetViewName}`} className="divide-y divide-border">
         {group.samples.map((edge) => (
           <li
             className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 py-2 pl-2.5 text-xs"
@@ -393,12 +465,12 @@ function BrokenBoundaryGroup({
               </div>
             </div>
             <Button
-              onClick={() => onSimulateMove(edge.target_path, sourceView.viewId)}
+              onClick={() => onSimulateMove(edge.target_path, group.sourceViewId)}
               size="sm"
               type="button"
               variant="secondary"
             >
-              Simulate moving to {sourceView.viewName}
+              Simulate moving to {group.sourceViewName}
             </Button>
           </li>
         ))}
@@ -517,21 +589,29 @@ function SimulationNotice({
   views: Pick<RepoViews, 'name'>
 }) {
   const targetName = views.name(activeSimulation.targetView)
+  const borderClass = activeSimulation.error
+    ? 'border-l-danger'
+    : activeSimulation.stale
+      ? 'border-l-warning'
+      : 'border-l-success'
+
   return (
     <div
-      className={cn(
-        'flex flex-wrap items-center justify-between gap-2 border-l-2 py-1.5 pl-3 text-xs',
-        activeSimulation.error ? 'border-l-danger' : 'border-l-success',
-      )}
+      className={cn('flex flex-wrap items-center justify-between gap-2 border-l-2 py-1.5 pl-3 text-xs', borderClass)}
       role="status"
     >
       <div className="min-w-0 text-foreground">
-        {activeSimulation.pending ? (
+        {activeSimulation.pending || activeSimulation.refreshing ? (
           <span>
-            Simulating <code className="font-mono">{activeSimulation.path}</code> → <strong>{targetName}</strong>…
+            {activeSimulation.refreshing ? 'Refreshing simulation' : 'Simulating'}{' '}
+            <code className="font-mono">{activeSimulation.path}</code> → <strong>{targetName}</strong>…
           </span>
         ) : activeSimulation.error ? (
           <span className="text-danger-strong">{activeSimulation.error}</span>
+        ) : activeSimulation.stale ? (
+          <span className="text-warning-strong">
+            Preview for <code className="font-mono">{activeSimulation.path}</code> is out of date after repository changes; showing current boundaries.
+          </span>
         ) : (
           <span>
             <strong className="text-success-strong">Previewing:</strong>{' '}
@@ -554,19 +634,25 @@ export function CoverageGapsDialogBody({
   analyzedFileCount,
   gaps,
   onSelectFilePath,
+  unsupportedFileCount,
 }: {
   analyzedFileCount: number
   gaps: readonly RepositoryDependencyGapResponse[]
   onSelectFilePath: (path: string) => void
+  unsupportedFileCount: number
 }) {
   const [query, setQuery] = useState('')
   const visible = filterCoverageGaps(gaps, query)
+  const unsupportedNote = unsupportedFileCount > 0
+    ? ` ${unsupportedFileCount.toLocaleString()} other ${unsupportedFileCount === 1 ? 'file was' : 'files were'} not checked.`
+    : ''
+
   return (
     <>
       <DialogHeader>
         <DialogTitle>Coverage gaps</DialogTitle>
         <DialogDescription aria-live="polite">
-          {gaps.length} {gaps.length === 1 ? 'gap' : 'gaps'} across {analyzedFileCount.toLocaleString()} analyzed {analyzedFileCount === 1 ? 'file' : 'files'}.
+          {gaps.length} {gaps.length === 1 ? 'gap' : 'gaps'} across {analyzedFileCount.toLocaleString()} analyzed {analyzedFileCount === 1 ? 'file' : 'files'}.{unsupportedNote}
         </DialogDescription>
       </DialogHeader>
       <NavigationSearch

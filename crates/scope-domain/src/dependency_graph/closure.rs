@@ -19,6 +19,7 @@ pub struct ViewClosureColumn {
     pub name: String,
     pub anyone: bool,
     pub file_count: usize,
+    pub broken_edge_count: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -40,6 +41,7 @@ pub struct ViewClosureMatrix {
     pub total_confirmed_edges: usize,
     pub total_crossings: usize,
     pub analyzed_file_count: usize,
+    pub unsupported_file_count: usize,
     pub languages: Vec<String>,
     pub gaps: Vec<DependencyGap>,
 }
@@ -65,6 +67,7 @@ impl DependencyGraph {
                 name: definition.name.clone(),
                 anyone: views.is_anyone(&definition.id),
                 file_count: 0,
+                broken_edge_count: 0,
             })
             .collect::<Vec<_>>();
         let view_masks = columns
@@ -72,16 +75,23 @@ impl DependencyGraph {
             .map(|column| views.view_mask(&column.id))
             .collect::<Vec<_>>();
         let mut analyzed_file_count = 0;
+        let mut unsupported_file_count = 0;
         let mut languages = BTreeSet::new();
         for node in &self.nodes {
             if node.kind != DependencyNodeKind::File {
                 continue;
             }
-            if node.coverage == DependencyNodeCoverage::Analyzed {
-                analyzed_file_count += 1;
-                if let Some(language) = node.language.as_deref() {
-                    languages.insert(language.to_string());
+            match node.coverage {
+                DependencyNodeCoverage::Analyzed => {
+                    analyzed_file_count += 1;
+                    if let Some(language) = node.language.as_deref() {
+                        languages.insert(language.to_string());
+                    }
                 }
+                DependencyNodeCoverage::Unsupported => {
+                    unsupported_file_count += 1;
+                }
+                DependencyNodeCoverage::Package | DependencyNodeCoverage::External => {}
             }
             let labeled = LabeledPath::new(config, &node.key)?;
             for (column, mask) in columns.iter_mut().zip(&view_masks) {
@@ -107,6 +117,7 @@ impl DependencyGraph {
             .collect::<Vec<_>>();
         let mut total_confirmed_edges = 0;
         let mut total_crossings = 0;
+        let mut broken_counts = vec![0usize; columns.len()];
         pairs.for_each_source(|source, targets| {
             let source = pairs.class(source);
             for target in targets {
@@ -119,6 +130,11 @@ impl DependencyGraph {
                 if exposed != 0 {
                     total_crossings += target.count;
                     tallies[index].exposed |= exposed;
+                    for (count, mask) in broken_counts.iter_mut().zip(&view_masks) {
+                        if exposed & mask != 0 {
+                            *count += target.count;
+                        }
+                    }
                 }
             }
         });
@@ -162,6 +178,10 @@ impl DependencyGraph {
                 }
             })
             .collect();
+        drop(position);
+        for (column, broken_edge_count) in columns.iter_mut().zip(broken_counts) {
+            column.broken_edge_count = broken_edge_count;
+        }
         Ok(ViewClosureMatrix {
             commit_oid: self.commit_oid.clone(),
             views: columns,
@@ -169,6 +189,7 @@ impl DependencyGraph {
             total_confirmed_edges,
             total_crossings,
             analyzed_file_count,
+            unsupported_file_count,
             languages: languages.into_iter().collect(),
             gaps: self.gaps.clone(),
         })

@@ -52,11 +52,11 @@ export type RepositoryFileDependencyMapResponse = { status: RepositoryDependency
 
 export type RepositoryViewFileDependencyMapResponse = { view: ViewId, status: RepositoryDependencyCheckStatus, file: RepositoryFileDependencyDetailResponse | null, error: string | null, };
 
-export type RepositoryViewClosureColumnResponse = { id: ViewId, name: string, anyone: boolean, file_count: number, };
+export type RepositoryViewClosureColumnResponse = { id: ViewId, name: string, anyone: boolean, file_count: number, broken_edge_count: number, };
 
 export type RepositoryViewClosureCellResponse = { source_label: ViewId, target_label: ViewId, edge_count: number, crossing: boolean, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity | null, sample_edges: Array<RepositoryDependencyFindingResponse>, };
 
-export type RepositoryViewClosureMatrixDetailResponse = { commit_oid: string, views: Array<RepositoryViewClosureColumnResponse>, cells: Array<RepositoryViewClosureCellResponse>, total_confirmed_edges: number, total_crossings: number, analyzed_file_count: number, languages: Array<string>, gaps: Array<RepositoryDependencyGapResponse>, };
+export type RepositoryViewClosureMatrixDetailResponse = { commit_oid: string, views: Array<RepositoryViewClosureColumnResponse>, cells: Array<RepositoryViewClosureCellResponse>, total_confirmed_edges: number, total_crossings: number, analyzed_file_count: number, unsupported_file_count: number, languages: Array<string>, gaps: Array<RepositoryDependencyGapResponse>, };
 
 export type RepositoryViewClosureMatrixResponse = { status: RepositoryDependencyCheckStatus, matrix: RepositoryViewClosureMatrixDetailResponse | null, error: string | null, };
 

@@ -62,19 +62,33 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
   })
 
   const baseSummary = closure.presentation.kind === 'ready' ? closure.presentation.summary : null
+  const simulationAfterSummary = whatIf.result?.kind === 'result' && whatIf.result.afterSummary.kind === 'ready'
+    ? whatIf.result.afterSummary.summary
+    : null
+  const simulationMatchesBase = baseSummary !== null
+    && simulationAfterSummary !== null
+    && simulationAfterSummary.commitOid === baseSummary.commitOid
+  const simulationStale = submittedMove !== null
+    && simulationAfterSummary !== null
+    && !simulationMatchesBase
+  const simulationError = whatIf.error
+    ?? (whatIf.result?.kind === 'status' && whatIf.result.tone === 'error' ? whatIf.result.label : null)
+
   const activeSummary = baseSummary
-    ? (whatIf.result?.kind === 'result' && whatIf.result.afterSummary.kind === 'ready'
-      ? whatIf.result.afterSummary.summary
+    ? (simulationMatchesBase && !whatIf.refreshing && simulationError === null
+      ? simulationAfterSummary
       : baseSummary)
     : null
 
   const activeSimulation: ActiveDependencySimulation | null = submittedMove
     ? {
-      afterCrossings: whatIf.result?.kind === 'result' ? whatIf.result.crossings.after : null,
-      beforeCrossings: whatIf.result?.kind === 'result' ? whatIf.result.crossings.before : null,
-      error: whatIf.error ?? (whatIf.result?.kind === 'status' && whatIf.result.tone === 'error' ? whatIf.result.label : null),
+      afterCrossings: simulationMatchesBase && whatIf.result?.kind === 'result' ? whatIf.result.crossings.after : null,
+      beforeCrossings: simulationMatchesBase && whatIf.result?.kind === 'result' ? whatIf.result.crossings.before : null,
+      error: simulationError,
       path: submittedMove.path,
       pending: whatIf.pending,
+      refreshing: whatIf.refreshing,
+      stale: simulationStale,
       targetView: submittedMove.targetView,
     }
     : null
@@ -109,8 +123,8 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
                 onReset={resetSimulation}
                 onSelectFilePath={openFile}
                 onSimulate={simulateMove}
-                pending={whatIf.pending}
-                result={whatIf.result}
+                pending={whatIf.pending || whatIf.refreshing}
+                result={simulationStale ? null : whatIf.result}
                 submittedMove={submittedMove}
                 summary={baseSummary}
                 views={views}
@@ -158,6 +172,10 @@ function ViewBoundariesLedgerRow({
   const divergentViews = projections?.kind === 'views'
     ? projections.rows.filter((row) => row.divergences.length > 0)
     : []
+  const failedProjectionViews = projections?.kind === 'views'
+    ? projections.rows.filter((row) => row.error !== null)
+    : []
+  const projectionFailed = projections?.kind === 'failed' || failedProjectionViews.length > 0
 
   return (
     <CiLedgerRow
@@ -204,6 +222,7 @@ function ViewBoundariesLedgerRow({
               {divergentViews.length} {divergentViews.length === 1 ? 'view' : 'views'} diverge
             </CiPill>
           )}
+          {projectionFailed && <CiPill variant="danger">Resolution failed</CiPill>}
         </>
       ) : <TextSkeleton length="short" />}
     >
@@ -272,13 +291,15 @@ function RuleSimulatorLedgerRow({
       value={submittedMove ? (
         <>
           {pending ? (
-            <span>Simulating move…</span>
+            <span>{activeSimulation?.refreshing ? 'Refreshing simulation…' : 'Simulating move…'}</span>
+          ) : activeSimulation?.error ? (
+            <span className="text-danger-strong" role="alert">{activeSimulation.error}</span>
+          ) : activeSimulation?.stale ? (
+            <CiPill variant="warning">Preview out of date</CiPill>
           ) : result?.kind === 'result' ? (
             <CiPill variant={deltaVariant}>
               {result.crossings.before} → {result.crossings.after} broken
             </CiPill>
-          ) : activeSimulation?.error ? (
-            <span className="text-danger-strong">{activeSimulation.error}</span>
           ) : null}
           <span
             className="inline-block max-w-full truncate rounded border border-border bg-card px-1.5 font-mono text-xs leading-5 text-secondary-foreground sm:max-w-60"
@@ -303,6 +324,12 @@ function CoverageGapsLedgerRow({
   summary: DependencyClosureSummary
 }) {
   const gapCount = summary.gaps.length
+  const unsupportedCount = summary.unsupportedFileCount
+  const complete = gapCount === 0 && unsupportedCount === 0
+  const fileSummary = unsupportedCount > 0
+    ? `${summary.analyzedFileCount.toLocaleString()} analyzed, ${unsupportedCount.toLocaleString()} not checked`
+    : `${summary.analyzedFileCount.toLocaleString()} ${summary.analyzedFileCount === 1 ? 'file' : 'files'} analyzed`
+
   return (
     <CiLedgerRow
       action={gapCount > 0 ? (
@@ -315,6 +342,7 @@ function CoverageGapsLedgerRow({
               analyzedFileCount={summary.analyzedFileCount}
               gaps={summary.gaps}
               onSelectFilePath={onSelectFilePath}
+              unsupportedFileCount={unsupportedCount}
             />
           </DialogContent>
         </Dialog>
@@ -322,12 +350,14 @@ function CoverageGapsLedgerRow({
       label="Coverage gaps"
       value={(
         <>
-          <CiPill variant={gapCount === 0 ? 'success' : 'neutral'}>
-            {gapCount === 0 ? 'Complete' : `${gapCount} ${gapCount === 1 ? 'gap' : 'gaps'}`}
+          <CiPill variant={complete ? 'success' : 'neutral'}>
+            {complete
+              ? 'Complete'
+              : gapCount > 0
+                ? `${gapCount} ${gapCount === 1 ? 'gap' : 'gaps'}`
+                : 'Partial'}
           </CiPill>
-          <span>
-            {summary.analyzedFileCount.toLocaleString()} {summary.analyzedFileCount === 1 ? 'file' : 'files'} analyzed
-          </span>
+          <span>{fileSummary}</span>
         </>
       )}
     />
@@ -444,8 +474,9 @@ function useRepositoryDependencyWhatIf({
   })
 
   return {
-    error: resource.status === 'failed' ? resource.error : null,
+    error: resource.error,
     pending: resource.status === 'loading',
+    refreshing: resource.refreshing,
     result: resource.value ? whatIfPresentation(resource.value) : null,
   }
 }

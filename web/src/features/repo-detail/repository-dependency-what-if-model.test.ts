@@ -51,9 +51,10 @@ const matrix: RepositoryViewClosureMatrixDetailResponse = {
   languages: ['typescript'],
   total_confirmed_edges: 5,
   total_crossings: 2,
+  unsupported_file_count: 0,
   views: [
-    { anyone: true, file_count: 3, id: 'public', name: 'Public' },
-    { anyone: false, file_count: 4, id: 'internal', name: 'Internal' },
+    { anyone: true, broken_edge_count: 2, file_count: 3, id: 'public', name: 'Public' },
+    { anyone: false, broken_edge_count: 0, file_count: 4, id: 'internal', name: 'Internal' },
   ],
 }
 

@@ -523,16 +523,22 @@ fn view_closure_matrix_agrees_with_the_dependency_report_for_confirmed_file_edge
         matrix
             .views
             .iter()
-            .map(|column| (column.id.as_str(), column.anyone, column.file_count))
+            .map(|column| (
+                column.id.as_str(),
+                column.anyone,
+                column.file_count,
+                column.broken_edge_count,
+            ))
             .collect::<Vec<_>>(),
         vec![
-            ("public", true, 4),
-            ("maintainer", false, 6),
-            ("partners", false, 5),
-            ("contractors", false, 5)
+            ("public", true, 4, 2),
+            ("maintainer", false, 6, 0),
+            ("partners", false, 5, 1),
+            ("contractors", false, 5, 2)
         ]
     );
     assert_eq!(matrix.analyzed_file_count, report.analyzed_file_count);
+    assert_eq!(matrix.unsupported_file_count, report.unsupported_files.len());
     assert_eq!(
         matrix.languages,
         vec!["javascript".to_string(), "typescript".to_string()]

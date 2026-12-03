@@ -12,8 +12,11 @@ export type ViewBoundaryFilter = 'all' | 'broken'
 
 export type ViewBoundaryGroup = {
   key: string
+  sourceViewId: ViewId
+  sourceViewName: string
   targetViewId: ViewId
   targetViewName: string
+  inherited: boolean
   edgeCount: number
   tone: ViewBoundaryTone
   exposedViews: ViewId[]
@@ -47,6 +50,7 @@ export type DependencyClosureSummary = {
   shortCommit: string
   meta: string
   analyzedFileCount: number
+  unsupportedFileCount: number
   edgeCount: number
   crossingCount: number
   anyoneCrossingCount: number
@@ -116,6 +120,7 @@ export function closurePresentation({
   if (
     detail.total_confirmed_edges === 0
     && detail.analyzed_file_count === 0
+    && detail.unsupported_file_count === 0
     && detail.gaps.length === 0
   ) {
     return failed ? { kind: 'failed', label: failureLabel } : { kind: 'empty' }
@@ -124,6 +129,7 @@ export function closurePresentation({
   const namesById = new Map(detail.views.map((column) => [column.id, column.name]))
   const cellsBySource = new Map<ViewId, RepositoryViewClosureCellResponse[]>()
   const cellsByTarget = new Map<ViewId, RepositoryViewClosureCellResponse[]>()
+  const crossingsByExposed = new Map<ViewId, RepositoryViewClosureCellResponse[]>()
   let anyoneCrossingCount = 0
   const brokenTargets = new Set<string>()
   const brokenSources = new Set<string>()
@@ -134,6 +140,9 @@ export function closurePresentation({
     pushGroup(cellsByTarget, cell.target_label, cell)
     if (cell.crossing) {
       if (cell.severity === 'Anyone') anyoneCrossingCount += cell.edge_count
+      for (const exposedView of cell.exposed_views) {
+        pushGroup(crossingsByExposed, exposedView, cell)
+      }
       for (const sample of cell.sample_edges) {
         brokenTargets.add(sample.target_path)
         brokenSources.add(sample.source_path)
@@ -144,52 +153,55 @@ export function closurePresentation({
   const views = detail.views.map((column): ViewBoundaryRow => {
     const outgoing = cellsBySource.get(column.id) ?? []
     const incoming = cellsByTarget.get(column.id) ?? []
+    const exposedCrossings = crossingsByExposed.get(column.id) ?? []
     let selfEdgeCount = 0
-    let brokenCount = 0
-    let hasAnyone = false
     const brokenGroups: ViewBoundaryGroup[] = []
-    const dependsOn: ViewFlowItem[] = []
+    const dependsOnByKey = new Map<string, ViewFlowItem>()
+
+    for (const cell of exposedCrossings) {
+      const sourceName = namesById.get(cell.source_label) ?? cell.source_label
+      const targetName = namesById.get(cell.target_label) ?? cell.target_label
+      const tone: ViewBoundaryTone = cell.severity === 'Anyone' ? 'anyone' : 'assigned'
+      brokenGroups.push({
+        edgeCount: cell.edge_count,
+        exposedViews: cell.exposed_views,
+        hiddenSampleCount: Math.max(0, cell.edge_count - cell.sample_edges.length),
+        inherited: cell.source_label !== column.id,
+        key: `${cell.source_label}\0${cell.target_label}`,
+        samples: cell.sample_edges,
+        sourceViewId: cell.source_label,
+        sourceViewName: sourceName,
+        targetViewId: cell.target_label,
+        targetViewName: targetName,
+        tone,
+      })
+      mergeFlow(dependsOnByKey, {
+        broken: true,
+        edgeCount: cell.edge_count,
+        tone: column.anyone ? 'anyone' : 'assigned',
+        viewId: cell.target_label,
+        viewName: targetName,
+      })
+    }
 
     for (const cell of outgoing) {
       if (cell.target_label === column.id && !cell.crossing) {
         selfEdgeCount += cell.edge_count
         continue
       }
+      if (cell.crossing) continue
       const targetName = namesById.get(cell.target_label) ?? cell.target_label
-      if (cell.crossing) {
-        const tone: ViewBoundaryTone = cell.severity === 'Anyone' ? 'anyone' : 'assigned'
-        if (tone === 'anyone') hasAnyone = true
-        brokenCount += cell.edge_count
-        brokenGroups.push({
-          edgeCount: cell.edge_count,
-          exposedViews: cell.exposed_views,
-          hiddenSampleCount: Math.max(0, cell.edge_count - cell.sample_edges.length),
-          key: `${column.id}\0${cell.target_label}`,
-          samples: cell.sample_edges,
-          targetViewId: cell.target_label,
-          targetViewName: targetName,
-          tone,
-        })
-        dependsOn.push({
-          broken: true,
-          edgeCount: cell.edge_count,
-          tone,
-          viewId: cell.target_label,
-          viewName: targetName,
-        })
-      } else {
-        dependsOn.push({
-          broken: false,
-          edgeCount: cell.edge_count,
-          tone: 'safe',
-          viewId: cell.target_label,
-          viewName: targetName,
-        })
-      }
+      mergeFlow(dependsOnByKey, {
+        broken: false,
+        edgeCount: cell.edge_count,
+        tone: 'safe',
+        viewId: cell.target_label,
+        viewName: targetName,
+      })
     }
 
     brokenGroups.sort(compareBrokenGroups)
-    dependsOn.sort(compareFlows)
+    const dependsOn = [...dependsOnByKey.values()].sort(compareFlows)
 
     const usedBy = incoming
       .filter((cell) => cell.source_label !== column.id)
@@ -202,11 +214,12 @@ export function closurePresentation({
       }))
       .sort(compareFlows)
 
+    const brokenCount = column.broken_edge_count
     return {
       anyone: column.anyone,
       brokenCount,
       brokenGroups,
-      brokenTone: brokenCount === 0 ? null : hasAnyone ? 'anyone' : 'assigned',
+      brokenTone: brokenCount === 0 ? null : column.anyone ? 'anyone' : 'assigned',
       dependsOn,
       fileCount: column.file_count,
       selfEdgeCount,
@@ -249,6 +262,7 @@ export function closurePresentation({
       languages: formatLanguages(detail.languages),
       meta: `${failed ? 'Update failed; showing' : updating ? 'Updating; showing' : 'Checked'} main at ${shortCommit}`,
       shortCommit,
+      unsupportedFileCount: detail.unsupported_file_count,
       views: orderedViews,
     },
   }
@@ -265,7 +279,8 @@ export function filterViewBoundaries(
     if (needle === '') return true
     if (view.viewName.toLowerCase().includes(needle) || view.viewId.toLowerCase().includes(needle)) return true
     return view.brokenGroups.some((group) =>
-      group.targetViewName.toLowerCase().includes(needle)
+      group.sourceViewName.toLowerCase().includes(needle)
+      || group.targetViewName.toLowerCase().includes(needle)
       || group.samples.some((sample) =>
         sample.source_path.toLowerCase().includes(needle)
         || sample.target_path.toLowerCase().includes(needle),
@@ -306,6 +321,7 @@ function formatLanguageName(raw: string) {
 }
 
 function compareBrokenGroups(left: ViewBoundaryGroup, right: ViewBoundaryGroup) {
+  if (left.inherited !== right.inherited) return left.inherited ? 1 : -1
   if (left.tone !== right.tone) return left.tone === 'anyone' ? -1 : 1
   if (right.edgeCount !== left.edgeCount) return right.edgeCount - left.edgeCount
   return left.targetViewName.localeCompare(right.targetViewName)
@@ -319,6 +335,17 @@ function compareFlows(left: ViewFlowItem, right: ViewFlowItem) {
   }
   if (right.edgeCount !== left.edgeCount) return right.edgeCount - left.edgeCount
   return left.viewName.localeCompare(right.viewName)
+}
+
+function mergeFlow(map: Map<string, ViewFlowItem>, item: ViewFlowItem) {
+  const key = `${item.viewId}:${item.broken ? 'broken' : 'safe'}`
+  const existing = map.get(key)
+  if (!existing) {
+    map.set(key, item)
+    return
+  }
+  existing.edgeCount += item.edgeCount
+  if (item.tone === 'anyone') existing.tone = 'anyone'
 }
 
 function pushGroup<K, V>(map: Map<K, V[]>, key: K, value: V) {
