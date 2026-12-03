@@ -112,3 +112,47 @@ fn python_deferred_aliases_through_unpacking_and_branches_are_gaps() {
         ),
     ]);
 }
+
+#[test]
+fn python_opaque_deferred_aliases_of_initially_unbound_loaders_are_gaps() {
+    assert_rebound_gap(&[
+        (
+            "def run():\n    alias = load or print\n    alias('plugin')\nload = __import__\nrun()\n",
+            "alias",
+        ),
+        (
+            "def run():\n    alias = load if flag else print\n    alias('plugin')\nload = __import__\nrun()\n",
+            "alias",
+        ),
+        (
+            "def run():\n    alias = (load, print)[0]\n    alias('plugin')\nload = __import__\nrun()\n",
+            "alias",
+        ),
+        (
+            "def run():\n    alias = il.import_module or print\n    alias('plugin')\nimport importlib as il\nrun()\n",
+            "alias",
+        ),
+        (
+            "def run():\n    global alias\n    alias = load or print\n    alias('plugin')\nload = __import__\nrun()\n",
+            "alias",
+        ),
+        (
+            "def run():\n    for alias in (load, print):\n        alias('plugin')\nload = __import__\nrun()\n",
+            "alias",
+        ),
+        (
+            "def run():\n    with wrap(load) as alias:\n        alias('plugin')\nload = __import__\nrun()\n",
+            "alias",
+        ),
+        (
+            "def outer():\n    def inner():\n        alias = load or print\n        alias('plugin')\n    load = __import__\n    inner()\nouter()\n",
+            "alias",
+        ),
+    ]);
+    assert_unrelated(&[
+        "def run():\n    alias = other or print\n    alias('plugin')\nother = len\nrun()\n",
+        "def run():\n    alias = unknown or print\n    alias('plugin')\nunknown = len\n",
+        "def run():\n    alias = print or len\n    alias('plugin')\nrun()\n",
+        "def run():\n    alias = il.import_module or print\n    alias('plugin')\nil = object()\nrun()\n",
+    ]);
+}

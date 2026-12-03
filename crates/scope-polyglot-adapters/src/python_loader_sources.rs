@@ -171,7 +171,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
     ) -> Vec<Source<'a>> {
         let (index, crossed) = self.find(reference.binding(), lookup);
         let Some(index) = index else {
-            return (crossed && !opaque)
+            return crossed
                 .then_some(Source {
                     scope: 0,
                     reference,
