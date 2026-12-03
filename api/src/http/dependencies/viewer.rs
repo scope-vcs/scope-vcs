@@ -12,7 +12,9 @@ use axum::{
     http::HeaderMap,
 };
 use scope_api_contract::RepositoryViewFileDependencyMapResponse;
-use scope_domain::{dependency_analysis::DependencyCheckStatus, policy::ScopePath, views::ViewId};
+use scope_domain::{
+    dependency_graph::resolve_loaded_view_projection_status, policy::ScopePath, views::ViewId,
+};
 use scope_postgres::{db::ProjectedViewGraphState, error::PostgresErrorKind};
 
 const VIEW_FILE_NOT_FOUND: &str = "repository file dependency map not found";
@@ -40,9 +42,7 @@ pub(crate) async fn get_repository_view_dependency_file(
                 .await?;
         graph = cached_dependency_graph(&state, graph_state.graph_key.as_ref()).await?;
     }
-    if graph.is_none() && graph_state.status == DependencyCheckStatus::Ready {
-        graph_state.status = DependencyCheckStatus::Pending;
-    }
+    let status = resolve_loaded_view_projection_status(graph_state.status, graph.is_some());
     let file = match graph {
         Some(graph) => Some(
             graph
@@ -54,7 +54,7 @@ pub(crate) async fn get_repository_view_dependency_file(
     };
     Ok(Json(RepositoryViewFileDependencyMapResponse {
         view: graph_state.view_id.into(),
-        status: graph_state.status.into(),
+        status: status.into(),
         file,
         error: graph_state.error,
     }))

@@ -37,7 +37,7 @@ pub use projection::{
     ViewProjectionError, ViewProjectionGraphIdentity, ViewProjectionJob, ViewProjectionJobState,
     ViewProjectionOutcome, ViewProjectionSummary, ViewProjectionTarget, bounded_dependency_error,
     compare_matching_view_projection, compare_view_projection, resolve_exposed_view_projection,
-    resolve_view_projection_status, view_projection_target,
+    resolve_loaded_view_projection_status, resolve_view_projection_status, view_projection_target,
 };
 pub use query::{BlastRadius, BlastRadiusEntry, DependencyNeighbor, FileDependencyMap};
 pub use reachability::{

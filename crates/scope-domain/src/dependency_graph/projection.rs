@@ -269,6 +269,22 @@ pub fn resolve_exposed_view_projection(
     }
 }
 
+pub fn resolve_loaded_view_projection_status(
+    status: DependencyCheckStatus,
+    graph_loaded: bool,
+) -> DependencyCheckStatus {
+    if !graph_loaded
+        && matches!(
+            status,
+            DependencyCheckStatus::Ready | DependencyCheckStatus::Updating
+        )
+    {
+        DependencyCheckStatus::Pending
+    } else {
+        status
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct DivergentResolution {
     pub view_id: ViewId,

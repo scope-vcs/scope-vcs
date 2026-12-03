@@ -72,3 +72,21 @@ fn a_retained_graph_is_exposed_only_while_it_matches_the_current_view_manifest()
         exposed(Failed, Some("stored error"), false)
     );
 }
+
+#[test]
+fn missing_loaded_graphs_downgrade_ready_and_updating_projections_to_pending() {
+    use DependencyCheckStatus::{Failed, Pending, Ready, Unsupported, Updating};
+    for (status, expected_without_graph) in [
+        (Ready, Pending),
+        (Updating, Pending),
+        (Pending, Pending),
+        (Failed, Failed),
+        (Unsupported, Unsupported),
+    ] {
+        assert_eq!(
+            resolve_loaded_view_projection_status(status, false),
+            expected_without_graph
+        );
+        assert_eq!(resolve_loaded_view_projection_status(status, true), status);
+    }
+}
