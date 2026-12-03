@@ -186,6 +186,42 @@ fn python_loader_calls_follow_the_binding_in_effect_at_the_call() {
             vec![],
         ),
         (
+            "from importlib import import_module as load\nmatch print:\n    case load:\n        load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nmatch value:\n    case [load]:\n        load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nmatch value:\n    case Point(x=load):\n        load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nmatch value:\n    case {'k': load}:\n        load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nmatch value:\n    case [*load]:\n        load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nmatch value:\n    case {**load}:\n        load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nmatch value:\n    case 1 | 2 as load:\n        load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nmatch print:\n    case load if load('plugin'):\n        pass\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nmatch value:\n    case Mod.load:\n        load('plugin')\n",
+            vec![PLUGIN],
+        ),
+        (
             "from importlib import import_module as load\ndef f(load):\n    pass\nload('plugin')\n",
             vec![PLUGIN],
         ),
@@ -225,6 +261,10 @@ fn python_loader_calls_follow_the_binding_in_effect_at_the_call() {
 #[test]
 fn python_loader_calls_through_possibly_rebound_bindings_are_gaps() {
     let cases = [
+        (
+            "from importlib import import_module as load\nmatch print:\n    case load:\n        pass\nload('plugin')\n",
+            "load",
+        ),
         (
             "from importlib import import_module as load\nif cond:\n    load = print\nload('plugin')\n",
             "load",

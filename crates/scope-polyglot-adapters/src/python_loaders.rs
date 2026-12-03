@@ -3,6 +3,7 @@ use crate::{
     python_expression_locals::ExpressionLocals,
     python_imports::{ImportRequest, loader_requests},
     python_lexer::Token,
+    python_patterns::CasePattern,
 };
 use std::collections::BTreeMap;
 
@@ -223,6 +224,14 @@ impl<'t, 'a> Tracker<'t, 'a> {
             [Token::Name("async"), rest @ ..] => rest,
             header => header,
         };
+        if let Some(pattern) = CasePattern::parse(header) {
+            self.push(width, Kind::Branch);
+            for name in pattern.captures {
+                self.bind(name, Value::Unrelated);
+            }
+            self.calls(pattern.guard);
+            return;
+        }
         self.calls(header);
         match header {
             [Token::Name("def"), Token::Name(name), signature @ ..] => {

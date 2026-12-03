@@ -438,7 +438,7 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
     let (mut files, mut tracked) = snapshot(&[
         (
             "go.mod",
-            "module example.com/app // root\n\ngo 1.22\n\nrequire github.com/pkg/errors v0.9.1\n\nreplace (\n\texample.com/legacy => ./third_party/legacy\n\tgithub.com/x/y => github.com/z/y v1.0.0\n)\n",
+            "module example.com/app // root\n\ngo 1.22\n\nrequire github.com/pkg/errors v0.9.1\n\nreplace (\n\texample.com/legacy => ./third_party/legacy\n\texample.com/shared => ./libs/shared\n\tgithub.com/x/y => github.com/z/y v1.0.0\n)\n",
         ),
         ("libs/shared/go.mod", "module example.com/shared\n"),
         (
@@ -631,7 +631,7 @@ fn python_imports_prefer_a_package_over_a_same_named_module_file() {
 #[test]
 fn go_modules_sharing_a_module_path_keep_their_packages_apart() {
     let (a, b, c) = ("a/main.go", "b/main.go", "c/main.go");
-    let (files, tracked) = snapshot(&[
+    let sources = [
         ("a/go.mod", "module example.com/app\n"),
         ("b/go.mod", "module example.com/app\n"),
         ("c/go.mod", "module example.com/tool\n"),
@@ -640,10 +640,7 @@ fn go_modules_sharing_a_module_path_keep_their_packages_apart() {
         (c, "package main\n\nimport \"example.com/app/lib\"\n"),
         ("a/lib/lib.go", "package lib\n"),
         ("b/lib/lib.go", "package lib\n"),
-    ]);
-
-    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
-
+    ];
     let member = |path, key| {
         [
             edge(file(path), package(key), AdapterEdgeKind::PackageMember),
@@ -659,9 +656,23 @@ fn go_modules_sharing_a_module_path_keep_their_packages_apart() {
     expected.extend(member(c, "go:c"));
     expected.extend(member("a/lib/lib.go", "go:a/lib"));
     expected.extend(member("b/lib/lib.go", "go:b/lib"));
-    assert_eq!(result.edges, expected);
+
+    let (files, tracked) = snapshot(&sources);
+    let standalone = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    let mut standalone_expected = expected.clone();
+    standalone_expected.insert(import(c, external("example.com/app/lib")));
+    assert_eq!(standalone.edges, standalone_expected);
+    assert!(standalone.gaps.is_empty());
+
+    let mut workspace_sources = sources.to_vec();
+    workspace_sources.push(("go.work", "use (\n\t./a\n\t./b\n\t./c\n)\n"));
+    let (files, tracked) = snapshot(&workspace_sources);
+    let workspace = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(workspace.edges, expected);
     assert_eq!(
-        result.gaps,
+        workspace.gaps,
         BTreeSet::from([gap(
             c,
             "ambiguous Go package import: example.com/app/lib matches modules in a, b"
@@ -699,6 +710,7 @@ fn python_imports_resolve_parent_packages_before_their_children() {
 fn go_imports_prefer_the_most_specific_workspace_module() {
     let entry = "main.go";
     let (files, tracked) = snapshot(&[
+        ("go.work", "use (\n\t.\n\t./modules/lib\n)\n"),
         ("go.mod", "module example.com/app\n"),
         ("modules/lib/go.mod", "module example.com/app/lib\n"),
         (entry, "package main\n\nimport \"example.com/app/lib\"\n"),

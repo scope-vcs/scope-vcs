@@ -1,6 +1,7 @@
 use crate::{
     python_imports::dotted_name,
     python_lexer::{Token, tokenize},
+    python_patterns::CasePattern,
 };
 use std::collections::BTreeSet;
 
@@ -136,7 +137,13 @@ impl PackageExports {
                     self.bind(Binding::Conditional, name);
                 }
             }
-            _ if block == Block::Branch => {
+            header if block == Block::Branch => {
+                if let Some(pattern) = CasePattern::parse(header) {
+                    for name in pattern.captures {
+                        self.bind(Binding::Conditional, name);
+                    }
+                    return;
+                }
                 for pair in header.windows(2) {
                     if let [Token::Name("as"), Token::Name(name)] = pair {
                         self.bind(Binding::Conditional, name);

@@ -147,7 +147,7 @@ impl<'i> GoResolver<'i> {
                         })
                     })
                     .flatten()
-                    .unwrap_or_else(|| self.resolve_in_module(rules, module, import))
+                    .unwrap_or_else(|| self.resolve_in_module(rules, main, module, import))
             }
             GoContext::Workspace(workspace) => {
                 let workspace = &self.index.workspaces[workspace];
@@ -202,17 +202,24 @@ impl<'i> GoResolver<'i> {
         {
             return self.replaced(replacement);
         }
-        self.longest_module(Some(module), import, |_| true)
-            .unwrap_or(GoTarget::External)
+        GoTarget::External
     }
 
-    fn resolve_in_module(&self, rules: &GoRules<'_>, module: &GoModule, import: &str) -> GoTarget {
+    fn resolve_in_module(
+        &self,
+        rules: &GoRules<'_>,
+        main: &GoModule,
+        module: &GoModule,
+        import: &str,
+    ) -> GoTarget {
         let required = |path: &str| rules.required.get(path).cloned().unwrap_or_default();
         if let Some(replacement) = rules.overrides.find(import, required, UNREQUIRED_BY_MODULE) {
             return self.replaced(replacement);
         }
-        self.longest_module(Some(module), import, |_| true)
-            .unwrap_or(GoTarget::External)
+        self.longest_module(Some(module), import, |directory| {
+            directory == main.directory
+        })
+        .unwrap_or(GoTarget::External)
     }
 
     fn replaced(&self, replacement: GoReplacementUse<'_>) -> GoTarget {

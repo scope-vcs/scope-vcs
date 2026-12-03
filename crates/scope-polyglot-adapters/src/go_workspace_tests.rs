@@ -347,6 +347,28 @@ fn go_quoted_manifest_paths_keep_their_spaces() {
 }
 
 #[test]
+fn go_required_dependencies_ignore_unselected_repository_modules_with_their_path() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nrequire example.com/dep v1.0.0\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("localdep/go.mod", "module example.com/dep\n"),
+        ("localdep/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, external("example.com/dep"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
 fn go_locally_replaced_dependencies_resolve_with_the_main_module_replacements() {
     let dependency = "fork/dep.go";
     let (files, tracked) = snapshot(&[

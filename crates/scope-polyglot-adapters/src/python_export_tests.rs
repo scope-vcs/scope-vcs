@@ -122,6 +122,8 @@ fn python_from_imports_through_dynamic_or_conditional_package_exports_are_uncert
         "with open(path) as helper:\n    pass\n",
         "if cond:\n    from .other import *\n",
         "match value:\n    case 1:\n        helper = 1\n",
+        "match 1:\n    case helper:\n        pass\n",
+        "match 1:\n    case [*helper]:\n        pass\n",
     ] {
         let result = analyze(initializer, "from pkg import helper\n");
 
