@@ -2,12 +2,14 @@ use super::snapshot::Snapshot;
 use scope_dependency_analyzer::MANIFEST_FLAG;
 use scope_domain::{
     dependency_analysis::{
-        AnalyzerOutput, DependencyGap, RUST_EXTRACTOR, StoredDependencyAnalysis,
+        AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyGap, ExtractorVersions,
+        JS_TS_EXTRACTOR, RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION, StoredDependencyAnalysis,
     },
     dependency_graph::DependencyGraph,
 };
 use scope_git_process::ProcessCancellation;
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     path::{Path, PathBuf},
     process::Command,
@@ -40,6 +42,30 @@ pub(super) fn analyze_snapshot(
         }
     };
     Ok(SnapshotAnalysis { output, graph })
+}
+
+pub(super) fn active_extractor_versions() -> ExtractorVersions {
+    if polyglot_available() {
+        ExtractorVersions::from(BTreeMap::from([
+            (
+                JS_TS_EXTRACTOR.to_owned(),
+                DEPENDENCY_ANALYZER_VERSION.to_owned(),
+            ),
+            (RUST_EXTRACTOR.to_owned(), RUST_EXTRACTOR_VERSION.to_owned()),
+        ]))
+    } else {
+        ExtractorVersions::js_ts_default()
+    }
+}
+
+#[cfg(not(test))]
+fn polyglot_available() -> bool {
+    locate_scope_analyzer_binary().is_some()
+}
+
+#[cfg(test)]
+fn polyglot_available() -> bool {
+    false
 }
 
 fn js_ts_graph(
@@ -192,10 +218,6 @@ fn run_analyzer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scope_domain::dependency_analysis::{
-        DEPENDENCY_ANALYZER_VERSION, ExtractorVersions, JS_TS_EXTRACTOR, RUST_EXTRACTOR_VERSION,
-    };
-    use std::collections::BTreeMap;
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 

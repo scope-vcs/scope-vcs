@@ -14,7 +14,7 @@ use scope_dependency_analyzer::discover_js_ts_roots;
 use scope_domain::{
     dependency_analysis::DependencyAnalysisError,
     dependency_graph::{
-        DependencyGraph, DependencyGraphDiff, DependencyRoot, diff_dependency_graphs,
+        DependencyGraph, DependencyGraphDiff, DependencyRoot, diff_dependency_graphs, sorted_roots,
     },
     repo_config::RepoConfig,
     repository::{RepositoryIncarnation, git::EMPTY_GIT_OID},
@@ -247,9 +247,9 @@ fn diff_snapshots(
             cancellation,
         )?),
     };
-    let base_roots = snapshot_roots(&snapshots.base, config);
+    let base_roots = graph_roots(&base_graph, &snapshots.base, config);
     let (head_graph, head_roots) = match &head {
-        Some((snapshot, graph)) => (graph, snapshot_roots(snapshot, config)),
+        Some((snapshot, graph)) => (graph, graph_roots(graph, snapshot, config)),
         None => (base_graph.as_ref(), base_roots.clone()),
     };
     Ok(diff_dependency_graphs(
@@ -269,8 +269,14 @@ fn analyzed_graph(
     Ok(analyze_snapshot(snapshot, commit_oid, cancellation)?.graph)
 }
 
-fn snapshot_roots(snapshot: &Snapshot, config: &RepoConfig) -> Vec<DependencyRoot> {
-    discover_js_ts_roots(&snapshot.source, Some(&snapshot.manifest), Some(config)).roots
+fn graph_roots(
+    graph: &DependencyGraph,
+    snapshot: &Snapshot,
+    config: &RepoConfig,
+) -> Vec<DependencyRoot> {
+    sorted_roots(graph.roots.iter().cloned().chain(
+        discover_js_ts_roots(&snapshot.source, Some(&snapshot.manifest), Some(config)).roots,
+    ))
 }
 
 fn classify_failure(error: &anyhow::Error) -> &'static str {

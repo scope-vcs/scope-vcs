@@ -6,7 +6,7 @@ use crate::state::AppState;
 use scope_domain::{
     dependency_analysis::{
         DEPENDENCY_ANALYZER_VERSION, DependencyAnalysisError, DependencyCheckStatus,
-        ExtractorVersions, is_analyzer_input, view_manifest_hash,
+        is_analyzer_input, view_manifest_hash,
     },
     dependency_graph::DependencyGraph,
     repo_config::RepoConfig,
@@ -117,7 +117,7 @@ pub(crate) async fn run_view_projections(
 }
 
 fn extractor_versions_key() -> String {
-    ExtractorVersions::js_ts_default().canonical_key()
+    analyzer::active_extractor_versions().canonical_key()
 }
 
 fn visible_files(

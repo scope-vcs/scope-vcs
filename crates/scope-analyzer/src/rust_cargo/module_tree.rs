@@ -6,8 +6,8 @@ use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::{
     Attribute, Expr, ExprLit, ExprMacro, ImplItemFn, ItemConst, ItemEnum, ItemExternCrate, ItemFn,
     ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait,
-    ItemTraitAlias, ItemType, ItemUnion, ItemUse, Lit, Macro, Meta, Token, UseTree, parse::Parser,
-    punctuated::Punctuated, visit::Visit,
+    ItemTraitAlias, ItemType, ItemUnion, ItemUse, Lit, Macro, Meta, MetaList, Token, UseTree,
+    parse::Parser, punctuated::Punctuated, visit::Visit,
 };
 
 const SOURCE_INCLUDE_MACRO: &str = "include";
@@ -358,6 +358,11 @@ impl<'ast> Visit<'ast> for Collector<'_> {
             self.scan_macro_tokens(node.tokens.clone());
         }
         syn::visit::visit_macro(self, node);
+    }
+
+    fn visit_meta_list(&mut self, node: &'ast MetaList) {
+        self.scan_macro_tokens(node.tokens.clone());
+        syn::visit::visit_meta_list(self, node);
     }
 
     fn visit_path(&mut self, node: &'ast syn::Path) {

@@ -5,7 +5,7 @@ use scope_domain::{
     },
     dependency_graph::{
         DependencyEdgePrecision, DependencyGraph, DependencyNodeCoverage, DependencyNodeKind,
-        DependencyRoot, DependencyRootKind,
+        DependencyRoot, DependencyRootKind, FileReachabilityStatus, ReachabilityProfile,
     },
     repo_config::{RepoConfig, RepoConfigFileRule},
     views::ViewId,
@@ -84,6 +84,67 @@ fn binary_graph_keeps_javascript_entry_roots_for_reachability() {
             "package.json#main",
         )]
     );
+}
+
+#[test]
+fn binary_graph_roots_make_rust_crates_reachable_beside_javascript() {
+    let root = tempfile::tempdir().expect("snapshot");
+    fs::create_dir_all(root.path().join("src/child")).expect("src");
+    for (path, contents) in [
+        ("package.json", r#"{"main":"index.ts"}"#),
+        ("index.ts", "import './util';"),
+        ("util.ts", "export {};"),
+        ("Cargo.toml", "[package]\nname = \"solo\"\n"),
+        ("src/lib.rs", "mod child;\n"),
+        ("src/child.rs", "mod grandchild;\n"),
+        ("src/child/grandchild.rs", ""),
+    ] {
+        fs::write(root.path().join(path), contents).expect("fixture");
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_scope-analyzer"))
+        .arg(root.path())
+        .args(["--languages", "rust,js-ts"])
+        .args(["--commit", COMMIT, "--format", "graph"])
+        .output()
+        .expect("run analyzer");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let graph = DependencyGraph::from_bytes(&output.stdout).expect("valid graph");
+    assert_eq!(
+        graph.roots,
+        [
+            DependencyRoot::new(
+                "index.ts",
+                DependencyRootKind::PackageEntry,
+                "package.json#main"
+            ),
+            DependencyRoot::new(
+                "src/lib.rs",
+                DependencyRootKind::PackageEntry,
+                "Cargo.toml#lib"
+            ),
+        ]
+    );
+    let reachability = graph.compute_reachability(&graph.roots, ReachabilityProfile::Production);
+    for path in [
+        "index.ts",
+        "util.ts",
+        "src/lib.rs",
+        "src/child.rs",
+        "src/child/grandchild.rs",
+    ] {
+        let entry = reachability
+            .entries
+            .iter()
+            .find(|entry| entry.path == path)
+            .unwrap_or_else(|| panic!("missing reachability for {path}"));
+        assert_eq!(entry.status, FileReachabilityStatus::Reachable, "{path}");
+    }
 }
 
 #[test]

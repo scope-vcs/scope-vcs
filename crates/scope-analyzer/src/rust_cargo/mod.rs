@@ -1,6 +1,7 @@
 mod cargo_manifest;
 mod module_tree;
 mod packages;
+mod targets;
 mod toml;
 
 use crate::{
@@ -144,8 +145,8 @@ fn record_findings(
         );
         if include.kind == IncludeKind::RustSource && include.path.ends_with(".rs") {
             children.push(PendingSource {
+                module_directory: paths::parent(&include.path).to_owned(),
                 file: include.path,
-                module_directory: pending.module_directory.clone(),
                 scope: pending.scope,
                 test_only: include.test_only,
             });

@@ -1,5 +1,6 @@
 use super::tests::{analyze_rust, edge, fixture, gaps_for};
 use crate::model::{EdgeKind, EdgePrecision};
+use scope_domain::dependency_graph::{DependencyRoot, DependencyRootKind};
 
 #[test]
 fn unit_test_modules_resolve_dev_dependencies_that_production_code_cannot() {
@@ -127,4 +128,127 @@ fn autolib_false_ignores_the_conventional_library_root() {
         None
     );
     assert!(!output.analyzed_files.contains(&"src/lib.rs".to_owned()));
+}
+
+#[test]
+fn explicit_targets_replace_auto_discovered_targets_with_the_same_name() {
+    let root = fixture(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\n\n[[bin]]\nname = \"demo\"\npath = \"cli.rs\"\n",
+        ),
+        ("cli.rs", "fn main() {}\n"),
+        ("src/main.rs", "mod stale;\nfn main() {}\n"),
+        ("src/stale.rs", "pub fn stale() {}\n"),
+    ]);
+    let output = analyze_rust(root.path());
+
+    assert_eq!(
+        edge(&output, "cargo:demo", "cli.rs", EdgeKind::PackageRoot),
+        Some(EdgePrecision::Confirmed)
+    );
+    assert_eq!(
+        edge(&output, "cargo:demo", "src/main.rs", EdgeKind::PackageRoot),
+        None
+    );
+    assert_eq!(
+        edge(&output, "src/main.rs", "src/stale.rs", EdgeKind::Module),
+        None
+    );
+    assert!(!output.analyzed_files.contains(&"src/main.rs".to_owned()));
+    assert_eq!(
+        output.roots,
+        [DependencyRoot::new(
+            "cli.rs",
+            DependencyRootKind::PackageEntry,
+            "Cargo.toml#bin:demo",
+        )]
+    );
+}
+
+#[test]
+fn cargo_targets_become_reachability_roots() {
+    let root = fixture(&[
+        ("Cargo.toml", "[package]\nname = \"acme\"\n"),
+        ("build.rs", "fn main() {}\n"),
+        ("src/lib.rs", "pub fn lib() {}\n"),
+        ("src/main.rs", "fn main() {}\n"),
+        ("src/bin/tool.rs", "fn main() {}\n"),
+        ("tests/smoke.rs", "\n"),
+        ("benches/speed/main.rs", "fn main() {}\n"),
+        ("examples/demo.rs", "fn main() {}\n"),
+    ]);
+    let output = analyze_rust(root.path());
+
+    use DependencyRootKind::{PackageEntry, Test};
+    assert_eq!(
+        output.roots,
+        [
+            ("benches/speed/main.rs", Test, "Cargo.toml#bench:speed"),
+            ("build.rs", PackageEntry, "Cargo.toml#build"),
+            ("examples/demo.rs", Test, "Cargo.toml#example:demo"),
+            ("src/bin/tool.rs", PackageEntry, "Cargo.toml#bin:tool"),
+            ("src/lib.rs", PackageEntry, "Cargo.toml#lib"),
+            ("src/main.rs", PackageEntry, "Cargo.toml#bin:acme"),
+            ("tests/smoke.rs", Test, "Cargo.toml#test:smoke"),
+        ]
+        .map(|(path, kind, source)| DependencyRoot::new(path, kind, source))
+    );
+}
+
+#[test]
+fn modules_declared_in_included_sources_resolve_beside_the_included_file() {
+    let root = fixture(&[
+        ("Cargo.toml", "[package]\nname = \"app\"\n"),
+        (
+            "src/main.rs",
+            "include!(\"generated/part.rs\");\nfn main() {}\n",
+        ),
+        ("src/generated/part.rs", "mod nested;\n"),
+        ("src/generated/nested.rs", "pub fn nested() {}\n"),
+        ("src/nested.rs", "pub fn wrong() {}\n"),
+    ]);
+    let output = analyze_rust(root.path());
+
+    assert_eq!(
+        edge(
+            &output,
+            "src/generated/part.rs",
+            "src/generated/nested.rs",
+            EdgeKind::Module
+        ),
+        Some(EdgePrecision::Confirmed)
+    );
+    assert_eq!(
+        edge(
+            &output,
+            "src/generated/part.rs",
+            "src/nested.rs",
+            EdgeKind::Module
+        ),
+        None
+    );
+    assert!(gaps_for(&output, "src/generated/part.rs").is_empty());
+}
+
+#[test]
+fn derive_and_attribute_arguments_reference_crates() {
+    let root = fixture(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\n\n[dependencies]\nserde = \"1\"\n",
+        ),
+        ("src/lib.rs", "#[derive(serde::Serialize)]\nstruct Model;\n"),
+    ]);
+    let output = analyze_rust(root.path());
+
+    assert_eq!(
+        edge(
+            &output,
+            "src/lib.rs",
+            "cargo-external:serde",
+            EdgeKind::CrateReference
+        ),
+        Some(EdgePrecision::Heuristic)
+    );
 }

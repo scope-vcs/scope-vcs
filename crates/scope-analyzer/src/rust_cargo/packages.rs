@@ -1,6 +1,9 @@
-use super::cargo_manifest::{
-    BuildScript, CargoManifest, DependencyKind, DependencyLocation, DependencySpec, PackageSection,
-    TargetSpec, WorkspaceSection, parse_manifest,
+use super::{
+    cargo_manifest::{
+        CargoManifest, DependencyKind, DependencyLocation, DependencySpec, PackageSection,
+        TargetSpec, WorkspaceSection, parse_manifest,
+    },
+    targets::{TargetKind, target_files},
 };
 use crate::{
     model::{EdgeKind, EdgePrecision, GraphBuilder, GraphNode, cargo_package_id},
@@ -13,16 +16,6 @@ use std::{
 };
 
 const MANIFEST_FILE: &str = "Cargo.toml";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub(crate) enum TargetKind {
-    Lib,
-    Bin,
-    Test,
-    Bench,
-    Example,
-    BuildScript,
-}
 
 pub(crate) type Externs = Arc<BTreeMap<String, String>>;
 
@@ -50,12 +43,12 @@ struct Workspace {
     members: BTreeSet<String>,
 }
 
-struct Package {
-    manifest_path: String,
-    dir: String,
-    section: PackageSection,
+pub(crate) struct Package {
+    pub(crate) manifest_path: String,
+    pub(crate) dir: String,
+    pub(crate) section: PackageSection,
     workspace: Option<usize>,
-    lib_file: Option<String>,
+    pub(crate) lib_file: Option<String>,
 }
 
 impl Package {
@@ -402,159 +395,37 @@ fn package_roots(
     let build = scope(&[&dependencies.build]);
     let package_id = package.id();
     let mut roots = Vec::new();
-    for (kind, file) in target_files(snapshot, graph, package) {
-        if !snapshot.contains_file(&file) {
+    for target in target_files(snapshot, graph, package) {
+        if !snapshot.contains_file(&target.file) {
             graph.gap(
                 &package.manifest_path,
-                format!("Cargo target root is missing from the snapshot: {file}"),
+                format!(
+                    "Cargo target root is missing from the snapshot: {}",
+                    target.file
+                ),
             );
             continue;
         }
-        let file_id = graph.node(GraphNode::file(&file));
+        graph.extend_roots([target.root(&package.manifest_path)]);
+        let file_id = graph.node(GraphNode::file(&target.file));
         graph.edge(
             &package_id,
             &file_id,
             EdgeKind::PackageRoot,
             EdgePrecision::Confirmed,
         );
-        let (externs, test_externs) = match kind {
+        let (externs, test_externs) = match target.kind {
             TargetKind::Lib => (&normal, &lib_tests),
             TargetKind::Bin => (&with_lib, &with_dev),
             TargetKind::Test | TargetKind::Bench | TargetKind::Example => (&with_dev, &with_dev),
             TargetKind::BuildScript => (&build, &build),
         };
         roots.push(CrateRoot {
-            file,
+            file: target.file,
             package_dir: package.dir.clone(),
             externs: externs.clone(),
             test_externs: test_externs.clone(),
         });
     }
     roots
-}
-
-fn target_files(
-    snapshot: &Snapshot,
-    graph: &mut GraphBuilder,
-    package: &Package,
-) -> BTreeSet<(TargetKind, String)> {
-    let section = &package.section;
-    let dir = package.dir.as_str();
-    let mut files = BTreeSet::new();
-    if let Some(lib) = &package.lib_file {
-        files.insert((TargetKind::Lib, lib.clone()));
-    }
-    match &section.build {
-        BuildScript::Auto => {
-            if let Some(build) =
-                paths::join(dir, "build.rs").filter(|path| snapshot.contains_file(path))
-            {
-                files.insert((TargetKind::BuildScript, build));
-            }
-        }
-        BuildScript::Path(path) => {
-            files.extend(paths::join(dir, path).map(|path| (TargetKind::BuildScript, path)));
-        }
-        BuildScript::Disabled => {}
-    }
-    let groups = [
-        (TargetKind::Bin, &section.bins, "src/bin", section.auto.bins),
-        (
-            TargetKind::Test,
-            &section.tests,
-            "tests",
-            section.auto.tests,
-        ),
-        (
-            TargetKind::Bench,
-            &section.benches,
-            "benches",
-            section.auto.benches,
-        ),
-        (
-            TargetKind::Example,
-            &section.examples,
-            "examples",
-            section.auto.examples,
-        ),
-    ];
-    for (kind, explicit, directory, auto) in groups {
-        for target in explicit {
-            match explicit_target_file(snapshot, package, kind, directory, target) {
-                Some(file) => {
-                    files.insert((kind, file));
-                }
-                None => graph.gap(
-                    &package.manifest_path,
-                    format!(
-                        "Cargo target {} has no path and no conventional source file.",
-                        target.name.as_deref().unwrap_or("<unnamed>")
-                    ),
-                ),
-            }
-        }
-        if auto {
-            files.extend(
-                discovered_targets(snapshot, dir, kind, directory)
-                    .into_iter()
-                    .map(|file| (kind, file)),
-            );
-        }
-    }
-    files
-}
-
-fn explicit_target_file(
-    snapshot: &Snapshot,
-    package: &Package,
-    kind: TargetKind,
-    directory: &str,
-    target: &TargetSpec,
-) -> Option<String> {
-    let dir = package.dir.as_str();
-    if let Some(path) = &target.path {
-        return paths::join(dir, path);
-    }
-    let name = target.name.as_deref()?;
-    let mut candidates = vec![
-        format!("{directory}/{name}.rs"),
-        format!("{directory}/{name}/main.rs"),
-    ];
-    if kind == TargetKind::Bin && name == package.section.name {
-        candidates.insert(0, "src/main.rs".to_owned());
-    }
-    candidates
-        .iter()
-        .filter_map(|candidate| paths::join(dir, candidate))
-        .find(|path| snapshot.contains_file(path))
-}
-
-fn discovered_targets(
-    snapshot: &Snapshot,
-    package_dir: &str,
-    kind: TargetKind,
-    directory: &str,
-) -> Vec<String> {
-    let mut files = Vec::new();
-    if kind == TargetKind::Bin {
-        files.extend(
-            paths::join(package_dir, "src/main.rs").filter(|path| snapshot.contains_file(path)),
-        );
-    }
-    let Some(directory) = paths::join(package_dir, directory) else {
-        return files;
-    };
-    files.extend(
-        snapshot
-            .files_in(&directory)
-            .filter(|path| path.ends_with(".rs"))
-            .map(str::to_owned),
-    );
-    files.extend(
-        snapshot
-            .subdirectories(&directory)
-            .filter_map(|child| paths::join(child, "main.rs"))
-            .filter(|path| snapshot.contains_file(path)),
-    );
-    files
 }
