@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { expiredTrustExclusions, lapsedAdvisoryExceptions, trustExclusions } from './check-trust-exclusions.mjs'
+import {
+  expiredTrustExclusions,
+  lapsedAdvisoryExceptions,
+  lapsedReleaseAgeExceptions,
+  trustExclusions,
+} from './check-trust-exclusions.mjs'
 
 const workspaceYaml = [
   'trustPolicy: no-downgrade',
@@ -76,5 +81,35 @@ test('an advisory ignore list the check cannot read fails instead of passing', (
   assert.throws(() => lapsedAdvisoryExceptions('auditConfig:\n  ignoreGhsas: [GHSA-xxxx-yyyy-zzzz]\n', '2026-11-18'),
     /block list/)
   assert.throws(() => lapsedAdvisoryExceptions('auditConfig: { ignoreGhsas: [GHSA-xxxx-yyyy-zzzz] }\n', '2026-11-18'),
+    /block list/)
+})
+
+const releaseAgeYaml = [
+  'minimumReleaseAge: 10080',
+  'minimumReleaseAgeExclude:',
+  '  - "@tanstack/oracles@0.0.1"',
+].join('\n')
+const releaseAgeExceptions = new Map([
+  ['@tanstack/oracles@0.0.1', { expiry: '2026-12-11', approver: 'Adam Blumoff', reason: 'dev oracle package' }],
+])
+
+test('a release-age exclusion fails from its expiry date and passes before it', () => {
+  assert.deepEqual(lapsedReleaseAgeExceptions(releaseAgeYaml, '2026-12-10', releaseAgeExceptions), [])
+  assert.deepEqual(lapsedReleaseAgeExceptions(releaseAgeYaml, '2026-12-11', releaseAgeExceptions),
+    ['@tanstack/oracles@0.0.1 (dev oracle package; approved by Adam Blumoff) expired on 2026-12-11'])
+})
+
+test('a release-age exclusion without a recorded approval fails', () => {
+  const unrecorded = `${releaseAgeYaml}\n  - "other-pkg@1.0.0"`
+  assert.deepEqual(lapsedReleaseAgeExceptions(unrecorded, '2026-12-03', releaseAgeExceptions),
+    ['other-pkg@1.0.0 has no recorded reason, expiry, and approver'])
+  const unapproved = new Map([['@tanstack/oracles@0.0.1', { expiry: '2026-12-11', reason: 'dev oracle package' }]])
+  assert.deepEqual(lapsedReleaseAgeExceptions(releaseAgeYaml, '2026-12-03', unapproved),
+    ['@tanstack/oracles@0.0.1 has no recorded reason, expiry, and approver'])
+})
+
+test('a release-age exclusion list the check cannot read fails instead of passing', () => {
+  assert.deepEqual(lapsedReleaseAgeExceptions('minimumReleaseAge: 10080\n', '2026-12-03', releaseAgeExceptions), [])
+  assert.throws(() => lapsedReleaseAgeExceptions('minimumReleaseAgeExclude: ["@tanstack/oracles@0.0.1"]\n', '2026-12-03'),
     /block list/)
 })

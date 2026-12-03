@@ -5,6 +5,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const workspaceFile = 'web/pnpm-workspace.yaml'
 const expiryByPackage = new Map([['@pierre/theme', '2027-01-28']])
 const advisoryExceptions = new Map()
+const releaseAgeExceptions = new Map([
+  ['@tanstack/oracles@0.0.1', {
+    expiry: '2026-12-11',
+    approver: 'Adam Blumoff',
+    reason: 'oracle testing dev dependency published 2026-12-03 within the 7-day minimumReleaseAge window',
+  }],
+])
 
 function blockList(lines, start, name) {
   const indent = lines[start].length - lines[start].trimStart().length
@@ -34,6 +41,16 @@ function ignoredAdvisories(workspaceYaml) {
   return []
 }
 
+function releaseAgeExclusions(workspaceYaml) {
+  const lines = workspaceYaml.split('\n')
+  const start = lines.findIndex((line) => line.startsWith('minimumReleaseAgeExclude:'))
+  if (start !== -1) return blockList(lines, start, 'minimumReleaseAgeExclude')
+  if (workspaceYaml.includes('minimumReleaseAgeExclude')) {
+    throw new Error('minimumReleaseAgeExclude is not a block list of entries')
+  }
+  return []
+}
+
 export function expiredTrustExclusions(workspaceYaml, today, expiries = expiryByPackage) {
   return trustExclusions(workspaceYaml).flatMap((exclusion) => {
     const expiry = expiries.get(exclusion.slice(0, exclusion.lastIndexOf('@')))
@@ -53,6 +70,18 @@ export function lapsedAdvisoryExceptions(workspaceYaml, today, exceptions = advi
   })
 }
 
+export function lapsedReleaseAgeExceptions(workspaceYaml, today, exceptions = releaseAgeExceptions) {
+  return releaseAgeExclusions(workspaceYaml).flatMap((pkg) => {
+    const exception = exceptions.get(pkg)
+    if (!exception?.expiry || !exception.approver || !exception.reason) {
+      return [`${pkg} has no recorded reason, expiry, and approver`]
+    }
+    return today >= exception.expiry
+      ? [`${pkg} (${exception.reason}; approved by ${exception.approver}) expired on ${exception.expiry}`]
+      : []
+  })
+}
+
 async function main() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
   const workspaceYaml = await readFile(path.join(root, workspaceFile), 'utf8')
@@ -67,6 +96,12 @@ async function main() {
   if (lapsed.length > 0) {
     console.error(`Advisory exception guardrail failed. Remove each ignored advisory from ${workspaceFile}, or record a named approver's renewal in check-trust-exclusions.mjs.`)
     for (const failure of lapsed) console.error(`  ${failure}`)
+    process.exitCode = 1
+  }
+  const lapsedReleaseAge = lapsedReleaseAgeExceptions(workspaceYaml, today)
+  if (lapsedReleaseAge.length > 0) {
+    console.error(`Release-age exception guardrail failed. Remove each entry from ${workspaceFile}, or record a named approver's renewal in check-trust-exclusions.mjs.`)
+    for (const failure of lapsedReleaseAge) console.error(`  ${failure}`)
     process.exitCode = 1
   }
 }
