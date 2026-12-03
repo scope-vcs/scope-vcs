@@ -6,6 +6,7 @@ pub(crate) struct ImportRequest {
     pub(crate) level: usize,
     pub(crate) module: String,
     pub(crate) member: Option<String>,
+    pub(crate) wildcard: bool,
 }
 
 impl ImportRequest {
@@ -13,6 +14,7 @@ impl ImportRequest {
         let dots = ".".repeat(self.level);
         match &self.member {
             Some(member) => format!("from {dots}{} import {member}", self.module),
+            None if self.wildcard => format!("from {dots}{} import *", self.module),
             None => format!("{dots}{}", self.module),
         }
     }
@@ -183,6 +185,7 @@ fn parse_import(rest: &[Token<'_>]) -> Vec<ImportRequest> {
             level: 0,
             module,
             member: None,
+            wildcard: false,
         })
         .collect()
 }
@@ -204,6 +207,7 @@ fn parse_from(rest: &[Token<'_>]) -> Vec<ImportRequest> {
             level,
             module,
             member: None,
+            wildcard: true,
         }];
     }
     names
@@ -213,6 +217,7 @@ fn parse_from(rest: &[Token<'_>]) -> Vec<ImportRequest> {
             level,
             module: module.clone(),
             member: Some(member.to_owned()),
+            wildcard: false,
         })
         .collect()
 }
@@ -317,6 +322,7 @@ fn absolute(module: &str) -> ImportRequest {
         level: 0,
         module: module.to_owned(),
         member: None,
+        wildcard: false,
     }
 }
 

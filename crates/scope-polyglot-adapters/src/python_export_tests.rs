@@ -191,3 +191,114 @@ fn python_indented_imports_still_resolve() {
         ])
     );
 }
+
+#[test]
+fn python_wildcard_imports_load_submodules_the_package_lists_in_all() {
+    for initializer in [
+        "__all__ = ['helper']\n",
+        "__all__ = ('helper',)\n",
+        "__all__: list[str] = [\"helper\"]\n",
+        "__all__ = []\n__all__ += ['helper']\n",
+        "__all__ = []\n__all__.append('helper')\n",
+        "__all__ = []\n__all__.extend(['helper'])\n",
+        "if cond:\n    __all__ = get_exports()\n__all__ = ['helper']\n",
+    ] {
+        let result = analyze(initializer, "from pkg import *\n");
+
+        assert_eq!(
+            imports_from(&result, ENTRY),
+            BTreeSet::from([import(ENTRY, file(INIT)), import(ENTRY, file(HELPER))]),
+            "{initializer}"
+        );
+        assert!(result.gaps.is_empty(), "{initializer}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_wildcard_imports_skip_listed_names_the_package_defines_or_omits() {
+    for initializer in [
+        "__all__ = ['helper']\ndef helper():\n    pass\n",
+        "",
+        "helper = 1\n",
+        "__all__ = ['helper']\ndel __all__\n",
+        "__all__ = ['other_name']\nother_name = 1\n",
+    ] {
+        let result = analyze(initializer, "from pkg import *\n");
+
+        assert_eq!(
+            imports_from(&result, ENTRY),
+            BTreeSet::from([import(ENTRY, file(INIT))]),
+            "{initializer}"
+        );
+        assert!(result.gaps.is_empty(), "{initializer}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_wildcard_imports_through_dynamic_all_are_uncertain() {
+    for initializer in [
+        "__all__ = get_exports()\n",
+        "if cond:\n    __all__ = ['helper']\n",
+        "__all__ = ['other'] + extra\n",
+        "__all__ = ['other']\n__all__.append(name)\n",
+        "__all__ = ['other']\nif cond:\n    del __all__\n",
+        "def configure():\n    __all__.append('helper')\n",
+    ] {
+        let result = analyze(initializer, "from pkg import *\n");
+
+        assert_eq!(
+            imports_from(&result, ENTRY),
+            BTreeSet::from([import(ENTRY, file(INIT))]),
+            "{initializer}"
+        );
+        assert_eq!(
+            result.gaps,
+            BTreeSet::from([gap(
+                ENTRY,
+                "Python import from pkg import * loads the submodules pkg/__init__.py lists in __all__, and that list is not statically analyzable",
+            )]),
+            "{initializer}"
+        );
+    }
+}
+
+#[test]
+fn python_wildcard_imports_through_unmaterialized_package_initializers_are_uncertain() {
+    let (mut files, tracked) = snapshot(&[(HELPER, ""), (ENTRY, "from pkg import *\n")]);
+    files.push(unmaterialized(INIT));
+    let tracked = tracked
+        .into_iter()
+        .chain([INIT.to_owned()])
+        .collect::<BTreeSet<_>>();
+
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        imports_from(&result, ENTRY),
+        BTreeSet::from([import(ENTRY, file(INIT))])
+    );
+    assert!(
+        result
+            .gaps
+            .iter()
+            .any(|gap| gap.path == ENTRY && gap.reason.contains("__all__")),
+        "{:?}",
+        result.gaps
+    );
+}
+
+#[test]
+fn python_wildcard_imports_of_packages_without_submodules_need_no_all() {
+    let (files, tracked) = snapshot(&[
+        (INIT, "__all__ = get_exports()\n"),
+        (ENTRY, "from pkg import *\n"),
+    ]);
+
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        imports_from(&result, ENTRY),
+        BTreeSet::from([import(ENTRY, file(INIT))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}

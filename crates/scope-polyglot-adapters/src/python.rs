@@ -1,7 +1,7 @@
 use crate::{
     paths::{ancestors, extension, file_name, is_within, join, parent_directory},
     python_builtins::{BuiltinPrecedence, builtin_precedence},
-    python_exports::{PackageAttribute, PackageExports},
+    python_exports::{PackageAttribute, PackageExports, WildcardExports},
     python_imports::{ImportRequest, import_requests},
     python_lexer::tokenize,
     python_roots::{PythonProject, python_projects},
@@ -231,6 +231,62 @@ impl PythonIndex<'_> {
             }
         };
         link_module(result, source, &module);
+        if request.wildcard {
+            self.link_wildcard_exports(result, source, directory, request, &module.target);
+        }
+    }
+
+    fn link_wildcard_exports(
+        &self,
+        result: &mut AdapterResult,
+        source: &str,
+        directory: &str,
+        request: &ImportRequest,
+        target: &ModuleTarget,
+    ) {
+        let ModuleTarget::File(initializer) = target else {
+            return;
+        };
+        if !file_name(initializer).starts_with("__init__.") {
+            return;
+        }
+        let names = match self.exports.get(initializer).map(PackageExports::wildcard) {
+            Some(WildcardExports::Absent) => return,
+            Some(WildcardExports::Listed(names)) => names,
+            Some(WildcardExports::Dynamic) | None => {
+                if self.has_submodules(parent_directory(initializer)) {
+                    result.gap(
+                        source,
+                        format!(
+                            "Python import {} loads the submodules {initializer} lists in __all__, and that list is not statically analyzable",
+                            request.describe()
+                        ),
+                    );
+                }
+                return;
+            }
+        };
+        for name in names {
+            let member = ImportRequest {
+                level: request.level,
+                module: request.module.clone(),
+                member: Some(name.clone()),
+                wildcard: false,
+            };
+            self.link(result, source, directory, &member);
+        }
+    }
+
+    fn has_submodules(&self, package: &str) -> bool {
+        let prefix = format!("{package}/");
+        self.tracked_paths
+            .range(prefix.clone()..)
+            .take_while(|path| path.starts_with(&prefix))
+            .any(|path| {
+                is_python_source(path)
+                    && !(parent_directory(path) == package
+                        && file_name(path).starts_with("__init__."))
+            })
     }
 
     fn link_enclosing_initializers(

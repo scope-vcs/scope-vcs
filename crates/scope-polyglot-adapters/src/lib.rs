@@ -1,5 +1,6 @@
 mod go;
 mod go_embed;
+mod go_manifest;
 mod go_replace;
 mod go_source;
 mod path_refs;

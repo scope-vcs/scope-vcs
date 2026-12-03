@@ -258,3 +258,41 @@ fn go_workspace_modules_disagreeing_on_local_and_remote_replacements_conflict() 
         )])
     );
 }
+
+#[test]
+fn go_package_lookups_stop_at_nested_module_boundaries() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\ngo 1.20\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep => ./fork\n",
+        ),
+        ("lib/go.mod", "module example.com/other\n\ngo 1.20\n"),
+        ("lib/lib.go", "package lib\n"),
+        ("fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
+        ("fork/dep.go", "package dep\n"),
+        ("fork/sub/go.mod", "module example.com/sub\n\ngo 1.20\n"),
+        ("fork/sub/sub.go", "package sub\n"),
+        (
+            entry,
+            "package main\n\nimport (\n\t\"example.com/app/lib\"\n\t\"example.com/dep\"\n\t\"example.com/dep/sub\"\n)\n",
+        ),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result)
+            .into_iter()
+            .filter(|edge| edge.source_key == entry)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([import(entry, package("go:fork"))])
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([
+            gap(entry, "unresolved Go package import: example.com/app/lib"),
+            gap(entry, "unresolved Go package import: example.com/dep/sub"),
+        ])
+    );
+}

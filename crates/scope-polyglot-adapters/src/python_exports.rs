@@ -12,11 +12,22 @@ pub(crate) enum PackageAttribute {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WildcardExports {
+    #[default]
+    Absent,
+    Listed(BTreeSet<String>),
+    Dynamic,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PackageExports {
     names: BTreeSet<String>,
     uncertain: BTreeSet<String>,
     dynamic: bool,
+    wildcard: WildcardExports,
 }
+
+const ALL: Token<'static> = Token::Name("__all__");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Block {
@@ -64,6 +75,10 @@ impl PackageExports {
             exports.statements(package, binding_within(&blocks), &line[colon + 1..]);
         }
         exports
+    }
+
+    pub(crate) fn wildcard(&self) -> &WildcardExports {
+        &self.wildcard
     }
 
     pub(crate) fn attribute(&self, name: &str) -> PackageAttribute {
@@ -134,6 +149,9 @@ impl PackageExports {
 
     fn statements(&mut self, package: &str, binding: Option<Binding>, line: &[Token<'_>]) {
         let Some(binding) = binding else {
+            if line.contains(&ALL) {
+                self.wildcard = WildcardExports::Dynamic;
+            }
             return;
         };
         for statement in line.split(|token| *token == Token::Semicolon) {
@@ -142,6 +160,9 @@ impl PackageExports {
     }
 
     fn simple(&mut self, package: &str, binding: Binding, statement: &[Token<'_>]) {
+        if statement.first() != Some(&Token::Name("del")) && statement.contains(&ALL) {
+            self.wildcard = std::mem::take(&mut self.wildcard).assigned(binding, statement);
+        }
         match statement {
             [Token::Name("import"), rest @ ..] => self.import(package, binding, rest),
             [Token::Name("from"), rest @ ..] => self.from(package, binding, rest),
@@ -150,8 +171,16 @@ impl PackageExports {
                     let mut tokens = target
                         .iter()
                         .filter(|token| !matches!(token, Token::Open(_) | Token::Close));
-                    if let (Some(Token::Name(name)), None) = (tokens.next(), tokens.next()) {
-                        self.unbind(binding, name);
+                    match (tokens.next(), tokens.next()) {
+                        (Some(Token::Name("__all__")), None) => {
+                            self.wildcard = match binding {
+                                Binding::Definite => WildcardExports::Absent,
+                                Binding::Conditional => WildcardExports::Dynamic,
+                            };
+                        }
+                        (Some(Token::Name(name)), None) => self.unbind(binding, name),
+                        _ if target.contains(&ALL) => self.wildcard = WildcardExports::Dynamic,
+                        _ => {}
                     }
                 }
             }
@@ -208,6 +237,77 @@ impl PackageExports {
             }
         }
     }
+}
+
+impl WildcardExports {
+    fn assigned(self, binding: Binding, statement: &[Token<'_>]) -> Self {
+        if binding == Binding::Conditional {
+            return Self::Dynamic;
+        }
+        let extension = match statement {
+            [ALL, Token::Colon, rest @ ..] => {
+                return match rest.iter().position(|token| *token == Token::Other) {
+                    Some(equals) => {
+                        string_list(&rest[equals + 1..]).map_or(Self::Dynamic, Self::Listed)
+                    }
+                    None => self,
+                };
+            }
+            [ALL, Token::Other, Token::Other, value @ ..]
+            | [
+                ALL,
+                Token::Dot,
+                Token::Name("extend"),
+                Token::Open(b'('),
+                value @ ..,
+                Token::Close,
+            ] if matches!(value.first(), Some(Token::Open(b'[' | b'('))) => string_list(value),
+            [ALL, Token::Other, value @ ..] => {
+                return string_list(value).map_or(Self::Dynamic, Self::Listed);
+            }
+            [
+                ALL,
+                Token::Dot,
+                Token::Name("append"),
+                Token::Open(b'('),
+                value,
+                Token::Close,
+            ] => string_list(std::slice::from_ref(value)),
+            _ => None,
+        };
+        match (self, extension) {
+            (Self::Listed(mut names), Some(extension)) => {
+                names.extend(extension);
+                Self::Listed(names)
+            }
+            _ => Self::Dynamic,
+        }
+    }
+}
+
+fn string_list(value: &[Token<'_>]) -> Option<BTreeSet<String>> {
+    let items = if let [Token::Open(b'[' | b'('), items @ .., Token::Close] = value {
+        items
+    } else {
+        value
+    };
+    let mut names = BTreeSet::new();
+    let mut parts = items.split(|token| *token == Token::Comma).peekable();
+    while let Some(part) = parts.next() {
+        match part {
+            [
+                Token::Str {
+                    value,
+                    formatted: false,
+                },
+            ] => {
+                names.insert((*value).to_owned());
+            }
+            [] if parts.peek().is_none() => {}
+            _ => return None,
+        }
+    }
+    Some(names)
 }
 
 fn loads_submodule(

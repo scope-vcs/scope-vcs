@@ -141,3 +141,33 @@ fn go_workspace_vendor_trees_take_precedence_over_local_replacements() {
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }
+
+#[test]
+fn go_vendor_trees_stay_inactive_for_modules_before_go_1_14() {
+    let entry = "main.go";
+    for go_mod in [
+        "module example.com/app\n\ngo 1.13\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep => ./fork\n",
+        "module example.com/app\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep => ./fork\n",
+    ] {
+        let (files, tracked) = snapshot(&[
+            ("go.mod", go_mod),
+            ("fork/go.mod", "module example.com/dep\n\ngo 1.13\n"),
+            ("fork/dep.go", "package dep\n"),
+            ("vendor/modules.txt", REPLACED_MANIFEST),
+            ("vendor/example.com/dep/dep.go", "package dep\n"),
+            (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ]);
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert_eq!(
+            go_imports_of(&result)
+                .into_iter()
+                .filter(|edge| edge.source_key == entry)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([import(entry, package("go:fork"))]),
+            "{go_mod}"
+        );
+        assert!(result.gaps.is_empty(), "{go_mod}: {:?}", result.gaps);
+    }
+}
