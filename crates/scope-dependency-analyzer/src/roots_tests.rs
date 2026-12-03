@@ -379,3 +379,40 @@ fn single_wildcard_exports_expand_over_tracked_files_and_multi_wildcards_are_gap
     assert_eq!(gap_paths(&discovery), ["packages/ui/package.json"]);
     assert!(discovery.gaps[0].reason.contains("more than one wildcard"));
 }
+
+#[test]
+fn duplicate_and_oversized_wildcard_exports_are_deduplicated_and_bounded() {
+    let snapshot = tempfile::tempdir().unwrap();
+    let root = snapshot.path();
+    let entries = (0..500)
+        .map(|index| format!(r#""./alias-{index}/*": "./src/*.ts""#))
+        .collect::<Vec<_>>()
+        .join(",");
+    write(
+        root,
+        "package.json",
+        &format!(r#"{{"exports":{{{entries}}}}}"#),
+    );
+    for index in 0..5 {
+        write(root, &format!("src/mod_{index}.ts"), "export {};\n");
+    }
+
+    let discovery = discover_js_ts_roots(root, None, None);
+    assert_eq!(discovery.roots.len(), 5);
+    assert!(discovery.gaps.is_empty());
+
+    let inventory = snapshot::inventory(root, None).ok().unwrap();
+    let mut gaps = Vec::new();
+    let bounded = expand_export_patterns(
+        &inventory,
+        "",
+        "package.json",
+        &["./src/*.ts", "./src/*.ts"],
+        1,
+        2,
+        &mut gaps,
+    );
+    assert_eq!(bounded.len(), 2);
+    assert_eq!(gaps.len(), 1);
+    assert!(gaps[0].reason.contains("exceeded 2 matched files"));
+}
