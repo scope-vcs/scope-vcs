@@ -5,18 +5,24 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct GoReplacement {
     pub(crate) module: String,
     pub(crate) version: Option<String>,
-    pub(crate) directory: String,
+    pub(crate) target: GoReplaceTarget,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum GoReplaceTarget {
+    Local(String),
+    Remote(String),
 }
 
 pub(crate) struct GoReplacementGroup<'m> {
     module: &'m str,
     version: Option<&'m str>,
-    directories: BTreeSet<&'m str>,
+    targets: BTreeSet<&'m GoReplaceTarget>,
 }
 
 pub(crate) enum GoReplacementUse<'m> {
     Applies {
-        directory: &'m str,
+        target: &'m GoReplaceTarget,
         relative: &'m str,
     },
     VersionUnknown {
@@ -26,26 +32,26 @@ pub(crate) enum GoReplacementUse<'m> {
     },
     Conflict {
         module: &'m str,
-        directories: Vec<&'m str>,
+        targets: Vec<&'m GoReplaceTarget>,
     },
 }
 
 pub(crate) fn grouped<'m>(
     replacements: impl IntoIterator<Item = &'m GoReplacement>,
 ) -> Vec<GoReplacementGroup<'m>> {
-    let mut groups = BTreeMap::<(&str, Option<&str>), BTreeSet<&str>>::new();
+    let mut groups = BTreeMap::<(&str, Option<&str>), BTreeSet<&GoReplaceTarget>>::new();
     for replacement in replacements {
         groups
             .entry((&replacement.module, replacement.version.as_deref()))
             .or_default()
-            .insert(&replacement.directory);
+            .insert(&replacement.target);
     }
     let mut groups = groups
         .into_iter()
-        .map(|((module, version), directories)| GoReplacementGroup {
+        .map(|((module, version), targets)| GoReplacementGroup {
             module,
             version,
-            directories,
+            targets,
         })
         .collect::<Vec<_>>();
     groups.sort_by_key(|group| {
@@ -65,17 +71,14 @@ pub(crate) fn replacement<'m>(
 ) -> Option<GoReplacementUse<'m>> {
     groups.iter().find_map(|group| {
         let relative = module_relative(import, group.module)?;
-        let mut directories = group.directories.iter().copied();
-        let (Some(directory), None) = (directories.next(), directories.next()) else {
+        let mut targets = group.targets.iter().copied();
+        let (Some(target), None) = (targets.next(), targets.next()) else {
             return Some(GoReplacementUse::Conflict {
                 module: group.module,
-                directories: group.directories.iter().copied().collect(),
+                targets: group.targets.iter().copied().collect(),
             });
         };
-        let applies = GoReplacementUse::Applies {
-            directory,
-            relative,
-        };
+        let applies = GoReplacementUse::Applies { target, relative };
         let Some(version) = group.version else {
             return Some(applies);
         };

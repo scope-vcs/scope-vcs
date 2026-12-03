@@ -1,37 +1,23 @@
 use crate::{
     paths::{ancestors, extension, file_name, is_within, join, parent_directory},
     python_builtins::{BuiltinPrecedence, builtin_precedence},
-    python_lexer::{Token, tokenize},
+    python_exports::{PackageAttribute, PackageExports},
+    python_imports::{ImportRequest, import_requests},
+    python_lexer::tokenize,
     python_roots::{PythonProject, python_projects},
     types::{
         AdapterEdgeKind, AdapterEdgePrecision, AdapterInputFile, AdapterLanguage, AdapterNodeKind,
         AdapterResult, MAX_SOURCE_BYTES,
     },
 };
-use std::collections::BTreeSet;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ImportRequest {
-    level: usize,
-    module: String,
-    member: Option<String>,
-}
-
-impl ImportRequest {
-    fn describe(&self) -> String {
-        let dots = ".".repeat(self.level);
-        match &self.member {
-            Some(member) => format!("from {dots}{} import {member}", self.module),
-            None => format!("{dots}{}", self.module),
-        }
-    }
-}
+use std::collections::{BTreeMap, BTreeSet};
 
 enum Resolution {
     Module(Module),
     External(String),
     Ambiguous(Vec<String>),
     PackageScriptSibling(String),
+    AttributeOrSubmodule { package: Module, submodule: String },
     ScriptDirectoryConflict { script: String, root: String },
     InterpreterDependentBuiltin(String),
     Unresolved,
@@ -41,10 +27,12 @@ enum Resolution {
 struct Module {
     target: ModuleTarget,
     initializers: Vec<String>,
+    segments: usize,
 }
 
 impl Module {
     fn from_segments(mut targets: Vec<ModuleTarget>) -> Option<Self> {
+        let segments = targets.len();
         let target = targets.pop()?;
         let initializers = targets
             .into_iter()
@@ -56,7 +44,21 @@ impl Module {
         Some(Self {
             target,
             initializers,
+            segments,
         })
+    }
+
+    fn parent_package(&self, initializer: String) -> Self {
+        Self {
+            initializers: self
+                .initializers
+                .iter()
+                .filter(|path| **path != initializer)
+                .cloned()
+                .collect(),
+            target: ModuleTarget::File(initializer),
+            segments: self.segments.saturating_sub(1),
+        }
     }
 }
 
@@ -79,12 +81,22 @@ impl ModuleTarget {
             Self::File(path) | Self::Namespace(path) => path,
         }
     }
+
+    fn package_directory(&self) -> &str {
+        match self {
+            Self::File(path) if file_name(path).starts_with("__init__.") => {
+                parent_directory(parent_directory(path))
+            }
+            Self::File(path) | Self::Namespace(path) => parent_directory(path),
+        }
+    }
 }
 
 struct PythonIndex<'a> {
     tracked_paths: &'a BTreeSet<String>,
     package_directories: BTreeSet<String>,
     projects: Vec<PythonProject>,
+    exports: BTreeMap<String, PackageExports>,
 }
 
 pub fn analyze_python(
@@ -101,6 +113,7 @@ pub fn analyze_python(
         tracked_paths,
         projects: python_projects(files, &package_directories),
         package_directories,
+        exports: package_exports(files),
     };
     let mut result = AdapterResult::default();
     for file in files.iter().filter(|file| is_python_source(&file.path)) {
@@ -139,6 +152,18 @@ impl PythonIndex<'_> {
     ) {
         let module = match self.resolve(directory, request) {
             Resolution::Module(module) => module,
+            Resolution::AttributeOrSubmodule { package, submodule } => {
+                link_module(result, source, &package);
+                result.gap(
+                    source,
+                    format!(
+                        "Python import {} binds either an attribute of {} or submodule {submodule}, and that initializer is not statically analyzable",
+                        request.describe(),
+                        package.target.path()
+                    ),
+                );
+                return;
+            }
             Resolution::External(name) => {
                 result.node(AdapterNodeKind::External, &name, AdapterLanguage::Python);
                 result.edge(
@@ -198,22 +223,7 @@ impl PythonIndex<'_> {
                 return;
             }
         };
-        let initializers = module
-            .initializers
-            .iter()
-            .map(|path| (AdapterNodeKind::File, path.clone()));
-        for (kind, key) in initializers.chain([module.target.node()]) {
-            if kind == AdapterNodeKind::File && key == source {
-                continue;
-            }
-            result.node(kind, &key, AdapterLanguage::Python);
-            result.edge(
-                (AdapterNodeKind::File, source),
-                (kind, &key),
-                AdapterEdgeKind::Import,
-                AdapterEdgePrecision::Confirmed,
-            );
-        }
+        link_module(result, source, &module);
     }
 
     fn link_enclosing_initializers(
@@ -246,6 +256,37 @@ impl PythonIndex<'_> {
     }
 
     fn resolve(&self, directory: &str, request: &ImportRequest) -> Resolution {
+        let resolution = self.resolve_import(directory, request);
+        let (Resolution::Module(module), Some(member)) = (&resolution, &request.member) else {
+            return resolution;
+        };
+        let qualified = request
+            .module
+            .split('.')
+            .filter(|segment| !segment.is_empty());
+        if module.segments != qualified.count() + 1 {
+            return resolution;
+        }
+        let Some(initializer) = self.initializer(module.target.package_directory()) else {
+            return resolution;
+        };
+        let attribute = self
+            .exports
+            .get(&initializer)
+            .map(|exports| exports.attribute(member));
+        match attribute {
+            Some(PackageAttribute::Absent) => resolution,
+            Some(PackageAttribute::Defined) => {
+                Resolution::Module(module.parent_package(initializer))
+            }
+            Some(PackageAttribute::Dynamic) | None => Resolution::AttributeOrSubmodule {
+                package: module.parent_package(initializer),
+                submodule: module.target.path().to_owned(),
+            },
+        }
+    }
+
+    fn resolve_import(&self, directory: &str, request: &ImportRequest) -> Resolution {
         let qualified = request
             .member
             .as_ref()
@@ -370,7 +411,11 @@ impl PythonIndex<'_> {
                     .contains(base)
                     .then(|| ModuleTarget::Namespace(base.to_owned()))
             })?;
-            return Module::from_segments(vec![target]);
+            return Some(Module {
+                target,
+                initializers: Vec::new(),
+                segments: 0,
+            });
         }
         let targets = self.resolve_segments(&[base], dotted);
         (targets.len() == dotted.split('.').count())
@@ -423,6 +468,38 @@ impl PythonIndex<'_> {
     }
 }
 
+fn link_module(result: &mut AdapterResult, source: &str, module: &Module) {
+    let initializers = module
+        .initializers
+        .iter()
+        .map(|path| (AdapterNodeKind::File, path.clone()));
+    for (kind, key) in initializers.chain([module.target.node()]) {
+        if kind == AdapterNodeKind::File && key == source {
+            continue;
+        }
+        result.node(kind, &key, AdapterLanguage::Python);
+        result.edge(
+            (AdapterNodeKind::File, source),
+            (kind, &key),
+            AdapterEdgeKind::Import,
+            AdapterEdgePrecision::Confirmed,
+        );
+    }
+}
+
+fn package_exports(files: &[AdapterInputFile]) -> BTreeMap<String, PackageExports> {
+    files
+        .iter()
+        .filter(|file| matches!(file_name(&file.path), "__init__.py" | "__init__.pyi"))
+        .filter_map(|file| {
+            let content = file.content.as_deref()?;
+            let package = file_name(parent_directory(&file.path));
+            (content.len() <= MAX_SOURCE_BYTES)
+                .then(|| (file.path.clone(), PackageExports::scan(package, content)))
+        })
+        .collect()
+}
+
 fn dotted_join(module: &str, member: &str) -> String {
     if module.is_empty() {
         member.to_owned()
@@ -440,158 +517,4 @@ fn relative_base(directory: &str, level: usize) -> Option<&str> {
         base = parent_directory(base);
     }
     Some(base)
-}
-
-fn import_requests(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest, String>> {
-    let mut requests = statements(tokens)
-        .into_iter()
-        .flat_map(|statement| match statement.split_first() {
-            Some((Token::Name("import"), rest)) => parse_import(rest),
-            Some((Token::Name("from"), rest)) => parse_from(rest),
-            Some(_) | None => Vec::new(),
-        })
-        .map(Ok)
-        .collect::<Vec<_>>();
-    requests.extend(dynamic_imports(tokens));
-    requests
-}
-
-fn statements<'t, 'a>(tokens: &'t [Token<'a>]) -> Vec<&'t [Token<'a>]> {
-    let mut statements = Vec::new();
-    let mut depth = 0_usize;
-    let mut start = 0;
-    for (index, token) in tokens.iter().enumerate() {
-        if matches!(token, Token::Open(_)) {
-            depth += 1;
-        } else if *token == Token::Close {
-            depth = depth.saturating_sub(1);
-        } else if matches!(token, Token::Newline | Token::Semicolon)
-            || (depth == 0 && *token == Token::Colon)
-        {
-            statements.push(&tokens[start..index]);
-            start = index + 1;
-        }
-    }
-    statements.push(&tokens[start..]);
-    statements
-}
-
-fn dotted_name(tokens: &[Token<'_>]) -> (String, usize) {
-    let mut segments = Vec::new();
-    let mut index = 0;
-    while let Some(Token::Name(word)) = tokens.get(index) {
-        if *word == "import" {
-            break;
-        }
-        segments.push(*word);
-        index += 1;
-        if tokens.get(index) != Some(&Token::Dot) {
-            break;
-        }
-        index += 1;
-    }
-    (segments.join("."), index)
-}
-
-fn parse_import(rest: &[Token<'_>]) -> Vec<ImportRequest> {
-    rest.split(|token| *token == Token::Comma)
-        .map(|part| dotted_name(part).0)
-        .filter(|module| !module.is_empty())
-        .map(|module| ImportRequest {
-            level: 0,
-            module,
-            member: None,
-        })
-        .collect()
-}
-
-fn parse_from(rest: &[Token<'_>]) -> Vec<ImportRequest> {
-    let level = rest
-        .iter()
-        .take_while(|token| **token == Token::Dot)
-        .count();
-    let (module, used) = dotted_name(&rest[level..]);
-    let Some((Token::Name("import"), names)) = rest[level + used..].split_first() else {
-        return Vec::new();
-    };
-    if level == 0 && module.is_empty() {
-        return Vec::new();
-    }
-    if names.contains(&Token::Star) {
-        return vec![ImportRequest {
-            level,
-            module,
-            member: None,
-        }];
-    }
-    names
-        .split(|token| *token == Token::Comma)
-        .filter_map(|part| {
-            part.iter().find_map(|token| match token {
-                Token::Name(name) => Some(*name),
-                Token::Str { .. }
-                | Token::Dot
-                | Token::Comma
-                | Token::Colon
-                | Token::Semicolon
-                | Token::Star
-                | Token::Open(_)
-                | Token::Close
-                | Token::Newline
-                | Token::Other => None,
-            })
-        })
-        .map(|member| ImportRequest {
-            level,
-            module: module.clone(),
-            member: Some(member.to_owned()),
-        })
-        .collect()
-}
-
-fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest, String>> {
-    let mut requests = Vec::new();
-    for (index, window) in tokens.windows(2).enumerate() {
-        let [Token::Name(callee), Token::Open(b'(')] = window else {
-            continue;
-        };
-        let defined = index
-            .checked_sub(1)
-            .is_some_and(|previous| tokens[previous] == Token::Name("def"));
-        if defined || !matches!(*callee, "import_module" | "__import__") {
-            continue;
-        }
-        let literal = match (tokens.get(index + 2), tokens.get(index + 3)) {
-            (
-                Some(Token::Str {
-                    value,
-                    formatted: false,
-                }),
-                Some(Token::Comma | Token::Close),
-            ) => Some(*value),
-            _ => None,
-        };
-        requests.push(match literal {
-            Some(module) if is_absolute_module(module) => Ok(ImportRequest {
-                level: 0,
-                module: module.to_owned(),
-                member: None,
-            }),
-            Some(module) => Err(format!("unsupported dynamic import literal: {module}")),
-            None => Err(format!(
-                "dynamic import with a non-literal module: {callee}"
-            )),
-        });
-    }
-    requests
-}
-
-fn is_absolute_module(module: &str) -> bool {
-    !module.is_empty()
-        && module.split('.').all(|segment| {
-            !segment.is_empty()
-                && segment
-                    .chars()
-                    .all(|character| character.is_alphanumeric() || character == '_')
-        })
 }

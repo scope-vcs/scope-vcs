@@ -6,6 +6,8 @@ mod path_refs;
 mod paths;
 mod python;
 mod python_builtins;
+mod python_exports;
+mod python_imports;
 mod python_lexer;
 mod python_roots;
 mod types;
@@ -16,6 +18,8 @@ mod go_constraint_tests;
 mod go_workspace_tests;
 #[cfg(test)]
 mod python_builtin_tests;
+#[cfg(test)]
+mod python_export_tests;
 #[cfg(test)]
 mod tests;
 

@@ -1,6 +1,6 @@
 use crate::{
     go_embed::link_go_embeds,
-    go_replace::{GoReplacement, GoReplacementUse, grouped, replacement},
+    go_replace::{GoReplaceTarget, GoReplacement, GoReplacementUse, grouped, replacement},
     go_source::{go_build_ignored, go_imports, go_package_name},
     paths::{depth, extension, file_name, is_within, join, parent_directory},
     types::{
@@ -41,7 +41,7 @@ enum GoTarget {
     },
     ConflictingReplacements {
         module: String,
-        directories: Vec<String>,
+        targets: Vec<String>,
     },
 }
 
@@ -215,15 +215,12 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
                     );
                     continue;
                 }
-                GoTarget::ConflictingReplacements {
-                    module,
-                    directories,
-                } => {
+                GoTarget::ConflictingReplacements { module, targets } => {
                     result.gap(
                         &file.path,
                         format!(
                             "conflicting Go replace directives for {module} in workspace modules: {}; add a go.work replace to choose one",
-                            directories.join(", ")
+                            targets.join(", ")
                         ),
                     );
                     continue;
@@ -363,9 +360,13 @@ impl GoIndex {
     fn replaced(&self, replacement: GoReplacementUse) -> GoTarget {
         match replacement {
             GoReplacementUse::Applies {
-                directory,
+                target: GoReplaceTarget::Local(directory),
                 relative,
             } => self.package(directory, relative),
+            GoReplacementUse::Applies {
+                target: GoReplaceTarget::Remote(_),
+                ..
+            } => GoTarget::External,
             GoReplacementUse::VersionUnknown {
                 module,
                 version,
@@ -375,14 +376,15 @@ impl GoIndex {
                 version: version.to_owned(),
                 reason,
             },
-            GoReplacementUse::Conflict {
-                module,
-                directories,
-            } => GoTarget::ConflictingReplacements {
+            GoReplacementUse::Conflict { module, targets } => GoTarget::ConflictingReplacements {
                 module: module.to_owned(),
-                directories: directories
+                targets: targets
                     .into_iter()
-                    .map(|directory| module_directory_label(directory).to_owned())
+                    .map(|target| match target {
+                        GoReplaceTarget::Local(directory) => module_directory_label(directory),
+                        GoReplaceTarget::Remote(module) => module,
+                    })
+                    .map(ToOwned::to_owned)
                     .collect(),
             },
         }
@@ -533,15 +535,20 @@ fn parse_replace(directory: &str, specification: &str) -> Option<GoReplacement> 
     let mut old = old.split_whitespace().map(unquote);
     let module = old.next()?;
     let version = old.next().map(ToOwned::to_owned);
-    let new = unquote(new.split_whitespace().next()?);
-    let local = new == "." || new == ".." || new.starts_with("./") || new.starts_with("../");
-    if !local {
-        return None;
-    }
+    let mut new = new.split_whitespace().map(unquote);
+    let path = new.next()?;
+    let local = path == "." || path == ".." || path.starts_with("./") || path.starts_with("../");
+    let target = if local {
+        GoReplaceTarget::Local(join(directory, path)?)
+    } else {
+        GoReplaceTarget::Remote(new.fold(path.to_owned(), |label, version| {
+            format!("{label} {version}")
+        }))
+    };
     Some(GoReplacement {
         module: module.to_owned(),
         version,
-        directory: join(directory, new)?,
+        target,
     })
 }
 

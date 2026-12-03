@@ -1,0 +1,171 @@
+use crate::{tests::*, *};
+use std::collections::BTreeSet;
+
+const ENTRY: &str = "main.py";
+const INIT: &str = "pkg/__init__.py";
+const HELPER: &str = "pkg/helper.py";
+
+fn analyze(initializer: &str, entry: &str) -> AdapterResult {
+    let (files, tracked) = snapshot(&[
+        (INIT, initializer),
+        (HELPER, "import secret\n"),
+        ("secret.py", ""),
+        ("pkg/other.py", "def helper():\n    return 1\n"),
+        (ENTRY, entry),
+    ]);
+    analyze_python(&files, &tracked)
+}
+
+fn imports_from(result: &AdapterResult, source: &str) -> BTreeSet<AdapterEdge> {
+    result
+        .edges
+        .iter()
+        .filter(|edge| edge.source_key == source)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn python_from_imports_of_attributes_the_package_defines_skip_the_same_named_submodule() {
+    let initializers = [
+        "def helper():\n    return 1\n",
+        "async def helper():\n    return 1\n",
+        "class helper:\n    pass\n",
+        "helper = 1\n",
+        "helper: int = 1\n",
+        "first, helper = 1, 2\n",
+        "import json as helper\n",
+        "from json import loads as helper\n",
+        "from .other import helper\n",
+    ];
+    for initializer in initializers {
+        let result = analyze(initializer, "from pkg import helper\n");
+
+        assert_eq!(
+            imports_from(&result, ENTRY),
+            BTreeSet::from([import(ENTRY, file(INIT))]),
+            "{initializer}"
+        );
+        assert!(result.gaps.is_empty(), "{initializer}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_from_imports_load_the_submodule_when_the_package_does_not_define_the_name() {
+    let initializers = [
+        "",
+        "def other():\n    helper = 1\n",
+        "if True:\n    helper = 1\n",
+        "helper: int\n",
+        "from . import helper\n",
+        "from .helper import helper\n",
+        "from pkg import helper\n",
+        "import pkg.helper as helper\n",
+    ];
+    for initializer in initializers {
+        let result = analyze(initializer, "from pkg import helper\n");
+
+        assert_eq!(
+            imports_from(&result, ENTRY),
+            BTreeSet::from([import(ENTRY, file(INIT)), import(ENTRY, file(HELPER))]),
+            "{initializer}"
+        );
+        assert!(result.gaps.is_empty(), "{initializer}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_from_imports_through_dynamic_package_exports_are_uncertain() {
+    for initializer in [
+        "from .other import *\n",
+        "def __getattr__(name):\n    return name\n",
+    ] {
+        let result = analyze(initializer, "from pkg import helper\n");
+
+        assert_eq!(
+            imports_from(&result, ENTRY),
+            BTreeSet::from([import(ENTRY, file(INIT))]),
+            "{initializer}"
+        );
+        assert_eq!(
+            result.gaps,
+            BTreeSet::from([gap(
+                ENTRY,
+                "Python import from pkg import helper binds either an attribute of pkg/__init__.py or submodule pkg/helper.py, and that initializer is not statically analyzable",
+            )]),
+            "{initializer}"
+        );
+    }
+}
+
+#[test]
+fn python_from_imports_through_unmaterialized_package_initializers_are_uncertain() {
+    let (mut files, tracked) = snapshot(&[(HELPER, ""), (ENTRY, "from pkg import helper\n")]);
+    files.push(unmaterialized(INIT));
+    let tracked = tracked
+        .into_iter()
+        .chain([INIT.to_owned()])
+        .collect::<BTreeSet<_>>();
+
+    let result = analyze_python(&files, &tracked);
+
+    assert_eq!(
+        imports_from(&result, ENTRY),
+        BTreeSet::from([import(ENTRY, file(INIT))])
+    );
+    assert!(
+        result
+            .gaps
+            .iter()
+            .any(|gap| gap.path == ENTRY && gap.reason.contains("submodule pkg/helper.py")),
+        "{:?}",
+        result.gaps
+    );
+}
+
+#[test]
+fn python_relative_from_imports_respect_attributes_the_package_defines() {
+    let source = "pkg/user.py";
+    let (files, tracked) = snapshot(&[
+        (INIT, "def helper():\n    return 1\n"),
+        (HELPER, ""),
+        (source, "from . import helper\n"),
+        (ENTRY, "from .pkg import helper\n"),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    assert_eq!(
+        imports_from(&result, source),
+        BTreeSet::from([import(source, file(INIT))])
+    );
+    assert!(result.gaps.iter().all(|gap| gap.path != source));
+}
+
+#[test]
+fn python_dotted_imports_always_load_the_submodule() {
+    let result = analyze("def helper():\n    return 1\n", "import pkg.helper\n");
+
+    assert_eq!(
+        imports_from(&result, ENTRY),
+        BTreeSet::from([import(ENTRY, file(INIT)), import(ENTRY, file(HELPER))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn python_indented_imports_still_resolve() {
+    let result = analyze(
+        "",
+        "try:\n    import secret\nexcept ImportError:\n\tfrom pkg import helper\n",
+    );
+
+    assert_eq!(
+        imports_from(&result, ENTRY),
+        BTreeSet::from([
+            import(ENTRY, file("secret.py")),
+            import(ENTRY, file(INIT)),
+            import(ENTRY, file(HELPER)),
+        ])
+    );
+}

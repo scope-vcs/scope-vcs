@@ -10,7 +10,27 @@ pub(crate) enum Token<'a> {
     Open(u8),
     Close,
     Newline,
+    Indent,
     Other,
+}
+
+impl<'a> Token<'a> {
+    pub(crate) fn name(self) -> Option<&'a str> {
+        match self {
+            Self::Name(name) => Some(name),
+            Self::Str { .. }
+            | Self::Dot
+            | Self::Comma
+            | Self::Colon
+            | Self::Semicolon
+            | Self::Star
+            | Self::Open(_)
+            | Self::Close
+            | Self::Newline
+            | Self::Indent
+            | Self::Other => None,
+        }
+    }
 }
 
 const STRING_PREFIXES: &[&str] = &["b", "br", "f", "fr", "r", "rb", "rf", "rt", "t", "tr", "u"];
@@ -22,7 +42,18 @@ pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
     let mut index = 0;
     while let Some(&byte) = bytes.get(index) {
         match byte {
-            b' ' | b'\t' | b'\r' | b'\x0c' => index += 1,
+            b' ' | b'\t' | b'\r' | b'\x0c' => {
+                let line_start = tokens.last().is_none_or(|last| *last == Token::Newline);
+                let indentation = matches!(byte, b' ' | b'\t');
+                if indentation
+                    && depth == 0
+                    && line_start
+                    && (index == 0 || bytes[index - 1] == b'\n')
+                {
+                    tokens.push(Token::Indent);
+                }
+                index += 1;
+            }
             b'#' => index = line_end(bytes, index),
             b'\\' => index += continuation_length(bytes, index),
             b'\n' => {

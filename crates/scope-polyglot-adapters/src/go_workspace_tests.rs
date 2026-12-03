@@ -181,3 +181,80 @@ fn go_sibling_workspaces_disagreeing_on_a_member_import_are_ambiguous() {
         )])
     );
 }
+
+#[test]
+fn go_work_remote_replacements_override_module_local_replacements() {
+    let entry = "a/main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.work",
+            "use ./a\n\nreplace example.com/dep => example.com/upstream v1.0.0\n",
+        ),
+        (
+            "a/go.mod",
+            "module example.com/a\n\nreplace example.com/dep => ../fork\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("fork/go.mod", "module example.com/fork\n"),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, external("example.com/dep"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_module_remote_replacements_shadow_repository_modules_with_the_replaced_path() {
+    let entry = "a/main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "a/go.mod",
+            "module example.com/a\n\nreplace example.com/dep => example.com/upstream v1.0.0\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("dep/go.mod", "module example.com/dep\n"),
+        ("dep/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, external("example.com/dep"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_workspace_modules_disagreeing_on_local_and_remote_replacements_conflict() {
+    let entry = "a/main.go";
+    let (files, tracked) = snapshot(&[
+        ("go.work", "use (\n\t./a\n\t./b\n)\n"),
+        (
+            "a/go.mod",
+            "module example.com/a\nreplace example.com/dep => ../fork\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        (
+            "b/go.mod",
+            "module example.com/b\nreplace example.com/dep => example.com/upstream v1.0.0\n",
+        ),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert!(go_imports_of(&result).is_empty());
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            entry,
+            "conflicting Go replace directives for example.com/dep in workspace modules: fork, example.com/upstream v1.0.0; add a go.work replace to choose one",
+        )])
+    );
+}
