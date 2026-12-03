@@ -538,7 +538,10 @@ fn view_closure_matrix_agrees_with_the_dependency_report_for_confirmed_file_edge
         ]
     );
     assert_eq!(matrix.analyzed_file_count, report.analyzed_file_count);
-    assert_eq!(matrix.unsupported_file_count, report.unsupported_files.len());
+    assert_eq!(
+        matrix.unsupported_file_count,
+        report.unsupported_files.len()
+    );
     assert_eq!(
         matrix.languages,
         vec!["javascript".to_string(), "typescript".to_string()]
