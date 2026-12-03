@@ -237,7 +237,7 @@ export function TabOverflowMenu<T extends { id: string }>({
       <button
         aria-expanded={open}
         aria-label={ariaLabel}
-        className="rounded border border-border px-2 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        className="flex h-7 items-center rounded-md border border-border bg-card/70 px-2 text-xs font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
         onClick={() => setOpen(!open)}
         onKeyDown={closeOnEscape}
         ref={triggerRef}
@@ -246,11 +246,11 @@ export function TabOverflowMenu<T extends { id: string }>({
         +{tabs.length}
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-20 mt-1 min-w-[200px] max-w-[320px] border border-border bg-popover py-1 shadow-[var(--shadow-pop)]">
+        <div className="absolute right-0 top-full z-20 mt-1 min-w-[200px] max-w-[320px] rounded-md border border-border bg-popover p-1 shadow-[var(--shadow-pop)]">
           {tabs.map((tab) => (
             <button
               className={cn(
-                'flex w-full items-center px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
+                'flex w-full items-center rounded-sm px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
                 itemClassName,
               )}
               key={tab.id}

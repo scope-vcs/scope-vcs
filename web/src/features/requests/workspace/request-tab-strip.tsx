@@ -159,21 +159,24 @@ export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: 
                 title={tab.title ? `${tab.handle} · ${tab.title}` : tab.handle}
                 type="button"
               >
-                <RequestStateMark className="size-3.5" mark={tab.stateMark} />
+                <RequestStateMark className="request-tab-mark size-3.5" mark={tab.stateMark} />
                 <span className="request-tab-label">{label}</span>
                 {changes && <span className="request-tab-view">Changes</span>}
+              </button>
+              <span className="request-tab-tail">
                 {tab.arrivedFromExternal && <span aria-hidden="true" className="request-tab-arrival" />}
-              </button>
-              <button
-                aria-label={`Close ${label}`}
-                className="request-tab-close"
-                onClick={() => close(tab.id)}
-                tabIndex={-1}
-                title={`Close ${label}`}
-                type="button"
-              >
-                <X aria-hidden="true" />
-              </button>
+                <button
+                  aria-label={`Close ${label}`}
+                  className="request-tab-close"
+                  onClick={() => close(tab.id)}
+                  tabIndex={-1}
+                  title={`Close ${label}`}
+                  type="button"
+                >
+                  <X aria-hidden="true" />
+                </button>
+              </span>
+              {active && <span aria-hidden="true" className="request-tab-indicator" />}
             </div>
           )
         })}
