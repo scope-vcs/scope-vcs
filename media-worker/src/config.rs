@@ -1,6 +1,7 @@
 use scope_domain::requests::attachments::RequestAttachmentLimits;
-use scope_storage::config::required_env;
-use std::{path::PathBuf, time::Duration};
+use scope_postgres::db::MetadataPoolConfig;
+use scope_service_runtime::env;
+use std::{num::NonZeroU16, path::PathBuf, time::Duration};
 
 pub(crate) const DEFAULT_HEALTH_PORT: u16 = 8080;
 
@@ -59,30 +60,66 @@ impl CodecPrograms {
     }
 }
 
-#[derive(Clone, Debug)]
+const PHOTO_CONCURRENCY: &str = "SCOPE_MEDIA_PHOTO_CONCURRENCY";
+const GENERAL_CONCURRENCY: &str = "SCOPE_MEDIA_GENERAL_CONCURRENCY";
+const PROCESS_THREADS: &str = "SCOPE_MEDIA_PROCESS_THREADS";
+const MAX_STORAGE_OPERATIONS: &str = "SCOPE_MEDIA_MAX_STORAGE_OPERATIONS";
+
+#[derive(Clone)]
 pub(crate) struct WorkerSettings {
-    pub database_url: String,
+    pub metadata_pool: MetadataPoolConfig,
     pub health_port: u16,
     pub scratch_root: PathBuf,
     pub poll_interval: Duration,
     pub lease_duration: Duration,
+    pub concurrency: WorkerConcurrency,
     pub codec_programs: CodecPrograms,
     pub codec_limits: CodecLimits,
 }
 
 impl WorkerSettings {
     pub(crate) fn from_env() -> anyhow::Result<Self> {
-        let database_url = required_env("DATABASE_URL")?;
-        let scratch_root = env_path("SCOPE_MEDIA_SCRATCH_DIR", "/tmp/scope-media-worker");
-        let health_port = env_parse("PORT", DEFAULT_HEALTH_PORT)?;
+        let concurrency = WorkerConcurrency::from_env(env::var)?;
         Ok(Self {
-            database_url,
-            health_port,
-            scratch_root,
+            metadata_pool: env::metadata_pool_config(env::var)?,
+            health_port: env::parse(env::var, "PORT")?.unwrap_or(DEFAULT_HEALTH_PORT),
+            scratch_root: env_path("SCOPE_MEDIA_SCRATCH_DIR", "/tmp/scope-media-worker"),
             poll_interval: Duration::from_secs(1),
             lease_duration: Duration::from_secs(120),
+            concurrency,
             codec_programs: CodecPrograms::from_env(),
-            codec_limits: CodecLimits::default(),
+            codec_limits: CodecLimits {
+                process_threads: concurrency.process_threads,
+                ..CodecLimits::default()
+            },
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WorkerConcurrency {
+    pub photo_lanes: usize,
+    pub general_lanes: usize,
+    pub process_threads: u16,
+    pub storage_operations: usize,
+}
+
+impl WorkerConcurrency {
+    fn from_env(env: impl Fn(&str) -> anyhow::Result<Option<String>>) -> anyhow::Result<Self> {
+        let photo_lanes = env::positive_usize(&env, PHOTO_CONCURRENCY, 2)?;
+        let general_lanes = env::positive_usize(&env, GENERAL_CONCURRENCY, 2)?;
+        Ok(Self {
+            photo_lanes,
+            general_lanes,
+            process_threads: env::parse(&env, PROCESS_THREADS)?.map_or(2, NonZeroU16::get),
+            storage_operations: env::positive_usize(
+                &env,
+                MAX_STORAGE_OPERATIONS,
+                photo_lanes
+                    .saturating_add(general_lanes)
+                    .saturating_mul(2)
+                    .max(4),
+            )?,
         })
     }
 }
@@ -95,15 +132,72 @@ fn env_path(name: &str, default: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(default))
 }
 
-fn env_parse<T>(name: &str, default: T) -> anyhow::Result<T>
-where
-    T: std::str::FromStr,
-    T::Err: std::fmt::Display,
-{
-    match std::env::var(name) {
-        Ok(value) => value
-            .parse()
-            .map_err(|error| anyhow::anyhow!("invalid {name}: {error}")),
-        Err(_) => Ok(default),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrency_defaults_to_two_lanes_each_with_storage_for_both() {
+        assert_eq!(
+            WorkerConcurrency::from_env(env::fixed(&[])).unwrap(),
+            WorkerConcurrency {
+                photo_lanes: 2,
+                general_lanes: 2,
+                process_threads: 2,
+                storage_operations: 8,
+            }
+        );
+    }
+
+    #[test]
+    fn storage_operations_follow_custom_lanes_unless_set() {
+        let scaled = WorkerConcurrency::from_env(env::fixed(&[
+            (PHOTO_CONCURRENCY, " 6 "),
+            (GENERAL_CONCURRENCY, "3"),
+            (PROCESS_THREADS, "4\n"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            scaled,
+            WorkerConcurrency {
+                photo_lanes: 6,
+                general_lanes: 3,
+                process_threads: 4,
+                storage_operations: 18,
+            }
+        );
+
+        let minimal = WorkerConcurrency::from_env(env::fixed(&[
+            (PHOTO_CONCURRENCY, "1"),
+            (GENERAL_CONCURRENCY, "1"),
+        ]))
+        .unwrap();
+        assert_eq!(minimal.storage_operations, 4);
+
+        let pinned = WorkerConcurrency::from_env(env::fixed(&[
+            (PHOTO_CONCURRENCY, "6"),
+            (MAX_STORAGE_OPERATIONS, " 5 "),
+        ]))
+        .unwrap();
+        assert_eq!(pinned.storage_operations, 5);
+    }
+
+    #[test]
+    fn concurrency_rejects_zero_and_invalid_values() {
+        for name in [
+            PHOTO_CONCURRENCY,
+            GENERAL_CONCURRENCY,
+            PROCESS_THREADS,
+            MAX_STORAGE_OPERATIONS,
+        ] {
+            for invalid in ["0", "-1", "two"] {
+                let error =
+                    WorkerConcurrency::from_env(env::fixed(&[(name, invalid)])).unwrap_err();
+                assert!(error.to_string().contains(name), "{error}");
+            }
+        }
+        let error =
+            WorkerConcurrency::from_env(env::fixed(&[(PROCESS_THREADS, "65536")])).unwrap_err();
+        assert!(error.to_string().contains(PROCESS_THREADS), "{error}");
     }
 }

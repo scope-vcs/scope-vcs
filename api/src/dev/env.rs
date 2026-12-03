@@ -1,11 +1,12 @@
 use crate::config::{
-    CLERK_AUTHORIZED_PARTIES_ENV, CLERK_ISSUER_ENV, DATABASE_URL_ENV, SCOPE_API_PUBLIC_URL_ENV,
-    SCOPE_APP_ORIGIN_ENV, non_empty_env,
+    CLERK_AUTHORIZED_PARTIES_ENV, CLERK_ISSUER_ENV, SCOPE_API_PUBLIC_URL_ENV, SCOPE_APP_ORIGIN_ENV,
+    non_empty_env,
 };
 use crate::env_guard::{require_exact, required};
 use crate::seed_user::DevSeedUser;
 use scope_domain::account::handles::{normalize_email, normalize_handle};
 use scope_postgres::local_dev_database::LocalDevDatabase;
+use scope_service_runtime::env::DATABASE_URL;
 
 pub(super) const SCOPE_ENV_ENV: &str = "SCOPE_ENV";
 pub(super) const LOCAL_SCOPE_ENV: &str = "local";
@@ -45,7 +46,7 @@ impl DevEnvSnapshot {
     fn from_env() -> Self {
         Self {
             scope_env: non_empty_env(SCOPE_ENV_ENV),
-            database_url: non_empty_env(DATABASE_URL_ENV),
+            database_url: non_empty_env(DATABASE_URL),
             app_origin: non_empty_env(SCOPE_APP_ORIGIN_ENV),
             api_public_url: non_empty_env(SCOPE_API_PUBLIC_URL_ENV),
             clerk_issuer: non_empty_env(CLERK_ISSUER_ENV),
@@ -71,7 +72,7 @@ fn validate_snapshot(snapshot: &DevEnvSnapshot) -> anyhow::Result<LocalDevSettin
         anyhow::bail!("{SCOPE_ENV_ENV}=local cannot run with Railway environment variables");
     }
 
-    let database_url = required(DATABASE_URL_ENV, &snapshot.database_url)?;
+    let database_url = required(DATABASE_URL, &snapshot.database_url)?;
     let database = LocalDevDatabase::parse(database_url)?;
 
     let clerk_issuer = required(CLERK_ISSUER_ENV, &snapshot.clerk_issuer)?;
@@ -161,7 +162,7 @@ mod tests {
             (
                 (|snapshot: &mut DevEnvSnapshot| snapshot.database_url = None)
                     as fn(&mut DevEnvSnapshot),
-                DATABASE_URL_ENV,
+                DATABASE_URL,
             ),
             (
                 |snapshot| snapshot.railway_environment_name = Some("production".to_string()),

@@ -19,6 +19,7 @@ use scope_domain::requests::attachments::{
 use scope_postgres::db::MetadataStore;
 use scratch::ScratchSpace;
 use std::{path::Path, time::Duration};
+use tokio::task::JoinSet;
 
 fn main() -> anyhow::Result<()> {
     let telemetry = scope_service_runtime::init_telemetry(
@@ -64,7 +65,7 @@ async fn run_service() -> anyhow::Result<()> {
     tracing::info!(capabilities = %serde_json::to_string(&capabilities)?, "media codecs ready");
 
     let storage = scope_media_storage::MediaStorageSettings::from_env()?
-        .connect(4)
+        .connect(settings.concurrency.storage_operations)
         .context("configuring encrypted media storage")?;
     let health = WorkerHealth::new(settings.poll_interval);
     health.mark_codecs_ready();
@@ -73,31 +74,31 @@ async fn run_service() -> anyhow::Result<()> {
         return Ok(());
     };
 
-    let processing_task = |lane| {
-        tokio::spawn(jobs::run_processing_loop(
-            lane,
-            metadata.clone(),
-            storage.clone(),
-            pipeline.clone(),
-            scratch.clone(),
-            settings.clone(),
-            health.clone(),
-        ))
-    };
-    let mut photo_task = processing_task(ProcessingLane::Photo);
-    let mut general_task = processing_task(ProcessingLane::General);
-    let mut cleanup_task = tokio::spawn(cleanup::run(metadata, storage, settings, health));
+    let mut worker_loops = JoinSet::new();
+    for (lane, workers) in [
+        (ProcessingLane::Photo, settings.concurrency.photo_lanes),
+        (ProcessingLane::General, settings.concurrency.general_lanes),
+    ] {
+        for _ in 0..workers {
+            worker_loops.spawn(jobs::run_processing_loop(
+                lane,
+                metadata.clone(),
+                storage.clone(),
+                pipeline.clone(),
+                scratch.clone(),
+                settings.clone(),
+                health.clone(),
+            ));
+        }
+    }
+    worker_loops.spawn(cleanup::run(metadata, storage, settings, health));
 
     let result = tokio::select! {
         result = &mut health_task => flatten_task("health server", result),
-        result = &mut photo_task => flatten_task("photo processing loop", result),
-        result = &mut general_task => flatten_task("processing loop", result),
-        result = &mut cleanup_task => flatten_task("cleanup loop", result),
+        Some(result) = worker_loops.join_next() => flatten_task("media worker loop", result),
     };
     health_task.abort();
-    photo_task.abort();
-    general_task.abort();
-    cleanup_task.abort();
+    worker_loops.shutdown().await;
     result
 }
 
@@ -107,7 +108,7 @@ async fn connect_metadata(
     health_task: &mut tokio::task::JoinHandle<anyhow::Result<()>>,
 ) -> anyhow::Result<Option<MetadataStore>> {
     loop {
-        let connection = MetadataStore::connect(settings.database_url.clone());
+        let connection = MetadataStore::connect_with_config(settings.metadata_pool.clone());
         tokio::pin!(connection);
         let attempt = tokio::select! {
             result = &mut connection => result,

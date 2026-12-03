@@ -14,7 +14,7 @@ use axum::{
         HeaderValue, Method,
         header::{
             ACCEPT_RANGES, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
-            CONTENT_TYPE, ETAG, RANGE,
+            CONTENT_TYPE, ETAG, IF_NONE_MATCH, RANGE,
         },
     },
     middleware::{self, Next},
@@ -42,14 +42,16 @@ pub struct AppState {
 
 impl AppState {
     pub async fn from_settings(settings: Settings) -> anyhow::Result<Self> {
-        let metadata = MetadataStore::connect(settings.database_url).await?;
-        let storage = settings.storage.connect(settings.max_storage_operations)?;
+        let metadata = MetadataStore::connect_with_config(settings.metadata_pool).await?;
+        let storage = settings
+            .storage
+            .connect(settings.concurrency.storage_operations)?;
         Ok(Self {
             metadata,
             storage,
             verifier: Arc::new(GrantVerifier::new(&settings.grant_public_key_pem)?),
-            upload_slots: Arc::new(Semaphore::new(settings.max_concurrent_uploads)),
-            read_slots: Arc::new(Semaphore::new(settings.max_concurrent_reads)),
+            upload_slots: Arc::new(Semaphore::new(settings.concurrency.uploads)),
+            read_slots: Arc::new(Semaphore::new(settings.concurrency.reads)),
         })
     }
 }
@@ -74,7 +76,7 @@ pub fn router(state: AppState, allowed_origin: &str) -> anyhow::Result<Router> {
         CorsLayer::new()
             .allow_origin(origin)
             .allow_methods([Method::GET, Method::HEAD, Method::PUT])
-            .allow_headers([AUTHORIZATION, CONTENT_TYPE, RANGE])
+            .allow_headers([AUTHORIZATION, CONTENT_TYPE, IF_NONE_MATCH, RANGE])
             .max_age(Duration::from_secs(2 * 60 * 60))
             .expose_headers([
                 ACCEPT_RANGES,

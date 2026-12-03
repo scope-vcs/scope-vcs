@@ -1,22 +1,19 @@
 use scope_media_storage::MediaStorageSettings;
-use scope_service_runtime::http::ServiceEndpoint;
+use scope_postgres::db::MetadataPoolConfig;
+use scope_service_runtime::{env, http::ServiceEndpoint};
 use scope_storage::config::required_env as required;
 
-const DATABASE_URL: &str = "DATABASE_URL";
 const MEDIA_GRANT_PUBLIC_KEY: &str = "SCOPE_MEDIA_GRANT_PUBLIC_KEY";
 const MEDIA_ALLOWED_ORIGIN: &str = "SCOPE_MEDIA_ALLOWED_ORIGIN";
-
-const DEFAULT_STORAGE_OPERATIONS: usize = 16;
-const DEFAULT_CONCURRENT_UPLOADS: usize = 8;
-const DEFAULT_CONCURRENT_READS: usize = 16;
+const MAX_STORAGE_OPERATIONS: &str = "SCOPE_MEDIA_MAX_STORAGE_OPERATIONS";
+const MAX_CONCURRENT_UPLOADS: &str = "SCOPE_MEDIA_MAX_CONCURRENT_UPLOADS";
+const MAX_CONCURRENT_READS: &str = "SCOPE_MEDIA_MAX_CONCURRENT_READS";
 
 pub struct Settings {
-    pub(crate) database_url: String,
+    pub(crate) metadata_pool: MetadataPoolConfig,
     pub(crate) storage: MediaStorageSettings,
     pub(crate) grant_public_key_pem: String,
-    pub(crate) max_storage_operations: usize,
-    pub(crate) max_concurrent_uploads: usize,
-    pub(crate) max_concurrent_reads: usize,
+    pub(crate) concurrency: Concurrency,
     pub(crate) allowed_origin: String,
 }
 
@@ -25,18 +22,33 @@ impl Settings {
         let storage = MediaStorageSettings::from_env()?;
         let allowed_origin = validate_origin(required(MEDIA_ALLOWED_ORIGIN)?)?;
         Ok(Self {
-            database_url: required(DATABASE_URL)?,
+            metadata_pool: env::metadata_pool_config(env::var)?,
             storage,
             grant_public_key_pem: required(MEDIA_GRANT_PUBLIC_KEY)?,
-            max_storage_operations: DEFAULT_STORAGE_OPERATIONS,
-            max_concurrent_uploads: DEFAULT_CONCURRENT_UPLOADS,
-            max_concurrent_reads: DEFAULT_CONCURRENT_READS,
+            concurrency: Concurrency::from_env(env::var)?,
             allowed_origin,
         })
     }
 
     pub fn allowed_origin(&self) -> &str {
         &self.allowed_origin
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Concurrency {
+    pub(crate) storage_operations: usize,
+    pub(crate) uploads: usize,
+    pub(crate) reads: usize,
+}
+
+impl Concurrency {
+    fn from_env(env: impl Fn(&str) -> anyhow::Result<Option<String>>) -> anyhow::Result<Self> {
+        Ok(Self {
+            storage_operations: env::positive_usize(&env, MAX_STORAGE_OPERATIONS, 32)?,
+            uploads: env::positive_usize(&env, MAX_CONCURRENT_UPLOADS, 16)?,
+            reads: env::positive_usize(&env, MAX_CONCURRENT_READS, 64)?,
+        })
     }
 }
 
@@ -62,6 +74,41 @@ fn validate_origin(origin: String) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrency_defaults_scale_and_rejects_non_positive_values() {
+        assert_eq!(
+            Concurrency::from_env(env::fixed(&[])).unwrap(),
+            Concurrency {
+                storage_operations: 32,
+                uploads: 16,
+                reads: 64,
+            }
+        );
+        assert_eq!(
+            Concurrency::from_env(env::fixed(&[
+                (MAX_STORAGE_OPERATIONS, " 128 "),
+                (MAX_CONCURRENT_UPLOADS, "40"),
+                (MAX_CONCURRENT_READS, "256\n"),
+            ]))
+            .unwrap(),
+            Concurrency {
+                storage_operations: 128,
+                uploads: 40,
+                reads: 256,
+            }
+        );
+        for name in [
+            MAX_STORAGE_OPERATIONS,
+            MAX_CONCURRENT_UPLOADS,
+            MAX_CONCURRENT_READS,
+        ] {
+            for invalid in ["0", "-4", "lots"] {
+                let error = Concurrency::from_env(env::fixed(&[(name, invalid)])).unwrap_err();
+                assert!(error.to_string().contains(name), "{error}");
+            }
+        }
+    }
 
     #[test]
     fn browser_origin_has_no_trailing_slash_or_insecure_remote_scheme() {
