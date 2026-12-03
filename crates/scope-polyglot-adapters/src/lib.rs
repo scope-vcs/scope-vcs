@@ -15,9 +15,13 @@ mod types;
 #[cfg(test)]
 mod go_constraint_tests;
 #[cfg(test)]
+mod go_vendor_tests;
+#[cfg(test)]
 mod go_workspace_tests;
 #[cfg(test)]
 mod python_builtin_tests;
+#[cfg(test)]
+mod python_dynamic_import_tests;
 #[cfg(test)]
 mod python_export_tests;
 #[cfg(test)]

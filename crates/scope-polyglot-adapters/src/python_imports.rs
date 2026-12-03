@@ -1,4 +1,5 @@
 use crate::python_lexer::Token;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImportRequest {
@@ -17,22 +18,123 @@ impl ImportRequest {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loader {
+    ImportModule,
+    BuiltinImport,
+}
+
+impl Loader {
+    fn of(module: &str, member: &str) -> Option<Self> {
+        match (module, member) {
+            ("importlib", "import_module") => Some(Self::ImportModule),
+            ("builtins", "__import__") => Some(Self::BuiltinImport),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LoaderBindings<'a> {
+    modules: BTreeMap<&'a str, &'a str>,
+    functions: BTreeMap<&'a str, Loader>,
+}
+
+impl<'a> LoaderBindings<'a> {
+    fn new() -> Self {
+        Self {
+            modules: BTreeMap::new(),
+            functions: BTreeMap::from([("__import__", Loader::BuiltinImport)]),
+        }
+    }
+
+    fn import(&mut self, rest: &[Token<'a>]) {
+        for part in rest.split(|token| *token == Token::Comma) {
+            let mut words = part.iter().filter_map(|token| token.name());
+            let Some(first) = words.next() else {
+                continue;
+            };
+            let dotted = part.contains(&Token::Dot);
+            match (words.next(), words.next()) {
+                (Some("as"), Some(alias)) if !dotted => {
+                    self.modules.insert(alias, first);
+                }
+                (Some("as"), Some(_)) => {}
+                _ => {
+                    self.modules.insert(first, first);
+                }
+            }
+        }
+    }
+
+    fn from(&mut self, rest: &[Token<'a>]) {
+        let [Token::Name(module), Token::Name("import"), names @ ..] = rest else {
+            return;
+        };
+        for part in names.split(|token| *token == Token::Comma) {
+            let mut words = part.iter().filter_map(|token| token.name());
+            let Some(Some(loader)) = words.next().map(|member| Loader::of(module, member)) else {
+                continue;
+            };
+            let bound = match (words.next(), words.next()) {
+                (Some("as"), Some(alias)) => alias,
+                _ => loader_member(loader),
+            };
+            self.functions.insert(bound, loader);
+        }
+    }
+
+    fn callee(&self, tokens: &[Token<'a>], index: usize) -> Option<(Loader, &'a str)> {
+        let Token::Name(name) = tokens[index] else {
+            return None;
+        };
+        let previous = index.checked_sub(1).map(|previous| tokens[previous]);
+        if previous == Some(Token::Name("def")) {
+            return None;
+        }
+        if previous != Some(Token::Dot) {
+            return self.functions.get(name).map(|loader| (*loader, name));
+        }
+        let owner = index.checked_sub(2).map(|owner| tokens[owner])?;
+        let qualified = index
+            .checked_sub(3)
+            .is_some_and(|before| tokens[before] == Token::Dot);
+        let (Token::Name(alias), false) = (owner, qualified) else {
+            return None;
+        };
+        let module = self.modules.get(alias)?;
+        Loader::of(module, name).map(|loader| (loader, name))
+    }
+}
+
+fn loader_member(loader: Loader) -> &'static str {
+    match loader {
+        Loader::ImportModule => "import_module",
+        Loader::BuiltinImport => "__import__",
+    }
+}
+
 pub(crate) fn import_requests(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest, String>> {
-    let mut requests = statements(tokens)
-        .into_iter()
-        .map(|statement| {
-            statement
-                .strip_prefix(&[Token::Indent])
-                .unwrap_or(statement)
-        })
-        .flat_map(|statement| match statement.split_first() {
-            Some((Token::Name("import"), rest)) => parse_import(rest),
-            Some((Token::Name("from"), rest)) => parse_from(rest),
-            Some(_) | None => Vec::new(),
-        })
-        .map(Ok)
-        .collect::<Vec<_>>();
-    requests.extend(dynamic_imports(tokens));
+    let mut bindings = LoaderBindings::new();
+    let mut requests = Vec::new();
+    for statement in statements(tokens) {
+        let statement = match statement {
+            [Token::Indent(_), rest @ ..] => rest,
+            statement => statement,
+        };
+        match statement.split_first() {
+            Some((Token::Name("import"), rest)) => {
+                bindings.import(rest);
+                requests.extend(parse_import(rest).into_iter().map(Ok));
+            }
+            Some((Token::Name("from"), rest)) => {
+                bindings.from(rest);
+                requests.extend(parse_from(rest).into_iter().map(Ok));
+            }
+            Some(_) | None => {}
+        }
+    }
+    requests.extend(dynamic_imports(tokens, &bindings));
     requests
 }
 
@@ -115,41 +217,107 @@ fn parse_from(rest: &[Token<'_>]) -> Vec<ImportRequest> {
         .collect()
 }
 
-fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest, String>> {
+fn dynamic_imports(
+    tokens: &[Token<'_>],
+    bindings: &LoaderBindings<'_>,
+) -> Vec<Result<ImportRequest, String>> {
     let mut requests = Vec::new();
-    for (index, window) in tokens.windows(2).enumerate() {
-        let [Token::Name(callee), Token::Open(b'(')] = window else {
-            continue;
-        };
-        let defined = index
-            .checked_sub(1)
-            .is_some_and(|previous| tokens[previous] == Token::Name("def"));
-        if defined || !matches!(*callee, "import_module" | "__import__") {
+    for (index, token) in tokens.iter().enumerate() {
+        if tokens.get(index + 1) != Some(&Token::Open(b'(')) || token.name().is_none() {
             continue;
         }
-        let literal = match (tokens.get(index + 2), tokens.get(index + 3)) {
-            (
-                Some(Token::Str {
-                    value,
-                    formatted: false,
-                }),
-                Some(Token::Comma | Token::Close),
-            ) => Some(*value),
-            _ => None,
+        let Some((loader, callee)) = bindings.callee(tokens, index) else {
+            continue;
         };
-        requests.push(match literal {
-            Some(module) if is_absolute_module(module) => Ok(ImportRequest {
-                level: 0,
-                module: module.to_owned(),
-                member: None,
-            }),
-            Some(module) => Err(format!("unsupported dynamic import literal: {module}")),
-            None => Err(format!(
-                "dynamic import with a non-literal module: {callee}"
-            )),
-        });
+        let arguments = call_arguments(&tokens[index + 2..]);
+        requests.push(dynamic_import(loader, callee, &arguments));
     }
     requests
+}
+
+fn call_arguments<'t, 'a>(tokens: &'t [Token<'a>]) -> Vec<&'t [Token<'a>]> {
+    let mut arguments = Vec::new();
+    let mut depth = 0_usize;
+    let mut start = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        if matches!(token, Token::Open(_)) {
+            depth += 1;
+        } else if *token == Token::Close && depth == 0 {
+            arguments.push(&tokens[start..index]);
+            break;
+        } else if *token == Token::Close {
+            depth -= 1;
+        } else if *token == Token::Comma && depth == 0 {
+            arguments.push(&tokens[start..index]);
+            start = index + 1;
+        }
+    }
+    arguments.retain(|argument| !argument.is_empty());
+    arguments
+}
+
+fn literal<'a>(argument: Option<&[Token<'a>]>) -> Option<&'a str> {
+    match argument? {
+        [
+            Token::Str {
+                value,
+                formatted: false,
+            },
+        ] => Some(value),
+        _ => None,
+    }
+}
+
+fn keyword<'t, 'a>(arguments: &[&'t [Token<'a>]], name: &str) -> Option<&'t [Token<'a>]> {
+    arguments.iter().find_map(|argument| match argument {
+        [Token::Name(keyword), Token::Other, value @ ..] if *keyword == name => Some(value),
+        _ => None,
+    })
+}
+
+fn dynamic_import(
+    loader: Loader,
+    callee: &str,
+    arguments: &[&[Token<'_>]],
+) -> Result<ImportRequest, String> {
+    let argument = |position: usize, name: &str| {
+        keyword(arguments, name).or_else(|| arguments.get(position).copied())
+    };
+    let Some(module) = literal(argument(0, "name")) else {
+        return Err(format!(
+            "dynamic import with a non-literal module: {callee}"
+        ));
+    };
+    if is_absolute_module(module) {
+        return Ok(absolute(module));
+    }
+    let relative = module.trim_start_matches('.');
+    let level = module.len() - relative.len();
+    if loader == Loader::ImportModule
+        && level > 0
+        && (relative.is_empty() || is_absolute_module(relative))
+    {
+        let Some(package) = literal(argument(1, "package")) else {
+            return Err(format!(
+                "dynamic relative import {module} with a non-literal package: {callee}"
+            ));
+        };
+        let mut base = package.split('.').collect::<Vec<_>>();
+        if is_absolute_module(package) && level <= base.len() {
+            base.truncate(base.len() + 1 - level);
+            base.extend(relative.split('.').filter(|segment| !segment.is_empty()));
+            return Ok(absolute(&base.join(".")));
+        }
+    }
+    Err(format!("unsupported dynamic import literal: {module}"))
+}
+
+fn absolute(module: &str) -> ImportRequest {
+    ImportRequest {
+        level: 0,
+        module: module.to_owned(),
+        member: None,
+    }
 }
 
 fn is_absolute_module(module: &str) -> bool {

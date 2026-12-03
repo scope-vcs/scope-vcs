@@ -70,6 +70,7 @@ struct GoIndex {
     workspaces: Vec<GoWorkspace>,
     prefixes: Vec<(String, String)>,
     package_directories: BTreeSet<String>,
+    vendor_roots: BTreeSet<String>,
 }
 
 pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) -> AdapterResult {
@@ -134,6 +135,10 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
             .iter()
             .filter(|path| is_go_source(path) && !build_ignored.contains(path.as_str()))
             .map(|path| parent_directory(path).to_owned())
+            .collect(),
+        vendor_roots: tracked_paths
+            .iter()
+            .filter_map(|path| vendor_root(path))
             .collect(),
     };
     for file in files.iter().filter(|file| is_go_source(&file.path)) {
@@ -280,12 +285,26 @@ impl GoIndex {
                 .unwrap_or(GoTarget::External);
         };
         match self.workspaces(module).as_slice() {
-            [] => self.resolve_in_module(module, import),
-            [workspace] => self.resolve_in_workspace(module, workspace, import),
+            [] => self.vendored(
+                &module.directory,
+                self.resolve_in_module(module, import),
+                import,
+            ),
+            [workspace] => self.vendored(
+                &workspace.directory,
+                self.resolve_in_workspace(module, workspace, import),
+                import,
+            ),
             workspaces => {
                 let mut targets = workspaces
                     .iter()
-                    .map(|workspace| self.resolve_in_workspace(module, workspace, import))
+                    .map(|workspace| {
+                        self.vendored(
+                            &workspace.directory,
+                            self.resolve_in_workspace(module, workspace, import),
+                            import,
+                        )
+                    })
                     .collect::<Vec<_>>();
                 targets.dedup();
                 match targets.pop() {
@@ -300,6 +319,18 @@ impl GoIndex {
                     ),
                 }
             }
+        }
+    }
+
+    fn vendored(&self, root: &str, target: GoTarget, import: &str) -> GoTarget {
+        if target != GoTarget::External || !self.vendor_roots.contains(root) {
+            return target;
+        }
+        match join(root, &format!("vendor/{import}")) {
+            Some(directory) if self.package_directories.contains(&directory) => {
+                GoTarget::Package(directory)
+            }
+            Some(_) | None => GoTarget::External,
         }
     }
 
@@ -431,6 +462,14 @@ impl GoIndex {
             }
             Some(_) | None => GoTarget::Missing,
         }
+    }
+}
+
+fn vendor_root(path: &str) -> Option<String> {
+    let manifest = path.strip_suffix("vendor/modules.txt")?;
+    match manifest.strip_suffix('/') {
+        Some(root) => Some(root.to_owned()),
+        None => manifest.is_empty().then(String::new),
     }
 }
 

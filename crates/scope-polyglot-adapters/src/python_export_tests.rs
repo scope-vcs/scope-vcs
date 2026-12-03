@@ -37,6 +37,11 @@ fn python_from_imports_of_attributes_the_package_defines_skip_the_same_named_sub
         "import json as helper\n",
         "from json import loads as helper\n",
         "from .other import helper\n",
+        "if True:\n    pass\nhelper = 1\n",
+        "if cond:\n    del helper\nhelper = 1\n",
+        "try:\n    helper = 0\nexcept ImportError:\n    pass\nhelper = 1\n",
+        "helper = 1\nif cond:\n    helper = 2\n",
+        "match = 1\nhelper = 2\n",
     ];
     for initializer in initializers {
         let result = analyze(initializer, "from pkg import helper\n");
@@ -55,7 +60,14 @@ fn python_from_imports_load_the_submodule_when_the_package_does_not_define_the_n
     let initializers = [
         "",
         "def other():\n    helper = 1\n",
-        "if True:\n    helper = 1\n",
+        "def other(): helper = 1\n",
+        "class Other:\n    helper = 1\n",
+        "if True:\n    def other():\n        helper = 1\n",
+        "class Other:\n    if True:\n        helper = 1\n\n    def method(self):\n        del helper\n",
+        "helper = 1; del helper\n",
+        "helper = 1\ndel helper\n",
+        "first, helper = 1, 2\ndel (first, helper)\n",
+        "helper = [1]\ndel helper[0], helper\n",
         "helper: int\n",
         "from . import helper\n",
         "from .helper import helper\n",
@@ -75,10 +87,20 @@ fn python_from_imports_load_the_submodule_when_the_package_does_not_define_the_n
 }
 
 #[test]
-fn python_from_imports_through_dynamic_package_exports_are_uncertain() {
+fn python_from_imports_through_dynamic_or_conditional_package_exports_are_uncertain() {
     for initializer in [
         "from .other import *\n",
         "def __getattr__(name):\n    return name\n",
+        "if True:\n    helper = 1\n",
+        "if True: helper = 1\n",
+        "if True:\n    pass\nelse:\n    def helper():\n        return 1\n",
+        "try:\n    from .other import helper\nexcept ImportError:\n    pass\n",
+        "helper = 1\nif cond:\n    del helper\n",
+        "helper = 1\nif cond: del helper\n",
+        "for helper in range(1):\n    pass\n",
+        "with open(path) as helper:\n    pass\n",
+        "if cond:\n    from .other import *\n",
+        "match value:\n    case 1:\n        helper = 1\n",
     ] {
         let result = analyze(initializer, "from pkg import helper\n");
 

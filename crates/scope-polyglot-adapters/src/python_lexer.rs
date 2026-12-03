@@ -10,7 +10,7 @@ pub(crate) enum Token<'a> {
     Open(u8),
     Close,
     Newline,
-    Indent,
+    Indent(usize),
     Other,
 }
 
@@ -27,7 +27,7 @@ impl<'a> Token<'a> {
             | Self::Open(_)
             | Self::Close
             | Self::Newline
-            | Self::Indent
+            | Self::Indent(_)
             | Self::Other => None,
         }
     }
@@ -50,9 +50,12 @@ pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
                     && line_start
                     && (index == 0 || bytes[index - 1] == b'\n')
                 {
-                    tokens.push(Token::Indent);
+                    let (width, length) = indentation_width(&bytes[index..]);
+                    tokens.push(Token::Indent(width));
+                    index += length;
+                } else {
+                    index += 1;
                 }
-                index += 1;
             }
             b'#' => index = line_end(bytes, index),
             b'\\' => index += continuation_length(bytes, index),
@@ -114,6 +117,20 @@ fn punctuation(byte: u8) -> Token<'static> {
         b'*' => Token::Star,
         _ => Token::Other,
     }
+}
+
+fn indentation_width(bytes: &[u8]) -> (usize, usize) {
+    let mut width = 0;
+    let mut length = 0;
+    for byte in bytes {
+        match byte {
+            b' ' => width += 1,
+            b'\t' => width = (width / 8 + 1) * 8,
+            _ => break,
+        }
+        length += 1;
+    }
+    (width, length)
 }
 
 fn is_identifier_byte(byte: u8) -> bool {
