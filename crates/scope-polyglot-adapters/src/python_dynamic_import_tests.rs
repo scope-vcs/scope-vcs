@@ -75,6 +75,20 @@ fn python_dynamic_imports_through_bound_loaders_resolve_literal_modules() {
             "import importlib.util as u\nu.import_module('plugin')\n",
             vec![],
         ),
+        ("value = f\"{__import__('plugin')}\"\n", vec![PLUGIN]),
+        (
+            "from importlib import import_module as load\nvalue = f\"{load('plugin')}\"\n",
+            vec![PLUGIN],
+        ),
+        (
+            "value = f'''{{literal}} {width!r:>{__import__(\"plugin\")}}'''\n",
+            vec![PLUGIN],
+        ),
+        (
+            "value = rf\"{f'{__import__(\"plugin\")=}'}\"\n",
+            vec![PLUGIN],
+        ),
+        ("value = f\"{{__import__('plugin')}}\"\n", vec![]),
     ];
     for (entry, expected) in cases {
         let result = analyze(entry);
@@ -115,6 +129,14 @@ fn python_dynamic_imports_through_bound_loaders_with_unknown_modules_are_gaps() 
             "__import__('.extra')\n",
             "unsupported dynamic import literal: .extra",
         ),
+        (
+            "value = f\"{__import__(dynamic_name)}\"\n",
+            "dynamic import with a non-literal module: __import__",
+        ),
+        (
+            "__import__(f\"plug{x}\")\n",
+            "dynamic import with a non-literal module: __import__",
+        ),
     ];
     for (entry, reason) in cases {
         let result = analyze(entry);
@@ -153,6 +175,10 @@ fn python_loader_calls_follow_the_binding_in_effect_at_the_call() {
         ),
         (
             "from importlib import import_module as load\ndef f():\n    if cond:\n        load = print\n    load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nother = load = print\nload('plugin')\n",
             vec![],
         ),
         (

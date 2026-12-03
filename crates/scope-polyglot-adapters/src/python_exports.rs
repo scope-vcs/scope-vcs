@@ -295,12 +295,7 @@ fn string_list(value: &[Token<'_>]) -> Option<BTreeSet<String>> {
     let mut parts = items.split(|token| *token == Token::Comma).peekable();
     while let Some(part) = parts.next() {
         match part {
-            [
-                Token::Str {
-                    value,
-                    formatted: false,
-                },
-            ] => {
+            [Token::Str(value)] => {
                 names.insert((*value).to_owned());
             }
             [] if parts.peek().is_none() => {}
@@ -392,10 +387,13 @@ pub(crate) fn target_names<'a>(targets: &[Token<'a>]) -> Vec<&'a str> {
 }
 
 fn assignment_targets<'a>(statement: &[Token<'a>]) -> Vec<&'a str> {
-    let Some(end) = top_level_position(statement, Token::Equals) else {
-        return Vec::new();
-    };
-    target_names(&statement[..end])
+    let mut names = Vec::new();
+    let mut rest = statement;
+    while let Some(end) = top_level_position(rest, Token::Equals) {
+        names.extend(target_names(&rest[..end]));
+        rest = &rest[end + 1..];
+    }
+    names
 }
 
 pub(crate) fn top_level_position(tokens: &[Token<'_>], wanted: Token<'_>) -> Option<usize> {

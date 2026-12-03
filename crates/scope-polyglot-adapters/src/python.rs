@@ -124,16 +124,15 @@ pub fn analyze_python(
         let Some(content) = result.source(file, AdapterLanguage::Python, MAX_SOURCE_BYTES) else {
             continue;
         };
-        let directory = parent_directory(&file.path);
         if file_name(&file.path) == "__main__.py" {
-            index.link_enclosing_initializers(&mut result, &file.path, directory);
+            index.link_enclosing_initializers(&mut result, &file.path);
         }
         for request in import_requests(&tokenize(content)) {
             if result.edge_budget_exhausted() {
                 break;
             }
             match request {
-                Ok(request) => index.link(&mut result, &file.path, directory, &request),
+                Ok(request) => index.link(&mut result, &file.path, &request),
                 Err(reason) => result.gap(&file.path, reason),
             }
         }
@@ -150,14 +149,8 @@ fn is_python_source(path: &str) -> bool {
 }
 
 impl PythonIndex<'_> {
-    fn link(
-        &self,
-        result: &mut AdapterResult,
-        source: &str,
-        directory: &str,
-        request: &ImportRequest,
-    ) {
-        let module = match self.resolve(directory, request) {
+    fn link(&self, result: &mut AdapterResult, source: &str, request: &ImportRequest) {
+        let module = match self.resolve(source, request) {
             Resolution::Module(module) => module,
             Resolution::AttributeOrSubmodule { package, submodule } => {
                 link_module(result, source, &package);
@@ -232,7 +225,7 @@ impl PythonIndex<'_> {
         };
         link_module(result, source, &module);
         if request.wildcard {
-            self.link_wildcard_exports(result, source, directory, request, &module.target);
+            self.link_wildcard_exports(result, source, request, &module.target);
         }
     }
 
@@ -240,7 +233,6 @@ impl PythonIndex<'_> {
         &self,
         result: &mut AdapterResult,
         source: &str,
-        directory: &str,
         request: &ImportRequest,
         target: &ModuleTarget,
     ) {
@@ -273,7 +265,7 @@ impl PythonIndex<'_> {
                 member: Some(name.clone()),
                 wildcard: false,
             };
-            self.link(result, source, directory, &member);
+            self.link(result, source, &member);
         }
     }
 
@@ -289,20 +281,11 @@ impl PythonIndex<'_> {
             })
     }
 
-    fn link_enclosing_initializers(
-        &self,
-        result: &mut AdapterResult,
-        source: &str,
-        directory: &str,
-    ) {
-        let roots = self
-            .projects
-            .iter()
-            .find(|project| is_within(&project.directory, directory))
-            .map(|project| project.roots.as_slice())
-            .unwrap_or_default();
+    fn link_enclosing_initializers(&self, result: &mut AdapterResult, source: &str) {
+        let directory = parent_directory(source);
+        let roots = self.import_roots(source);
         let mut package = directory;
-        while !package.is_empty() && !roots.iter().any(|root| root == package) {
+        while !package.is_empty() && !roots.contains(&package) {
             let Some(initializer) = self.initializer(package) else {
                 package = parent_directory(package);
                 continue;
@@ -325,8 +308,17 @@ impl PythonIndex<'_> {
             .find(|candidate| self.tracked_paths.contains(candidate))
     }
 
-    fn resolve(&self, directory: &str, request: &ImportRequest) -> Resolution {
-        let resolution = self.resolve_import(directory, request);
+    fn import_roots(&self, source: &str) -> Vec<&str> {
+        let directory = parent_directory(source);
+        self.projects
+            .iter()
+            .find(|project| is_within(&project.directory, directory))
+            .map(|project| project.import_roots(source))
+            .unwrap_or_default()
+    }
+
+    fn resolve(&self, source: &str, request: &ImportRequest) -> Resolution {
+        let resolution = self.resolve_import(source, request);
         let (Resolution::Module(module), Some(member)) = (&resolution, &request.member) else {
             return resolution;
         };
@@ -356,7 +348,8 @@ impl PythonIndex<'_> {
         }
     }
 
-    fn resolve_import(&self, directory: &str, request: &ImportRequest) -> Resolution {
+    fn resolve_import(&self, source: &str, request: &ImportRequest) -> Resolution {
+        let directory = parent_directory(source);
         let qualified = request
             .member
             .as_ref()
@@ -368,7 +361,7 @@ impl PythonIndex<'_> {
                 return Resolution::External(top_level.to_owned());
             }
             return match self
-                .resolve_absolute(directory, qualified.as_deref().unwrap_or(&request.module))
+                .resolve_absolute(source, qualified.as_deref().unwrap_or(&request.module))
             {
                 Some(_) if builtin.is_some() => {
                     Resolution::InterpreterDependentBuiltin(top_level.to_owned())
@@ -388,19 +381,14 @@ impl PythonIndex<'_> {
             .map_or(Resolution::Unresolved, Resolution::Module)
     }
 
-    fn resolve_absolute(&self, directory: &str, dotted: &str) -> Option<Resolution> {
+    fn resolve_absolute(&self, source: &str, dotted: &str) -> Option<Resolution> {
+        let directory = parent_directory(source);
         let owner = self
             .projects
             .iter()
             .position(|project| is_within(&project.directory, directory));
-        let owned_roots = owner
-            .map(|owner| self.projects[owner].roots.as_slice())
-            .unwrap_or_default();
-        let local = owned_roots
-            .iter()
-            .map(String::as_str)
-            .chain([""])
-            .collect::<Vec<_>>();
+        let mut local = self.import_roots(source);
+        local.push("");
         if let Some(module) = self.search(&local, dotted) {
             return Some(self.against_script_directory(&local, directory, dotted, module));
         }

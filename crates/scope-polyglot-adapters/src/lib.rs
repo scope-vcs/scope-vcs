@@ -34,6 +34,8 @@ mod python_dynamic_import_tests;
 #[cfg(test)]
 mod python_export_tests;
 #[cfg(test)]
+mod python_root_tests;
+#[cfg(test)]
 mod tests;
 
 pub use go::{analyze_go, is_go_input};

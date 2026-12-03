@@ -3,7 +3,7 @@ use crate::text::without_bom;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Token<'a> {
     Name(&'a str),
-    Str { value: &'a str, formatted: bool },
+    Str(&'a str),
     Dot,
     Comma,
     Colon,
@@ -22,7 +22,7 @@ impl<'a> Token<'a> {
     pub(crate) fn name(self) -> Option<&'a str> {
         match self {
             Self::Name(name) => Some(name),
-            Self::Str { .. }
+            Self::Str(_)
             | Self::Dot
             | Self::Comma
             | Self::Colon
@@ -42,9 +42,19 @@ impl<'a> Token<'a> {
 const STRING_PREFIXES: &[&str] = &["b", "br", "f", "fr", "r", "rb", "rf", "rt", "t", "tr", "u"];
 
 pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
-    let source = without_bom(source);
-    let bytes = source.as_bytes();
     let mut tokens = Vec::new();
+    tokenize_into(without_bom(source), Layout::Lines, &mut tokens);
+    tokens
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Lines,
+    Inline,
+}
+
+fn tokenize_into<'a>(source: &'a str, layout: Layout, tokens: &mut Vec<Token<'a>>) {
+    let bytes = source.as_bytes();
     let mut depth = 0_usize;
     let mut index = 0;
     while let Some(&byte) = bytes.get(index) {
@@ -53,6 +63,7 @@ pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
                 let line_start = tokens.last().is_none_or(|last| *last == Token::Newline);
                 let indentation = matches!(byte, b' ' | b'\t');
                 if indentation
+                    && layout == Layout::Lines
                     && depth == 0
                     && line_start
                     && (index == 0 || bytes[index - 1] == b'\n')
@@ -67,17 +78,17 @@ pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
             b'#' => index = line_end(bytes, index),
             b'\\' => index += continuation_length(bytes, index),
             b'\n' => {
-                if depth == 0 && tokens.last().is_some_and(|last| *last != Token::Newline) {
+                if layout == Layout::Lines
+                    && depth == 0
+                    && tokens.last().is_some_and(|last| *last != Token::Newline)
+                {
                     tokens.push(Token::Newline);
                 }
                 index += 1;
             }
             b'"' | b'\'' => {
                 let (end, value) = read_string(source, index);
-                tokens.push(Token::Str {
-                    value,
-                    formatted: false,
-                });
+                tokens.push(Token::Str(value));
                 index = end;
             }
             b'(' | b'[' | b'{' => {
@@ -98,10 +109,13 @@ pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
                 let word = &source[start..index];
                 let quoted = matches!(bytes.get(index), Some(b'"' | b'\''));
                 if quoted && STRING_PREFIXES.contains(&word.to_ascii_lowercase().as_str()) {
-                    let (end, value) = read_string(source, index);
-                    let formatted = word.contains(['f', 'F', 't', 'T']);
-                    tokens.push(Token::Str { value, formatted });
-                    index = end;
+                    index = if word.contains(['f', 'F', 't', 'T']) {
+                        formatted_string(source, index, tokens)
+                    } else {
+                        let (end, value) = read_string(source, index);
+                        tokens.push(Token::Str(value));
+                        end
+                    };
                 } else {
                     tokens.push(Token::Name(word));
                 }
@@ -113,7 +127,6 @@ pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
             }
         }
     }
-    tokens
 }
 
 fn operator(bytes: &[u8]) -> (Token<'static>, usize) {
@@ -201,4 +214,106 @@ fn read_string(source: &str, start: usize) -> (usize, &str) {
         bytes.len(),
         source.get(start + opening..).unwrap_or_default(),
     )
+}
+
+fn formatted_string<'a>(source: &'a str, start: usize, tokens: &mut Vec<Token<'a>>) -> usize {
+    let mut fields = Vec::new();
+    let end = scan_formatted(source, start, &mut fields);
+    tokens.push(Token::Other);
+    for (from, to) in fields {
+        tokenize_into(&source[from..to], Layout::Inline, tokens);
+        tokens.push(Token::Other);
+    }
+    end
+}
+
+fn scan_formatted(source: &str, start: usize, fields: &mut Vec<(usize, usize)>) -> usize {
+    let bytes = source.as_bytes();
+    let quote = bytes[start];
+    let triple = bytes.get(start + 1) == Some(&quote) && bytes.get(start + 2) == Some(&quote);
+    let mut index = start + if triple { 3 } else { 1 };
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'\\' => index += 2,
+            b'{' | b'}' if bytes.get(index + 1) == Some(&byte) => index += 2,
+            b'{' => index = replacement_field(source, index + 1, fields),
+            _ if triple && bytes[index..].starts_with(&[quote, quote, quote]) => return index + 3,
+            _ if !triple && byte == quote => return index + 1,
+            b'\n' if !triple => return index,
+            _ => index += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn replacement_field(source: &str, start: usize, fields: &mut Vec<(usize, usize)>) -> usize {
+    let bytes = source.as_bytes();
+    let mut depth = 0_usize;
+    let mut index = start;
+    let mut word = start;
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'"' | b'\'' => {
+                let prefix = source[word..index].to_ascii_lowercase();
+                let formatted =
+                    STRING_PREFIXES.contains(&prefix.as_str()) && prefix.contains(['f', 't']);
+                index = if formatted {
+                    scan_formatted(source, index, &mut Vec::new())
+                } else {
+                    read_string(source, index).0
+                };
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' => depth = depth.saturating_sub(1),
+            b'}' if depth > 0 => depth -= 1,
+            b'}' => {
+                fields.push((start, expression_end(bytes, start, index)));
+                return index + 1;
+            }
+            b'!' if depth == 0 && bytes.get(index + 1) != Some(&b'=') => {
+                fields.push((start, expression_end(bytes, start, index)));
+                return format_spec(source, index + 1, fields);
+            }
+            b':' if depth == 0 => {
+                fields.push((start, expression_end(bytes, start, index)));
+                return format_spec(source, index + 1, fields);
+            }
+            _ => {}
+        }
+        index += 1;
+        if !is_identifier_byte(byte) {
+            word = index;
+        }
+    }
+    fields.push((start, bytes.len()));
+    bytes.len()
+}
+
+fn format_spec(source: &str, start: usize, fields: &mut Vec<(usize, usize)>) -> usize {
+    let bytes = source.as_bytes();
+    let mut index = start;
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'{' => index = replacement_field(source, index + 1, fields),
+            b'}' => return index + 1,
+            b'"' | b'\'' | b'\n' => return index,
+            _ => index += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn expression_end(bytes: &[u8], start: usize, end: usize) -> usize {
+    let mut end = end;
+    while end > start && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let debug = end > start
+        && bytes[end - 1] == b'='
+        && !matches!(
+            bytes.get(end.wrapping_sub(2)),
+            Some(b'=' | b'!' | b'<' | b'>')
+        );
+    if debug { end - 1 } else { end }
 }

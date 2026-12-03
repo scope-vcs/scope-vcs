@@ -757,28 +757,6 @@ fn python_script_imports_shadowed_by_a_search_root_are_uncertain() {
 }
 
 #[test]
-fn python_search_roots_keep_their_configured_order() {
-    let test = "tests/test_app.py";
-    let (files, tracked) = snapshot(&[
-        (
-            "pyproject.toml",
-            "[tool.pytest.ini_options]\npythonpath = [\"b\", \"a\"]\n",
-        ),
-        ("b/common.py", ""),
-        ("a/common.py", ""),
-        (test, "import common\n"),
-    ]);
-
-    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
-
-    assert_eq!(
-        result.edges,
-        BTreeSet::from([import(test, file("b/common.py"))])
-    );
-    assert!(result.gaps.is_empty());
-}
-
-#[test]
 fn go_replacements_apply_only_to_their_required_version() {
     let cases = [
         (

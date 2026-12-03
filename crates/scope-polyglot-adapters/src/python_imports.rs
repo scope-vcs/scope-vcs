@@ -160,12 +160,7 @@ fn call_arguments<'t, 'a>(tokens: &'t [Token<'a>]) -> Vec<&'t [Token<'a>]> {
 
 fn literal<'a>(argument: Option<&[Token<'a>]>) -> Option<&'a str> {
     match argument? {
-        [
-            Token::Str {
-                value,
-                formatted: false,
-            },
-        ] => Some(value),
+        [Token::Str(value)] => Some(value),
         _ => None,
     }
 }
@@ -238,12 +233,7 @@ fn from_list<'a>(argument: Option<&[Token<'a>]>) -> FromList<'a> {
     for item in items.split(|token| *token == Token::Comma) {
         match item {
             [] => {}
-            [
-                Token::Str {
-                    value,
-                    formatted: false,
-                },
-            ] => names.push(*value),
+            [Token::Str(value)] => names.push(*value),
             _ => return FromList::Dynamic,
         }
     }

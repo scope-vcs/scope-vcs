@@ -36,6 +36,8 @@ fn python_from_imports_of_attributes_the_package_defines_skip_the_same_named_sub
         "helper: str | None = None\n",
         "helper: Callable[[int], str] = print\n",
         "first, helper = 1, 2\n",
+        "other = helper = 1\n",
+        "other = first, helper = 1, 2\n",
         "import json as helper\n",
         "from json import loads as helper\n",
         "from .other import helper\n",
