@@ -557,3 +557,50 @@ fn go_embed_resolution_stays_fast_with_many_literal_patterns() {
     );
     assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
 }
+
+#[test]
+fn go_import_paths_with_string_escapes_resolve_their_decoded_value() {
+    for spelling in [
+        r"\x65xample.com/app/dep",
+        r"\u0065xample.com/app/dep",
+        r"\U00000065xample.com/app/dep",
+        r"\145xample.com/app/dep",
+    ] {
+        let entry = "main.go";
+        let source = format!("package main\n\nimport \"{spelling}\"\n");
+        let (files, tracked) = snapshot(&[
+            ("go.mod", "module example.com/app\n"),
+            (entry, &source),
+            ("dep/dep.go", "package dep\n"),
+        ]);
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert_eq!(
+            go_imports_of(&result),
+            BTreeSet::from([import(entry, package("go:dep"))]),
+            "{spelling}"
+        );
+        assert!(result.gaps.is_empty(), "{spelling}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn go_import_paths_with_invalid_string_escapes_are_gaps() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        ("go.mod", "module example.com/app\n"),
+        (entry, "package main\n\nimport \"\\q/dep\"\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert!(go_imports_of(&result).is_empty());
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            entry,
+            "undecodable Go import path literal: \"\\q/dep\""
+        )])
+    );
+}

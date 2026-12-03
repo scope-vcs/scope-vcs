@@ -402,6 +402,29 @@ fn go_locally_replaced_dependencies_resolve_with_the_main_module_replacements() 
 }
 
 #[test]
+fn go_replacements_of_the_standalone_main_module_are_ignored() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nreplace example.com/app => ./fork\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/app/dep\"\n"),
+        ("dep/dep.go", "package dep\n"),
+        ("fork/go.mod", "module example.com/app\n"),
+        ("fork/dep/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, package("go:dep"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
 fn go_dependencies_shared_by_builds_that_disagree_on_an_import_are_ambiguous() {
     let dependency = "fork/dep.go";
     let (files, tracked) = snapshot(&[

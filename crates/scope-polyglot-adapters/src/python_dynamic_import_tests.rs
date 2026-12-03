@@ -344,6 +344,10 @@ fn python_loader_calls_through_possibly_rebound_bindings_are_gaps() {
             "import importlib as il\nf = il.import_module if cond else print\nf('plugin')\n",
             "f",
         ),
+        (
+            "from importlib import import_module\nload: object = import_module if True else print\nload('plugin')\n",
+            "load",
+        ),
     ];
     for (entry, callee) in cases {
         let result = analyze(entry);
@@ -584,6 +588,24 @@ fn python_loader_calls_evaluated_in_the_enclosing_scope_of_lambdas_and_comprehen
         "from importlib import import_module\nf = (lambda import_module: 0, import_module('plugin'))\n",
         "from importlib import import_module\n[x for import_module in import_module('plugin')]\n",
         "from importlib import import_module\n[import_module for _ in [1]] + [import_module('plugin')]\n",
+    ];
+    for entry in entries {
+        let result = analyze(entry);
+
+        assert_eq!(
+            loaded_files(&result),
+            BTreeSet::from([PLUGIN.to_owned()]),
+            "{entry}"
+        );
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_annotated_loader_bindings_keep_their_loader() {
+    let entries = [
+        "from importlib import import_module\nload: object = import_module\nload('plugin')\n",
+        "from importlib import import_module as load\nload: object\nload('plugin')\n",
     ];
     for entry in entries {
         let result = analyze(entry);

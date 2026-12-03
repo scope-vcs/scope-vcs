@@ -1,5 +1,6 @@
 use crate::{
     go_replace::{GoReplaceTarget, GoReplacement},
+    go_source::decode_go_interpreted_string,
     paths::join,
     text::without_bom,
 };
@@ -134,11 +135,18 @@ fn quoted(characters: &mut Peekable<Chars<'_>>, delimiter: char) -> String {
     while let Some(character) = characters.next() {
         match character {
             _ if character == delimiter => break,
-            '\\' if delimiter == '"' => value.extend(characters.next()),
+            '\\' if delimiter == '"' => {
+                value.push(character);
+                value.extend(characters.next());
+            }
             _ => value.push(character),
         }
     }
-    value
+    if delimiter == '"' {
+        decode_go_interpreted_string(&value).unwrap_or(value)
+    } else {
+        value
+    }
 }
 
 fn bare(characters: &mut Peekable<Chars<'_>>, first: char) -> String {

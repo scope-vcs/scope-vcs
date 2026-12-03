@@ -159,7 +159,10 @@ pub fn analyze_go(
             );
         }
         let imports = go_imports(content);
-        if imports.contains(&"embed") {
+        if imports
+            .iter()
+            .any(|import| matches!(import, Ok(path) if path == "embed"))
+        {
             link_go_embeds(&mut result, &file.path, content, tracked_paths);
         }
         let importer = index.owning_module(directory);
@@ -167,6 +170,16 @@ pub fn analyze_go(
             if result.edge_budget_exhausted() {
                 break;
             }
+            let import = match &import {
+                Ok(path) => path.as_ref(),
+                Err(literal) => {
+                    result.gap(
+                        &file.path,
+                        format!("undecodable Go import path literal: \"{literal}\""),
+                    );
+                    continue;
+                }
+            };
             if import == CGO_PSEUDO_PACKAGE {
                 result.gap(&file.path, CGO_COVERAGE_GAP);
                 continue;

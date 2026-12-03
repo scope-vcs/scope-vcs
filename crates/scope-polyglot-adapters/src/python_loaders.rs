@@ -297,8 +297,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 }
             }
             [Token::Name(name), Token::Colon, rest @ ..] => {
-                if top_level_position(rest, Token::Equals).is_some() {
-                    self.bind(name, Value::Unrelated);
+                if let Some(equals) = top_level_position(rest, Token::Equals) {
+                    let value = self.evaluate(&rest[equals + 1..]);
+                    self.bind(name, value);
                 }
             }
             [Token::Name(name), Token::PlusEquals, ..] => self.bind(name, Value::Unrelated),

@@ -1,5 +1,5 @@
 use crate::{
-    go_source::go_line_start_comments,
+    go_source::{decode_go_interpreted_string, go_line_start_comments},
     paths::parent_directory,
     types::{
         AdapterEdgeKind, AdapterEdgePrecision, AdapterLanguage, AdapterNodeKind, AdapterResult,
@@ -101,16 +101,19 @@ fn directive_arguments(arguments: &str) -> Option<Vec<String>> {
 }
 
 fn double_quoted(rest: &str) -> Option<(String, &str)> {
-    let mut value = String::new();
     let mut characters = rest.char_indices();
     while let Some((index, character)) = characters.next() {
         match character {
-            '"' => return Some((value, &rest[index + 1..])),
-            '\\' => value.push(match characters.next()?.1 {
-                escaped @ ('\\' | '"') => escaped,
-                _ => return None,
-            }),
-            _ => value.push(character),
+            '"' => {
+                return Some((
+                    decode_go_interpreted_string(&rest[..index])?,
+                    &rest[index + 1..],
+                ));
+            }
+            '\\' => {
+                characters.next()?;
+            }
+            _ => {}
         }
     }
     None

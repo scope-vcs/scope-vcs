@@ -1,13 +1,83 @@
 use crate::text::without_bom;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GoToken<'a> {
     Ident(&'a str),
-    Str(&'a str),
+    Str(GoLiteral<'a>),
     Open,
     Close,
     Dot,
     Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GoLiteral<'a> {
+    Raw(&'a str),
+    Interpreted(&'a str),
+}
+
+impl<'a> GoLiteral<'a> {
+    fn value(self) -> Result<Cow<'a, str>, &'a str> {
+        match self {
+            GoLiteral::Raw(text) => Ok(Cow::Borrowed(text)),
+            GoLiteral::Interpreted(text) if !text.contains('\\') => Ok(Cow::Borrowed(text)),
+            GoLiteral::Interpreted(text) => decode_go_interpreted_string(text)
+                .map(Cow::Owned)
+                .ok_or(text),
+        }
+    }
+}
+
+pub(crate) fn decode_go_interpreted_string(body: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(body.len());
+    let mut characters = body.chars();
+    while let Some(character) = characters.next() {
+        if matches!(character, '"' | '\n') {
+            return None;
+        }
+        if character != '\\' {
+            bytes.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+            continue;
+        }
+        let escape = characters.next()?;
+        let simple = match escape {
+            'a' => Some(0x07),
+            'b' => Some(0x08),
+            'f' => Some(0x0c),
+            'n' => Some(b'\n'),
+            'r' => Some(b'\r'),
+            't' => Some(b'\t'),
+            'v' => Some(0x0b),
+            '\\' => Some(b'\\'),
+            '"' => Some(b'"'),
+            _ => None,
+        };
+        if let Some(byte) = simple {
+            bytes.push(byte);
+            continue;
+        }
+        let (digits, radix) = match escape {
+            'x' => (2, 16),
+            'u' => (4, 16),
+            'U' => (8, 16),
+            '0'..='7' => (2, 8),
+            _ => return None,
+        };
+        let mut value = if radix == 8 { escape.to_digit(8)? } else { 0 };
+        for _ in 0..digits {
+            value = value
+                .checked_mul(radix)?
+                .checked_add(characters.next()?.to_digit(radix)?)?;
+        }
+        match escape {
+            'u' | 'U' => {
+                bytes.extend_from_slice(char::from_u32(value)?.encode_utf8(&mut [0; 4]).as_bytes())
+            }
+            _ => bytes.push(u8::try_from(value).ok()?),
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 struct GoLexer<'a> {
@@ -45,14 +115,16 @@ impl<'a> Iterator for GoLexer<'a> {
                     let end = quoted_end(bytes, self.index, byte);
                     self.index = (end + 1).min(bytes.len());
                     if byte == b'"' {
-                        return Some(GoToken::Str(&self.source[start + 1..end]));
+                        return Some(GoToken::Str(GoLiteral::Interpreted(
+                            &self.source[start + 1..end],
+                        )));
                     }
                     return Some(GoToken::Other);
                 }
                 b'`' => {
                     let end = find_from(bytes, self.index, b"`").unwrap_or(bytes.len());
                     self.index = (end + 1).min(bytes.len());
-                    return Some(GoToken::Str(&self.source[start + 1..end]));
+                    return Some(GoToken::Str(GoLiteral::Raw(&self.source[start + 1..end])));
                 }
                 b'(' => return Some(GoToken::Open),
                 b')' => return Some(GoToken::Close),
@@ -101,7 +173,7 @@ pub(crate) fn go_package_name(source: &str) -> Option<&str> {
     }
 }
 
-pub(crate) fn go_imports(source: &str) -> Vec<&str> {
+pub(crate) fn go_imports(source: &str) -> Vec<Result<Cow<'_, str>, &str>> {
     let mut tokens = GoLexer::new(source);
     let mut imports = Vec::new();
     while let Some(token) = tokens.next() {
@@ -111,15 +183,15 @@ pub(crate) fn go_imports(source: &str) -> Vec<&str> {
                     for token in tokens.by_ref() {
                         match token {
                             GoToken::Close => break,
-                            GoToken::Str(path) => imports.push(path),
+                            GoToken::Str(path) => imports.push(path.value()),
                             GoToken::Ident(_) | GoToken::Open | GoToken::Dot | GoToken::Other => {}
                         }
                     }
                 }
-                Some(GoToken::Str(path)) => imports.push(path),
+                Some(GoToken::Str(path)) => imports.push(path.value()),
                 Some(GoToken::Ident(_) | GoToken::Dot) => {
                     if let Some(GoToken::Str(path)) = tokens.next() {
-                        imports.push(path);
+                        imports.push(path.value());
                     }
                 }
                 Some(GoToken::Close | GoToken::Other) | None => {}

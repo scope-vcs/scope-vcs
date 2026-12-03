@@ -228,17 +228,18 @@ impl<'i> GoResolver<'i> {
         import: &str,
     ) -> GoTarget {
         let required = |path: &str| rules.required.get(path).cloned().unwrap_or_default();
-        let main_module = |path: &str| {
-            self.module_paths.get(path).is_some_and(|directories| {
-                directories
-                    .iter()
-                    .any(|directory| workspace.modules.contains(*directory))
-            })
+        let ignored = |path: &str, version: Option<&str>| {
+            version.is_some()
+                && self.module_paths.get(path).is_some_and(|directories| {
+                    directories
+                        .iter()
+                        .any(|directory| workspace.modules.contains(*directory))
+                })
         };
         if let Some(replacement) =
             rules
                 .overrides
-                .find(import, required, main_module, UNREQUIRED_BY_WORKSPACE)
+                .find(import, required, ignored, UNREQUIRED_BY_WORKSPACE)
         {
             return self.replaced(replacement);
         }
@@ -250,7 +251,7 @@ impl<'i> GoResolver<'i> {
         if let Some(replacement) =
             rules
                 .declared
-                .find(import, required, main_module, UNREQUIRED_BY_WORKSPACE)
+                .find(import, required, ignored, UNREQUIRED_BY_WORKSPACE)
         {
             return self.replaced(replacement);
         }
@@ -268,7 +269,7 @@ impl<'i> GoResolver<'i> {
         if let Some(replacement) = rules.overrides.find(
             import,
             required,
-            |path| path == main.path,
+            |path, _| path == main.path,
             UNREQUIRED_BY_MODULE,
         ) {
             return self.replaced(replacement);
