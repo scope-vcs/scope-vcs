@@ -1,4 +1,7 @@
-use super::tokens::{random_token, token_hash};
+use super::{
+    cache::{AuthCache, CachedCliSession},
+    tokens::{random_token, token_hash},
+};
 use crate::error::ApiError;
 use scope_domain::{
     account::SessionIdentity,
@@ -10,6 +13,8 @@ use scope_postgres::db::{
     DeviceLoginPoll as PersistedDeviceLoginPoll, NewCliSession, StartBrowserLoginCommand,
     StartDeviceLoginCommand, VerifiedCliSession,
 };
+use scope_postgres::error::{PostgresError, PostgresErrorKind};
+use std::time::Duration;
 use url::Url;
 
 const CLI_BROWSER_LOGIN_ID_PREFIX: &str = "cli_browser_";
@@ -28,6 +33,7 @@ const USER_CODE_BYTES: usize = 8;
 
 pub(crate) struct CliAuthService {
     store: AuthStore,
+    cache: AuthCache,
 }
 
 pub(crate) struct DeviceLoginStart {
@@ -68,8 +74,8 @@ pub(crate) struct CliSessionToken {
 }
 
 impl CliAuthService {
-    pub(crate) fn new(store: AuthStore) -> Self {
-        Self { store }
+    pub(crate) fn new(store: AuthStore, cache: AuthCache) -> Self {
+        Self { store, cache }
     }
 
     pub(crate) async fn start_device_login(
@@ -145,7 +151,30 @@ impl CliAuthService {
         session_token: &str,
         now_unix: u64,
     ) -> Result<UserAccount, ApiError> {
-        Ok(self.session_status(session_token, now_unix).await?.user)
+        let hash = token_hash(session_token);
+        let loaded = &hash;
+        let cached = self
+            .cache
+            .cli_sessions
+            .get_or_try_load(
+                hash.clone(),
+                |cached| now_unix < cached.valid_until_unix,
+                move || async move {
+                    let session = self.verified_session(loaded, now_unix).await?;
+                    let ttl =
+                        Duration::from_secs(session.valid_until_unix.saturating_sub(now_unix));
+                    Ok::<_, ApiError>((
+                        CachedCliSession {
+                            session_id: session.session_id,
+                            user: session.user,
+                            valid_until_unix: session.valid_until_unix,
+                        },
+                        ttl,
+                    ))
+                },
+            )
+            .await?;
+        Ok(cached.user)
     }
 
     pub(crate) async fn session_status(
@@ -153,10 +182,20 @@ impl CliAuthService {
         session_token: &str,
         now_unix: u64,
     ) -> Result<VerifiedCliSession, ApiError> {
-        Ok(self
-            .store
-            .verify_cli_session_by_hash(&token_hash(session_token), now_unix)
-            .await?)
+        self.verified_session(&token_hash(session_token), now_unix)
+            .await
+    }
+
+    async fn verified_session(
+        &self,
+        token_hash: &str,
+        now_unix: u64,
+    ) -> Result<VerifiedCliSession, ApiError> {
+        self.forget_reused_sessions(
+            self.store
+                .verify_cli_session_by_hash(token_hash, now_unix)
+                .await,
+        )
     }
 
     pub(crate) async fn rotate_session_token(
@@ -165,14 +204,13 @@ impl CliAuthService {
         proposed: &CliSessionSecret,
         now_unix: u64,
     ) -> Result<CliSessionRotation, ApiError> {
-        Ok(self
+        let hash = token_hash(session_token);
+        let rotation = self
             .store
-            .rotate_cli_session_by_hash(
-                &token_hash(session_token),
-                token_hash(proposed.as_str()),
-                now_unix,
-            )
-            .await?)
+            .rotate_cli_session_by_hash(&hash, token_hash(proposed.as_str()), now_unix)
+            .await;
+        self.cache.cli_sessions.remove(&hash);
+        self.forget_reused_sessions(rotation)
     }
 
     pub(crate) async fn revoke_session_token(
@@ -180,10 +218,35 @@ impl CliAuthService {
         session_token: &str,
         now_unix: u64,
     ) -> Result<(), ApiError> {
-        self.store
-            .revoke_cli_session_by_hash(&token_hash(session_token), now_unix)
-            .await?;
+        let hash = token_hash(session_token);
+        let revocation = self.store.revoke_cli_session_by_hash(&hash, now_unix).await;
+        self.cache.cli_sessions.remove(&hash);
+        let session_id = self.forget_reused_sessions(revocation)?;
+        self.cache.forget_session(&session_id);
         Ok(())
+    }
+
+    pub(crate) async fn revoke_session_for_user(
+        &self,
+        user: &UserAccount,
+        session_id: &str,
+        now_unix: u64,
+    ) -> Result<(), ApiError> {
+        self.store
+            .revoke_cli_session_for_user(user, session_id, now_unix)
+            .await?;
+        self.cache.forget_session(session_id);
+        Ok(())
+    }
+
+    fn forget_reused_sessions<T>(&self, result: Result<T, PostgresError>) -> Result<T, ApiError> {
+        if result
+            .as_ref()
+            .is_err_and(|error| error.kind == PostgresErrorKind::CliSessionRevokedForReuse)
+        {
+            self.cache.cli_sessions.retain(|_, _| false);
+        }
+        Ok(result?)
     }
 
     pub(crate) async fn start_browser_login(

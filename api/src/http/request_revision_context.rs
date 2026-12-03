@@ -36,6 +36,7 @@ pub(crate) async fn publish(
     Json(input): Json<RequestRevisionContextRequest>,
 ) -> Result<Json<RequestRevisionContextResponse>, ApiError> {
     let actor = require_scope_user(&state, &headers).await?;
+    let viewer = Viewer::signed_in(actor.clone());
     let base: RequestBase = input.base.into();
     let context = RequestRevisionContextPublication {
         operation_key: input.operation_key,
@@ -45,14 +46,8 @@ pub(crate) async fn publish(
         base: base.clone(),
         expected_parent_base_version: input.expected_parent_base_version,
     };
-    let snapshot = super::request_state::load(
-        &state,
-        &Viewer::resolve(&state, &headers).await?,
-        &owner,
-        &repo_name,
-        &request_id,
-    )
-    .await?;
+    let snapshot =
+        super::request_state::load(&state, &viewer, &owner, &repo_name, &request_id).await?;
     let request = &snapshot.request;
     let change = request.change()?;
     let incarnation = snapshot.repository.incarnation();
@@ -210,14 +205,8 @@ pub(crate) async fn publish(
     {
         tracing::warn!(request_id = %request_id, error = %error.operator_diagnostic(), "request context accepted; check evaluation deferred");
     }
-    let accepted = super::request_state::load(
-        &state,
-        &Viewer::resolve(&state, &headers).await?,
-        &owner,
-        &repo_name,
-        &request_id,
-    )
-    .await?;
+    let accepted =
+        super::request_state::load(&state, &viewer, &owner, &repo_name, &request_id).await?;
     Ok(Json(RequestRevisionContextResponse {
         request: super::request_state::summary_response(
             &accepted,

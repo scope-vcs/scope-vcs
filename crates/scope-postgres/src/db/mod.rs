@@ -1,5 +1,6 @@
 mod account_deletion;
 mod auth;
+mod auth_invalidations;
 #[cfg(any(test, feature = "seeding"))]
 mod catalog_fixture;
 pub mod cleanup_queue;
@@ -100,6 +101,7 @@ mod test_support;
 
 pub use crate::migrations::{MigrationLimits, MigrationPlan, PendingMigration};
 pub use account_deletion::{AccountDeletionChange, AccountDeletionError, DeletedAccount};
+pub use auth_invalidations::{AuthInvalidation, AuthInvalidationFeed};
 #[cfg(any(test, feature = "seeding"))]
 pub use catalog_fixture::CatalogFixture;
 pub use clerk_users::scope_user_id_for_auth_identity;

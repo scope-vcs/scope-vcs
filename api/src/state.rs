@@ -1,6 +1,6 @@
 use crate::storage_runtime::{StorageRuntime, StorageSource};
 use crate::{
-    auth::clerk::ClerkVerifier,
+    auth::{cache::AuthCache, clerk::ClerkVerifier, cli::CliAuthService},
     background_work::BackgroundWakeups,
     clerk_backend::ClerkBackend,
     config::{database_max_connections_from_env, database_url_from_env, git_public_url_from_env},
@@ -28,6 +28,7 @@ pub struct AppState {
     pub(crate) metadata: MetadataStore,
     pub(crate) data_dir: Arc<PathBuf>,
     pub(crate) clerk: ClerkVerifier,
+    pub(crate) auth_cache: AuthCache,
     pub(crate) object_store: Arc<dyn ObjectStore>,
     pub(crate) git_segment_store: Arc<GitSegmentStore>,
     pub(crate) media_grants: MediaGrantIssuer,
@@ -153,6 +154,7 @@ impl AppState {
             metadata,
             data_dir: storage.data_dir,
             clerk: integrations.clerk,
+            auth_cache: AuthCache::default(),
             object_store: storage.object_store,
             git_segment_store: storage.git_segment_store,
             media_grants,
@@ -168,6 +170,10 @@ impl AppState {
             #[cfg(test)]
             _test_data_dir: storage.test_data_dir,
         }
+    }
+
+    pub(crate) fn cli_auth(&self) -> CliAuthService {
+        CliAuthService::new(self.metadata.auth(), self.auth_cache.clone())
     }
 
     pub fn end_event_streams(&self) {
@@ -218,6 +224,7 @@ impl AppState {
         Self {
             wakeups: Arc::default(),
             merge_committer: Arc::default(),
+            auth_cache: AuthCache::default(),
             repo_events: RepoChangeBus::default(),
             data_dir: Arc::new(data_dir),
             git_segment_store,

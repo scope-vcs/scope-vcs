@@ -13,6 +13,7 @@ pub enum PostgresErrorKind {
     Unavailable,
     ResourceExhausted,
     Unauthenticated,
+    CliSessionRevokedForReuse,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -54,6 +55,7 @@ impl PostgresError {
         merge_turn_lost => MergeTurnLost,
         resource_exhausted => ResourceExhausted,
         unauthenticated => Unauthenticated,
+        cli_session_revoked_for_reuse => CliSessionRevokedForReuse,
         not_found => NotFound,
         internal_message => Internal,
         unavailable => Unavailable,

@@ -1,8 +1,8 @@
 use crate::after_commit::AfterCommit;
 use crate::{
     auth::{
+        cache::ClerkUserKey,
         clerk::{ClerkIdentity, bearer_token},
-        cli::CliAuthService,
     },
     config::CLI_SESSION_TOKEN_PREFIX,
     error::ApiError,
@@ -22,7 +22,8 @@ pub(crate) async fn optional_scope_user(
     };
 
     if token.starts_with(CLI_SESSION_TOKEN_PREFIX) {
-        return CliAuthService::new(state.metadata.auth())
+        return state
+            .cli_auth()
             .verify_session_token(token, unix_now()?)
             .await
             .map(Some);
@@ -70,6 +71,10 @@ async fn reconcile_clerk_scope_user(
     identity: &ClerkIdentity,
 ) -> Result<UserAccount, ApiError> {
     let resolution = state.metadata.auth().resolve_clerk_user(identity).await?;
+    state.auth_cache.forget_user(
+        &resolution.user.id,
+        std::slice::from_ref(&resolution.user.email),
+    );
     if resolution.created {
         state.after_commit([AfterCommit::Analytics(ProductEvent::account_created(
             &resolution.user.id,
@@ -93,10 +98,12 @@ async fn resolve_clerk_scope_user(
     state: &AppState,
     identity: &ClerkIdentity,
 ) -> Result<UserAccount, ApiError> {
+    let auth = state.metadata.auth();
     match state
-        .metadata
-        .auth()
-        .resolve_existing_clerk_user(identity)
+        .auth_cache
+        .clerk_user(ClerkUserKey::identity(identity), || {
+            auth.resolve_existing_clerk_user(identity)
+        })
         .await?
     {
         Some(user) => Ok(user),

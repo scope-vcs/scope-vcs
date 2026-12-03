@@ -1,9 +1,6 @@
 use crate::after_commit::AfterCommit;
 use crate::{
-    auth::{
-        cli::CliAuthService,
-        scope::{require_clerk_scope_user, require_reconciled_clerk_scope_user},
-    },
+    auth::scope::{require_clerk_scope_user, require_reconciled_clerk_scope_user},
     error::ApiError,
     http::{
         origins::public_app_origin,
@@ -33,7 +30,8 @@ pub(crate) async fn start_cli_browser_login(
     Json(request): Json<BrowserLoginStartRequest>,
 ) -> Result<Json<BrowserLoginStartResponse>, ApiError> {
     let app_origin = public_app_origin("build CLI browser login URL")?;
-    let login = CliAuthService::new(state.metadata.auth())
+    let login = state
+        .cli_auth()
         .start_browser_login(&app_origin, &request.callback_url, unix_now()?)
         .await?;
 
@@ -60,11 +58,9 @@ pub(crate) async fn complete_cli_browser_login(
     }
     .run(
         &state,
-        CliAuthService::new(state.metadata.auth()).complete_browser_login(
-            &request_id,
-            &user,
-            unix_now()?,
-        ),
+        state
+            .cli_auth()
+            .complete_browser_login(&request_id, &user, unix_now()?),
     )
     .await?;
 
@@ -76,7 +72,8 @@ pub(crate) async fn exchange_cli_browser_login(
     Path(request_id): Path<String>,
     Json(request): Json<BrowserLoginExchangeRequest>,
 ) -> Result<Json<CliSessionTokenResponse>, ApiError> {
-    let token = CliAuthService::new(state.metadata.auth())
+    let token = state
+        .cli_auth()
         .exchange_browser_login(
             &request_id,
             &request.request_secret,
@@ -101,7 +98,8 @@ pub(crate) async fn create_cli_exchange_grant(
     headers: HeaderMap,
 ) -> Result<Json<CliExchangeGrantResponse>, ApiError> {
     let user = require_reconciled_clerk_scope_user(&state, &headers).await?;
-    let grant = CliAuthService::new(state.metadata.auth())
+    let grant = state
+        .cli_auth()
         .create_exchange_grant(&user, unix_now()?)
         .await?;
 
@@ -115,7 +113,8 @@ pub(crate) async fn exchange_cli_grant(
     State(state): State<AppState>,
     Json(request): Json<CliExchangeGrantExchangeRequest>,
 ) -> Result<Json<CliSessionTokenResponse>, ApiError> {
-    let token = CliAuthService::new(state.metadata.auth())
+    let token = state
+        .cli_auth()
         .exchange_grant(&request.exchange_token, unix_now()?)
         .await?;
     state.after_commit([AfterCommit::Analytics(ProductEvent::cli_session_created(
@@ -154,9 +153,8 @@ pub(crate) async fn revoke_cli_session(
 ) -> Result<StatusCode, ApiError> {
     let user = require_reconciled_clerk_scope_user(&state, &headers).await?;
     state
-        .metadata
-        .auth()
-        .revoke_cli_session_for_user(&user, &session_id, unix_now()?)
+        .cli_auth()
+        .revoke_session_for_user(&user, &session_id, unix_now()?)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

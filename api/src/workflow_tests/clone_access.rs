@@ -49,7 +49,7 @@ async fn repo_with_secret(state: &AppState, path: &str) {
 
 async fn cli_basic_headers(state: &AppState) -> HeaderMap {
     let now_unix = unix_now();
-    let auth = crate::auth::cli::CliAuthService::new(state.metadata.auth());
+    let auth = state.cli_auth();
     let grant = auth
         .create_exchange_grant(
             &test_user(test_owner_id(), TEST_REPO_OWNER, TEST_OWNER_EMAIL),

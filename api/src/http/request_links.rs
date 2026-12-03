@@ -47,7 +47,7 @@ pub(crate) async fn edit(
     )]);
     let snapshot = super::request_state::load(
         &state,
-        &Viewer::resolve(&state, &headers).await?,
+        &Viewer::signed_in(user),
         &owner,
         &repo_name,
         &request.id,

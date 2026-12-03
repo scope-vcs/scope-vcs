@@ -1,5 +1,7 @@
 use super::{
+    AuthInvalidation,
     auth::load_user_by_id,
+    auth_invalidations::notify_auth_invalidation,
     cli_auth_results::{CliSessionSummary, NewCliSession},
     entities,
     integer_columns::{i64_to_u64, optional_i64_to_u64, u64_to_i64},
@@ -10,8 +12,8 @@ use scope_domain::account::{
     cli_auth::{CliSessionState, PresentedCliSessionToken, ProposedCliSessionTokenUse},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, IntoActiveModel,
-    QueryFilter, Statement, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction,
+    EntityTrait, IntoActiveModel, QueryFilter, Statement, sea_query::Expr,
 };
 
 pub(super) async fn insert_cli_session_in_tx<C>(
@@ -108,21 +110,28 @@ pub(super) fn cli_session_state(
     })
 }
 
-pub(super) async fn rotate_cli_session_token<C: ConnectionTrait>(
-    conn: &C,
+pub(super) async fn rotate_cli_session_token(
+    tx: &DatabaseTransaction,
     session: entities::cli_session::Model,
     new_token_hash: String,
     expires_at_unix: u64,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
     let now = u64_to_i64(now_unix, "current time")?;
+    notify_auth_invalidation(
+        tx,
+        &AuthInvalidation::CliToken {
+            token_hash: session.token_hash.clone(),
+        },
+    )
+    .await?;
     entities::cli_session_retired_token::Model {
         token_hash: session.token_hash,
         session_id: session.id.clone(),
         retired_at_unix: now,
     }
     .into_active_model()
-    .insert(conn)
+    .insert(tx)
     .await?;
     entities::cli_session::Entity::update_many()
         .filter(entities::cli_session::Column::Id.eq(session.id))
@@ -138,13 +147,13 @@ pub(super) async fn rotate_cli_session_token<C: ConnectionTrait>(
             entities::cli_session::Column::ExpiresAtUnix,
             Expr::value(u64_to_i64(expires_at_unix, "CLI session expiry")?),
         )
-        .exec(conn)
+        .exec(tx)
         .await?;
     Ok(())
 }
 
-pub(super) async fn revoke_cli_session<C: ConnectionTrait>(
-    conn: &C,
+pub(super) async fn revoke_cli_session(
+    tx: &DatabaseTransaction,
     session_id: &str,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
@@ -155,9 +164,15 @@ pub(super) async fn revoke_cli_session<C: ConnectionTrait>(
             entities::cli_session::Column::RevokedAtUnix,
             Expr::value(u64_to_i64(now_unix, "current time")?),
         )
-        .exec(conn)
+        .exec(tx)
         .await?;
-    Ok(())
+    notify_auth_invalidation(
+        tx,
+        &AuthInvalidation::CliSession {
+            session_id: session_id.to_string(),
+        },
+    )
+    .await
 }
 
 pub(super) fn cli_session_summary_from_model(

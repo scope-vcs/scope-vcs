@@ -16,6 +16,7 @@ pub(crate) struct ClerkOAuthAccessToken {
     pub(crate) subject: String,
     pub(crate) scopes: Vec<String>,
     pub(crate) audiences: Vec<String>,
+    pub(crate) expires_at_unix: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +35,8 @@ struct VerifiedOAuthAccessToken {
     aud: Option<AudienceClaim>,
     revoked: bool,
     expired: bool,
+    #[serde(default, alias = "exp")]
+    expiration: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,7 +178,16 @@ impl VerifiedOAuthAccessToken {
                 Some(AudienceClaim::Many(audiences)) => audiences,
                 None => Vec::new(),
             },
+            expires_at_unix: self.expiration.map(unix_seconds),
         })
+    }
+}
+
+fn unix_seconds(timestamp: u64) -> u64 {
+    if timestamp >= 10_000_000_000 {
+        timestamp / 1_000
+    } else {
+        timestamp
     }
 }
 
@@ -254,6 +266,34 @@ mod tests {
                 panic!("an unrevoked, unexpired token is active");
             };
             assert_eq!(token.audiences, expected);
+        }
+    }
+
+    #[test]
+    fn a_verified_token_reads_its_expiry_in_seconds_whichever_unit_clerk_sends() {
+        for (claim, expiry, expected) in [
+            (
+                "expiration",
+                serde_json::json!(1_900_000_000),
+                Some(1_900_000_000),
+            ),
+            (
+                "expiration",
+                serde_json::json!(1_900_000_000_123_u64),
+                Some(1_900_000_000),
+            ),
+            ("exp", serde_json::json!(1_900_000_000), Some(1_900_000_000)),
+            ("expiration", serde_json::Value::Null, None),
+        ] {
+            let ClerkOAuthTokenCheck::Active(token) = verified_token_check(serde_json::json!({
+                "subject": "user_agent",
+                (claim): expiry,
+                "revoked": false,
+                "expired": false,
+            })) else {
+                panic!("an unrevoked, unexpired token is active");
+            };
+            assert_eq!(token.expires_at_unix, expected);
         }
     }
 

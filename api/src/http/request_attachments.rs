@@ -78,14 +78,8 @@ pub(crate) async fn prepare(
     Json(input): Json<PrepareRequestAttachmentRequest>,
 ) -> Result<Json<PrepareRequestAttachmentResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
-    request_viewer(
-        &state,
-        &Viewer::resolve(&state, &headers).await?,
-        &owner,
-        &repo,
-        &request_id,
-    )
-    .await?;
+    let viewer = Viewer::signed_in(user.clone());
+    request_viewer(&state, &viewer, &owner, &repo, &request_id).await?;
     let now = unix_now()?;
     let limits = RequestAttachmentLimits::default();
     let prepared = state
@@ -141,14 +135,8 @@ pub(crate) async fn finish(
     Json(input): Json<FinishRequestAttachmentRequest>,
 ) -> Result<Json<RequestAttachmentResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
-    request_viewer(
-        &state,
-        &Viewer::resolve(&state, &headers).await?,
-        &owner,
-        &repo,
-        &request_id,
-    )
-    .await?;
+    let viewer = Viewer::signed_in(user.clone());
+    request_viewer(&state, &viewer, &owner, &repo, &request_id).await?;
     let attachment = state
         .metadata
         .media()
@@ -171,14 +159,8 @@ pub(crate) async fn retry(
     Json(input): Json<RetryRequestAttachmentRequest>,
 ) -> Result<Json<RequestAttachmentResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
-    request_viewer(
-        &state,
-        &Viewer::resolve(&state, &headers).await?,
-        &owner,
-        &repo,
-        &request_id,
-    )
-    .await?;
+    let viewer = Viewer::signed_in(user.clone());
+    request_viewer(&state, &viewer, &owner, &repo, &request_id).await?;
     let attachment = state
         .metadata
         .media()

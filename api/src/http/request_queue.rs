@@ -1,9 +1,8 @@
 use super::{
-    requests::{current_main_oid_for_context, repo_metadata_and_access},
+    requests::{RequestListReads, repo_metadata_and_access},
     responses::{
-        RequestGateOutcomes, RequestListItemFacts, RequestMains, author_record_response,
-        recorded_actor_response, request_actor_summary_response, request_list_item_response,
-        request_list_row_subject,
+        author_record_response, recorded_actor_response, request_actor_summary_response,
+        request_list_item_response, request_list_row_subject,
     },
 };
 use crate::after_commit::AfterCommit;
@@ -116,45 +115,12 @@ pub(crate) async fn request_queue(
     } else {
         None
     };
-    let current_main_oid = if page.rows.is_empty() {
-        None
-    } else {
-        current_main_oid_for_context(&state, &repo).await?
-    };
-    let view_mains = state
-        .metadata
-        .requests()
-        .request_view_mains(&repo.record.id)
-        .await?;
     let rows = page
         .rows
         .iter()
         .map(|row| row.request.clone())
         .collect::<Vec<_>>();
-    let heads = rows
-        .iter()
-        .filter_map(crate::use_cases::request_checks::GatedHead::of_row)
-        .collect::<Vec<_>>();
-    let checks =
-        crate::use_cases::request_checks::checks_outcomes(&state, &repo.record.id, &heads).await?;
-    let reviews = crate::use_cases::github::review_bot_statuses::reviews_outcomes(
-        &state,
-        &repo.record.id,
-        &repo.views,
-        &heads,
-    )
-    .await?;
-    let mut parents = state
-        .metadata
-        .requests()
-        .request_stack_parents(&repo, viewer_user_id.as_deref(), &rows)
-        .await?;
-    let mut diff_stats = crate::use_cases::request_diff_stats::readable_request_diff_stats(
-        &state,
-        &repo,
-        &rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
-    )
-    .await?;
+    let mut reads = RequestListReads::load(&state, &repo, viewer_user_id.as_deref(), &rows).await?;
     let requests = page
         .rows
         .into_iter()
@@ -168,25 +134,18 @@ pub(crate) async fn request_queue(
                 .transpose()?;
             let activity_version = row.request.activity_version;
             let request_id = row.request.id.clone();
-            let checks = checks
-                .get(&request_id)
-                .copied()
-                .unwrap_or(scope_domain::requests::RequestChecksOutcome::NotEvaluated);
-            let reviews = reviews
-                .get(&request_id)
-                .copied()
-                .unwrap_or(scope_domain::requests::RequestReviewsOutcome::Clear);
+            let facts = reads.take_facts(&request_id);
             let viewer = RequestViewer::new(repo.access.clone(), viewer_user_id.as_deref(), false);
-            let parent_request_id = match parents.get(&request_id) {
+            let parent_request_id = match &facts.parent {
                 Some(RequestStackParent::Available { request }) => Some(request.id.clone()),
                 _ => None,
             };
             let next_step = request_queue_next_step(
-                request_list_row_subject(&row.request, &view_mains),
+                request_list_row_subject(&row.request, reads.mains().view_mains),
                 &viewer,
                 &repo.views,
-                checks,
-                reviews,
+                facts.outcomes.checks,
+                facts.outcomes.reviews,
                 repo.record.lifecycle_state,
                 row.attention.reason,
             );
@@ -202,16 +161,9 @@ pub(crate) async fn request_queue(
                     row.request,
                     &viewer,
                     &repo.views,
-                    RequestMains {
-                        viewer_main_oid: current_main_oid.as_deref(),
-                        view_mains: &view_mains,
-                    },
+                    reads.mains(),
                     repo.record.lifecycle_state,
-                    RequestListItemFacts {
-                        outcomes: RequestGateOutcomes { checks, reviews },
-                        parent: parents.remove(&request_id),
-                        diff_stat: diff_stats.remove(&request_id),
-                    },
+                    facts,
                 )?,
                 author,
                 author_record: row.author_record.map(author_record_response),
@@ -267,13 +219,8 @@ pub(crate) async fn apply_attention(
     Json(input): Json<RequestAttentionActionRequest>,
 ) -> Result<Json<RequestAttentionMutationResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
-    let (repo, _) = repo_metadata_and_access(
-        &state,
-        &Viewer::resolve(&state, &headers).await?,
-        &owner,
-        &repo_name,
-    )
-    .await?;
+    let viewer = Viewer::signed_in(user.clone());
+    let (repo, _) = repo_metadata_and_access(&state, &viewer, &owner, &repo_name).await?;
     let (action, expected_activity_version) = match input {
         RequestAttentionActionRequest::Claim {
             expected_activity_version,
@@ -348,14 +295,8 @@ pub(crate) async fn apply_attention(
     } else {
         None
     };
-    let snapshot = super::request_state::load(
-        &state,
-        &Viewer::resolve(&state, &headers).await?,
-        &owner,
-        &repo_name,
-        &request_id,
-    )
-    .await?;
+    let snapshot =
+        super::request_state::load(&state, &viewer, &owner, &repo_name, &request_id).await?;
     let checks = snapshot.checks_outcome();
     let next_step = request_queue_next_step(
         scope_domain::requests::RequestMergeSubject::new(&snapshot.request, &snapshot.view_mains),

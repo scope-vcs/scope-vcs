@@ -1,5 +1,6 @@
 use crate::db::{
     CatalogFixture, MetadataStore, TestDatabaseTarget, repo_collaboration_tests::HISTORY_TABLES,
+    test_support::read_budget::assert_round_trips,
 };
 use crate::error::PostgresErrorKind;
 use scope_domain::{
@@ -415,9 +416,12 @@ async fn git_state_reads_no_history() {
     )
     .await;
 
-    let state = within_lock(store.repositories().repository_git_state(&incarnation()))
-        .await
-        .unwrap();
+    let state = within_lock(assert_round_trips(
+        1,
+        store.repositories().repository_git_state(&incarnation()),
+    ))
+    .await
+    .unwrap();
     within_lock(
         store
             .repositories()

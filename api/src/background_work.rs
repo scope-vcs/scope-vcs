@@ -68,11 +68,8 @@ pub struct BackgroundWork {
 
 impl AppState {
     pub fn start_background_work(&self) -> BackgroundWork {
-        let mut work = BackgroundWork {
-            state: self.clone(),
-            stop: watch::channel(false).0,
-            tasks: Vec::new(),
-        };
+        let mut work = BackgroundWork::new(self);
+        work.start_auth_invalidations();
         work.start_repository_cache_pruning();
         work.start_retention();
         work.start_invite_email_delivery();
@@ -99,6 +96,31 @@ impl AppState {
 }
 
 impl BackgroundWork {
+    pub(crate) fn new(state: &AppState) -> Self {
+        Self {
+            state: state.clone(),
+            stop: watch::channel(false).0,
+            tasks: Vec::new(),
+        }
+    }
+
+    pub(crate) fn start_auth_invalidations(&mut self) {
+        let cache = self.state.auth_cache.clone();
+        cache.reset(false);
+        let auth = self.state.metadata.auth();
+        let mut stopping = self.stopping();
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                () = stopping.set() => {}
+                Err(error) = auth.follow_auth_invalidations(|feed| cache.follow(feed)) => {
+                    tracing::error!(%error, "auth invalidation listener could not start");
+                }
+            }
+            cache.reset(false);
+        });
+        self.tasks.push(("auth invalidation listener", task));
+    }
+
     pub fn stop_signal(&self) -> watch::Sender<bool> {
         self.stop.clone()
     }

@@ -68,7 +68,7 @@ pub(crate) async fn approve_request_checks(
     request_checks::publish_request_checks_change(&state, &repo.incarnation(), &mutation).await;
     let snapshot = super::request_state::load(
         &state,
-        &Viewer::resolve(&state, &headers).await?,
+        &Viewer::signed_in(user),
         &owner,
         &repo_name,
         &request.id,

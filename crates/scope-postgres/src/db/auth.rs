@@ -168,7 +168,7 @@ impl AuthStore {
         else {
             return Err(PostgresError::unauthenticated("invalid CLI token"));
         };
-        let (user_id, token) = match cli_auth_rules::decide_cli_session_use(
+        let (user_id, token, valid_until_unix) = match cli_auth_rules::decide_cli_session_use(
             cli_session_state(&session)?,
             presented,
             now_unix,
@@ -177,17 +177,25 @@ impl AuthStore {
                 return Err(PostgresError::unauthenticated("CLI token expired"));
             }
             cli_auth_rules::CliSessionUseDecision::RevokeForReuse => {
-                revoke_cli_session(self.db.as_ref(), &session.id, now_unix).await?;
+                let tx = self.db.begin().await?;
+                revoke_cli_session(&tx, &session.id, now_unix).await?;
+                tx.commit().await?;
                 return Err(reused_cli_token());
             }
-            cli_auth_rules::CliSessionUseDecision::Active { user_id, token } => (user_id, token),
+            cli_auth_rules::CliSessionUseDecision::Active {
+                user_id,
+                token,
+                valid_until_unix,
+            } => (user_id, token, valid_until_unix),
         };
         let user = load_user_by_id(self.db.as_ref(), &user_id).await?;
         if cli_session_use_is_stale(session.last_used_at_unix, now_unix)? {
             record_cli_session_use(self.db.as_ref(), &session.id, now_unix).await?;
         }
         Ok(VerifiedCliSession {
+            session_id: session.id,
             user,
+            valid_until_unix,
             token_rotation_due: matches!(
                 token,
                 cli_auth_rules::ActiveCliSessionToken::Current { rotation_due: true }
@@ -256,7 +264,7 @@ impl AuthStore {
         &self,
         token_hash: &str,
         now_unix: u64,
-    ) -> Result<(), PostgresError> {
+    ) -> Result<String, PostgresError> {
         let tx = self.db.begin().await?;
         let (session, presented) = locked_cli_session_by_token_hash(&tx, token_hash).await?;
         let decision = cli_auth_rules::decide_cli_session_revoke(
@@ -268,7 +276,7 @@ impl AuthStore {
             cli_auth_rules::CliSessionRevokeDecision::Expired => {
                 return Err(PostgresError::unauthenticated("CLI token expired"));
             }
-            cli_auth_rules::CliSessionRevokeDecision::Revoke => Ok(()),
+            cli_auth_rules::CliSessionRevokeDecision::Revoke => Ok(session.id.clone()),
             cli_auth_rules::CliSessionRevokeDecision::RevokeForReuse => Err(reused_cli_token()),
         };
         revoke_cli_session(&tx, &session.id, now_unix).await?;
@@ -297,7 +305,7 @@ async fn locked_cli_session_by_token_hash(
 }
 
 fn reused_cli_token() -> PostgresError {
-    PostgresError::unauthenticated(
+    PostgresError::cli_session_revoked_for_reuse(
         "CLI token was used after it was rotated; the CLI session is revoked",
     )
 }

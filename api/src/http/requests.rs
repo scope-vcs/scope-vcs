@@ -32,8 +32,7 @@ use scope_domain::{
     repository::access::RepositoryAccessContext,
     requests::{
         CloseRequestMutation, REQUEST_LIST_DEFAULT_PAGE_SIZE, REQUEST_LIST_MAX_PAGE_SIZE,
-        RequestChecksOutcome, RequestReviewsOutcome, RequestViewer, StartRequestInput,
-        request_actor_role, validate_start_request_view,
+        RequestViewer, StartRequestInput, request_actor_role, validate_start_request_view,
     },
 };
 use scope_postgres::db::RepositoryReadPolicy;
@@ -41,6 +40,7 @@ use serde::Deserialize;
 
 mod access;
 mod asks;
+mod list_reads;
 mod summary;
 mod work;
 use access::current_main_oid_for_view;
@@ -49,6 +49,7 @@ pub(crate) use access::{
     request_invitee_response, request_viewer, visible_request, visible_request_change,
 };
 pub(crate) use asks::open_request_ask;
+pub(crate) use list_reads::RequestListReads;
 use summary::{request_mutation_response, request_response_for_viewer};
 pub(crate) use work::{
     attach_request_change, referenced_request_ids, release_request_work, start_request_work,
@@ -100,68 +101,18 @@ pub(crate) async fn list_requests(
     } else {
         None
     };
-    let current_main_oid = if requests.is_empty() {
-        None
-    } else {
-        current_main_oid_for_context(&state, &repo).await?
-    };
-    let view_mains = state
-        .metadata
-        .requests()
-        .request_view_mains(&repo.record.id)
-        .await?;
-    let heads = requests
-        .iter()
-        .filter_map(crate::use_cases::request_checks::GatedHead::of_row)
-        .collect::<Vec<_>>();
-    let checks =
-        crate::use_cases::request_checks::checks_outcomes(&state, &repo.record.id, &heads).await?;
-    let reviews = crate::use_cases::github::review_bot_statuses::reviews_outcomes(
-        &state,
-        &repo.record.id,
-        &repo.views,
-        &heads,
-    )
-    .await?;
-    let mut parents = state
-        .metadata
-        .requests()
-        .request_stack_parents(&repo, viewer_user_id.as_deref(), &requests)
-        .await?;
+    let mut reads =
+        RequestListReads::load(&state, &repo, viewer_user_id.as_deref(), &requests).await?;
     let list_viewer = RequestViewer::new(repo.access.clone(), viewer_user_id.as_deref(), false);
-    let mut diff_stats = crate::use_cases::request_diff_stats::readable_request_diff_stats(
-        &state,
-        &repo,
-        &requests
-            .iter()
-            .map(|request| request.id.clone())
-            .collect::<Vec<_>>(),
-    )
-    .await?;
     let requests = requests
         .into_iter()
         .map(|request| {
-            let checks = checks
-                .get(&request.id)
-                .copied()
-                .unwrap_or(RequestChecksOutcome::NotEvaluated);
-            let reviews = reviews
-                .get(&request.id)
-                .copied()
-                .unwrap_or(RequestReviewsOutcome::Clear);
-            let facts = RequestListItemFacts {
-                outcomes: RequestGateOutcomes { checks, reviews },
-                parent: parents.remove(&request.id),
-                diff_stat: diff_stats.remove(&request.id),
-            };
+            let facts = reads.take_facts(&request.id);
             request_list_item_response(
                 request,
                 &list_viewer,
                 &repo.views,
-                RequestMains {
-                    viewer_main_oid: current_main_oid.as_deref(),
-                    view_mains: &view_mains,
-                },
+                reads.mains(),
                 repo.record.lifecycle_state,
                 facts,
             )

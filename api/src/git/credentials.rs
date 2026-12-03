@@ -1,5 +1,5 @@
 use crate::{
-    auth::{cli::CliAuthService, scope::require_scope_user, tokens::token_hash},
+    auth::{scope::require_scope_user, tokens::token_hash},
     config::{CLI_SESSION_TOKEN_PREFIX, FIRST_PUSH_TOKEN_PREFIX, GIT_PUSH_TOKEN_PREFIX},
     error::ApiError,
     persistence::unix_now,
@@ -41,7 +41,8 @@ pub(crate) async fn git_read_scope_user(
         if username.trim() != "scope" || !token.starts_with(CLI_SESSION_TOKEN_PREFIX) {
             return Err(invalid_git_credentials());
         }
-        return CliAuthService::new(state.metadata.auth())
+        return state
+            .cli_auth()
             .verify_session_token(token, unix_now()?)
             .await
             .map_err(git_credential_error);

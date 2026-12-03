@@ -53,7 +53,7 @@ pub(crate) async fn authorize(
     .await?;
     let snapshot = super::request_state::load(
         &state,
-        &Viewer::resolve(&state, &headers).await?,
+        &Viewer::signed_in(user),
         &owner,
         &repo_name,
         &request.id,
@@ -83,7 +83,7 @@ pub(crate) async fn cancel(
     .await?;
     let snapshot = super::request_state::load(
         &state,
-        &Viewer::resolve(&state, &headers).await?,
+        &Viewer::signed_in(user),
         &owner,
         &repo_name,
         &request.id,

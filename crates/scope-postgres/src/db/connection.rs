@@ -6,7 +6,7 @@ use sea_orm::{
 };
 use std::sync::Arc;
 
-pub const DEFAULT_METADATA_POOL_MAX_CONNECTIONS: u32 = 10;
+pub const DEFAULT_METADATA_POOL_MAX_CONNECTIONS: u32 = 24;
 
 pub(super) async fn connect_postgres_store(
     database_url: String,

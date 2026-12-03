@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    auth::agent::verified_agent_token,
     clerk_backend::{ClerkOAuthAccessToken, ClerkOAuthTokenCheck},
     http::origins::public_mcp_resource,
 };
@@ -37,12 +38,31 @@ async fn signed_in_app() -> (AppState, axum::Router) {
 }
 
 fn grant(state: &AppState, bearer: &str, subject: &str, scopes: &[&str], audience: &str) {
+    grant_until(
+        state,
+        bearer,
+        subject,
+        scopes,
+        audience,
+        Some(unix_now() + 3_600),
+    );
+}
+
+fn grant_until(
+    state: &AppState,
+    bearer: &str,
+    subject: &str,
+    scopes: &[&str],
+    audience: &str,
+    expires_at_unix: Option<u64>,
+) {
     scripted_clerk(state).oauth_tokens.lock().unwrap().insert(
         bearer.trim_start_matches("Bearer ").to_string(),
         ClerkOAuthTokenCheck::Active(ClerkOAuthAccessToken {
             subject: subject.to_string(),
             scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
             audiences: vec![audience.to_string()],
+            expires_at_unix,
         }),
     );
 }
@@ -178,6 +198,94 @@ async fn only_active_agent_tokens_issued_for_this_endpoint_reach_the_tools() {
     assert_eq!(
         listed["result"]["structuredContent"]["repositories"][0]["name"],
         "repo"
+    );
+}
+
+#[tokio::test]
+async fn verified_agent_tokens_are_reused_briefly_but_stay_scoped_to_this_endpoint() {
+    let (state, app) = signed_in_app().await;
+    let resource = public_mcp_resource().unwrap();
+    let elsewhere = "Bearer oat_elsewhere";
+    let call = |bearer: &'static str| {
+        let app = app.clone();
+        async move {
+            rpc(&app, Some(bearer), &[], legacy_call("repo_list", json!({})))
+                .await
+                .status()
+        }
+    };
+    scripted_clerk(&state).oauth_tokens.lock().unwrap().insert(
+        "oat_owner".to_string(),
+        ClerkOAuthTokenCheck::Unavailable("Clerk answered 503".to_string()),
+    );
+    assert_eq!(call(OWNER_AGENT).await, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(call(elsewhere).await, StatusCode::UNAUTHORIZED);
+
+    grant(
+        &state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read"],
+        &resource,
+    );
+    grant(
+        &state,
+        elsewhere,
+        TEST_CLERK_USER_ID,
+        &["read"],
+        "https://elsewhere.example/mcp",
+    );
+    assert_eq!(call(OWNER_AGENT).await, StatusCode::OK);
+    assert_eq!(call(elsewhere).await, StatusCode::UNAUTHORIZED);
+    scripted_clerk(&state).oauth_tokens.lock().unwrap().clear();
+    state
+        .metadata
+        .admin()
+        .execute_for_tests("DELETE FROM scope_auth_identities")
+        .await
+        .unwrap();
+
+    assert_eq!(call(OWNER_AGENT).await, StatusCode::OK);
+    assert_eq!(call(elsewhere).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn agent_tokens_are_reused_only_until_their_verified_expiry() {
+    let (state, _app) = signed_in_app().await;
+    let resource = public_mcp_resource().unwrap();
+    let now = unix_now();
+    let token = OWNER_AGENT.trim_start_matches("Bearer ");
+    let verify = |now_unix| verified_agent_token(&state, token, now_unix);
+
+    grant_until(
+        &state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read"],
+        &resource,
+        Some(now + 2),
+    );
+    assert!(verify(now).await.is_ok());
+    scripted_clerk(&state).oauth_tokens.lock().unwrap().clear();
+    assert!(verify(now + 1).await.is_ok());
+    assert_eq!(
+        verify(now + 2).await.unwrap_err().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    grant_until(
+        &state,
+        OWNER_AGENT,
+        TEST_CLERK_USER_ID,
+        &["read"],
+        &resource,
+        None,
+    );
+    assert!(verify(now).await.is_ok());
+    scripted_clerk(&state).oauth_tokens.lock().unwrap().clear();
+    assert_eq!(
+        verify(now).await.unwrap_err().status(),
+        StatusCode::UNAUTHORIZED
     );
 }
 
