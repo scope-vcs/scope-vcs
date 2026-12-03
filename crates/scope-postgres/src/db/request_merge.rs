@@ -46,37 +46,8 @@ pub struct MergeRequestContentsOutcome {
     pub stopped_auto_merges: Vec<StoppedAutoMergeIntent>,
 }
 
-struct RejectedMerge {
-    error: PostgresError,
-    auto_merge_stop: Option<StoppedAutoMergeIntent>,
-}
-
-struct LandedMerge {
-    mutation: MergeRequestContentMutation,
-    checks: evidence::LockedMergeChecks,
-    stopped_auto_merges: Vec<StoppedAutoMergeIntent>,
-}
-
-impl<E> From<E> for RejectedMerge
-where
-    PostgresError: From<E>,
-{
-    fn from(error: E) -> Self {
-        Self {
-            error: error.into(),
-            auto_merge_stop: None,
-        }
-    }
-}
-
-impl RejectedMerge {
-    fn after_auto_merge_stop(error: PostgresError, stop: StoppedAutoMergeIntent) -> Self {
-        Self {
-            error,
-            auto_merge_stop: Some(stop),
-        }
-    }
-}
+mod outcomes;
+use outcomes::{LandedMerge, RejectedMerge};
 
 impl RequestStore {
     pub async fn merge_request_content(
