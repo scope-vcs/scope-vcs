@@ -13,7 +13,7 @@ pub(crate) fn python_projects(
     files: &[AdapterInputFile],
     package_directories: &BTreeSet<String>,
 ) -> Vec<PythonProject> {
-    let mut projects = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut projects = BTreeMap::<String, Vec<String>>::new();
     for file in files {
         let name = file_name(&file.path);
         let Some(content) = file.content.as_deref() else {
@@ -26,12 +26,6 @@ pub(crate) fn python_projects(
         };
         let project = parent_directory(&file.path);
         let roots = projects.entry(project.to_owned()).or_default();
-        roots.insert(project.to_owned());
-        if let Some(src) = join(project, "src")
-            && package_directories.contains(&src)
-        {
-            roots.insert(src);
-        }
         roots.extend(
             configured
                 .iter()
@@ -40,9 +34,15 @@ pub(crate) fn python_projects(
     }
     let mut projects = projects
         .into_iter()
-        .map(|(directory, roots)| PythonProject {
-            directory,
-            roots: deepest_first(roots.into_iter().collect()),
+        .map(|(directory, configured)| {
+            let src = join(&directory, "src").filter(|src| package_directories.contains(src));
+            let mut roots = Vec::new();
+            for root in configured.into_iter().chain(src).chain([directory.clone()]) {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
+            }
+            PythonProject { directory, roots }
         })
         .collect::<Vec<_>>();
     projects.sort_by(|left, right| {
@@ -51,11 +51,6 @@ pub(crate) fn python_projects(
             .then_with(|| left.directory.cmp(&right.directory))
     });
     projects
-}
-
-fn deepest_first(mut roots: Vec<String>) -> Vec<String> {
-    roots.sort_by(|left, right| depth(right).cmp(&depth(left)).then(left.cmp(right)));
-    roots
 }
 
 #[derive(Clone, Copy)]

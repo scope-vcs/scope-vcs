@@ -31,6 +31,7 @@ enum Resolution {
     External(String),
     Ambiguous(Vec<String>),
     PackageScriptSibling(String),
+    ScriptDirectoryConflict { script: String, root: String },
     Unresolved,
 }
 
@@ -105,6 +106,9 @@ pub fn analyze_python(
             continue;
         };
         let directory = parent_directory(&file.path);
+        if file_name(&file.path) == "__main__.py" {
+            index.link_enclosing_initializers(&mut result, &file.path, directory);
+        }
         for request in import_requests(&tokenize(content)) {
             match request {
                 Ok(request) => index.link(&mut result, &file.path, directory, &request),
@@ -164,6 +168,16 @@ impl PythonIndex<'_> {
                 );
                 return;
             }
+            Resolution::ScriptDirectoryConflict { script, root } => {
+                result.gap(
+                    source,
+                    format!(
+                        "Python import {} resolves to {script} when {source} runs directly as a script and to {root} otherwise",
+                        request.describe()
+                    ),
+                );
+                return;
+            }
             Resolution::Unresolved => {
                 result.gap(
                     source,
@@ -187,6 +201,28 @@ impl PythonIndex<'_> {
                 AdapterEdgeKind::Import,
                 AdapterEdgePrecision::Confirmed,
             );
+        }
+    }
+
+    fn link_enclosing_initializers(
+        &self,
+        result: &mut AdapterResult,
+        source: &str,
+        directory: &str,
+    ) {
+        let mut package = directory;
+        while !package.is_empty() {
+            let Some(initializer) = self.initializer(package) else {
+                break;
+            };
+            result.node(AdapterNodeKind::File, &initializer, AdapterLanguage::Python);
+            result.edge(
+                (AdapterNodeKind::File, source),
+                (AdapterNodeKind::File, &initializer),
+                AdapterEdgeKind::Import,
+                AdapterEdgePrecision::Confirmed,
+            );
+            package = parent_directory(package);
         }
     }
 
@@ -233,7 +269,7 @@ impl PythonIndex<'_> {
             .chain([""])
             .collect::<Vec<_>>();
         if let Some(module) = self.search(&local, dotted) {
-            return Some(Resolution::Module(module));
+            return Some(self.against_script_directory(&local, directory, dotted, module));
         }
         if let Some(sibling) = self.script_sibling(directory, dotted) {
             return Some(sibling);
@@ -259,6 +295,33 @@ impl PythonIndex<'_> {
                     .map(|module| module.target.path().to_owned())
                     .collect(),
             )),
+        }
+    }
+
+    fn against_script_directory(
+        &self,
+        roots: &[&str],
+        directory: &str,
+        dotted: &str,
+        module: Module,
+    ) -> Resolution {
+        let script_directory = !directory.is_empty()
+            && !roots.contains(&directory)
+            && self.initializer(directory).is_none();
+        match script_directory
+            .then(|| self.search(&[directory], dotted))
+            .flatten()
+        {
+            Some(sibling)
+                if sibling.target != module.target
+                    && matches!(sibling.target, ModuleTarget::File(_)) =>
+            {
+                Resolution::ScriptDirectoryConflict {
+                    script: sibling.target.path().to_owned(),
+                    root: module.target.path().to_owned(),
+                }
+            }
+            Some(_) | None => Resolution::Module(module),
         }
     }
 

@@ -382,16 +382,21 @@ fn python_scripts_import_their_own_directory_and_package_siblings_are_uncertain(
             import(script, file("scripts/helper.py")),
             import(script, file("scripts/util/__init__.py")),
             import(script, file("scripts/util/strings.py")),
-            import(script, file("shared.py")),
             import(packaged, external("os")),
         ])
     );
     assert_eq!(
         result.gaps,
-        BTreeSet::from([gap(
-            packaged,
-            "Python import helper resolves to pkg/helper.py only when pkg/main.py runs directly as a script"
-        )])
+        BTreeSet::from([
+            gap(
+                script,
+                "Python import shared resolves to scripts/shared.py when scripts/main.py runs directly as a script and to shared.py otherwise"
+            ),
+            gap(
+                packaged,
+                "Python import helper resolves to pkg/helper.py only when pkg/main.py runs directly as a script"
+            ),
+        ])
     );
 }
 
@@ -645,4 +650,142 @@ fn go_imports_prefer_the_most_specific_workspace_module() {
             .contains(&import(entry, package("go:modules/lib")))
     );
     assert!(result.gaps.is_empty());
+}
+
+#[test]
+fn python_package_entry_points_run_their_enclosing_initializers() {
+    let entry = "app/pkg/__main__.py";
+    let (files, tracked) = snapshot(&[
+        (entry, ""),
+        ("app/pkg/__init__.py", "from . import boot\n"),
+        ("app/pkg/boot.py", ""),
+        ("app/__init__.py", ""),
+        ("tools/__main__.py", ""),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    assert_eq!(
+        result.edges,
+        BTreeSet::from([
+            import(entry, file("app/pkg/__init__.py")),
+            import(entry, file("app/__init__.py")),
+            import("app/pkg/__init__.py", file("app/pkg/boot.py")),
+        ])
+    );
+    assert!(result.gaps.is_empty());
+}
+
+#[test]
+fn python_script_imports_shadowed_by_a_search_root_are_uncertain() {
+    let script = "scripts/main.py";
+    let (files, tracked) = snapshot(&[
+        (script, "import helper\n"),
+        ("scripts/helper.py", ""),
+        ("helper.py", ""),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    assert!(result.edges.is_empty());
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            script,
+            "Python import helper resolves to scripts/helper.py when scripts/main.py runs directly as a script and to helper.py otherwise"
+        )])
+    );
+}
+
+#[test]
+fn python_search_roots_keep_their_configured_order() {
+    let test = "tests/test_app.py";
+    let (files, tracked) = snapshot(&[
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\npythonpath = [\"b\", \"a\"]\n",
+        ),
+        ("b/common.py", ""),
+        ("a/common.py", ""),
+        (test, "import common\n"),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    assert_eq!(
+        result.edges,
+        BTreeSet::from([import(test, file("b/common.py"))])
+    );
+    assert!(result.gaps.is_empty());
+}
+
+#[test]
+fn go_replacements_apply_only_to_their_required_version() {
+    let cases = [
+        (
+            "require example.com/dep v1.2.0\nreplace example.com/dep v1.0.0 => ./local\n",
+            None,
+        ),
+        (
+            "require example.com/dep v1.2.0\nreplace example.com/dep => ./local\n",
+            Some("go:local"),
+        ),
+        (
+            "require (\n\texample.com/dep v1.0.0 // indirect\n)\nreplace (\n\texample.com/dep v1.0.0 => ./local\n)\n",
+            Some("go:local"),
+        ),
+    ];
+    for (directives, target) in cases {
+        let entry = "main.go";
+        let go_mod = format!("module example.com/app\n{directives}");
+        let (files, tracked) = snapshot(&[
+            ("go.mod", &go_mod),
+            (entry, "package main\n\nimport \"example.com/dep\"\n"),
+            ("local/dep.go", "package dep\n"),
+        ]);
+
+        let result = analyze_go(&files, &tracked);
+
+        let imports = result
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == AdapterEdgeKind::Import)
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let expected = match target {
+            Some(key) => import(entry, package(key)),
+            None => import(entry, external("example.com/dep")),
+        };
+        assert_eq!(imports, BTreeSet::from([expected]), "{directives}");
+        assert!(result.gaps.is_empty(), "{directives}");
+    }
+}
+
+#[test]
+fn go_version_constrained_replacements_without_a_requirement_are_uncertain() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\nreplace example.com/dep v1.0.0 => ./local\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("local/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert!(
+        result
+            .edges
+            .iter()
+            .all(|edge| edge.kind != AdapterEdgeKind::Import)
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            entry,
+            "version-constrained Go replace directive for example.com/dep v1.0.0 applies only if that version is selected; go.mod does not require it"
+        )])
+    );
 }

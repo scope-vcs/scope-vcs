@@ -355,8 +355,11 @@ const MIXED_REPOSITORY: &[(&str, &str)] = &[
     ("tools/helper.py", "TOKEN = 2\n"),
 ];
 
-fn write_mixed_repository(root: &Path) -> io::Result<Vec<SnapshotManifestEntry>> {
-    MIXED_REPOSITORY
+fn write_repository(
+    root: &Path,
+    repository: &[(&str, &str)],
+) -> io::Result<Vec<SnapshotManifestEntry>> {
+    repository
         .iter()
         .map(|(path, contents)| {
             let absolute = root.join(path);
@@ -419,7 +422,7 @@ fn run_graph(
 fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
     let directory = tempfile::tempdir().expect("snapshot");
     let root = directory.path().join("source");
-    let files = write_mixed_repository(&root).expect("fixture");
+    let files = write_repository(&root, MIXED_REPOSITORY).expect("fixture");
     let manifest = directory.path().join("manifest.json");
     write_snapshot_manifest(&manifest, &SnapshotManifest { files }).expect("manifest");
 
@@ -586,5 +589,41 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
     assert_eq!(
         helper.witness_path,
         ["Dockerfile", "tools/main.py", "tools/helper.py"]
+    );
+}
+
+#[test]
+fn binary_graph_reaches_package_initializers_from_python_module_entry_points() {
+    let directory = tempfile::tempdir().expect("snapshot");
+    let root = directory.path().join("source");
+    let files = write_repository(
+        &root,
+        &[
+            ("pkg/__main__.py", ""),
+            ("pkg/__init__.py", "from . import boot\n"),
+            ("pkg/boot.py", ""),
+        ],
+    )
+    .expect("fixture");
+    let manifest = directory.path().join("manifest.json");
+    write_snapshot_manifest(&manifest, &SnapshotManifest { files }).expect("manifest");
+
+    let graph = run_graph(&root, &manifest, None).expect("graph");
+    graph.validate().expect("graph invariants");
+
+    let reachability = graph.compute_reachability(&graph.roots, ReachabilityProfile::Production);
+    for path in ["pkg/__main__.py", "pkg/__init__.py", "pkg/boot.py"] {
+        assert_eq!(
+            reachability.entry(path).expect(path).status,
+            FileReachabilityStatus::Reachable,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        reachability
+            .entry("pkg/boot.py")
+            .expect("boot")
+            .witness_path,
+        ["pkg/__main__.py", "pkg/__init__.py", "pkg/boot.py"]
     );
 }

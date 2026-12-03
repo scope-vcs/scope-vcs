@@ -6,7 +6,7 @@ use crate::{
         AdapterResult, MAX_SOURCE_BYTES,
     },
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const GO_MAIN_PACKAGE_ENTRY: &str = "go package main";
 
@@ -14,7 +14,26 @@ const GO_MAIN_PACKAGE_ENTRY: &str = "go package main";
 struct GoModule {
     directory: String,
     path: String,
-    replacements: Vec<(String, String)>,
+    requirements: BTreeMap<String, String>,
+    replacements: Vec<GoReplacement>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GoReplacement {
+    module: String,
+    version: Option<String>,
+    directory: String,
+}
+
+enum GoReplacementUse<'m> {
+    Applies {
+        directory: &'m str,
+        relative: &'m str,
+    },
+    VersionUnknown {
+        module: &'m str,
+        version: &'m str,
+    },
 }
 
 enum GoTarget {
@@ -22,6 +41,7 @@ enum GoTarget {
     Missing,
     External,
     Ambiguous(Vec<String>),
+    VersionDependentReplacement { module: String, version: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +158,15 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
                     );
                     continue;
                 }
+                GoTarget::VersionDependentReplacement { module, version } => {
+                    result.gap(
+                        &file.path,
+                        format!(
+                            "version-constrained Go replace directive for {module} {version} applies only if that version is selected; go.mod does not require it"
+                        ),
+                    );
+                    continue;
+                }
             };
             result.node(kind, &key, AdapterLanguage::Go);
             result.edge(
@@ -175,12 +204,19 @@ impl GoIndex {
     }
 
     fn resolve(&self, importer: Option<&GoModule>, import: &str) -> GoTarget {
-        if let Some((directory, rest)) = importer.and_then(|module| {
-            module.replacements.iter().find_map(|(old, local)| {
-                module_relative(import, old).map(|rest| (local.as_str(), rest))
-            })
-        }) {
-            return self.package(directory, rest);
+        if let Some(replacement) = importer.and_then(|module| module.replacement(import)) {
+            return match replacement {
+                GoReplacementUse::Applies {
+                    directory,
+                    relative,
+                } => self.package(directory, relative),
+                GoReplacementUse::VersionUnknown { module, version } => {
+                    GoTarget::VersionDependentReplacement {
+                        module: module.to_owned(),
+                        version: version.to_owned(),
+                    }
+                }
+            };
         }
         let mut matching = self
             .prefixes
@@ -221,6 +257,28 @@ impl GoIndex {
     }
 }
 
+impl GoModule {
+    fn replacement<'m>(&'m self, import: &'m str) -> Option<GoReplacementUse<'m>> {
+        self.replacements.iter().find_map(|replacement| {
+            let relative = module_relative(import, &replacement.module)?;
+            let applies = GoReplacementUse::Applies {
+                directory: &replacement.directory,
+                relative,
+            };
+            let required = self.requirements.get(&replacement.module);
+            match (&replacement.version, required) {
+                (None, _) => Some(applies),
+                (Some(version), Some(required)) if version == required => Some(applies),
+                (Some(_), Some(_)) => None,
+                (Some(version), None) => Some(GoReplacementUse::VersionUnknown {
+                    module: &replacement.module,
+                    version,
+                }),
+            }
+        })
+    }
+}
+
 fn package_key(directory: &str) -> String {
     format!("go:{}", module_directory_label(directory))
 }
@@ -238,33 +296,48 @@ fn module_relative<'a>(import: &'a str, prefix: &str) -> Option<&'a str> {
 
 fn parse_go_mod(directory: &str, content: &str) -> Result<GoModule, String> {
     let mut path = None;
+    let mut requirements = BTreeMap::new();
     let mut replacements = Vec::new();
-    let mut in_replace_block = false;
+    let mut block = None;
     for line in content.lines() {
         let line = line.split("//").next().unwrap_or_default().trim();
-        if in_replace_block {
-            if line == ")" {
-                in_replace_block = false;
-            } else {
-                replacements.extend(parse_replace(directory, line));
+        let (keyword, specification) = match block {
+            Some(_) if line == ")" => {
+                block = None;
+                continue;
             }
-            continue;
-        }
-        if let Some(rest) = directive(line, "module") {
-            path = rest.split_whitespace().next().map(unquote);
-        } else if let Some(rest) = directive(line, "replace") {
-            if rest == "(" {
-                in_replace_block = true;
-            } else {
-                replacements.extend(parse_replace(directory, rest));
+            Some(keyword) => (keyword, line),
+            None => {
+                let Some((keyword, rest)) = ["module", "require", "replace"]
+                    .into_iter()
+                    .find_map(|keyword| directive(line, keyword).map(|rest| (keyword, rest)))
+                else {
+                    continue;
+                };
+                if rest == "(" && keyword != "module" {
+                    block = Some(keyword);
+                    continue;
+                }
+                (keyword, rest)
             }
+        };
+        match keyword {
+            "module" => path = specification.split_whitespace().next().map(unquote),
+            "require" => requirements.extend(parse_require(specification)),
+            _ => replacements.extend(parse_replace(directory, specification)),
         }
     }
     let path = path.ok_or_else(|| "go.mod has no module directive".to_owned())?;
-    replacements.sort_by_key(|(old, _): &(String, String)| std::cmp::Reverse(old.len()));
+    replacements.sort_by_key(|replacement: &GoReplacement| {
+        (
+            std::cmp::Reverse(replacement.module.len()),
+            replacement.version.is_none(),
+        )
+    });
     Ok(GoModule {
         directory: directory.to_owned(),
         path: path.to_owned(),
+        requirements,
         replacements,
     })
 }
@@ -274,15 +347,28 @@ fn directive<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
     (rest.is_empty() || rest.starts_with([' ', '\t', '('])).then(|| rest.trim())
 }
 
-fn parse_replace(directory: &str, specification: &str) -> Option<(String, String)> {
+fn parse_require(specification: &str) -> Option<(String, String)> {
+    let mut fields = specification.split_whitespace().map(unquote);
+    let module = fields.next()?;
+    let version = fields.next()?;
+    Some((module.to_owned(), version.to_owned()))
+}
+
+fn parse_replace(directory: &str, specification: &str) -> Option<GoReplacement> {
     let (old, new) = specification.split_once("=>")?;
-    let old = unquote(old.split_whitespace().next()?);
+    let mut old = old.split_whitespace().map(unquote);
+    let module = old.next()?;
+    let version = old.next().map(ToOwned::to_owned);
     let new = unquote(new.split_whitespace().next()?);
     let local = new == "." || new == ".." || new.starts_with("./") || new.starts_with("../");
     if !local {
         return None;
     }
-    Some((old.to_owned(), join(directory, new)?))
+    Some(GoReplacement {
+        module: module.to_owned(),
+        version,
+        directory: join(directory, new)?,
+    })
 }
 
 fn unquote(value: &str) -> &str {
