@@ -10,7 +10,7 @@ use crate::{
         AdapterResult, MAX_SOURCE_BYTES,
     },
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const GO_MAIN_PACKAGE_ENTRY: &str = "go package main";
 const CGO_PSEUDO_PACKAGE: &str = "C";
@@ -43,6 +43,15 @@ pub fn analyze_go(
     edge_budget: usize,
 ) -> AdapterResult {
     let mut result = AdapterResult::with_edge_budget(edge_budget);
+    if !tracked_paths.iter().any(|path| is_go_input(path))
+        && !files.iter().any(|file| is_go_input(&file.path))
+    {
+        return result;
+    }
+    let contents = files
+        .iter()
+        .map(|file| (file.path.as_str(), file.content.as_deref()))
+        .collect::<BTreeMap<_, _>>();
     let mut modules = Vec::new();
     for file in files
         .iter()
@@ -102,11 +111,9 @@ pub fn analyze_go(
             .flat_map(|path| vendor_directories(path))
             .map(|root| (root.to_owned(), GoVendorManifest::Unlisted))
             .chain(tracked_paths.iter().filter_map(|path| {
-                let content = files
-                    .iter()
-                    .find(|file| file.path == *path)
-                    .and_then(|file| file.content.as_deref());
-                Some((vendor_root(path)?, GoVendorManifest::parse(content)))
+                let root = vendor_root(path)?;
+                let content = contents.get(path.as_str()).copied().flatten();
+                Some((root, GoVendorManifest::parse(content)))
             }))
             .collect(),
     };

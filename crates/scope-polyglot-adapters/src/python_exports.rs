@@ -453,7 +453,7 @@ pub(crate) fn target_names<'a>(targets: &[Token<'a>]) -> Vec<&'a str> {
     targets.iter().filter_map(|token| token.name()).collect()
 }
 
-fn assignment_targets<'a>(statement: &[Token<'a>]) -> Vec<&'a str> {
+pub(crate) fn assignment_targets<'a>(statement: &[Token<'a>]) -> Vec<&'a str> {
     let mut names = Vec::new();
     let mut rest = statement;
     while let Some(end) = top_level_position(rest, Token::Equals) {

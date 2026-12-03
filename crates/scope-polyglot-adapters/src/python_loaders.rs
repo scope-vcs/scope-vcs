@@ -7,6 +7,7 @@ use crate::{
     python_loader_flow::{
         Bindings, Declarations, Line, LoopWork, logical_lines, scope_declarations,
     },
+    python_loader_locals::{FunctionLocals, function_locals},
     python_loader_scopes::{Frame, Kind, Link},
     python_loader_sources::{DeferredCall, Source, join},
     python_loader_values::{Callee, Loader, Value, merge},
@@ -28,6 +29,7 @@ pub(crate) struct Tracker<'t, 'a> {
     pub(crate) requests: Vec<Result<ImportRequest, String>>,
     pub(crate) lines: Vec<Line<'t, 'a>>,
     pub(crate) declarations: Declarations<'a>,
+    pub(crate) function_locals: FunctionLocals<'a>,
     pub(crate) loop_entry: Option<Bindings<'a>>,
     pub(crate) work: LoopWork<'a>,
 }
@@ -47,6 +49,7 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
         links: Vec::new(),
         requests: Vec::new(),
         declarations: scope_declarations(&lines),
+        function_locals: function_locals(&lines),
         lines,
         loop_entry: None,
         work: LoopWork::new(),

@@ -75,3 +75,28 @@ fn python_eager_comprehension_bodies_in_class_bodies_skip_class_bindings() {
         "load = print\nclass C:\n    load = __import__\n    modules = [load('plugin') for _ in [1]]\n",
     ]);
 }
+
+#[test]
+fn python_closure_reads_bind_to_enclosing_function_locals_assigned_later() {
+    assert_loads_plugin(&[
+        "load = print\ndef outer():\n    def inner():\n        nonlocal load\n        load('plugin')\n    load = __import__\n    inner()\nouter()\n",
+        "load = print\ndef outer():\n    def inner():\n        load('plugin')\n    load = __import__\n    inner()\nouter()\n",
+        "load = print\ndef outer():\n    def inner():\n        load('plugin')\n    from importlib import import_module as load\n    inner()\nouter()\n",
+        "load = print\ndef outer():\n    def inner():\n        load('plugin')\n    if (load := __import__):\n        inner()\nouter()\n",
+        "load = print\ndef outer():\n    def inner():\n        load('plugin')\n    modules = [(load := __import__) for _ in [1]]\n    inner()\nouter()\n",
+        "load = print\ndef outer():\n    class C:\n        def inner(self):\n            load('plugin')\n    load = __import__\n    C().inner()\nouter()\n",
+        "load = __import__\ndef outer():\n    def inner():\n        load('plugin')\n    inner()\nouter()\n",
+        "load = __import__\ndef outer():\n    def inner():\n        load('plugin')\n    def other():\n        load = print\n    inner()\nouter()\n",
+        "load = __import__\ndef outer():\n    def inner():\n        load('plugin')\n    global load\n    inner()\nouter()\n",
+        "def load(loader=load):\n    pass\nload = __import__\ndef outer():\n    def inner():\n        load('plugin')\n    inner()\nouter()\n",
+    ]);
+    assert_unrelated(&[
+        "load = __import__\ndef outer():\n    def inner():\n        load('plugin')\n    load = print\n    inner()\nouter()\n",
+        "load = __import__\ndef outer():\n    def inner():\n        nonlocal load\n        load('plugin')\n    load = print\n    inner()\nouter()\n",
+        "load = __import__\ndef outer():\n    def inner():\n        load('plugin')\n    def load():\n        pass\n    inner()\nouter()\n",
+        "load = __import__\ndef outer():\n    def inner():\n        load('plugin')\n    for load in [print]:\n        inner()\nouter()\n",
+        "load = __import__\ndef outer():\n    def inner():\n        load('plugin')\n    with open('x') as load:\n        inner()\nouter()\n",
+        "load = __import__\ndef outer():\n    def inner():\n        load('plugin')\n    import os as load\n    inner()\nouter()\n",
+        "load = __import__\ndef use():\n    load('plugin')\n    load = print\nuse()\n",
+    ]);
+}

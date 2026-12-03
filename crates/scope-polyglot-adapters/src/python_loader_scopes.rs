@@ -4,7 +4,10 @@ use crate::{
     python_loader_values::{Value, merge},
     python_loaders::Tracker,
 };
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Link<'a> {
@@ -29,6 +32,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) bindings: BTreeMap<&'a str, Value<'a>>,
     pub(crate) sources: BTreeMap<&'a str, Vec<Source<'a>>>,
     pub(crate) declared: BTreeMap<&'a str, Kind>,
+    pub(crate) locals: BTreeSet<&'a str>,
     pub(crate) cleared: Vec<&'a str>,
     pub(crate) escaped: Vec<(&'a str, Value<'a>)>,
     pub(crate) subject: Value<'a>,
@@ -37,6 +41,10 @@ pub(crate) struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
+    fn owns(&self, name: &str) -> bool {
+        self.bindings.contains_key(name) || self.locals.contains(name)
+    }
+
     pub(crate) fn new(indent: usize, kind: Kind, owner: Kind) -> Self {
         Self {
             indent,
@@ -45,6 +53,7 @@ impl<'a> Frame<'a> {
             bindings: BTreeMap::new(),
             sources: BTreeMap::new(),
             declared: BTreeMap::new(),
+            locals: BTreeSet::new(),
             cleared: Vec::new(),
             escaped: Vec::new(),
             subject: Value::Unrelated,
@@ -172,8 +181,18 @@ impl<'a> Tracker<'_, 'a> {
         let enclosing = &self.frames[..scope];
         enclosing
             .iter()
-            .rposition(|frame| frame.owner == owner && frame.bindings.contains_key(name))
+            .rposition(|frame| frame.owner == owner && frame.owns(name))
             .or_else(|| enclosing.iter().rposition(|frame| frame.kind == owner))
+    }
+
+    pub(crate) fn predeclare(&mut self, names: &BTreeSet<&'a str>) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.locals = names
+                .iter()
+                .filter(|name| !frame.declared.contains_key(*name))
+                .copied()
+                .collect();
+        }
     }
 
     pub(crate) fn push(&mut self, indent: usize, kind: Kind) {
@@ -210,20 +229,29 @@ impl<'a> Tracker<'_, 'a> {
             deferred: mut crossed,
             skips_classes: mut skipping,
         } = lookup;
+        let mut nonlocal = false;
         for (index, frame) in self.frames.iter().enumerate().rev() {
-            if skipping && frame.owner == Kind::Class {
+            if skipping && frame.owner == Kind::Class || nonlocal && frame.owner != Kind::Function {
                 continue;
             }
-            if frame.bindings.contains_key(name) {
+            if frame.owns(name) {
                 return (Some(index), crossed);
             }
             crossed |= frame.kind == Kind::Function;
             skipping |= frame.kind == Kind::Function;
-            if frame.kind != Kind::Branch && frame.declared.get(name) == Some(&Kind::Module) {
-                let global = self.frames.iter().rposition(|frame| {
-                    frame.owner == Kind::Module && frame.bindings.contains_key(name)
-                });
-                return (global, crossed);
+            match frame
+                .declared
+                .get(name)
+                .filter(|_| frame.kind != Kind::Branch)
+            {
+                Some(Kind::Module) => {
+                    let global = self.frames.iter().rposition(|frame| {
+                        frame.owner == Kind::Module && frame.bindings.contains_key(name)
+                    });
+                    return (global, crossed);
+                }
+                Some(Kind::Function) => nonlocal = true,
+                _ => {}
             }
         }
         (None, crossed)

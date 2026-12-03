@@ -18,6 +18,7 @@ mod python_imports;
 mod python_lexer;
 mod python_loader_calls;
 mod python_loader_flow;
+mod python_loader_locals;
 mod python_loader_scopes;
 mod python_loader_sources;
 mod python_loader_values;
