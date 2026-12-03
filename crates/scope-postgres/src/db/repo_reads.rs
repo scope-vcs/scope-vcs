@@ -105,7 +105,7 @@ impl RepositoryStore {
         handle: &str,
         viewer_user_id: Option<&str>,
     ) -> Result<Option<OwnerProfileRead>, PostgresError> {
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let tx = begin_metadata_read_snapshot(self.read_db.as_ref()).await?;
         let profile = owner_profile_tx(&tx, handle, viewer_user_id).await?;
         tx.commit().await?;
         Ok(profile)
@@ -118,7 +118,7 @@ impl RepositoryStore {
         name: &str,
         viewer_user_id: Option<&str>,
     ) -> Result<Option<RepoSummaryRead>, PostgresError> {
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let tx = begin_metadata_read_snapshot(self.read_db.as_ref()).await?;
         let summary = repo_summary_tx(&tx, owner, name, viewer_user_id).await?;
         tx.commit().await?;
         Ok(summary)
@@ -132,7 +132,7 @@ impl RepositoryStore {
         viewer_user_id: Option<&str>,
         view: Option<&ViewId>,
     ) -> Result<Option<Vec<ProjectionViewFile>>, PostgresError> {
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let tx = begin_metadata_read_snapshot(self.read_db.as_ref()).await?;
         let files = repo_live_files_tx(&tx, owner, name, viewer_user_id, view).await?;
         tx.commit().await?;
         Ok(files)
@@ -146,7 +146,7 @@ impl RepositoryStore {
         viewer_user_id: Option<&str>,
         view: Option<&ViewId>,
     ) -> Result<Option<Vec<(String, u64)>>, PostgresError> {
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let tx = begin_metadata_read_snapshot(self.read_db.as_ref()).await?;
         let sizes = repo_live_file_sizes_tx(&tx, owner, name, viewer_user_id, view).await?;
         tx.commit().await?;
         Ok(sizes)
@@ -161,7 +161,7 @@ impl RepositoryStore {
         view: Option<&ViewId>,
         path: &ScopePath,
     ) -> Result<Option<RepoLiveFileWithLandingContent>, PostgresError> {
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let tx = begin_metadata_read_snapshot(self.read_db.as_ref()).await?;
         let content =
             repo_live_file_with_landing_content_tx(&tx, owner, name, viewer_user_id, view, path)
                 .await?;

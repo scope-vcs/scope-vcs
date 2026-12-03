@@ -546,7 +546,7 @@ impl BackgroundWork {
                 name: "GitHub review import pass",
                 cadence: Cadence::AfterPass {
                     delay: POLL_INTERVAL,
-                    wakeup: Some(|wakeups| &wakeups.github_review_imports),
+                    wakeup: Some(Wakeup::GitHubReviewImports),
                 },
                 readiness: Readiness::SchemaRequired,
             },

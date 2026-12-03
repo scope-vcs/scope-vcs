@@ -21,7 +21,7 @@ impl RepositoryStore {
         user_id: &str,
     ) -> Result<Option<DependencyCheck>, PostgresError> {
         let repo_id = repo_id(owner, name);
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let tx = begin_metadata_read_snapshot(self.read_db.as_ref()).await?;
         let Some(access) = repository_access(&tx, &repo_id, Some(user_id)).await? else {
             tx.commit().await?;
             return Ok(None);

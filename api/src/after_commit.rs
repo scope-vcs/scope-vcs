@@ -3,6 +3,7 @@ use crate::{
         REQUEST_SUMMARY_REFRESH_VERSION, RepoChangeEvent, RepoChangeKind, RepoChangeReason,
         repository_change_event, request_timeline_change_event,
     },
+    runtime_role::RuntimeRole,
     state::AppState,
 };
 use scope_domain::{repository::RepositoryIncarnation, requests::Request, views::ViewId};
@@ -23,6 +24,46 @@ pub(crate) enum Wakeup {
     GitHubWebhookDeliveries,
     InviteEmails,
     RequestDiffStats,
+}
+
+impl Wakeup {
+    pub(crate) const ALL: [Self; 13] = [
+        Self::AutoMerge,
+        Self::ClerkUserDeletion,
+        Self::GitHubJobLogs,
+        Self::GitHubJobReads,
+        Self::GitHubPullRequests,
+        Self::GitHubPushes,
+        Self::GitHubReviewBotStatuses,
+        Self::GitHubIssueImports,
+        Self::GitHubReviewImports,
+        Self::GitHubRunImports,
+        Self::GitHubWebhookDeliveries,
+        Self::InviteEmails,
+        Self::RequestDiffStats,
+    ];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoMerge => "auto_merge",
+            Self::ClerkUserDeletion => "clerk_user_deletion",
+            Self::GitHubJobLogs => "github_job_logs",
+            Self::GitHubJobReads => "github_job_reads",
+            Self::GitHubPullRequests => "github_pull_requests",
+            Self::GitHubPushes => "github_pushes",
+            Self::GitHubReviewBotStatuses => "github_review_bot_statuses",
+            Self::GitHubIssueImports => "github_issue_imports",
+            Self::GitHubReviewImports => "github_review_imports",
+            Self::GitHubRunImports => "github_run_imports",
+            Self::GitHubWebhookDeliveries => "github_webhook_deliveries",
+            Self::InviteEmails => "invite_emails",
+            Self::RequestDiffStats => "request_diff_stats",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|wakeup| wakeup.as_str() == name)
+    }
 }
 
 pub(crate) enum AfterCommit {
@@ -167,23 +208,16 @@ impl AppState {
     }
 
     fn wake(&self, wakeup: Wakeup) {
-        let wakeups = &self.wakeups;
-        match wakeup {
-            Wakeup::AutoMerge => &wakeups.auto_merge,
-            Wakeup::ClerkUserDeletion => &wakeups.clerk_user_deletion,
-            Wakeup::GitHubJobLogs => &wakeups.github_job_logs,
-            Wakeup::GitHubJobReads => &wakeups.github_job_reads,
-            Wakeup::GitHubPullRequests => &wakeups.github_pull_requests,
-            Wakeup::GitHubPushes => &wakeups.github_pushes,
-            Wakeup::GitHubReviewBotStatuses => &wakeups.github_review_bot_statuses,
-            Wakeup::GitHubIssueImports => &wakeups.github_issue_imports,
-            Wakeup::GitHubReviewImports => &wakeups.github_review_imports,
-            Wakeup::GitHubRunImports => &wakeups.github_run_imports,
-            Wakeup::GitHubWebhookDeliveries => &wakeups.github_webhook_deliveries,
-            Wakeup::InviteEmails => &wakeups.invite_emails,
-            Wakeup::RequestDiffStats => &wakeups.request_diff_stats,
+        self.wakeups.get(wakeup).notify_one();
+        if self.runtime_role == RuntimeRole::Api
+            && let Err(error) = self.metadata.jobs().queue_worker_wakeup(wakeup.as_str())
+        {
+            tracing::warn!(
+                wakeup = wakeup.as_str(),
+                error = %error.message,
+                "failed to publish worker wakeup"
+            );
         }
-        .notify_one();
     }
 
     fn publish_live(&self, event: RepoChangeEvent, description: &'static str) {
@@ -206,5 +240,19 @@ impl AppState {
                 "failed to publish {description} notification"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Wakeup;
+
+    #[test]
+    fn wakeup_names_round_trip_in_discriminant_order() {
+        for (index, wakeup) in Wakeup::ALL.into_iter().enumerate() {
+            assert_eq!(wakeup as usize, index);
+            assert_eq!(Wakeup::from_name(wakeup.as_str()), Some(wakeup));
+        }
+        assert_eq!(Wakeup::from_name("notifications-lost"), None);
     }
 }

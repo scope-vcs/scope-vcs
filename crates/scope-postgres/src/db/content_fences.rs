@@ -1,9 +1,12 @@
-use super::{RepositoryStore, entities, object_references::encode_content_ref};
+use super::{
+    RepositoryStore, connection::session_database_url, entities,
+    object_references::encode_content_ref,
+};
 use crate::error::PostgresError;
 use scope_domain::content_ref::ContentRef;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Statement};
 use sqlx::{Connection as _, PgConnection};
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 
 pub struct ContentRefFence {
     connection: PgConnection,
@@ -39,7 +42,7 @@ impl RepositoryStore {
     {
         let schema = current_schema(self.db.as_ref()).await?;
         let connection =
-            dedicated_fence_connection(self.postgres_database_url.as_deref(), &schema).await?;
+            dedicated_fence_connection(self.direct_database_url.as_ref(), &schema).await?;
         let lock = sea_orm::sqlx::postgres::PgAdvisoryLock::new(format!(
             "scope:repo-storage:{schema}:{repo_id}"
         ));
@@ -77,7 +80,7 @@ pub(super) fn advisory_lock_key(name: String) -> i64 {
 
 pub(super) async fn acquire_content_ref_fence(
     db: &DatabaseConnection,
-    postgres_database_url: Option<&str>,
+    direct_database_url: Option<&Arc<str>>,
     content_refs: &[ContentRef],
 ) -> Result<ContentRefFence, PostgresError> {
     let schema = current_schema(db).await?;
@@ -92,7 +95,7 @@ pub(super) async fn acquire_content_ref_fence(
         .into_iter()
         .map(|content_ref| advisory_lock_key(format!("scope:content-ref:{schema}:{content_ref}")))
         .collect::<Vec<_>>();
-    let connection = dedicated_fence_connection(postgres_database_url, &schema).await?;
+    let connection = dedicated_fence_connection(direct_database_url, &schema).await?;
     let mut fence = ContentRefFence { connection, keys };
     for key in &fence.keys {
         sqlx::query("SELECT pg_advisory_lock($1)")
@@ -105,15 +108,11 @@ pub(super) async fn acquire_content_ref_fence(
 }
 
 pub(super) async fn dedicated_fence_connection(
-    postgres_database_url: Option<&str>,
+    direct_database_url: Option<&Arc<str>>,
     schema: &str,
 ) -> Result<PgConnection, PostgresError> {
-    let database_url = postgres_database_url.ok_or_else(|| {
-        PostgresError::internal_message(
-            "Postgres database URL is unavailable for external-I/O fence",
-        )
-    })?;
-    let mut connection = PgConnection::connect(database_url)
+    let database_url = session_database_url(direct_database_url, "external-I/O fence")?;
+    let mut connection = PgConnection::connect(&database_url)
         .await
         .map_err(PostgresError::internal)?;
     sqlx::query("SELECT set_config('search_path', $1, false)")

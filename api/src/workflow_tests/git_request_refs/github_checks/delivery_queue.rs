@@ -184,7 +184,10 @@ async fn a_pass_over_a_backlog_stops_at_its_bound_and_asks_to_run_again() {
     assert_eq!(process_at(&state, 2).await, MAX_DELIVERIES_PER_PASS);
     tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        state.wakeups.github_webhook_deliveries.notified(),
+        state
+            .wakeups
+            .get(crate::after_commit::Wakeup::GitHubWebhookDeliveries)
+            .notified(),
     )
     .await
     .expect("a bounded pass must wake the loop for the rest of the backlog");

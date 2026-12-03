@@ -168,7 +168,7 @@ impl RequestStore {
                 .map_err(PostgresError::internal)?
                 .into(),
         ];
-        let snapshot = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let snapshot = begin_metadata_read_snapshot(self.read_db.as_ref()).await?;
         let total = BacklogTotal::find_by_statement(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             format!("SELECT count(*) AS total {matching}"),

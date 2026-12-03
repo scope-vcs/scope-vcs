@@ -278,7 +278,7 @@ impl BackgroundWork {
                 name: "GitHub webhook delivery pass",
                 cadence: Cadence::AfterPass {
                     delay: POLL_INTERVAL,
-                    wakeup: Some(|wakeups| &wakeups.github_webhook_deliveries),
+                    wakeup: Some(Wakeup::GitHubWebhookDeliveries),
                 },
                 readiness: Readiness::SchemaRequired,
             },

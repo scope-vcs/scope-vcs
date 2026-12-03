@@ -23,7 +23,7 @@ pub fn local_maintenance_database_url() -> anyhow::Result<String> {
     Ok(env::validate_local_dev_environment()?.database.into_url())
 }
 
-pub async fn app_state_from_env() -> anyhow::Result<AppState> {
+pub async fn app_state_from_env(runtime_role: crate::RuntimeRole) -> anyhow::Result<AppState> {
     let settings = env::validate_local_dev_environment()?;
     let git_public_url = git_public_url_from_env(Some(LOCAL_API_ORIGIN))?;
     let storage = StorageRuntime::from_env(StorageSource::Filesystem)?;
@@ -53,13 +53,16 @@ pub async fn app_state_from_env() -> anyhow::Result<AppState> {
                 error.into_operator_diagnostic()
             )
         })?;
-    AppState::connect(AppServices {
-        storage,
-        metadata,
-        media_grants: crate::media_grants::MediaGrantIssuer::local()?,
-        product_analytics: ProductAnalytics::disabled(),
-        git_public_url,
-    })
+    AppState::connect(
+        AppServices {
+            storage,
+            metadata,
+            media_grants: crate::media_grants::MediaGrantIssuer::local()?,
+            product_analytics: ProductAnalytics::disabled(),
+            git_public_url,
+        },
+        runtime_role,
+    )
     .await
 }
 

@@ -442,7 +442,9 @@ async fn log_requested_while_unstored(
     state: &AppState,
     job_id: u64,
 ) -> tokio::task::JoinHandle<Response> {
-    let queued = &state.wakeups.github_job_logs;
+    let queued = state
+        .wakeups
+        .get(crate::after_commit::Wakeup::GitHubJobLogs);
     futures_util::FutureExt::now_or_never(queued.notified());
     let request = tokio::spawn({
         let state = state.clone();

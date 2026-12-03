@@ -266,7 +266,7 @@ impl BackgroundWork {
                 name: "GitHub job log read pass",
                 cadence: Cadence::AfterPass {
                     delay: POLL_INTERVAL,
-                    wakeup: Some(|wakeups| &wakeups.github_job_logs),
+                    wakeup: Some(Wakeup::GitHubJobLogs),
                 },
                 readiness: Readiness::SchemaRequired,
             },

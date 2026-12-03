@@ -532,7 +532,7 @@ impl BackgroundWork {
                 name: "GitHub push pass",
                 cadence: Cadence::AfterPass {
                     delay: POLL_INTERVAL,
-                    wakeup: Some(|wakeups| &wakeups.github_pushes),
+                    wakeup: Some(Wakeup::GitHubPushes),
                 },
                 readiness: Readiness::SchemaRequired,
             },

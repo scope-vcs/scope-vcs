@@ -1,3 +1,4 @@
+use crate::after_commit::Wakeup;
 use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     auth::tokens::random_token,
@@ -59,7 +60,7 @@ impl BackgroundWork {
                 name: "Clerk user deletion pass",
                 cadence: Cadence::AfterPass {
                     delay: POLL_INTERVAL,
-                    wakeup: Some(|wakeups| &wakeups.clerk_user_deletion),
+                    wakeup: Some(Wakeup::ClerkUserDeletion),
                 },
                 readiness: Readiness::SchemaRequired,
             },

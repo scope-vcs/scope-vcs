@@ -241,7 +241,7 @@ impl BackgroundWork {
                 name: "GitHub review bot status pass",
                 cadence: Cadence::AfterPass {
                     delay: POLL_INTERVAL,
-                    wakeup: Some(|wakeups| &wakeups.github_review_bot_statuses),
+                    wakeup: Some(Wakeup::GitHubReviewBotStatuses),
                 },
                 readiness: Readiness::SchemaRequired,
             },

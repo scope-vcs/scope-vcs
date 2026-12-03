@@ -1,34 +1,42 @@
-use crate::{error::ApiError, state::AppState};
-use std::{future::Future, time::Duration};
+use crate::{after_commit::Wakeup, error::ApiError, runtime_role::RuntimeRole, state::AppState};
+use std::{future::Future, sync::Arc, time::Duration};
 use tokio::{
     sync::{Notify, watch},
     task::JoinHandle,
     time::{Interval, MissedTickBehavior},
 };
 
-#[derive(Default)]
-pub(crate) struct BackgroundWakeups {
-    pub(crate) auto_merge: Notify,
-    pub(crate) clerk_user_deletion: Notify,
-    pub(crate) github_job_logs: Notify,
-    pub(crate) github_job_reads: Notify,
-    pub(crate) github_pull_requests: Notify,
-    pub(crate) github_pushes: Notify,
-    pub(crate) github_review_bot_statuses: Notify,
-    pub(crate) github_issue_imports: Notify,
-    pub(crate) github_review_imports: Notify,
-    pub(crate) github_run_imports: Notify,
-    pub(crate) github_webhook_deliveries: Notify,
-    pub(crate) invite_emails: Notify,
-    pub(crate) request_diff_stats: Notify,
+pub(crate) struct BackgroundWakeups([Notify; Wakeup::ALL.len()]);
+
+impl Default for BackgroundWakeups {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| Notify::new()))
+    }
 }
 
-pub(crate) type WakeupSelector = fn(&BackgroundWakeups) -> &Notify;
+impl BackgroundWakeups {
+    pub(crate) fn get(&self, wakeup: Wakeup) -> &Notify {
+        &self.0[wakeup as usize]
+    }
+
+    fn wake_named(&self, name: &str) {
+        match Wakeup::from_name(name) {
+            Some(wakeup) => self.get(wakeup).notify_one(),
+            None => self.wake_all(),
+        }
+    }
+
+    fn wake_all(&self) {
+        for notify in &self.0 {
+            notify.notify_one();
+        }
+    }
+}
 
 pub(crate) enum Cadence {
     AfterPass {
         delay: Duration,
-        wakeup: Option<WakeupSelector>,
+        wakeup: Option<Wakeup>,
     },
     Fixed {
         period: Duration,
@@ -69,28 +77,16 @@ pub struct BackgroundWork {
 impl AppState {
     pub fn start_background_work(&self) -> BackgroundWork {
         let mut work = BackgroundWork::new(self);
-        work.start_auth_invalidations();
+        if self.runtime_role.serves_api() {
+            work.start_auth_invalidations();
+        }
         work.start_repository_cache_pruning();
-        work.start_retention();
-        work.start_invite_email_delivery();
-        work.start_github_webhook_deliveries();
-        work.start_github_pushes();
-        work.start_github_pull_requests();
-        work.start_github_run_imports();
-        work.start_github_issue_imports();
-        work.start_github_review_imports();
-        work.start_github_review_bot_statuses();
-        work.start_github_job_reads();
-        work.start_github_job_log_reads();
-        work.start_github_check_reconciliation();
-        work.start_clerk_user_deletion();
-        work.start_git_segment_recovery();
-        work.start_request_check_recovery();
-        work.start_request_auto_merge();
-        work.start_request_diff_stat_backfill();
-        work.start_git_compaction(self.runtime_budgets.git_compaction_concurrency());
-        work.start_dependency_analysis();
-        work.start_source_blob_cleanup();
+        if self.runtime_role == RuntimeRole::Worker {
+            work.start_worker_wakeups();
+        }
+        if self.runtime_role.runs_workers() {
+            work.start_global_workers();
+        }
         work
     }
 }
@@ -119,6 +115,47 @@ impl BackgroundWork {
             cache.reset(false);
         });
         self.tasks.push(("auth invalidation listener", task));
+    }
+
+    fn start_global_workers(&mut self) {
+        self.start_retention();
+        self.start_invite_email_delivery();
+        self.start_github_webhook_deliveries();
+        self.start_github_pushes();
+        self.start_github_pull_requests();
+        self.start_github_run_imports();
+        self.start_github_issue_imports();
+        self.start_github_review_imports();
+        self.start_github_review_bot_statuses();
+        self.start_github_job_reads();
+        self.start_github_job_log_reads();
+        self.start_github_check_reconciliation();
+        self.start_clerk_user_deletion();
+        self.start_git_segment_recovery();
+        self.start_request_check_recovery();
+        self.start_request_auto_merge();
+        self.start_request_diff_stat_backfill();
+        self.start_git_compaction(self.state.runtime_budgets.git_compaction_concurrency());
+        self.start_dependency_analysis();
+        self.start_source_blob_cleanup();
+    }
+
+    pub(crate) fn start_worker_wakeups(&mut self) {
+        let jobs = self.state.metadata.jobs();
+        let wakeups = Arc::clone(&self.state.wakeups);
+        let mut stopping = self.stopping();
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                () = stopping.set() => {}
+                Err(error) = jobs.follow_worker_wakeups(
+                    |name| wakeups.wake_named(name),
+                    || wakeups.wake_all(),
+                ) => {
+                    tracing::error!(%error, "worker wakeup listener could not start");
+                }
+            }
+        });
+        self.tasks.push(("worker wakeup listener", task));
     }
 
     pub fn stop_signal(&self) -> watch::Sender<bool> {
@@ -217,7 +254,7 @@ impl BackgroundWork {
 enum Schedule {
     AfterPass {
         delay: Duration,
-        wakeup: Option<WakeupSelector>,
+        wakeup: Option<Wakeup>,
     },
     Fixed(Interval),
 }
@@ -248,11 +285,39 @@ impl Schedule {
             return;
         };
         match wakeup {
-            Some(select) => tokio::select! {
-                _ = select(&state.wakeups).notified() => {},
+            Some(wakeup) => tokio::select! {
+                _ = state.wakeups.get(*wakeup).notified() => {},
                 _ = tokio::time::sleep(*delay) => {},
             },
             None => tokio::time::sleep(*delay).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BackgroundWork;
+    use crate::{
+        after_commit::{AfterCommit, Wakeup},
+        runtime_role::RuntimeRole,
+        state::AppState,
+    };
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn api_wakeups_reach_a_separate_worker_through_postgres() {
+        let mut api = AppState::test_state();
+        api.runtime_role = RuntimeRole::Api;
+        let mut worker = api.replica_for_tests();
+        worker.runtime_role = RuntimeRole::Worker;
+        let mut work = BackgroundWork::new(&worker);
+        work.start_worker_wakeups();
+        let auto_merge = worker.wakeups.get(Wakeup::AutoMerge);
+        let woken = || tokio::time::timeout(Duration::from_secs(4), auto_merge.notified());
+
+        woken().await.expect("subscribing wakes every worker loop");
+        api.after_commit([AfterCommit::Wake(Wakeup::AutoMerge)]);
+        woken().await.expect("an API wakeup reaches the worker");
+        work.shutdown().await;
     }
 }
