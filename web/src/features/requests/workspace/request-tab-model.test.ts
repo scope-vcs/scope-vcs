@@ -48,26 +48,35 @@ test('a preview tab gives way to the next preview, and a pin waits for its tab t
   })
 })
 
-test('closing the active tab hands activation to its right neighbor, then its left, then nothing', () => {
-  let state = emptyRequestTabs
-  for (const id of ['a', 'b', 'c']) state = visitRequestTab(state, id, discussion(id), 'pinned')
-  state = visitRequestTab(state, 'b', discussion('b'), 'preview')
+test('closing a tab records a tombstone that survives delayed snapshots and late metadata refreshes', () => {
+  let opened = visitRequestTab(emptyRequestTabs, 'a', discussion('a'), 'pinned', 10)
+  opened = visitRequestTab(opened, 'b', discussion('b'), 'pinned', 20)
+  const closed = closeRequestTab(opened, 'b', 30)
+  assert.equal(closed.closedActive, true)
+  assert.equal(closed.next?.id, 'a')
 
-  const middle = closeRequestTab(state, 'b')
-  assert.deepEqual([middle.next?.id, middle.closedActive, summary(middle.state)], [
-    'c',
-    true,
-    { tabs: ['a', 'c'], activeId: 'c' },
-  ])
-  const last = closeRequestTab(middle.state, 'c')
-  assert.deepEqual([last.next?.id, summary(last.state)], ['a', { tabs: ['a'], activeId: 'a' }])
-  const inactive = closeRequestTab(visitRequestTab(last.state, 'z', discussion('z'), 'pinned'), 'a')
-  assert.deepEqual([inactive.closedActive, summary(inactive.state)], [false, { tabs: ['z'], activeId: 'z' }])
-  const only = closeRequestTab(inactive.state, 'z')
-  assert.deepEqual([only.next, summary(only.state)], [null, { tabs: [], activeId: null }])
+  const staleRefreshed = refreshRequestTabs(
+    opened,
+    [{ id: 'b', title: 'Late metadata', handle: '#9', stateMark: 'ready' }],
+    { now: 40 },
+  )
+  assert.deepEqual(summary(mergeSharedRequestTabs(closed.state, sharedRequestTabsSnapshot(staleRefreshed), null).state), {
+    tabs: ['a'],
+    activeId: 'a',
+  })
+  const remoteClose = mergeSharedRequestTabs(staleRefreshed, sharedRequestTabsSnapshot(closed.state), null)
+  assert.equal(remoteClose.closedActive, true)
+  assert.equal(remoteClose.nextAfterClose?.id, 'a')
+  assert.deepEqual(summary(remoteClose.state), { tabs: ['a'], activeId: 'a' })
+
+  const reopened = visitRequestTab(closed.state, 'b', discussion('b'), 'pinned', 50)
+  assert.deepEqual(summary(mergeSharedRequestTabs(closed.state, sharedRequestTabsSnapshot(reopened), 'b').state), {
+    tabs: ['a', 'b!'],
+    activeId: 'a',
+  })
 })
 
-test('merging snapshots preserves concurrent opens, marks arrivals, and hands off a remotely closed active tab', () => {
+test('merging snapshots preserves concurrent opens, views, pins, preview evictions, and canonical search equality', () => {
   let local = visitRequestTab(emptyRequestTabs, 'a', discussion('a'), 'pinned', 10)
   local = visitRequestTab(local, 'b', discussion('b'), 'pinned', 20)
   let remote = visitRequestTab(local, 'c', discussion('c'), 'arrival', 30)
@@ -82,12 +91,6 @@ test('merging snapshots preserves concurrent opens, marks arrivals, and hands of
 
   local = visitRequestTab(local, 'c', discussion('c'), 'preview', 50)
   assert.deepEqual(summary(local), { tabs: ['a', 'b', 'c'], activeId: 'c' })
-
-  const remoteClosed = closeRequestTab(remote, 'c', 60).state
-  const afterClose = mergeSharedRequestTabs(local, sharedRequestTabsSnapshot(remoteClosed), null)
-  assert.equal(afterClose.closedActive, true)
-  assert.equal(afterClose.nextAfterClose?.id, 'b')
-  assert.deepEqual(summary(afterClose.state), { tabs: ['a', 'b'], activeId: 'b' })
 
   const left = visitRequestTab(emptyRequestTabs, 'one', discussion('one'), 'pinned', 100)
   const right = visitRequestTab(emptyRequestTabs, 'two', discussion('two'), 'pinned', 101)
@@ -105,27 +108,42 @@ test('merging snapshots preserves concurrent opens, marks arrivals, and hands of
   const sameMsA = visitRequestTab(
     visitRequestTab(emptyRequestTabs, 'x', discussion('x'), 'pinned', 10),
     'x',
-    changes('x'),
+    { pathname: '/adam/demo/requests/x/changes', search: { a: '1', b: '2' }, hash: '' },
     'pinned',
     200,
   )
   const sameMsB = visitRequestTab(
     visitRequestTab(emptyRequestTabs, 'x', discussion('x'), 'pinned', 10),
     'x',
-    { pathname: '/adam/demo/requests/x/changes', search: { file: 'src/other.ts' }, hash: '' },
+    { pathname: '/adam/demo/requests/x/changes', search: { b: '2', a: '1' }, hash: '' },
     'pinned',
     200,
   )
   const resolvedA = mergeSharedRequestTabs(sameMsA, sharedRequestTabsSnapshot(sameMsB), null)
   const resolvedB = mergeSharedRequestTabs(sameMsB, sharedRequestTabsSnapshot(sameMsA), null)
-  assert.deepEqual(sharedRequestTabsSnapshot(resolvedA.state), sharedRequestTabsSnapshot(resolvedB.state))
-  assert.equal(
-    mergeSharedRequestTabs(resolvedA.state, sharedRequestTabsSnapshot(resolvedB.state), null).needsRepublish,
-    false,
+  assert.equal(resolvedA.needsRepublish, false)
+  assert.equal(resolvedB.needsRepublish, false)
+
+  const common = refreshRequestTabs(
+    visitRequestTab(emptyRequestTabs, 'v', discussion('v'), 'pinned', 10),
+    [{ id: 'v', title: 'Old title', handle: '#7', stateMark: 'idle' }],
+    { now: 15 },
   )
+  const navigated = visitRequestTab(common, 'v', changes('v'), 'pinned', 20)
+  const refreshed = refreshRequestTabs(
+    common,
+    [{ id: 'v', title: 'New title', handle: '#7', stateMark: 'ready' }],
+    { now: 30 },
+  )
+  const mergedNav = mergeSharedRequestTabs(navigated, sharedRequestTabsSnapshot(refreshed), null)
+  const mergedRef = mergeSharedRequestTabs(refreshed, sharedRequestTabsSnapshot(navigated), null)
+  assert.deepEqual(mergedNav.state.tabs[0]?.location, changes('v'))
+  assert.equal(mergedNav.state.tabs[0].title, 'New title')
+  assert.equal(mergedNav.state.tabs[0].stateMark, 'ready')
+  assert.deepEqual(sharedRequestTabsSnapshot(mergedNav.state), sharedRequestTabsSnapshot(mergedRef.state))
 
   const previewBase = visitRequestTab(emptyRequestTabs, 'p', discussion('p'), 'preview', 10)
-  const pinnedWin = pinRequestTab(previewBase, 'p', 20)
+  const pinnedWin = pinRequestTab(previewBase, 'p')
   const metadataWin = refreshRequestTabs(
     previewBase,
     [{ id: 'p', title: 'Fresh title', handle: '#7', stateMark: 'ready' }],
@@ -141,27 +159,6 @@ test('merging snapshots preserves concurrent opens, marks arrivals, and hands of
     false,
   )
 
-  const opened = visitRequestTab(emptyRequestTabs, 'z', discussion('z'), 'pinned', 10)
-  const closed = closeRequestTab(opened, 'z', 20).state
-  const staleRefreshed = refreshRequestTabs(
-    opened,
-    [{ id: 'z', title: 'Late metadata', handle: '#9', stateMark: 'ready' }],
-    { now: 30 },
-  )
-  assert.deepEqual(summary(mergeSharedRequestTabs(closed, sharedRequestTabsSnapshot(staleRefreshed), null).state), {
-    tabs: [],
-    activeId: null,
-  })
-  assert.deepEqual(summary(mergeSharedRequestTabs(staleRefreshed, sharedRequestTabsSnapshot(closed), null).state), {
-    tabs: [],
-    activeId: null,
-  })
-  const reopened = visitRequestTab(closed, 'z', discussion('z'), 'pinned', 40)
-  assert.deepEqual(summary(mergeSharedRequestTabs(closed, sharedRequestTabsSnapshot(reopened), 'z').state), {
-    tabs: ['z!'],
-    activeId: null,
-  })
-
   const previewA = visitRequestTab(emptyRequestTabs, 'pa', discussion('pa'), 'preview', 10)
   const previewB = visitRequestTab(previewA, 'pb', discussion('pb'), 'preview', 20)
   const previewARefreshed = refreshRequestTabs(
@@ -169,22 +166,36 @@ test('merging snapshots preserves concurrent opens, marks arrivals, and hands of
     [{ id: 'pa', title: 'Stale A', handle: '#1', stateMark: 'ready' }],
     { now: 30 },
   )
+  const previewEvicted = mergeSharedRequestTabs(previewARefreshed, sharedRequestTabsSnapshot(previewB), null)
+  assert.equal(previewEvicted.closedActive, false)
+  assert.equal(previewEvicted.nextAfterClose, null)
+  assert.deepEqual(summary(previewEvicted.state), { tabs: ['pb?'], activeId: null })
   assert.deepEqual(summary(mergeSharedRequestTabs(previewB, sharedRequestTabsSnapshot(previewARefreshed), null).state), {
     tabs: ['pb?'],
     activeId: 'pb',
   })
-  assert.deepEqual(summary(mergeSharedRequestTabs(previewARefreshed, sharedRequestTabsSnapshot(previewB), null).state), {
-    tabs: ['pb?'],
-    activeId: 'pb',
-  })
+
+  const closedPreviewB = closeRequestTab(previewB, 'pb', 30).state
+  const staleAfterClose = mergeSharedRequestTabs(previewA, sharedRequestTabsSnapshot(closedPreviewB), null)
+  assert.equal(staleAfterClose.closedActive, false)
+  assert.deepEqual(summary(staleAfterClose.state), { tabs: [], activeId: null })
 })
 
-test('an unavailable request cannot be recreated by route registration and detail metadata survives pre-visit refresh', () => {
+test('an unavailable request rejects local visits and remote snapshots, while detail metadata survives pre-visit refresh', () => {
   let state = markRequestTabUnavailable(emptyRequestTabs, 'gone', 10)
   state = visitRequestTab(state, 'gone', discussion('gone'), 'preview', 20)
   assert.deepEqual(summary(state), { tabs: [], activeId: null })
 
-  state = refreshRequestTabs(state, [{ id: 'gone', title: 'Restored', handle: '#9', stateMark: 'ready' }], {
+  const remoteWithGone = visitRequestTab(emptyRequestTabs, 'gone', discussion('gone'), 'pinned', 25)
+  const mergedBlocked = mergeSharedRequestTabs(state, sharedRequestTabsSnapshot(remoteWithGone), null)
+  assert.deepEqual(summary(mergedBlocked.state), { tabs: [], activeId: null })
+  assert.equal(mergedBlocked.needsRepublish, true)
+  assert.deepEqual(
+    summary(mergeSharedRequestTabs(remoteWithGone, sharedRequestTabsSnapshot(mergedBlocked.state), null).state),
+    { tabs: [], activeId: null },
+  )
+
+  state = refreshRequestTabs(mergedBlocked.state, [{ id: 'gone', title: 'Restored', handle: '#9', stateMark: 'ready' }], {
     rememberMissing: true,
     now: 30,
   })

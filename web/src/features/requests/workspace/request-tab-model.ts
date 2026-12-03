@@ -24,17 +24,24 @@ export type RequestTabMetadata = {
   stateMark: RequestStateMark
 }
 
+export type RequestTabPreviewVersion = {
+  id: string
+  openedAt: number
+}
+
 export type SharedRequestTab = RequestTabMetadata & {
   location: RequestTabLocation
   pinned: boolean
   openedAt: number
   position: number
-  updatedAt: number
+  locationUpdatedAt: number
+  metadataUpdatedAt: number
 }
 
 export type SharedRequestTabsSnapshot = {
   tabs: SharedRequestTab[]
   closedAt: Record<string, number>
+  latestPreview: RequestTabPreviewVersion | null
 }
 
 export type RequestTab = SharedRequestTab & {
@@ -44,6 +51,7 @@ export type RequestTab = SharedRequestTab & {
 export type RequestTabsState = {
   tabs: readonly RequestTab[]
   closedAt: Readonly<Record<string, number>>
+  latestPreview: RequestTabPreviewVersion | null
   activeId: string | null
   pinOnVisitId: string | null
   unavailableIds: ReadonlySet<string>
@@ -81,6 +89,7 @@ const STATE_MARKS: ReadonlySet<string> = new Set<RequestStateMark>([
 export const emptyRequestTabs: RequestTabsState = {
   tabs: [],
   closedAt: {},
+  latestPreview: null,
   activeId: null,
   pinOnVisitId: null,
   unavailableIds: new Set(),
@@ -103,26 +112,27 @@ export function visitRequestTab(
   const pinned = visit !== 'preview' || state.pinOnVisitId === id
   const pinOnVisitId = state.pinOnVisitId === id ? null : state.pinOnVisitId
   const existing = state.tabs.find((tab) => tab.id === id)
-  const contentChanged =
-    !existing ||
-    existing.pinned !== (existing.pinned || pinned) ||
-    !sameLocation(existing.location, location)
-  const updatedAt = contentChanged ? nextTimestamp(state, now) : existing.updatedAt
+  const locationChanged = !existing || !sameLocation(existing.location, location)
+  const locationUpdatedAt = locationChanged ? nextTimestamp(state, now) : existing.locationUpdatedAt
   const replacedPreview =
     !existing && !pinned ? [...state.tabs].reverse().find((current) => !current.pinned) : undefined
-  const openedAt = existing?.openedAt ?? updatedAt
+  const openedAt = existing?.openedAt ?? locationUpdatedAt
   const position = existing?.position ?? replacedPreview?.position ?? openedAt
   const pending = existing ? undefined : state.pendingMetadata.get(id)
   const pendingMetadata = pending
     ? withoutKey(state.pendingMetadata, id)
     : state.pendingMetadata
+  const latestPreview =
+    existing || pinned
+      ? state.latestPreview
+      : pickLatestPreview(state.latestPreview, { id, openedAt })
   const tab: RequestTab = existing
     ? {
         ...existing,
         location,
         pinned: existing.pinned || pinned,
         arrivedFromExternal: false,
-        updatedAt,
+        locationUpdatedAt,
       }
     : {
         id,
@@ -134,9 +144,15 @@ export function visitRequestTab(
         arrivedFromExternal: false,
         openedAt,
         position,
-        updatedAt,
+        locationUpdatedAt,
+        metadataUpdatedAt: pending ? openedAt : 0,
       }
-  if (existing && state.activeId === id && pinOnVisitId === state.pinOnVisitId && sameTab(existing, tab)) {
+  if (
+    existing &&
+    state.activeId === id &&
+    pinOnVisitId === state.pinOnVisitId &&
+    sameTab(existing, tab)
+  ) {
     return state
   }
   const ids = state.tabs.map((current) => current.id)
@@ -151,6 +167,7 @@ export function visitRequestTab(
   return {
     ...state,
     tabs,
+    latestPreview,
     activeId: id,
     pinOnVisitId,
     pendingMetadata,
@@ -160,13 +177,11 @@ export function visitRequestTab(
 export function pinRequestTab(
   state: RequestTabsState,
   id: string,
-  now = nextTimestamp(state),
 ): RequestTabsState {
   if (!state.tabs.some((tab) => tab.id === id)) {
     return state.pinOnVisitId === id ? state : { ...state, pinOnVisitId: id }
   }
-  const updatedAt = nextTimestamp(state, now)
-  return replaceTabs(state, (tab) => (tab.id !== id || tab.pinned ? tab : { ...tab, pinned: true, updatedAt }))
+  return replaceTabs(state, (tab) => (tab.id !== id || tab.pinned ? tab : { ...tab, pinned: true }))
 }
 
 export function closeRequestTab(
@@ -199,7 +214,7 @@ export function refreshRequestTabs(
   }: { fillMissingOnly?: boolean; rememberMissing?: boolean; now?: number } = {},
 ): RequestTabsState {
   const latest = new Map(metadata.map((entry) => [entry.id, entry]))
-  const updatedAt = nextTimestamp(state, now)
+  const metadataUpdatedAt = nextTimestamp(state, now)
   let unavailableIds: Set<string> | null = null
   let pendingMetadata: Map<string, RequestTabMetadata> | null = null
   const openIds = new Set(state.tabs.map((tab) => tab.id))
@@ -225,10 +240,21 @@ export function refreshRequestTabs(
     const entry = latest.get(tab.id)
     if (!entry) return tab
     if (fillMissingOnly && tab.title !== '') return tab
-    if (entry.title === tab.title && entry.handle === tab.handle && entry.stateMark === tab.stateMark) {
+    if (
+      tab.metadataUpdatedAt > 0 &&
+      entry.title === tab.title &&
+      entry.handle === tab.handle &&
+      entry.stateMark === tab.stateMark
+    ) {
       return tab
     }
-    return { ...tab, title: entry.title, handle: entry.handle, stateMark: entry.stateMark, updatedAt }
+    return {
+      ...tab,
+      title: entry.title,
+      handle: entry.handle,
+      stateMark: entry.stateMark,
+      metadataUpdatedAt,
+    }
   })
   if (!unavailableIds && !pendingMetadata) return next
   return {
@@ -245,10 +271,24 @@ export function markRequestTabUnavailable(
 ): RequestTabsState {
   const alreadyUnavailable = state.unavailableIds.has(id)
   const hasTab = state.tabs.some((tab) => tab.id === id)
-  if (alreadyUnavailable && !hasTab && state.activeId !== id) return state
+  const hasPending = state.pendingMetadata.has(id)
+  const closed = state.closedAt[id] ?? 0
+  if (alreadyUnavailable && !hasTab && !hasPending && state.activeId !== id && closed > 0) {
+    return state
+  }
   const unavailableIds = alreadyUnavailable ? state.unavailableIds : new Set([...state.unavailableIds, id])
-  const removed = removeRequestTabs({ ...state, unavailableIds }, new Set([id]), now)
-  return removed
+  const pendingMetadata = hasPending ? withoutKey(state.pendingMetadata, id) : state.pendingMetadata
+  const tabs = hasTab ? state.tabs.filter((tab) => tab.id !== id) : state.tabs
+  const closedAt =
+    hasTab || closed === 0 ? recordClosed(state.closedAt, [id], nextTimestamp(state, now)) : state.closedAt
+  return {
+    ...state,
+    tabs,
+    closedAt,
+    unavailableIds,
+    pendingMetadata,
+    activeId: state.activeId === id ? null : state.activeId,
+  }
 }
 
 export function removeRequestTabs(
@@ -273,7 +313,15 @@ export function mergeSharedRequestTabs(
   incoming: SharedRequestTabsSnapshot,
   arrivalId: string | null,
 ): RequestTabMerge {
-  const closedAt = mergeClosedAt(state.closedAt, incoming.closedAt)
+  let closedAt = mergeClosedAt(state.closedAt, incoming.closedAt)
+  let latestPreview = pickLatestPreview(state.latestPreview, incoming.latestPreview)
+  for (const tab of state.tabs) {
+    if (!tab.pinned) latestPreview = pickLatestPreview(latestPreview, { id: tab.id, openedAt: tab.openedAt })
+  }
+  for (const tab of incoming.tabs) {
+    if (!tab.pinned) latestPreview = pickLatestPreview(latestPreview, { id: tab.id, openedAt: tab.openedAt })
+  }
+
   const localById = new Map(state.tabs.map((tab) => [tab.id, tab]))
   const incomingById = new Map(incoming.tabs.map((tab) => [tab.id, tab]))
   const orderedIds = state.tabs.map((tab) => tab.id)
@@ -283,13 +331,23 @@ export function mergeSharedRequestTabs(
 
   const candidates: RequestTab[] = []
   for (const id of orderedIds) {
-    const closed = closedAt[id] ?? 0
     const local = localById.get(id)
     const remote = incomingById.get(id)
+    if (state.unavailableIds.has(id)) {
+      const blockedAt = Math.max(local?.openedAt ?? 0, remote?.openedAt ?? 0)
+      if (blockedAt > 0 && blockedAt >= (closedAt[id] ?? 0)) {
+        closedAt = recordClosed(closedAt, [id], blockedAt)
+      }
+      continue
+    }
+    const closed = closedAt[id] ?? 0
     const liveLocal = local && local.openedAt > closed ? local : undefined
     const liveRemote = remote && remote.openedAt > closed ? remote : undefined
-    const picked = pickNewerTab(liveLocal, liveRemote)
+    const picked = mergeTab(liveLocal, liveRemote)
     if (!picked) continue
+    if (!picked.pinned && latestPreview && (picked.id !== latestPreview.id || picked.openedAt !== latestPreview.openedAt)) {
+      continue
+    }
     candidates.push({
       ...picked,
       arrivedFromExternal:
@@ -298,16 +356,25 @@ export function mergeSharedRequestTabs(
     })
   }
 
-  const tabs = keepNewestPreview(candidates).sort(
+  const tabs = candidates.sort(
     (left, right) => left.position - right.position || left.id.localeCompare(right.id),
   )
-  const activeClosed = state.activeId !== null && !tabs.some((tab) => tab.id === state.activeId)
+
+  const localActive = state.activeId !== null ? localById.get(state.activeId) : undefined
+  const activePresent = state.activeId !== null && tabs.some((tab) => tab.id === state.activeId)
+  const activeClosed =
+    !activePresent &&
+    localActive !== undefined &&
+    ((closedAt[localActive.id] ?? 0) >= localActive.openedAt || state.unavailableIds.has(localActive.id))
+
   let nextAfterClose: RequestTab | null = null
   let activeId = state.activeId
   if (activeClosed && state.activeId !== null) {
     const oldIndex = state.tabs.findIndex((tab) => tab.id === state.activeId)
     nextAfterClose = tabs[Math.min(Math.max(oldIndex, 0), tabs.length - 1)] ?? null
     activeId = nextAfterClose?.id ?? null
+  } else if (!activePresent) {
+    activeId = null
   }
 
   const sameTabs =
@@ -317,10 +384,11 @@ export function mergeSharedRequestTabs(
       return current !== undefined && sameTab(current, tab)
     })
   const sameClosed = sameClosedAt(state.closedAt, closedAt)
-  const changed = !(sameTabs && sameClosed && activeId === state.activeId)
-  const nextState = changed ? { ...state, tabs, closedAt, activeId } : state
+  const samePreview = samePreviewVersion(state.latestPreview, latestPreview)
+  const changed = !(sameTabs && sameClosed && samePreview && activeId === state.activeId)
+  const nextState = changed ? { ...state, tabs, closedAt, latestPreview, activeId } : state
   const mergedShared = sharedRequestTabsSnapshot(nextState)
-  const needsRepublish = !sameSnapshot(mergedShared, incoming)
+  const needsRepublish = !sameSharedRequestTabsSnapshot(mergedShared, incoming)
   return {
     state: nextState,
     changed,
@@ -334,7 +402,23 @@ export function sharedRequestTabsSnapshot(state: RequestTabsState): SharedReques
   return {
     tabs: state.tabs.map(({ arrivedFromExternal: _arrived, ...tab }) => tab),
     closedAt: { ...state.closedAt },
+    latestPreview: state.latestPreview ? { ...state.latestPreview } : null,
   }
+}
+
+export function sameSharedRequestTabsSnapshot(
+  left: SharedRequestTabsSnapshot,
+  right: SharedRequestTabsSnapshot,
+) {
+  return (
+    sameClosedAt(left.closedAt, right.closedAt) &&
+    samePreviewVersion(left.latestPreview, right.latestPreview) &&
+    left.tabs.length === right.tabs.length &&
+    left.tabs.every((tab, index) => {
+      const other = right.tabs[index]
+      return other !== undefined && sameTab(tab, other)
+    })
+  )
 }
 
 export function parseSharedRequestTabsSnapshot(value: unknown): SharedRequestTabsSnapshot | null {
@@ -342,6 +426,7 @@ export function parseSharedRequestTabsSnapshot(value: unknown): SharedRequestTab
   return {
     tabs: parseSharedRequestTabs(value.tabs),
     closedAt: parseClosedAt('closedAt' in value ? value.closedAt : undefined),
+    latestPreview: parsePreviewVersion('latestPreview' in value ? value.latestPreview : undefined),
   }
 }
 
@@ -401,9 +486,11 @@ export function requestTabLabel(tab: Pick<RequestTab, 'title' | 'handle'>) {
 }
 
 function nextTimestamp(state: RequestTabsState, now = Date.now()) {
-  let latest = 0
+  let latest = state.latestPreview?.openedAt ?? 0
   for (const tab of state.tabs) {
-    if (tab.updatedAt > latest) latest = tab.updatedAt
+    if (tab.openedAt > latest) latest = tab.openedAt
+    if (tab.locationUpdatedAt > latest) latest = tab.locationUpdatedAt
+    if (tab.metadataUpdatedAt > latest) latest = tab.metadataUpdatedAt
   }
   for (const timestamp of Object.values(state.closedAt)) {
     if (timestamp > latest) latest = timestamp
@@ -441,38 +528,56 @@ function boundClosedAt(closedAt: Record<string, number>) {
   return Object.fromEntries(entries.slice(0, MAX_CLOSED_TOMBSTONES))
 }
 
-function pickNewerTab(local: RequestTab | undefined, remote: SharedRequestTab | undefined): SharedRequestTab | undefined {
-  if (!local) return remote
-  if (!remote) return local
-  const pinned = local.pinned || remote.pinned
-  const winner =
-    remote.updatedAt > local.updatedAt
-      ? remote
-      : local.updatedAt > remote.updatedAt
-        ? local
-        : remote.pinned !== local.pinned
-          ? remote.pinned ? remote : local
-          : remote.title !== '' && local.title === ''
-            ? remote
-            : local.title !== '' && remote.title === ''
-              ? local
-              : tabOrderKey(remote) > tabOrderKey(local)
-                ? remote
-                : local
-  return winner.pinned === pinned ? winner : { ...winner, pinned }
+function pickLatestPreview(
+  left: RequestTabPreviewVersion | null,
+  right: RequestTabPreviewVersion | null,
+): RequestTabPreviewVersion | null {
+  if (!left) return right
+  if (!right) return left
+  if (right.openedAt > left.openedAt) return right
+  if (left.openedAt > right.openedAt) return left
+  return right.id > left.id ? right : left
 }
 
-function tabOrderKey(tab: SharedRequestTab) {
-  return JSON.stringify([
-    tab.openedAt,
-    tab.position,
-    tab.title,
-    tab.handle,
-    tab.stateMark,
-    tab.location.pathname,
-    tab.location.hash,
-    canonicalizeValue(tab.location.search),
-  ])
+function mergeTab(local: RequestTab | undefined, remote: SharedRequestTab | undefined): SharedRequestTab | undefined {
+  if (!local) return remote
+  if (!remote) return local
+  const locationWinner = pickLocationWinner(local, remote)
+  const metadataWinner = pickMetadataWinner(local, remote)
+  return {
+    id: local.id,
+    title: metadataWinner.title,
+    handle: metadataWinner.handle,
+    stateMark: metadataWinner.stateMark,
+    location: locationWinner.location,
+    pinned: local.pinned || remote.pinned,
+    openedAt: Math.max(local.openedAt, remote.openedAt),
+    position: Math.min(local.position, remote.position),
+    locationUpdatedAt: locationWinner.locationUpdatedAt,
+    metadataUpdatedAt: metadataWinner.metadataUpdatedAt,
+  }
+}
+
+function pickLocationWinner(local: SharedRequestTab, remote: SharedRequestTab) {
+  if (remote.locationUpdatedAt > local.locationUpdatedAt) return remote
+  if (local.locationUpdatedAt > remote.locationUpdatedAt) return local
+  return locationOrderKey(remote.location) > locationOrderKey(local.location) ? remote : local
+}
+
+function pickMetadataWinner(local: SharedRequestTab, remote: SharedRequestTab) {
+  if (remote.metadataUpdatedAt > local.metadataUpdatedAt) return remote
+  if (local.metadataUpdatedAt > remote.metadataUpdatedAt) return local
+  if (remote.title !== '' && local.title === '') return remote
+  if (local.title !== '' && remote.title === '') return local
+  return metadataOrderKey(remote) > metadataOrderKey(local) ? remote : local
+}
+
+function locationOrderKey(location: RequestTabLocation) {
+  return JSON.stringify([location.pathname, location.hash, canonicalizeValue(location.search)])
+}
+
+function metadataOrderKey(tab: Pick<SharedRequestTab, 'title' | 'handle' | 'stateMark'>) {
+  return JSON.stringify([tab.title, tab.handle, tab.stateMark])
 }
 
 function canonicalizeValue(value: unknown): unknown {
@@ -493,25 +598,20 @@ function withoutKey<K, V>(map: ReadonlyMap<K, V>, key: K) {
   return next
 }
 
-function keepNewestPreview(tabs: readonly RequestTab[]) {
-  let newestPreview: RequestTab | null = null
-  for (const tab of tabs) {
-    if (tab.pinned) continue
-    if (
-      !newestPreview ||
-      tab.openedAt > newestPreview.openedAt ||
-      (tab.openedAt === newestPreview.openedAt && tab.id > newestPreview.id)
-    ) {
-      newestPreview = tab
-    }
-  }
-  if (!newestPreview) return [...tabs]
-  return tabs.filter((tab) => tab.pinned || tab.id === newestPreview.id)
-}
-
 function parseSharedRequestTab(value: unknown): SharedRequestTab | null {
   if (!isRecord(value)) return null
-  const { id, title, handle, stateMark, location, pinned, openedAt, position, updatedAt } = value
+  const {
+    id,
+    title,
+    handle,
+    stateMark,
+    location,
+    pinned,
+    openedAt,
+    position,
+    locationUpdatedAt,
+    metadataUpdatedAt,
+  } = value
   if (
     typeof id !== 'string' ||
     !id ||
@@ -520,6 +620,18 @@ function parseSharedRequestTab(value: unknown): SharedRequestTab | null {
     typeof stateMark !== 'string' ||
     !STATE_MARKS.has(stateMark) ||
     typeof pinned !== 'boolean' ||
+    typeof openedAt !== 'number' ||
+    !Number.isFinite(openedAt) ||
+    openedAt <= 0 ||
+    typeof position !== 'number' ||
+    !Number.isFinite(position) ||
+    position <= 0 ||
+    typeof locationUpdatedAt !== 'number' ||
+    !Number.isFinite(locationUpdatedAt) ||
+    locationUpdatedAt <= 0 ||
+    typeof metadataUpdatedAt !== 'number' ||
+    !Number.isFinite(metadataUpdatedAt) ||
+    metadataUpdatedAt < 0 ||
     !isRecord(location) ||
     typeof location.pathname !== 'string' ||
     typeof location.hash !== 'string' ||
@@ -527,15 +639,6 @@ function parseSharedRequestTab(value: unknown): SharedRequestTab | null {
   ) {
     return null
   }
-  const timestamp = typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
-    ? updatedAt
-    : 1
-  const created = typeof openedAt === 'number' && Number.isFinite(openedAt) && openedAt > 0
-    ? openedAt
-    : timestamp
-  const slot = typeof position === 'number' && Number.isFinite(position) && position > 0
-    ? position
-    : created
   return {
     id,
     title,
@@ -543,10 +646,20 @@ function parseSharedRequestTab(value: unknown): SharedRequestTab | null {
     stateMark: stateMark as RequestStateMark,
     location: { pathname: location.pathname, search: location.search, hash: location.hash },
     pinned,
-    openedAt: created,
-    position: slot,
-    updatedAt: timestamp,
+    openedAt,
+    position,
+    locationUpdatedAt,
+    metadataUpdatedAt,
   }
+}
+
+function parsePreviewVersion(value: unknown): RequestTabPreviewVersion | null {
+  if (!isRecord(value)) return null
+  const { id, openedAt } = value
+  if (typeof id !== 'string' || !id || typeof openedAt !== 'number' || !Number.isFinite(openedAt) || openedAt <= 0) {
+    return null
+  }
+  return { id, openedAt }
 }
 
 function parseClosedAt(value: unknown): Record<string, number> {
@@ -588,7 +701,8 @@ function sameTab(left: SharedRequestTab, right: SharedRequestTab) {
     left.pinned === right.pinned &&
     left.openedAt === right.openedAt &&
     left.position === right.position &&
-    left.updatedAt === right.updatedAt &&
+    left.locationUpdatedAt === right.locationUpdatedAt &&
+    left.metadataUpdatedAt === right.metadataUpdatedAt &&
     sameLocation(left.location, right.location) &&
     (!('arrivedFromExternal' in left) ||
       !('arrivedFromExternal' in right) ||
@@ -597,11 +711,16 @@ function sameTab(left: SharedRequestTab, right: SharedRequestTab) {
 }
 
 function sameLocation(left: RequestTabLocation, right: RequestTabLocation) {
-  return (
-    left.pathname === right.pathname &&
-    left.hash === right.hash &&
-    JSON.stringify(left.search) === JSON.stringify(right.search)
-  )
+  return locationOrderKey(left) === locationOrderKey(right)
+}
+
+function samePreviewVersion(
+  left: RequestTabPreviewVersion | null,
+  right: RequestTabPreviewVersion | null,
+) {
+  if (left === right) return true
+  if (!left || !right) return false
+  return left.id === right.id && left.openedAt === right.openedAt
 }
 
 function sameClosedAt(
@@ -612,15 +731,4 @@ function sameClosedAt(
   const rightKeys = Object.keys(right)
   if (leftKeys.length !== rightKeys.length) return false
   return leftKeys.every((key) => left[key] === right[key])
-}
-
-function sameSnapshot(left: SharedRequestTabsSnapshot, right: SharedRequestTabsSnapshot) {
-  return (
-    sameClosedAt(left.closedAt, right.closedAt) &&
-    left.tabs.length === right.tabs.length &&
-    left.tabs.every((tab, index) => {
-      const other = right.tabs[index]
-      return other !== undefined && sameTab(tab, other)
-    })
-  )
 }

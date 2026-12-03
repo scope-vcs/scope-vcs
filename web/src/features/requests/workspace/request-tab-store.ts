@@ -10,6 +10,7 @@ import {
   refreshRequestTabs,
   removeRequestTabs,
   requestTabMetadata,
+  sameSharedRequestTabsSnapshot,
   sharedRequestTabsSnapshot,
   visitRequestTab,
   type RequestTab,
@@ -86,13 +87,13 @@ export function createRequestTabStore(scope: string, environment: RequestTabEnvi
 
   function update(mutate: (current: RequestTabsState) => RequestTabsState, arrivalId: string | null = null) {
     const synced = syncFromStorage()
-    const before = JSON.stringify(sharedRequestTabsSnapshot(state))
+    const before = sharedRequestTabsSnapshot(state)
     const next = mutate(state)
     const mutated = next !== state
     if (mutated) {
       state = next
       const snapshot = sharedRequestTabsSnapshot(next)
-      if (arrivalId !== null || JSON.stringify(snapshot) !== before) publish(snapshot, arrivalId)
+      if (arrivalId !== null || !sameSharedRequestTabsSnapshot(before, snapshot)) publish(snapshot, arrivalId)
     }
     if (synced.changed || mutated) emit()
     if (synced.closedActive && state.activeId === (synced.nextAfterClose?.id ?? null)) {

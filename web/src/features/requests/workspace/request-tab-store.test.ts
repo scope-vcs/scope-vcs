@@ -176,4 +176,31 @@ test('concurrent tab opens converge across windows without dropping tabs or loop
   assert.deepEqual(viewerCloses, ['beta', null])
   bus2.flush()
   assert.deepEqual(viewerCloses, ['beta', null])
+
+  const previewStorage = new Map<string, string>()
+  const previewOrigin = {
+    getItem: (key: string) => previewStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => void previewStorage.set(key, value),
+  }
+  const bus3 = createQueuedBus()
+  const firstWin = createRequestTabStore('repo-e', { storage: previewOrigin, channel: bus3.connect(), storageEvents: null })
+  const secondWin = createRequestTabStore('repo-e', { storage: previewOrigin, channel: bus3.connect(), storageEvents: null })
+  t.after(() => {
+    firstWin.dispose()
+    secondWin.dispose()
+  })
+  const evictedRedirects: Array<string | null> = []
+  secondWin.onActiveClosed((next) => evictedRedirects.push(next?.id ?? null))
+  secondWin.visit('a', location('a'), 'preview')
+  bus3.flush()
+  firstWin.visit('b', location('b'), 'preview')
+  firstWin.close('b')
+  secondWin.refresh([])
+  bus3.flush()
+  assert.deepEqual(evictedRedirects, [])
+  assert.deepEqual(tabIds(firstWin), [])
+  assert.deepEqual(tabIds(secondWin), [])
+  const reloaded = createRequestTabStore('repo-e', { storage: previewOrigin, channel: null, storageEvents: null })
+  t.after(() => reloaded.dispose())
+  assert.deepEqual(tabIds(reloaded), [])
 })

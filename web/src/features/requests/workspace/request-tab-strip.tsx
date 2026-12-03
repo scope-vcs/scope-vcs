@@ -72,8 +72,8 @@ export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: 
     })
   }
 
-  function moveFocus(event: React.KeyboardEvent, id: string) {
-    const index = tabs.findIndex((tab) => tab.id === id)
+  function moveFocus(event: React.KeyboardEvent, tab: RequestTab) {
+    const index = tabs.findIndex((candidate) => candidate.id === tab.id)
     const targets: Record<string, number> = {
       ArrowLeft: (index - 1 + tabs.length) % tabs.length,
       ArrowRight: (index + 1) % tabs.length,
@@ -82,7 +82,18 @@ export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: 
     }
     if (event.key === 'Delete') {
       event.preventDefault()
-      close(id)
+      close(tab.id)
+      return
+    }
+    if (
+      !tab.pinned &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      (event.key === 'p' || event.key === 'P')
+    ) {
+      event.preventDefault()
+      store?.pin(tab.id)
       return
     }
     const target = targets[event.key]
@@ -99,6 +110,11 @@ export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: 
           const active = tab.id === activeId
           const label = requestTabLabel(tab)
           const changes = requestTabShowsChanges(tab)
+          const shortcuts = [
+            index < 9 ? `Alt+${index + 1}` : null,
+            tab.pinned ? null : 'P',
+            'Delete',
+          ].filter(Boolean).join(' ')
           return (
             <div
               className="request-tab"
@@ -117,7 +133,7 @@ export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: 
               role="presentation"
             >
               <button
-                aria-keyshortcuts={index < 9 ? `Alt+${index + 1} Delete` : 'Delete'}
+                aria-keyshortcuts={shortcuts}
                 aria-label={[
                   label,
                   changes ? 'Changes' : null,
@@ -130,7 +146,7 @@ export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: 
                   if (event.detail <= 1) open(tab)
                 }}
                 onDoubleClick={() => store.pin(tab.id)}
-                onKeyDown={(event) => moveFocus(event, tab.id)}
+                onKeyDown={(event) => moveFocus(event, tab)}
                 ref={(node) => {
                   if (!node) return
                   tabRefs.set(tab.id, node)
@@ -162,13 +178,27 @@ export function RequestTabStrip({ params, scope }: { params: RepoParams; scope: 
           )
         })}
       </div>
+      {activeTab && !activeTab.pinned && (
+        <button
+          aria-label={`Pin ${requestTabLabel(activeTab)}`}
+          className="request-tab-sr-action"
+          onClick={() => {
+            store.pin(activeTab.id)
+            tabRefs.get(activeTab.id)?.focus()
+          }}
+          type="button"
+        >
+          Pin tab
+        </button>
+      )}
       {activeTab && (
         <button
-          className="sr-only shrink-0 self-center rounded px-2 py-1 text-xs text-muted-foreground focus-visible:not-sr-only focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+          aria-label={`Close ${requestTabLabel(activeTab)}`}
+          className="request-tab-sr-action"
           onClick={() => close(activeTab.id)}
           type="button"
         >
-          Close {requestTabLabel(activeTab)}
+          Close tab
         </button>
       )}
       {hiddenTabs.length > 0 && (
