@@ -1,7 +1,8 @@
 use super::{
-    acquire_aggregate_lock, entities, locks::acquire_shared_repository_lock,
-    repository_access::repository_access, request_rows::request_by_id,
+    acquire_aggregate_lock, entities, repository_access::repository_access,
+    request_rows::request_by_id,
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use sea_orm::EntityTrait;
 use {
     crate::error::PostgresError,
@@ -96,18 +97,15 @@ where
         .ok_or_else(|| PostgresError::not_found("repo not found"))
 }
 
-pub(super) async fn lock_request_repository<C>(
-    conn: &C,
+pub(super) async fn lock_request_repository(
+    conn: &sea_orm::DatabaseTransaction,
     request_id: &str,
     user_id: &str,
-) -> Result<(RepositoryAccessContext, Request), PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<(RepositoryAccessContext, Request), PostgresError> {
     let observed = request_by_id(conn, request_id)
         .await?
         .ok_or_else(|| PostgresError::not_found("request not found"))?;
-    acquire_shared_repository_lock(conn, &observed.repo_id).await?;
+    lock_repository(conn, &observed.repo_id, RepositoryLock::Work).await?;
     acquire_aggregate_lock(conn, "request", request_id).await?;
     let request = request_by_id(conn, request_id)
         .await?

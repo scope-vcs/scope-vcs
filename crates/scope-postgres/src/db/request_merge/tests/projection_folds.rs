@@ -363,7 +363,7 @@ async fn a_merge_batch_folds_its_projections_once_without_reading_untouched_rows
 
     let outcome = store
         .requests()
-        .merge_request_contents(commands)
+        .merge_request_contents(&merge_turn(&store).await, commands)
         .await
         .unwrap();
 
@@ -428,7 +428,7 @@ async fn a_later_merge_in_a_batch_sees_the_view_main_an_earlier_merge_moved() {
 
     let outcome = store
         .requests()
-        .merge_request_contents(commands)
+        .merge_request_contents(&merge_turn(&store).await, commands)
         .await
         .unwrap();
 
@@ -505,6 +505,7 @@ async fn checks_that_expire_during_the_final_projection_fold_do_not_land() {
         let outcome = store
             .requests()
             .merge_request_contents_with_clock(
+                &merge_turn(&store).await,
                 commands,
                 || elapsed.load(Ordering::SeqCst),
                 || {

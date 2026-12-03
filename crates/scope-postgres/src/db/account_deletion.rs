@@ -10,6 +10,7 @@ use super::{
     request_revision_rows::revisions_for_request_ids,
     request_rows::{request_by_id, request_event_by_id, request_events_by_request_id},
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
     account::deletion::{SharedRepositories, delete_account, forget_deleted_account},
@@ -154,7 +155,7 @@ impl AuthStore {
         let mut owned = Vec::new();
         let mut others = Vec::new();
         for repo_id in repository_ids {
-            acquire_aggregate_lock(&tx, "repository", &repo_id).await?;
+            lock_repository(&tx, &repo_id, RepositoryLock::Lifecycle).await?;
             let Some(record) = load_repo_record(&tx, &repo_id).await? else {
                 continue;
             };
@@ -313,15 +314,6 @@ impl AuthStore {
         .await
         .map_err(PostgresError::internal)?;
         entities::user::Entity::delete_by_id(user_id.to_string())
-            .exec(&tx)
-            .await
-            .map_err(PostgresError::internal)?;
-        entities::metadata_lock::Entity::delete_many()
-            .filter(entities::metadata_lock::Column::Key.is_in(
-                std::iter::once(format!("auth-email:{}", user.email)).chain(identities.iter().map(
-                    |identity| format!("auth-identity:{}:{}", identity.provider, identity.subject),
-                )),
-            ))
             .exec(&tx)
             .await
             .map_err(PostgresError::internal)?;

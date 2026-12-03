@@ -4,6 +4,7 @@ use crate::error::PostgresError;
 pub(crate) enum GeneratedIdKind {
     CleanupGeneration,
     DependencyAnalysisLease,
+    MergeTurnLease,
     RepositoryIncarnation,
     RequestAutoMergeClaim,
     RequestDiscussion,
@@ -17,6 +18,7 @@ impl GeneratedIdKind {
         match self {
             Self::CleanupGeneration => "",
             Self::DependencyAnalysisLease => "dependency_",
+            Self::MergeTurnLease => "merge_turn_",
             Self::RepositoryIncarnation => "repoi_",
             Self::RequestAutoMergeClaim => "auto_merge_claim_",
             Self::RequestDiscussion => "discussion_",

@@ -76,7 +76,7 @@ async fn invites_and_metadata_edits_keep_projections_and_history_current() {
         .await
         .unwrap();
     assert_round_trips(
-        8,
+        6,
         store.repositories().update_repository_metadata(
             "owner",
             "repo",

@@ -1,7 +1,7 @@
 use super::{
-    RepositoryStore, acquire_aggregate_lock, entities, integer_columns::u64_to_i64,
-    repository_access::repository_access,
+    RepositoryStore, entities, integer_columns::u64_to_i64, repository_access::repository_access,
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
     repo_metadata::update_repo_metadata,
@@ -26,7 +26,7 @@ impl RepositoryStore {
     ) -> Result<RepositoryMetadataUpdate, PostgresError> {
         let repo_id = repo_id(owner, name);
         let tx = self.db.begin().await?;
-        acquire_aggregate_lock(&tx, "repository", &repo_id).await?;
+        lock_repository(&tx, &repo_id, RepositoryLock::Lifecycle).await?;
         let mut repository = repository_access(&tx, &repo_id, Some(user_id))
             .await?
             .ok_or_else(|| PostgresError::not_found(format!("repo {owner}/{name} not found")))?;

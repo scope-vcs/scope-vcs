@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::locks::{RepositoryLock, lock_repository};
 use sea_orm::TransactionTrait;
 use std::collections::BTreeMap;
 
@@ -78,7 +79,7 @@ async fn a_repository_mutation_counts_requests_started_while_it_waited_for_the_l
         .unwrap()
         .request;
     let starting = store.db.begin().await.unwrap();
-    crate::db::acquire_aggregate_lock(&starting, "repository", "owner/repo")
+    lock_repository(&starting, "owner/repo", RepositoryLock::Lifecycle)
         .await
         .unwrap();
     let mutation = tokio::spawn({

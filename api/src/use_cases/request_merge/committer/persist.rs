@@ -8,7 +8,7 @@ use crate::{
 };
 use scope_domain::repository::RepositoryIncarnation;
 use scope_postgres::{
-    db::{MergeRequestContentCommand, MergeRequestContentsOutcome},
+    db::{MergeRequestContentCommand, MergeRequestContentsOutcome, RepositoryMergeTurn},
     error::{PostgresError, PostgresErrorKind},
 };
 
@@ -26,6 +26,7 @@ struct PersistingMerge {
 
 pub(super) async fn persist_batch(
     state: &AppState,
+    turn: &RepositoryMergeTurn,
     merges: Vec<(QueuedMerge, PreparedRequestMerge)>,
 ) -> Persisted {
     let now_unix = match unix_now() {
@@ -46,7 +47,7 @@ pub(super) async fn persist_batch(
     let outcome = state
         .metadata
         .requests()
-        .merge_request_contents(commands)
+        .merge_request_contents(turn, commands)
         .await;
     tracing::info!(
         merges = persisting.len(),
@@ -131,7 +132,9 @@ pub(super) async fn persist_batch(
             .discard(state, &rejected.repository_id)
             .await;
         let mut merge = rejected.merge;
-        if retries_after_rejection(&error, merge.attempt) {
+        if error.kind == PostgresErrorKind::MergeTurnLost {
+            retry.push(merge);
+        } else if retries_after_rejection(&error, merge.attempt) {
             tracing::info!(
                 attempt = merge.attempt,
                 request_id = %merge.submission.request.id,

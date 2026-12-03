@@ -4,6 +4,7 @@ use super::super::{
     github::read_queue::prefixed_columns,
     integer_columns::{i32_to_u32, i64_to_u64, optional_u64_to_i64, u64_to_i64},
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::requests::{
     GitHubBranch, GitHubPush, GitHubPushDestination, GitHubPushNextAttempt, GitHubPushResult,
@@ -154,7 +155,7 @@ impl RequestStore {
             })
             .collect::<std::collections::BTreeSet<_>>();
         for repo in repos {
-            super::super::locks::acquire_shared_repository_lock(&tx, &repo).await?;
+            lock_repository(&tx, &repo, RepositoryLock::Work).await?;
         }
         for request in requests {
             acquire_aggregate_lock(&tx, "request", &request).await?;
@@ -318,7 +319,7 @@ impl RequestStore {
         now_unix: u64,
     ) -> Result<(), PostgresError> {
         let tx = self.db.begin().await?;
-        super::super::locks::acquire_shared_repository_lock(&tx, repo_id).await?;
+        lock_repository(&tx, repo_id, RepositoryLock::Work).await?;
         for request_id in request_ids {
             queue_github_branch_deletion(&tx, repo_id, request_id, now_unix).await?;
         }
@@ -327,8 +328,8 @@ impl RequestStore {
     }
 }
 
-pub(in crate::db) async fn queue_github_push<C: ConnectionTrait>(
-    conn: &C,
+pub(in crate::db) async fn queue_github_push(
+    conn: &sea_orm::DatabaseTransaction,
     repo_id: &str,
     branch: &GitHubBranch,
     target_oid: Option<&str>,
@@ -400,8 +401,23 @@ pub(in crate::db) async fn queue_github_push<C: ConnectionTrait>(
     .map_err(PostgresError::internal)
 }
 
-pub(in crate::db) async fn acquire_github_push_lock<C: ConnectionTrait>(
-    conn: &C,
+#[cfg(test)]
+pub(in crate::db) async fn queue_github_push_for_tests(
+    db: &sea_orm::DatabaseConnection,
+    repo_id: &str,
+    branch: &GitHubBranch,
+    target_oid: Option<&str>,
+    destination: &GitHubPushDestination,
+    now_unix: u64,
+) -> Result<String, PostgresError> {
+    crate::db::locks::in_transaction(db, async |tx| {
+        queue_github_push(tx, repo_id, branch, target_oid, destination, now_unix).await
+    })
+    .await
+}
+
+pub(in crate::db) async fn acquire_github_push_lock(
+    conn: &sea_orm::DatabaseTransaction,
     repo_id: &str,
     branch: &GitHubBranch,
 ) -> Result<(), PostgresError> {
@@ -413,8 +429,8 @@ pub(in crate::db) async fn acquire_github_push_lock<C: ConnectionTrait>(
     .await
 }
 
-pub(in crate::db) async fn queue_github_branch_deletion<C: ConnectionTrait>(
-    conn: &C,
+pub(in crate::db) async fn queue_github_branch_deletion(
+    conn: &sea_orm::DatabaseTransaction,
     repo_id: &str,
     request_id: &str,
     now_unix: u64,
@@ -428,8 +444,8 @@ pub(in crate::db) async fn queue_github_branch_deletion<C: ConnectionTrait>(
     .await
 }
 
-pub(in crate::db) async fn queue_pushed_branch_deletion<C: ConnectionTrait>(
-    conn: &C,
+pub(in crate::db) async fn queue_pushed_branch_deletion(
+    conn: &sea_orm::DatabaseTransaction,
     repo_id: &str,
     branch: &GitHubBranch,
     now_unix: u64,
@@ -459,8 +475,8 @@ pub(in crate::db) async fn queue_pushed_branch_deletion<C: ConnectionTrait>(
     Ok(())
 }
 
-pub(in crate::db) async fn queue_github_branch_deletions_for_repository<C: ConnectionTrait>(
-    conn: &C,
+pub(in crate::db) async fn queue_github_branch_deletions_for_repository(
+    conn: &sea_orm::DatabaseTransaction,
     repo_id: &str,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
@@ -497,8 +513,8 @@ pub(in crate::db) async fn queue_github_branch_deletions_for_repository<C: Conne
     Ok(())
 }
 
-pub(in crate::db) async fn queue_main_publication<C: ConnectionTrait>(
-    conn: &C,
+pub(in crate::db) async fn queue_main_publication(
+    conn: &sea_orm::DatabaseTransaction,
     repo_id: &str,
     main_oid: &str,
     now_unix: u64,
@@ -634,7 +650,7 @@ async fn blocked_request_push(
     let repo_id = row
         .try_get::<String>("", "repo_id")
         .map_err(PostgresError::internal)?;
-    super::super::locks::acquire_shared_repository_lock(tx, &repo_id).await?;
+    lock_repository(tx, &repo_id, RepositoryLock::Work).await?;
     let target = row
         .try_get::<Option<String>>("", "target_oid")
         .map_err(PostgresError::internal)?;

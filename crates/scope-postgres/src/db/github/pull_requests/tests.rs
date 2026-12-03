@@ -13,6 +13,7 @@ use scope_domain::{
     views::ViewId,
 };
 
+mod lock_order;
 pub(crate) mod merge_landing;
 
 pub(crate) const REPO: &str = "owner/repo";
@@ -154,7 +155,7 @@ async fn queue_branch_push(store: &MetadataStore, branch: &GitHubBranch, head: c
         .await
         .unwrap()
         .unwrap();
-    crate::db::github::pushes::queue_github_push(
+    crate::db::github::pushes::queue_github_push_for_tests(
         store.db.as_ref(),
         REPO,
         branch,
@@ -670,7 +671,7 @@ async fn ended_requests_whose_branches_github_still_has_are_listed_and_released_
         None
     );
     let mut pushed_elsewhere = submitted_full_view_request(&store, "req_elsewhere").await;
-    crate::db::github::pushes::queue_github_push(
+    crate::db::github::pushes::queue_github_push_for_tests(
         store.db.as_ref(),
         REPO,
         &GitHubBranch::Request("req_elsewhere".into()),

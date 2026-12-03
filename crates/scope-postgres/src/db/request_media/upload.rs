@@ -397,14 +397,11 @@ where
     Ok(())
 }
 
-pub(super) async fn lock_authorized_upload<C>(
-    conn: &C,
+pub(super) async fn lock_authorized_upload(
+    conn: &sea_orm::DatabaseTransaction,
     attachment_id: &str,
     uploader_user_id: &str,
-) -> Result<Option<RequestAttachment>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestAttachment>, PostgresError> {
     let Some(observed) = attachment_by_id(conn, attachment_id).await? else {
         return Ok(None);
     };

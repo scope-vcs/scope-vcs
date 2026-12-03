@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::db::{MetadataStore, RequestRevisionContextPublication};
 use scope_domain::{
     requests::{
@@ -483,7 +484,7 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
     )
     .unwrap();
     let tx = store.db.begin().await.unwrap();
-    acquire_aggregate_lock(&tx, "repository", &parent.repo_id)
+    lock_repository(&tx, &parent.repo_id, RepositoryLock::Lifecycle)
         .await
         .unwrap();
     lock_graph(&tx, &parent, None).await.unwrap();
@@ -514,7 +515,7 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
         scope_domain::requests::RequestState::Open
     );
     let tx = store.db.begin().await.unwrap();
-    acquire_aggregate_lock(&tx, "repository", &parent.repo_id)
+    lock_repository(&tx, &parent.repo_id, RepositoryLock::Lifecycle)
         .await
         .unwrap();
     lock_graph(&tx, &parent, None).await.unwrap();

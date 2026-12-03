@@ -2,14 +2,13 @@ use super::super::{
     RequestStore,
     entities::decode_enum,
     github::connections::repository_github_connection,
-    github::pushes::acquire_github_push_lock,
     github::read_queue::{GitHubJobOutcome, prefixed_columns},
     integer_columns::{i32_to_u32, i64_to_u64, optional_i64_to_u64, u64_to_i64},
-    locks::{acquire_aggregate_lock, acquire_shared_repository_lock},
     request_merge::{land_request_merged_on_github, latest_main_advance},
     request_rows::request_by_id,
     request_stack::RequestStackChildFacts,
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::requests::{
     GitHubMergeLandingStep, GitHubMergeMainCheck, GitHubPullRequest, GitHubPullRequestIntent,
@@ -35,7 +34,8 @@ pub struct GitHubMergeCheckedAgainstMain {
 
 mod intents;
 pub(in crate::db) use intents::{
-    lock_carrier_and_child_carriers, queue_carrier_for_pushed_head, queue_carriers_for_repository,
+    lock_carrier_and_child_carriers, lock_carriers_for_batch, queue_carrier_for_pushed_head,
+    queue_carriers_for_repository,
 };
 
 const SELECT_PULL_REQUEST: &str = "request_id, repo_id, installation_id, github_repository_id, \
@@ -180,9 +180,9 @@ impl RequestStore {
         ]);
         let tx = self.db.begin().await?;
         if progress.has_ended_on_github() {
-            acquire_aggregate_lock(&tx, "repository", &progress.repo_id).await?;
+            lock_repository(&tx, &progress.repo_id, RepositoryLock::Lifecycle).await?;
         } else {
-            acquire_shared_repository_lock(&tx, &progress.repo_id).await?;
+            lock_repository(&tx, &progress.repo_id, RepositoryLock::Work).await?;
         }
         let (main, landing_step) = match &merge_checked_against_main {
             Some(checked) => {
@@ -195,7 +195,6 @@ impl RequestStore {
             None => (None, GitHubMergeLandingStep::AwaitMain),
         };
         values.push(landing_step.requeues_job(retry_at.is_some()).into());
-        acquire_github_push_lock(&tx, &progress.repo_id, &progress.branch()).await?;
         let child_carriers =
             lock_carrier_and_child_carriers(&tx, &progress.repo_id, &progress.request_id).await?;
         let had_ended_on_github = github_pull_request(&tx, &progress.request_id)
@@ -457,8 +456,8 @@ pub(in crate::db) async fn fence_running_carriers<C: ConnectionTrait>(
     Ok(())
 }
 
-async fn release_request_branch_after_carrier_change<C: ConnectionTrait>(
-    conn: &C,
+async fn release_request_branch_after_carrier_change(
+    conn: &sea_orm::DatabaseTransaction,
     carrier: &GitHubPullRequest,
     now_unix: u64,
 ) -> Result<(), PostgresError> {

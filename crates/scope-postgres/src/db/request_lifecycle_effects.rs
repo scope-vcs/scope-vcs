@@ -74,8 +74,8 @@ async fn persist_ended_request_effects(
     Ok(())
 }
 
-pub(super) async fn persist_deleted_draft<C: sea_orm::ConnectionTrait>(
-    tx: &C,
+pub(super) async fn persist_deleted_draft(
+    tx: &DatabaseTransaction,
     request: &Request,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
@@ -105,8 +105,8 @@ pub(super) async fn persist_deleted_draft<C: sea_orm::ConnectionTrait>(
     Ok(())
 }
 
-pub(super) async fn persist_discarded_change<C: ConnectionTrait>(
-    tx: &C,
+pub(super) async fn persist_discarded_change(
+    tx: &DatabaseTransaction,
     mutation: &RequestTimelineMutation,
     now_unix: u64,
 ) -> Result<(), PostgresError> {

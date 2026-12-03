@@ -5,6 +5,7 @@ use super::{
     },
     request_rows::{request_by_id, save_request_row},
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::requests::{
     REQUEST_STACK_MAX_ANCESTORS, Request, RequestBase, RequestParentGitFacts,
@@ -106,7 +107,7 @@ impl RequestStore {
         let observed = request_by_id(&tx, request_id)
             .await?
             .ok_or_else(|| PostgresError::not_found("request not found"))?;
-        acquire_aggregate_lock(&tx, "repository", &observed.repo_id).await?;
+        lock_repository(&tx, &observed.repo_id, RepositoryLock::MainWrite).await?;
         lock_graph(&tx, &observed, None).await?;
         let (repo, request) =
             super::request_access::lock_request_repository(&tx, request_id, actor_user_id).await?;
@@ -358,6 +359,57 @@ pub(super) async fn lock_graph(
     Err(PostgresError::conflict(
         "request stack kept changing while it was locked; retry",
     ))
+}
+
+pub(super) async fn lock_graphs(
+    tx: &DatabaseTransaction,
+    repo_id: &str,
+    request_ids: &[&str],
+) -> Result<(), PostgresError> {
+    let mut ids = landing_graph_ids(tx, repo_id, request_ids).await?;
+    for _ in 0..GRAPH_LOCK_ATTEMPTS {
+        let attempt = tx.begin().await?;
+        for id in &ids {
+            acquire_aggregate_lock(&attempt, "request", id).await?;
+        }
+        let locked = landing_graph_ids(&attempt, repo_id, request_ids).await?;
+        if locked == ids {
+            super::github::pull_requests::lock_carriers_for_batch(&attempt, repo_id, &ids).await?;
+            attempt.commit().await?;
+            return Ok(());
+        }
+        attempt.rollback().await?;
+        ids = locked;
+    }
+    Err(PostgresError::conflict(
+        "request stacks kept changing while they were locked; retry",
+    ))
+}
+
+async fn landing_graph_ids<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    request_ids: &[&str],
+) -> Result<BTreeSet<String>, PostgresError> {
+    let mut ids = BTreeSet::new();
+    for request_id in request_ids {
+        let Some(request) = request_by_id(conn, request_id)
+            .await?
+            .filter(|request| request.repo_id == repo_id)
+        else {
+            continue;
+        };
+        if let Ok(graph) = graph_ids(conn, &request, None).await {
+            ids.extend(graph);
+        }
+        ids.extend(
+            super::request_links::resolves(conn, request_id)
+                .await?
+                .into_iter()
+                .map(|link| link.resolved_request_id),
+        );
+    }
+    Ok(ids)
 }
 
 async fn graph_ids<C: ConnectionTrait>(

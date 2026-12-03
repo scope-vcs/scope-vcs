@@ -161,8 +161,15 @@ async fn merges_queued_on_one_replica_commit_in_one_transaction() {
     let landing = DisjointRequests::open("batched-landing", &names).await;
     let admin = landing.state.metadata.admin();
     let repositories = landing.state.metadata.repositories();
-    let turn = repositories.acquire_merge_turn(TEST_REPO_ID).await.unwrap();
-    let held = admin.lock_aggregates_for_tests().await.unwrap();
+    let turn = repositories
+        .acquire_merge_turn(TEST_REPO_ID)
+        .await
+        .unwrap()
+        .unwrap();
+    let held = admin
+        .hold_repository_main_for_tests(TEST_REPO_ID)
+        .await
+        .unwrap();
 
     let merges = landing.queue_behind_held_turn(&landing.request_ids).await;
     turn.release().await;
@@ -203,6 +210,7 @@ async fn a_conflicting_merge_fails_alone_and_the_rest_of_its_batch_lands() {
         .repositories()
         .acquire_merge_turn(TEST_REPO_ID)
         .await
+        .unwrap()
         .unwrap();
     let merges = landing.queue_behind_held_turn(&landing.request_ids).await;
     turn.release().await;
@@ -245,6 +253,7 @@ async fn a_merge_whose_caller_disconnected_still_announces_its_change() {
         .repositories()
         .acquire_merge_turn(TEST_REPO_ID)
         .await
+        .unwrap()
         .unwrap();
     let caller = landing
         .queue_behind_held_turn(&landing.request_ids)
@@ -278,7 +287,10 @@ async fn a_merge_arriving_while_a_batch_commits_is_prepared_before_it_commits() 
     let names = ["first", "second"];
     let landing = DisjointRequests::open("pipelined-landing", &names).await;
     let admin = landing.state.metadata.admin();
-    let held = admin.lock_aggregates_for_tests().await.unwrap();
+    let held = admin
+        .hold_repository_main_for_tests(TEST_REPO_ID)
+        .await
+        .unwrap();
 
     let mut merges = vec![
         commit_blocked_behind_held_lock(
@@ -304,7 +316,10 @@ async fn a_merge_arriving_while_a_batch_commits_is_prepared_before_it_commits() 
 async fn a_merge_prepared_on_a_batch_that_fails_to_land_lands_on_the_committed_main() {
     let landing = DisjointRequests::open("pipelined-rejection", &["first", "second"]).await;
     let admin = landing.state.metadata.admin();
-    let held = admin.lock_aggregates_for_tests().await.unwrap();
+    let held = admin
+        .hold_repository_main_for_tests(TEST_REPO_ID)
+        .await
+        .unwrap();
 
     let first = commit_blocked_behind_held_lock(
         admin.wait_for_aggregate_lock_waiter_for_tests(&held),
@@ -346,7 +361,10 @@ async fn a_replica_with_queued_merges_yields_the_merge_turn_to_a_waiting_replica
     let committer = landing.state.merge_committer.clone();
     committer.yield_turn_after(1);
     let admin = landing.state.metadata.admin();
-    let held = admin.lock_aggregates_for_tests().await.unwrap();
+    let held = admin
+        .hold_repository_main_for_tests(TEST_REPO_ID)
+        .await
+        .unwrap();
 
     let first = commit_blocked_behind_held_lock(
         admin.wait_for_aggregate_lock_waiter_for_tests(&held),
@@ -354,13 +372,19 @@ async fn a_replica_with_queued_merges_yields_the_merge_turn_to_a_waiting_replica
     )
     .await;
     let second = tokio::spawn(landing.merge(&landing.request_ids[1]));
+    let repositories = landing.state.metadata.repositories();
     let other_replica = tokio::spawn({
-        let repositories = landing.state.metadata.repositories();
+        let repositories = repositories.clone();
         async move { repositories.acquire_merge_turn(TEST_REPO_ID).await }
     });
     tokio::time::timeout(Duration::from_secs(60), async {
         while committer.submitted(TEST_REPO_ID) < 2
-            || admin.lock_waiters_for_tests().await.unwrap() < 2
+            || admin.lock_waiters_for_tests().await.unwrap() < 1
+            || repositories
+                .merge_turn_waiters_for_tests(TEST_REPO_ID)
+                .await
+                .unwrap()
+                < 1
         {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -369,7 +393,7 @@ async fn a_replica_with_queued_merges_yields_the_merge_turn_to_a_waiting_replica
     .expect("the second merge and the other replica must wait behind the first commit");
     held.rollback().await.unwrap();
 
-    let turn = other_replica.await.unwrap().unwrap();
+    let turn = other_replica.await.unwrap().unwrap().unwrap();
     assert_eq!(committer.queued(TEST_REPO_ID), 1);
     turn.release().await;
 
@@ -384,7 +408,10 @@ async fn a_merge_on_another_api_instance_waits_for_the_instance_that_is_committi
     let landing = DisjointRequests::open("two-instance-merge", &names).await;
     let other_instance = landing.state.replica_for_tests();
     let admin = landing.state.metadata.admin();
-    let held = admin.lock_aggregates_for_tests().await.unwrap();
+    let held = admin
+        .hold_repository_main_for_tests(TEST_REPO_ID)
+        .await
+        .unwrap();
 
     let at_home = commit_blocked_behind_held_lock(
         admin.wait_for_aggregate_lock_waiter_for_tests(&held),
@@ -397,7 +424,14 @@ async fn a_merge_on_another_api_instance_waits_for_the_instance_that_is_committi
         tokio::spawn(landing.merge_on(router(other_instance.clone()), &landing.request_ids[1]));
     tokio::time::timeout(Duration::from_secs(60), async {
         while other_instance.merge_committer.submitted(TEST_REPO_ID) < 1
-            || admin.lock_waiters_for_tests().await.unwrap() < 2
+            || admin.lock_waiters_for_tests().await.unwrap() < 1
+            || other_instance
+                .metadata
+                .repositories()
+                .merge_turn_waiters_for_tests(TEST_REPO_ID)
+                .await
+                .unwrap()
+                < 1
         {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

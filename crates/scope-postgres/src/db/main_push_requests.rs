@@ -8,6 +8,7 @@ use super::{
         request_by_name,
     },
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::requests::{
     MainPushRequestFacts, MainPushRequestOutcome, StartMainPushRequestInput,
@@ -22,7 +23,8 @@ impl RequestStore {
         objects: super::PushedRevisionObjects,
     ) -> Result<MainPushRequestOutcome, PostgresError> {
         let tx = self.db.begin().await?;
-        acquire_aggregate_lock(&tx, "repository", &input.repo_id).await?;
+        lock_repository(&tx, &input.repo_id, RepositoryLock::MainRead).await?;
+        acquire_aggregate_lock(&tx, "request-start", &input.repo_id).await?;
         acquire_aggregate_lock(&tx, "request", &input.id).await?;
         ensure_user_exists(&tx, &input.pusher_user_id).await?;
         let repo = repo_by_id(&tx, &input.repo_id, &input.pusher_user_id).await?;

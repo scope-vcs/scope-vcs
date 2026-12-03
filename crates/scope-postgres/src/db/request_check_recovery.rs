@@ -1,4 +1,5 @@
 use super::{RequestStore, entities, integer_columns::u64_to_i64};
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{repository::RepositoryIncarnation, requests::Request};
 use sea_orm::{DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
@@ -32,7 +33,7 @@ impl RequestStore {
         changed: bool,
     ) -> Result<bool, PostgresError> {
         let tx = self.db.begin().await?;
-        super::locks::acquire_shared_repository_lock(&tx, incarnation.repository_id()).await?;
+        lock_repository(&tx, incarnation.repository_id(), RepositoryLock::Work).await?;
         super::acquire_aggregate_lock(&tx, "request", &request.id).await?;
         let repo = super::repository_access::load_repo_record(&tx, &request.repo_id).await?;
         let current = super::request_rows::request_by_id(&tx, &request.id).await?;

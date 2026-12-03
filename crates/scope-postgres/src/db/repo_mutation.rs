@@ -1,5 +1,5 @@
 use super::{
-    RepositoryStore, acquire_aggregate_lock,
+    RepositoryStore,
     cleanup_queue::queue::queue_pending_source_blob_deletion_rows,
     entities,
     git_compaction::schedule_git_compaction,
@@ -11,6 +11,7 @@ use super::{
     request_merge::{LandedRequestCompletion, complete_main_push},
     request_rows::open_request_counts_by_view,
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use sea_orm::{DatabaseTransaction, EntityTrait, TransactionTrait};
 use std::{collections::BTreeMap, fmt};
 use {
@@ -104,7 +105,7 @@ impl RepositoryStore {
     ) -> Result<RepositoryTransaction, PostgresError> {
         let repo_id = repo_id(owner, name);
         let tx = self.db.begin().await?;
-        acquire_aggregate_lock(&tx, "repository", &repo_id).await?;
+        lock_repository(&tx, &repo_id, RepositoryLock::Lifecycle).await?;
         let repo = entities::repository::Entity::find_by_id(&repo_id)
             .one(&tx)
             .await?

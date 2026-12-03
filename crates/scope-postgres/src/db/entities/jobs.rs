@@ -26,21 +26,6 @@ pub(crate) mod git_compaction_job {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
-pub(crate) mod metadata_lock {
-    use super::*;
-
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_metadata_locks")]
-    pub(crate) struct Model {
-        #[sea_orm(primary_key, auto_increment = false)]
-        pub key: String,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
-}
 pub(crate) mod repo_storage_cleanup_job {
     use super::*;
 

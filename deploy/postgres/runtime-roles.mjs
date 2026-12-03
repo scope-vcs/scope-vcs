@@ -7,7 +7,7 @@ export const mediaTables = names(`request_media_abandoned_objects request_media_
   request_media_processing_jobs request_media_processing_objects request_media_retry_operations
   request_media_upload_parts`);
 const repositoryTables = names(`file_changes git_compaction_jobs git_fetch_advertisements git_heads git_pool_packs
-  git_segment_uploads live_files logical_commits metadata_locks object_references
+  git_segment_uploads live_files logical_commits merge_turn_leases merge_turn_waiters object_references
   orphan_object_jobs projection_files projection_read_models projection_trees
   repo_storage_cleanup_jobs repositories repository_first_push_tokens repository_git_push_tokens
   repository_history_entries repository_history_payloads repository_invites repository_invite_links
@@ -29,11 +29,10 @@ const authTables = names(`auth_identities cli_browser_logins cli_device_logins c
 export const tables = [...mediaTables, ...repositoryTables, ...collaborationTables, ...authTables,
   'seaql_migrations'].sort();
 const crud = ['SELECT', 'INSERT', 'UPDATE', 'DELETE'];
-function policy(write, read = [], lock = []) {
+function policy(write, read = []) {
   return Object.fromEntries([
     ...write.map((table) => [table, crud]),
     ...read.map((table) => [table, ['SELECT']]),
-    ...lock.map((table) => [table, ['SELECT', 'INSERT', 'UPDATE']]),
     ['seaql_migrations', ['SELECT']],
   ]);
 }
@@ -41,9 +40,9 @@ export const grants = {
   scope_api: policy([...repositoryTables, ...collaborationTables, ...authTables, ...mediaTables]),
   scope_media_api: { ...policy(names('request_media_upload_parts request_media_abandoned_objects'),
     [...names('request_media_bindings request_media_cleanup_jobs request_media_derivatives request_media_manifest_chunks request_media_manifests'),
-      ...names('repositories repository_members requests request_invitees request_discussions')],
-    names('metadata_locks')), scope_request_media_attachments: ['SELECT', 'UPDATE'] },
-  scope_media_worker: policy(mediaTables, names('repositories requests'), names('metadata_locks')),
+      ...names('repositories repository_members requests request_invitees request_discussions')]),
+    scope_request_media_attachments: ['SELECT', 'UPDATE'] },
+  scope_media_worker: policy(mediaTables, names('repositories requests')),
 };
 export const retiredRoles = ['scope_run_worker'];
 const literal = (value) => `'${value.replaceAll("'", "''")}'`;

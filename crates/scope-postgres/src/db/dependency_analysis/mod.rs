@@ -1,7 +1,8 @@
 use super::{
-    GeneratedIdKind, JobStore, acquire_aggregate_lock, decode_json, generated_ids::generate_id,
+    GeneratedIdKind, JobStore, decode_json, generated_ids::generate_id,
     git_segments::load_main_pool_packs,
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use scope_domain::{
     content::SourceBlob,
@@ -277,7 +278,12 @@ impl JobStore {
         }
         let now = dependency_time(now_unix)?;
         let tx = self.db.begin().await?;
-        acquire_aggregate_lock(&tx, "repository", claim.incarnation.repository_id()).await?;
+        lock_repository(
+            &tx,
+            claim.incarnation.repository_id(),
+            RepositoryLock::MainWrite,
+        )
+        .await?;
         let Some(repository) = current_claim_repository(&tx, claim, now).await? else {
             tx.commit().await?;
             return Ok(DependencyCompletion::Stale);
@@ -365,7 +371,12 @@ impl JobStore {
         let now = dependency_time(now_unix)?;
         let error = bounded_dependency_error(error);
         let tx = self.db.begin().await?;
-        acquire_aggregate_lock(&tx, "repository", claim.incarnation.repository_id()).await?;
+        lock_repository(
+            &tx,
+            claim.incarnation.repository_id(),
+            RepositoryLock::MainWrite,
+        )
+        .await?;
         if current_claim_repository(&tx, claim, now).await?.is_none() {
             tx.commit().await?;
             return Ok(false);

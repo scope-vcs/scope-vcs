@@ -4,6 +4,7 @@ use super::{
     github::pushes::queue_github_push,
     request_access::{ensure_user_exists, lock_request_repository},
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
     requests::{
@@ -50,9 +51,10 @@ impl RequestStore {
         command: RecordRequestChecksCommand,
     ) -> Result<RequestChecksMutation, PostgresError> {
         let tx = self.db.begin().await?;
-        super::locks::acquire_shared_repository_lock(
+        lock_repository(
             &tx,
             command.repository_incarnation.repository_id(),
+            RepositoryLock::Work,
         )
         .await?;
         super::acquire_aggregate_lock(&tx, "request", &command.evaluation.request_id).await?;

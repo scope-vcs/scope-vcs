@@ -277,8 +277,8 @@ impl AuthStore {
     }
 }
 
-async fn locked_cli_session_by_token_hash<C: sea_orm::ConnectionTrait>(
-    conn: &C,
+async fn locked_cli_session_by_token_hash(
+    tx: &sea_orm::DatabaseTransaction,
     token_hash: &str,
 ) -> Result<
     (
@@ -287,11 +287,11 @@ async fn locked_cli_session_by_token_hash<C: sea_orm::ConnectionTrait>(
     ),
     PostgresError,
 > {
-    let Some((session, _)) = find_cli_session_by_token_hash(conn, token_hash).await? else {
+    let Some((session, _)) = find_cli_session_by_token_hash(tx, token_hash).await? else {
         return Err(PostgresError::unauthenticated("invalid CLI token"));
     };
-    acquire_aggregate_lock(conn, "cli-session", &session.id).await?;
-    find_cli_session_by_token_hash(conn, token_hash)
+    acquire_aggregate_lock(tx, "cli-session", &session.id).await?;
+    find_cli_session_by_token_hash(tx, token_hash)
         .await?
         .ok_or_else(|| PostgresError::unauthenticated("invalid CLI token"))
 }

@@ -3,7 +3,8 @@ use super::projection_read_models::{
     build_projection_read_model, eager_projection_read_models_missing,
     fold_live_projection_read_models, live_projection_read_model,
 };
-use super::{RepositoryStore, acquire_aggregate_lock, begin_metadata_read_snapshot, entities};
+use super::{RepositoryStore, begin_metadata_read_snapshot, entities};
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
     history::{HistoryEntry, HistoryFeed, HistoryTreeFile, HistoryView, history_tree},
@@ -21,7 +22,7 @@ pub(super) async fn ensure_live_projection_read_models(
     view: &ViewId,
 ) -> Result<(), PostgresError> {
     let tx = db.begin().await?;
-    acquire_aggregate_lock(&tx, "repository", incarnation.repository_id()).await?;
+    lock_repository(&tx, incarnation.repository_id(), RepositoryLock::MainWrite).await?;
     let row = entities::repository::Entity::find_by_id(incarnation.repository_id())
         .one(&tx)
         .await?

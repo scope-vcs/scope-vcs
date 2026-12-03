@@ -99,7 +99,7 @@ pub(crate) async fn seed_terminal_effects(store: &MetadataStore) {
         })
         .await
         .unwrap();
-    crate::db::github::pushes::queue_github_push(
+    crate::db::github::pushes::queue_github_push_for_tests(
         store.db.as_ref(),
         "owner/repo",
         &GitHubBranch::Request("req_1".into()),

@@ -1,5 +1,6 @@
 use super::push_paths::{PUSH_PATHS, PushPath, push};
 use super::*;
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::db::{LandedRequestCandidate, LandedRequestCompletion};
 use scope_domain::requests::{RequestAutoMergeIntentStatus, RequestEventKind};
 use sea_orm::ConnectionTrait;
@@ -283,7 +284,7 @@ async fn main_push_landing_requires_push_authority_even_for_a_member() {
     member_without_push_access(&store).await;
     for actor in ["user_public", "user_guest"] {
         let tx = store.db.begin().await.unwrap();
-        crate::db::acquire_aggregate_lock(&tx, "repository", "owner/repo")
+        lock_repository(&tx, "owner/repo", RepositoryLock::Lifecycle)
             .await
             .unwrap();
         let completed = super::super::complete_main_push(

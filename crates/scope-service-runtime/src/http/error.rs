@@ -161,7 +161,8 @@ pub fn postgres_error_kind(kind: scope_postgres::error::PostgresErrorKind) -> Er
     match kind {
         PostgresErrorKind::AttachmentUploadExpired
         | PostgresErrorKind::Conflict
-        | PostgresErrorKind::RepositoryMoved => ErrorKind::Conflict,
+        | PostgresErrorKind::RepositoryMoved
+        | PostgresErrorKind::MergeTurnLost => ErrorKind::Conflict,
         PostgresErrorKind::InvalidInput => ErrorKind::BadRequest,
         PostgresErrorKind::PermissionDenied => ErrorKind::Forbidden,
         PostgresErrorKind::Internal

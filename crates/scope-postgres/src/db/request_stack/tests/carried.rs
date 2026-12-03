@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::locks::{RepositoryLock, lock_repository};
 
 #[tokio::test]
 async fn carried_main_orders_parents_before_children_and_retargets_remaining_descendants() {
@@ -127,7 +128,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
     );
     for contains_pin in [false, true] {
         let tx = store.db.begin().await.unwrap();
-        acquire_aggregate_lock(&tx, "repository", &parent.repo_id)
+        lock_repository(&tx, &parent.repo_id, RepositoryLock::Lifecycle)
             .await
             .unwrap();
         let error = super::super::super::request_merge::complete_landed_requests(
@@ -160,7 +161,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
         assert_eq!(load(&store, &grandchild.id).await, grandchild);
     }
     let tx = store.db.begin().await.unwrap();
-    acquire_aggregate_lock(&tx, "repository", &parent.repo_id)
+    lock_repository(&tx, &parent.repo_id, RepositoryLock::Lifecycle)
         .await
         .unwrap();
     let completed = super::super::super::request_merge::complete_landed_requests(
@@ -257,7 +258,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
         scope_domain::requests::RequestAutoMergeIntentStatus::Fulfilled
     );
     let tx = store.db.begin().await.unwrap();
-    acquire_aggregate_lock(&tx, "repository", &parent.repo_id)
+    lock_repository(&tx, &parent.repo_id, RepositoryLock::Lifecycle)
         .await
         .unwrap();
     let replayed = super::super::super::request_merge::complete_landed_requests(

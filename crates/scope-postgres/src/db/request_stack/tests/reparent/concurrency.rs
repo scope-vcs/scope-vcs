@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::locks::{RepositoryLock, lock_repository};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use std::time::Duration;
 
@@ -34,7 +35,7 @@ async fn concurrent_retries_of_one_revision_context_return_the_same_receipt() {
     );
     publication.new_base = Some(base);
     let held = store.db.begin().await.unwrap();
-    crate::db::locks::acquire_shared_repository_lock(&held, &child.repo_id)
+    lock_repository(&held, &child.repo_id, RepositoryLock::Work)
         .await
         .unwrap();
     crate::db::acquire_aggregate_lock(&held, "request", &child.id)
@@ -81,7 +82,7 @@ async fn a_reparent_while_a_stack_waits_for_its_locks_cannot_deadlock() {
     );
     publication.new_base = Some(base);
     let held = store.db.begin().await.unwrap();
-    crate::db::locks::acquire_shared_repository_lock(&held, &root.repo_id)
+    lock_repository(&held, &root.repo_id, RepositoryLock::Work)
         .await
         .unwrap();
     crate::db::acquire_aggregate_lock(&held, "request", &root.id)
@@ -96,7 +97,7 @@ async fn a_reparent_while_a_stack_waits_for_its_locks_cannot_deadlock() {
     let graph_root = root.clone();
     let graph = tokio::spawn(async move {
         let tx = graph_store.db.begin().await.unwrap();
-        crate::db::locks::acquire_shared_repository_lock(&tx, &graph_root.repo_id)
+        lock_repository(&tx, &graph_root.repo_id, RepositoryLock::Work)
             .await
             .unwrap();
         lock_graph(&tx, &graph_root, None).await.unwrap();
@@ -135,4 +136,91 @@ async fn a_reparent_while_a_stack_waits_for_its_locks_cannot_deadlock() {
         refresh.is_ok() && revision.is_ok(),
         "refresh={refresh:?}; revision={revision:?}"
     );
+}
+
+async fn request_lock_free(store: &MetadataStore, request_id: &str) -> bool {
+    let probe = store.db.begin().await.unwrap();
+    let free = probe
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT pg_try_advisory_xact_lock(
+                hashtextextended(current_schema() || ':' || $1, 0)) AS free",
+            [format!("request:{request_id}").into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get::<bool>("", "free")
+        .unwrap();
+    probe.rollback().await.unwrap();
+    free
+}
+
+#[tokio::test]
+async fn landing_locks_relock_a_stack_that_gained_a_child_and_the_requests_it_resolves() {
+    let store = crate::db::requests::tests::postgres_store();
+    let root = start(&store, "b-root", main_base(), 2).await;
+    let middle = start(&store, "c-middle", pin(&store, &root).await, 6).await;
+    let child = start(&store, "a-child", main_base(), 10).await;
+    let resolved = start(&store, "d-resolved", main_base(), 14).await;
+    store
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO scope_request_links
+                (resolving_request_id, resolved_request_id, created_at_unix)
+             VALUES ($1, $2, 18)",
+            [root.id.clone().into(), resolved.id.clone().into()],
+        ))
+        .await
+        .unwrap();
+    let base = pin(&store, &middle).await;
+    let facts = selected_parent_facts(&store, &child, &base).await;
+    let mut publication = input(
+        &child,
+        &child.change().unwrap().head_oid,
+        "reparent_event",
+        20,
+    );
+    publication.new_base = Some(base);
+    let held = store.db.begin().await.unwrap();
+    lock_repository(&held, &root.repo_id, RepositoryLock::Work)
+        .await
+        .unwrap();
+    crate::db::acquire_aggregate_lock(&held, "request", &root.id)
+        .await
+        .unwrap();
+    let blocker = crate::db::locks::backend_pid(&held).await;
+    let moving_store = store.clone();
+    let moving_child = child.clone();
+    let moving = tokio::spawn(async move {
+        publish(&moving_store, &moving_child, publication, facts, true).await
+    });
+    crate::db::locks::wait_for_transaction_waiter(&store, blocker).await;
+    let landing_store = store.clone();
+    let landing_root = root.clone();
+    let landing = tokio::spawn(async move {
+        let tx = landing_store.db.begin().await.unwrap();
+        lock_repository(&tx, &landing_root.repo_id, RepositoryLock::MainWrite)
+            .await
+            .unwrap();
+        lock_graphs(&tx, &landing_root.repo_id, &[landing_root.id.as_str()])
+            .await
+            .unwrap();
+        tx
+    });
+    wait_for_two_waiters(&store, blocker).await;
+    held.commit().await.unwrap();
+    moving.await.unwrap().unwrap();
+    let landing = landing.await.unwrap();
+
+    for request in [&root, &middle, &child, &resolved] {
+        assert!(
+            !request_lock_free(&store, &request.id).await,
+            "{} must stay locked for the landing",
+            request.id
+        );
+    }
+    landing.rollback().await.unwrap();
+    assert!(request_lock_free(&store, &child.id).await);
 }

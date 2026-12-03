@@ -13,6 +13,7 @@ use scope_domain::{
     repository::{Repository, RepositoryIncarnation},
     requests::Request,
 };
+use scope_postgres::db::RepositoryMergeTurn;
 use scope_product_analytics::ProductEvent;
 use std::{
     collections::{HashMap, VecDeque},
@@ -222,7 +223,14 @@ async fn lead(state: AppState, repository_id: String) {
             .acquire_merge_turn(&repository_id)
             .await
         {
-            Ok(turn) => turn,
+            Ok(Some(turn)) => turn,
+            Ok(None) => {
+                for merge in state.merge_committer.abandon(&repository_id) {
+                    merge.answer(Err(RequestMergeFailure::Other(stale_repository())));
+                }
+                leadership.active = false;
+                return;
+            }
             Err(error) => {
                 let error = ApiError::from(error);
                 for merge in state.merge_committer.abandon(&repository_id) {
@@ -240,14 +248,19 @@ async fn lead(state: AppState, repository_id: String) {
             leadership.active = false;
             return;
         }
-        let retry = drain(&state, &repository_id, batch).await;
+        let retry = drain(&state, &repository_id, &turn, batch).await;
         turn.release().await;
         state.after_commit([AfterCommit::Wake(Wakeup::AutoMerge)]);
         state.merge_committer.requeue(&repository_id, retry);
     }
 }
 
-async fn drain(state: &AppState, repository_id: &str, batch: Vec<QueuedMerge>) -> Vec<QueuedMerge> {
+async fn drain(
+    state: &AppState,
+    repository_id: &str,
+    turn: &RepositoryMergeTurn,
+    batch: Vec<QueuedMerge>,
+) -> Vec<QueuedMerge> {
     let command = &batch[0].submission.command;
     let repo = match state
         .metadata
@@ -281,12 +294,16 @@ async fn drain(state: &AppState, repository_id: &str, batch: Vec<QueuedMerge>) -
         if ready.is_empty() {
             break Vec::new();
         }
+        if !turn.is_held() {
+            break discard_all(state, ready).await;
+        }
         batches += 1;
         let last_in_turn = batches >= batches_per_turn;
         let (Persisted { all_landed, retry }, next) = if last_in_turn {
-            (persist_batch(state, ready).await, None)
+            (persist_batch(state, turn, ready).await, None)
         } else {
-            persist_while_preparing(state, repository_id, ready, &proposed, &mut staging).await
+            persist_while_preparing(state, repository_id, turn, ready, &proposed, &mut staging)
+                .await
         };
         state.after_commit([AfterCommit::Wake(Wakeup::AutoMerge)]);
         if !all_landed {
@@ -298,6 +315,12 @@ async fn drain(state: &AppState, repository_id: &str, batch: Vec<QueuedMerge>) -
         }
         if last_in_turn {
             break Vec::new();
+        }
+        if !turn.is_held() {
+            break match next {
+                Some(next) => next.unwind(state).await,
+                None => Vec::new(),
+            };
         }
         staging.landed(proposed.clone());
         prepared = match next {
@@ -325,12 +348,13 @@ async fn drain(state: &AppState, repository_id: &str, batch: Vec<QueuedMerge>) -
 async fn persist_while_preparing(
     state: &AppState,
     repository_id: &str,
+    turn: &RepositoryMergeTurn,
     ready: Vec<(QueuedMerge, PreparedRequestMerge)>,
     proposed: &Repository,
     staging: &mut MergeStaging,
 ) -> (Persisted, Option<PreparedBatch>) {
     let arrivals = state.merge_committer.arrivals(repository_id);
-    let persisting = persist_batch(state, ready);
+    let persisting = persist_batch(state, turn, ready);
     tokio::pin!(persisting);
     loop {
         let arrived = arrivals.notified();

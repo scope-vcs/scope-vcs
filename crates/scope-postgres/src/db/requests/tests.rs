@@ -520,6 +520,7 @@ pub(crate) fn public_upload_input() -> RecordWorkingRequestUploadInput {
 mod authorization_locks;
 
 mod draft_count;
+mod main_locks;
 mod open_counts;
 mod revision_locks;
 mod start_locks;

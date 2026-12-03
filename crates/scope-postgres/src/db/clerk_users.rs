@@ -120,14 +120,11 @@ where
     Ok(Some(user))
 }
 
-async fn resolve_clerk_user_in_tx<C>(
-    conn: &C,
+async fn resolve_clerk_user_in_tx(
+    conn: &sea_orm::DatabaseTransaction,
     identity: &ExternalIdentity,
     verified_email: &str,
-) -> Result<ClerkUserResolution, PostgresError>
-where
-    C: sea_orm::ConnectionTrait,
-{
+) -> Result<ClerkUserResolution, PostgresError> {
     if identity.provider == CLERK_PROVIDER
         && clerk_user_deletion_recorded(conn, &identity.subject).await?
     {

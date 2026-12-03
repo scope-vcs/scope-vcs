@@ -5,9 +5,8 @@ use super::{
     MediaLeaseMutation, MediaStore,
     persistence::{as_i32, as_i64},
 };
-use crate::{
-    db::locks::acquire_shared_repository_lock, error::PostgresError, job_trace::QueuedTrace,
-};
+use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::{error::PostgresError, job_trace::QueuedTrace};
 use scope_domain::requests::attachments::{RequestAttachmentCleanupLease, validate_lease_grant};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 
@@ -61,7 +60,7 @@ impl MediaStore {
             let repository_id = candidate.try_get::<String>("", "repository_id")?;
             let reason = candidate.try_get::<String>("", "reason")?;
             let tx = self.db.begin().await?;
-            acquire_shared_repository_lock(&tx, &repository_id).await?;
+            lock_repository(&tx, &repository_id, RepositoryLock::Work).await?;
             lock_processing_job(&tx, &attachment_id).await?;
             let Some(row) = lock_attachment_row(&tx, &attachment_id).await? else {
                 tx.commit().await?;
@@ -488,7 +487,7 @@ async fn claim_attachment_tombstone(
     };
     let attachment_id = candidate.try_get::<String>("", "attachment_id")?;
     let observed_repository_id = candidate.try_get::<String>("", "repository_id")?;
-    acquire_shared_repository_lock(&tx, &observed_repository_id).await?;
+    lock_repository(&tx, &observed_repository_id, RepositoryLock::Work).await?;
     lock_processing_job(&tx, &attachment_id).await?;
     let Some(attachment) = lock_attachment_row(&tx, &attachment_id).await? else {
         tx.commit().await?;

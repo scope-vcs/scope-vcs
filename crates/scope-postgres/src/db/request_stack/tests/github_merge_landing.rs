@@ -2,6 +2,7 @@ use super::{
     carrier_pull_requests::{carried_stack, intent, open_onto},
     *,
 };
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::db::{
     GitHubJobOutcome, GitHubPullRequestFinish, MainContains,
     github::pull_requests::tests::{
@@ -105,7 +106,7 @@ async fn a_parent_merged_on_github_lands_with_every_child_moved_to_main_or_not_a
     let asking_again = claim_carrier_of(store, &parent, "claim_2", 32).await;
 
     let tx = store.db.begin().await.unwrap();
-    acquire_aggregate_lock(&tx, "repository", &parent.repo_id)
+    lock_repository(&tx, &parent.repo_id, RepositoryLock::Lifecycle)
         .await
         .unwrap();
     let with_a_merge_commit = complete_landed_requests(

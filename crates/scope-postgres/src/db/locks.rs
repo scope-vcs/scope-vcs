@@ -1,74 +1,92 @@
-use super::entities;
 use crate::error::PostgresError;
-use sea_orm::{
-    ConnectionTrait, EntityTrait, QuerySelect, Set,
-    sea_query::{LockType, OnConflict},
-};
-#[cfg(test)]
-use sea_orm::{DatabaseBackend, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
 
-pub(super) async fn acquire_aggregate_lock<C>(
-    conn: &C,
-    namespace: &str,
-    id: &str,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    acquire_aggregate_lock_with_mode(conn, namespace, id, LockType::Update).await
+const REPOSITORY: &str = "repository";
+const REPOSITORY_MAIN: &str = "repository-main";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RepositoryLock {
+    Lifecycle,
+    Work,
+    MainRead,
+    MainWrite,
 }
 
-pub(super) async fn acquire_shared_repository_lock<C: ConnectionTrait>(
-    conn: &C,
+#[derive(Clone, Copy)]
+enum AdvisoryMode {
+    Shared,
+    Exclusive,
+}
+
+impl AdvisoryMode {
+    const fn sql(self) -> &'static str {
+        match self {
+            Self::Shared => {
+                "SELECT pg_advisory_xact_lock_shared(hashtextextended(current_schema() || ':' || $1, 0))"
+            }
+            Self::Exclusive => {
+                "SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || $1, 0))"
+            }
+        }
+    }
+}
+
+pub(super) async fn lock_repository(
+    conn: &DatabaseTransaction,
     repo_id: &str,
+    lock: RepositoryLock,
 ) -> Result<(), PostgresError> {
-    acquire_shared_aggregate_lock(conn, "repository", repo_id).await
-}
-
-pub(super) async fn acquire_shared_aggregate_lock<C: ConnectionTrait>(
-    conn: &C,
-    namespace: &str,
-    id: &str,
-) -> Result<(), PostgresError> {
-    acquire_aggregate_lock_with_mode(conn, namespace, id, LockType::Share).await
-}
-
-async fn acquire_aggregate_lock_with_mode<C: ConnectionTrait>(
-    conn: &C,
-    namespace: &str,
-    id: &str,
-    mode: LockType,
-) -> Result<(), PostgresError> {
-    #[cfg(test)]
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        "SELECT set_config('application_name', $1, true)",
-        [format!("scope-test-lock:{namespace}").into()],
-    ))
-    .await?;
-
-    let key = format!("{namespace}:{id}");
-    entities::metadata_lock::Entity::insert(entities::metadata_lock::ActiveModel {
-        key: Set(key.clone()),
-    })
-    .on_conflict(
-        OnConflict::column(entities::metadata_lock::Column::Key)
-            .do_nothing()
-            .to_owned(),
-    )
-    .try_insert()
-    .exec(conn)
-    .await?;
-    let row = entities::metadata_lock::Entity::find_by_id(key)
-        .lock(mode)
-        .one(conn)
-        .await?;
-    if row.is_none() {
-        return Err(PostgresError::internal_message(
-            "aggregate lock row disappeared during acquisition",
-        ));
+    let (repository, main) = match lock {
+        RepositoryLock::Lifecycle => (AdvisoryMode::Exclusive, None),
+        RepositoryLock::Work => (AdvisoryMode::Shared, None),
+        RepositoryLock::MainRead => (AdvisoryMode::Shared, Some(AdvisoryMode::Shared)),
+        RepositoryLock::MainWrite => (AdvisoryMode::Shared, Some(AdvisoryMode::Exclusive)),
+    };
+    advisory_lock(conn, repository, REPOSITORY, repo_id).await?;
+    if let Some(main) = main {
+        advisory_lock(conn, main, REPOSITORY_MAIN, repo_id).await?;
     }
     Ok(())
+}
+
+pub(super) async fn acquire_aggregate_lock(
+    conn: &DatabaseTransaction,
+    namespace: &str,
+    id: &str,
+) -> Result<(), PostgresError> {
+    if matches!(namespace, REPOSITORY | REPOSITORY_MAIN) {
+        return Err(PostgresError::internal_message(
+            "repository locks must be taken with lock_repository",
+        ));
+    }
+    advisory_lock(conn, AdvisoryMode::Exclusive, namespace, id).await
+}
+
+async fn advisory_lock(
+    conn: &DatabaseTransaction,
+    mode: AdvisoryMode,
+    namespace: &str,
+    id: &str,
+) -> Result<(), PostgresError> {
+    conn.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        mode.sql(),
+        [format!("{namespace}:{id}").into()],
+    ))
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) async fn in_transaction<T>(
+    db: &sea_orm::DatabaseConnection,
+    work: impl AsyncFnOnce(&DatabaseTransaction) -> Result<T, PostgresError>,
+) -> Result<T, PostgresError> {
+    use sea_orm::TransactionTrait;
+    let tx = db.begin().await?;
+    let value = work(&tx).await?;
+    tx.commit().await?;
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -107,6 +125,51 @@ pub(super) async fn wait_for_transaction_waiter(
 }
 
 #[cfg(test)]
+pub(super) async fn aggregate_lock_waiting<C: ConnectionTrait>(
+    conn: &C,
+    namespace: &str,
+    id: &str,
+) -> Result<bool, PostgresError> {
+    conn.query_one_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "WITH lock AS (
+            SELECT hashtextextended(current_schema() || ':' || $1, 0) AS key
+         )
+         SELECT EXISTS (
+            SELECT 1 FROM pg_locks waiter, lock
+            WHERE waiter.locktype = 'advisory' AND NOT waiter.granted
+              AND waiter.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND waiter.objsubid = 1
+              AND waiter.classid::bigint = ((lock.key >> 32) & 4294967295)
+              AND waiter.objid::bigint = (lock.key & 4294967295)
+         ) AS waiting",
+        [format!("{namespace}:{id}").into()],
+    ))
+    .await?
+    .ok_or_else(|| PostgresError::internal_message("advisory lock waiter state missing"))?
+    .try_get::<bool>("", "waiting")
+    .map_err(PostgresError::internal)
+}
+
+#[cfg(test)]
+pub(super) async fn wait_for_aggregate_waiter(
+    store: &super::MetadataStore,
+    namespace: &str,
+    id: &str,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while !aggregate_lock_waiting(store.db.as_ref(), namespace, id)
+            .await
+            .unwrap()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("expected a waiter blocked on the held aggregate lock");
+}
+
+#[cfg(test)]
 pub(super) async fn wait_for_advisory_waiter(
     store: &super::MetadataStore,
     namespace: &str,
@@ -142,81 +205,4 @@ pub(super) async fn wait_for_advisory_waiter(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::db::{MetadataStore, TestDatabaseTarget};
-    use sea_orm::TransactionTrait;
-    use std::time::Duration;
-
-    #[tokio::test]
-    async fn aggregate_locks_serialize_same_key_without_blocking_other_keys() {
-        let store =
-            MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap())
-                .unwrap();
-        let seeded = store.db.begin().await.unwrap();
-        for id in ["owner/one", "owner/two"] {
-            acquire_aggregate_lock(&seeded, "repository", id)
-                .await
-                .unwrap();
-        }
-        seeded.commit().await.unwrap();
-
-        let held = store.db.begin().await.unwrap();
-        acquire_aggregate_lock(&held, "repository", "owner/one")
-            .await
-            .unwrap();
-        let holder_pid = backend_pid(&held).await;
-
-        let same_store = store.clone();
-        let same = tokio::spawn(async move {
-            let tx = same_store.db.begin().await.unwrap();
-            acquire_aggregate_lock(&tx, "repository", "owner/one")
-                .await
-                .unwrap();
-            tx.commit().await.unwrap();
-        });
-        let other_store = store.clone();
-        let other = tokio::spawn(async move {
-            let tx = other_store.db.begin().await.unwrap();
-            acquire_aggregate_lock(&tx, "repository", "owner/two")
-                .await
-                .unwrap();
-            tx.commit().await.unwrap();
-        });
-
-        tokio::time::timeout(Duration::from_secs(60), other)
-            .await
-            .expect("different aggregate key should not block")
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(60), async {
-            loop {
-                let waiting: bool = store
-                    .db
-                    .query_one_raw(Statement::from_sql_and_values(
-                        DatabaseBackend::Postgres,
-                        "SELECT EXISTS (
-                        SELECT 1 FROM pg_stat_activity waiter
-                        WHERE waiter.application_name = 'scope-test-lock:repository'
-                          AND $1 = ANY(pg_blocking_pids(waiter.pid))
-                          AND waiter.query LIKE 'SELECT %scope_metadata_locks%FOR UPDATE%'
-                    ) AS waiting",
-                        [holder_pid.into()],
-                    ))
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .try_get("", "waiting")
-                    .unwrap();
-                if waiting {
-                    break;
-                }
-                assert!(!same.is_finished(), "same-key writer bypassed the row lock");
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("same-key writer must block on SELECT FOR UPDATE");
-        held.commit().await.unwrap();
-        same.await.unwrap();
-    }
-}
+mod tests;

@@ -1,4 +1,5 @@
 use super::super::{AdminStore, acquire_aggregate_lock, entities};
+use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, EntityTrait,
@@ -19,7 +20,7 @@ impl AdminStore {
         user_id: &str,
     ) -> Result<HeldRemoval, PostgresError> {
         let tx = self.db.begin().await?;
-        acquire_aggregate_lock(&tx, "repository", repo_id).await?;
+        lock_repository(&tx, repo_id, RepositoryLock::Lifecycle).await?;
         entities::repository_member::Entity::delete_by_id((
             repo_id.to_string(),
             user_id.to_string(),

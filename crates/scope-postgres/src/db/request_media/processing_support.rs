@@ -5,7 +5,8 @@ use super::{
     locks::lock_attachment,
     persistence::{as_i32, as_i64, attachment_by_id, enum_string, insert_manifest},
 };
-use crate::{db::locks::acquire_shared_repository_lock, error::PostgresError};
+use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::error::PostgresError;
 use scope_domain::requests::attachments::{
     RequestAttachment, RequestMediaChunk, RequestMediaObject,
 };
@@ -46,21 +47,18 @@ pub(super) enum BudgetLock {
     Acquire,
 }
 
-pub(super) async fn lock_lease_attachment<C>(
-    conn: &C,
+pub(super) async fn lock_lease_attachment(
+    conn: &sea_orm::DatabaseTransaction,
     attachment_id: &str,
     lease_token: &str,
     lease_generation: u64,
     now_unix: u64,
     budget: BudgetLock,
-) -> Result<Option<RequestAttachment>, PostgresError>
-where
-    C: ConnectionTrait,
-{
+) -> Result<Option<RequestAttachment>, PostgresError> {
     let Some(observed) = attachment_by_id(conn, attachment_id).await? else {
         return Ok(None);
     };
-    acquire_shared_repository_lock(conn, &observed.repository_id).await?;
+    lock_repository(conn, &observed.repository_id, RepositoryLock::Work).await?;
     if budget == BudgetLock::Acquire {
         lock_media_budget(conn, &observed.repository_id).await?;
     }
