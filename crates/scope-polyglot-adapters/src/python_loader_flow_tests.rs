@@ -1,7 +1,7 @@
 use crate::{
     python_dynamic_import_tests::{analyze, loaded_files},
     python_lexer::tokenize,
-    python_loader_binding_tests::{assert_loads_plugin, assert_rebound_gap},
+    python_loader_binding_tests::{assert_loads_plugin, assert_rebound_gap, assert_unrelated},
     python_loaders::dynamic_imports,
 };
 
@@ -77,6 +77,10 @@ fn python_loop_carried_loader_bindings_are_gaps() {
             "load",
         ),
         (
+            "a = print\nb = print\nfor _ in range(2):\n    a('plugin')\n    for _ in range(2):\n        a = b\n        b = __import__\n    b = print\n",
+            "a",
+        ),
+        (
             "import importlib\nreal = importlib.import_module\nimportlib.import_module = print\nfor _ in range(2):\n    importlib.import_module('plugin')\n    importlib.import_module = real\n",
             "importlib.import_module",
         ),
@@ -116,4 +120,45 @@ fn python_loop_calls_are_reported_once() {
             "{source}"
         );
     }
+}
+
+fn nested_loops(depth: usize, body: &str) -> String {
+    let mut source = String::from("load = print\n");
+    for level in 0..depth {
+        source.push_str(&format!("{}for i in range(1):\n", "    ".repeat(level)));
+    }
+    let indent = "    ".repeat(depth);
+    for line in body.lines() {
+        source.push_str(&format!("{indent}{line}\n"));
+    }
+    source
+}
+
+#[test]
+fn python_deeply_nested_loops_analyze_in_bounded_work() {
+    let filler = "x = 1\n".repeat(600);
+    assert_loads_plugin(&[&nested_loops(20, "__import__('plugin')")]);
+    assert_rebound_gap(&[
+        (
+            &nested_loops(20, "load('plugin')\nload = __import__"),
+            "load",
+        ),
+        (
+            &nested_loops(20, &format!("{filler}load('plugin')\nload = __import__")),
+            "load",
+        ),
+    ]);
+}
+
+#[test]
+fn python_class_names_bind_after_their_bodies_run() {
+    assert_loads_plugin(&[
+        "load = __import__\nclass load:\n    plugin = load('plugin')\n",
+        "load = __import__\nclass load(load('plugin')):\n    pass\n",
+    ]);
+    assert_unrelated(&["load = __import__\nclass load:\n    pass\nload('plugin')\n"]);
+    assert_rebound_gap(&[(
+        "load = __import__\nclass load:\n    def f(self):\n        load('plugin')\n",
+        "load",
+    )]);
 }

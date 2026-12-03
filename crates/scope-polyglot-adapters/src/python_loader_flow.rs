@@ -6,15 +6,42 @@ use crate::{
     python_loader_values::Value,
     python_loaders::Tracker,
 };
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 const LOOP_PASSES: usize = 4;
+const DRY_RUN_STEPS: usize = 512;
 
 pub(crate) type Line<'t, 'a> = (usize, &'t [Token<'a>]);
 pub(crate) type Bindings<'a> = Vec<(
     BTreeMap<&'a str, Value<'a>>,
     BTreeMap<&'a str, Vec<Source<'a>>>,
 )>;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Run,
+    Converge,
+    Widen,
+}
+
+pub(crate) struct LoopWork<'a> {
+    mode: Mode,
+    remaining: usize,
+    writes: BTreeSet<&'a str>,
+}
+
+impl LoopWork<'_> {
+    pub(crate) fn new() -> Self {
+        Self {
+            mode: Mode::Run,
+            remaining: DRY_RUN_STEPS,
+            writes: BTreeSet::new(),
+        }
+    }
+}
+
 pub(crate) type Declarations<'a> = BTreeMap<usize, Vec<(&'a str, Kind)>>;
 
 pub(crate) fn logical_lines<'t, 'a>(tokens: &'t [Token<'a>]) -> Vec<Line<'t, 'a>> {
@@ -104,14 +131,41 @@ fn widen<'a>(entry: Bindings<'a>, exit: Bindings<'a>) -> Bindings<'a> {
         .collect()
 }
 
+fn settled(entry: &Bindings<'_>, exit: &Bindings<'_>) -> bool {
+    let loads = |name: &str| {
+        entry
+            .iter()
+            .any(|(bindings, _)| bindings.get(name).is_some_and(|value| value.may_load()))
+    };
+    entry.len() == exit.len()
+        && entry
+            .iter()
+            .zip(exit)
+            .all(|((before, sources), (after, written))| {
+                sources == written
+                    && before.keys().all(|name| after.contains_key(name))
+                    && after.iter().all(|(name, value)| match before.get(name) {
+                        Some(previous) => previous == value,
+                        None => *value == Value::Unrelated && !loads(name),
+                    })
+            })
+}
+
 impl<'t, 'a> Tracker<'t, 'a> {
     pub(crate) fn run(&mut self, lines: Range<usize>) {
-        for index in lines {
-            self.step(index, true);
+        let mut index = lines.start;
+        while index < lines.end {
+            if self.work.mode == Mode::Converge {
+                if self.work.remaining == 0 {
+                    return;
+                }
+                self.work.remaining -= 1;
+            }
+            index = self.step(index);
         }
     }
 
-    fn step(&mut self, index: usize, converge: bool) {
+    fn step(&mut self, index: usize) -> usize {
         let (width, line) = self.lines[index];
         while self.frames.len() > 1
             && self
@@ -121,12 +175,32 @@ impl<'t, 'a> Tracker<'t, 'a> {
         {
             self.pop();
         }
-        let Some((_, colon)) = compound_header(line) else {
-            return self.statements(line);
-        };
-        if converge && is_loop(line) {
-            self.converge(index, width);
+        if compound_header(line).is_none() {
+            self.statements(line);
+            return index + 1;
         }
+        if is_loop(line) {
+            let end = (index + 1..self.lines.len())
+                .find(|line| self.lines[*line].0 <= width)
+                .unwrap_or(self.lines.len());
+            match self.work.mode {
+                Mode::Run => self.converge(index..end),
+                Mode::Converge => {
+                    self.iterate(index..end);
+                    return end;
+                }
+                Mode::Widen => {}
+            }
+        }
+        self.enter(index);
+        index + 1
+    }
+
+    fn enter(&mut self, index: usize) {
+        let (width, line) = self.lines[index];
+        let Some((_, colon)) = compound_header(line) else {
+            return;
+        };
         self.header(width, &line[..colon]);
         for (name, owner) in self.declarations.get(&index).cloned().unwrap_or_default() {
             self.declare(name, owner);
@@ -134,31 +208,46 @@ impl<'t, 'a> Tracker<'t, 'a> {
         self.statements(&line[colon + 1..]);
     }
 
-    fn converge(&mut self, index: usize, width: usize) {
-        let end = (index + 1..self.lines.len())
-            .find(|line| self.lines[*line].0 <= width)
-            .unwrap_or(self.lines.len());
-        if !self.may_rebind(index..end) {
-            return;
-        }
-        let frames = self.frames.clone();
-        let deferred = self.deferred.clone();
-        let links = self.links.clone();
-        let emitted = self.requests.len();
-        let mut entry = bindings(&frames);
+    fn iterate(&mut self, lines: Range<usize>) {
+        let depth = self.frames.len();
         for pass in 1..=LOOP_PASSES {
-            self.loop_entry = Some(entry.clone());
-            self.step(index, false);
-            self.run(index + 1..end);
-            while self.frames.len() > frames.len() {
+            let entry = bindings(&self.frames);
+            self.enter(lines.start);
+            self.run(lines.start + 1..lines.end);
+            while self.frames.len() > depth {
                 self.pop();
             }
             let exit = bindings(&self.frames);
-            self.frames = frames.clone();
-            self.deferred = deferred.clone();
-            self.links = links.clone();
-            self.requests.truncate(emitted);
-            if exit == entry {
+            if self.work.remaining == 0 || settled(&entry, &exit) {
+                return;
+            }
+            if pass == LOOP_PASSES {
+                self.loop_entry = Some(widen(entry, exit));
+                self.enter_loop();
+            }
+        }
+    }
+
+    fn converge(&mut self, lines: Range<usize>) {
+        if !self.may_rebind(lines.clone()) {
+            return;
+        }
+        let entry = match self.work.remaining {
+            0 => None,
+            _ => self.fixed_point(lines.clone()),
+        };
+        let entry = entry.unwrap_or_else(|| self.widened(lines));
+        self.loop_entry = Some(entry);
+    }
+
+    fn fixed_point(&mut self, lines: Range<usize>) -> Option<Bindings<'a>> {
+        let mut entry = bindings(&self.frames);
+        for pass in 1..=LOOP_PASSES {
+            let exit = self.dry_pass(Mode::Converge, lines.clone(), entry.clone());
+            if self.work.remaining == 0 {
+                return None;
+            }
+            if settled(&entry, &exit) {
                 break;
             }
             entry = if pass == LOOP_PASSES {
@@ -167,7 +256,52 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 exit
             };
         }
+        Some(entry)
+    }
+
+    fn widened(&mut self, lines: Range<usize>) -> Bindings<'a> {
+        let entry = bindings(&self.frames);
+        self.work.writes.clear();
+        let mut exit = self.dry_pass(Mode::Widen, lines, entry.clone());
+        let writes = std::mem::take(&mut self.work.writes);
+        if settled(&entry, &exit) {
+            return entry;
+        }
+        for (bindings, _) in &mut exit {
+            for (name, value) in bindings.iter_mut() {
+                if writes.contains(name) {
+                    *value = Value::Uncertain;
+                }
+            }
+        }
+        exit
+    }
+
+    fn dry_pass(&mut self, mode: Mode, lines: Range<usize>, entry: Bindings<'a>) -> Bindings<'a> {
+        let frames = self.frames.clone();
+        let deferred = self.deferred.clone();
+        let links = self.links.clone();
+        let emitted = self.requests.len();
+        let previous = std::mem::replace(&mut self.work.mode, mode);
         self.loop_entry = Some(entry);
+        self.enter(lines.start);
+        self.run(lines.start + 1..lines.end);
+        while self.frames.len() > frames.len() {
+            self.pop();
+        }
+        self.work.mode = previous;
+        let exit = bindings(&self.frames);
+        self.frames = frames;
+        self.deferred = deferred;
+        self.links = links;
+        self.requests.truncate(emitted);
+        exit
+    }
+
+    pub(crate) fn wrote(&mut self, name: &'a str) {
+        if self.work.mode == Mode::Widen {
+            self.work.writes.insert(name);
+        }
     }
 
     fn may_rebind(&self, lines: Range<usize>) -> bool {

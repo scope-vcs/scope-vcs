@@ -162,7 +162,10 @@ impl PackageExports {
                     return;
                 }
                 if let [Token::Name("with"), items @ ..] = header {
-                    for (_, target) in with_items(items) {
+                    for target in with_items(items)
+                        .into_iter()
+                        .filter_map(|(_, target)| target)
+                    {
                         for name in target_names(target) {
                             self.bind(Binding::Conditional, name);
                         }

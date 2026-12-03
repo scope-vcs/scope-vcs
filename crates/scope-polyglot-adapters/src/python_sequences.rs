@@ -60,9 +60,9 @@ pub(crate) fn starred(element: &[Token<'_>]) -> bool {
     element.first() == Some(&Token::Star)
 }
 
-pub(crate) fn with_items<'t, 'a>(
-    header: &'t [Token<'a>],
-) -> Vec<(&'t [Token<'a>], &'t [Token<'a>])> {
+pub(crate) type WithItem<'t, 'a> = (&'t [Token<'a>], Option<&'t [Token<'a>]>);
+
+pub(crate) fn with_items<'t, 'a>(header: &'t [Token<'a>]) -> Vec<WithItem<'t, 'a>> {
     let mut rest = match grouped(header) {
         Some((b'(', inner)) => inner,
         _ => header,
@@ -71,8 +71,10 @@ pub(crate) fn with_items<'t, 'a>(
     loop {
         let comma = top_level_position(rest, Token::Comma).unwrap_or(rest.len());
         let item = &rest[..comma];
-        if let Some(alias) = top_level_position(item, Token::Name("as")) {
-            items.push((&item[..alias], &item[alias + 1..]));
+        match top_level_position(item, Token::Name("as")) {
+            Some(alias) => items.push((&item[..alias], Some(&item[alias + 1..]))),
+            None if !item.is_empty() => items.push((item, None)),
+            None => {}
         }
         let Some(next) = rest.get(comma + 1..) else {
             return items;

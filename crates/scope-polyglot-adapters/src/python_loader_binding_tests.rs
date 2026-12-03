@@ -336,6 +336,7 @@ fn python_destructured_context_manager_targets_rebind_loaders() {
         "from importlib import import_module as load\nwith (nullcontext((print,)) as (load,), nullcontext(1) as x):\n    load('plugin')\n",
         "from importlib import import_module as load\nasync with ctx() as [a, load]:\n    load('plugin')\n",
         "from importlib import import_module as load\nwith ctx() as a, other() as (b, (c, load)):\n    load('plugin')\n",
+        "load = __import__\nwith nullcontext(print) as load, nullcontext(load('plugin')):\n    pass\n",
     ]);
     assert_rebound_gap(&[
         (
@@ -349,6 +350,18 @@ fn python_destructured_context_manager_targets_rebind_loaders() {
         (
             "import importlib\nwith ctx(importlib.import_module) as importlib.import_module:\n    importlib.import_module('plugin')\n",
             "importlib.import_module",
+        ),
+        (
+            "load = print\nwith nullcontext(__import__) as load, nullcontext(load('plugin')):\n    pass\n",
+            "load",
+        ),
+        (
+            "load = print\nwith (nullcontext(__import__) as load, nullcontext(load('plugin'))):\n    pass\n",
+            "load",
+        ),
+        (
+            "async def main():\n    load = print\n    async with nullcontext(__import__) as load, nullcontext(load('plugin')):\n        pass\n",
+            "load",
         ),
     ]);
 }

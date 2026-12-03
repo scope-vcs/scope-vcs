@@ -33,6 +33,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) escaped: Vec<(&'a str, Value<'a>)>,
     pub(crate) subject: Value<'a>,
     pub(crate) subject_sources: Vec<Source<'a>>,
+    pub(crate) defines: Option<&'a str>,
 }
 
 impl<'a> Frame<'a> {
@@ -48,6 +49,7 @@ impl<'a> Frame<'a> {
             escaped: Vec::new(),
             subject: Value::Unrelated,
             subject_sources: Vec::new(),
+            defines: None,
         }
     }
 }
@@ -63,6 +65,7 @@ impl<'a> Tracker<'_, 'a> {
         value: Value<'a>,
         sources: Vec<Source<'a>>,
     ) {
+        self.wrote(name);
         if let Some(index) = self.declared_owner(name) {
             let scope = self.scope_of(index);
             let frame = &mut self.frames[index];
@@ -127,6 +130,7 @@ impl<'a> Tracker<'_, 'a> {
             let merged = merge(Some(previous), Some(value)).unwrap_or(value);
             if merged != previous {
                 frame.bindings.insert(name, merged);
+                self.wrote(name);
                 self.observe_name(scope, name, merged);
             }
         }

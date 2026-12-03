@@ -4,7 +4,9 @@ use crate::{
     python_imports::{ImportRequest, loader_requests},
     python_lexer::Token,
     python_loader_calls::callee_before,
-    python_loader_flow::{Bindings, Declarations, Line, logical_lines, scope_declarations},
+    python_loader_flow::{
+        Bindings, Declarations, Line, LoopWork, logical_lines, scope_declarations,
+    },
     python_loader_scopes::{Frame, Kind, Link},
     python_loader_sources::{DeferredCall, Source, join},
     python_loader_values::{Callee, Loader, Value, merge},
@@ -27,6 +29,7 @@ pub(crate) struct Tracker<'t, 'a> {
     pub(crate) lines: Vec<Line<'t, 'a>>,
     pub(crate) declarations: Declarations<'a>,
     pub(crate) loop_entry: Option<Bindings<'a>>,
+    pub(crate) work: LoopWork<'a>,
 }
 
 pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest, String>> {
@@ -46,6 +49,7 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
         declarations: scope_declarations(&lines),
         lines,
         loop_entry: None,
+        work: LoopWork::new(),
     };
     tracker.run(0..tracker.lines.len());
     while !tracker.frames.is_empty() {
@@ -61,6 +65,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             self.bind(loader.attribute(), value);
             return self.observe_attribute();
         }
+        self.wrote(loader.attribute());
         for frame in &mut self.frames {
             frame.bindings.insert(loader.attribute(), Value::Uncertain);
         }
@@ -122,6 +127,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             }
             return;
         }
+        let defines = frame.defines;
         let (settled, pending) = std::mem::take(&mut self.deferred)
             .into_iter()
             .partition::<Vec<_>, _>(|call| call.scope() == scope);
@@ -138,6 +144,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
             });
             self.emit(call.reported, merge(call.value, last), call.call);
         }
+        if let Some(name) = defines {
+            self.bind(name, Value::Unrelated);
+        }
     }
 
     pub(crate) fn header(&mut self, width: usize, header: &'t [Token<'a>]) {
@@ -149,6 +158,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
             return self.for_loop(width, targets);
         }
         self.enter_loop();
+        if let [Token::Name("with"), items @ ..] = header {
+            return self.with_items(width, items);
+        }
         if let Some(pattern) = CasePattern::parse(header) {
             let (subject, sources) = self.frames.last().map_or_else(
                 || (Value::Unrelated, Vec::new()),
@@ -178,8 +190,10 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 }
             }
             [Token::Name("class"), Token::Name(name), ..] => {
-                self.bind(name, Value::Unrelated);
                 self.push(width, Kind::Class);
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.defines = Some(name);
+                }
             }
             [Token::Name("match"), subject @ ..] => {
                 let sources = self.supplied_sources(subject);
@@ -188,17 +202,6 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 if let Some(frame) = self.frames.last_mut() {
                     frame.subject = subject;
                     frame.subject_sources = sources;
-                }
-            }
-            [Token::Name("with"), items @ ..] => {
-                self.push(width, Kind::Branch);
-                for (manager, target) in with_items(items) {
-                    let mut bindings = Vec::new();
-                    let value = (self.supplied(manager), self.supplied_sources(manager));
-                    self.opaque(target, value, &mut bindings);
-                    for (target, value, sources) in bindings {
-                        self.store(target, value, sources);
-                    }
                 }
             }
             header => {
@@ -213,6 +216,23 @@ impl<'t, 'a> Tracker<'t, 'a> {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    fn with_items(&mut self, width: usize, items: &'t [Token<'a>]) {
+        self.push(width, Kind::Branch);
+        for (manager, target) in with_items(items) {
+            self.bound_calls(manager);
+            let Some(target) = target else {
+                continue;
+            };
+            let value = (self.supplied(manager), self.supplied_sources(manager));
+            self.bound_calls(target);
+            let mut bindings = Vec::new();
+            self.opaque(target, value, &mut bindings);
+            for (target, value, sources) in bindings {
+                self.store(target, value, sources);
             }
         }
     }
