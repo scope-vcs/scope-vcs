@@ -8,7 +8,7 @@ pub(crate) mod git_compaction_job {
     pub(crate) struct Model {
         #[sea_orm(primary_key, auto_increment = false)]
         pub repo_id: String,
-        pub target_sequence: i64,
+        pub generation: i64,
         pub attempts: i32,
         pub next_run_at_unix: i64,
         pub lease_generation: Option<String>,

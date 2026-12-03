@@ -315,6 +315,7 @@ async fn the_request_transaction_refuses_a_stale_main_push() {
                     owner: scope_domain::repository::git::GitPoolPackOwner::Request {
                         request_id: "req_stale".to_string(),
                         scope: scope_domain::repository::git::RequestPackScope::View(view("agent")),
+                        earlier_heads: Vec::new(),
                     },
                     head_oid: head,
                     prerequisites: vec![agent_main_before.clone()],

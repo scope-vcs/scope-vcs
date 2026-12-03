@@ -11,7 +11,10 @@ use super::{
     request_revision_rows::latest_revision_for_request,
     request_rows::request_by_id,
 };
-use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{
+    git_compaction::commit_scheduling_git_compaction,
+    locks::{RepositoryLock, lock_repository},
+};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, EntityTrait, QuerySelect, TransactionTrait};
 use {
     crate::error::PostgresError,
@@ -156,7 +159,11 @@ impl RequestStore {
                 break;
             }
             if !projections.refresh(&tx, &repo_id).await? {
-                tx.commit().await?;
+                if landed.is_empty() {
+                    tx.commit().await?;
+                } else {
+                    commit_scheduling_git_compaction(tx, &repo_id, commit_unix).await?;
+                }
                 break;
             }
             on_projection_fold();

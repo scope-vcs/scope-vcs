@@ -2,6 +2,7 @@ use super::{
     RepositoryMutationResult, RepositoryStore,
     content_push_transactions::accept_and_persist_content_push,
     entities,
+    git_compaction::commit_scheduling_git_compaction,
     request_merge::{LandedRequestCandidate, LandedRequestCompletion, complete_main_push},
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
@@ -136,7 +137,7 @@ impl RepositoryStore {
             &mut stopped_auto_merges,
         )
         .await?;
-        tx.commit().await?;
+        commit_scheduling_git_compaction(tx, &repo_id, now_unix).await?;
         Ok(Some(RepositoryMutationResult {
             result: persisted.git_head,
             completed_landed_requests,

@@ -26,6 +26,7 @@ mod public_check_commits;
 mod reconcile_visibility_labels;
 mod repository_invite_emails;
 mod repository_landing_files;
+mod request_pack_compaction;
 mod request_review_bases;
 mod request_stacks;
 mod runtime_role_cluster;

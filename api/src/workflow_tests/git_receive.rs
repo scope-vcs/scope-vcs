@@ -187,19 +187,23 @@ async fn consecutive_content_only_pushes_advance_the_live_projection() {
         .await
         .unwrap()
         .expect("accepted pushes schedule durable compaction work");
-    assert_eq!(compaction.target_sequence, 3);
+    assert_eq!(compaction.generation, 2);
     let selected = compaction
         .candidate
         .as_ref()
-        .expect("an equal-tier pair is eligible after two pushes")
+        .expect("small packs below the rewrite floor roll up after two pushes")
         .plan
         .selected_packs();
     assert_eq!(
         (
             selected[0].owner.main_sequences().unwrap().0,
-            selected[1].owner.main_sequences().unwrap().1
+            selected[selected.len() - 1]
+                .owner
+                .main_sequences()
+                .unwrap()
+                .1
         ),
-        (1, 2)
+        (1, 3)
     );
     state
         .metadata

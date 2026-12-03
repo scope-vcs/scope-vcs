@@ -57,6 +57,7 @@ pub(super) fn store_seed_request_pack(
             view,
             &scope_domain::views::Views::builtin(),
         ),
+        earlier_heads: Vec::new(),
     };
     Ok(stored)
 }

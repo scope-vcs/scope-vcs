@@ -2,7 +2,7 @@ use super::{
     RepositoryStore,
     cleanup_queue::queue::queue_pending_source_blob_deletion_rows,
     entities,
-    git_compaction::schedule_git_compaction,
+    git_compaction::commit_scheduling_git_compaction,
     git_segments::register_git_pool_pack,
     github::pushes::queue_main_publication,
     landing_files::apply_repository_landing_file_mutation,
@@ -151,10 +151,13 @@ impl RepositoryTransaction {
             }
         }
         save_repository_delta(&tx, &before, &repo, now_unix).await?;
-        if let (Some(pack), Some(head)) = (&mutation.main_pack, &repo.git_head) {
-            register_git_pool_pack(&tx, &repo.record.id, pack, now_unix).await?;
-            schedule_git_compaction(&tx, &repo.record.id, head.push_sequence, now_unix).await?;
-        }
+        let registered_main_pack =
+            if let (Some(pack), Some(_)) = (&mutation.main_pack, &repo.git_head) {
+                register_git_pool_pack(&tx, &repo.record.id, pack, now_unix).await?;
+                true
+            } else {
+                false
+            };
         apply_repository_landing_file_mutation(
             &tx,
             &repo.record.id,
@@ -188,7 +191,11 @@ impl RepositoryTransaction {
             None => false,
         };
         queue_pending_source_blob_deletion_rows(&tx, mutation.orphan_objects, now_unix).await?;
-        tx.commit().await.map_err(PostgresError::internal)?;
+        if registered_main_pack {
+            commit_scheduling_git_compaction(tx, &repo.record.id, now_unix).await?;
+        } else {
+            tx.commit().await.map_err(PostgresError::internal)?;
+        }
         Ok(RepositoryMutationResult {
             result: mutation.result,
             completed_landed_requests,

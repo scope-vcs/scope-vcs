@@ -83,10 +83,18 @@ impl GitPoolPack {
         request.head_oid() == Some(self.head_oid.as_str())
             && matches!(
                 &self.owner,
-                GitPoolPackOwner::Request { request_id, scope }
+                GitPoolPackOwner::Request { request_id, scope, .. }
                     if request_id == &request.id
                         && scope.view().is_none_or(|view| view == &request.view)
             )
+    }
+
+    pub fn provided_heads(&self) -> impl Iterator<Item = &str> {
+        let earlier = match &self.owner {
+            GitPoolPackOwner::Request { earlier_heads, .. } => earlier_heads.as_slice(),
+            GitPoolPackOwner::Main { .. } => &[],
+        };
+        std::iter::once(self.head_oid.as_str()).chain(earlier.iter().map(String::as_str))
     }
 }
 
@@ -95,6 +103,7 @@ pub enum GitPoolPackOwner {
     Request {
         request_id: String,
         scope: RequestPackScope,
+        earlier_heads: Vec<String>,
     },
     Main {
         first_sequence: u64,
@@ -102,7 +111,7 @@ pub enum GitPoolPackOwner {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RequestPackScope {
     Full,
     View(crate::views::ViewId),
@@ -347,6 +356,7 @@ mod tests {
         request_owned.owner = GitPoolPackOwner::Request {
             scope: crate::repository::git::RequestPackScope::Full,
             request_id: "request".to_string(),
+            earlier_heads: Vec::new(),
         };
         for (pack, error) in [
             (unrelated, MainPackAdvanceError::WrongPrerequisites),

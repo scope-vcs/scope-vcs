@@ -71,7 +71,7 @@ impl RequestStore {
             insert_request_event_row(&tx, event).await?;
         }
         insert_revision(&tx, &mutation.revision).await?;
-        super::git_segments::register_request_pool_pack(
+        let compaction = super::git_segments::register_request_pool_pack(
             &tx,
             &mutation.request,
             &objects.pool_pack,
@@ -90,7 +90,7 @@ impl RequestStore {
         .into_active_model()
         .insert(&tx)
         .await?;
-        tx.commit().await?;
+        compaction.commit(tx, now_unix).await?;
         Ok(MainPushRequestOutcome::Started(mutation))
     }
 }

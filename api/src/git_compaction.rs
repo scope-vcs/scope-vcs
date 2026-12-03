@@ -6,7 +6,7 @@ use crate::{
     state::AppState,
 };
 use pack::{CompactionPackMetrics, build_compacted_pack};
-use scope_domain::repository::git::GitPoolPack;
+use scope_domain::repository::git::{GitPoolPack, GitPoolPackOwner};
 use scope_git_process::ProcessError;
 use scope_postgres::db::{GitCompactionClaim, MetadataStore};
 use scope_service_runtime::unix_now;
@@ -58,11 +58,7 @@ async fn compact_until_idle(state: &AppState, stop: &StopSignal) -> Result<(), A
             Ok(
                 CompactionOutcome::Applied | CompactionOutcome::Stale | CompactionOutcome::Drained,
             ) => {}
-            Ok(CompactionOutcome::NoJob) => return Ok(()),
-            Ok(CompactionOutcome::Refused(reason)) => {
-                tracing::warn!(reason, "Git compaction refused bounded replacement");
-                return Ok(());
-            }
+            Ok(CompactionOutcome::NoJob | CompactionOutcome::Refused(_)) => return Ok(()),
             Err(error) => return Err(ApiError::internal_message(format!("{error:#}"))),
         }
     }
@@ -80,13 +76,7 @@ pub(crate) async fn compact_one_git_repository(
         .jobs()
         .claim_git_compaction(
             state.repo_events.origin_id(),
-            u64::try_from(
-                state
-                    .runtime_budgets
-                    .git_storage_limits()
-                    .max_object_bytes(),
-            )
-            .unwrap_or(u64::MAX),
+            compaction_source_limit(state),
             claim_now_unix,
             LEASE_SECONDS,
         )
@@ -113,30 +103,106 @@ pub(crate) async fn compact_one_git_repository(
         .await
 }
 
+fn compaction_source_limit(state: &AppState) -> u64 {
+    u64::try_from(
+        state
+            .runtime_budgets
+            .git_storage_limits()
+            .max_object_bytes(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+#[derive(Clone, Copy)]
 struct ClaimTimings {
     attempt: Instant,
     candidate: Instant,
 }
 
+enum CandidateOutcome {
+    Applied,
+    Stale,
+    LeaseLost,
+    Refused(String),
+}
+
 async fn compact_claimed(
     state: &AppState,
-    claim: GitCompactionClaim,
-    started: ClaimTimings,
+    mut claim: GitCompactionClaim,
+    mut started: ClaimTimings,
 ) -> anyhow::Result<CompactionOutcome> {
+    let jobs = state.metadata.jobs();
+    let mut refusals = Vec::new();
+    while let Some(candidate) = claim.candidate.clone() {
+        let outcome = compact_candidate(state, &claim, &candidate, started).await?;
+        let reselected_at = Instant::now();
+        started = ClaimTimings {
+            attempt: reselected_at,
+            candidate: reselected_at,
+        };
+        match outcome {
+            CandidateOutcome::LeaseLost => return Ok(CompactionOutcome::Stale),
+            CandidateOutcome::Refused(reason) => {
+                tracing::warn!(reason, "Git compaction refused bounded replacement");
+                refusals.push(reason);
+                if !jobs
+                    .renew_git_compaction_claim(&claim, unix_now()?, LEASE_SECONDS)
+                    .await
+                    .map_err(|error| anyhow::anyhow!(error.message))?
+                {
+                    return Ok(CompactionOutcome::Stale);
+                }
+                jobs.refuse_git_compaction_candidate(&mut claim, compaction_source_limit(state))
+                    .await
+            }
+            CandidateOutcome::Applied if refusals.is_empty() => {
+                jobs.continue_git_compaction_claim(&claim, unix_now()?)
+                    .await
+                    .map_err(|error| anyhow::anyhow!(error.message))?;
+                return Ok(CompactionOutcome::Applied);
+            }
+            CandidateOutcome::Stale if refusals.is_empty() => {
+                jobs.continue_git_compaction_claim(&claim, unix_now()?)
+                    .await
+                    .map_err(|error| anyhow::anyhow!(error.message))?;
+                return Ok(CompactionOutcome::Stale);
+            }
+            CandidateOutcome::Applied | CandidateOutcome::Stale => {
+                if !jobs
+                    .renew_git_compaction_claim(&claim, unix_now()?, LEASE_SECONDS)
+                    .await
+                    .map_err(|error| anyhow::anyhow!(error.message))?
+                {
+                    return Ok(CompactionOutcome::Stale);
+                }
+                jobs.reselect_git_compaction_candidate(&mut claim, compaction_source_limit(state))
+                    .await
+            }
+        }
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+    }
+    jobs.complete_git_compaction_claim(&claim, unix_now()?)
+        .await
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+    Ok(if refusals.is_empty() {
+        CompactionOutcome::Drained
+    } else {
+        CompactionOutcome::Refused(refusals.join("; "))
+    })
+}
+
+async fn compact_candidate(
+    state: &AppState,
+    claim: &GitCompactionClaim,
+    candidate: &scope_postgres::db::GitCompactionCandidate,
+    started: ClaimTimings,
+) -> anyhow::Result<CandidateOutcome> {
     let metadata = &state.metadata;
     let segment_store = &state.git_segment_store;
     let timeout = GIT_COMPACTION_TIMEOUT;
     let lease_seconds = LEASE_SECONDS;
     let attempt_started = started.attempt;
     let candidate_started = started.candidate;
-    let Some(candidate) = claim.candidate.as_ref() else {
-        metadata
-            .jobs()
-            .complete_git_compaction_claim(&claim, unix_now()?)
-            .await
-            .map_err(|error| anyhow::anyhow!(error.message))?;
-        return Ok(CompactionOutcome::Drained);
-    };
     let repository_id = candidate.incarnation.repository_id();
     let candidate_query_ms = elapsed_ms(candidate_started);
     let reservation = segment_store
@@ -181,18 +247,18 @@ async fn compact_claimed(
             }
             _ = renewal.tick() => {
                 match metadata.jobs().renew_git_compaction_claim(
-                    &claim,
+                    claim,
                     unix_now()?,
                     lease_seconds,
                 ).await {
                     Ok(true) => {}
                     Ok(false) => tracing::warn!(
-                        target_sequence = claim.target_sequence,
+                        generation = claim.generation,
                         "Git compaction lease was lost while external work was still running"
                     ),
                     Err(error) => tracing::warn!(
                         error = %error.message,
-                        target_sequence = claim.target_sequence,
+                        generation = claim.generation,
                         "Git compaction lease renewal failed"
                     ),
                 }
@@ -236,16 +302,11 @@ async fn compact_claimed(
                 );
             }
             if is_bounded_refusal(&failure) {
-                metadata
-                    .jobs()
-                    .complete_git_compaction_claim(&claim, failure_now_unix)
-                    .await
-                    .map_err(|error| anyhow::anyhow!(error.message))?;
-                return Ok(CompactionOutcome::Refused(failure.to_string()));
+                return Ok(CandidateOutcome::Refused(failure.to_string()));
             }
             metadata
                 .jobs()
-                .fail_git_compaction_claim(&claim, &failure.to_string(), failure_now_unix)
+                .fail_git_compaction_claim(claim, &failure.to_string(), failure_now_unix)
                 .await
                 .map_err(|error| anyhow::anyhow!(error.message))?;
             return Err(failure);
@@ -253,7 +314,7 @@ async fn compact_claimed(
     };
     let final_renewal = metadata
         .jobs()
-        .renew_git_compaction_claim(&claim, unix_now()?, lease_seconds)
+        .renew_git_compaction_claim(claim, unix_now()?, lease_seconds)
         .await;
     if !matches!(final_renewal, Ok(true)) {
         let cleanup_now_unix = unix_now()?;
@@ -279,7 +340,7 @@ async fn compact_claimed(
                 error.message
             ));
         }
-        return Ok(CompactionOutcome::Stale);
+        return Ok(CandidateOutcome::LeaseLost);
     }
     if let Err(error) = metadata
         .repositories()
@@ -309,7 +370,7 @@ async fn compact_claimed(
         }
         metadata
             .jobs()
-            .fail_git_compaction_claim(&claim, &error.message, cleanup_now_unix)
+            .fail_git_compaction_claim(claim, &error.message, cleanup_now_unix)
             .await
             .map_err(|claim_error| anyhow::anyhow!(claim_error.message))?;
         return Err(anyhow::anyhow!(
@@ -321,7 +382,7 @@ async fn compact_claimed(
     let persist_started = Instant::now();
     let persisted = metadata
         .jobs()
-        .replace_main_pool_packs_with_compaction(
+        .replace_pool_packs_with_compaction(
             repository_id,
             &candidate.plan,
             built.replacement,
@@ -371,14 +432,9 @@ async fn compact_claimed(
                     "failed to delete stale Git compaction upload"
                 );
             }
-            metadata
-                .jobs()
-                .continue_git_compaction_claim(&claim, unix_now()?)
-                .await
-                .map_err(|error| anyhow::anyhow!(error.message))?;
             let outcome = if applied { "applied" } else { "stale" };
             log_compaction_attempt(
-                &claim,
+                claim,
                 candidate,
                 &built.metrics,
                 candidate_query_ms,
@@ -387,16 +443,16 @@ async fn compact_claimed(
                 outcome,
             );
             Ok(if applied {
-                CompactionOutcome::Applied
+                CandidateOutcome::Applied
             } else {
-                CompactionOutcome::Stale
+                CandidateOutcome::Stale
             })
         }
         Err(error) => {
             let failure_now_unix = unix_now()?;
             metadata
                 .jobs()
-                .fail_git_compaction_claim(&claim, &error.message, failure_now_unix)
+                .fail_git_compaction_claim(claim, &error.message, failure_now_unix)
                 .await
                 .map_err(|claim_error| anyhow::anyhow!(claim_error.message))?;
             if let Err(cleanup_error) = abandon_upload(
@@ -432,12 +488,18 @@ fn log_compaction_attempt(
     total_ms: u64,
     outcome: &str,
 ) {
+    let (target, request_id) = match candidate.plan.owner() {
+        GitPoolPackOwner::Main { .. } => ("main", None),
+        GitPoolPackOwner::Request { request_id, .. } => ("request", Some(request_id.as_str())),
+    };
     tracing::info!(
         outcome,
+        target,
+        request_id,
         repo_id = %candidate.incarnation.repository_id(),
         owner = %candidate.owner,
         repo = %candidate.name,
-        target_sequence = claim.target_sequence,
+        generation = claim.generation,
         scheduler_attempts = claim.attempts,
         scheduler_queue_delay_ms = claim.queue_delay_ms,
         source_pack_count = metrics.pack.source_pack_count,

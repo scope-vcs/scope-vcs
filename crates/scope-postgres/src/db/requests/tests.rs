@@ -233,6 +233,7 @@ async fn close_draft_request_deletes_request_and_events() {
         owner: scope_domain::repository::git::GitPoolPackOwner::Request {
             scope: scope_domain::repository::git::RequestPackScope::Full,
             request_id: "req_1".to_string(),
+            earlier_heads: Vec::new(),
         },
         head_oid: "head-2".to_string(),
         prerequisites: vec!["head".to_string()],

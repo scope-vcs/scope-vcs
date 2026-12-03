@@ -7,6 +7,7 @@ use crate::use_cases::git_receive::{
 use std::collections::BTreeSet;
 
 mod catch_up;
+mod compaction;
 mod fetch;
 mod fetch_visibility;
 mod mixed_scopes;

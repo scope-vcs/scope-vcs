@@ -228,6 +228,7 @@ async fn request_pool_packs_are_walked_from_heads_only_within_the_lineage() {
         owner: GitPoolPackOwner::Request {
             scope: scope_domain::repository::git::RequestPackScope::Full,
             request_id: "req_wanted".to_string(),
+            earlier_heads: Vec::new(),
         },
         head_oid: "a".repeat(40),
         prerequisites: vec!["c".repeat(40)],
@@ -240,6 +241,7 @@ async fn request_pool_packs_are_walked_from_heads_only_within_the_lineage() {
         owner: GitPoolPackOwner::Request {
             scope: scope_domain::repository::git::RequestPackScope::Full,
             request_id: "req_wanted".to_string(),
+            earlier_heads: Vec::new(),
         },
         head_oid: "b".repeat(40),
         prerequisites: vec!["a".repeat(40)],
@@ -250,6 +252,7 @@ async fn request_pool_packs_are_walked_from_heads_only_within_the_lineage() {
         owner: GitPoolPackOwner::Request {
             scope: scope_domain::repository::git::RequestPackScope::Full,
             request_id: "req_other".to_string(),
+            earlier_heads: Vec::new(),
         },
         head_oid: "f".repeat(40),
         prerequisites: Vec::new(),
@@ -324,16 +327,7 @@ async fn request_pool_packs_are_walked_from_heads_only_within_the_lineage() {
     assert_eq!(
         listed
             .iter()
-            .map(|listed| GitPoolPack {
-                id: listed.id.clone(),
-                owner: GitPoolPackOwner::Request {
-                    scope: scope_domain::repository::git::RequestPackScope::Full,
-                    request_id: listed.request_id.clone(),
-                },
-                head_oid: listed.head_oid.clone(),
-                prerequisites: listed.prerequisites.clone(),
-                storage: stored[&listed.id].clone(),
-            })
+            .map(|listed| listed.clone().with_storage(stored[&listed.id].clone()))
             .collect::<Vec<_>>(),
         [inline, segment]
     );
@@ -388,6 +382,7 @@ async fn a_walk_over_converging_prerequisites_returns_each_pack_once() {
                 owner: GitPoolPackOwner::Request {
                     scope: scope_domain::repository::git::RequestPackScope::Full,
                     request_id: "req_crossed".to_string(),
+                    earlier_heads: Vec::new(),
                 },
                 head_oid: head(level, side),
                 prerequisites: match level {

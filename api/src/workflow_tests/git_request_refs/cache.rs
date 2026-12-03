@@ -148,6 +148,7 @@ async fn fetch_omits_an_unreadable_pool_pack() {
                     scope: scope_domain::repository::git::RequestPackScope::View(
                         ViewId::parse("public").unwrap(),
                     ),
+                    earlier_heads: Vec::new(),
                 },
                 head_oid: legacy.change().unwrap().head_oid.clone(),
                 prerequisites: Vec::new(),

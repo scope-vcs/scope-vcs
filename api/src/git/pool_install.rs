@@ -212,12 +212,12 @@ fn index_missing(
 ) -> Result<BatchOutcome, ApiError> {
     let present = present_commits(
         objects_repo,
-        ready.iter().map(|(pack, _)| pack.head_oid.as_str()),
+        ready.iter().flat_map(|(pack, _)| pack.provided_heads()),
     )?;
     Ok(ready
         .into_iter()
         .map(|(pack, fetched)| {
-            let outcome = if present.contains(&pack.head_oid) {
+            let outcome = if pack.provided_heads().all(|head| present.contains(head)) {
                 Ok(PackInstall::AlreadyPresent)
             } else {
                 index_fetched(objects_repo, fetched, timeout, &ProcessCancellation::new())
@@ -299,14 +299,14 @@ pub(crate) fn installable_packs(
 ) -> Result<(Vec<GitPoolPack>, Vec<GitPoolPack>), ApiError> {
     let present = present_commits(
         objects_repo,
-        packs
-            .iter()
-            .flat_map(|pack| std::iter::once(&pack.head_oid).chain(&pack.prerequisites))
-            .map(String::as_str),
+        packs.iter().flat_map(|pack| {
+            pack.provided_heads()
+                .chain(pack.prerequisites.iter().map(String::as_str))
+        }),
     )?;
     Ok(packs
         .into_iter()
-        .filter(|pack| !present.contains(&pack.head_oid))
+        .filter(|pack| !pack.provided_heads().all(|head| present.contains(head)))
         .partition(|pack| {
             pack.prerequisites
                 .iter()

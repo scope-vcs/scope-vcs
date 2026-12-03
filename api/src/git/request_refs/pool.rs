@@ -16,7 +16,7 @@ use crate::{
     },
     state::AppState,
 };
-use futures_util::FutureExt;
+use futures_util::{FutureExt, future::BoxFuture};
 use scope_domain::{
     repo_config::RepoConfig,
     repository::{
@@ -193,7 +193,42 @@ pub(crate) async fn install_missing_request_packs(
             leases.extend(install.lease_view_base(state, view).await?);
         }
     }
-    let needed = packs_to_catch_up(state, install, &lineage, heads).await?;
+    let installed = catch_up_within_listings(
+        || packs_to_catch_up(state, install, &lineage, heads).boxed(),
+        |needed| install_listed(state, install, needed).boxed(),
+    )
+    .await?;
+    Ok((installed, leases))
+}
+
+pub(crate) const MISSING_POOL_HEADS: &str =
+    "request heads were still missing after re-listing their pool packs";
+
+async fn catch_up_within_listings<'f, Listed>(
+    mut list: impl FnMut() -> BoxFuture<'f, Result<Vec<Listed>, ApiError>>,
+    mut install: impl FnMut(Vec<Listed>) -> BoxFuture<'f, Result<usize, ApiError>>,
+) -> Result<usize, ApiError> {
+    let mut installed = 0;
+    for _ in 0..MAX_POOL_LISTINGS {
+        let needed = list().await?;
+        if needed.is_empty() {
+            return Ok(installed);
+        }
+        installed += install(needed).await?;
+    }
+    if list().await?.is_empty() {
+        Ok(installed)
+    } else {
+        Err(ApiError::infrastructure_unavailable(MISSING_POOL_HEADS))
+    }
+}
+
+async fn install_listed(
+    state: &AppState,
+    install: &PoolInstall<'_>,
+    needed: Vec<(&FsPath, PooledRequestPack)>,
+) -> Result<usize, ApiError> {
+    let incarnation = install.incarnation;
     let pack_ids = needed
         .iter()
         .map(|(_, pack)| pack.id.clone())
@@ -205,36 +240,28 @@ pub(crate) async fn install_missing_request_packs(
         .await?
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-    let mut by_repo = BTreeMap::<((bool, bool), &FsPath), Vec<PooledRequestPack>>::new();
+    let mut by_repo = BTreeMap::<((bool, bool), &FsPath), Vec<GitPoolPack>>::new();
     for (repo, listed) in needed {
+        let Some(stored) = storage.remove(&listed.id) else {
+            continue;
+        };
         let rank = match install.repos {
             PoolRepos::Full(repos, _, staging) => (repo != repos.shared, repo == staging),
             _ => (false, false),
         };
-        by_repo.entry((rank, repo)).or_default().push(listed);
+        by_repo
+            .entry((rank, repo))
+            .or_default()
+            .push(listed.with_storage(stored));
     }
     let mut installed = 0;
     for ((_, repo), packs) in by_repo {
-        let packs = packs
-            .into_iter()
-            .filter_map(|listed| {
-                storage.remove(&listed.id).map(|storage| GitPoolPack {
-                    id: listed.id,
-                    owner: GitPoolPackOwner::Request {
-                        request_id: listed.request_id,
-                        scope: listed.scope,
-                    },
-                    head_oid: listed.head_oid,
-                    prerequisites: listed.prerequisites,
-                    storage,
-                })
-            })
-            .collect();
         installed += install_chain(state, incarnation, repo, packs).await?;
     }
-    Ok((installed, leases))
+    Ok(installed)
 }
 
+const MAX_POOL_LISTINGS: usize = 3;
 const MAX_WALK_DEPTH: u32 = 64;
 
 pub(crate) async fn packs_to_catch_up<'a>(
@@ -251,10 +278,12 @@ pub(crate) async fn packs_to_catch_up<'a>(
     let mut visited = BTreeSet::new();
     let mut frontier = absent_commits(read_repo, heads.iter().cloned().collect()).await?;
     let mut needed = Vec::new();
+    let mut queued = BTreeSet::new();
     let mut depth = 1;
     while !frontier.is_empty() {
         visited.extend(frontier.iter().cloned());
-        let mut ahead = BTreeMap::<String, Vec<(&'a FsPath, PooledRequestPack)>>::new();
+        let mut listed = Vec::<Option<(&'a FsPath, PooledRequestPack)>>::new();
+        let mut ahead = BTreeMap::<String, Vec<usize>>::new();
         for pack in state
             .metadata
             .repositories()
@@ -270,16 +299,16 @@ pub(crate) async fn packs_to_catch_up<'a>(
                 .get(&pack.request_id)
                 .and_then(|request| pack_target(install, request, &pack.scope));
             if let Some(target) = target {
-                ahead
-                    .entry(pack.head_oid.clone())
-                    .or_default()
-                    .push((target, pack));
+                for head in pack.provided_heads() {
+                    ahead.entry(head.clone()).or_default().push(listed.len());
+                }
+                listed.push(Some((target, pack)));
             }
         }
         let absent = absent_commits(
             read_repo,
-            ahead
-                .values()
+            listed
+                .iter()
                 .flatten()
                 .flat_map(|(_, pack)| pack.prerequisites.iter().cloned())
                 .collect(),
@@ -288,7 +317,13 @@ pub(crate) async fn packs_to_catch_up<'a>(
         let mut walking = frontier.into_iter().collect::<Vec<_>>();
         let mut next = BTreeSet::new();
         while let Some(head) = walking.pop() {
-            for (target, pack) in ahead.remove(&head).unwrap_or_default() {
+            for index in ahead.remove(&head).unwrap_or_default() {
+                let Some((target, pack)) = listed[index].take() else {
+                    continue;
+                };
+                if !queued.insert(pack.id.clone()) {
+                    continue;
+                }
                 for prerequisite in &pack.prerequisites {
                     if !absent.contains(prerequisite) || !visited.insert(prerequisite.clone()) {
                         continue;
@@ -484,3 +519,6 @@ async fn install_staged_pool_pack(
     }
     installed
 }
+
+#[cfg(test)]
+mod tests;
