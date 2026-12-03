@@ -5,6 +5,7 @@ use crate::{
 };
 use axum::{
     Json,
+    body::Bytes,
     extract::{Path, Query, State},
     http::HeaderMap,
 };
@@ -68,10 +69,12 @@ pub(crate) async fn simulate_visibility_what_if(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((owner, repo_name)): Path<(String, String)>,
-    Json(input): Json<RepositoryVisibilityWhatIfRequest>,
+    body: Bytes,
 ) -> Result<Json<RepositoryVisibilityWhatIfResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
     let graph_state = maintainer_graph_state(&state, &owner, &repo_name, &user.id).await?;
+    let input: RepositoryVisibilityWhatIfRequest =
+        serde_json::from_slice(&body).map_err(ApiError::bad_request)?;
     let moves = what_if_moves(input)?;
     let what_if = cached_dependency_graph(&state, graph_state.graph_key.as_ref())
         .await?
