@@ -85,7 +85,10 @@ export function createRequestTabStore(scope: string, environment: RequestTabEnvi
     }
   }
 
-  function update(mutate: (current: RequestTabsState) => RequestTabsState, arrivalId: string | null = null) {
+  function update(
+    mutate: (current: RequestTabsState) => RequestTabsState,
+    { arrivalId = null, notifyActiveClosed = true }: { arrivalId?: string | null; notifyActiveClosed?: boolean } = {},
+  ) {
     const synced = syncFromStorage()
     const before = sharedRequestTabsSnapshot(state)
     const next = mutate(state)
@@ -96,7 +99,7 @@ export function createRequestTabStore(scope: string, environment: RequestTabEnvi
       if (arrivalId !== null || !sameSharedRequestTabsSnapshot(before, snapshot)) publish(snapshot, arrivalId)
     }
     if (synced.changed || mutated) emit()
-    if (synced.closedActive && state.activeId === (synced.nextAfterClose?.id ?? null)) {
+    if (notifyActiveClosed && synced.closedActive && state.activeId === (synced.nextAfterClose?.id ?? null)) {
       emitActiveClosed(synced.nextAfterClose)
     }
   }
@@ -149,7 +152,10 @@ export function createRequestTabStore(scope: string, environment: RequestTabEnvi
       }
     },
     visit(id: string | null, location: RequestTabLocation, visit: RequestTabVisit) {
-      update((current) => visitRequestTab(current, id, location, visit), visit === 'arrival' ? id : null)
+      update((current) => visitRequestTab(current, id, location, visit), {
+        arrivalId: visit === 'arrival' ? id : null,
+        notifyActiveClosed: false,
+      })
     },
     pin(id: string) {
       update((current) => pinRequestTab(current, id))

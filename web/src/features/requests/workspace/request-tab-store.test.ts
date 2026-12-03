@@ -203,4 +203,28 @@ test('concurrent tab opens converge across windows without dropping tabs or loop
   const reloaded = createRequestTabStore('repo-e', { storage: previewOrigin, channel: null, storageEvents: null })
   t.after(() => reloaded.dispose())
   assert.deepEqual(tabIds(reloaded), [])
+
+  const navStorage = new Map<string, string>()
+  const navOrigin = {
+    getItem: (key: string) => navStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => void navStorage.set(key, value),
+  }
+  const bus4 = createQueuedBus()
+  const closer = createRequestTabStore('repo-f', { storage: navOrigin, channel: bus4.connect(), storageEvents: null })
+  const navigator = createRequestTabStore('repo-f', { storage: navOrigin, channel: bus4.connect(), storageEvents: null })
+  t.after(() => {
+    closer.dispose()
+    navigator.dispose()
+  })
+  navigator.visit('a', location('a'), 'pinned')
+  navigator.visit('b', location('b'), 'pinned')
+  navigator.visit('a', location('a'), 'pinned')
+  bus4.flush()
+  const navRedirects: Array<string | null> = []
+  navigator.onActiveClosed((next) => navRedirects.push(next?.location.pathname ?? null))
+  closer.close('a')
+  navigator.visit('b', { pathname: '/adam/demo/requests/b/changes', search: {}, hash: '' }, 'preview')
+  bus4.flush()
+  assert.deepEqual(navRedirects, [])
+  assert.equal(navigator.getSnapshot().tabs.find((tab) => tab.id === 'b')?.location.pathname, '/adam/demo/requests/b/changes')
 })
