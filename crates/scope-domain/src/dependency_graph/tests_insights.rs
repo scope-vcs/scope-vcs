@@ -273,6 +273,104 @@ fn request_diff_reports_edges_crossings_and_files_that_lost_their_last_reference
 }
 
 #[test]
+fn request_diff_keeps_crossings_unresolved_when_head_could_not_analyze_the_importer() {
+    use DependencyEdgePrecision::Confirmed;
+    use DependencyNodeCoverage::Analyzed;
+    let files = [
+        ("src/a.ts", Analyzed),
+        ("src/b.ts", Analyzed),
+        ("partners/p.ts", Analyzed),
+    ];
+    let base = graph(
+        "base",
+        &files,
+        &[
+            ("src/a.ts", "partners/p.ts", Confirmed),
+            ("src/b.ts", "partners/p.ts", Confirmed),
+        ],
+        Vec::new(),
+    );
+    let head_edges = [("src/b.ts", "partners/p.ts", Confirmed)];
+    let syntax_error = DependencyGap {
+        path: "src/a.ts".into(),
+        reason: "syntax error".into(),
+    };
+    let head = graph("head", &files, &head_edges, vec![syntax_error]);
+    let diff = diff_dependency_graphs(&base, &head, &config("[]"), &[], &[]).unwrap();
+    assert_eq!(
+        diff.removed_edges,
+        [edge("src/a.ts", "partners/p.ts", Confirmed)]
+    );
+    assert!(diff.resolved_crossings.is_empty());
+
+    let base = graph(
+        "base",
+        &files,
+        &[("src/b.ts", "partners/p.ts", Confirmed)],
+        Vec::new(),
+    );
+    let repo_gap = DependencyGap {
+        path: ".".into(),
+        reason: "analysis limit reached".into(),
+    };
+    let head = graph("head", &files, &[], vec![repo_gap]);
+    let diff = diff_dependency_graphs(&base, &head, &config("[]"), &[], &[]).unwrap();
+    assert!(diff.resolved_crossings.is_empty());
+}
+
+#[test]
+fn witness_paths_stay_bounded_on_deep_import_chains() {
+    use DependencyEdgePrecision::Confirmed;
+    use DependencyNodeCoverage::Analyzed;
+    let paths = (0..500)
+        .map(|index| format!("src/f{index:03}.ts"))
+        .collect::<Vec<_>>();
+    let files = paths
+        .iter()
+        .map(|path| (path.as_str(), Analyzed))
+        .collect::<Vec<_>>();
+    let edges = paths
+        .windows(2)
+        .map(|pair| (pair[0].as_str(), pair[1].as_str(), Confirmed))
+        .collect::<Vec<_>>();
+    let graph = graph("head", &files, &edges, Vec::new());
+    let roots = [root("src/f000.ts", DependencyRootKind::FrameworkRoute)];
+    let reachability = graph.compute_reachability(&roots, ReachabilityProfile::All);
+    assert_eq!(reachability.reachable_count, 500);
+    for entry in &reachability.entries {
+        assert!(
+            entry.witness_path.len() <= MAX_WITNESS_NODES,
+            "{}",
+            entry.path
+        );
+        assert_eq!(entry.witness_path.first().unwrap(), "src/f000.ts");
+        assert_eq!(entry.witness_path.last().unwrap(), &entry.path);
+    }
+    assert_eq!(
+        reachability.entry("src/f005.ts").unwrap().witness_path,
+        [
+            "src/f000.ts",
+            "src/f001.ts",
+            "src/f002.ts",
+            "src/f003.ts",
+            "src/f004.ts",
+            "src/f005.ts"
+        ]
+    );
+    assert_eq!(
+        reachability.entry("src/f499.ts").unwrap().witness_path,
+        [
+            "src/f000.ts",
+            "src/f495.ts",
+            "src/f496.ts",
+            "src/f497.ts",
+            "src/f498.ts",
+            "src/f499.ts"
+        ]
+    );
+}
+
+#[test]
 fn what_if_moves_files_between_views_and_reports_the_exact_crossing_changes() {
     use DependencyEdgePrecision::Confirmed;
     use DependencyNodeCoverage::Analyzed;

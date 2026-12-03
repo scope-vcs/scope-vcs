@@ -229,3 +229,34 @@ fn dogfood_discovers_this_repositorys_web_routes_scripts_and_tests() {
     );
     assert!(!roots.iter().any(|root| root.path.contains("node_modules")));
 }
+
+#[test]
+fn snapshot_analysis_reports_content_discovered_roots_without_repo_config() {
+    let snapshot = tempfile::tempdir().unwrap();
+    let root = snapshot.path();
+    write(root, "package.json", r#"{"main": "./src/custom-entry.ts"}"#);
+    write(root, "src/custom-entry.ts", "import './util';\n");
+    write(root, "src/util.ts", "export {};\n");
+    write(
+        root,
+        ".github/workflows/ci.yml",
+        "jobs:\n  check:\n    steps:\n      - run: node tools/check.mjs\n",
+    );
+    write(root, "tools/check.mjs", "");
+    let output = crate::analyze_snapshot(root);
+    assert_eq!(
+        found(&output.discovered_roots),
+        [
+            (
+                "src/custom-entry.ts",
+                DependencyRootKind::PackageEntry,
+                "package.json#main"
+            ),
+            (
+                "tools/check.mjs",
+                DependencyRootKind::Workflow,
+                ".github/workflows/ci.yml"
+            ),
+        ]
+    );
+}

@@ -160,6 +160,9 @@ async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_file
         ("src/Util.Mjs", "import '../CONFIG.JSON';\n", true),
         ("CONFIG.JSON", r#"{"upper":true}"#, true),
         ("Settings.JsonC", r#"{"mixed":true}"#, true),
+        (".github/workflows/ci.yml", "jobs: {}\n", true),
+        (".github/workflows/nested/skip.yml", "jobs: {}\n", false),
+        (".github/ci.yml", "jobs: {}\n", false),
         ("assets/LOGO.PNG", "not really a png", false),
         (
             "internal/private.rs",

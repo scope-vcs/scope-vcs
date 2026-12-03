@@ -1,7 +1,8 @@
 use crate::snapshot::{self, Inventory};
 use scope_domain::{
     dependency_graph::{
-        DependencyRoot, DependencyRootKind, configured_roots, convention_roots, sorted_roots,
+        DependencyRoot, DependencyRootKind, configured_roots, convention_roots,
+        is_workflow_root_file, sorted_roots,
     },
     repo_config::RepoConfig,
 };
@@ -10,7 +11,6 @@ use std::{fs, path::Path};
 
 const MAX_ROOT_SOURCE_BYTES: u64 = 1024 * 1024;
 const PACKAGE_MANIFEST: &str = "package.json";
-const WORKFLOW_DIRECTORY: &str = ".github/workflows/";
 const PACKAGE_ENTRY_FIELDS: &[&str] = &["main", "module", "browser"];
 const SCRIPT_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "ts", "tsx"];
 const RESOLVE_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
@@ -27,6 +27,13 @@ pub fn discover_js_ts_roots(
     let Ok(inventory) = snapshot::inventory(snapshot_root, manifest) else {
         return Vec::new();
     };
+    inventory_roots(&inventory, config)
+}
+
+pub(crate) fn inventory_roots(
+    inventory: &Inventory,
+    config: Option<&RepoConfig>,
+) -> Vec<DependencyRoot> {
     let mut paths = inventory.all_files.iter().cloned().collect::<Vec<_>>();
     paths.sort();
     let mut roots = convention_roots(&paths);
@@ -35,9 +42,9 @@ pub fn discover_js_ts_roots(
     }
     for path in &paths {
         if is_package_manifest(path) {
-            roots.extend(package_roots(&inventory, path));
-        } else if is_workflow(path) {
-            roots.extend(workflow_roots(&inventory, path));
+            roots.extend(package_roots(inventory, path));
+        } else if is_workflow_root_file(path) {
+            roots.extend(workflow_roots(inventory, path));
         }
     }
     sorted_roots(roots)
@@ -45,12 +52,6 @@ pub fn discover_js_ts_roots(
 
 fn is_package_manifest(path: &str) -> bool {
     path == PACKAGE_MANIFEST || path.ends_with("/package.json")
-}
-
-fn is_workflow(path: &str) -> bool {
-    path.strip_prefix(WORKFLOW_DIRECTORY).is_some_and(|name| {
-        !name.contains('/') && (name.ends_with(".yml") || name.ends_with(".yaml"))
-    })
 }
 
 fn read_text(inventory: &Inventory, path: &str) -> Option<String> {

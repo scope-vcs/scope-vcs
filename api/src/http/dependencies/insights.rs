@@ -16,6 +16,7 @@ use scope_domain::{
     dependency_analysis::DependencyAnalysisError,
     dependency_graph::{
         DependencyNodeKind, ReachabilityProfile, VisibilityMove, discover_roots_from_paths,
+        sorted_roots,
     },
 };
 use serde::Deserialize;
@@ -47,7 +48,13 @@ pub(crate) async fn get_repository_dependency_reachability(
                 .filter(|node| node.kind == DependencyNodeKind::File)
                 .map(|node| node.key.clone())
                 .collect::<Vec<_>>();
-            let roots = discover_roots_from_paths(&paths, &graph_state.repo_config);
+            let roots = sorted_roots(
+                graph
+                    .roots
+                    .iter()
+                    .cloned()
+                    .chain(discover_roots_from_paths(&paths, &graph_state.repo_config)),
+            );
             graph.compute_reachability(&roots, profile)
         });
     Ok(Json(RepositoryDependencyReachabilityResponse {

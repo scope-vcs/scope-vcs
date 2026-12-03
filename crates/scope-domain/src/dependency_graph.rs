@@ -23,9 +23,12 @@ pub use diff::{DependencyGraphDiff, MAX_DEPENDENCY_DIFF_EDGES, diff_dependency_g
 pub use query::{BlastRadius, BlastRadiusEntry, DependencyNeighbor, FileDependencyMap};
 pub use reachability::{
     DependencyRoot, DependencyRootKind, FileReachabilityEntry, FileReachabilityStatus,
-    ReachabilityProfile, RepositoryReachability, is_generated_or_vendored_path,
+    MAX_WITNESS_NODES, ReachabilityProfile, RepositoryReachability, is_generated_or_vendored_path,
 };
-pub use roots::{configured_roots, convention_roots, discover_roots_from_paths, sorted_roots};
+pub use roots::{
+    configured_roots, convention_roots, discover_roots_from_paths, is_workflow_root_file,
+    sorted_roots,
+};
 pub use what_if::{VisibilityMove, VisibilityWhatIfResult};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -121,6 +124,8 @@ pub struct DependencyGraph {
     pub reverse_kinds: Vec<DependencyEdgeKind>,
     pub reverse_precisions: Vec<DependencyEdgePrecision>,
     pub gaps: Vec<DependencyGap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<DependencyRoot>,
 }
 
 #[derive(Clone, Copy)]
@@ -216,6 +221,7 @@ impl DependencyGraph {
             reverse_kinds: reverse.kinds,
             reverse_precisions: reverse.precisions,
             gaps,
+            roots: Vec::new(),
         }
     }
 
@@ -254,13 +260,16 @@ impl DependencyGraph {
                 precision: DependencyEdgePrecision::Confirmed,
             })
             .collect();
-        Self::from_parts(
-            analysis.commit_oid.as_str(),
-            ExtractorVersions::js_ts_default(),
-            nodes,
-            edges,
-            analysis.gaps.clone(),
-        )
+        Self {
+            roots: analysis.discovered_roots.clone(),
+            ..Self::from_parts(
+                analysis.commit_oid.as_str(),
+                ExtractorVersions::js_ts_default(),
+                nodes,
+                edges,
+                analysis.gaps.clone(),
+            )
+        }
     }
 
     pub fn validate(&self) -> Result<(), DependencyGraphError> {

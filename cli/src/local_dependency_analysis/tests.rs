@@ -51,6 +51,7 @@ fn output() -> AnalyzerOutput {
             path: "src/index.ts".into(),
             reason: "dynamic import could not be resolved".into(),
         }],
+        discovered_roots: Vec::new(),
     }
 }
 

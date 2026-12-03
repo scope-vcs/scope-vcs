@@ -46,6 +46,18 @@ pub fn diff_dependency_graphs(
         .collect::<Vec<_>>();
     let base_crossings = base.crossing_findings(config)?;
     let head_crossings = head.crossing_findings(config)?;
+    let head_has_repo_gap = head.gaps.iter().any(|gap| gap.path == ".");
+    let head_gapped_paths = head
+        .gaps
+        .iter()
+        .map(|gap| gap.path.as_str())
+        .collect::<BTreeSet<_>>();
+    let resolved_crossings = findings_missing_from(&base_crossings, &head_crossings)
+        .into_iter()
+        .filter(|finding| {
+            !head_has_repo_gap && !head_gapped_paths.contains(finding.source_path.as_str())
+        })
+        .collect();
     let base_reachability = base.compute_reachability(base_roots, ReachabilityProfile::All);
     let head_reachability = head.compute_reachability(head_roots, ReachabilityProfile::All);
     let newly_unreferenced_files = head_reachability
@@ -67,7 +79,7 @@ pub fn diff_dependency_graphs(
         added_edges: capped(added),
         removed_edges: capped(removed),
         new_crossings: findings_missing_from(&head_crossings, &base_crossings),
-        resolved_crossings: findings_missing_from(&base_crossings, &head_crossings),
+        resolved_crossings,
         newly_unreferenced_files,
     })
 }

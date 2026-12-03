@@ -4,6 +4,7 @@ import type {
   RepositoryReachabilityProfile,
   RepositoryRequestDependencyDiffResponse,
   RepositoryViewClosureMatrixResponse,
+  RepositoryVisibilityWhatIfResponse,
   RepoSummaryResponse,
 } from '../../api/types.generated'
 import { repoResourceKey } from './repo-resource'
@@ -23,6 +24,9 @@ export const repositoryDependencyReachabilityResource =
 
 export const repositoryRequestDependenciesResource =
   createRepositoryDependencyResource<RepositoryRequestDependencyDiffResponse>({ maxEntries: 32 })
+
+export const repositoryDependencyWhatIfResource =
+  createRepositoryDependencyResource<RepositoryVisibilityWhatIfResponse>({ maxEntries: 16 })
 
 export function repositoryDependencyClosureIdentity(repo: RepoSummaryResponse, viewerId: string | null) {
   return repositoryDependencyIdentity(repo, viewerId)
@@ -53,4 +57,14 @@ export function repositoryRequestDependenciesIdentity(
 ) {
   const scope = repositoryDependencyIdentity(repo, viewerId)
   return scope === null ? null : repoResourceKey(scope, 'request', requestId)
+}
+
+export function repositoryDependencyWhatIfIdentity(
+  repo: RepoSummaryResponse,
+  viewerId: string | null,
+  path: string,
+  targetView: string,
+) {
+  const scope = repositoryDependencyIdentity(repo, viewerId)
+  return scope === null ? null : repoResourceKey(scope, 'what-if', path, targetView)
 }

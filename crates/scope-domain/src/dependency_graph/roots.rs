@@ -5,6 +5,7 @@ const ROUTE_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx"];
 const TEST_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
 const VITE_CONFIG_EXTENSIONS: &[&str] = &["ts", "js", "mjs"];
 const APP_ROUTER_FILES: &[&str] = &["page", "layout", "route", "loading", "error"];
+const WORKFLOW_DIRECTORY: &str = ".github/workflows/";
 
 struct PathParts<'a> {
     directories: Vec<&'a str>,
@@ -48,6 +49,12 @@ impl<'a> PathParts<'a> {
         let inner = self.stem.rsplit_once('.').map(|(_, marker)| marker);
         matches!(inner, Some("test" | "spec"))
     }
+}
+
+pub fn is_workflow_root_file(path: &str) -> bool {
+    path.strip_prefix(WORKFLOW_DIRECTORY).is_some_and(|name| {
+        !name.contains('/') && (name.ends_with(".yml") || name.ends_with(".yaml"))
+    })
 }
 
 pub fn convention_roots(paths: &[String]) -> Vec<DependencyRoot> {

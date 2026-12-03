@@ -4,7 +4,7 @@ use super::{
 };
 use scope_dependency_analyzer::{SnapshotManifest, SnapshotManifestEntry, write_snapshot_manifest};
 use scope_domain::{
-    content::SYMLINK_GIT_FILE_MODE, dependency_analysis::is_analyzer_input,
+    content::SYMLINK_GIT_FILE_MODE, dependency_analysis::is_snapshot_materialized_input,
     repository::git::EMPTY_GIT_OID,
 };
 use scope_git_process::ProcessCancellation;
@@ -44,7 +44,7 @@ pub(in crate::dependency_analysis) fn materialize_commit(
     };
     for file in files {
         check_cancellation(cancellation)?;
-        let materialized = is_analyzer_input(&file.path);
+        let materialized = is_snapshot_materialized_input(&file.path);
         if materialized {
             let path = snapshot.source.join(&file.path);
             let parent = path
@@ -127,6 +127,72 @@ fn parse_commit_tree(output: &[u8]) -> anyhow::Result<Vec<CommitTreeFile>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scope_dependency_analyzer::discover_js_ts_roots;
+    use scope_domain::dependency_graph::DependencyRootKind;
+    use std::process::Command;
+
+    fn run_git(worktree: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(worktree)
+            .args([
+                "-c",
+                "user.name=Scope",
+                "-c",
+                "user.email=scope@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn commit_snapshots_materialize_workflows_so_their_roots_are_discovered() {
+        let worktree = tempfile::tempdir().unwrap();
+        let files = [
+            (
+                ".github/workflows/ci.yml",
+                "jobs:\n  check:\n    steps:\n      - run: node tools/check.mjs\n",
+            ),
+            (".github/workflows/nested/skip.yml", "jobs: {}\n"),
+            ("tools/check.mjs", "import './lib.mjs';\n"),
+            ("tools/lib.mjs", "export {};\n"),
+        ];
+        for (path, contents) in files {
+            let path = worktree.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        run_git(worktree.path(), &["init", "-q"]);
+        run_git(worktree.path(), &["add", "-A"]);
+        run_git(worktree.path(), &["commit", "-qm", "init"]);
+        let commit = run_git(worktree.path(), &["rev-parse", "HEAD"]);
+        let scratch = tempfile::tempdir().unwrap();
+
+        let snapshot = materialize_commit(
+            scratch.path(),
+            &worktree.path().join(".git"),
+            &commit,
+            &ProcessCancellation::new(),
+        )
+        .unwrap();
+
+        assert!(snapshot.source.join(".github/workflows/ci.yml").is_file());
+        assert!(
+            !snapshot
+                .source
+                .join(".github/workflows/nested/skip.yml")
+                .exists()
+        );
+        let roots = discover_js_ts_roots(&snapshot.source, Some(&snapshot.manifest), None);
+        assert!(roots.iter().any(|root| root.path == "tools/check.mjs"
+            && root.kind == DependencyRootKind::Workflow
+            && root.source == ".github/workflows/ci.yml"));
+    }
 
     #[test]
     fn commit_tree_keeps_regular_blobs_and_skips_symlinks_and_submodules() {

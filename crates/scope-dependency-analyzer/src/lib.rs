@@ -126,6 +126,7 @@ fn analyze_inventory(inventory: &snapshot::Inventory) -> AnalyzerOutput {
                 analyzed_files: scan.analyzed_files,
                 unsupported_files: inventory.unsupported_files.clone(),
                 gaps,
+                discovered_roots: roots::inventory_roots(inventory, None),
                 ..incomplete_base()
             };
         }
@@ -162,6 +163,7 @@ fn analyze_inventory(inventory: &snapshot::Inventory) -> AnalyzerOutput {
         unsupported_files: inventory.unsupported_files.clone(),
         edges,
         gaps,
+        discovered_roots: roots::inventory_roots(inventory, None),
     }
 }
 
@@ -172,6 +174,7 @@ fn incomplete_base() -> AnalyzerOutput {
         unsupported_files: Vec::new(),
         edges: Vec::new(),
         gaps: Vec::new(),
+        discovered_roots: Vec::new(),
     }
 }
 
@@ -200,6 +203,7 @@ fn within_output_budget(mut output: AnalyzerOutput) -> AnalyzerOutput {
     retain_output_prefix(&mut output.analyzed_files, 0, &mut remaining);
     retain_output_prefix(&mut output.unsupported_files, 0, &mut remaining);
     retain_output_prefix(&mut output.gaps, 1, &mut remaining);
+    retain_output_prefix(&mut output.discovered_roots, 0, &mut remaining);
     retain_output_prefix(&mut output.edges, 0, &mut remaining);
     output
 }

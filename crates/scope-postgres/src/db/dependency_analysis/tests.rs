@@ -26,6 +26,7 @@ fn output() -> AnalyzerOutput {
             kind: DependencyEdgeKind::Import,
         }],
         gaps: Vec::new(),
+        discovered_roots: Vec::new(),
     }
 }
 

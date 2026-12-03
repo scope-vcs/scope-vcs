@@ -9,7 +9,7 @@ use scope_dependency_analyzer::{
 use scope_domain::{
     content::{SYMLINK_GIT_FILE_MODE, SourceBlob, is_supported_git_file_mode},
     content_ref::ContentRef,
-    dependency_analysis::is_analyzer_input,
+    dependency_analysis::is_snapshot_materialized_input,
     repository::{RepositoryIncarnation, git::GitPoolPack},
 };
 use scope_git_process::{ProcessCancellation, ProcessLimits, run_cancellable};
@@ -190,7 +190,7 @@ fn validate_git_restore(
     packs: &[GitPoolPack],
 ) -> anyhow::Result<bool> {
     let required = files.iter().any(|file| {
-        is_analyzer_input(file.path.as_str())
+        is_snapshot_materialized_input(file.path.as_str())
             && matches!(&file.blob.content_ref, ContentRef::GitBlob { .. })
     });
     if !required {
@@ -258,7 +258,7 @@ fn validate_entries<'a>(
                 "invalid dependency snapshot path: {path:?}"
             )));
         }
-        if is_analyzer_input(path) {
+        if is_snapshot_materialized_input(path) {
             if entry.size_bytes > MAX_FILE_BYTES as u64 {
                 return Err(deterministic_failure(format!(
                     "dependency source file exceeds {MAX_FILE_BYTES} bytes"
@@ -289,7 +289,7 @@ fn write_files(
     for file in files {
         check_cancellation(cancellation)?;
         let relative_path = file.path.as_str().trim_start_matches('/');
-        let materialized = is_analyzer_input(relative_path);
+        let materialized = is_snapshot_materialized_input(relative_path);
         manifest.files.push(SnapshotManifestEntry {
             path: relative_path.to_owned(),
             size_bytes: file.blob.size_bytes,

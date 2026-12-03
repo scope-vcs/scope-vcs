@@ -6,6 +6,11 @@ import type {
   RepoSummaryResponse,
 } from '../../api/types.generated'
 import { resetViewerState } from '../../lib/viewer-state'
+import { invalidateRepoResources } from './repo-resource'
+import {
+  repositoryDependencyWhatIfIdentity,
+  repositoryDependencyWhatIfResource,
+} from './repository-dependency-map-resources'
 import {
   createRepositoryDependencyResource,
   repositoryDependencyIdentity,
@@ -179,4 +184,27 @@ test('hides public access and isolates changes in viewer or maintainer access', 
   assert.equal(repositoryDependencyIdentity(repo('Owner'), null), null)
   assert.notEqual(owner, member)
   assert.notEqual(member, otherViewer)
+})
+
+test('keeps one what-if result per viewer and move and refreshes it when content or dependencies change', () => {
+  const scope = repositoryDependencyIdentity(repo('Owner'), 'viewer-1')
+  assert.ok(scope)
+  const move = repositoryDependencyWhatIfIdentity(repo('Owner'), 'viewer-1', 'src/a.ts', 'public')
+  assert.ok(move)
+  assert.equal(repositoryDependencyWhatIfIdentity(repo('Public'), 'viewer-1', 'src/a.ts', 'public'), null)
+  assert.equal(repositoryDependencyWhatIfIdentity(repo('Owner'), null, 'src/a.ts', 'public'), null)
+  for (const other of [
+    repositoryDependencyWhatIfIdentity(repo('Owner'), 'viewer-1', 'src/b.ts', 'public'),
+    repositoryDependencyWhatIfIdentity(repo('Owner'), 'viewer-1', 'src/a.ts', 'private'),
+    repositoryDependencyWhatIfIdentity(repo('Owner'), 'viewer-2', 'src/a.ts', 'public'),
+  ]) assert.notEqual(other, move)
+
+  for (const topic of ['content', 'dependencies'] as const) {
+    repositoryDependencyWhatIfResource.clear()
+    repositoryDependencyWhatIfResource.write(move, { error: null, status: 'Ready', what_if: null }, '4')
+    assert.equal(repositoryDependencyWhatIfResource.getSnapshot(move).stale, false)
+    invalidateRepoResources(scope, [{ topic }])
+    assert.equal(repositoryDependencyWhatIfResource.getSnapshot(move).stale, true, topic)
+  }
+  repositoryDependencyWhatIfResource.clear()
 })

@@ -55,6 +55,7 @@ pub(super) fn read(path: &Path, commit: &str) -> Option<StoredDependencyAnalysis
             unsupported_files: cached.unsupported_files,
             edges: cached.edges,
             gaps: cached.gaps,
+            discovered_roots: cached.discovered_roots,
         },
     )
     .ok()

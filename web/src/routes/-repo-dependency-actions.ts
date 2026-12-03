@@ -4,7 +4,7 @@ import {
   loadRepoDependencyFileForRequest,
   loadRepoDependencyReachabilityForRequest,
   loadRepoRequestDependenciesForRequest,
-  simulateRepoDependencyWhatIfForRequest,
+  loadRepoDependencyWhatIfForRequest,
 } from '@/api/repo-detail'
 import { parseRepoParams } from '@/api/repo-params'
 import {
@@ -32,9 +32,9 @@ export const loadRepositoryDependencyReachability = createServerFn({ method: 'GE
   .validator(parseRepoDependencyReachabilityInput)
   .handler(({ data }) => loadRepoDependencyReachabilityForRequest(data, getRequest().signal))
 
-export const simulateRepositoryDependencyWhatIf = createServerFn({ method: 'POST' })
+export const loadRepositoryDependencyWhatIf = createServerFn({ method: 'POST' })
   .validator(parseRepoDependencyWhatIfInput)
-  .handler(({ data }) => simulateRepoDependencyWhatIfForRequest(data, getRequest().signal))
+  .handler(({ data }) => loadRepoDependencyWhatIfForRequest(data, getRequest().signal))
 
 export const loadRepositoryRequestDependencies = createServerFn({ method: 'GET' })
   .validator(parseRepoRequestDependencyDiffInput)

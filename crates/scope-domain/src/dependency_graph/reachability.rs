@@ -13,6 +13,7 @@ const GENERATED_OR_VENDORED_SEGMENTS: &[&str] = &[
 ];
 const GENERATED_OR_VENDORED_SUFFIXES: &[&str] = &[".min.js", ".min.mjs", ".d.ts"];
 const GENERATED_OR_VENDORED_MARKERS: &[&str] = &[".generated.", ".gen."];
+pub const MAX_WITNESS_NODES: usize = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -159,7 +160,11 @@ impl DependencyGraph {
                     FileReachabilityEntry {
                         path: node.key.clone(),
                         status: FileReachabilityStatus::Reachable,
-                        witness_path: self.witness_path(&traversal.parent, index),
+                        witness_path: self.witness_path(
+                            &traversal.parent,
+                            index,
+                            &selected[root].path,
+                        ),
                         root: Some(selected[root].clone()),
                         reasons: Vec::new(),
                         excluded_generated_or_vendored: false,
@@ -238,10 +243,18 @@ impl DependencyGraph {
         traversal
     }
 
-    fn witness_path(&self, parent: &[Option<usize>], node: usize) -> Vec<String> {
+    fn witness_path(&self, parent: &[Option<usize>], node: usize, root: &str) -> Vec<String> {
         let mut path = vec![self.nodes[node].key.clone()];
         let mut current = node;
         while let Some(previous) = parent[current] {
+            if path.len() == MAX_WITNESS_NODES - 1 {
+                if parent[previous].is_some() {
+                    path.push(root.to_string());
+                } else {
+                    path.push(self.nodes[previous].key.clone());
+                }
+                break;
+            }
             path.push(self.nodes[previous].key.clone());
             current = previous;
         }

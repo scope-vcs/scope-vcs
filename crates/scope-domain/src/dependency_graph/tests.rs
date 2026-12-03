@@ -49,6 +49,7 @@ fn analysis(edges: &[(&str, &str, DependencyEdgeKind)]) -> StoredDependencyAnaly
                     reason: "parse error".into(),
                 },
             ],
+            discovered_roots: Vec::new(),
         },
     )
     .unwrap()

@@ -28,6 +28,7 @@ fn reachability_output() -> AnalyzerOutput {
             edge("src/a.test.ts", "src/test-helper.ts"),
         ],
         gaps: Vec::new(),
+        discovered_roots: Vec::new(),
     }
 }
 
@@ -160,6 +161,51 @@ async fn reachability_reports_each_profile_from_the_cached_graph() {
             .await
             .status(),
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn reachability_starts_from_package_entries_the_analyzer_discovered() {
+    let state = dependency_fixture("dependency-package-roots").await;
+    let edge = |source: &str, target: &str| DependencyEdge {
+        source_path: source.into(),
+        target_path: target.into(),
+        kind: DependencyEdgeKind::Import,
+    };
+    let output = AnalyzerOutput {
+        analyzed_files: vec![
+            "src/custom-entry.ts".into(),
+            "src/custom-dep.ts".into(),
+            "internal/c.ts".into(),
+        ],
+        edges: vec![
+            edge("src/custom-entry.ts", "src/custom-dep.ts"),
+            edge("src/custom-dep.ts", "internal/c.ts"),
+        ],
+        discovered_roots: vec![DependencyRoot::new(
+            "src/custom-entry.ts",
+            DependencyRootKind::PackageEntry,
+            "package.json#main",
+        )],
+        ..reachability_output()
+    };
+    complete_analysis(&state, output).await;
+
+    let production = read_dependency_json(&state, "/reachability?profile=production").await;
+    let production = &production["reachability"];
+    assert_eq!(
+        production["roots"],
+        serde_json::json!([
+            {"path": "src/custom-entry.ts", "kind": "PackageEntry", "source": "package.json#main"},
+        ])
+    );
+    assert_eq!(
+        statuses(production),
+        [
+            ("internal/c.ts".into(), "Reachable".into()),
+            ("src/custom-dep.ts".into(), "Reachable".into()),
+            ("src/custom-entry.ts".into(), "Reachable".into()),
+        ]
     );
 }
 

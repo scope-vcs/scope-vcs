@@ -1,15 +1,19 @@
 import type { RepoViews } from '@/api/repo-views'
-import type { RepoParams } from '@/api/types'
+import type { ReadableRepoSummary, RepoParams } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
-import { resourceErrorMessage } from '@/lib/use-cached-resource'
+import { useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
-import { simulateRepositoryDependencyWhatIf } from '@/routes/-repo-dependency-actions'
-import { type SubmitEvent, useEffect, useId, useRef, useState } from 'react'
+import { loadRepositoryDependencyWhatIf } from '@/routes/-repo-dependency-actions'
+import { type SubmitEvent, useCallback, useId, useState } from 'react'
 import { DependencyFindingList } from './repository-dependency-check-view'
 import { ClosureMatrixTable } from './repository-dependency-closure-matrix'
 import type { ClosureMatrix } from './repository-dependency-closure-model'
+import {
+  repositoryDependencyWhatIfIdentity,
+  repositoryDependencyWhatIfResource,
+} from './repository-dependency-map-resources'
 import {
   whatIfCandidatePaths,
   whatIfDraftMove,
@@ -28,66 +32,70 @@ const countTones: Record<WhatIfCount['tone'], string> = {
 
 const EMPTY_DRAFT: WhatIfDraft = { path: '', targetView: null }
 
+type SubmittedMove = { path: string; targetView: string }
+
 export function RepositoryDependencyWhatIf({
   matrix,
   onSelectFilePath,
   params,
+  repo,
+  viewerId,
   views,
 }: {
   matrix: ClosureMatrix
   onSelectFilePath: (path: string) => void
   params: RepoParams
+  repo: ReadableRepoSummary
+  viewerId: string | null
   views: Pick<RepoViews, 'definitions' | 'name'>
 }) {
   const [draft, setDraft] = useState<WhatIfDraft>(EMPTY_DRAFT)
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [result, setResult] = useState<WhatIfPresentation | null>(null)
-  const inflight = useRef<AbortController | null>(null)
+  const [submitted, setSubmitted] = useState<SubmittedMove | null>(null)
   const pathsId = useId()
   const candidates = whatIfCandidatePaths(matrix)
   const move = whatIfDraftMove(draft)
+  const { owner, repo: repoName } = params
+  const identity = submitted
+    ? repositoryDependencyWhatIfIdentity(repo, viewerId, submitted.path, submitted.targetView)
+    : null
+  const load = useCallback((signal: AbortSignal) => {
+    if (submitted === null) throw new Error('No visibility change was submitted.')
+    return loadRepositoryDependencyWhatIf({
+      data: {
+        moves: [{ path: submitted.path, target_view: submitted.targetView }],
+        owner,
+        repo: repoName,
+      },
+      signal,
+    })
+  }, [owner, repoName, submitted])
+  const resource = useCachedResource({
+    fallbackError: 'Simulation failed.',
+    identity,
+    load,
+    resource: repositoryDependencyWhatIfResource,
+    version: String(repo.content_version),
+  })
+  const pending = resource.status === 'loading'
+  const result: WhatIfPresentation | null = resource.value ? whatIfPresentation(resource.value) : null
+  const error = resource.status === 'failed' ? resource.error : null
 
-  useEffect(() => () => inflight.current?.abort(), [])
-
-  async function simulate(event: SubmitEvent<HTMLFormElement>) {
+  function simulate(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!move) return
-    inflight.current?.abort()
-    const controller = new AbortController()
-    inflight.current = controller
-    setPending(true)
-    setError(null)
-    try {
-      const response = await simulateRepositoryDependencyWhatIf({
-        data: { moves: [move], owner: params.owner, repo: params.repo },
-        signal: controller.signal,
-      })
-      if (!controller.signal.aborted) setResult(whatIfPresentation(response))
-    } catch (failure) {
-      if (!controller.signal.aborted) setError(resourceErrorMessage(failure, 'Simulation failed.'))
-    } finally {
-      if (inflight.current === controller) {
-        inflight.current = null
-        setPending(false)
-      }
-    }
+    setSubmitted({ path: move.path, targetView: move.target_view })
   }
 
   function reset() {
-    inflight.current?.abort()
-    inflight.current = null
-    setPending(false)
     setDraft(EMPTY_DRAFT)
-    setError(null)
-    setResult(null)
+    setSubmitted(null)
   }
 
   return (
     <section aria-label="Simulate a visibility change" className="mt-5 max-w-4xl border-t border-border pt-4 text-xs">
       <p className="text-sm font-medium text-foreground">Simulate a visibility change</p>
       <p className="mt-1 text-muted-foreground">Preview how imports between views change if a file moves to another view. Nothing is saved.</p>
-      <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(event) => void simulate(event)}>
+      <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={simulate}>
         <label className="flex min-w-48 flex-1 flex-col gap-1">
           <span className="text-muted-foreground">File</span>
           <Input
@@ -117,7 +125,7 @@ export function RepositoryDependencyWhatIf({
         <Button disabled={!move || pending} size="sm" type="submit">
           {pending ? 'Simulating…' : 'Simulate'}
         </Button>
-        {(result !== null || error !== null || pending) && (
+        {submitted !== null && (
           <Button onClick={reset} size="sm" type="button" variant="ghost">Reset simulation</Button>
         )}
       </form>

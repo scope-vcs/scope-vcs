@@ -143,7 +143,7 @@ export async function loadRepoDependencyReachabilityForRequest(
   )
 }
 
-export async function simulateRepoDependencyWhatIfForRequest(
+export async function loadRepoDependencyWhatIfForRequest(
   data: RepoParams & RepositoryVisibilityWhatIfRequest,
   signal?: AbortSignal,
 ): Promise<RepositoryVisibilityWhatIfResponse> {

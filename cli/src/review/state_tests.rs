@@ -452,6 +452,7 @@ fn dependency_analysis(
             unsupported_files: unsupported_files.into_iter().map(str::to_string).collect(),
             edges,
             gaps,
+            discovered_roots: Vec::new(),
         },
     )
     .unwrap()
