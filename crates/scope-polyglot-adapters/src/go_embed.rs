@@ -1,4 +1,5 @@
 use crate::{
+    go_source::go_line_start_comments,
     paths::parent_directory,
     types::{
         AdapterEdgeKind, AdapterEdgePrecision, AdapterLanguage, AdapterNodeKind, AdapterResult,
@@ -55,12 +56,12 @@ pub(crate) fn link_go_embeds(
 }
 
 fn embed_patterns(content: &str) -> Vec<Result<String, &str>> {
-    content
-        .lines()
-        .filter_map(|line| {
-            let arguments = line.trim_start().strip_prefix("//go:embed")?;
+    go_line_start_comments(content)
+        .into_iter()
+        .filter_map(|comment| {
+            let arguments = comment.strip_prefix("//go:embed")?;
             (arguments.is_empty() || arguments.starts_with([' ', '\t']))
-                .then(|| directive_arguments(arguments).ok_or(line.trim()))
+                .then(|| directive_arguments(arguments).ok_or(comment))
         })
         .flat_map(|parsed| match parsed {
             Ok(patterns) => patterns.into_iter().map(Ok).collect::<Vec<_>>(),
@@ -192,23 +193,36 @@ fn class_character(characters: &mut impl Iterator<Item = char>) -> Option<char> 
 }
 
 fn glob_matches(tokens: &[GlobToken], name: &[char]) -> bool {
-    let Some((token, rest)) = tokens.split_first() else {
-        return name.is_empty();
-    };
-    match token {
-        GlobToken::AnySequence => (0..=name.len()).any(|skip| glob_matches(rest, &name[skip..])),
-        GlobToken::AnyCharacter => name
-            .split_first()
-            .is_some_and(|(_, tail)| glob_matches(rest, tail)),
-        GlobToken::Literal(literal) => name
-            .split_first()
-            .is_some_and(|(first, tail)| first == literal && glob_matches(rest, tail)),
-        GlobToken::Class { negated, ranges } => name.split_first().is_some_and(|(first, tail)| {
-            ranges
-                .iter()
-                .any(|(low, high)| (low..=high).contains(&first))
-                != *negated
-                && glob_matches(rest, tail)
-        }),
+    let mut matched = vec![false; name.len() + 1];
+    matched[0] = true;
+    for token in tokens {
+        let mut next = vec![false; name.len() + 1];
+        for position in 0..=name.len() {
+            next[position] = match token {
+                GlobToken::AnySequence => matched[position] || (position > 0 && next[position - 1]),
+                GlobToken::Literal(_) | GlobToken::AnyCharacter | GlobToken::Class { .. } => {
+                    position > 0
+                        && matched[position - 1]
+                        && token.matches_character(name[position - 1])
+                }
+            };
+        }
+        matched = next;
+    }
+    matched[name.len()]
+}
+
+impl GlobToken {
+    fn matches_character(&self, character: char) -> bool {
+        match self {
+            GlobToken::AnySequence | GlobToken::AnyCharacter => true,
+            GlobToken::Literal(literal) => *literal == character,
+            GlobToken::Class { negated, ranges } => {
+                ranges
+                    .iter()
+                    .any(|(low, high)| (low..=high).contains(&&character))
+                    != *negated
+            }
+        }
     }
 }

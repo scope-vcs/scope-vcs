@@ -125,6 +125,51 @@ pub(crate) fn go_imports(source: &str) -> Vec<&str> {
     imports
 }
 
+pub(crate) fn go_line_start_comments(source: &str) -> Vec<&str> {
+    let bytes = source.as_bytes();
+    let mut comments = Vec::new();
+    let mut index = 0;
+    let mut line_start = true;
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                let end = find_from(bytes, index, b"\n").unwrap_or(bytes.len());
+                if line_start {
+                    comments.push(source[index..end].trim_end());
+                }
+                index = end;
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index = find_from(bytes, index + 2, b"*/").map_or(bytes.len(), |end| end + 2);
+                line_start = false;
+            }
+            b'"' | b'\'' => {
+                let end = quoted_end(bytes, index + 1, byte);
+                index = if bytes.get(end) == Some(&byte) {
+                    end + 1
+                } else {
+                    end
+                };
+                line_start = false;
+            }
+            b'`' => {
+                index = find_from(bytes, index + 1, b"`").map_or(bytes.len(), |end| end + 1);
+                line_start = false;
+            }
+            b'\n' => {
+                line_start = true;
+                index += 1;
+            }
+            b' ' | b'\t' | b'\r' => index += 1,
+            _ => {
+                line_start = false;
+                index += 1;
+            }
+        }
+    }
+    comments
+}
+
 pub(crate) fn go_build_ignored(source: &str) -> bool {
     let mut go_build = None;
     let mut plus_build_ignored = false;

@@ -206,3 +206,67 @@ fn go_embed_directives_include_matching_tracked_files() {
         ])
     );
 }
+
+#[test]
+fn go_embed_directive_text_inside_strings_and_block_comments_is_not_a_directive() {
+    let (files, tracked) = snapshot(&[
+        (
+            "main.go",
+            concat!(
+                "package main\n\n",
+                "import _ \"embed\"\n\n",
+                "const page = `\n//go:embed assets/secret.html\n`\n\n",
+                "/*\n//go:embed assets/secret.html\n*/\n\n",
+                "var quoted = \"//go:embed assets/secret.html\"\n\n",
+                "var trailing = 1 //go:embed assets/secret.html\n\n",
+                "//go:embed assets/real.html\n",
+                "var real string\n",
+            ),
+        ),
+        ("assets/real.html", ""),
+        ("assets/secret.html", ""),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert_eq!(
+        result
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == AdapterEdgeKind::Include)
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([include("main.go", "assets/real.html")])
+    );
+    assert_eq!(result.gaps, BTreeSet::new());
+}
+
+#[test]
+fn go_embed_glob_matching_stays_linear_for_backtracking_heavy_patterns() {
+    let pattern = format!("{}b", "*a".repeat(30));
+    let matching = format!("{}b", "a".repeat(63));
+    let nonmatching = "a".repeat(64);
+    let (files, tracked) = snapshot(&[
+        (
+            "main.go",
+            &format!(
+                "package main\n\nimport _ \"embed\"\n\n//go:embed {pattern}\nvar data string\n"
+            ),
+        ),
+        (&matching, ""),
+        (&nonmatching, ""),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert_eq!(
+        result
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == AdapterEdgeKind::Include)
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([include("main.go", &matching)])
+    );
+    assert_eq!(result.gaps, BTreeSet::new());
+}
