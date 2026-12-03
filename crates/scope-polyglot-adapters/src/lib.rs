@@ -58,6 +58,8 @@ mod python_loader_binding_tests;
 #[cfg(test)]
 mod python_loader_flow_tests;
 #[cfg(test)]
+mod python_loader_scope_write_tests;
+#[cfg(test)]
 mod python_root_tests;
 #[cfg(test)]
 mod tests;

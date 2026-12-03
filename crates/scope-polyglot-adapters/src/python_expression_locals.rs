@@ -6,10 +6,17 @@ struct Scope<'a> {
     names: Vec<(&'a str, Vec<Range<usize>>)>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lookup {
+    pub(crate) deferred: bool,
+    pub(crate) skips_classes: bool,
+}
+
 pub(crate) struct ExpressionLocals<'a> {
     scopes: Vec<Scope<'a>>,
     parameters: Vec<usize>,
     deferred: Vec<Range<usize>>,
+    nested: Vec<Range<usize>>,
 }
 
 impl<'a> ExpressionLocals<'a> {
@@ -17,19 +24,23 @@ impl<'a> ExpressionLocals<'a> {
         let mut scopes = Vec::new();
         let mut parameters = Vec::new();
         let mut deferred = Vec::new();
+        let mut nested = Vec::new();
         for (index, token) in tokens.iter().enumerate() {
             if *token == Token::Name("lambda") {
                 if let Some((body, declared)) = lambda_signature(tokens, index) {
                     parameters.extend(declared.iter().map(|(parameter, _)| *parameter));
                     deferred.push(body.clone());
+                    nested.push(body.clone());
                     scopes.push(lambda(tokens, body, declared));
                 }
             } else if let Token::Open(bracket) = token
                 && let Some(found) = comprehension(tokens, index)
             {
+                let bodies = found.iter().map(|scope| scope.range.clone());
                 if *bracket == b'(' {
-                    deferred.extend(found.iter().map(|scope| scope.range.clone()));
+                    deferred.extend(bodies.clone());
                 }
+                nested.extend(bodies);
                 scopes.extend(found);
             }
         }
@@ -37,11 +48,19 @@ impl<'a> ExpressionLocals<'a> {
             scopes,
             parameters,
             deferred,
+            nested,
         }
     }
 
     pub(crate) fn deferred(&self, index: usize) -> bool {
         self.deferred.iter().any(|body| body.contains(&index))
+    }
+
+    pub(crate) fn lookup(&self, index: usize) -> Lookup {
+        Lookup {
+            deferred: self.deferred(index),
+            skips_classes: self.nested.iter().any(|body| body.contains(&index)),
+        }
     }
 
     pub(crate) fn declares(&self, index: usize) -> bool {

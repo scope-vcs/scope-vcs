@@ -143,6 +143,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         }
         let frames = self.frames.clone();
         let deferred = self.deferred.clone();
+        let links = self.links.clone();
         let emitted = self.requests.len();
         let mut entry = bindings(&frames);
         for pass in 1..=LOOP_PASSES {
@@ -155,6 +156,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             let exit = bindings(&self.frames);
             self.frames = frames.clone();
             self.deferred = deferred.clone();
+            self.links = links.clone();
             self.requests.truncate(emitted);
             if exit == entry {
                 break;
@@ -174,8 +176,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             .flat_map(|(_, line)| line.iter())
             .filter_map(|token| token.name())
             .any(|name| {
-                matches!(name, "import" | "from")
-                    || self.resolve(name).0.is_some_and(Value::may_load)
+                matches!(name, "import" | "from") || self.resolve(name).is_some_and(Value::may_load)
             })
     }
 

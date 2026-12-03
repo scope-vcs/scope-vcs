@@ -5,7 +5,7 @@ use crate::{
     python_lexer::Token,
     python_loader_calls::callee_before,
     python_loader_flow::{Bindings, Declarations, Line, logical_lines, scope_declarations},
-    python_loader_scopes::{Frame, Kind},
+    python_loader_scopes::{Frame, Kind, Link},
     python_loader_sources::{DeferredCall, Source, join},
     python_loader_values::{Callee, Loader, Value, merge},
     python_patterns::CasePattern,
@@ -22,6 +22,7 @@ type Binding<'a> = (Target<'a>, Value<'a>, Vec<Source<'a>>);
 pub(crate) struct Tracker<'t, 'a> {
     pub(crate) frames: Vec<Frame<'a>>,
     pub(crate) deferred: Vec<DeferredCall<'t, 'a>>,
+    pub(crate) links: Vec<Link<'a>>,
     pub(crate) requests: Vec<Result<ImportRequest, String>>,
     pub(crate) lines: Vec<Line<'t, 'a>>,
     pub(crate) declarations: Declarations<'a>,
@@ -40,6 +41,7 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
             ..Frame::new(0, Kind::Module, Kind::Module)
         }],
         deferred: Vec::new(),
+        links: Vec::new(),
         requests: Vec::new(),
         declarations: scope_declarations(&lines),
         lines,
@@ -83,7 +85,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         let [owner, member] = dotted_path(target)?[..] else {
             return None;
         };
-        let (loaders, certain) = match self.resolve(owner).0? {
+        let (loaders, certain) = match self.resolve(owner)? {
             Value::Module(module) => (Loader::of(module, member).into_iter().collect(), true),
             Value::Uncertain => (Loader::named(member), false),
             Value::Function(_) | Value::Builtin | Value::Unrelated => return None,
@@ -122,7 +124,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
         }
         let (settled, pending) = std::mem::take(&mut self.deferred)
             .into_iter()
-            .partition::<Vec<_>, _>(|call| call.scope == scope);
+            .partition::<Vec<_>, _>(|call| call.scope() == scope);
+        self.links
+            .retain(|link| link.scope < scope && link.source.scope() < scope);
         self.deferred = pending;
         for call in settled {
             let last = call.called(frame.bindings.get(call.binding()).copied(), |loader| {
@@ -382,11 +386,11 @@ impl<'t, 'a> Tracker<'t, 'a> {
 
     fn evaluate(&self, value: &[Token<'a>]) -> Value<'a> {
         match unparenthesized(value) {
-            [Token::Name(name)] => match self.resolve(name).0 {
+            [Token::Name(name)] => match self.resolve(name) {
                 Some(Value::Builtin) => self.state(Loader::BuiltinImport),
                 found => found.unwrap_or(Value::Unrelated),
             },
-            [Token::Name(owner), Token::Dot, Token::Name(member)] => match self.resolve(owner).0 {
+            [Token::Name(owner), Token::Dot, Token::Name(member)] => match self.resolve(owner) {
                 Some(Value::Module(module)) => {
                     Loader::of(module, member).map_or(Value::Unrelated, |loader| self.state(loader))
                 }
@@ -410,7 +414,10 @@ impl<'t, 'a> Tracker<'t, 'a> {
             {
                 return false;
             }
-            match (self.resolve(name).0, &value[index + 1..]) {
+            match (
+                self.resolve_from(name, locals.lookup(index)),
+                &value[index + 1..],
+            ) {
                 (Some(Value::Module(_)), [Token::Dot, Token::Name(member), ..]) => {
                     Loader::is_member(member)
                 }
@@ -481,7 +488,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             .filter(|name| !name.contains('.'))
             .collect::<Vec<_>>();
         for name in names {
-            if self.resolve(name).0.is_some_and(Value::may_load) {
+            if self.resolve(name).is_some_and(Value::may_load) {
                 self.bind(name, Value::Uncertain);
             }
         }
@@ -496,7 +503,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             })
             .collect::<Vec<_>>();
         for (name, value, sources) in targets {
-            let conditional = merge(self.resolve(name).0, Some(value)).unwrap_or(value);
+            let conditional = merge(self.resolve(name), Some(value)).unwrap_or(value);
             let sources = join(self.local_sources(name), sources);
             self.bind_sourced(name, conditional, sources);
         }
@@ -519,10 +526,10 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 }
                 continue;
             }
-            let crossed = locals.deferred(index);
-            let (receiver, _) = self.resolve_from(callee.binding(), crossed);
+            let lookup = locals.lookup(index);
+            let receiver = self.resolve_from(callee.binding(), lookup);
             let value = callee.called(receiver, |loader| self.state(loader));
-            let sources = self.reference_sources(Callee::Name(callee.binding()), crossed, false);
+            let sources = self.reference_sources(Callee::Name(callee.binding()), lookup, false);
             if sources.is_empty() {
                 self.emit(callee, value, call);
             }

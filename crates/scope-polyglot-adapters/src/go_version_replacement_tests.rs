@@ -130,3 +130,74 @@ fn go_exclude_blocks_of_unrequired_versions_keep_replacements_certain() {
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }
+
+#[test]
+fn go_version_replacements_above_open_requirements_are_uncertain() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/middle v1.0.0\n)\n\nreplace example.com/dep v1.1.0 => ./fork\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("fork/go.mod", "module example.com/dep\n"),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert!(go_imports_of(&result).is_empty());
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            entry,
+            "version-constrained Go replace directive for example.com/dep v1.1.0 applies only if that version is selected; requirements outside the repository may raise the selected version to it"
+        )])
+    );
+}
+
+#[test]
+fn go_version_replacements_above_closed_requirements_are_unused() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep v1.0.0 => ./current\n\nreplace example.com/dep v1.1.0 => ./fork\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("current/go.mod", "module example.com/dep\n"),
+        ("current/dep.go", "package dep\n"),
+        ("fork/go.mod", "module example.com/dep\n"),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, package("go:current"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_version_replacements_below_open_requirements_stay_external() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nrequire (\n\texample.com/dep v1.2.0\n\texample.com/middle v1.0.0\n)\n\nreplace example.com/dep v1.1.0 => ./fork\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("fork/go.mod", "module example.com/dep\n"),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, external("example.com/dep"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}

@@ -1,9 +1,17 @@
 use crate::{
-    python_loader_sources::Source,
+    python_expression_locals::Lookup,
+    python_loader_sources::{Source, join},
     python_loader_values::{Value, merge},
     python_loaders::Tracker,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Link<'a> {
+    pub(crate) scope: usize,
+    name: &'a str,
+    pub(crate) source: Source<'a>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -56,6 +64,7 @@ impl<'a> Tracker<'_, 'a> {
         sources: Vec<Source<'a>>,
     ) {
         if let Some(index) = self.declared_owner(name) {
+            let scope = self.scope_of(index);
             let frame = &mut self.frames[index];
             let previous = frame
                 .bindings
@@ -64,7 +73,21 @@ impl<'a> Tracker<'_, 'a> {
                 .unwrap_or(Value::Unrelated);
             let merged = merge(Some(previous), Some(value)).unwrap_or(value);
             frame.bindings.insert(name, merged);
-            let scope = self.scope_of(index);
+            let inherited = frame.sources.remove(name).unwrap_or_default();
+            let joined = join(inherited, sources.iter().copied());
+            if !joined.is_empty() {
+                frame.sources.insert(name, joined);
+            }
+            for source in sources {
+                let link = Link {
+                    scope,
+                    name,
+                    source,
+                };
+                if !self.links.contains(&link) {
+                    self.links.push(link);
+                }
+            }
             self.frames[scope].escaped.push((name, value));
             return self.observe_name(scope, name, merged);
         }
@@ -78,6 +101,43 @@ impl<'a> Tracker<'_, 'a> {
             let scope = self.scope_of(self.frames.len() - 1);
             self.observe_name(scope, name, value);
         }
+    }
+
+    pub(crate) fn follow_links(&mut self, followed: impl Fn(Source<'a>) -> bool) {
+        let updates = self
+            .links
+            .iter()
+            .filter(|link| followed(link.source))
+            .filter_map(|link| {
+                let receiver = self.scoped(link.source.scope(), link.source.binding());
+                let value = link.source.value(receiver, |loader| self.state(loader))?;
+                Some((link.scope, link.name, value))
+            })
+            .collect::<Vec<_>>();
+        for (scope, name, value) in updates {
+            let region = self.region(scope);
+            let Some(frame) = self.frames[region]
+                .iter_mut()
+                .rev()
+                .find(|frame| frame.bindings.contains_key(name))
+            else {
+                continue;
+            };
+            let previous = frame.bindings[name];
+            let merged = merge(Some(previous), Some(value)).unwrap_or(value);
+            if merged != previous {
+                frame.bindings.insert(name, merged);
+                self.observe_name(scope, name, merged);
+            }
+        }
+    }
+
+    pub(crate) fn region(&self, scope: usize) -> Range<usize> {
+        let end = self.frames[scope + 1..]
+            .iter()
+            .position(|frame| frame.kind != Kind::Branch)
+            .map_or(self.frames.len(), |offset| scope + 1 + offset);
+        scope..end
     }
 
     pub(crate) fn scope_of(&self, index: usize) -> usize {
@@ -132,30 +192,29 @@ impl<'a> Tracker<'_, 'a> {
         None
     }
 
-    pub(crate) fn resolve(&self, name: &str) -> (Option<Value<'a>>, Option<usize>) {
-        self.resolve_from(name, false)
+    pub(crate) fn resolve(&self, name: &str) -> Option<Value<'a>> {
+        self.resolve_from(name, Lookup::default())
     }
 
-    pub(crate) fn resolve_from(
-        &self,
-        name: &str,
-        crossed: bool,
-    ) -> (Option<Value<'a>>, Option<usize>) {
-        let (index, crossed) = self.find(name, crossed);
-        let scope = index.map_or(0, |index| self.scope_of(index));
-        let value = index.and_then(|index| self.frames[index].bindings.get(name).copied());
-        (value, crossed.then_some(scope))
+    pub(crate) fn resolve_from(&self, name: &str, lookup: Lookup) -> Option<Value<'a>> {
+        let (index, _) = self.find(name, lookup);
+        index.and_then(|index| self.frames[index].bindings.get(name).copied())
     }
 
-    pub(crate) fn find(&self, name: &str, mut crossed: bool) -> (Option<usize>, bool) {
+    pub(crate) fn find(&self, name: &str, lookup: Lookup) -> (Option<usize>, bool) {
+        let Lookup {
+            deferred: mut crossed,
+            skips_classes: mut skipping,
+        } = lookup;
         for (index, frame) in self.frames.iter().enumerate().rev() {
-            if crossed && frame.owner == Kind::Class {
+            if skipping && frame.owner == Kind::Class {
                 continue;
             }
             if frame.bindings.contains_key(name) {
                 return (Some(index), crossed);
             }
             crossed |= frame.kind == Kind::Function;
+            skipping |= frame.kind == Kind::Function;
             if frame.kind != Kind::Branch && frame.declared.get(name) == Some(&Kind::Module) {
                 let global = self.frames.iter().rposition(|frame| {
                     frame.owner == Kind::Module && frame.bindings.contains_key(name)

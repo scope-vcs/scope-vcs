@@ -157,6 +157,9 @@ impl<'m> GoReplacementGroup<'m> {
                 "requirements outside the repository may select a newer version",
             )),
             Ordering::Equal => Some(applies),
+            Ordering::Less if required.open => Some(unknown(
+                "requirements outside the repository may raise the selected version to it",
+            )),
             Ordering::Less | Ordering::Greater => None,
         }
     }

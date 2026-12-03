@@ -1,0 +1,77 @@
+use crate::python_loader_binding_tests::{
+    assert_loads_plugin, assert_rebound_gap, assert_unrelated,
+};
+
+#[test]
+fn python_aliases_written_through_global_or_nonlocal_declarations_follow_their_sources() {
+    assert_rebound_gap(&[
+        (
+            "load = print\nalias = print\ndef initialize():\n    global alias\n    alias = load\nload = __import__\ninitialize()\nalias('plugin')\n",
+            "alias",
+        ),
+        (
+            "def outer():\n    load = print\n    alias = print\n    def initialize():\n        nonlocal alias\n        alias = load\n    load = __import__\n    initialize()\n    alias('plugin')\nouter()\n",
+            "alias",
+        ),
+        (
+            "load = __import__\nalias = print\ndef initialize():\n    global alias\n    alias = load\nload = print\ninitialize()\nalias('plugin')\n",
+            "alias",
+        ),
+        (
+            "load = print\nalias = print\ndef initialize():\n    global alias\n    alias = load\ninitialize()\nalias('plugin')\nload = __import__\n",
+            "alias",
+        ),
+        (
+            "load = print\nalias = print\ndef initialize():\n    global alias\n    alias = other = load\nload = __import__\ninitialize()\nalias('plugin')\n",
+            "alias",
+        ),
+        (
+            "load = print\nalias = print\ndef initialize():\n    global alias\n    alias, other = load, 1\nload = __import__\ninitialize()\nalias('plugin')\n",
+            "alias",
+        ),
+        (
+            "load = print\nalias = print\ndef initialize():\n    global alias\n    if (alias := load):\n        pass\nload = __import__\ninitialize()\nalias('plugin')\n",
+            "alias",
+        ),
+        (
+            "il = object()\nalias = print\ndef initialize():\n    global alias\n    alias = il.import_module\nimport importlib as il\ninitialize()\nalias('plugin')\n",
+            "alias",
+        ),
+        (
+            "load = print\nalias = print\ndef initialize():\n    global alias\n    alias = load\ndef use():\n    alias('plugin')\nload = __import__\ninitialize()\nuse()\n",
+            "alias",
+        ),
+        (
+            "def use():\n    alias('plugin')\nload = print\nalias = print\ndef initialize():\n    global alias\n    alias = load\nload = __import__\ninitialize()\nuse()\n",
+            "alias",
+        ),
+    ]);
+    assert_unrelated(&[
+        "load = print\nalias = print\ndef initialize():\n    global alias\n    alias = load\ninitialize()\nalias('plugin')\n",
+        "def outer():\n    load = print\n    alias = print\n    def initialize():\n        nonlocal alias\n        alias = load\n    initialize()\n    alias('plugin')\nouter()\n",
+        "import importlib\nalias = print\ndef initialize():\n    global alias\n    alias = importlib.reload\ninitialize()\nalias('plugin')\n",
+    ]);
+}
+
+#[test]
+fn python_global_attribute_aliases_of_loaders_are_gaps() {
+    assert_rebound_gap(&[(
+        "import importlib\nalias = print\ndef initialize():\n    global alias\n    alias = importlib.import_module\ninitialize()\nalias('plugin')\n",
+        "alias",
+    )]);
+}
+
+#[test]
+fn python_eager_comprehension_bodies_in_class_bodies_skip_class_bindings() {
+    assert_loads_plugin(&[
+        "load = __import__\nclass C:\n    load = print\n    modules = [load('plugin') for _ in [1]]\n",
+        "load = __import__\nclass C:\n    load = print\n    modules = {load('plugin') for _ in [1]}\n",
+        "load = __import__\nclass C:\n    load = print\n    modules = {k: load('plugin') for k in [1]}\n",
+        "load = __import__\nclass C:\n    load = print\n    modules = [[load('plugin') for _ in [1]] for _ in [1]]\n",
+        "def outer():\n    load = __import__\n    class C:\n        load = print\n        modules = [load('plugin') for _ in [1]]\nouter()\n",
+    ]);
+    assert_unrelated(&[
+        "load = __import__\nclass C:\n    load = print\n    modules = [x for x in [load('plugin')]]\n",
+        "load = print\nclass C:\n    load = __import__\n    modules = [load('plugin') for _ in [1]]\n",
+    ]);
+}

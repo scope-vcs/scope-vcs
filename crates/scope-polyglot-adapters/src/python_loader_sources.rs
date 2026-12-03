@@ -1,5 +1,5 @@
 use crate::{
-    python_expression_locals::ExpressionLocals,
+    python_expression_locals::{ExpressionLocals, Lookup},
     python_lexer::Token,
     python_loader_scopes::Kind,
     python_loader_values::{Callee, Loader, Value, merge},
@@ -39,6 +39,27 @@ impl<'a> Source<'a> {
             ..self
         }
     }
+
+    pub(crate) fn scope(self) -> usize {
+        self.scope
+    }
+
+    pub(crate) fn binding(self) -> &'a str {
+        self.reference.binding()
+    }
+
+    pub(crate) fn value(
+        self,
+        receiver: Option<Value<'a>>,
+        state: impl Fn(Loader) -> Value<'a>,
+    ) -> Option<Value<'a>> {
+        let found = self.reference.called(receiver, state)?;
+        Some(match (self.opaque, found.may_load()) {
+            (false, _) => found,
+            (true, true) => Value::Uncertain,
+            (true, false) => Value::Unrelated,
+        })
+    }
 }
 
 pub(crate) fn join<'a>(
@@ -55,9 +76,7 @@ pub(crate) fn join<'a>(
 
 #[derive(Clone)]
 pub(crate) struct DeferredCall<'t, 'a> {
-    pub(crate) scope: usize,
-    source: Callee<'a>,
-    opaque: bool,
+    source: Source<'a>,
     pub(crate) reported: Callee<'a>,
     receiver: Option<Value<'a>>,
     pub(crate) value: Option<Value<'a>>,
@@ -65,6 +84,10 @@ pub(crate) struct DeferredCall<'t, 'a> {
 }
 
 impl<'a> DeferredCall<'_, 'a> {
+    pub(crate) fn scope(&self) -> usize {
+        self.source.scope
+    }
+
     pub(crate) fn binding(&self) -> &'a str {
         self.source.binding()
     }
@@ -74,12 +97,7 @@ impl<'a> DeferredCall<'_, 'a> {
         receiver: Option<Value<'a>>,
         state: impl Fn(Loader) -> Value<'a>,
     ) -> Option<Value<'a>> {
-        let found = self.source.called(receiver, &state)?;
-        let found = match (self.opaque, found.may_load()) {
-            (false, _) => found,
-            (true, true) => Value::Uncertain,
-            (true, false) => Value::Unrelated,
-        };
+        let found = self.source.value(receiver, &state)?;
         self.reported.called(Some(found), state)
     }
 }
@@ -139,7 +157,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             };
             found = join(
                 found,
-                self.reference_sources(reference, locals.deferred(index), opaque),
+                self.reference_sources(reference, locals.lookup(index), opaque),
             );
         }
         found
@@ -148,10 +166,10 @@ impl<'t, 'a> Tracker<'t, 'a> {
     pub(crate) fn reference_sources(
         &self,
         reference: Callee<'a>,
-        crossed: bool,
+        lookup: Lookup,
         opaque: bool,
     ) -> Vec<Source<'a>> {
-        let (index, crossed) = self.find(reference.binding(), crossed);
+        let (index, crossed) = self.find(reference.binding(), lookup);
         let Some(index) = index else {
             return (crossed && !opaque)
                 .then_some(Source {
@@ -218,11 +236,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
         call: &'t [Token<'a>],
     ) {
         let mut deferred = DeferredCall {
-            scope: source.scope,
-            source: source.reference,
-            opaque: source.opaque,
+            source,
             reported,
-            receiver: self.scoped(source.scope, source.reference.binding()),
+            receiver: self.scoped(source.scope, source.binding()),
             value,
             call,
         };
@@ -230,12 +246,8 @@ impl<'t, 'a> Tracker<'t, 'a> {
         self.deferred.push(deferred);
     }
 
-    fn scoped(&self, scope: usize, name: &str) -> Option<Value<'a>> {
-        let end = self.frames[scope + 1..]
-            .iter()
-            .position(|frame| frame.kind != Kind::Branch)
-            .map_or(self.frames.len(), |offset| scope + 1 + offset);
-        self.frames[scope..end]
+    pub(crate) fn scoped(&self, scope: usize, name: &str) -> Option<Value<'a>> {
+        self.frames[self.region(scope)]
             .iter()
             .rev()
             .find_map(|frame| frame.bindings.get(name).copied())
@@ -244,12 +256,13 @@ impl<'t, 'a> Tracker<'t, 'a> {
     pub(crate) fn observe_name(&mut self, scope: usize, name: &str, value: Value<'a>) {
         let frames = &self.frames;
         for call in &mut self.deferred {
-            if call.scope == scope && call.binding() == name {
+            if call.scope() == scope && call.binding() == name {
                 call.receiver = Some(value);
                 let current = call.called(call.receiver, |loader| state(frames, loader));
                 call.value = merge(call.value, current);
             }
         }
+        self.follow_links(|source| source.scope == scope && source.binding() == name);
     }
 
     pub(crate) fn observe_attribute(&mut self) {
@@ -258,6 +271,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             let current = call.called(call.receiver, |loader| state(frames, loader));
             call.value = merge(call.value, current);
         }
+        self.follow_links(|_| true);
     }
 
     fn escaped_writes(&self, call: &mut DeferredCall<'t, 'a>) {
@@ -271,7 +285,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
                             self.state(found)
                         }
                     }),
-                    None if index == call.scope && *name == call.binding() => {
+                    None if index == call.scope() && *name == call.binding() => {
                         call.called(Some(*value), |loader| self.state(loader))
                     }
                     None => None,
