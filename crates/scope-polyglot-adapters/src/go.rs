@@ -33,6 +33,12 @@ struct GoReplacement {
     directory: String,
 }
 
+struct GoReplacementGroup<'m> {
+    module: &'m str,
+    version: Option<&'m str>,
+    directories: BTreeSet<&'m str>,
+}
+
 enum GoReplacementUse<'m> {
     Applies {
         directory: &'m str,
@@ -42,6 +48,10 @@ enum GoReplacementUse<'m> {
         module: &'m str,
         version: &'m str,
         reason: &'static str,
+    },
+    Conflict {
+        module: &'m str,
+        directories: Vec<&'m str>,
     },
 }
 
@@ -54,6 +64,10 @@ enum GoTarget {
         module: String,
         version: String,
         reason: &'static str,
+    },
+    ConflictingReplacements {
+        module: String,
+        directories: Vec<String>,
     },
 }
 
@@ -217,6 +231,19 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
                     );
                     continue;
                 }
+                GoTarget::ConflictingReplacements {
+                    module,
+                    directories,
+                } => {
+                    result.gap(
+                        &file.path,
+                        format!(
+                            "conflicting Go replace directives for {module} in workspace modules: {}; add a go.work replace to choose one",
+                            directories.join(", ")
+                        ),
+                    );
+                    continue;
+                }
             };
             result.node(kind, &key, AdapterLanguage::Go);
             result.edge(
@@ -260,20 +287,20 @@ impl GoIndex {
 
     fn resolve(&self, importer: Option<&GoModule>, import: &str) -> GoTarget {
         if let Some(workspace) = importer.and_then(|module| self.workspace(module)) {
-            let replacement = replacement(
-                &workspace.replacements,
-                import,
-                |module| {
-                    self.modules
-                        .iter()
-                        .filter(|candidate| workspace.modules.contains(&candidate.directory))
-                        .filter_map(|candidate| candidate.requirements.get(module))
-                        .map(String::as_str)
-                        .collect()
-                },
-                "no workspace module requires it",
-            );
-            if let Some(replacement) = replacement {
+            let members = || {
+                self.modules
+                    .iter()
+                    .filter(|candidate| workspace.modules.contains(&candidate.directory))
+            };
+            let required = |module: &str| {
+                members()
+                    .filter_map(|candidate| candidate.requirements.get(module))
+                    .map(String::as_str)
+                    .collect()
+            };
+            let unrequired = "no workspace module requires it";
+            let overrides = grouped(&workspace.replacements);
+            if let Some(replacement) = replacement(&overrides, import, required, unrequired) {
                 return self.replaced(replacement);
             }
             if let Some(target) = self.longest_module(importer, import, |directory| {
@@ -281,9 +308,25 @@ impl GoIndex {
             }) {
                 return target;
             }
-        }
-        if let Some(replacement) = importer.and_then(|module| module.replacement(import)) {
-            return self.replaced(replacement);
+            let declared = grouped(members().flat_map(|member| &member.replacements));
+            if let Some(replacement) = replacement(&declared, import, required, unrequired) {
+                return self.replaced(replacement);
+            }
+        } else if let Some(module) = importer {
+            let declared = grouped(&module.replacements);
+            let required = |path: &str| {
+                module
+                    .requirements
+                    .get(path)
+                    .map(String::as_str)
+                    .into_iter()
+                    .collect()
+            };
+            if let Some(replacement) =
+                replacement(&declared, import, required, "go.mod does not require it")
+            {
+                return self.replaced(replacement);
+            }
         }
         self.longest_module(importer, import, |_| true)
             .unwrap_or(GoTarget::External)
@@ -303,6 +346,16 @@ impl GoIndex {
                 module: module.to_owned(),
                 version: version.to_owned(),
                 reason,
+            },
+            GoReplacementUse::Conflict {
+                module,
+                directories,
+            } => GoTarget::ConflictingReplacements {
+                module: module.to_owned(),
+                directories: directories
+                    .into_iter()
+                    .map(|directory| module_directory_label(directory).to_owned())
+                    .collect(),
             },
         }
     }
@@ -351,47 +404,64 @@ impl GoIndex {
     }
 }
 
-impl GoModule {
-    fn replacement<'m>(&'m self, import: &'m str) -> Option<GoReplacementUse<'m>> {
-        replacement(
-            &self.replacements,
-            import,
-            |module| {
-                self.requirements
-                    .get(module)
-                    .map(String::as_str)
-                    .into_iter()
-                    .collect()
-            },
-            "go.mod does not require it",
-        )
+fn grouped<'m>(
+    replacements: impl IntoIterator<Item = &'m GoReplacement>,
+) -> Vec<GoReplacementGroup<'m>> {
+    let mut groups = BTreeMap::<(&str, Option<&str>), BTreeSet<&str>>::new();
+    for replacement in replacements {
+        groups
+            .entry((&replacement.module, replacement.version.as_deref()))
+            .or_default()
+            .insert(&replacement.directory);
     }
+    let mut groups = groups
+        .into_iter()
+        .map(|((module, version), directories)| GoReplacementGroup {
+            module,
+            version,
+            directories,
+        })
+        .collect::<Vec<_>>();
+    groups.sort_by_key(|group| {
+        (
+            std::cmp::Reverse(group.module.len()),
+            group.version.is_none(),
+        )
+    });
+    groups
 }
 
 fn replacement<'m>(
-    replacements: &'m [GoReplacement],
+    groups: &[GoReplacementGroup<'m>],
     import: &'m str,
     required_versions: impl Fn(&str) -> BTreeSet<&'m str>,
     unrequired: &'static str,
 ) -> Option<GoReplacementUse<'m>> {
-    replacements.iter().find_map(|replacement| {
-        let relative = module_relative(import, &replacement.module)?;
+    groups.iter().find_map(|group| {
+        let relative = module_relative(import, group.module)?;
+        let mut directories = group.directories.iter().copied();
+        let (Some(directory), None) = (directories.next(), directories.next()) else {
+            return Some(GoReplacementUse::Conflict {
+                module: group.module,
+                directories: group.directories.iter().copied().collect(),
+            });
+        };
         let applies = GoReplacementUse::Applies {
-            directory: &replacement.directory,
+            directory,
             relative,
         };
-        let Some(version) = &replacement.version else {
+        let Some(version) = group.version else {
             return Some(applies);
         };
-        let required = required_versions(&replacement.module);
+        let required = required_versions(group.module);
         let unknown = |reason| GoReplacementUse::VersionUnknown {
-            module: &replacement.module,
+            module: group.module,
             version,
             reason,
         };
         if required.is_empty() {
             Some(unknown(unrequired))
-        } else if !required.contains(version.as_str()) {
+        } else if !required.contains(version) {
             None
         } else if required.len() == 1 {
             Some(applies)
@@ -432,7 +502,7 @@ fn parse_go_mod(directory: &str, content: &str) -> Result<GoModule, String> {
         directory: directory.to_owned(),
         path: path.to_owned(),
         requirements,
-        replacements: most_specific_first(replacements),
+        replacements,
     })
 }
 
@@ -455,18 +525,8 @@ fn parse_go_work(directory: &str, content: &str) -> GoWorkspace {
     GoWorkspace {
         directory: directory.to_owned(),
         modules,
-        replacements: most_specific_first(replacements),
+        replacements,
     }
-}
-
-fn most_specific_first(mut replacements: Vec<GoReplacement>) -> Vec<GoReplacement> {
-    replacements.sort_by_key(|replacement| {
-        (
-            std::cmp::Reverse(replacement.module.len()),
-            replacement.version.is_none(),
-        )
-    });
-    replacements
 }
 
 fn directives<'c>(content: &'c str, keywords: &[&'static str]) -> Vec<(&'static str, &'c str)> {

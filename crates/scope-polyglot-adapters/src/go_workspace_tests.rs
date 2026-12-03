@@ -1,0 +1,127 @@
+use crate::{tests::*, *};
+use std::collections::BTreeSet;
+
+#[test]
+fn go_module_replacements_govern_imports_from_every_workspace_module() {
+    let entry = "a/main.go";
+    let (files, tracked) = snapshot(&[
+        ("go.work", "use (\n\t./a\n\t./b\n)\n"),
+        ("a/go.mod", "module example.com/a\n"),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        (
+            "b/go.mod",
+            "module example.com/b\n\nreplace example.com/dep => ../fork\n",
+        ),
+        ("b/b.go", "package b\n"),
+        ("fork/go.mod", "module example.com/fork\n"),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, package("go:fork"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_workspace_modules_agreeing_on_a_replacement_resolve_to_it() {
+    let entry = "a/main.go";
+    let (files, tracked) = snapshot(&[
+        ("go.work", "use ./a\nuse ./b\n"),
+        (
+            "a/go.mod",
+            "module example.com/a\nreplace example.com/dep => ../fork\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep/sub\"\n"),
+        (
+            "b/go.mod",
+            "module example.com/b\nreplace example.com/dep => ../fork/\n",
+        ),
+        ("fork/sub/sub.go", "package sub\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, package("go:fork/sub"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_conflicting_workspace_module_replacements_need_a_go_work_override() {
+    let cases = [
+        ("", None),
+        ("replace example.com/dep => ./fork1\n", Some("go:fork1")),
+    ];
+    for (directives, target) in cases {
+        let entry = "a/main.go";
+        let go_work = format!("use (\n\t./a\n\t./b\n)\n{directives}");
+        let (files, tracked) = snapshot(&[
+            ("go.work", &go_work),
+            (
+                "a/go.mod",
+                "module example.com/a\nreplace example.com/dep => ../fork1\n",
+            ),
+            (entry, "package main\n\nimport \"example.com/dep\"\n"),
+            (
+                "b/go.mod",
+                "module example.com/b\nreplace example.com/dep => ../fork2\n",
+            ),
+            ("fork1/dep.go", "package dep\n"),
+            ("fork2/dep.go", "package dep\n"),
+        ]);
+
+        let result = analyze_go(&files, &tracked);
+
+        let expected = target.map(|key| import(entry, package(key)));
+        assert_eq!(
+            go_imports_of(&result),
+            expected.into_iter().collect(),
+            "{directives}"
+        );
+        let gaps = match target {
+            Some(_) => BTreeSet::new(),
+            None => BTreeSet::from([gap(
+                entry,
+                "conflicting Go replace directives for example.com/dep in workspace modules: fork1, fork2; add a go.work replace to choose one",
+            )]),
+        };
+        assert_eq!(result.gaps, gaps, "{directives}");
+    }
+}
+
+#[test]
+fn go_workspace_module_version_replacements_follow_the_selected_version() {
+    let cases = [("v1.0.0", "go:fork1"), ("v2.0.0", "go:fork2")];
+    for (selected, target) in cases {
+        let entry = "a/main.go";
+        let a_mod = format!(
+            "module example.com/a\nrequire example.com/dep {selected}\nreplace example.com/dep v1.0.0 => ../fork1\n"
+        );
+        let (files, tracked) = snapshot(&[
+            ("go.work", "use ./a\nuse ./b\n"),
+            ("a/go.mod", &a_mod),
+            (entry, "package main\n\nimport \"example.com/dep\"\n"),
+            (
+                "b/go.mod",
+                "module example.com/b\nreplace example.com/dep => ../fork2\n",
+            ),
+            ("fork1/dep.go", "package dep\n"),
+            ("fork2/dep.go", "package dep\n"),
+        ]);
+
+        let result = analyze_go(&files, &tracked);
+
+        assert_eq!(
+            go_imports_of(&result),
+            BTreeSet::from([import(entry, package(target))]),
+            "{selected}"
+        );
+        assert!(result.gaps.is_empty(), "{selected}: {:?}", result.gaps);
+    }
+}

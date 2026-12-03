@@ -849,7 +849,7 @@ fn go_version_constrained_replacements_without_a_requirement_are_uncertain() {
     );
 }
 
-fn go_imports_of(result: &AdapterResult) -> BTreeSet<AdapterEdge> {
+pub(crate) fn go_imports_of(result: &AdapterResult) -> BTreeSet<AdapterEdge> {
     result
         .edges
         .iter()
