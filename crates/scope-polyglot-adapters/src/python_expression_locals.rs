@@ -1,0 +1,115 @@
+use crate::{python_exports::target_names, python_lexer::Token};
+use std::ops::Range;
+
+pub(crate) struct ExpressionLocals<'a> {
+    scopes: Vec<(Range<usize>, Vec<&'a str>)>,
+}
+
+impl<'a> ExpressionLocals<'a> {
+    pub(crate) fn new(tokens: &[Token<'a>]) -> Self {
+        let mut scopes = Vec::new();
+        for (index, token) in tokens.iter().enumerate() {
+            if *token == Token::Name("lambda") {
+                scopes.extend(lambda(tokens, index));
+            } else if matches!(token, Token::Open(_)) {
+                scopes.extend(comprehension(tokens, index));
+            }
+        }
+        Self { scopes }
+    }
+
+    pub(crate) fn shadows(&self, index: usize, name: &str) -> bool {
+        self.scopes
+            .iter()
+            .any(|(range, names)| range.contains(&index) && names.contains(&name))
+    }
+}
+
+fn lambda<'a>(tokens: &[Token<'a>], start: usize) -> Option<(Range<usize>, Vec<&'a str>)> {
+    let mut names = Vec::new();
+    let mut depth = 0_usize;
+    let mut nested = 0_usize;
+    let mut expecting = true;
+    let mut colon = None;
+    for (index, token) in tokens.iter().enumerate().skip(start + 1) {
+        if matches!(token, Token::Open(_)) {
+            depth += 1;
+        } else if *token == Token::Close {
+            depth = depth.checked_sub(1)?;
+        } else if depth > 0 {
+        } else if *token == Token::Name("lambda") {
+            nested += 1;
+        } else if *token == Token::Colon && nested > 0 {
+            nested -= 1;
+        } else if *token == Token::Colon {
+            colon = Some(index);
+            break;
+        } else if nested > 0 || *token == Token::Star {
+        } else if *token == Token::Comma {
+            expecting = true;
+        } else {
+            if let (Token::Name(name), true) = (token, expecting) {
+                names.push(*name);
+            }
+            expecting = false;
+        }
+    }
+    let body = colon? + 1;
+    let end = expression_end(tokens, body, |token| {
+        matches!(token, Token::Comma | Token::Name("for"))
+    });
+    Some((body..end, names))
+}
+
+fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<(Range<usize>, Vec<&'a str>)> {
+    let close = expression_end(tokens, open + 1, |_| false);
+    let inner = open + 1..close;
+    let mut names = Vec::new();
+    let mut iterable_start = None;
+    let mut iterable_end = close;
+    let mut depth = 0_usize;
+    let mut target_start = None;
+    for index in inner.clone() {
+        let token = tokens[index];
+        if matches!(token, Token::Open(_)) {
+            depth += 1;
+        } else if token == Token::Close {
+            depth = depth.saturating_sub(1);
+        } else if depth > 0 {
+        } else if matches!(token, Token::Name("for" | "if")) {
+            if iterable_start.is_some() && iterable_end == close {
+                iterable_end = index;
+            }
+            if token == Token::Name("for") {
+                target_start = Some(index + 1);
+            }
+        } else if let (Token::Name("in"), Some(start)) = (token, target_start) {
+            target_start = None;
+            names.extend(target_names(&tokens[start..index]));
+            iterable_start.get_or_insert(index + 1);
+        }
+    }
+    let Some(iterable_start) = iterable_start else {
+        return Vec::new();
+    };
+    vec![
+        (inner.start..iterable_start, names.clone()),
+        (iterable_end..inner.end, names),
+    ]
+}
+
+fn expression_end(tokens: &[Token<'_>], start: usize, ends: impl Fn(Token<'_>) -> bool) -> usize {
+    let mut depth = 0_usize;
+    for (index, token) in tokens.iter().enumerate().skip(start) {
+        if matches!(token, Token::Open(_)) {
+            depth += 1;
+        } else if *token == Token::Close && depth == 0 {
+            return index;
+        } else if *token == Token::Close {
+            depth -= 1;
+        } else if depth == 0 && ends(*token) {
+            return index;
+        }
+    }
+    tokens.len()
+}

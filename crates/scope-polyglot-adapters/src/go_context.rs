@@ -34,7 +34,10 @@ impl<'i> GoBuilds<'i> {
         let rules = own
             .iter()
             .flatten()
-            .map(|context| (*context, rules(modules, workspaces, *context)))
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|context| (context, rules(modules, workspaces, context)))
             .collect::<BTreeMap<_, _>>();
         let directories = modules
             .iter()

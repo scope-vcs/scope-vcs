@@ -1,5 +1,8 @@
 use crate::{tests::*, *};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn go_module_replacements_govern_imports_from_every_workspace_module() {
@@ -421,4 +424,40 @@ fn go_dependencies_shared_by_builds_that_disagree_on_an_import_are_ambiguous() {
             "ambiguous Go package import: example.com/transitive resolves differently in the builds that use this module: go.mod in app1, go.mod in app2",
         )])
     );
+}
+
+#[test]
+fn go_workspace_rules_are_built_once_for_many_members_with_many_replacements() {
+    let mut go_work = String::from("go 1.22\n\nuse (\n");
+    let mut sources = Vec::new();
+    for member in 0..500 {
+        go_work.push_str(&format!("\t./m{member}\n"));
+        let mut go_mod = format!("module example.com/m{member}\n\ngo 1.22\n\nreplace (\n");
+        for replacement in 0..20 {
+            go_mod.push_str(&format!(
+                "\texample.com/dep{member}x{replacement} => example.com/fork{member}x{replacement} v1.0.0\n"
+            ));
+        }
+        go_mod.push_str(")\n");
+        sources.push((format!("m{member}/go.mod"), go_mod));
+        sources.push((
+            format!("m{member}/source.go"),
+            format!("package m\n\nimport \"example.com/dep{member}x7\"\n"),
+        ));
+    }
+    go_work.push_str(")\n");
+    sources.push(("go.work".to_owned(), go_work));
+    let borrowed = sources
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect::<Vec<_>>();
+    let (files, tracked) = snapshot(&borrowed);
+
+    let started = Instant::now();
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+    let elapsed = started.elapsed();
+
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+    assert_eq!(go_imports_of(&result).len(), 500);
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
 }

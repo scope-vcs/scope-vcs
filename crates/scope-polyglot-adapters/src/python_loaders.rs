@@ -1,5 +1,6 @@
 use crate::{
     python_exports::{compound_header, target_names, top_level_position},
+    python_expression_locals::ExpressionLocals,
     python_imports::{ImportRequest, loader_requests},
     python_lexer::Token,
 };
@@ -375,6 +376,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
     }
 
     fn calls(&mut self, tokens: &'t [Token<'a>]) {
+        let locals = ExpressionLocals::new(tokens);
         for (index, token) in tokens.iter().enumerate() {
             let Token::Name(name) = *token else {
                 continue;
@@ -397,6 +399,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 }
                 _ => Callee::Name(name),
             };
+            if locals.shadows(index, callee.binding()) {
+                continue;
+            }
             let call = &tokens[index + 2..];
             match self.resolve(callee.binding()) {
                 (value, Some(scope)) => self.deferred.push(DeferredCall {

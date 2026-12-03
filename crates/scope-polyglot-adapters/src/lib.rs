@@ -10,6 +10,7 @@ mod paths;
 mod python;
 mod python_builtins;
 mod python_exports;
+mod python_expression_locals;
 mod python_imports;
 mod python_lexer;
 mod python_loaders;

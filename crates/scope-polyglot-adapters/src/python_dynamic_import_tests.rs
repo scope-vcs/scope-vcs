@@ -435,3 +435,42 @@ fn python_relative_builtin_imports_with_unknown_globals_report_gaps() {
         );
     }
 }
+
+#[test]
+fn python_loader_names_bound_by_lambdas_and_comprehensions_shadow_the_enclosing_loader() {
+    let entries = [
+        "from importlib import import_module\nf = lambda import_module: import_module('plugin'); f(print)\n",
+        "from importlib import import_module\nf = lambda *import_module: import_module('plugin')\n",
+        "from importlib import import_module\nf = lambda a, /, b=1, **import_module: import_module('plugin')\n",
+        "from importlib import import_module\nf = lambda load=lambda: 0, import_module=print: import_module('plugin')\n",
+        "from importlib import import_module\n[import_module('plugin') for import_module in [print]]\n",
+        "from importlib import import_module\nx = {k: import_module('plugin') for k, import_module in pairs}\n",
+        "from importlib import import_module\nlist(import_module('plugin') for _ in [1] for import_module in [print])\n",
+    ];
+    for entry in entries {
+        let result = analyze(entry);
+
+        assert!(loaded_files(&result).is_empty(), "{entry}");
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_loader_calls_evaluated_in_the_enclosing_scope_of_lambdas_and_comprehensions_resolve() {
+    let entries = [
+        "from importlib import import_module\nf = lambda x=import_module('plugin'): x\n",
+        "from importlib import import_module\nf = (lambda import_module: 0, import_module('plugin'))\n",
+        "from importlib import import_module\n[x for import_module in import_module('plugin')]\n",
+        "from importlib import import_module\n[import_module for _ in [1]] + [import_module('plugin')]\n",
+    ];
+    for entry in entries {
+        let result = analyze(entry);
+
+        assert_eq!(
+            loaded_files(&result),
+            BTreeSet::from([PLUGIN.to_owned()]),
+            "{entry}"
+        );
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
