@@ -4,7 +4,9 @@ use crate::{
 };
 use scope_dependency_analyzer::{SnapshotManifest, SnapshotManifestEntry, write_snapshot_manifest};
 use scope_domain::{
-    dependency_analysis::{is_analyzer_input, is_snapshot_materialized_input},
+    dependency_analysis::{
+        MAX_INCLUDE_CANDIDATE_BYTES, is_analyzer_input, is_snapshot_materialized_input,
+    },
     dependency_graph::{DependencyRoot, DependencyRootKind},
 };
 use scope_polyglot_adapters::{
@@ -68,6 +70,8 @@ fn every_path_an_adapter_reads_is_materialized_as_an_analyzer_input() {
     }
     assert!(is_go_input("pkg/value_amd64.s"));
     assert!(is_snapshot_materialized_input("pkg/value_amd64.s", 64));
+    assert!(is_go_input("pkg/constants/value.h"));
+    assert!(is_snapshot_materialized_input("pkg/constants/value.h", 64));
 }
 
 #[test]
@@ -216,22 +220,9 @@ fn exhausted_adapter_edge_budgets_become_one_repository_wide_gap() {
     );
 }
 
-#[test]
-fn go_assembly_includes_in_a_production_snapshot_become_confirmed_edges() {
+fn analyze_go_snapshot(files: &[(&str, &[u8])]) -> PolyglotOutput {
     let root = tempfile::tempdir().expect("snapshot");
     let repository = root.path().join("repository");
-    let files: &[(&str, &[u8])] = &[
-        ("go.mod", b"module example.com/app\n"),
-        (
-            "main.go",
-            b"package main\n\nfunc value() int\n\nfunc main() { println(value()) }\n",
-        ),
-        (
-            "value_amd64.s",
-            b"#include \"textflag.h\"\n#include \"constants/value.h\"\n\nTEXT \xc2\xb7value(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
-        ),
-        ("constants/value.h", b"#define VALUE 42\n"),
-    ];
     write(&repository, files);
     let manifest_path = root.path().join("manifest.json");
     write_snapshot_manifest(
@@ -248,17 +239,95 @@ fn go_assembly_includes_in_a_production_snapshot_become_confirmed_edges() {
         },
     )
     .expect("manifest");
+    analyze(&repository, Some(&manifest_path), &[Language::Go])
+}
 
-    let output = analyze(&repository, Some(&manifest_path), &[Language::Go]);
+fn confirmed_include(output: &PolyglotOutput, source: &str, target: &str) -> bool {
+    output.edges.iter().any(|edge| {
+        edge.source == source
+            && edge.target == target
+            && edge.kind == EdgeKind::Include
+            && edge.precision == EdgePrecision::Confirmed
+    })
+}
 
-    assert!(
-        output
-            .edges
-            .iter()
-            .any(|edge| edge.source == "value_amd64.s"
-                && edge.target == "constants/value.h"
-                && edge.kind == EdgeKind::Include
-                && edge.precision == EdgePrecision::Confirmed)
-    );
+#[test]
+fn go_assembly_includes_in_a_production_snapshot_become_confirmed_edges() {
+    let output = analyze_go_snapshot(&[
+        ("go.mod", b"module example.com/app\n"),
+        (
+            "main.go",
+            b"package main\n\nfunc value() int\n\nfunc main() { println(value()) }\n",
+        ),
+        (
+            "value_amd64.s",
+            b"#include \"textflag.h\"\n#include \"constants/value.h\"\n\nTEXT \xc2\xb7value(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
+        ),
+        ("constants/value.h", b"#define VALUE 42\n"),
+    ]);
+
+    assert!(confirmed_include(
+        &output,
+        "value_amd64.s",
+        "constants/value.h"
+    ));
     assert!(output.gaps.is_empty(), "{:?}", output.gaps);
+}
+
+#[test]
+fn go_assembly_headers_in_a_production_snapshot_are_followed_transitively() {
+    let output = analyze_go_snapshot(&[
+        ("go.mod", b"module example.com/app\n"),
+        (
+            "main.go",
+            b"package main\n\nfunc value() int\n\nfunc main() { println(value()) }\n",
+        ),
+        (
+            "value_amd64.s",
+            b"#include \"textflag.h\"\n#include \"constants/outer.h\"\n\nTEXT \xc2\xb7value(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
+        ),
+        ("constants/outer.h", b"#include \"inner.h\"\n"),
+        ("constants/inner.h", b"#define VALUE 42\n"),
+    ]);
+
+    assert!(confirmed_include(
+        &output,
+        "value_amd64.s",
+        "constants/outer.h"
+    ));
+    assert!(confirmed_include(
+        &output,
+        "constants/outer.h",
+        "constants/inner.h"
+    ));
+    assert!(output.gaps.is_empty(), "{:?}", output.gaps);
+}
+
+#[test]
+fn unmaterialized_go_headers_leave_a_gap_only_when_assembly_includes_them() {
+    let huge = vec![b'\n'; MAX_INCLUDE_CANDIDATE_BYTES as usize + 1];
+    let output = analyze_go_snapshot(&[
+        ("go.mod", b"module example.com/app\n"),
+        ("main.go", b"package main\n\nfunc main() {}\n"),
+        ("value_amd64.s", b"#include \"constants/included.h\"\n"),
+        ("constants/included.h", &huge),
+        ("native/unrelated.h", &huge),
+    ]);
+
+    assert!(confirmed_include(
+        &output,
+        "value_amd64.s",
+        "constants/included.h"
+    ));
+    assert_eq!(
+        output
+            .gaps
+            .iter()
+            .map(|gap| (gap.path.as_str(), gap.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [(
+            "constants/included.h",
+            "Go assembly header content is not materialized; its transitive #include directives were not inspected",
+        )]
+    );
 }

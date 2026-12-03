@@ -430,3 +430,51 @@ fn go_assembly_and_system_objects_join_their_package() {
         ]
     );
 }
+
+#[test]
+fn go_assembly_headers_are_followed_transitively_through_cycles() {
+    let (mut files, mut tracked) = snapshot(&[
+        ("go.mod", "module example.com/app\n"),
+        ("main.go", "package main\n\nfunc main() {}\n"),
+        ("value_amd64.s", "#include \"headers/a.h\"\n"),
+        ("headers/a.h", "#include \"b.h\"\n#include \"huge.h\"\n"),
+        ("headers/b.h", "#include \"a.h\"\n#include \"shared.h\"\n"),
+        (
+            "shared.h",
+            "#include \"textflag.h\"\n#include \"missing.h\"\n",
+        ),
+    ]);
+    files.push(AdapterInputFile {
+        path: "headers/huge.h".to_owned(),
+        content: None,
+    });
+    tracked.insert("headers/huge.h".to_owned());
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    for (source, target) in [
+        ("value_amd64.s", "headers/a.h"),
+        ("headers/a.h", "headers/b.h"),
+        ("headers/b.h", "headers/a.h"),
+        ("headers/a.h", "headers/huge.h"),
+        ("headers/b.h", "shared.h"),
+    ] {
+        assert!(
+            result.edges.contains(&include(source, target)),
+            "{source} -> {target}"
+        );
+    }
+    assert_eq!(
+        result.gaps.iter().collect::<Vec<_>>(),
+        [
+            &AdapterGap {
+                path: "headers/huge.h".to_owned(),
+                reason: "Go assembly header content is not materialized; its transitive #include directives were not inspected".to_owned(),
+            },
+            &AdapterGap {
+                path: "shared.h".to_owned(),
+                reason: "unresolved Go assembly #include: missing.h".to_owned(),
+            },
+        ]
+    );
+}

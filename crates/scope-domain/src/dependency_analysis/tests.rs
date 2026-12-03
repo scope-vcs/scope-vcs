@@ -313,6 +313,13 @@ fn include_candidates_are_materialized_within_the_source_limit() {
         ("pkg/value_amd64.s", 64, true),
         ("pkg/value_amd64.s", MAX_INCLUDE_CANDIDATE_BYTES, true),
         ("pkg/huge_amd64.s", MAX_INCLUDE_CANDIDATE_BYTES + 1, false),
+        ("pkg/constants/value.h", 64, true),
+        ("pkg/constants/value.h", MAX_INCLUDE_CANDIDATE_BYTES, true),
+        (
+            "pkg/constants/huge.h",
+            MAX_INCLUDE_CANDIDATE_BYTES + 1,
+            false,
+        ),
         (".github/workflows/ci.yml", 64, true),
         ("services/go.work", 64, true),
         ("src/message.txt", 64, false),

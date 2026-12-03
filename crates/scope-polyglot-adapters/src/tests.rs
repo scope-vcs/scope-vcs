@@ -910,12 +910,12 @@ fn go_module_replacements_apply_outside_workspace_members() {
 }
 
 #[test]
-fn go_workspace_replacements_take_precedence_over_workspace_modules() {
+fn go_work_replacements_at_all_versions_take_precedence_over_workspace_modules() {
     let cases = [
         ("replace example.com/b => ./fork\n", Some("go:fork")),
         (
             "replace (\n\texample.com/b v1.0.0 => ./fork\n)\n",
-            Some("go:fork"),
+            Some("go:b"),
         ),
         ("replace example.com/b v2.0.0 => ./fork\n", Some("go:b")),
     ];

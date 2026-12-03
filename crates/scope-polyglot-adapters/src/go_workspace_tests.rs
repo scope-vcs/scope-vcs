@@ -483,3 +483,31 @@ fn go_workspace_rules_are_built_once_for_many_members_with_many_replacements() {
     assert_eq!(go_imports_of(&result).len(), 500);
     assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
 }
+
+#[test]
+fn go_workspace_members_take_precedence_over_version_specific_go_work_replacements() {
+    let entry = "app/main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.work",
+            "use (\n\t./app\n\t./dep\n)\n\nreplace example.com/dep v1.0.0 => ./fork\n",
+        ),
+        (
+            "app/go.mod",
+            "module example.com/app\n\nrequire example.com/dep v1.0.0\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("dep/go.mod", "module example.com/dep\n"),
+        ("dep/dep.go", "package dep\n"),
+        ("fork/go.mod", "module example.com/dep\n"),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, package("go:dep"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}

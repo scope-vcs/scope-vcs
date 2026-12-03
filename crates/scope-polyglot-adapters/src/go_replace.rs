@@ -79,11 +79,13 @@ impl<'m> GoReplacements<'m> {
         &self,
         import: &'m str,
         required_versions: impl Fn(&str) -> BTreeSet<&'m str>,
+        main_module: impl Fn(&str) -> bool,
         unrequired: &'static str,
     ) -> Option<GoReplacementUse<'m>> {
         module_prefixes(import)
             .filter_map(|prefix| self.groups.get(prefix))
             .flatten()
+            .filter(|group| group.version.is_none() || !main_module(group.module))
             .find_map(|group| group.applies(import, &required_versions, unrequired))
     }
 }

@@ -7,7 +7,7 @@ use crate::{
         AdapterResult,
     },
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const TOOLCHAIN_ASSEMBLY_HEADERS: &[&str] = &["textflag.h", "go_asm.h", "funcdata.h", "go_tls.h"];
 
@@ -73,7 +73,9 @@ pub(crate) fn link_go_non_go_members(
         }
         if member == NonGoMember::Assembly {
             match content {
-                Some(content) => link_assembly_includes(result, path, content, tracked_paths),
+                Some(content) => {
+                    link_assembly_includes(result, path, content, tracked_paths, &contents)
+                }
                 None => result.gap(
                     path,
                     "Go assembly content is not materialized; its build constraints and #include directives were not inspected",
@@ -85,30 +87,52 @@ pub(crate) fn link_go_non_go_members(
 
 fn link_assembly_includes(
     result: &mut AdapterResult,
-    source: &str,
+    assembly: &str,
     content: &str,
     tracked_paths: &BTreeSet<String>,
+    contents: &BTreeMap<&str, &str>,
 ) {
-    let directory = parent_directory(source);
-    for header in assembly_includes(content) {
-        let target = join(directory, header).filter(|target| tracked_paths.contains(target));
-        match target {
-            Some(target) => {
-                result.node(AdapterNodeKind::File, &target, AdapterLanguage::Go);
-                result.edge(
-                    (AdapterNodeKind::File, source),
-                    (AdapterNodeKind::File, &target),
-                    AdapterEdgeKind::Include,
-                    AdapterEdgePrecision::Confirmed,
-                );
+    let package_directory = parent_directory(assembly);
+    let mut visited = HashSet::from([assembly.to_owned()]);
+    let mut pending = vec![(assembly.to_owned(), content)];
+    while let Some((source, content)) = pending.pop() {
+        for header in assembly_includes(content) {
+            if result.edge_budget_exhausted() {
+                return;
             }
-            None if file_name(header) == header && TOOLCHAIN_ASSEMBLY_HEADERS.contains(&header) => {
+            let target = [parent_directory(&source), package_directory]
+                .into_iter()
+                .filter_map(|directory| join(directory, header))
+                .find(|target| tracked_paths.contains(target));
+            let Some(target) = target else {
+                if file_name(header) != header || !TOOLCHAIN_ASSEMBLY_HEADERS.contains(&header) {
+                    result.gap(
+                        &source,
+                        format!("unresolved Go assembly #include: {header}"),
+                    );
+                }
+                continue;
+            };
+            result.node(AdapterNodeKind::File, &target, AdapterLanguage::Go);
+            result.edge(
+                (AdapterNodeKind::File, &source),
+                (AdapterNodeKind::File, &target),
+                AdapterEdgeKind::Include,
+                AdapterEdgePrecision::Confirmed,
+            );
+            if !visited.insert(target.clone()) {
+                continue;
             }
-            None => result.gap(source, format!("unresolved Go assembly #include: {header}")),
+            match contents.get(target.as_str()) {
+                Some(content) => pending.push((target, *content)),
+                None => result.gap(
+                    &target,
+                    "Go assembly header content is not materialized; its transitive #include directives were not inspected",
+                ),
+            }
         }
     }
 }
-
 fn assembly_includes(content: &str) -> Vec<&str> {
     content
         .lines()

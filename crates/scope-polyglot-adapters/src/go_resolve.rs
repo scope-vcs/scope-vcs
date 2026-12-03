@@ -185,9 +185,17 @@ impl<'i> GoResolver<'i> {
         import: &str,
     ) -> GoTarget {
         let required = |path: &str| rules.required.get(path).cloned().unwrap_or_default();
-        if let Some(replacement) = rules
-            .overrides
-            .find(import, required, UNREQUIRED_BY_WORKSPACE)
+        let main_module = |path: &str| {
+            self.module_paths.get(path).is_some_and(|directories| {
+                directories
+                    .iter()
+                    .any(|directory| workspace.modules.contains(*directory))
+            })
+        };
+        if let Some(replacement) =
+            rules
+                .overrides
+                .find(import, required, main_module, UNREQUIRED_BY_WORKSPACE)
         {
             return self.replaced(replacement);
         }
@@ -196,9 +204,10 @@ impl<'i> GoResolver<'i> {
         }) {
             return target;
         }
-        if let Some(replacement) = rules
-            .declared
-            .find(import, required, UNREQUIRED_BY_WORKSPACE)
+        if let Some(replacement) =
+            rules
+                .declared
+                .find(import, required, main_module, UNREQUIRED_BY_WORKSPACE)
         {
             return self.replaced(replacement);
         }
@@ -213,7 +222,12 @@ impl<'i> GoResolver<'i> {
         import: &str,
     ) -> GoTarget {
         let required = |path: &str| rules.required.get(path).cloned().unwrap_or_default();
-        if let Some(replacement) = rules.overrides.find(import, required, UNREQUIRED_BY_MODULE) {
+        if let Some(replacement) = rules.overrides.find(
+            import,
+            required,
+            |path| path == main.path,
+            UNREQUIRED_BY_MODULE,
+        ) {
             return self.replaced(replacement);
         }
         self.longest_module(Some(module), import, |directory| {

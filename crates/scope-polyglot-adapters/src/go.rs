@@ -243,8 +243,12 @@ pub fn analyze_go(
 
 pub fn is_go_input(path: &str) -> bool {
     !is_ignored(path)
-        && (matches!(extension(path).as_str(), "go" | "s")
+        && (matches!(extension(path).as_str(), "go" | "s" | "h")
             || matches!(file_name(path), "go.mod" | "go.work"))
+}
+
+pub fn is_go_header_input(path: &str) -> bool {
+    !is_ignored(path) && extension(path) == "h"
 }
 
 fn is_go_source(path: &str) -> bool {

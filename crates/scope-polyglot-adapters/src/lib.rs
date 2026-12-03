@@ -41,7 +41,7 @@ mod python_root_tests;
 #[cfg(test)]
 mod tests;
 
-pub use go::{analyze_go, is_go_input};
+pub use go::{analyze_go, is_go_header_input, is_go_input};
 pub use path_refs::{analyze_path_references, scans_path_references};
 pub use python::{analyze_python, is_python_input};
 pub use types::{
