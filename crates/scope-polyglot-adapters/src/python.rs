@@ -295,10 +295,17 @@ impl PythonIndex<'_> {
         source: &str,
         directory: &str,
     ) {
+        let roots = self
+            .projects
+            .iter()
+            .find(|project| is_within(&project.directory, directory))
+            .map(|project| project.roots.as_slice())
+            .unwrap_or_default();
         let mut package = directory;
-        while !package.is_empty() {
+        while !package.is_empty() && !roots.iter().any(|root| root == package) {
             let Some(initializer) = self.initializer(package) else {
-                break;
+                package = parent_directory(package);
+                continue;
             };
             result.node(AdapterNodeKind::File, &initializer, AdapterLanguage::Python);
             result.edge(

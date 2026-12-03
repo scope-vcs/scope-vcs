@@ -2,7 +2,11 @@ use crate::{
     go_replace::{GoReplaceTarget, GoReplacement},
     paths::join,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    iter::Peekable,
+    str::Chars,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GoModule {
@@ -31,18 +35,18 @@ pub(crate) fn parse_go_mod(directory: &str, content: &str) -> Result<GoModule, S
     let mut go_version = None;
     let mut requirements = BTreeMap::new();
     let mut replacements = Vec::new();
-    for (keyword, specification) in directives(content, &["module", "go", "require", "replace"]) {
+    for (keyword, fields) in directives(content, &["module", "go", "require", "replace"]) {
         match keyword {
-            "module" => path = specification.split_whitespace().next().map(unquote),
-            "go" => go_version = parse_go_version(specification),
-            "require" => requirements.extend(parse_require(specification)),
-            _ => replacements.extend(parse_replace(directory, specification)),
+            "module" => path = fields.into_iter().next(),
+            "go" => go_version = fields.first().and_then(|version| parse_go_version(version)),
+            "require" => requirements.extend(parse_require(fields)),
+            _ => replacements.extend(parse_replace(directory, &fields)),
         }
     }
     let path = path.ok_or_else(|| "go.mod has no module directive".to_owned())?;
     Ok(GoModule {
         directory: directory.to_owned(),
-        path: path.to_owned(),
+        path,
         go_version,
         requirements,
         replacements,
@@ -52,17 +56,15 @@ pub(crate) fn parse_go_mod(directory: &str, content: &str) -> Result<GoModule, S
 pub(crate) fn parse_go_work(directory: &str, content: &str) -> GoWorkspace {
     let mut modules = BTreeSet::new();
     let mut replacements = Vec::new();
-    for (keyword, specification) in directives(content, &["use", "replace"]) {
+    for (keyword, fields) in directives(content, &["use", "replace"]) {
         match keyword {
             "use" => modules.extend(
-                specification
-                    .split_whitespace()
-                    .next()
-                    .map(unquote)
+                fields
+                    .first()
                     .filter(|path| !path.starts_with('/'))
                     .and_then(|path| join(directory, path)),
             ),
-            _ => replacements.extend(parse_replace(directory, specification)),
+            _ => replacements.extend(parse_replace(directory, &fields)),
         }
     }
     GoWorkspace {
@@ -72,22 +74,23 @@ pub(crate) fn parse_go_work(directory: &str, content: &str) -> GoWorkspace {
     }
 }
 
-fn directives<'c>(content: &'c str, keywords: &[&'static str]) -> Vec<(&'static str, &'c str)> {
+fn directives(content: &str, keywords: &[&'static str]) -> Vec<(&'static str, Vec<String>)> {
     let mut found = Vec::new();
     let mut block = None;
     for line in content.lines() {
-        let line = line.split("//").next().unwrap_or_default().trim();
+        let fields = manifest_fields(line);
+        if fields.is_empty() {
+            continue;
+        }
         match block {
-            Some(_) if line == ")" => block = None,
-            Some(keyword) => found.push((keyword, line)),
+            Some(_) if fields == [")"] => block = None,
+            Some(keyword) => found.push((keyword, fields)),
             None => {
-                let Some((keyword, rest)) = keywords
-                    .iter()
-                    .find_map(|&keyword| directive(line, keyword).map(|rest| (keyword, rest)))
-                else {
+                let Some(&keyword) = keywords.iter().find(|&&keyword| fields[0] == keyword) else {
                     continue;
                 };
-                if rest == "(" && keyword != "module" {
+                let rest = fields[1..].to_vec();
+                if rest == ["("] && keyword != "module" {
                     block = Some(keyword);
                 } else {
                     found.push((keyword, rest));
@@ -98,13 +101,60 @@ fn directives<'c>(content: &'c str, keywords: &[&'static str]) -> Vec<(&'static 
     found
 }
 
-fn directive<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
-    let rest = line.strip_prefix(keyword)?;
-    (rest.is_empty() || rest.starts_with([' ', '\t', '('])).then(|| rest.trim())
+fn manifest_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut characters = line.chars().peekable();
+    while let Some(&character) = characters.peek() {
+        if starts_with(&characters, "//") {
+            break;
+        }
+        if starts_with(&characters, "=>") {
+            characters.nth(1);
+            fields.push("=>".to_owned());
+            continue;
+        }
+        characters.next();
+        match character {
+            ' ' | '\t' | '\r' => {}
+            '"' | '`' => fields.push(quoted(&mut characters, character)),
+            '(' | ')' => fields.push(character.to_string()),
+            _ => fields.push(bare(&mut characters, character)),
+        }
+    }
+    fields
 }
 
-fn parse_go_version(specification: &str) -> Option<(u32, u32)> {
-    let mut parts = specification.split_whitespace().next()?.split('.');
+fn starts_with(characters: &Peekable<Chars<'_>>, prefix: &str) -> bool {
+    characters.clone().take(prefix.len()).eq(prefix.chars())
+}
+
+fn quoted(characters: &mut Peekable<Chars<'_>>, delimiter: char) -> String {
+    let mut value = String::new();
+    while let Some(character) = characters.next() {
+        match character {
+            _ if character == delimiter => break,
+            '\\' if delimiter == '"' => value.extend(characters.next()),
+            _ => value.push(character),
+        }
+    }
+    value
+}
+
+fn bare(characters: &mut Peekable<Chars<'_>>, first: char) -> String {
+    let mut value = first.to_string();
+    while !starts_with(characters, "//") && !starts_with(characters, "=>") {
+        let Some(character) = characters
+            .next_if(|character| !matches!(character, ' ' | '\t' | '\r' | '"' | '`' | '(' | ')'))
+        else {
+            break;
+        };
+        value.push(character);
+    }
+    value
+}
+
+fn parse_go_version(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts
         .next()?
@@ -115,35 +165,26 @@ fn parse_go_version(specification: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-fn parse_require(specification: &str) -> Option<(String, String)> {
-    let mut fields = specification.split_whitespace().map(unquote);
-    let module = fields.next()?;
-    let version = fields.next()?;
-    Some((module.to_owned(), version.to_owned()))
+fn parse_require(fields: Vec<String>) -> Option<(String, String)> {
+    let mut fields = fields.into_iter();
+    Some((fields.next()?, fields.next()?))
 }
 
-fn parse_replace(directory: &str, specification: &str) -> Option<GoReplacement> {
-    let (old, new) = specification.split_once("=>")?;
-    let mut old = old.split_whitespace().map(unquote);
-    let module = old.next()?;
-    let version = old.next().map(ToOwned::to_owned);
-    let mut new = new.split_whitespace().map(unquote);
-    let path = new.next()?;
+fn parse_replace(directory: &str, fields: &[String]) -> Option<GoReplacement> {
+    let arrow = fields.iter().position(|field| field == "=>")?;
+    let (old, new) = (&fields[..arrow], &fields[arrow + 1..]);
+    let module = old.first()?;
+    let version = old.get(1).cloned();
+    let path = new.first()?;
     let local = path == "." || path == ".." || path.starts_with("./") || path.starts_with("../");
     let target = if local {
         GoReplaceTarget::Local(join(directory, path)?)
     } else {
-        GoReplaceTarget::Remote(new.fold(path.to_owned(), |label, version| {
-            format!("{label} {version}")
-        }))
+        GoReplaceTarget::Remote(new.join(" "))
     };
     Some(GoReplacement {
-        module: module.to_owned(),
+        module: module.clone(),
         version,
         target,
     })
-}
-
-fn unquote(value: &str) -> &str {
-    value.trim_matches(['"', '`'])
 }

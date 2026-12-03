@@ -235,7 +235,10 @@ fn dynamic_imports(
             continue;
         };
         let arguments = call_arguments(&tokens[index + 2..]);
-        requests.push(dynamic_import(loader, callee, &arguments));
+        match loader {
+            Loader::ImportModule => requests.push(dynamic_import(callee, &arguments)),
+            Loader::BuiltinImport => requests.extend(builtin_import(callee, &arguments)),
+        }
     }
     requests
 }
@@ -280,15 +283,22 @@ fn keyword<'t, 'a>(arguments: &[&'t [Token<'a>]], name: &str) -> Option<&'t [Tok
     })
 }
 
-fn dynamic_import(
-    loader: Loader,
-    callee: &str,
-    arguments: &[&[Token<'_>]],
-) -> Result<ImportRequest, String> {
-    let argument = |position: usize, name: &str| {
-        keyword(arguments, name).or_else(|| arguments.get(position).copied())
-    };
-    let Some(module) = literal(argument(0, "name")) else {
+fn argument<'t, 'a>(
+    arguments: &[&'t [Token<'a>]],
+    position: usize,
+    name: &str,
+) -> Option<&'t [Token<'a>]> {
+    keyword(arguments, name).or_else(|| {
+        arguments
+            .iter()
+            .filter(|argument| !matches!(argument, [Token::Name(_), Token::Other, ..]))
+            .nth(position)
+            .copied()
+    })
+}
+
+fn dynamic_import(callee: &str, arguments: &[&[Token<'_>]]) -> Result<ImportRequest, String> {
+    let Some(module) = literal(argument(arguments, 0, "name")) else {
         return Err(format!(
             "dynamic import with a non-literal module: {callee}"
         ));
@@ -298,11 +308,8 @@ fn dynamic_import(
     }
     let relative = module.trim_start_matches('.');
     let level = module.len() - relative.len();
-    if loader == Loader::ImportModule
-        && level > 0
-        && (relative.is_empty() || is_absolute_module(relative))
-    {
-        let Some(package) = literal(argument(1, "package")) else {
+    if level > 0 && (relative.is_empty() || is_absolute_module(relative)) {
+        let Some(package) = literal(argument(arguments, 1, "package")) else {
             return Err(format!(
                 "dynamic relative import {module} with a non-literal package: {callee}"
             ));
@@ -315,6 +322,91 @@ fn dynamic_import(
         }
     }
     Err(format!("unsupported dynamic import literal: {module}"))
+}
+
+enum FromList<'a> {
+    Empty,
+    Names(Vec<&'a str>),
+    Dynamic,
+}
+
+fn from_list<'a>(argument: Option<&[Token<'a>]>) -> FromList<'a> {
+    let Some(argument) = argument else {
+        return FromList::Empty;
+    };
+    let [Token::Open(_), items @ .., Token::Close] = argument else {
+        return match argument {
+            [Token::Name("None")] => FromList::Empty,
+            _ => FromList::Dynamic,
+        };
+    };
+    let mut names = Vec::new();
+    for item in items.split(|token| *token == Token::Comma) {
+        match item {
+            [] => {}
+            [
+                Token::Str {
+                    value,
+                    formatted: false,
+                },
+            ] => names.push(*value),
+            _ => return FromList::Dynamic,
+        }
+    }
+    if names.is_empty() {
+        FromList::Empty
+    } else {
+        FromList::Names(names)
+    }
+}
+
+fn import_level(argument: Option<&[Token<'_>]>) -> Option<usize> {
+    match argument {
+        None => Some(0),
+        Some([Token::Name(digits)]) => digits.parse().ok(),
+        Some(_) => None,
+    }
+}
+
+fn builtin_import(callee: &str, arguments: &[&[Token<'_>]]) -> Vec<Result<ImportRequest, String>> {
+    let Some(module) = literal(argument(arguments, 0, "name")) else {
+        return vec![Err(format!(
+            "dynamic import with a non-literal module: {callee}"
+        ))];
+    };
+    let Some(level) = import_level(argument(arguments, 4, "level")) else {
+        return vec![Err(format!(
+            "dynamic import of {module} with a non-literal level: {callee}"
+        ))];
+    };
+    if !(is_absolute_module(module) || (level > 0 && module.is_empty())) {
+        return vec![Err(format!("unsupported dynamic import literal: {module}"))];
+    }
+    let request = |member: Option<&str>, wildcard: bool| ImportRequest {
+        level,
+        module: module.to_owned(),
+        member: member.map(ToOwned::to_owned),
+        wildcard,
+    };
+    match from_list(argument(arguments, 3, "fromlist")) {
+        FromList::Empty => vec![Ok(request(None, false))],
+        FromList::Names(names) => names
+            .into_iter()
+            .map(|name| {
+                Ok(if name == "*" {
+                    request(None, true)
+                } else {
+                    request(Some(name), false)
+                })
+            })
+            .collect(),
+        FromList::Dynamic => vec![
+            Ok(request(None, false)),
+            Err(format!(
+                "dynamic import of {module} with a non-literal fromlist: {callee}"
+            )),
+        ],
+    }
 }
 
 fn absolute(module: &str) -> ImportRequest {

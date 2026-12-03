@@ -123,3 +123,84 @@ fn python_dynamic_imports_through_bound_loaders_with_unknown_modules_are_gaps() 
         assert!(loaded_files(&result).is_empty(), "{entry}");
     }
 }
+
+fn analyze_fromlist(initializer: &str, entry: &str) -> AdapterResult {
+    let (files, tracked) = snapshot(&[
+        (ENTRY, entry),
+        ("pkg/__init__.py", initializer),
+        ("pkg/helper.py", ""),
+    ]);
+    analyze_python(&files, &tracked, MAX_ADAPTER_EDGES)
+}
+
+#[test]
+fn python_builtin_imports_load_literal_fromlist_submodules() {
+    let cases = [
+        (
+            "",
+            "__import__('pkg', fromlist=['helper'])\n",
+            vec!["pkg/__init__.py", "pkg/helper.py"],
+        ),
+        (
+            "",
+            "import builtins\nbuiltins.__import__('pkg', None, None, ('helper',), 0)\n",
+            vec!["pkg/__init__.py", "pkg/helper.py"],
+        ),
+        (
+            "def helper():\n    pass\n",
+            "__import__('pkg', fromlist=['helper'])\n",
+            vec!["pkg/__init__.py"],
+        ),
+        (
+            "__all__ = ['helper']\n",
+            "__import__('pkg', fromlist=['*'])\n",
+            vec!["pkg/__init__.py", "pkg/helper.py"],
+        ),
+        (
+            "",
+            "__import__('pkg', fromlist=None, level=0)\n",
+            vec!["pkg/__init__.py"],
+        ),
+    ];
+    for (initializer, entry, expected) in cases {
+        let result = analyze_fromlist(initializer, entry);
+
+        assert_eq!(
+            loaded_files(&result),
+            expected.into_iter().map(ToOwned::to_owned).collect(),
+            "{entry}"
+        );
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_builtin_imports_with_unknown_fromlists_or_levels_are_gaps() {
+    let cases = [
+        (
+            "__import__('pkg', fromlist=dynamic_list)\n",
+            vec!["pkg/__init__.py"],
+            "dynamic import of pkg with a non-literal fromlist: __import__",
+        ),
+        (
+            "__import__('pkg', level=depth)\n",
+            vec![],
+            "dynamic import of pkg with a non-literal level: __import__",
+        ),
+        (
+            "__import__('pkg', None, None, [], -1)\n",
+            vec![],
+            "dynamic import of pkg with a non-literal level: __import__",
+        ),
+    ];
+    for (entry, expected, reason) in cases {
+        let result = analyze_fromlist("", entry);
+
+        assert_eq!(
+            loaded_files(&result),
+            expected.into_iter().map(ToOwned::to_owned).collect(),
+            "{entry}"
+        );
+        assert_eq!(result.gaps, BTreeSet::from([gap(ENTRY, reason)]), "{entry}");
+    }
+}

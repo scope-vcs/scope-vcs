@@ -302,3 +302,39 @@ fn python_wildcard_imports_of_packages_without_submodules_need_no_all() {
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }
+
+#[test]
+fn python_namespace_package_entry_points_run_every_enclosing_initializer_within_the_root() {
+    let cases = [
+        (
+            "pkg/ns/__main__.py",
+            "pkg/__init__.py",
+            "pkg/boot.py",
+            vec![],
+        ),
+        (
+            "src/pkg/ns/__main__.py",
+            "src/pkg/__init__.py",
+            "src/pkg/boot.py",
+            vec![("pyproject.toml", ""), ("src/__init__.py", "")],
+        ),
+    ];
+    for (entry, initializer, boot, mut sources) in cases {
+        sources.extend([(entry, ""), (initializer, "import pkg.boot\n"), (boot, "")]);
+        let (files, tracked) = snapshot(&sources);
+
+        let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert_eq!(
+            imports_from(&result, entry),
+            BTreeSet::from([import(entry, file(initializer))]),
+            "{entry}"
+        );
+        assert!(
+            imports_from(&result, initializer).contains(&import(initializer, file(boot))),
+            "{entry}: {:?}",
+            result.edges
+        );
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}

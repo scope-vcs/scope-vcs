@@ -296,3 +296,49 @@ fn go_package_lookups_stop_at_nested_module_boundaries() {
         ])
     );
 }
+
+#[test]
+fn go_quoted_manifest_paths_keep_their_spaces() {
+    let cases = [
+        (
+            "main.go",
+            vec![
+                (
+                    "go.mod",
+                    "module example.com/app\nreplace example.com/dep => \"./local fork\" // fork\n",
+                ),
+                ("main.go", "package main\n\nimport \"example.com/dep\"\n"),
+            ],
+        ),
+        (
+            "my app/main.go",
+            vec![
+                (
+                    "go.work",
+                    "use \"./my app\"\nreplace example.com/dep => `./local fork`\n",
+                ),
+                ("my app/go.mod", "module example.com/app\n"),
+                (
+                    "my app/main.go",
+                    "package main\n\nimport \"example.com/dep\"\n",
+                ),
+            ],
+        ),
+    ];
+    for (entry, mut sources) in cases {
+        sources.extend([
+            ("local/dep.go", "package dep\n"),
+            ("local fork/dep.go", "package dep\n"),
+        ]);
+        let (files, tracked) = snapshot(&sources);
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert_eq!(
+            go_imports_of(&result),
+            BTreeSet::from([import(entry, package("go:local fork"))]),
+            "{entry}"
+        );
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
