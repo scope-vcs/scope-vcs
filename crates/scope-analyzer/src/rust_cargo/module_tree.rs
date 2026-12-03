@@ -4,11 +4,14 @@ use crate::{
 };
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::{
-    Attribute, Expr, ExprLit, ExprMacro, ItemExternCrate, ItemMod, ItemUse, Lit, Macro, Meta,
-    Token, UseTree, parse::Parser, punctuated::Punctuated, visit::Visit,
+    Attribute, Expr, ExprLit, ExprMacro, ImplItemFn, ItemConst, ItemEnum, ItemExternCrate, ItemFn,
+    ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait,
+    ItemTraitAlias, ItemType, ItemUnion, ItemUse, Lit, Macro, Meta, Token, UseTree, parse::Parser,
+    punctuated::Punctuated, visit::Visit,
 };
 
-const INCLUDE_MACROS: &[&str] = &["include", "include_str", "include_bytes"];
+const SOURCE_INCLUDE_MACRO: &str = "include";
+const INCLUDE_MACROS: &[&str] = &[SOURCE_INCLUDE_MACRO, "include_str", "include_bytes"];
 const MANIFEST_DIR_VARIABLE: &str = "CARGO_MANIFEST_DIR";
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -18,16 +21,36 @@ pub(crate) enum ModuleTarget {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct ModuleDeclaration {
+    pub(crate) target: ModuleTarget,
+    pub(crate) test_only: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum IncludeKind {
+    RustSource,
+    Data,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct IncludedFile {
+    pub(crate) path: String,
+    pub(crate) kind: IncludeKind,
+    pub(crate) test_only: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct CrateReference {
     pub(crate) name: String,
     pub(crate) kind: EdgeKind,
     pub(crate) precision: EdgePrecision,
+    pub(crate) test_only: bool,
 }
 
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct SourceFindings {
-    pub(crate) modules: Vec<ModuleTarget>,
-    pub(crate) includes: Vec<String>,
+    pub(crate) modules: Vec<ModuleDeclaration>,
+    pub(crate) includes: Vec<IncludedFile>,
     pub(crate) crate_references: Vec<CrateReference>,
     pub(crate) gaps: Vec<String>,
 }
@@ -36,6 +59,7 @@ pub(crate) struct SourceContext<'a> {
     pub(crate) file: &'a str,
     pub(crate) module_directory: &'a str,
     pub(crate) package_directory: &'a str,
+    pub(crate) test_only: bool,
 }
 
 pub(crate) fn analyze_source(
@@ -43,9 +67,11 @@ pub(crate) fn analyze_source(
     context: &SourceContext<'_>,
 ) -> Result<SourceFindings, String> {
     let file = syn::parse_file(source).map_err(|error| format!("Rust syntax error: {error}"))?;
+    let test_only = context.test_only || file.attrs.iter().any(requires_cfg_test);
     let mut collector = Collector {
         context,
         inline_directories: Vec::new(),
+        cfg_test_depth: usize::from(test_only),
         findings: SourceFindings::default(),
     };
     collector.visit_file(&file);
@@ -64,10 +90,15 @@ pub(crate) fn analyze_source(
 struct Collector<'a> {
     context: &'a SourceContext<'a>,
     inline_directories: Vec<String>,
+    cfg_test_depth: usize,
     findings: SourceFindings,
 }
 
 impl Collector<'_> {
+    fn test_only(&self) -> bool {
+        self.cfg_test_depth > 0
+    }
+
     fn lookup_directory(&self) -> &str {
         self.inline_directories
             .last()
@@ -129,7 +160,19 @@ impl Collector<'_> {
                 None
             }
         };
-        self.findings.includes.extend(resolved);
+        let kind = if name == SOURCE_INCLUDE_MACRO {
+            IncludeKind::RustSource
+        } else {
+            IncludeKind::Data
+        };
+        let test_only = self.test_only();
+        self.findings
+            .includes
+            .extend(resolved.map(|path| IncludedFile {
+                path,
+                kind,
+                test_only,
+            }));
     }
 
     fn crate_reference(&mut self, name: &str, kind: EdgeKind, precision: EdgePrecision) {
@@ -137,10 +180,12 @@ impl Collector<'_> {
         if matches!(name, "crate" | "self" | "super" | "Self") {
             return;
         }
+        let test_only = self.test_only();
         self.findings.crate_references.push(CrateReference {
             name: name.to_owned(),
             kind,
             precision,
+            test_only,
         });
     }
 
@@ -207,8 +252,15 @@ impl Collector<'_> {
     }
 }
 
-impl<'ast> Visit<'ast> for Collector<'_> {
-    fn visit_item_mod(&mut self, node: &'ast ItemMod) {
+impl Collector<'_> {
+    fn cfg_scoped(&mut self, attributes: &[Attribute], walk: impl FnOnce(&mut Self)) {
+        let depth = usize::from(attributes.iter().any(requires_cfg_test));
+        self.cfg_test_depth += depth;
+        walk(self);
+        self.cfg_test_depth -= depth;
+    }
+
+    fn mod_item(&mut self, node: &ItemMod) {
         let name = node.ident.to_string();
         let name = name.strip_prefix("r#").unwrap_or(&name).to_owned();
         let explicit = self.path_attribute(&node.attrs, &name);
@@ -238,8 +290,56 @@ impl<'ast> Visit<'ast> for Collector<'_> {
                 name,
             }),
         };
-        self.findings.modules.extend(target);
+        let test_only = self.test_only();
+        self.findings
+            .modules
+            .extend(target.map(|target| ModuleDeclaration { target, test_only }));
         syn::visit::visit_item_mod(self, node);
+    }
+
+    fn use_item(&mut self, node: &ItemUse) {
+        self.use_tree(&node.tree, node.leading_colon.is_some());
+        syn::visit::visit_item_use(self, node);
+    }
+
+    fn extern_crate_item(&mut self, node: &ItemExternCrate) {
+        self.crate_reference(
+            &node.ident.to_string(),
+            EdgeKind::ExternCrate,
+            EdgePrecision::Confirmed,
+        );
+        syn::visit::visit_item_extern_crate(self, node);
+    }
+}
+
+macro_rules! cfg_scoped_items {
+    ($($method:ident($node:ty) => $walk:path;)*) => {
+        $(
+            fn $method(&mut self, node: &'ast $node) {
+                self.cfg_scoped(&node.attrs, |collector| $walk(collector, node));
+            }
+        )*
+    };
+}
+
+impl<'ast> Visit<'ast> for Collector<'_> {
+    cfg_scoped_items! {
+        visit_item_const(ItemConst) => syn::visit::visit_item_const;
+        visit_item_enum(ItemEnum) => syn::visit::visit_item_enum;
+        visit_item_extern_crate(ItemExternCrate) => Collector::extern_crate_item;
+        visit_item_fn(ItemFn) => syn::visit::visit_item_fn;
+        visit_item_foreign_mod(ItemForeignMod) => syn::visit::visit_item_foreign_mod;
+        visit_item_impl(ItemImpl) => syn::visit::visit_item_impl;
+        visit_item_macro(ItemMacro) => syn::visit::visit_item_macro;
+        visit_item_mod(ItemMod) => Collector::mod_item;
+        visit_item_static(ItemStatic) => syn::visit::visit_item_static;
+        visit_item_struct(ItemStruct) => syn::visit::visit_item_struct;
+        visit_item_trait(ItemTrait) => syn::visit::visit_item_trait;
+        visit_item_trait_alias(ItemTraitAlias) => syn::visit::visit_item_trait_alias;
+        visit_item_type(ItemType) => syn::visit::visit_item_type;
+        visit_item_union(ItemUnion) => syn::visit::visit_item_union;
+        visit_item_use(ItemUse) => Collector::use_item;
+        visit_impl_item_fn(ImplItemFn) => syn::visit::visit_impl_item_fn;
     }
 
     fn visit_macro(&mut self, node: &'ast Macro) {
@@ -258,20 +358,6 @@ impl<'ast> Visit<'ast> for Collector<'_> {
             self.scan_macro_tokens(node.tokens.clone());
         }
         syn::visit::visit_macro(self, node);
-    }
-
-    fn visit_item_use(&mut self, node: &'ast ItemUse) {
-        self.use_tree(&node.tree, node.leading_colon.is_some());
-        syn::visit::visit_item_use(self, node);
-    }
-
-    fn visit_item_extern_crate(&mut self, node: &'ast ItemExternCrate) {
-        self.crate_reference(
-            &node.ident.to_string(),
-            EdgeKind::ExternCrate,
-            EdgePrecision::Confirmed,
-        );
-        syn::visit::visit_item_extern_crate(self, node);
     }
 
     fn visit_path(&mut self, node: &'ast syn::Path) {
@@ -351,6 +437,34 @@ fn string_literal(expression: &Expr) -> Option<String> {
         Some(literal.value())
     } else {
         None
+    }
+}
+
+fn requires_cfg_test(attribute: &Attribute) -> bool {
+    attribute.path().is_ident("cfg")
+        && attribute
+            .parse_args::<Meta>()
+            .is_ok_and(|predicate| cfg_predicate_requires_test(&predicate))
+}
+
+fn cfg_predicate_requires_test(predicate: &Meta) -> bool {
+    match predicate {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) => {
+            let Ok(operands) =
+                list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            else {
+                return false;
+            };
+            if list.path.is_ident("all") {
+                operands.iter().any(cfg_predicate_requires_test)
+            } else if list.path.is_ident("any") {
+                !operands.is_empty() && operands.iter().all(cfg_predicate_requires_test)
+            } else {
+                false
+            }
+        }
+        Meta::NameValue(_) => false,
     }
 }
 

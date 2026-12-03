@@ -8,17 +8,21 @@ use crate::{
     paths,
     snapshot::Snapshot,
 };
-use module_tree::{CrateReference, ModuleTarget, SourceContext, SourceFindings, analyze_source};
-use packages::{CrateRoot, Externs};
+use module_tree::{
+    CrateReference, IncludeKind, ModuleTarget, SourceContext, SourceFindings, analyze_source,
+};
+use packages::CrateRoot;
 use rayon::prelude::*;
 use std::collections::BTreeSet;
 
 const MAX_TOTAL_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
 
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct PendingSource {
     file: String,
     module_directory: String,
     scope: usize,
+    test_only: bool,
 }
 
 pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
@@ -30,6 +34,7 @@ pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
             file: root.file.clone(),
             module_directory: paths::parent(&root.file).to_owned(),
             scope,
+            test_only: false,
         })
         .collect();
     let mut visited = BTreeSet::new();
@@ -37,11 +42,7 @@ pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
     while !frontier.is_empty() {
         let mut admitted = Vec::new();
         for pending in frontier {
-            if !visited.insert((
-                pending.file.clone(),
-                pending.module_directory.clone(),
-                pending.scope,
-            )) {
+            if !visited.insert(pending.clone()) {
                 continue;
             }
             let size = snapshot
@@ -70,6 +71,7 @@ pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
                             file: &pending.file,
                             module_directory: &pending.module_directory,
                             package_directory: &root.package_dir,
+                            test_only: pending.test_only,
                         },
                     )
                 });
@@ -108,7 +110,8 @@ fn record_findings(
     let source = graph.node(GraphNode::file(&pending.file));
     let mut children = Vec::new();
     for module in findings.modules {
-        let Some((child, module_directory)) = resolve_module(snapshot, graph, &source, &module)
+        let Some((child, module_directory)) =
+            resolve_module(snapshot, graph, &source, &module.target)
         else {
             continue;
         };
@@ -118,25 +121,37 @@ fn record_findings(
             file: child,
             module_directory,
             scope: pending.scope,
+            test_only: module.test_only,
         });
     }
     for include in findings.includes {
-        if snapshot.contains_file(&include) {
-            graph.node(GraphNode::file(&include));
-            graph.edge(
-                &source,
-                &include,
-                EdgeKind::Include,
-                EdgePrecision::Confirmed,
-            );
-        } else {
+        if !snapshot.contains_file(&include.path) {
             graph.gap(
                 &source,
-                format!("Included file is missing from the snapshot: {include}"),
+                format!(
+                    "Included file is missing from the snapshot: {}",
+                    include.path
+                ),
             );
+            continue;
+        }
+        graph.node(GraphNode::file(&include.path));
+        graph.edge(
+            &source,
+            &include.path,
+            EdgeKind::Include,
+            EdgePrecision::Confirmed,
+        );
+        if include.kind == IncludeKind::RustSource && include.path.ends_with(".rs") {
+            children.push(PendingSource {
+                file: include.path,
+                module_directory: pending.module_directory.clone(),
+                scope: pending.scope,
+                test_only: include.test_only,
+            });
         }
     }
-    record_crate_references(graph, &source, &root.externs, &findings.crate_references);
+    record_crate_references(graph, &source, root, &findings.crate_references);
     for reason in findings.gaps {
         graph.gap(&source, reason);
     }
@@ -146,11 +161,11 @@ fn record_findings(
 fn record_crate_references(
     graph: &mut GraphBuilder,
     source: &str,
-    externs: &Externs,
+    root: &CrateRoot,
     references: &[CrateReference],
 ) {
     for reference in references {
-        if let Some(target) = externs.get(&reference.name) {
+        if let Some(target) = root.externs(reference.test_only).get(&reference.name) {
             graph.edge(source, target, reference.kind, reference.precision);
         } else if reference.kind == EdgeKind::ExternCrate
             && !matches!(
@@ -215,5 +230,7 @@ fn resolve_module(
     }
 }
 
+#[cfg(test)]
+mod crate_context_tests;
 #[cfg(test)]
 mod tests;

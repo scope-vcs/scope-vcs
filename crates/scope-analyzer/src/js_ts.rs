@@ -23,5 +23,6 @@ pub(crate) fn analyze(
     for gap in output.gaps {
         graph.gap(gap.path, gap.reason);
     }
+    graph.extend_roots(output.discovered_roots);
     output.unsupported_files
 }

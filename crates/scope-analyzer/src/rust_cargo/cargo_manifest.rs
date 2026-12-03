@@ -56,6 +56,7 @@ pub(crate) enum BuildScript {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct AutoDiscovery {
+    pub(crate) lib: bool,
     pub(crate) bins: bool,
     pub(crate) tests: bool,
     pub(crate) benches: bool,
@@ -156,6 +157,7 @@ fn package_section(root: &Table, value: &Value) -> Result<PackageSection, String
         name,
         build,
         auto: AutoDiscovery {
+            lib: auto_flag("autolib"),
             bins: auto_flag("autobins"),
             tests: auto_flag("autotests"),
             benches: auto_flag("autobenches"),

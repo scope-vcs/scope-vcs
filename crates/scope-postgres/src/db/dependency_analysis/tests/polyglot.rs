@@ -145,6 +145,7 @@ async fn a_rust_only_repository_is_ready_when_its_polyglot_graph_analyzed_the_so
         unsupported_files: vec!["src/lib.rs".into()],
         edges: Vec::new(),
         gaps: Vec::new(),
+        discovered_roots: Vec::new(),
     };
     let graph = DependencyGraph::from_parts(
         head.as_str(),

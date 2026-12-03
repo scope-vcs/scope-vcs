@@ -1,6 +1,9 @@
 pub use scope_domain::dependency_analysis::DependencyEdgeKind as EdgeKind;
-use scope_domain::dependency_analysis::{
-    DEPENDENCY_ANALYZER_VERSION, JS_TS_EXTRACTOR, RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
+use scope_domain::{
+    dependency_analysis::{
+        DEPENDENCY_ANALYZER_VERSION, JS_TS_EXTRACTOR, RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
+    },
+    dependency_graph::{DependencyRoot, sorted_roots},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -154,6 +157,8 @@ pub struct PolyglotOutput {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
     pub gaps: Vec<AnalysisGap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<DependencyRoot>,
 }
 
 #[derive(Default)]
@@ -162,6 +167,7 @@ pub(crate) struct GraphBuilder {
     nodes: BTreeMap<String, GraphNode>,
     edges: BTreeMap<(String, String, EdgeKind), EdgePrecision>,
     gaps: BTreeSet<AnalysisGap>,
+    roots: Vec<DependencyRoot>,
 }
 
 impl GraphBuilder {
@@ -195,6 +201,10 @@ impl GraphBuilder {
 
     pub(crate) fn extend_gaps(&mut self, gaps: impl IntoIterator<Item = AnalysisGap>) {
         self.gaps.extend(gaps);
+    }
+
+    pub(crate) fn extend_roots(&mut self, roots: impl IntoIterator<Item = DependencyRoot>) {
+        self.roots.extend(roots);
     }
 
     pub(crate) fn finish(
@@ -232,6 +242,7 @@ impl GraphBuilder {
             nodes,
             edges,
             gaps,
+            roots: sorted_roots(self.roots),
         }
     }
 }

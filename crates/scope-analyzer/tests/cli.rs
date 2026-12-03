@@ -5,6 +5,7 @@ use scope_domain::{
     },
     dependency_graph::{
         DependencyEdgePrecision, DependencyGraph, DependencyNodeCoverage, DependencyNodeKind,
+        DependencyRoot, DependencyRootKind,
     },
     repo_config::{RepoConfig, RepoConfigFileRule},
     views::ViewId,
@@ -52,6 +53,36 @@ fn binary_writes_polyglot_json_for_a_snapshot() {
             .unsupported_files
             .iter()
             .all(|path| !path.ends_with(".rs"))
+    );
+}
+
+#[test]
+fn binary_graph_keeps_javascript_entry_roots_for_reachability() {
+    let root = tempfile::tempdir().expect("snapshot");
+    fs::write(root.path().join("package.json"), r#"{"main":"index.ts"}"#).expect("package");
+    fs::write(root.path().join("index.ts"), "import './util';").expect("index");
+    fs::write(root.path().join("util.ts"), "export {};").expect("util");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_scope-analyzer"))
+        .arg(root.path())
+        .args(["--languages", "rust,js-ts"])
+        .args(["--commit", COMMIT, "--format", "graph"])
+        .output()
+        .expect("run analyzer");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let graph = DependencyGraph::from_bytes(&output.stdout).expect("valid graph");
+    assert_eq!(
+        graph.roots,
+        [DependencyRoot::new(
+            "index.ts",
+            DependencyRootKind::PackageEntry,
+            "package.json#main",
+        )]
     );
 }
 

@@ -216,6 +216,36 @@ fn edge_kinds_round_trip_the_analyzer_vocabulary() {
             serde_json::from_str::<DependencyEdgeKind>(&json).unwrap(),
             kind
         );
+    }
+    assert!(serde_json::from_str::<DependencyEdgeKind>("\"weak-import\"").is_err());
+}
+
+#[test]
+fn rejects_non_normalized_or_absolute_analyzer_paths() {
+    let base = AnalyzerOutput {
+        analyzer_version: "reader".into(),
+        analyzed_files: Vec::new(),
+        unsupported_files: Vec::new(),
+        edges: Vec::new(),
+        gaps: Vec::new(),
+        discovered_roots: Vec::new(),
+    };
+    for path in ["/src/a.ts", "src//a.ts", "src/../a.ts", "src\\a.ts", ""] {
+        let root = DependencyRoot::new(path, DependencyRootKind::PackageEntry, "package.json");
+        for output in [
+            AnalyzerOutput {
+                analyzed_files: vec![path.into()],
+                ..base.clone()
+            },
+            AnalyzerOutput {
+                discovered_roots: vec![root],
+                ..base.clone()
+            },
+        ] {
+            let error = StoredDependencyAnalysis::from_output("head", output).unwrap_err();
+            assert_eq!(error, DependencyAnalysisError::InvalidPath(path.into()));
+        }
+    }
 }
 
 #[test]
@@ -272,34 +302,4 @@ fn files_a_polyglot_graph_analyzed_are_no_longer_unsupported() {
     analysis.exclude_unsupported_files_analyzed_by(&graph);
 
     assert_eq!(analysis.unsupported_files, ["src/other.rs"]);
-    }
-    assert!(serde_json::from_str::<DependencyEdgeKind>("\"weak-import\"").is_err());
-}
-
-#[test]
-fn rejects_non_normalized_or_absolute_analyzer_paths() {
-    let base = AnalyzerOutput {
-        analyzer_version: "reader".into(),
-        analyzed_files: Vec::new(),
-        unsupported_files: Vec::new(),
-        edges: Vec::new(),
-        gaps: Vec::new(),
-        discovered_roots: Vec::new(),
-    };
-    for path in ["/src/a.ts", "src//a.ts", "src/../a.ts", "src\\a.ts", ""] {
-        let root = DependencyRoot::new(path, DependencyRootKind::PackageEntry, "package.json");
-        for output in [
-            AnalyzerOutput {
-                analyzed_files: vec![path.into()],
-                ..base.clone()
-            },
-            AnalyzerOutput {
-                discovered_roots: vec![root],
-                ..base.clone()
-            },
-        ] {
-            let error = StoredDependencyAnalysis::from_output("head", output).unwrap_err();
-            assert_eq!(error, DependencyAnalysisError::InvalidPath(path.into()));
-        }
-    }
 }

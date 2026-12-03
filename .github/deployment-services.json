@@ -81,7 +81,14 @@
           "maintenance": {
             "binary": "scope-maintenance",
             "maxBytes": 27262976
-          }
+          },
+          "companions": [
+            {
+              "binary": "scope-analyzer",
+              "manifestPath": "crates/scope-analyzer/Cargo.toml",
+              "maxBytes": 8388608
+            }
+          ]
         }
       }
     },

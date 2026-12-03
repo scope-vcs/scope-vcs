@@ -31,6 +31,17 @@ pub(crate) struct CrateRoot {
     pub(crate) file: String,
     pub(crate) package_dir: String,
     pub(crate) externs: Externs,
+    pub(crate) test_externs: Externs,
+}
+
+impl CrateRoot {
+    pub(crate) fn externs(&self, test_only: bool) -> &Externs {
+        if test_only {
+            &self.test_externs
+        } else {
+            &self.externs
+        }
+    }
 }
 
 struct Workspace {
@@ -224,8 +235,9 @@ fn collect_packages(
             Some(TargetSpec {
                 path: Some(path), ..
             }) => paths::join(&dir, path),
-            Some(TargetSpec { path: None, .. }) | None => paths::join(&dir, "src/lib.rs")
-                .filter(|path| section.lib.is_some() || snapshot.contains_file(path)),
+            Some(TargetSpec { path: None, .. }) => paths::join(&dir, "src/lib.rs"),
+            None => paths::join(&dir, "src/lib.rs")
+                .filter(|path| section.auto.lib && snapshot.contains_file(path)),
         };
         packages.push(Package {
             manifest_path,
@@ -384,6 +396,7 @@ fn package_roots(
         )
     };
     let normal = scope(&[&dependencies.normal]);
+    let lib_tests = scope(&[&dependencies.normal, &dependencies.dev]);
     let with_lib = scope(&[&dependencies.normal, &own_lib]);
     let with_dev = scope(&[&dependencies.normal, &dependencies.dev, &own_lib]);
     let build = scope(&[&dependencies.build]);
@@ -404,16 +417,17 @@ fn package_roots(
             EdgeKind::PackageRoot,
             EdgePrecision::Confirmed,
         );
-        let externs = match kind {
-            TargetKind::Lib => &normal,
-            TargetKind::Bin => &with_lib,
-            TargetKind::Test | TargetKind::Bench | TargetKind::Example => &with_dev,
-            TargetKind::BuildScript => &build,
+        let (externs, test_externs) = match kind {
+            TargetKind::Lib => (&normal, &lib_tests),
+            TargetKind::Bin => (&with_lib, &with_dev),
+            TargetKind::Test | TargetKind::Bench | TargetKind::Example => (&with_dev, &with_dev),
+            TargetKind::BuildScript => (&build, &build),
         };
         roots.push(CrateRoot {
             file,
             package_dir: package.dir.clone(),
             externs: externs.clone(),
+            test_externs: test_externs.clone(),
         });
     }
     roots

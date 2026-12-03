@@ -77,13 +77,16 @@ impl PolyglotOutput {
                 reason: gap.reason.clone(),
             })
             .collect();
-        DependencyGraph::from_parts(
-            commit_oid,
-            extractor_versions(&self.languages),
-            nodes,
-            edges,
-            gaps,
-        )
+        DependencyGraph {
+            roots: self.roots.clone(),
+            ..DependencyGraph::from_parts(
+                commit_oid,
+                extractor_versions(&self.languages),
+                nodes,
+                edges,
+                gaps,
+            )
+        }
     }
 }
 

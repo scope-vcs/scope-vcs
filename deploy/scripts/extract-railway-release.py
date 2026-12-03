@@ -15,9 +15,13 @@ BACKEND_FILES = {
 with (Path(__file__).resolve().parents[2] / '.github' / 'deployment-services.json').open() as manifest_file:
     services = json.load(manifest_file)['services']
 BACKEND_FILES.update(
-    definition['artifact']['binary']
+    binary
     for service in services.values()
     if (definition := service['deployment'])['backend'] and definition['artifact']['kind'] == 'binary'
+    for binary in (
+        definition['artifact']['binary'],
+        *(companion['binary'] for companion in definition['artifact'].get('companions', [])),
+    )
 )
 def valid_backend_entry(path, member):
     return len(path.parts) == 1 and path.name in BACKEND_FILES and member.isfile()

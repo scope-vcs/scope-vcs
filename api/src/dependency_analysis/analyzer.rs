@@ -291,6 +291,7 @@ mod tests {
             unsupported_files: Vec::new(),
             edges: Vec::new(),
             gaps: Vec::new(),
+            discovered_roots: Vec::new(),
         };
         let graph = js_ts_graph(COMMIT, &output, Some(POLYGLOT_FAILURE_GAP)).unwrap();
         assert_eq!(graph.extractor_versions, ExtractorVersions::js_ts_default());

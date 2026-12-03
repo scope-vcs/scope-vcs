@@ -7,7 +7,7 @@ use scope_dependency_analyzer::{SnapshotManifest, SnapshotManifestEntry, write_s
 use std::{fs, path::Path};
 use tempfile::TempDir;
 
-fn fixture(files: &[(&str, &str)]) -> TempDir {
+pub(super) fn fixture(files: &[(&str, &str)]) -> TempDir {
     let root = tempfile::tempdir().expect("temporary snapshot");
     for (path, contents) in files {
         let absolute = root.path().join(path);
@@ -17,11 +17,11 @@ fn fixture(files: &[(&str, &str)]) -> TempDir {
     root
 }
 
-fn analyze_rust(root: &Path) -> PolyglotOutput {
+pub(super) fn analyze_rust(root: &Path) -> PolyglotOutput {
     analyze(root, None, &[Language::Rust])
 }
 
-fn edge(
+pub(super) fn edge(
     output: &PolyglotOutput,
     source: &str,
     target: &str,
@@ -34,7 +34,7 @@ fn edge(
         .map(|edge| edge.precision)
 }
 
-fn gaps_for<'a>(output: &'a PolyglotOutput, path: &str) -> Vec<&'a str> {
+pub(super) fn gaps_for<'a>(output: &'a PolyglotOutput, path: &str) -> Vec<&'a str> {
     output
         .gaps
         .iter()

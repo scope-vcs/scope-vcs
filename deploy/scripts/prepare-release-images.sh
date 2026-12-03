@@ -16,6 +16,11 @@ if [[ "${PREPARE_BACKEND:-0}" == 1 ]]; then
     cp artifacts/backend/bin/LICENSE artifacts/backend/bin/NOTICE artifacts/backend/bin/third-party-rust.txt "$root/bin/"
     binary="$(node deploy/scripts/deployment-components.mjs field "$component" binary)"
     install -m 0755 "artifacts/backend/bin/$binary" "$root/bin/$binary"
+    companion_names="$(node deploy/scripts/deployment-components.mjs companions "$component")"
+    mapfile -t companions < <(printf '%s' "$companion_names")
+    for companion in "${companions[@]}"; do
+      install -m 0755 "artifacts/backend/bin/$companion" "$root/bin/$companion"
+    done
     if [[ "$component" == api ]]; then
       : "${SCOPE_MAINTENANCE_BINARY:?API preparation requires the original maintenance binary}"
       install -m 0755 "$SCOPE_MAINTENANCE_BINARY" "$root/bin/scope-maintenance"
