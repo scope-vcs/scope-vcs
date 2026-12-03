@@ -14,21 +14,25 @@ export function createBoundedCache<Key, Value>({
   maxWeight = Number.POSITIVE_INFINITY,
   weightOf = () => 0,
 }: BoundedCacheOptions<Value>) {
+  if (!Number.isInteger(maxEntries) || maxEntries < 0) throw new RangeError(`maxEntries must be a non-negative integer, got ${maxEntries}`)
+  if (Number.isNaN(maxWeight) || maxWeight < 0) throw new RangeError(`maxWeight must be a non-negative number, got ${maxWeight}`)
   const entries = new Map<Key, CacheEntry<Value>>()
   let totalWeight = 0
+
+  const remove = (key: Key) => {
+    const entry = entries.get(key)
+    if (!entry) return false
+    entries.delete(key)
+    totalWeight -= entry.weight
+    return true
+  }
 
   return {
     clear() {
       entries.clear()
       totalWeight = 0
     },
-    delete(key: Key) {
-      const entry = entries.get(key)
-      if (!entry) return false
-      entries.delete(key)
-      totalWeight -= entry.weight
-      return true
-    },
+    delete: remove,
     get(key: Key) {
       const entry = entries.get(key)
       if (!entry) return undefined
@@ -43,21 +47,16 @@ export function createBoundedCache<Key, Value>({
       return [...entries.keys()]
     },
     set(key: Key, value: Value) {
-      const previous = entries.get(key)
-      if (previous) {
-        totalWeight -= previous.weight
-        entries.delete(key)
-      }
-
-      const entry = { value, weight: weightOf(value) }
-      entries.set(key, entry)
-      totalWeight += entry.weight
-
-      while (entries.size > maxEntries || totalWeight > maxWeight) {
-        const oldest = entries.entries().next()
-        if (oldest.done) break
-        entries.delete(oldest.value[0])
-        totalWeight -= oldest.value[1].weight
+      const weight = weightOf(value)
+      if (!Number.isFinite(weight) || weight < 0) throw new RangeError(`weightOf must return a finite non-negative number, got ${weight}`)
+      remove(key)
+      if (maxEntries === 0 || weight > maxWeight) return
+      entries.set(key, { value, weight })
+      totalWeight += weight
+      for (const [oldest, entry] of entries) {
+        if (entries.size <= maxEntries && totalWeight <= maxWeight) break
+        entries.delete(oldest)
+        totalWeight -= entry.weight
       }
     },
     stats() {

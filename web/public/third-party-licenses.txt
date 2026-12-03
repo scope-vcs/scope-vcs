@@ -1436,6 +1436,16 @@ Repository: {"url": "https://github.com/StableLib/stablelib"}
 LICENSE: text fe1812441c6de74fd7af755c4d2fda909f9024716e2db9033a3c5127d6c1d48d
 
 ==============================================================================
+@standard-schema/spec 1.1.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@standard-schema/spec/-/spec-1.1.0.tgz
+
+Published author metadata: "Colin McDonnell"
+Repository: {"type": "git", "url": "https://github.com/standard-schema/standard-schema"}
+LICENSE: text 653b779005a3a4d64a7288c940f7b9a0e8f0b1e0375f6aa6af9473caf131e564
+
+==============================================================================
 @tailwindcss/node 4.3.3
 Declared license: MIT
 Selected license: MIT
@@ -1595,6 +1605,16 @@ Source: https://registry.npmjs.org/@tanstack/history/-/history-1.162.5.tgz
 Published author metadata: "Tanner Linsley"
 Repository: {"type": "git", "url": "git+https://github.com/TanStack/router.git", "directory": "packages/history"}
 LICENSE: text 277d2a8e459713d6c596bab89ef857cb8b2433223fa9edb49ccc403a6ceb08ee
+
+==============================================================================
+@tanstack/oracles 0.0.1
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@tanstack/oracles/-/oracles-0.0.1.tgz
+
+Published author metadata: "Kyle Mathews"
+Repository: {"type": "git", "url": "git+https://github.com/TanStack/oracles.git", "directory": "packages/oracles"}
+LICENSE: text 133c11d885e1601d8568ef0e7a48f6f0a146080d65da2595f7efdd7d27320fbb
 
 ==============================================================================
 @tanstack/query-core 5.103.1
@@ -1777,6 +1797,15 @@ Repository: {"type": "git", "url": "git+https://github.com/TanStack/router.git",
 LICENSE: text 277d2a8e459713d6c596bab89ef857cb8b2433223fa9edb49ccc403a6ceb08ee
 
 ==============================================================================
+@types/chai 5.2.3
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@types/chai/-/chai-5.2.3.tgz
+
+Repository: {"type": "git", "url": "https://github.com/DefinitelyTyped/DefinitelyTyped.git", "directory": "types/chai"}
+LICENSE: text ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310
+
+==============================================================================
 @types/d3-force 3.0.10
 Declared license: MIT
 Selected license: MIT
@@ -1873,6 +1902,15 @@ Selected license: MIT
 Source: https://registry.npmjs.org/@types/debug/-/debug-4.1.13.tgz
 
 Repository: {"type": "git", "url": "https://github.com/DefinitelyTyped/DefinitelyTyped.git", "directory": "types/debug"}
+LICENSE: text ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310
+
+==============================================================================
+@types/deep-eql 4.0.2
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@types/deep-eql/-/deep-eql-4.0.2.tgz
+
+Repository: {"type": "git", "url": "https://github.com/DefinitelyTyped/DefinitelyTyped.git", "directory": "types/deep-eql"}
 LICENSE: text ff82c90f84945c60601e96b43246009b9bc589f3ebe1cd8a0fd39a3520d8c310
 
 ==============================================================================
@@ -2224,6 +2262,69 @@ Repository: {"type": "git", "url": "git+https://github.com/vitejs/vite-plugin-re
 LICENSE: text f77a743a6b87e3bd1435953073f446de1b8d0da0ff24e17d1194e1b749333d27
 
 ==============================================================================
+@vitest/expect 4.1.12
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@vitest/expect/-/expect-4.1.12.tgz
+
+Repository: {"type": "git", "url": "git+https://github.com/vitest-dev/vitest.git", "directory": "packages/expect"}
+LICENSE: text c7d2b1c2fc0202ec4cf87374860210f4432634cc8a1fc1f1ade41798c59fc247
+
+==============================================================================
+@vitest/mocker 4.1.12
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@vitest/mocker/-/mocker-4.1.12.tgz
+
+Repository: {"type": "git", "url": "git+https://github.com/vitest-dev/vitest.git", "directory": "packages/mocker"}
+LICENSE: text c7d2b1c2fc0202ec4cf87374860210f4432634cc8a1fc1f1ade41798c59fc247
+
+==============================================================================
+@vitest/pretty-format 4.1.12
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@vitest/pretty-format/-/pretty-format-4.1.12.tgz
+
+Repository: {"type": "git", "url": "git+https://github.com/vitest-dev/vitest.git", "directory": "packages/pretty-format"}
+LICENSE: text c7d2b1c2fc0202ec4cf87374860210f4432634cc8a1fc1f1ade41798c59fc247
+
+==============================================================================
+@vitest/runner 4.1.12
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@vitest/runner/-/runner-4.1.12.tgz
+
+Repository: {"type": "git", "url": "git+https://github.com/vitest-dev/vitest.git", "directory": "packages/runner"}
+LICENSE: text c7d2b1c2fc0202ec4cf87374860210f4432634cc8a1fc1f1ade41798c59fc247
+
+==============================================================================
+@vitest/snapshot 4.1.12
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@vitest/snapshot/-/snapshot-4.1.12.tgz
+
+Repository: {"type": "git", "url": "git+https://github.com/vitest-dev/vitest.git", "directory": "packages/snapshot"}
+LICENSE: text c7d2b1c2fc0202ec4cf87374860210f4432634cc8a1fc1f1ade41798c59fc247
+
+==============================================================================
+@vitest/spy 4.1.12
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@vitest/spy/-/spy-4.1.12.tgz
+
+Repository: {"type": "git", "url": "git+https://github.com/vitest-dev/vitest.git", "directory": "packages/spy"}
+LICENSE: text c7d2b1c2fc0202ec4cf87374860210f4432634cc8a1fc1f1ade41798c59fc247
+
+==============================================================================
+@vitest/utils 4.1.12
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/@vitest/utils/-/utils-4.1.12.tgz
+
+Repository: {"type": "git", "url": "git+https://github.com/vitest-dev/vitest.git", "directory": "packages/utils"}
+LICENSE: text c7d2b1c2fc0202ec4cf87374860210f4432634cc8a1fc1f1ade41798c59fc247
+
+==============================================================================
 Adwaita Sans 51.0-outlined-wordmark
 Declared license: OFL-1.1
 Selected license: OFL-1.1
@@ -2271,6 +2372,16 @@ Source: https://registry.npmjs.org/aria-hidden/-/aria-hidden-1.2.6.tgz
 Published author metadata: "Anton Korzunov <thekashey@gmail.com>"
 Repository: {"type": "git", "url": "git+https://github.com/theKashey/aria-hidden.git"}
 LICENSE: text 07dfb46d2e36d9987c2ed339eb9be60c16819f90d467ccb6777a88c87f23a317
+
+==============================================================================
+assertion-error 2.0.1
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/assertion-error/-/assertion-error-2.0.1.tgz
+
+Published author metadata: "Jake Luer <jake@qualiancy.com> (http://qualiancy.com)"
+Repository: {"type": "git", "url": "git@github.com:chaijs/assertion-error.git"}
+LICENSE: text 20d86910993ea45682a613f4823f7973e2af5563e593329350effe1d5670a6ee
 
 ==============================================================================
 babel-dead-code-elimination 1.0.12
@@ -2330,6 +2441,16 @@ Source: https://registry.npmjs.org/ccount/-/ccount-2.0.1.tgz
 Published author metadata: "Titus Wormer <tituswormer@gmail.com> (https://wooorm.com)"
 Repository: "wooorm/ccount"
 license: text c37a32dd1cd44e7b68afdf88cb45eb2c4028574f7d894c720371d5688f73ef45
+
+==============================================================================
+chai 6.3.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/chai/-/chai-6.3.0.tgz
+
+Published author metadata: "Jake Luer <jake@alogicalparadox.com>"
+Repository: {"type": "git", "url": "https://github.com/chaijs/chai"}
+LICENSE: text 61a961d71ad33bfc8dae0bd73c002a44f4a0f7181a75e20c0500550e1139d48c
 
 ==============================================================================
 character-entities 2.0.2
@@ -2895,6 +3016,16 @@ Repository: {"type": "git", "url": "unjs/env-runner"}
 LICENSE: text f7673e959327e93e07c08b1772835c239b565a14946d275ed1b5af1c5f7b4a94
 
 ==============================================================================
+es-module-lexer 2.3.2
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/es-module-lexer/-/es-module-lexer-2.3.2.tgz
+
+Published author metadata: "Guy Bedford"
+Repository: {"type": "git", "url": "git+https://github.com/guybedford/es-module-lexer.git"}
+LICENSE: text 4b48a6b2bcf727a2f27e1bd4892fd047ffed8a0bc1b791b1afc9fe0fec75eba5
+
+==============================================================================
 es-module-lexer 3.0.3
 Declared license: MIT
 Selected license: MIT
@@ -2935,6 +3066,25 @@ Repository: "syntax-tree/estree-util-is-identifier-name"
 license: text 0e99f2710dd25758c759e0578c135dfebc0cf8abb3f5f2b9ae7bec06912b44aa
 
 ==============================================================================
+estree-walker 3.0.3
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/estree-walker/-/estree-walker-3.0.3.tgz
+
+Published author metadata: "Rich Harris"
+Repository: {"type": "git", "url": "https://github.com/Rich-Harris/estree-walker"}
+LICENSE: text 8a6dcbabe7179f9c8489c08a7d874d0f1e093ae7449e03756ccf87cb9d0e296e
+
+==============================================================================
+expect-type 1.4.0
+Declared license: Apache-2.0
+Selected license: Apache-2.0
+Source: https://registry.npmjs.org/expect-type/-/expect-type-1.4.0.tgz
+
+Repository: {"type": "git", "url": "https://github.com/mmkal/expect-type.git"}
+LICENSE: text e8e79a87a86a7070bd26c31b286ee0678e6b2f3de7c5325af869c241afebc729
+
+==============================================================================
 exsolve 1.1.1
 Declared license: MIT
 Selected license: MIT
@@ -2952,6 +3102,16 @@ Source: https://registry.npmjs.org/extend/-/extend-3.0.2.tgz
 Published author metadata: "Stefan Thomas <justmoon@members.fsf.org> (http://www.justmoon.net)"
 Repository: {"type": "git", "url": "https://github.com/justmoon/node-extend.git"}
 LICENSE: text b079b743d39aa52411eafb06b1519ae4a9992a890b8dbad1dc756a3cc6a37408
+
+==============================================================================
+fast-check 4.11.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/fast-check/-/fast-check-4.11.0.tgz
+
+Published author metadata: "Nicolas DUBIEN <github@dubien.org>"
+Repository: {"type": "git", "url": "git+https://github.com/dubzzz/fast-check.git", "directory": "packages/fast-check"}
+LICENSE: text fc7c40e5d55fc15c61c2fa2b211976aa719a5f9c54a267d7846f072a21968404
 
 ==============================================================================
 fast-deep-equal 3.1.3
@@ -4115,6 +4275,16 @@ Repository: {"type": "git", "url": "https://github.com/chicoxyzzy/node-releases.
 LICENSE: text b02a61dfa2f1ba35282a1887223a7b17985efe798df3e70ce874ef2e9f8949b2
 
 ==============================================================================
+obug 2.2.1
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/obug/-/obug-2.2.1.tgz
+
+Published author metadata: "Kevin Deng <sxzz@sxzz.moe>"
+Repository: {"type": "git", "url": "git+https://github.com/sxzz/obug.git"}
+LICENSE: text e200d5c2b112f0301d4cbf0caeff485ae9ce8b9ca52ae55c0e0ea505f8c12b4d
+
+==============================================================================
 ocache 0.3.0
 Declared license: MIT
 Selected license: MIT
@@ -4272,6 +4442,16 @@ Source: https://registry.npmjs.org/property-information/-/property-information-7
 Published author metadata: "Titus Wormer <tituswormer@gmail.com> (https://wooorm.com)"
 Repository: "wooorm/property-information"
 license: text c74f9c5a522f5929f11d6de847a4af6e025b18ee22f00e917d60391cc78864ad
+
+==============================================================================
+pure-rand 8.4.2
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/pure-rand/-/pure-rand-8.4.2.tgz
+
+Published author metadata: "Nicolas DUBIEN <github@dubien.org>"
+Repository: {"type": "git", "url": "git+https://github.com/dubzzz/pure-rand.git"}
+LICENSE: text c90820850e2f2e023824ebf57e2215252f2053cf7094851ea5774069331c0352
 
 ==============================================================================
 react 19.3.0
@@ -4541,6 +4721,16 @@ Repository: {"type": "git", "url": "git+https://github.com/shikijs/shiki.git", "
 LICENSE: text f20e2ee5da6ce4bf0b2120bf13865c93afd22b9c61e4b05cc7c933b21c3cd5e3
 
 ==============================================================================
+siginfo 2.0.0
+Declared license: ISC
+Selected license: ISC
+Source: https://registry.npmjs.org/siginfo/-/siginfo-2.0.0.tgz
+
+Published author metadata: "Emil Bay <github@tixz.dk>"
+Repository: {"type": "git", "url": "git+https://github.com/emilbayes/siginfo.git"}
+LICENSE: text 56973401b872209181ced400593131232260b094d3da07c3ecc2b27c8ce0f7bb
+
+==============================================================================
 sonner 2.0.8
 Declared license: MIT
 Selected license: MIT
@@ -4599,6 +4789,19 @@ Repository: {"type": "git", "url": "h3js/srvx"}
 LICENSE: text f7673e959327e93e07c08b1772835c239b565a14946d275ed1b5af1c5f7b4a94
 
 ==============================================================================
+stackback 0.0.2
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/stackback/-/stackback-0.0.2.tgz
+
+Published author metadata: "Roman Shtylman <shtylman@gmail.com>"
+Repository: {"type": "git", "url": "git://github.com/shtylman/node-stackback.git"}
+The checksum-verified published package.json declares MIT and author Roman Shtylman <shtylman@gmail.com>. Neither the published tarball nor the upstream shtylman/node-stackback repository supplies a separate license or copyright notice. Preserve the published declaration and attribution without inventing a copyright year, and supply the referenced standard MIT terms from SPDX. The canonical template copyright placeholder is omitted; the raw canonical source is retained for provenance.
+
+legal/upstream/spdx-d46e94e2c78c-MIT-permission-terms.txt: text c435050845f96340bfb02c18e46653138e73475492f519b7e6e381853bdfbace
+Published package license and author metadata: text 47653d92b8ca7294de3569abd00cb633f54c4b97605858bc0fd97428677773fd
+
+==============================================================================
 standardwebhooks 1.0.0
 Declared license: MIT
 Selected license: MIT
@@ -4609,6 +4812,15 @@ Repository: "https://github.com/standard-webhooks/standard-webhooks"
 The checksum-verified published package declares MIT. Preserve the MIT license and Svix copyright notice from libraries/LICENSE, the parent directory of libraries/javascript, at the published npm gitHead. The repository-root LICENSE is Apache-2.0 and is not the library-specific license; it does not support the package MIT declaration.
 
 legal/upstream/standard-webhooks-929bf0c1928b-libraries-LICENSE: text a75b82e8d3d568f9ab65c1d261114f4c781231c1f2c4510ef805c346131b9255
+
+==============================================================================
+std-env 4.3.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/std-env/-/std-env-4.3.0.tgz
+
+Repository: {"type": "git", "url": "unjs/std-env"}
+LICENCE: text f7673e959327e93e07c08b1772835c239b565a14946d275ed1b5af1c5f7b4a94
 
 ==============================================================================
 stringify-entities 4.0.4
@@ -4670,6 +4882,25 @@ Repository: {"type": "git", "url": "http://github.com/webpack/tapable.git"}
 LICENSE: text 31d52158e4bc522a5a244ef3daef69996fbd7316912547041dd316cd046c3ac7
 
 ==============================================================================
+tinybench 2.9.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/tinybench/-/tinybench-2.9.0.tgz
+
+Repository: "tinylibs/tinybench"
+LICENSE: text 551dde9639240832bb1918281c523cf772bd2391a4a46464adb1498b07f48591
+
+==============================================================================
+tinyexec 1.4.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/tinyexec/-/tinyexec-1.4.0.tgz
+
+Published author metadata: "James Garbutt (https://github.com/43081j)"
+Repository: {"type": "git", "url": "git+https://github.com/tinylibs/tinyexec.git"}
+LICENSE: text 1b5f37fd06c10b0fede3b1baba3592da2a28d50933034a88fb3b4d7b17a327a7
+
+==============================================================================
 tinyglobby 0.2.17
 Declared license: MIT
 Selected license: MIT
@@ -4678,6 +4909,15 @@ Source: https://registry.npmjs.org/tinyglobby/-/tinyglobby-0.2.17.tgz
 Published author metadata: "Superchupu"
 Repository: {"type": "git", "url": "git+https://github.com/SuperchupuDev/tinyglobby.git"}
 LICENSE: text 4918b99deb04bad7ac6e3398e28d1a06eca1f713387ea3ee95d8200062f6469b
+
+==============================================================================
+tinyrainbow 3.2.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/tinyrainbow/-/tinyrainbow-3.2.0.tgz
+
+Repository: {"type": "git", "url": "git+https://github.com/tinylibs/tinyrainbow.git"}
+LICENCE: text 551dde9639240832bb1918281c523cf772bd2391a4a46464adb1498b07f48591
 
 ==============================================================================
 trim-lines 3.0.1
@@ -4708,6 +4948,16 @@ Source: https://registry.npmjs.org/tslib/-/tslib-2.8.1.tgz
 Published author metadata: "Microsoft Corp."
 Repository: {"type": "git", "url": "https://github.com/Microsoft/tslib.git"}
 LICENSE.txt: text 0e8d2550baea17eb3072c4f919b36fbf9852bb49dba948549872e713863c0834
+
+==============================================================================
+typescript 5.9.3
+Declared license: Apache-2.0
+Selected license: Apache-2.0
+Source: https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz
+
+Published author metadata: "Microsoft Corp."
+Repository: {"type": "git", "url": "https://github.com/microsoft/TypeScript.git"}
+LICENSE.txt: text c5217b0544ea9c91d010863582d6f6b35ec50e4146c34dee085ddcec5dd92def
 
 ==============================================================================
 typescript 7.0.2
@@ -4905,6 +5155,16 @@ Repository: {"type": "git", "url": "git+https://github.com/svitejs/vitefu.git"}
 LICENSE: text bca9eeb35a863ceb7581123ac807ecb7ec18df45df51e360033278904e5bb15e
 
 ==============================================================================
+vitest 4.1.12
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/vitest/-/vitest-4.1.12.tgz
+
+Published author metadata: "Anthony Fu <anthonyfu117@hotmail.com>"
+Repository: {"type": "git", "url": "git+https://github.com/vitest-dev/vitest.git", "directory": "packages/vitest"}
+LICENSE.md: text ddf26045289f089392d30ba7a05d85f458f43e7fc24c70407ed5c7c068e0cede
+
+==============================================================================
 web-vitals 6.2.3
 Declared license: Apache-2.0
 Selected license: Apache-2.0
@@ -4923,6 +5183,16 @@ Source: https://registry.npmjs.org/webpack-virtual-modules/-/webpack-virtual-mod
 Published author metadata: "SysGears INC"
 Repository: {"type": "git", "url": "git+https://github.com/sysgears/webpack-virtual-modules.git"}
 LICENSE: text 33d3268585fb4095321f870f8a97896a65d4b14a80405f90545127d43826e24d
+
+==============================================================================
+why-is-node-running 2.3.0
+Declared license: MIT
+Selected license: MIT
+Source: https://registry.npmjs.org/why-is-node-running/-/why-is-node-running-2.3.0.tgz
+
+Published author metadata: "Mathias Buus (@mafintosh)"
+Repository: {"type": "git", "url": "https://github.com/mafintosh/why-is-node-running.git"}
+LICENSE: text a6147f68efd39af97eeed32d15f445cc84634db1c9f62f213e0a7f412049195a
 
 ==============================================================================
 xmlbuilder2 4.0.3
@@ -5099,10 +5369,24 @@ Copyright (c) 2023 Titus Wormer <tituswormer@gmail.com>
 
 [Shared terms ed1e240a96a36e5baa93b7fad4cc89dae42effbc8820657ff397f2cc7a079d15]
 
+--- text 1b5f37fd06c10b0fede3b1baba3592da2a28d50933034a88fb3b4d7b17a327a7 ---
+MIT License
+
+Copyright (c) 2024 Tinylibs
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
 --- text 20b25fb4d9ba5aab95799ed66d6563361ea9299550d16697173442dd1f4ab588 ---
 The MIT License (MIT)
 
 Copyright (c) 2017 Menglin "Mark" Xu <mark@remarkablemark.org>
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
+--- text 20d86910993ea45682a613f4823f7973e2af5563e593329350effe1d5670a6ee ---
+MIT License
+
+Copyright (c) 2013 Jake Luer jake@qualiancy.com (http://qualiancy.com)
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
@@ -5284,6 +5568,14 @@ Copyright (c) 2014-present, Facebook, Inc. (ONLY ./src/helpers/regenerator* file
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
+--- text 47653d92b8ca7294de3569abd00cb633f54c4b97605858bc0fd97428677773fd ---
+{
+  "name": "stackback",
+  "version": "0.0.2",
+  "license": "MIT",
+  "authors": "Roman Shtylman <shtylman@gmail.com>"
+}
+
 --- text 4918b99deb04bad7ac6e3398e28d1a06eca1f713387ea3ee95d8200062f6469b ---
 MIT License
 
@@ -5375,6 +5667,18 @@ Color support is based on https://github.com/jorgebucaran/colorette
 Copyright © Jorge Bucaran <https://jorgebucaran.com>
 
 [Shared terms ed1e240a96a36e5baa93b7fad4cc89dae42effbc8820657ff397f2cc7a079d15]
+
+--- text 551dde9639240832bb1918281c523cf772bd2391a4a46464adb1498b07f48591 ---
+MIT License
+
+Copyright (c) 2022 Tinylibs
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
+--- text 56973401b872209181ced400593131232260b094d3da07c3ecc2b27c8ce0f7bb ---
+Copyright (c) 2017, Emil Bay <github@tixz.dk>
+
+[Shared terms 4829cc8e654be69dd1edcebedbda21758a239c230e38f532d6bf4b0adc1a0427]
 
 --- text 586409690da31408c8348e6acb0bdbabdf4611308778edfc6210eb09492f23a1 ---
 Copyright 2010-2020 Mike Bostock
@@ -5831,6 +6135,20 @@ Copyright (c) 2017 Ilya Kantor
 Copyright 2010-2021 Mike Bostock
 
 [Shared terms 4829cc8e654be69dd1edcebedbda21758a239c230e38f532d6bf4b0adc1a0427]
+
+--- text 61a961d71ad33bfc8dae0bd73c002a44f4a0f7181a75e20c0500550e1139d48c ---
+MIT License
+
+Copyright (c) 2017 Chai.js Assertion Library
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
+--- text 653b779005a3a4d64a7288c940f7b9a0e8f0b1e0375f6aa6af9473caf131e564 ---
+MIT License
+
+Copyright (c) 2024 Colin McDonnell
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
 --- text 65c34e71fd16373196cb23cd421a7717ca9fba1dc94ee28bd4ff2365e7511731 ---
 MIT License
@@ -6899,6 +7217,11 @@ Copyright (c) 2023 shadcn
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
+--- text 8a6dcbabe7179f9c8489c08a7d874d0f1e093ae7449e03756ccf87cb9d0e296e ---
+Copyright (c) 2015-20 [these people](https://github.com/Rich-Harris/estree-walker/graphs/contributors)
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
 --- text 8cb1adb54549bbffc30325e4a0a245978750efb5f150d684b700e1f92e0ebfcc ---
 A. HISTORY OF THE SOFTWARE
 ==========================
@@ -7266,6 +7589,13 @@ Copyright 2013 Andrey Sitnik <andrey@sitnik.es>
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
+--- text a6147f68efd39af97eeed32d15f445cc84634db1c9f62f213e0a7f412049195a ---
+The MIT License (MIT)
+
+Copyright (c) 2016 Mathias Buus
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
 --- text a73647cf797f6a2f6a6a9b04a1def9425f4a983adb913d704998209fb4e3bc87 ---
 MIT License
 
@@ -7512,6 +7842,11 @@ copyright notices for these dependencies are available in
 Copyright (c) 2015 Titus Wormer <tituswormer@gmail.com>
 
 [Shared terms ed1e240a96a36e5baa93b7fad4cc89dae42effbc8820657ff397f2cc7a079d15]
+
+--- text c435050845f96340bfb02c18e46653138e73475492f519b7e6e381853bdfbace ---
+MIT License
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
 --- text c44e6a5c3e88cfd23795e66a27f1bec24cd8ab81b28425ccaaac1bc15eae32a8 ---
 MIT License
@@ -7964,10 +8299,24 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
 
+--- text c7d2b1c2fc0202ec4cf87374860210f4432634cc8a1fc1f1ade41798c59fc247 ---
+MIT License
+
+Copyright (c) 2021-Present VoidZero Inc. and Vitest contributors
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
 --- text c8ea45f591c25c2a96e7a59f87ecc5adf64010c10cfd7938f4c1c5c9ff4c1885 ---
 Copyright 2012-2023 Mike Bostock
 
 [Shared terms 4829cc8e654be69dd1edcebedbda21758a239c230e38f532d6bf4b0adc1a0427]
+
+--- text c90820850e2f2e023824ebf57e2215252f2053cf7094851ea5774069331c0352 ---
+MIT License
+
+Copyright (c) 2018 Nicolas DUBIEN
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
 --- text cb209ca197e3637d1ad7566b08dfa7374aff454a7290b9d6489e344f8968837c ---
 # Bundled theme licenses
@@ -10177,6 +10526,786 @@ Copyright (c) 2012-2019 Thorsten Lorenz, Paul Miller (https://paulmillr.com)
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
+--- text ddf26045289f089392d30ba7a05d85f458f43e7fc24c70407ed5c7c068e0cede ---
+# Vitest core license
+Vitest is released under the MIT license:
+
+MIT License
+
+Copyright (c) 2021-Present VoidZero Inc. and Vitest contributors
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
+# Licenses of bundled dependencies
+The published Vitest artifact additionally contains code with the following licenses:
+BSD-3-Clause, ISC, MIT
+
+# Bundled dependencies:
+## @antfu/install-pkg
+License: MIT
+By: Anthony Fu
+Repository: git+https://github.com/antfu/install-pkg.git
+
+> MIT License
+>
+> Copyright (c) 2021 Anthony Fu <https://github.com/antfu>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## @bomb.sh/tab
+License: MIT
+By: Bombshell Authors
+Repository: git+https://github.com/bombshell-dev/tab.git
+
+---------------------------------------
+
+## @jridgewell/resolve-uri
+License: MIT
+By: Justin Ridgewell
+Repository: https://github.com/jridgewell/resolve-uri
+
+> Copyright 2019 Justin Ridgewell <jridgewell@google.com>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## @jridgewell/sourcemap-codec
+License: MIT
+By: Justin Ridgewell
+Repository: git+https://github.com/jridgewell/sourcemaps.git
+
+> Copyright 2024 Justin Ridgewell <justin@ridgewell.name>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## @jridgewell/trace-mapping
+License: MIT
+By: Justin Ridgewell
+Repository: git+https://github.com/jridgewell/sourcemaps.git
+
+> Copyright 2024 Justin Ridgewell <justin@ridgewell.name>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## @sinonjs/commons
+License: BSD-3-Clause
+Repository: git+https://github.com/sinonjs/commons.git
+
+> BSD 3-Clause License
+>
+> Copyright (c) 2018, Sinon.JS
+> All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions are met:
+>
+> * Redistributions of source code must retain the above copyright notice, this
+>   list of conditions and the following disclaimer.
+>
+> * Redistributions in binary form must reproduce the above copyright notice,
+>   this list of conditions and the following disclaimer in the documentation
+>   and/or other materials provided with the distribution.
+>
+> * Neither the name of the copyright holder nor the names of its
+>   contributors may be used to endorse or promote products derived from
+>   this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+> AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+> DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+> FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+> SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+> CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+> OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---------------------------------------
+
+## @sinonjs/fake-timers
+License: BSD-3-Clause
+By: Christian Johansen
+Repository: git+https://github.com/sinonjs/fake-timers.git
+
+> Copyright (c) 2010-2014, Christian Johansen, christian@cjohansen.no. All rights reserved.
+>
+> Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+>
+> 1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+>
+> 2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+>
+> 3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---------------------------------------
+
+## acorn
+License: MIT
+By: Marijn Haverbeke, Ingvar Stepanyan, Adrian Heine
+Repository: https://github.com/acornjs/acorn.git
+
+> MIT License
+>
+> Copyright (C) 2012-2022 by various contributors (see AUTHORS)
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+> THE SOFTWARE.
+
+---------------------------------------
+
+## acorn-walk
+License: MIT
+By: Marijn Haverbeke, Ingvar Stepanyan, Adrian Heine
+Repository: https://github.com/acornjs/acorn.git
+
+> MIT License
+>
+> Copyright (C) 2012-2020 by various contributors (see AUTHORS)
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+> THE SOFTWARE.
+
+---------------------------------------
+
+## birpc
+License: MIT
+By: Anthony Fu
+Repository: git+https://github.com/antfu-collective/birpc.git
+
+> MIT License
+>
+> Copyright (c) 2021 Anthony Fu <https://github.com/antfu>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## cac
+License: MIT
+By: egoist
+Repository: egoist/cac
+
+> The MIT License (MIT)
+>
+> Copyright (c) EGOIST <0x142857@gmail.com> (https://github.com/egoist)
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+> THE SOFTWARE.
+
+---------------------------------------
+
+## empathic
+License: MIT
+By: Luke Edwards
+Repository: lukeed/empathic
+
+> MIT License
+>
+> Copyright (c) Luke Edwards <luke.edwards05@gmail.com> (lukeed.com)
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+---------------------------------------
+
+## flatted
+License: ISC
+By: Andrea Giammarchi
+Repository: git+https://github.com/WebReflection/flatted.git
+
+> ISC License
+>
+> Copyright (c) 2018-2020, Andrea Giammarchi, @WebReflection
+>
+> Permission to use, copy, modify, and/or distribute this software for any
+> purpose with or without fee is hereby granted, provided that the above
+> copyright notice and this permission notice appear in all copies.
+>
+> THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+> REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+> AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+> INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+> LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+> OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+> PERFORMANCE OF THIS SOFTWARE.
+
+---------------------------------------
+
+## js-tokens
+License: MIT
+By: Simon Lydell
+Repository: lydell/js-tokens
+
+> The MIT License (MIT)
+>
+> Copyright (c) 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023 Simon Lydell
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+> THE SOFTWARE.
+
+---------------------------------------
+
+## kleur
+License: MIT
+By: Luke Edwards
+Repository: lukeed/kleur
+
+> The MIT License (MIT)
+>
+> Copyright (c) Luke Edwards <luke.edwards05@gmail.com> (lukeed.com)
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+> THE SOFTWARE.
+
+---------------------------------------
+
+## local-pkg
+License: MIT
+By: Anthony Fu
+Repository: git+https://github.com/antfu-collective/local-pkg.git
+
+> MIT License
+>
+> Copyright (c) 2021 Anthony Fu <https://github.com/antfu>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## mime
+License: MIT
+By: Robert Kieffer
+Repository: https://github.com/broofa/mime
+
+> MIT License
+>
+> Copyright (c) 2023 Robert Kieffer
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## mlly
+License: MIT
+Repository: unjs/mlly
+
+> MIT License
+>
+> Copyright (c) Pooya Parsa <pooya@pi0.io>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## package-manager-detector
+License: MIT
+By: Anthony Fu
+Repository: git+https://github.com/antfu-collective/package-manager-detector.git
+
+> MIT License
+>
+> Copyright (c) 2020-PRESENT Anthony Fu <https://github.com/antfu>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## prompts
+License: MIT
+By: Terkel Gjervig
+Repository: terkelg/prompts
+
+> MIT License
+>
+> Copyright (c) 2018 Terkel Gjervig Nielsen
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## quansync
+License: MIT
+By: Anthony Fu, 三咲智子 Kevin Deng
+Repository: git+https://github.com/quansync-dev/quansync.git
+
+> MIT License
+>
+> Copyright (c) 2025-PRESENT Anthony Fu <https://github.com/antfu> and Kevin Deng <https://github.com/sxzz>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## sisteransi
+License: MIT
+By: Terkel Gjervig
+Repository: https://github.com/terkelg/sisteransi
+
+> MIT License
+>
+> Copyright (c) 2018 Terkel Gjervig Nielsen
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## strip-literal
+License: MIT
+By: Anthony Fu
+Repository: git+https://github.com/antfu/strip-literal.git
+
+> MIT License
+>
+> Copyright (c) 2022 Anthony Fu <https://github.com/antfu>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## tinyhighlight
+License: MIT
+Repository: git+https://github.com/tinylibs/tinyhighlight.git
+
+> # Tinyhighlight core license
+>
+> MIT License
+>
+> Copyright (c) 2023 Tinylibs
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+>
+> # Additionaly Tinyhighlight modifies code with the following licenses:
+>
+> MIT
+>
+> ## @babel/highlight
+>
+> MIT License
+>
+> Copyright (c) 2014-present Sebastian McKenzie and other contributors
+>
+> Permission is hereby granted, free of charge, to any person obtaining
+> a copy of this software and associated documentation files (the
+> "Software"), to deal in the Software without restriction, including
+> without limitation the rights to use, copy, modify, merge, publish,
+> distribute, sublicense, and/or sell copies of the Software, and to
+> permit persons to whom the Software is furnished to do so, subject to
+> the following conditions:
+>
+> The above copyright notice and this permission notice shall be
+> included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+> EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+> MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+> NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+> LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+> OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+> WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+>
+> ## @babel/helper-validator-identifier
+>
+> MIT License
+>
+> Copyright (c) 2014-present Sebastian McKenzie and other contributors
+>
+> [Shared terms 2c934b5043407a9daeb0f23be4c78d48f91c89d053842c7dbdd1872db8d3415a]
+
+---------------------------------------
+
+## type-detect
+License: MIT
+By: Jake Luer, Keith Cirkel, David Losert, Aleksey Shvayka, Lucas Fernandes da Costa, Grant Snodgrass, Jeremy Tice, Edward Betts, dvlsg, Amila Welihinda, Jake Champion, Miroslav Bajtoš
+Repository: git+ssh://git@github.com/chaijs/type-detect.git
+
+> Copyright (c) 2013 Jake Luer <jake@alogicalparadox.com> (http://alogicalparadox.com)
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in
+> all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+> THE SOFTWARE.
+
+---------------------------------------
+
+## ufo
+License: MIT
+Repository: unjs/ufo
+
+> MIT License
+>
+> Copyright (c) Pooya Parsa <pooya@pi0.io>
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+---------------------------------------
+
+## ws
+License: MIT
+By: Einar Otto Stangvik
+Repository: git+https://github.com/websockets/ws.git
+
+> Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
+> Copyright (c) 2013 Arnout Kazemier and contributors
+> Copyright (c) 2016 Luigi Pinca and contributors
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of
+> this software and associated documentation files (the "Software"), to deal in
+> the Software without restriction, including without limitation the rights to
+> use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+> the Software, and to permit persons to whom the Software is furnished to do so,
+> subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+> FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+> COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+> IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+> CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 --- text e09ccac2a81189df86a236db919e824b0e68dbb7082016a6b0cef4255c5f9908 ---
 MIT License
 
@@ -10196,6 +11325,15 @@ Copyright (c) 2017 Victor Felder <victor@draft.li>
 (The MIT License)
 
 Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
+--- text e200d5c2b112f0301d4cbf0caeff485ae9ce8b9ca52ae55c0e0ea505f8c12b4d ---
+The MIT License (MIT)
+
+Copyright © 2025-PRESENT Kevin Deng (https://github.com/sxzz)
+Copyright (c) 2014-2017 TJ Holowaychuk <tj@vision-media.ca>
+Copyright (c) 2018-2021 Josh Junon
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
@@ -10234,6 +11372,24 @@ This license applies to GeographicLib, versions 1.12 and later.
 Copyright 2008-2012 Charles Karney
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
+--- text e8e79a87a86a7070bd26c31b286ee0678e6b2f3de7c5325af869c241afebc729 ---
+Copyright 2024 Misha Kaletsky
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+
+                                 [Shared terms 59d8f0ba87ad9a2f1a431123c8d16646e5b89ba53653e818f16d136d77263c99]
 
 --- text e91069c31b4e4daee9db0e946308531fe585f091b655bb68fee44a83830ab9b6 ---
 The MIT License (MIT)
@@ -10449,6 +11605,13 @@ MIT License
 Copyright © 2024 Sasha Koss
 
 [Shared terms 9e06052eb3811de1061464918ac71cc4a6d392febf8bd5e15366f131be8dd1cf]
+
+--- text fc7c40e5d55fc15c61c2fa2b211976aa719a5f9c54a267d7846f072a21968404 ---
+MIT License
+
+Copyright (c) 2017 Nicolas DUBIEN
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
 --- text fdd854c84f367147ac4376837dee5002b0d2db39e8effed810ebc48f9bb70318 ---
 MIT License

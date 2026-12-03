@@ -46,7 +46,7 @@ test('accounts for replacements and evicts at the weight limit', () => {
   assert.deepEqual(cache.stats(), { entries: 1, totalWeight: 4 })
 })
 
-test('evicts an overweight value after it becomes the only entry', () => {
+test('drops an overweight value without evicting retained entries', () => {
   const cache = createBoundedCache<string, string>({
     maxEntries: 10,
     maxWeight: 5,
@@ -55,9 +55,9 @@ test('evicts an overweight value after it becomes the only entry', () => {
   cache.set('small', '12')
   cache.set('overweight', '123456')
 
-  assert.equal(cache.peek('small'), undefined)
+  assert.equal(cache.peek('small'), '12')
   assert.equal(cache.peek('overweight'), undefined)
-  assert.deepEqual(cache.stats(), { entries: 0, totalWeight: 0 })
+  assert.deepEqual(cache.stats(), { entries: 1, totalWeight: 2 })
 })
 
 test('clear removes values and resets weight accounting', () => {
