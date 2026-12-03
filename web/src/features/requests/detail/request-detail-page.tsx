@@ -284,7 +284,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           </p>
         ) : null}
         <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
-        <RequestStackContext detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
+        <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
         {sections.checks ? (
           <RequestChecksSection
             checks={checks.checks}
