@@ -28,11 +28,12 @@ function Stack() {
   const isPrivate = view === 'private'
   const visibleFiles = files.map((file) => ({ ...file, label: isPrivate ? 'private' : 'public' }))
   const [opaque, setOpaque] = useState(false)
+  const [ancestorCount, setAncestorCount] = useState(1)
   const [childrenError, setChildrenError] = useState<string | null>(null)
   const [stackStatus, setStackStatus] = useState<RequestStackStatus>('waiting_for_parent')
   const [title, setTitle] = useState('Child UI')
   const [search, setSearch] = useState<RequestChangesSearch>({ revision: revision.id })
-  Object.assign(window, { setStackStatus, setTitle, setOpaque, setChildrenError, calls, referenceCalls })
+  Object.assign(window, { setStackStatus, setTitle, setOpaque, setAncestorCount, setChildrenError, calls, referenceCalls })
   const requestBase = revision.base
   const REASONS: Record<RequestStackStatus, string | null> = {
     main: null, waiting_for_parent: 'parent request must land first', parent_extended: 'parent request must land first',
@@ -44,14 +45,21 @@ function Stack() {
     : stackStatus === 'parent_closed' ? 'ParentClosed'
     : stackStatus === 'ancestor_blocked' ? 'AncestorBlocked'
     : stackStatus === 'integration_conflict' ? 'IntegrationConflict' : 'WaitingForParent'
+  const depth = ancestorCount + 1
   const request = {
     id: 'child', handle: 'child', title, author_role: 'Member', view,
-    change: { branch_name: 'child', head_oid: head, main_ancestor_oid: base, stack_status: stackStatus, stack_depth: 2, base_version: 1, base: requestBase, pushed_at_unix: 1 },
+    change: { branch_name: 'child', head_oid: head, main_ancestor_oid: base, stack_status: stackStatus, stack_depth: depth, base_version: 1, base: requestBase, pushed_at_unix: 1 },
     permissions: { can_merge: true, can_submit: false }, mergeability: { status, reason: REASONS[stackStatus] },
   } as RequestSummaryResponse
-  const parent = { id: 'parent', handle: 'parent', title: 'Parent foundation', state: 'Open', stack_status: 'main', stack_depth: 1, current_revision_id: 'current-parent-revision', head_oid: 'c'.repeat(40) }
-  const child = { ...parent, id: 'grandchild', handle: 'grandchild', title: 'Follow-up child', stack_depth: 3 }
-  const detail = { request, stack_navigation: { parent: opaque ? { kind: 'unavailable' } : { kind: 'available', request: parent }, ancestors: opaque ? [] : [parent], ancestors_unavailable: opaque, children: { requests: [child], next_cursor: childrenError ? 'child-cursor' : null } } } as RequestDetailResponse
+  const parent = { id: 'parent', handle: 'parent', title: 'Parent foundation', state: 'Open', stack_status: 'main', stack_depth: ancestorCount, current_revision_id: 'current-parent-revision', head_oid: 'c'.repeat(40) }
+  const ancestors = opaque ? [] : [
+    ...Array.from({ length: Math.max(0, ancestorCount - 1) }, (_, index) => ({
+      ...parent, id: `ancestor-${index + 1}`, handle: `ancestor-${index + 1}`, title: `Ancestor layer ${index + 1}`, stack_depth: index + 1,
+    })),
+    parent,
+  ]
+  const child = { ...parent, id: 'grandchild', handle: 'grandchild', title: 'Follow-up child', stack_depth: depth + 1 }
+  const detail = { request, stack_navigation: { parent: opaque ? { kind: 'unavailable' } : { kind: 'available', request: parent }, ancestors, ancestors_unavailable: opaque, children: { requests: [child], next_cursor: childrenError ? 'child-cursor' : null } } } as RequestDetailResponse
   const mode = search.comparison ?? 'request'
   const revisions = {
     revisions: [{ ...revision, base: requestBase, commits: revision.commits.map((commit) => ({ ...commit, files: isPrivate && mode === 'commit' ? [] : [parentFile, ...visibleFiles], files_truncated: isPrivate && mode === 'commit' })) }], review_revision_id: revision.id, has_earlier_revisions: false,
