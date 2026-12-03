@@ -359,3 +359,45 @@ fn python_namespace_package_entry_points_run_every_enclosing_initializer_within_
         assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
     }
 }
+
+#[test]
+fn python_test_files_run_their_contiguous_enclosing_package_initializers() {
+    let (files, tracked) = snapshot(&[
+        ("pkg/test_example.py", ""),
+        ("pkg/conftest.py", ""),
+        ("pkg/views_test.py", ""),
+        ("pkg/helpers.py", ""),
+        ("pkg/__init__.py", "import boot\n"),
+        ("boot.py", ""),
+        ("outer/__init__.py", ""),
+        ("outer/mid/suite/__init__.py", ""),
+        ("outer/mid/suite/test_deep.py", ""),
+    ]);
+
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    for test in [
+        "pkg/test_example.py",
+        "pkg/conftest.py",
+        "pkg/views_test.py",
+    ] {
+        assert_eq!(
+            imports_from(&result, test),
+            BTreeSet::from([import(test, file("pkg/__init__.py"))]),
+            "{test}"
+        );
+    }
+    assert!(imports_from(&result, "pkg/helpers.py").is_empty());
+    assert_eq!(
+        imports_from(&result, "pkg/__init__.py"),
+        BTreeSet::from([import("pkg/__init__.py", file("boot.py"))])
+    );
+    assert_eq!(
+        imports_from(&result, "outer/mid/suite/test_deep.py"),
+        BTreeSet::from([import(
+            "outer/mid/suite/test_deep.py",
+            file("outer/mid/suite/__init__.py")
+        )])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}

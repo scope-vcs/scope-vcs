@@ -656,6 +656,45 @@ fn binary_graph_reaches_package_initializers_from_python_module_entry_points() {
 }
 
 #[test]
+fn binary_graph_reaches_package_initializers_from_python_test_roots_only_under_the_all_profile() {
+    let directory = tempfile::tempdir().expect("snapshot");
+    let root = directory.path().join("source");
+    let files = write_repository(
+        &root,
+        &[
+            ("pkg/test_example.py", ""),
+            ("pkg/__init__.py", "import boot\n"),
+            ("boot.py", ""),
+        ],
+    )
+    .expect("fixture");
+    let manifest = directory.path().join("manifest.json");
+    write_snapshot_manifest(&manifest, &SnapshotManifest { files }).expect("manifest");
+
+    let graph = run_graph(&root, &manifest, None).expect("graph");
+    graph.validate().expect("graph invariants");
+
+    let production = graph.compute_reachability(&graph.roots, ReachabilityProfile::Production);
+    let everything = graph.compute_reachability(&graph.roots, ReachabilityProfile::All);
+    for path in ["pkg/__init__.py", "boot.py"] {
+        assert_ne!(
+            production.entry(path).expect(path).status,
+            FileReachabilityStatus::Reachable,
+            "{path}"
+        );
+        assert_eq!(
+            everything.entry(path).expect(path).status,
+            FileReachabilityStatus::Reachable,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        everything.entry("boot.py").expect("boot").witness_path,
+        ["pkg/test_example.py", "pkg/__init__.py", "boot.py"]
+    );
+}
+
+#[test]
 fn binary_graph_reaches_go_embedded_assets_and_skips_build_ignored_generators() {
     let directory = tempfile::tempdir().expect("snapshot");
     let root = directory.path().join("source");

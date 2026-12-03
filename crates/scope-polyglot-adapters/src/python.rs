@@ -92,6 +92,26 @@ impl ModuleTarget {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EnclosingPackages {
+    ThroughNamespaces,
+    Contiguous,
+}
+
+impl EnclosingPackages {
+    fn executed_by(path: &str) -> Option<Self> {
+        let name = file_name(path);
+        let stem = name.strip_suffix(".py")?;
+        if name == "__main__.py" {
+            Some(Self::ThroughNamespaces)
+        } else if stem.starts_with("test_") || stem.ends_with("_test") || stem == "conftest" {
+            Some(Self::Contiguous)
+        } else {
+            None
+        }
+    }
+}
+
 struct PythonIndex<'a> {
     tracked_paths: &'a BTreeSet<String>,
     package_directories: BTreeSet<String>,
@@ -124,8 +144,8 @@ pub fn analyze_python(
         let Some(content) = result.source(file, AdapterLanguage::Python, MAX_SOURCE_BYTES) else {
             continue;
         };
-        if file_name(&file.path) == "__main__.py" {
-            index.link_enclosing_initializers(&mut result, &file.path);
+        if let Some(packages) = EnclosingPackages::executed_by(&file.path) {
+            index.link_enclosing_initializers(&mut result, &file.path, packages);
         }
         for request in import_requests(&tokenize(content)) {
             if result.edge_budget_exhausted() {
@@ -209,7 +229,7 @@ impl PythonIndex<'_> {
                 result.gap(
                     source,
                     format!(
-                        "Python import {} names {module}, which is a built-in module only on some interpreters, so whether a tracked file shadows it depends on the target interpreter",
+                        "Python import {} names {module}, which is a built-in or frozen module only on some interpreters, so whether a tracked file shadows it depends on the target interpreter",
                         request.describe()
                     ),
                 );
@@ -281,12 +301,20 @@ impl PythonIndex<'_> {
             })
     }
 
-    fn link_enclosing_initializers(&self, result: &mut AdapterResult, source: &str) {
+    fn link_enclosing_initializers(
+        &self,
+        result: &mut AdapterResult,
+        source: &str,
+        packages: EnclosingPackages,
+    ) {
         let directory = parent_directory(source);
         let roots = self.import_roots(source);
         let mut package = directory;
         while !package.is_empty() && !roots.contains(&package) {
             let Some(initializer) = self.initializer(package) else {
+                if packages == EnclosingPackages::Contiguous {
+                    break;
+                }
                 package = parent_directory(package);
                 continue;
             };

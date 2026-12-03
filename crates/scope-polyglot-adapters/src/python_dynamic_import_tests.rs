@@ -343,3 +343,95 @@ fn python_builtin_imports_with_unknown_fromlists_or_levels_are_gaps() {
         assert_eq!(result.gaps, BTreeSet::from([gap(ENTRY, reason)]), "{entry}");
     }
 }
+
+const PACKAGE_MAIN: &str = "pkg/__main__.py";
+
+fn analyze_package_main(entry: &str) -> AdapterResult {
+    let (files, tracked) = snapshot(&[
+        (PACKAGE_MAIN, entry),
+        ("pkg/__init__.py", ""),
+        ("pkg/helper.py", ""),
+        ("other/__init__.py", ""),
+        ("other/helper.py", ""),
+    ]);
+    analyze_python(&files, &tracked, MAX_ADAPTER_EDGES)
+}
+
+fn package_main_files(result: &AdapterResult) -> BTreeSet<&str> {
+    result
+        .edges
+        .iter()
+        .filter(|edge| edge.source_key == PACKAGE_MAIN && edge.target_kind == AdapterNodeKind::File)
+        .map(|edge| edge.target_key.as_str())
+        .collect()
+}
+
+#[test]
+fn python_relative_builtin_imports_resolve_against_the_supplied_globals_package() {
+    let other = BTreeSet::from(["pkg/__init__.py", "other/__init__.py", "other/helper.py"]);
+    let own = BTreeSet::from(["pkg/__init__.py", "pkg/helper.py"]);
+    let cases = [
+        (
+            "__import__('helper', {'__package__': 'other'}, fromlist=['x'], level=1)\n",
+            &other,
+        ),
+        (
+            "__import__('helper', globals={'__package__': None, '__name__': 'other.mod'}, fromlist=['x'], level=1)\n",
+            &other,
+        ),
+        (
+            "__import__('helper', {'__name__': 'other', '__path__': []}, None, ['x'], 1)\n",
+            &other,
+        ),
+        (
+            "__import__('helper', globals(), fromlist=['x'], level=1)\n",
+            &own,
+        ),
+        (
+            "__import__('helper', globals(), locals(), ['x'], 1)\n",
+            &own,
+        ),
+    ];
+    for (entry, expected) in cases {
+        let result = analyze_package_main(entry);
+
+        assert_eq!(&package_main_files(&result), expected, "{entry}");
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_relative_builtin_imports_with_unknown_globals_report_gaps() {
+    let entries = [
+        "__import__('helper', custom_globals, fromlist=['x'], level=1)\n",
+        "__import__('helper', {**custom_globals}, fromlist=['x'], level=1)\n",
+        "__import__('helper', {'__package__': package_name}, fromlist=['x'], level=1)\n",
+        "__import__('helper', {'__package__': ''}, fromlist=['x'], level=1)\n",
+        "__import__('helper', {'__name__': 'other'}, fromlist=['x'], level=1)\n",
+        "__import__('helper', {'__spec__': spec, '__name__': 'other.mod'}, fromlist=['x'], level=1)\n",
+    ];
+    let too_deep = "__import__('helper', {'__package__': 'other'}, fromlist=['x'], level=2)\n";
+    let gaps = entries
+        .into_iter()
+        .map(|entry| (entry, ".helper"))
+        .chain([(too_deep, "..helper")]);
+    for (entry, module) in gaps {
+        let result = analyze_package_main(entry);
+
+        assert_eq!(
+            package_main_files(&result),
+            BTreeSet::from(["pkg/__init__.py"]),
+            "{entry}"
+        );
+        assert_eq!(
+            result.gaps,
+            BTreeSet::from([gap(
+                PACKAGE_MAIN,
+                &format!(
+                    "dynamic relative import {module} with globals whose package does not statically resolve: __import__"
+                ),
+            )]),
+            "{entry}"
+        );
+    }
+}
