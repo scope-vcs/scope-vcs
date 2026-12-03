@@ -95,15 +95,29 @@ impl<'m> GoReplacements<'m> {
             })
     }
 
-    pub(crate) fn find(
+    pub(crate) fn replaces(
         &self,
+        prefix: &str,
+        ignored: impl Fn(&str, Option<&str>) -> bool,
+    ) -> bool {
+        self.groups
+            .get(prefix)
+            .into_iter()
+            .flatten()
+            .any(|group| !ignored(group.module, group.version))
+    }
+
+    pub(crate) fn find_at(
+        &self,
+        prefix: &str,
         import: &'m str,
         required: &GoRequirements<'_>,
         ignored: impl Fn(&str, Option<&str>) -> bool,
         unrequired: &'static str,
     ) -> Option<GoReplacementUse<'m>> {
-        module_prefixes(import)
-            .filter_map(|prefix| self.groups.get(prefix))
+        self.groups
+            .get(prefix)
+            .into_iter()
             .flatten()
             .filter(|group| !ignored(group.module, group.version))
             .find_map(|group| group.applies(import, required, unrequired))

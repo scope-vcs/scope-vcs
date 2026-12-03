@@ -118,6 +118,15 @@ fn python_from_imports_through_dynamic_or_conditional_package_exports_are_uncert
     for initializer in [
         "from .other import *\n",
         "def __getattr__(name):\n    return name\n",
+        "__getattr__ = lambda name: 42\n",
+        "__getattr__ = make_hook()\n",
+        "__getattr__: object = make_hook()\n",
+        "from .other import __getattr__\n",
+        "import secret as __getattr__\n",
+        "class __getattr__:\n    pass\n",
+        "if cond:\n    __getattr__ = make_hook()\n",
+        "def setup():\n    global __getattr__\n    __getattr__ = lambda name: 42\n",
+        "(__getattr__ := make_hook())\n",
         "if True:\n    helper = 1\n",
         "if True: helper = 1\n",
         "if True:\n    pass\nelse:\n    def helper():\n        return 1\n",
@@ -462,6 +471,20 @@ fn python_initializer_re_exports_from_a_same_named_foreign_package_define_the_at
     assert_eq!(
         imports_from(&result, ENTRY),
         BTreeSet::from([import(ENTRY, file(INIT))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn python_from_imports_resolve_submodules_after_a_package_attribute_hook_is_deleted() {
+    let result = analyze(
+        "__getattr__ = lambda name: 42\ndel __getattr__\n",
+        "from pkg import helper\n",
+    );
+
+    assert_eq!(
+        imports_from(&result, ENTRY),
+        BTreeSet::from([import(ENTRY, file(INIT)), import(ENTRY, file(HELPER))])
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }

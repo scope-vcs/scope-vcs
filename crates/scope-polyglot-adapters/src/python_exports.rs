@@ -32,6 +32,7 @@ pub(crate) struct PackageExports {
 }
 
 const ALL: Token<'static> = Token::Name("__all__");
+const ATTRIBUTE_HOOK: &str = "__getattr__";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Block {
@@ -102,7 +103,11 @@ impl PackageExports {
     pub(crate) fn attribute(&self, name: &str) -> PackageAttribute {
         if self.names.contains(name) {
             PackageAttribute::Defined
-        } else if self.dynamic || self.uncertain.contains(name) {
+        } else if self.dynamic
+            || self.uncertain.contains(name)
+            || self.names.contains(ATTRIBUTE_HOOK)
+            || self.uncertain.contains(ATTRIBUTE_HOOK)
+        {
             PackageAttribute::Dynamic
         } else {
             PackageAttribute::Absent
@@ -143,7 +148,6 @@ impl PackageExports {
             header => header,
         };
         match header {
-            [Token::Name("def"), Token::Name("__getattr__"), ..] => self.dynamic = true,
             [Token::Name("def" | "class"), Token::Name(name), ..] => self.bind(binding, name),
             [Token::Name("for"), rest @ ..] => {
                 let end = rest

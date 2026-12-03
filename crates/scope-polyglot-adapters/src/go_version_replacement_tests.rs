@@ -203,16 +203,18 @@ fn go_version_replacements_below_open_requirements_stay_external() {
 }
 
 #[test]
-fn go_main_module_packages_take_precedence_over_unrequired_replacements() {
+fn go_main_module_packages_conflict_only_with_required_replacements() {
     let entry = "main.go";
-    for (go_mod, expected) in [
+    for (go_mod, resolved, reported) in [
         (
             "module example.com/app\n\ngo 1.20\n\nreplace example.com/app/sub => ./fork\n",
-            "go:sub",
+            Some("go:sub"),
+            None,
         ),
         (
             "module example.com/app\n\ngo 1.20\n\nrequire example.com/app/sub v0.0.0\n\nreplace example.com/app/sub => ./fork\n",
-            "go:fork",
+            None,
+            Some("ambiguous Go package import: example.com/app/sub matches modules in ., fork"),
         ),
     ] {
         let (files, tracked) = snapshot(&[
@@ -230,9 +232,105 @@ fn go_main_module_packages_take_precedence_over_unrequired_replacements() {
                 .into_iter()
                 .filter(|edge| edge.source_key == entry)
                 .collect::<BTreeSet<_>>(),
-            BTreeSet::from([import(entry, package(expected))]),
+            resolved
+                .map(|key| import(entry, package(key)))
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
             "{go_mod}"
         );
-        assert!(result.gaps.is_empty(), "{go_mod}: {:?}", result.gaps);
+        assert_eq!(
+            result.gaps,
+            reported
+                .map(|message| gap(entry, message))
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            "{go_mod}"
+        );
     }
+}
+
+#[test]
+fn go_replacement_imports_check_every_replaced_prefix_for_the_package() {
+    let entry = "c/main.go";
+    let cases = [
+        (&["a/sub/pkg/pkg.go"][..], Some("go:a/sub/pkg"), None),
+        (
+            &["a/sub/pkg/pkg.go", "b/pkg/pkg.go"][..],
+            None,
+            Some("ambiguous Go package import: example.com/app/sub/pkg matches modules in a, b"),
+        ),
+        (
+            &[][..],
+            None,
+            Some("unresolved Go package import: example.com/app/sub/pkg"),
+        ),
+    ];
+    for (packages, resolved, reported) in cases {
+        let mut sources = vec![
+            (
+                "c/go.mod",
+                "module example.com/tool\n\ngo 1.22\n\nrequire (\n\texample.com/app v0.0.0\n\texample.com/app/sub v0.0.0\n)\n\nreplace example.com/app => ../a\n\nreplace example.com/app/sub => ../b\n",
+            ),
+            ("a/go.mod", "module example.com/app\n\ngo 1.22\n"),
+            ("b/go.mod", "module example.com/app/sub\n\ngo 1.22\n"),
+            ("b/b.go", "package sub\n"),
+            (
+                entry,
+                "package main\n\nimport \"example.com/app/sub/pkg\"\n",
+            ),
+        ];
+        sources.extend(packages.iter().map(|path| (*path, "package pkg\n")));
+        let (files, tracked) = snapshot(&sources);
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert_eq!(
+            go_imports_of(&result)
+                .into_iter()
+                .filter(|edge| edge.source_key == entry)
+                .collect::<BTreeSet<_>>(),
+            resolved
+                .map(|key| import(entry, package(key)))
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            "{packages:?}"
+        );
+        assert_eq!(
+            result.gaps,
+            reported
+                .map(|message| gap(entry, message))
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            "{packages:?}"
+        );
+    }
+}
+
+#[test]
+fn go_main_module_packages_resolve_past_longer_replacements_that_lack_them() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\ngo 1.22\n\nrequire example.com/app/sub v0.0.0\n\nreplace example.com/app/sub => ./b\n",
+        ),
+        (
+            entry,
+            "package main\n\nimport \"example.com/app/sub/pkg\"\n",
+        ),
+        ("sub/pkg/pkg.go", "package pkg\n"),
+        ("b/go.mod", "module example.com/app/sub\n\ngo 1.22\n"),
+        ("b/b.go", "package sub\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result)
+            .into_iter()
+            .filter(|edge| edge.source_key == entry)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([import(entry, package("go:sub/pkg"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }

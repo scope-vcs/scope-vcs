@@ -306,7 +306,7 @@ impl<'i> GoResolver<'i> {
         import: &str,
     ) -> GoTarget {
         let required = &rules.required;
-        let selected = self.longest_module(Some(module), import, |directory| {
+        let selected = self.module_providers(Some(module), import, |directory| {
             workspace.modules.contains(directory)
         });
         let ignored = |path: &str, version: Option<&str>| {
@@ -318,24 +318,19 @@ impl<'i> GoResolver<'i> {
                 })
                 || unselected_replacement(&selected, required, path)
         };
-        if let Some(replacement) =
-            rules
-                .overrides
-                .find(import, required, ignored, UNREQUIRED_BY_WORKSPACE)
-        {
-            return self.replaced(replacement);
-        }
-        if let Some(target) = selected {
-            return target;
-        }
-        if let Some(replacement) =
-            rules
-                .declared
-                .find(import, required, ignored, UNREQUIRED_BY_WORKSPACE)
-        {
-            return self.replaced(replacement);
-        }
-        GoTarget::External
+        let replacements = module_prefixes(import)
+            .filter_map(|prefix| {
+                let replacements = if rules.overrides.replaces(prefix, ignored) {
+                    &rules.overrides
+                } else {
+                    &rules.declared
+                };
+                replacements
+                    .find_at(prefix, import, required, ignored, UNREQUIRED_BY_WORKSPACE)
+                    .map(|replacement| (prefix, replacement))
+            })
+            .collect();
+        self.provided(selected, replacements)
     }
 
     fn resolve_in_module(
@@ -346,18 +341,73 @@ impl<'i> GoResolver<'i> {
         import: &str,
     ) -> GoTarget {
         let required = &rules.required;
-        let selected = self.longest_module(Some(module), import, |directory| {
+        let selected = self.module_providers(Some(module), import, |directory| {
             directory == main.directory
         });
-        if let Some(replacement) = rules.overrides.find(
-            import,
-            required,
-            |path, _| path == main.path || unselected_replacement(&selected, required, path),
-            UNREQUIRED_BY_MODULE,
-        ) {
-            return self.replaced(replacement);
+        let ignored = |path: &str, _: Option<&str>| {
+            path == main.path || unselected_replacement(&selected, required, path)
+        };
+        let replacements = module_prefixes(import)
+            .filter_map(|prefix| {
+                rules
+                    .overrides
+                    .find_at(prefix, import, required, ignored, UNREQUIRED_BY_MODULE)
+                    .map(|replacement| (prefix, replacement))
+            })
+            .collect();
+        self.provided(selected, replacements)
+    }
+
+    fn provided(
+        &self,
+        selected: Option<GoProviders>,
+        replacements: Vec<(&str, GoReplacementUse<'_>)>,
+    ) -> GoTarget {
+        let found = selected.is_some() || !replacements.is_empty();
+        let mut providers = selected.unwrap_or_default();
+        providers.retain(|_, provider| {
+            replacements
+                .iter()
+                .all(|(replaced, _)| *replaced != provider.module)
+        });
+        let mut remotes = Vec::new();
+        let mut uncertain = None;
+        for (module, replacement) in replacements {
+            match replacement {
+                GoReplacementUse::Applies {
+                    target: GoReplaceTarget::Local(directory),
+                    relative,
+                } => {
+                    if let GoTarget::Package(package) = self.package(directory, relative) {
+                        providers.insert(
+                            module_directory_label(directory).to_owned(),
+                            GoProvider {
+                                module: module.to_owned(),
+                                package,
+                            },
+                        );
+                    }
+                }
+                GoReplacementUse::Applies {
+                    target: GoReplaceTarget::Remote(module),
+                    ..
+                } => remotes.push(module.clone()),
+                replacement @ (GoReplacementUse::VersionUnknown { .. }
+                | GoReplacementUse::Conflict { .. }) => {
+                    uncertain.get_or_insert_with(|| self.replaced(replacement));
+                }
+            }
         }
-        selected.unwrap_or(GoTarget::External)
+        if let Some(target) = uncertain {
+            return target;
+        }
+        if !remotes.is_empty() {
+            if providers.is_empty() {
+                return GoTarget::External;
+            }
+            return GoTarget::Ambiguous(providers.into_keys().chain(remotes).collect());
+        }
+        providers_target(found, providers)
     }
 
     fn replaced(&self, replacement: GoReplacementUse<'_>) -> GoTarget {
@@ -399,8 +449,18 @@ impl<'i> GoResolver<'i> {
         import: &str,
         eligible: impl Fn(&str) -> bool,
     ) -> Option<GoTarget> {
+        self.module_providers(importer, import, eligible)
+            .map(|providers| providers_target(true, providers))
+    }
+
+    fn module_providers(
+        &self,
+        importer: Option<&GoModule>,
+        import: &str,
+        eligible: impl Fn(&str) -> bool,
+    ) -> Option<GoProviders> {
         let mut selected = false;
-        let mut providers = BTreeMap::new();
+        let mut providers = GoProviders::new();
         for prefix in module_prefixes(import) {
             let Some(rest) = module_relative(import, prefix) else {
                 continue;
@@ -420,23 +480,17 @@ impl<'i> GoResolver<'i> {
                 .find(|directory| importer.is_some_and(|module| module.directory == *directory));
             for module_directory in owned.map_or(candidates.clone(), |owned| vec![owned]) {
                 if let GoTarget::Package(directory) = self.package(module_directory, rest) {
-                    providers.insert(module_directory, directory);
+                    providers.insert(
+                        module_directory_label(module_directory).to_owned(),
+                        GoProvider {
+                            module: prefix.to_owned(),
+                            package: directory,
+                        },
+                    );
                 }
             }
         }
-        let mut providers = providers.into_iter();
-        match (providers.next(), providers.len()) {
-            (None, _) => selected.then_some(GoTarget::Missing),
-            (Some((_, directory)), 0) => Some(GoTarget::Package(directory)),
-            (Some(first), _) => Some(GoTarget::Ambiguous(
-                std::iter::once(first)
-                    .chain(providers)
-                    .map(|(module_directory, _)| {
-                        module_directory_label(module_directory).to_owned()
-                    })
-                    .collect(),
-            )),
-        }
+        selected.then_some(providers)
     }
 
     fn package(&self, module_directory: &str, relative: &str) -> GoTarget {
@@ -460,10 +514,34 @@ impl<'i> GoResolver<'i> {
     }
 }
 
+struct GoProvider {
+    module: String,
+    package: String,
+}
+
+type GoProviders = BTreeMap<String, GoProvider>;
+
+fn providers_target(found: bool, providers: GoProviders) -> GoTarget {
+    let mut entries = providers.into_iter();
+    match (entries.next(), entries.len()) {
+        (None, _) if found => GoTarget::Missing,
+        (None, _) => GoTarget::External,
+        (Some((_, provider)), 0) => GoTarget::Package(provider.package),
+        (Some((first, _)), _) => GoTarget::Ambiguous(
+            std::iter::once(first)
+                .chain(entries.map(|(label, _)| label))
+                .collect(),
+        ),
+    }
+}
+
 fn unselected_replacement(
-    selected: &Option<GoTarget>,
+    selected: &Option<GoProviders>,
     required: &GoRequirements<'_>,
     path: &str,
 ) -> bool {
-    matches!(selected, Some(GoTarget::Package(_))) && !required.versions.contains_key(path)
+    selected
+        .as_ref()
+        .is_some_and(|providers| providers.len() == 1)
+        && !required.versions.contains_key(path)
 }
