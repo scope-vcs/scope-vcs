@@ -18,6 +18,7 @@ const REPO_TOPICS = [
 export type RepoTopic = (typeof REPO_TOPICS)[number]
 
 const MEMBERSHIP_TOPICS = ['summary', 'repository', 'requestList', 'request'] as const
+const DEPARTURE_TOPICS = ['summary', 'repository', 'content', 'requestList', 'request', 'requestTimeline'] as const
 const PUSH_TOPICS = ['summary', 'repository', 'content', 'dependencies', 'requestList', 'request', 'requestHead'] as const
 const REQUEST_TOPICS = ['summary', 'requestList', 'request', 'requestTimeline'] as const
 const REQUEST_REVISION_TOPICS = [...REQUEST_TOPICS, 'requestHead'] as const
@@ -26,11 +27,11 @@ const REPOSITORY_CHANGE_TOPICS = new Map<string, readonly RepoTopic[]>([
   ['metadata-updated', ['summary', 'repository']],
   ['github-connection-changed', ['summary', 'repository', 'checks']],
   ['member-added', MEMBERSHIP_TOPICS],
-  ['member-removed', MEMBERSHIP_TOPICS],
+  ['member-removed', DEPARTURE_TOPICS],
   ['member-permissions-changed', MEMBERSHIP_TOPICS],
   ['invite-updated', MEMBERSHIP_TOPICS],
   ['invite-revoked', MEMBERSHIP_TOPICS],
-  ['contributor-deleted', [...MEMBERSHIP_TOPICS, 'requestTimeline']],
+  ['contributor-deleted', DEPARTURE_TOPICS],
   ['push-received', PUSH_TOPICS],
   ['first-push-applied', PUSH_TOPICS],
   ['request-merged', [...PUSH_TOPICS, 'requestTimeline']],

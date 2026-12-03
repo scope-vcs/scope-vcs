@@ -294,6 +294,9 @@ async fn streams_reuse_cached_access_until_an_access_change_or_reconciliation_re
     };
     for (case, revalidation) in [
         ("member removed", changed("member-removed")),
+        ("push received", changed("push-received")),
+        ("first push applied", changed("first-push-applied")),
+        ("request merged", changed("request-merged")),
         ("config applied", changed("config-applied")),
         ("repo deleted", changed("repo-deleted")),
         ("redacted change", changed("repo-changed")),
@@ -329,8 +332,8 @@ async fn streams_reuse_cached_access_until_an_access_change_or_reconciliation_re
 
         replace_test_repo(&state, without_writer).await;
         for reason in [
-            RepoChangeReason::PushReceived,
             RepoChangeReason::MetadataUpdated,
+            RepoChangeReason::RequestRated,
         ] {
             state.repo_events.publish_event(repository_change_event(
                 &test_repo_incarnation(),
@@ -357,6 +360,110 @@ async fn streams_reuse_cached_access_until_an_access_change_or_reconciliation_re
         assert!(error.contains(r#""code":"not_found""#), "{case}: {error}");
         assert!(stream.next().await.is_none(), "{case}");
     }
+}
+
+#[tokio::test]
+async fn an_access_change_withholds_events_buffered_before_it_from_a_removed_member() {
+    let state = test_state_with_repo();
+    cache_test_jwks(&state);
+    let writer_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", "user_writer");
+    let without_writer = private_repo_with_readme(&state);
+    let mut with_writer = without_writer.clone();
+    with_writer
+        .collaboration
+        .members
+        .push(test_repository_member(
+            TEST_REPO_ID,
+            writer_id,
+            member_permissions(true, false),
+        ));
+    replace_test_repo(&state, with_writer).await;
+    let response = events(
+        state.clone(),
+        Some(bearer_header_for("user_writer", "writer@example.com")),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    assert!(
+        next_event(&mut stream)
+            .await
+            .contains(r#""kind":{"Synced""#)
+    );
+
+    state.repo_events.publish_event(repository_change_event(
+        &test_repo_incarnation(),
+        1,
+        RepoChangeReason::MetadataUpdated,
+    ));
+    replace_test_repo(&state, without_writer).await;
+    state.repo_events.publish_event(repository_change_event(
+        &test_repo_incarnation(),
+        2,
+        RepoChangeReason::MemberRemoved,
+    ));
+
+    let error = next_application_event(&mut stream).await;
+    assert!(error.contains("event: error"), "{error}");
+    assert!(error.contains(r#""code":"not_found""#), "{error}");
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn a_slow_stream_rereads_a_request_deleted_after_a_faster_stream_cached_it() {
+    let state = test_state_with_readme().await;
+    cache_test_jwks(&state);
+    state
+        .metadata
+        .requests()
+        .start_request(StartRequestInput {
+            base: scope_domain::requests::RequestBase::Main {
+                review_base_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+            },
+            id: "req_deleted_draft".to_string(),
+            repo_id: TEST_REPO_ID.to_string(),
+            name: "deleted-draft".to_string(),
+            author_user_id: test_owner_id(),
+            title: Some("Deleted draft".to_string()),
+            author_role: RequestActorRole::Owner,
+            author_view: ViewId::parse("private").unwrap(),
+            view: ViewId::parse("private").unwrap(),
+            main_ancestor_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+            event_id: "event_deleted_draft_started".to_string(),
+            now_unix: 1,
+        })
+        .await
+        .unwrap();
+    let mut fast = events(state.clone(), Some(bearer_header()))
+        .await
+        .into_body()
+        .into_data_stream();
+    let mut slow = events(state.clone(), Some(bearer_header()))
+        .await
+        .into_body()
+        .into_data_stream();
+    for stream in [&mut fast, &mut slow] {
+        assert!(next_event(stream).await.contains(r#""kind":{"Synced""#));
+    }
+
+    state
+        .after_commit_request_state(&test_repo_incarnation(), "req_deleted_draft")
+        .await;
+    let cached = next_application_event(&mut fast).await;
+    assert!(cached.contains("req_deleted_draft"), "{cached}");
+    let deleted = api_request(
+        router(state.clone()),
+        "DELETE",
+        "/v1/repos/owner/repo/requests/req_deleted_draft",
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    assert_eq!(deleted.status(), StatusCode::OK);
+
+    let event = next_application_event(&mut slow).await;
+    assert!(event.contains(r#""reason":"request-deleted""#), "{event}");
+    assert!(!event.contains("req_deleted_draft"), "{event}");
 }
 
 #[tokio::test]
