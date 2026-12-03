@@ -534,3 +534,59 @@ fn go_workspace_members_take_precedence_over_version_specific_go_work_replacemen
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }
+
+#[test]
+fn go_workspace_imports_check_every_module_prefix_for_the_package() {
+    let entry = "c/main.go";
+    let cases = [
+        (
+            &["a/sub/pkg/pkg.go"][..],
+            Some(import(entry, package("go:a/sub/pkg"))),
+            None,
+        ),
+        (
+            &["a/sub/pkg/pkg.go", "b/pkg/pkg.go"][..],
+            None,
+            Some("ambiguous Go package import: example.com/app/sub/pkg matches modules in a, b"),
+        ),
+        (
+            &[][..],
+            None,
+            Some("unresolved Go package import: example.com/app/sub/pkg"),
+        ),
+    ];
+    for (packages, resolved, reported) in cases {
+        let mut sources = vec![
+            ("go.work", "go 1.22\n\nuse (\n\t./a\n\t./b\n\t./c\n)\n"),
+            ("a/go.mod", "module example.com/app\n\ngo 1.22\n"),
+            ("b/go.mod", "module example.com/app/sub\n\ngo 1.22\n"),
+            ("b/b.go", "package sub\n"),
+            ("c/go.mod", "module example.com/tool\n\ngo 1.22\n"),
+            (
+                entry,
+                "package main\n\nimport \"example.com/app/sub/pkg\"\n",
+            ),
+        ];
+        sources.extend(packages.iter().map(|path| (*path, "package pkg\n")));
+        let (files, tracked) = snapshot(&sources);
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert_eq!(
+            go_imports_of(&result)
+                .into_iter()
+                .filter(|edge| edge.source_key == entry)
+                .collect::<BTreeSet<_>>(),
+            resolved.into_iter().collect::<BTreeSet<_>>(),
+            "{packages:?}"
+        );
+        assert_eq!(
+            result.gaps,
+            reported
+                .map(|message| gap(entry, message))
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            "{packages:?}"
+        );
+    }
+}

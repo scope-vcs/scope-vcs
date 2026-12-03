@@ -372,3 +372,45 @@ fn go_1_23_vendor_trees_import_only_packages_listed_in_modules_txt() {
         }
     }
 }
+
+#[test]
+fn go_vendor_mode_rejects_replaced_packages_absent_from_the_vendor_tree() {
+    let module = [
+        ("go.mod", REPLACED_GO_MOD),
+        ("fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
+        ("fork/dep.go", "package dep\n"),
+        ("vendor/modules.txt", REPLACED_MANIFEST),
+        ("main.go", "package main\n\nimport \"example.com/dep\"\n"),
+    ];
+    let workspace = [
+        ("go.work", "go 1.22\n\nuse (\n\t./app\n\t./lib\n)\n"),
+        ("vendor/modules.txt", WORKSPACE_MANIFEST),
+        ("app/go.mod", REPLACED_GO_MOD),
+        ("app/fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
+        ("app/fork/dep.go", "package dep\n"),
+        ("lib/go.mod", "module example.com/lib\n\ngo 1.20\n"),
+        ("lib/lib.go", "package lib\n"),
+        (
+            "app/main.go",
+            "package main\n\nimport (\n\t\"example.com/dep\"\n\t\"example.com/lib\"\n)\n",
+        ),
+    ];
+    for (sources, entry, resolved) in [
+        (&module[..], "main.go", BTreeSet::new()),
+        (
+            &workspace[..],
+            "app/main.go",
+            BTreeSet::from([import("app/main.go", package("go:lib"))]),
+        ),
+    ] {
+        let (files, tracked) = snapshot(sources);
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert_eq!(entry_imports(&result, entry), resolved);
+        assert_eq!(
+            result.gaps,
+            BTreeSet::from([gap(entry, "unresolved Go package import: example.com/dep")])
+        );
+    }
+}

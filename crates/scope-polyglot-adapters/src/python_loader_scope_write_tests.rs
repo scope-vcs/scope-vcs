@@ -135,3 +135,17 @@ fn python_class_body_deletions_restore_global_lookups() {
         "load = __import__\ndef f():\n    load = print\n    del load\n    load('plugin')\nf()\n",
     ]);
 }
+
+#[test]
+fn python_nested_class_bodies_skip_enclosing_class_bindings() {
+    assert_loads_plugin(&[
+        "load = __import__\nclass Outer:\n    load = print\n    class Inner:\n        module = load('plugin')\n",
+        "load = __import__\nclass Outer:\n    load = print\n    class Inner:\n        load = len\n        del load\n        module = load('plugin')\n",
+        "def outer():\n    load = __import__\n    class Outer:\n        load = print\n        class Inner:\n            module = load('plugin')\nouter()\n",
+        "load = print\nclass Outer:\n    load = __import__\n    class Inner(load('plugin')):\n        pass\n",
+    ]);
+    assert_unrelated(&[
+        "load = print\nclass Outer:\n    load = __import__\n    class Inner:\n        module = load('plugin')\n",
+        "load = __import__\nclass Outer:\n    pass\n    class Inner:\n        load = print\n        module = load('plugin')\n",
+    ]);
+}

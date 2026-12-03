@@ -262,7 +262,7 @@ impl<'a> Tracker<'_, 'a> {
                 return (Some(index), crossed);
             }
             crossed |= frame.kind == Kind::Function;
-            skipping |= frame.kind == Kind::Function;
+            skipping |= matches!(frame.kind, Kind::Function | Kind::Class);
             match frame
                 .declared
                 .get(name)

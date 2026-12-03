@@ -285,8 +285,11 @@ impl<'i> GoResolver<'i> {
         if let Some(target) = self.longest_module(Some(importer), import, main_module) {
             return Some(target);
         }
-        let directory = join(root, &format!("vendor/{import}"))
-            .filter(|directory| self.index.package_directories.contains(directory))?;
+        let Some(directory) = join(root, &format!("vendor/{import}"))
+            .filter(|directory| self.index.package_directories.contains(directory))
+        else {
+            return Some(GoTarget::Missing);
+        };
         if imports_only_listed_vendor_packages(go_version)
             && !packages.is_some_and(|packages| packages.contains(import))
         {
@@ -396,29 +399,44 @@ impl<'i> GoResolver<'i> {
         import: &str,
         eligible: impl Fn(&str) -> bool,
     ) -> Option<GoTarget> {
-        module_prefixes(import).find_map(|prefix| {
+        let mut selected = false;
+        let mut providers = BTreeMap::new();
+        for prefix in module_prefixes(import) {
+            let Some(rest) = module_relative(import, prefix) else {
+                continue;
+            };
             let candidates = self
                 .module_paths
-                .get(prefix)?
-                .iter()
+                .get(prefix)
+                .into_iter()
+                .flatten()
                 .copied()
                 .filter(|directory| eligible(directory))
                 .collect::<Vec<_>>();
-            let rest = module_relative(import, prefix)?;
+            selected |= !candidates.is_empty();
             let owned = candidates
                 .iter()
-                .find(|directory| importer.is_some_and(|module| module.directory == **directory));
-            match (owned, candidates.as_slice()) {
-                (_, []) => None,
-                (Some(directory), _) | (None, [directory]) => Some(self.package(directory, rest)),
-                (None, _) => Some(GoTarget::Ambiguous(
-                    candidates
-                        .iter()
-                        .map(|directory| module_directory_label(directory).to_owned())
-                        .collect(),
-                )),
+                .copied()
+                .find(|directory| importer.is_some_and(|module| module.directory == *directory));
+            for module_directory in owned.map_or(candidates.clone(), |owned| vec![owned]) {
+                if let GoTarget::Package(directory) = self.package(module_directory, rest) {
+                    providers.insert(module_directory, directory);
+                }
             }
-        })
+        }
+        let mut providers = providers.into_iter();
+        match (providers.next(), providers.len()) {
+            (None, _) => selected.then_some(GoTarget::Missing),
+            (Some((_, directory)), 0) => Some(GoTarget::Package(directory)),
+            (Some(first), _) => Some(GoTarget::Ambiguous(
+                std::iter::once(first)
+                    .chain(providers)
+                    .map(|(module_directory, _)| {
+                        module_directory_label(module_directory).to_owned()
+                    })
+                    .collect(),
+            )),
+        }
     }
 
     fn package(&self, module_directory: &str, relative: &str) -> GoTarget {
