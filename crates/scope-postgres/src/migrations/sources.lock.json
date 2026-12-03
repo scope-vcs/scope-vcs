@@ -42,5 +42,6 @@
   "m0124_native_request_asks.rs": "802b5bf709083738d5b2d7b6ce87918071d648db83514296c80718dce50a0cb6",
   "m0125_github_issue_import_counts.rs": "1904e3a91883b9bb616c0fd0e6c6dbbc2784a1b2318d2307485d61086f78570c",
   "m0126_cli_session_token_rotation.rs": "e5a163ad5e25568f1b4f05285a0c42ba25e82a0d88e952b3373bc85d0b9cae72",
-  "m0127_open_audience_request_indexes.rs": "51646b62d5e05d77ddd270809592b4a53280af484d9fd65c93a0a08a4c8f055e"
+  "m0127_open_audience_request_indexes.rs": "51646b62d5e05d77ddd270809592b4a53280af484d9fd65c93a0a08a4c8f055e",
+  "m0128_projection_trees.rs": "0d94569c2a37c9ea400d654569ace62395be36d0374d70aa634724886c422063"
 }

@@ -4,7 +4,7 @@ use super::{
         history_rows::{history_position_matches, load_repository_history_after},
         integer_columns::{u64_to_i64, usize_to_i64},
     },
-    load_projection_files, repository_views,
+    PROJECTION_KEY_BATCH_SIZE, load_projection_files, load_projection_trees, repository_views,
 };
 use crate::error::PostgresError;
 use scope_domain::{
@@ -18,10 +18,11 @@ use scope_domain::{
     views::{ViewId, Views},
     visibility_changes::VisibilityChangeSet,
 };
+use scope_git::{ProjectionHead, ProjectionIdentityError, ProjectionTreeDirectory};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter, sea_query::OnConflict,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PROJECTION_FILE_INSERT_BATCH_SIZE: usize = 1_000;
 
@@ -36,15 +37,31 @@ struct FoldInput {
     sets: Vec<VisibilityChangeSet>,
     before: LabelledTree,
     after: LabelledTree,
+    trees: BTreeMap<String, Vec<ProjectionTreeDirectory>>,
 }
 
 impl FoldInput {
-    async fn load<C: ConnectionTrait>(
+    async fn start<C: ConnectionTrait>(conn: &C, repo_id: &str) -> Result<Self, PostgresError> {
+        let appended = load_repository_history_after(conn, repo_id, 0, 0).await?;
+        Ok(Self::folded(
+            FoldPosition::default(),
+            SourceGraph {
+                repo_id: repo_id.to_string(),
+                commits: appended.commits,
+            },
+            appended.visibility_change_sets,
+            LabelledFiles::new(),
+            BTreeMap::new(),
+        ))
+    }
+
+    async fn resume<C: ConnectionTrait>(
         conn: &C,
         repo_id: &str,
-        position: FoldPosition,
-        before: LabelledFiles,
+        rows: &[entities::projection_read_model::Model],
+        views: &Views,
     ) -> Result<Self, PostgresError> {
+        let position = rows[0].position()?;
         let appended =
             load_repository_history_after(conn, repo_id, position.commits, position.change_sets)
                 .await?;
@@ -53,16 +70,62 @@ impl FoldInput {
             commits: appended.commits,
         };
         let sets = appended.visibility_change_sets;
+        let audiences = rows
+            .iter()
+            .map(|row| row.audience.clone())
+            .collect::<Vec<_>>();
+        let mut views_kept = !sets.iter().any(|set| set.views.is_some());
+        for row in rows {
+            views_kept &= row.projection_cursor()?.views == *views;
+        }
+        let (before, trees) = if views_kept {
+            let paths = graph
+                .commits
+                .iter()
+                .flat_map(|commit| commit.changes.iter().map(|change| &change.path))
+                .chain(
+                    sets.iter()
+                        .flat_map(|set| set.changes.iter().map(|change| &change.path)),
+                )
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            let directories =
+                scope_git::projection_tree_ancestors(&paths).map_err(PostgresError::internal)?;
+            (
+                load_projection_files(conn, repo_id, Some(&paths)).await?,
+                load_projection_trees(conn, repo_id, audiences, Some(&directories)).await?,
+            )
+        } else {
+            (
+                load_projection_files(conn, repo_id, None).await?,
+                load_projection_trees(conn, repo_id, audiences, None).await?,
+            )
+        };
+        Ok(Self::folded(position, graph, sets, before, trees))
+    }
+
+    fn folded(
+        position: FoldPosition,
+        graph: SourceGraph,
+        sets: Vec<VisibilityChangeSet>,
+        before: LabelledFiles,
+        trees: BTreeMap<String, Vec<ProjectionTreeDirectory>>,
+    ) -> Self {
         let before = LabelledTree::new(before);
         let mut after = before.clone();
         after.fold(&graph, &sets);
-        Ok(Self {
+        Self {
             position,
             graph,
             sets,
             before,
             after,
-        })
+            trees,
+        }
+    }
+
+    fn stored_trees(&self, view: &ViewId) -> &[ProjectionTreeDirectory] {
+        self.trees.get(view.as_str()).map_or(&[], Vec::as_slice)
     }
 
     async fn continues_history<C: ConnectionTrait>(
@@ -112,8 +175,7 @@ where
         }
     }
     super::reset_live_projection_read_models(conn, repo_id).await?;
-    let input =
-        FoldInput::load(conn, repo_id, FoldPosition::default(), LabelledFiles::new()).await?;
+    let input = FoldInput::start(conn, repo_id).await?;
     for view in &eager {
         fold_from_start(conn, repo_id, content_version, &views, &input, view).await?;
     }
@@ -233,8 +295,7 @@ async fn fold_resumed<C>(
 where
     C: ConnectionTrait,
 {
-    let before = load_projection_files(conn, repo_id).await?;
-    let input = FoldInput::load(conn, repo_id, rows[0].position()?, before).await?;
+    let input = FoldInput::resume(conn, repo_id, rows, views).await?;
     if !input.continues_history(conn, repo_id).await? {
         return Ok(FoldOutcome::Diverged(
             "repository history no longer continues the folded read models".to_string(),
@@ -273,8 +334,7 @@ where
     if targets.is_empty() {
         return Ok(());
     }
-    let input =
-        FoldInput::load(conn, repo_id, FoldPosition::default(), LabelledFiles::new()).await?;
+    let input = FoldInput::start(conn, repo_id).await?;
     for view in targets {
         fold_from_start(conn, repo_id, content_version, views, &input, view).await?;
     }
@@ -316,6 +376,7 @@ where
         sets,
         before,
         after,
+        trees: _,
     } = input;
     let cursor = match row {
         Some(row) => row.projection_cursor()?,
@@ -323,13 +384,21 @@ where
     };
     let view_before = before.view_files(&cursor.views, view);
     let projection = project_graph_after(&cursor, before, graph, sets, view);
-    let mut head = scope_git::ProjectionHead::resume(
-        row.and_then(|row| row.head_oid.clone()),
-        view_before.iter(),
-    )
-    .map_err(PostgresError::internal)?;
-    head.apply(&projection.commits)
-        .map_err(PostgresError::internal)?;
+    let stored = input.stored_trees(view);
+    let mut head = match row {
+        Some(row) => match ProjectionHead::resume(
+            row.head_oid.clone(),
+            row.root_tree_oid.as_deref(),
+            stored.iter().cloned(),
+        ) {
+            Ok(head) => head,
+            Err(error) => return stored_tree_divergence(view, error),
+        },
+        None => ProjectionHead::default(),
+    };
+    if let Err(error) = head.apply(&projection.commits) {
+        return stored_tree_divergence(view, error);
+    }
     let mut projected = view_before.clone();
     projection.apply_to(&mut projected);
     if projected != after.view_files(views, view) {
@@ -338,6 +407,19 @@ where
             view.as_str()
         )));
     }
+    let stored_file_count = row.map_or(Ok(0), |row| {
+        usize::try_from(row.file_count).map_err(|_| {
+            PostgresError::internal_message("projection file count cannot be negative")
+        })
+    })?;
+    let file_count = (stored_file_count + projected.len())
+        .checked_sub(view_before.len())
+        .ok_or_else(|| PostgresError::internal_message("projection file count underflowed"))?;
+    let visible_files = head
+        .top_level_paths()
+        .map_err(PostgresError::internal)?
+        .iter()
+        .any(|path| !is_repo_control_path(path));
     let next_cursor = cursor.advanced(&projection, graph, sets);
     let mut history = row
         .map(entities::projection_read_model::Model::history_cursor)
@@ -380,9 +462,10 @@ where
             .or_else(|| position.last_change_set_id.clone()),
         projected_commits: usize_to_i64(next_cursor.commit_count, "projected commit count")?,
         last_projected_id: next_cursor.last_projected_id,
-        head_oid: head.oid,
-        file_count: usize_to_i64(projected.len(), "projection file count")?,
-        visible_files: projected.keys().any(|path| !is_repo_control_path(path)),
+        head_oid: head.oid.clone(),
+        root_tree_oid: Some(head.root_tree_oid().map_err(PostgresError::internal)?),
+        file_count: usize_to_i64(file_count, "projection file count")?,
+        visible_files,
         history_entries: usize_to_i64(first_position + entries.len(), "history entry count")?,
         last_history_entry_id: history.last_entry_id,
         history_generation: history.generation,
@@ -405,6 +488,7 @@ where
                 entities::projection_read_model::Column::ProjectedCommits,
                 entities::projection_read_model::Column::LastProjectedId,
                 entities::projection_read_model::Column::HeadOid,
+                entities::projection_read_model::Column::RootTreeOid,
                 entities::projection_read_model::Column::FileCount,
                 entities::projection_read_model::Column::VisibleFiles,
                 entities::projection_read_model::Column::HistoryEntries,
@@ -416,6 +500,14 @@ where
         )
         .exec(conn)
         .await?;
+    save_projection_trees(
+        conn,
+        repo_id,
+        view,
+        stored,
+        head.directories().map_err(PostgresError::internal)?,
+    )
+    .await?;
     super::super::history_reads::append_history_entries(
         conn,
         repo_id,
@@ -425,6 +517,75 @@ where
     )
     .await?;
     Ok(FoldOutcome::Folded)
+}
+
+fn stored_tree_divergence(
+    view: &ViewId,
+    error: ProjectionIdentityError,
+) -> Result<FoldOutcome, PostgresError> {
+    if error.is_stored_tree_mismatch() {
+        Ok(FoldOutcome::Diverged(format!(
+            "{} projection trees cannot resume: {error}",
+            view.as_str()
+        )))
+    } else {
+        Err(PostgresError::internal(error))
+    }
+}
+
+async fn save_projection_trees<C>(
+    conn: &C,
+    repo_id: &str,
+    view: &ViewId,
+    before: &[ProjectionTreeDirectory],
+    after: Vec<ProjectionTreeDirectory>,
+) -> Result<(), PostgresError>
+where
+    C: ConnectionTrait,
+{
+    let mut stored = before
+        .iter()
+        .map(|directory| (directory.path.as_str(), directory.entries.as_slice()))
+        .collect::<BTreeMap<_, _>>();
+    let changed = after
+        .into_iter()
+        .filter(|directory| {
+            stored.remove(directory.path.as_str()) != Some(directory.entries.as_slice())
+        })
+        .map(|directory| {
+            entities::projection_tree::Model::of(repo_id, view, directory).into_active_model()
+        })
+        .collect::<Vec<_>>();
+    let removed = stored
+        .into_keys()
+        .map(entities::projection_tree::projection_tree_path_key)
+        .collect::<Vec<_>>();
+    for keys in removed.chunks(PROJECTION_KEY_BATCH_SIZE) {
+        entities::projection_tree::Entity::delete_many()
+            .filter(entities::projection_tree::Column::RepoId.eq(repo_id.to_string()))
+            .filter(entities::projection_tree::Column::Audience.eq(view.as_str().to_string()))
+            .filter(entities::projection_tree::Column::PathKey.is_in(keys.to_vec()))
+            .exec(conn)
+            .await?;
+    }
+    for batch in changed.chunks(PROJECTION_FILE_INSERT_BATCH_SIZE) {
+        entities::projection_tree::Entity::insert_many(batch.iter().cloned())
+            .on_conflict(
+                OnConflict::columns([
+                    entities::projection_tree::Column::RepoId,
+                    entities::projection_tree::Column::Audience,
+                    entities::projection_tree::Column::PathKey,
+                ])
+                .update_columns([
+                    entities::projection_tree::Column::Path,
+                    entities::projection_tree::Column::Entries,
+                ])
+                .to_owned(),
+            )
+            .exec(conn)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn save_projection_files<C>(

@@ -4,7 +4,9 @@ use super::{
 };
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
+    Select,
 };
+use std::collections::{BTreeMap, BTreeSet};
 use {
     crate::error::PostgresError,
     scope_domain::{
@@ -85,20 +87,114 @@ fn view_condition(views: &Views, view: &ViewId) -> Condition {
         )
 }
 
-async fn load_projection_files<C>(conn: &C, repo_id: &str) -> Result<LabelledFiles, PostgresError>
+const PROJECTION_KEY_BATCH_SIZE: usize = 1_000;
+
+async fn rows_with_keys<C, E>(
+    conn: &C,
+    query: Select<E>,
+    column: E::Column,
+    keys: Option<Vec<String>>,
+) -> Result<Vec<E::Model>, PostgresError>
+where
+    C: ConnectionTrait,
+    E: EntityTrait,
+{
+    let Some(keys) = keys else {
+        return Ok(query.all(conn).await?);
+    };
+    let mut rows = Vec::with_capacity(keys.len());
+    for keys in keys.chunks(PROJECTION_KEY_BATCH_SIZE) {
+        rows.extend(
+            query
+                .clone()
+                .filter(column.is_in(keys.to_vec()))
+                .all(conn)
+                .await?,
+        );
+    }
+    Ok(rows)
+}
+
+async fn load_projection_files<C>(
+    conn: &C,
+    repo_id: &str,
+    paths: Option<&BTreeSet<ScopePath>>,
+) -> Result<LabelledFiles, PostgresError>
 where
     C: ConnectionTrait,
 {
-    entities::projection_file::Entity::find()
-        .filter(entities::projection_file::Column::RepoId.eq(repo_id.to_string()))
-        .all(conn)
-        .await?
-        .into_iter()
-        .map(|row| {
-            let content = row.try_into_content()?;
-            Ok((content.file.path, (content.blob, content.file.label)))
-        })
-        .collect()
+    rows_with_keys(
+        conn,
+        entities::projection_file::Entity::find()
+            .filter(entities::projection_file::Column::RepoId.eq(repo_id.to_string())),
+        entities::projection_file::Column::PathKey,
+        paths.map(|paths| {
+            paths
+                .iter()
+                .map(entities::projection_file::projection_file_path_key)
+                .collect()
+        }),
+    )
+    .await?
+    .into_iter()
+    .map(|row| {
+        let content = row.try_into_content()?;
+        Ok((content.file.path, (content.blob, content.file.label)))
+    })
+    .collect()
+}
+
+async fn load_projection_trees<C>(
+    conn: &C,
+    repo_id: &str,
+    audiences: impl IntoIterator<Item = String>,
+    directories: Option<&BTreeSet<String>>,
+) -> Result<BTreeMap<String, Vec<scope_git::ProjectionTreeDirectory>>, PostgresError>
+where
+    C: ConnectionTrait,
+{
+    let mut trees = BTreeMap::<String, Vec<_>>::new();
+    for row in rows_with_keys(
+        conn,
+        entities::projection_tree::Entity::find()
+            .filter(entities::projection_tree::Column::RepoId.eq(repo_id.to_string()))
+            .filter(entities::projection_tree::Column::Audience.is_in(audiences)),
+        entities::projection_tree::Column::PathKey,
+        directories.map(|directories| {
+            directories
+                .iter()
+                .map(|path| entities::projection_tree::projection_tree_path_key(path))
+                .collect()
+        }),
+    )
+    .await?
+    {
+        trees
+            .entry(row.audience.clone())
+            .or_default()
+            .push(row.into_directory());
+    }
+    Ok(trees)
+}
+
+pub(super) async fn eager_projection_read_models_missing<C>(
+    conn: &C,
+    repo_id: &str,
+    repo_version: u64,
+    views: &Views,
+) -> Result<bool, PostgresError>
+where
+    C: ConnectionTrait,
+{
+    for view in eager_views(conn, repo_id, views).await? {
+        if live_projection_read_model(conn, repo_id, repo_version, &view)
+            .await?
+            .is_none()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) async fn live_projection_read_model<C>(

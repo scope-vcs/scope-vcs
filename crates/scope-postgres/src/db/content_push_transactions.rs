@@ -43,7 +43,8 @@ pub(super) async fn accept_and_persist_content_push(
     landing_file_mutation: RepositoryLandingFileMutation,
     now_unix: u64,
 ) -> Result<Option<PersistedMainChange>, PostgresError> {
-    accept_and_persist_content_update(
+    let repo_id = repo_row.id.clone();
+    let persisted = accept_and_persist_content_update(
         tx,
         repo_row,
         update,
@@ -51,7 +52,11 @@ pub(super) async fn accept_and_persist_content_push(
         ContentUpdateKind::MainPush,
         now_unix,
     )
-    .await
+    .await?;
+    if let Some(persisted) = &persisted {
+        fold_live_projection_read_models(tx, &repo_id, persisted.content_version).await?;
+    }
+    Ok(persisted)
 }
 
 pub(super) async fn accept_and_persist_request_merge(
@@ -80,6 +85,7 @@ pub(super) async fn accept_and_persist_request_merge(
 
 pub(super) struct PersistedMainChange {
     pub(super) git_head: GitHead,
+    pub(super) content_version: u64,
     pub(super) queued_main_publication: bool,
 }
 
@@ -212,11 +218,11 @@ async fn accept_and_persist_content_update(
     )
     .await?;
     apply_repository_landing_file_mutation(tx, &repo_id, landing_file_mutation).await?;
-    fold_live_projection_read_models(tx, &repo_id, content_version).await?;
     let queued_main_publication =
         queue_main_publication(tx, &repo_id, &git_head.head_oid, now_unix).await?;
     Ok(Some(PersistedMainChange {
         git_head,
+        content_version,
         queued_main_publication,
     }))
 }

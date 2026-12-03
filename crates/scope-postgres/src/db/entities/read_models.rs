@@ -21,6 +21,7 @@ pub(crate) mod projection_read_model {
         pub projected_commits: i64,
         pub last_projected_id: Option<String>,
         pub head_oid: Option<String>,
+        pub root_tree_oid: Option<String>,
         pub file_count: i64,
         pub visible_files: bool,
         pub history_entries: i64,
@@ -175,6 +176,56 @@ pub(crate) mod projection_file {
 
         pub(crate) fn try_into_view(self) -> Result<ProjectionViewFile, PostgresError> {
             Ok(self.try_into_content()?.file)
+        }
+    }
+}
+
+pub(crate) mod projection_tree {
+    use super::*;
+    use sha2::{Digest as _, Sha256};
+
+    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+    #[sea_orm(table_name = "scope_projection_trees")]
+    pub(crate) struct Model {
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub repo_id: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub audience: String,
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub path_key: String,
+        pub path: String,
+        pub entries: Vec<u8>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub(crate) enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+
+    pub(crate) fn projection_tree_path_key(path: &str) -> String {
+        format!("sha256:{}", hex::encode(Sha256::digest(path.as_bytes())))
+    }
+
+    impl Model {
+        pub(crate) fn of(
+            repo_id: &str,
+            audience: &ViewId,
+            directory: scope_git::ProjectionTreeDirectory,
+        ) -> Self {
+            Self {
+                repo_id: repo_id.to_string(),
+                audience: audience.as_str().to_string(),
+                path_key: projection_tree_path_key(&directory.path),
+                path: directory.path,
+                entries: directory.entries,
+            }
+        }
+
+        pub(crate) fn into_directory(self) -> scope_git::ProjectionTreeDirectory {
+            scope_git::ProjectionTreeDirectory {
+                path: self.path,
+                entries: self.entries,
+            }
         }
     }
 }

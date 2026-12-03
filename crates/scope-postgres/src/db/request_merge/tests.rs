@@ -1,5 +1,6 @@
 mod file_rules;
 mod landed;
+mod projection_folds;
 mod push_paths;
 
 use crate::db::{
@@ -489,27 +490,14 @@ async fn merge_store_with_github(github: bool) -> super::super::MetadataStore {
     let evaluation = if github {
         use sea_orm::ConnectionTrait;
         store.db.execute_unprepared("INSERT INTO scope_github_connections (repo_id, installation_id, github_repository_id, github_full_name, connected_by_user_id, connected_at_unix, status) VALUES ('owner/repo', 7, 42, 'octo/repo', 'user_owner', 1, 'Connected')").await.unwrap();
-        let names = vec!["test".to_string()];
-        let mut evaluation = scope_domain::requests::RequestCheckPlan::evaluate_github(
+        github_evaluation(
             &request,
             &context,
-            &scope_domain::views::Views::builtin(),
-            scope_domain::requests::GitHubRequestChecks {
-                github_repository_id: 42,
-                tested: scope_domain::requests::GitHubTestedCommit::CheckCommit {
-                    oid: CHECK_HEAD.into(),
-                    base: scope_domain::requests::CheckCommitBase::new(BASE_HEAD, BASE_HEAD)
-                        .unwrap(),
-                },
-                required_check_names: &names,
+            scope_domain::requests::GitHubTestedCommit::CheckCommit {
+                oid: CHECK_HEAD.into(),
+                base: scope_domain::requests::CheckCommitBase::new(BASE_HEAD, BASE_HEAD).unwrap(),
             },
-            None,
-            5,
         )
-        .unwrap()
-        .evaluation;
-        evaluation.approve(5).unwrap();
-        evaluation
     } else {
         RequestCheckEvaluation::no_checks(&context, 5).unwrap()
     };
@@ -652,17 +640,55 @@ async fn merge_command(
     }
 }
 
+fn github_evaluation(
+    request: &scope_domain::requests::Request,
+    context: &scope_domain::requests::RequestCheckContext,
+    tested: scope_domain::requests::GitHubTestedCommit,
+) -> RequestCheckEvaluation {
+    let names = vec!["test".to_string()];
+    let mut evaluation = scope_domain::requests::RequestCheckPlan::evaluate_github(
+        request,
+        context,
+        &scope_domain::views::Views::builtin(),
+        scope_domain::requests::GitHubRequestChecks {
+            github_repository_id: 42,
+            tested,
+            required_check_names: &names,
+        },
+        None,
+        5,
+    )
+    .unwrap()
+    .evaluation;
+    evaluation.approve(5).unwrap();
+    evaluation
+}
+
 fn github_commit() -> crate::db::GitHubCheckCommit {
+    github_check_commit(CHECK_HEAD)
+}
+
+fn github_check_commit(check_oid: &str) -> crate::db::GitHubCheckCommit {
     crate::db::GitHubCheckCommit {
         repo_id: "owner/repo".into(),
         github_repository_id: 42,
-        commit_oid: CHECK_HEAD.into(),
+        commit_oid: check_oid.into(),
     }
 }
 
 async fn apply_github_result(store: &super::super::MetadataStore, passed: bool) {
+    apply_github_read(store, CHECK_HEAD, GITHUB_READ_AT, 0, passed).await;
+}
+
+async fn apply_github_read(
+    store: &super::super::MetadataStore,
+    check_oid: &str,
+    read_at: u64,
+    run_ids_after: u64,
+    passed: bool,
+) {
     use scope_domain::requests::{GitHubCheckConclusion, GitHubCheckRun, GitHubCheckStatus};
-    let commit = github_commit();
+    let commit = github_check_commit(check_oid);
     let read = store
         .requests()
         .start_github_check_read(&commit)
@@ -673,11 +699,11 @@ async fn apply_github_result(store: &super::super::MetadataStore, passed: bool) 
         .apply_github_check_read(
             &commit,
             read,
-            GITHUB_READ_AT,
+            read_at,
             &[GitHubCheckRun {
-                commit_oid: CHECK_HEAD.into(),
+                commit_oid: check_oid.into(),
                 name: "test".into(),
-                github_check_run_id: read,
+                github_check_run_id: run_ids_after + read,
                 status: GitHubCheckStatus::Completed,
                 conclusion: Some(if passed {
                     GitHubCheckConclusion::Success

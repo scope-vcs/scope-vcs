@@ -205,6 +205,14 @@ impl Request {
         self.change.as_mut().ok_or_else(no_change_yet)
     }
 
+    pub fn reads_view_main(&self, views: &crate::views::Views) -> bool {
+        !self.awaits_change()
+            && self
+                .change
+                .as_ref()
+                .is_some_and(|change| change.stack_status.depends_on_view_main(views, &self.view))
+    }
+
     pub fn branch_name(&self) -> Option<&str> {
         self.change
             .as_ref()

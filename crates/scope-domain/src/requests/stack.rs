@@ -54,16 +54,20 @@ impl RequestStackStatus {
         }
     }
 
+    pub fn depends_on_view_main(self, views: &Views, view: &ViewId) -> bool {
+        self == Self::Main && !views.is_full(view)
+    }
+
     pub fn containing_view_main(
         self,
         views: &Views,
         view: &ViewId,
         contains_view_main: bool,
     ) -> Self {
-        if views.is_full(view) {
-            self
-        } else {
+        if self.depends_on_view_main(views, view) {
             self.containing_restricted_main(contains_view_main)
+        } else {
+            self
         }
     }
 

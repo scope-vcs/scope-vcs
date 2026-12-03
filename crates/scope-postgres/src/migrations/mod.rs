@@ -81,6 +81,8 @@ mod m0124_native_request_asks;
 mod m0125_github_issue_import_counts;
 mod m0126_cli_session_token_rotation;
 mod m0127_open_audience_request_indexes;
+#[expect(unreachable_pub)]
+mod m0128_projection_trees;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -161,6 +163,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0125_github_issue_import_counts::Migration),
         Box::new(m0126_cli_session_token_rotation::Migration),
         Box::new(m0127_open_audience_request_indexes::Migration),
+        Box::new(m0128_projection_trees::Migration),
     ]
 }
 
