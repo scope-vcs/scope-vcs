@@ -136,23 +136,50 @@ fn embedded_files<'t>(
     } else {
         format!("{directory}/")
     };
+    let literal = segments
+        .iter()
+        .map_while(|tokens| {
+            tokens
+                .iter()
+                .map(|token| match token {
+                    GlobToken::Literal(character) => Some(*character),
+                    GlobToken::AnyCharacter | GlobToken::AnySequence | GlobToken::Class { .. } => {
+                        None
+                    }
+                })
+                .collect::<Option<String>>()
+        })
+        .collect::<Vec<_>>();
+    let matches = |path: &&str| {
+        let names = path[prefix.len()..].split('/').collect::<Vec<_>>();
+        names.len() >= segments.len()
+            && segments
+                .iter()
+                .zip(&names)
+                .all(|(tokens, name)| glob_matches(tokens, &name.chars().collect::<Vec<_>>()))
+            && (all
+                || names[segments.len()..]
+                    .iter()
+                    .all(|name| !name.starts_with(['.', '_'])))
+            && !in_nested_module(&prefix, &names, tracked_paths)
+    };
+    let literal_path = format!("{prefix}{}", literal.join("/"));
+    if literal.len() == segments.len()
+        && let Some(file) = tracked_paths.get(&literal_path)
+    {
+        return Some(Some(file.as_str()).filter(matches).into_iter().collect());
+    }
+    let candidates = if literal.is_empty() {
+        prefix.clone()
+    } else {
+        format!("{literal_path}/")
+    };
     Some(
         tracked_paths
-            .range(prefix.clone()..)
-            .take_while(|path| path.starts_with(&prefix))
+            .range(candidates.clone()..)
+            .take_while(|path| path.starts_with(&candidates))
             .map(String::as_str)
-            .filter(|path| {
-                let names = path[prefix.len()..].split('/').collect::<Vec<_>>();
-                names.len() >= segments.len()
-                    && segments.iter().zip(&names).all(|(tokens, name)| {
-                        glob_matches(tokens, &name.chars().collect::<Vec<_>>())
-                    })
-                    && (all
-                        || names[segments.len()..]
-                            .iter()
-                            .all(|name| !name.starts_with(['.', '_'])))
-                    && !in_nested_module(&prefix, &names, tracked_paths)
-            })
+            .filter(matches)
             .collect(),
     )
 }

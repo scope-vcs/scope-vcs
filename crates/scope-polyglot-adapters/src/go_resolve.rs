@@ -4,8 +4,9 @@ use crate::{
     go_manifest::{GoModule, GoWorkspace},
     go_replace::{GoReplaceTarget, GoReplacementUse, module_prefixes},
     paths::{is_within, join, parent_directory},
+    text::without_bom,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GoTarget {
@@ -24,6 +25,30 @@ pub(crate) enum GoTarget {
         module: String,
         targets: Vec<String>,
     },
+    UnreadableVendorManifest(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GoVendorManifest {
+    Module,
+    Workspace,
+    Unmaterialized,
+}
+
+impl GoVendorManifest {
+    pub(crate) fn parse(content: Option<&str>) -> Self {
+        match content {
+            None => Self::Unmaterialized,
+            Some(content)
+                if without_bom(content)
+                    .lines()
+                    .any(|line| line.trim() == "## workspace") =>
+            {
+                Self::Workspace
+            }
+            Some(_) => Self::Module,
+        }
+    }
 }
 
 pub(crate) struct GoIndex {
@@ -31,7 +56,7 @@ pub(crate) struct GoIndex {
     pub(crate) workspaces: Vec<GoWorkspace>,
     pub(crate) package_directories: BTreeSet<String>,
     pub(crate) module_roots: BTreeSet<String>,
-    pub(crate) vendor_roots: BTreeSet<String>,
+    pub(crate) vendor_manifests: BTreeMap<String, GoVendorManifest>,
 }
 
 impl GoIndex {
@@ -142,18 +167,26 @@ impl<'i> GoResolver<'i> {
                 let main = &self.index.modules[main];
                 main.vendors_by_default()
                     .then(|| {
-                        self.vendored(&main.directory, module, import, |directory| {
-                            directory == main.directory
-                        })
+                        self.vendored(
+                            &main.directory,
+                            GoVendorManifest::Module,
+                            module,
+                            import,
+                            |directory| directory == main.directory,
+                        )
                     })
                     .flatten()
                     .unwrap_or_else(|| self.resolve_in_module(rules, main, module, import))
             }
             GoContext::Workspace(workspace) => {
                 let workspace = &self.index.workspaces[workspace];
-                self.vendored(&workspace.directory, module, import, |directory| {
-                    workspace.modules.contains(directory)
-                })
+                self.vendored(
+                    &workspace.directory,
+                    GoVendorManifest::Workspace,
+                    module,
+                    import,
+                    |directory| workspace.modules.contains(directory),
+                )
                 .unwrap_or_else(|| self.resolve_in_workspace(rules, workspace, module, import))
             }
         }
@@ -162,12 +195,22 @@ impl<'i> GoResolver<'i> {
     fn vendored(
         &self,
         root: &str,
+        mode: GoVendorManifest,
         importer: &GoModule,
         import: &str,
         main_module: impl Fn(&str) -> bool,
     ) -> Option<GoTarget> {
-        if !self.index.vendor_roots.contains(root) {
-            return None;
+        match self.index.vendor_manifests.get(root)? {
+            GoVendorManifest::Unmaterialized => {
+                return Some(GoTarget::UnreadableVendorManifest(
+                    module_directory_label(root).to_owned(),
+                ));
+            }
+            manifest @ (GoVendorManifest::Module | GoVendorManifest::Workspace) => {
+                if *manifest != mode {
+                    return None;
+                }
+            }
         }
         if let Some(target) = self.longest_module(Some(importer), import, main_module) {
             return Some(target);

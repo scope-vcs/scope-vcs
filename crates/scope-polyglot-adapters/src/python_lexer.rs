@@ -112,7 +112,7 @@ fn tokenize_into<'a>(source: &'a str, layout: Layout, tokens: &mut Vec<Token<'a>
                 let quoted = matches!(bytes.get(index), Some(b'"' | b'\''));
                 if quoted && STRING_PREFIXES.contains(&word.to_ascii_lowercase().as_str()) {
                     index = if word.contains(['f', 'F', 't', 'T']) {
-                        formatted_string(source, index, tokens)
+                        formatted_string(source, index, is_raw(word), tokens)
                     } else {
                         let (end, value) = read_string(source, index);
                         tokens.push(Token::Str(value));
@@ -219,9 +219,14 @@ fn read_string(source: &str, start: usize) -> (usize, &str) {
     )
 }
 
-fn formatted_string<'a>(source: &'a str, start: usize, tokens: &mut Vec<Token<'a>>) -> usize {
+fn formatted_string<'a>(
+    source: &'a str,
+    start: usize,
+    raw: bool,
+    tokens: &mut Vec<Token<'a>>,
+) -> usize {
     let mut fields = Vec::new();
-    let end = scan_formatted(source, start, &mut fields);
+    let end = scan_formatted(source, start, raw, &mut fields);
     tokens.push(Token::Other);
     for (from, to) in fields {
         tokenize_into(&source[from..to], Layout::Inline, tokens);
@@ -230,14 +235,23 @@ fn formatted_string<'a>(source: &'a str, start: usize, tokens: &mut Vec<Token<'a
     end
 }
 
-fn scan_formatted(source: &str, start: usize, fields: &mut Vec<(usize, usize)>) -> usize {
+fn is_raw(prefix: &str) -> bool {
+    prefix.contains(['r', 'R'])
+}
+
+fn scan_formatted(
+    source: &str,
+    start: usize,
+    raw: bool,
+    fields: &mut Vec<(usize, usize)>,
+) -> usize {
     let bytes = source.as_bytes();
     let quote = bytes[start];
     let triple = bytes.get(start + 1) == Some(&quote) && bytes.get(start + 2) == Some(&quote);
     let mut index = start + if triple { 3 } else { 1 };
     while let Some(&byte) = bytes.get(index) {
         match byte {
-            b'\\' => index += 2,
+            b'\\' => index += formatted_escape_length(bytes, index, raw),
             b'{' | b'}' if bytes.get(index + 1) == Some(&byte) => index += 2,
             b'{' => index = replacement_field(source, index + 1, fields),
             _ if triple && bytes[index..].starts_with(&[quote, quote, quote]) => return index + 3,
@@ -247,6 +261,19 @@ fn scan_formatted(source: &str, start: usize, fields: &mut Vec<(usize, usize)>) 
         }
     }
     bytes.len()
+}
+
+fn formatted_escape_length(bytes: &[u8], index: usize, raw: bool) -> usize {
+    match bytes.get(index + 1) {
+        Some(b'{' | b'}') => 1,
+        Some(b'N') if !raw && bytes.get(index + 2) == Some(&b'{') => bytes[index + 3..]
+            .iter()
+            .position(|byte| matches!(byte, b'}' | b'\n' | b'"' | b'\''))
+            .map_or(bytes.len() - index, |offset| {
+                offset + 3 + usize::from(bytes[index + 3 + offset] == b'}')
+            }),
+        _ => 2,
+    }
 }
 
 fn replacement_field(source: &str, start: usize, fields: &mut Vec<(usize, usize)>) -> usize {
@@ -261,7 +288,7 @@ fn replacement_field(source: &str, start: usize, fields: &mut Vec<(usize, usize)
                 let formatted =
                     STRING_PREFIXES.contains(&prefix.as_str()) && prefix.contains(['f', 't']);
                 index = if formatted {
-                    scan_formatted(source, index, &mut Vec::new())
+                    scan_formatted(source, index, is_raw(&prefix), &mut Vec::new())
                 } else {
                     read_string(source, index).0
                 };

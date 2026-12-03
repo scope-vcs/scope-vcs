@@ -1,5 +1,8 @@
 use crate::{tests::*, *};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 
 fn include(source: &str, target: &str) -> AdapterEdge {
     edge(file(source), file(target), AdapterEdgeKind::Include)
@@ -511,4 +514,46 @@ fn go_assembly_includes_are_read_after_removing_comments() {
             .contains(&include("value_amd64.s", "ignored.h"))
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_embed_resolution_stays_fast_with_many_literal_patterns() {
+    let mut main = String::from("package main\n\nimport _ \"embed\"\n\n");
+    let mut sources = vec![(
+        "go.mod".to_owned(),
+        "module example.com/app\n\ngo 1.22\n".to_owned(),
+    )];
+    for index in 0..5_000 {
+        main.push_str(&format!("//go:embed assets/asset{index}.txt\n"));
+        sources.push((format!("assets/asset{index}.txt"), String::new()));
+        sources.push((format!("docs/page{index}.md"), String::new()));
+    }
+    main.push_str("//go:embed assets/asset1*.txt docs\nvar assets string\n");
+    sources.push(("main.go".to_owned(), main));
+    let borrowed = sources
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect::<Vec<_>>();
+    let (files, tracked) = snapshot(&borrowed);
+
+    let started = Instant::now();
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+    let elapsed = started.elapsed();
+
+    let embedded = result
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == AdapterEdgeKind::Include)
+        .map(|edge| edge.target_key.as_str())
+        .collect::<BTreeSet<_>>();
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+    assert_eq!(embedded.len(), 10_000);
+    assert_eq!(
+        embedded
+            .iter()
+            .filter(|path| path.starts_with("assets/"))
+            .count(),
+        5_000
+    );
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
 }

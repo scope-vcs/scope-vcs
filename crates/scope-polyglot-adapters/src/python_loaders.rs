@@ -336,8 +336,31 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 Some(Value::Uncertain) if Loader::is_member(member) => Value::Uncertain,
                 _ => Value::Unrelated,
             },
+            value if self.references_loader(value) => Value::Uncertain,
             _ => Value::Unrelated,
         }
+    }
+
+    fn references_loader(&self, value: &[Token<'a>]) -> bool {
+        let locals = ExpressionLocals::new(value);
+        value.iter().enumerate().any(|(index, token)| {
+            let Token::Name(name) = *token else {
+                return false;
+            };
+            if index > 0 && value[index - 1] == Token::Dot
+                || locals.declares(index)
+                || locals.shadows(index, name)
+            {
+                return false;
+            }
+            match (self.resolve(name).0, &value[index + 1..]) {
+                (Some(Value::Module(_)), [Token::Dot, Token::Name(member), ..]) => {
+                    Loader::is_member(member)
+                }
+                (Some(found), _) => found.may_load(),
+                (None, _) => false,
+            }
+        })
     }
 
     fn import(&mut self, rest: &[Token<'a>]) {

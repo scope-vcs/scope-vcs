@@ -72,6 +72,15 @@ fn every_path_an_adapter_reads_is_materialized_as_an_analyzer_input() {
     assert!(is_snapshot_materialized_input("pkg/value_amd64.s", 64));
     assert!(is_go_input("pkg/constants/value.h"));
     assert!(is_snapshot_materialized_input("pkg/constants/value.h", 64));
+    for manifest in ["vendor/modules.txt", "app/vendor/modules.txt"] {
+        assert!(is_go_input(manifest), "{manifest}");
+        assert!(is_snapshot_materialized_input(manifest, 64), "{manifest}");
+        assert!(
+            !is_snapshot_materialized_input(manifest, MAX_INCLUDE_CANDIDATE_BYTES + 1),
+            "{manifest}"
+        );
+    }
+    assert!(!is_go_input("app/myvendor/modules.txt"));
 }
 
 #[test]

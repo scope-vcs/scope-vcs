@@ -381,14 +381,16 @@ pub fn is_snapshot_materialized_input(path: &str, size_bytes: u64) -> bool {
 }
 
 fn is_include_candidate(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            INCLUDE_CANDIDATE_EXTENSIONS
-                .iter()
-                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
-        })
+    path == "vendor/modules.txt"
+        || path.ends_with("/vendor/modules.txt")
+        || Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                INCLUDE_CANDIDATE_EXTENSIONS
+                    .iter()
+                    .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+            })
 }
 
 pub fn analyzer_language(path: &str) -> Option<&'static str> {

@@ -3,19 +3,28 @@ use std::ops::Range;
 
 pub(crate) struct ExpressionLocals<'a> {
     scopes: Vec<(Range<usize>, Vec<&'a str>)>,
+    parameters: Vec<usize>,
 }
 
 impl<'a> ExpressionLocals<'a> {
     pub(crate) fn new(tokens: &[Token<'a>]) -> Self {
         let mut scopes = Vec::new();
+        let mut parameters = Vec::new();
         for (index, token) in tokens.iter().enumerate() {
             if *token == Token::Name("lambda") {
-                scopes.extend(lambda(tokens, index));
+                if let Some((body, declared)) = lambda_signature(tokens, index) {
+                    scopes.push(lambda(tokens, body, &declared));
+                    parameters.extend(declared);
+                }
             } else if matches!(token, Token::Open(_)) {
                 scopes.extend(comprehension(tokens, index));
             }
         }
-        Self { scopes }
+        Self { scopes, parameters }
+    }
+
+    pub(crate) fn declares(&self, index: usize) -> bool {
+        self.parameters.contains(&index)
     }
 
     pub(crate) fn shadows(&self, index: usize, name: &str) -> bool {
@@ -57,21 +66,25 @@ fn walrus_targets_within<'a>(
         .collect()
 }
 
-fn lambda<'a>(tokens: &[Token<'a>], start: usize) -> Option<(Range<usize>, Vec<&'a str>)> {
-    let (body, mut names) = lambda_signature(tokens, start)?;
+fn lambda<'a>(
+    tokens: &[Token<'a>],
+    body: Range<usize>,
+    parameters: &[usize],
+) -> (Range<usize>, Vec<&'a str>) {
+    let mut names = parameters
+        .iter()
+        .filter_map(|index| tokens[*index].name())
+        .collect::<Vec<_>>();
     names.extend(
         walrus_targets_within(tokens, body.clone())
             .into_iter()
             .map(|(name, _)| name),
     );
-    Some((body, names))
+    (body, names)
 }
 
-fn lambda_signature<'a>(
-    tokens: &[Token<'a>],
-    start: usize,
-) -> Option<(Range<usize>, Vec<&'a str>)> {
-    let mut names = Vec::new();
+fn lambda_signature(tokens: &[Token<'_>], start: usize) -> Option<(Range<usize>, Vec<usize>)> {
+    let mut parameters = Vec::new();
     let mut depth = 0_usize;
     let mut nested = 0_usize;
     let mut expecting = true;
@@ -93,8 +106,8 @@ fn lambda_signature<'a>(
         } else if *token == Token::Comma {
             expecting = true;
         } else {
-            if let (Token::Name(name), true) = (token, expecting) {
-                names.push(*name);
+            if let (Token::Name(_), true) = (token, expecting) {
+                parameters.push(index);
             }
             expecting = false;
         }
@@ -103,7 +116,7 @@ fn lambda_signature<'a>(
     let end = expression_end(tokens, body, |token| {
         matches!(token, Token::Comma | Token::Name("for"))
     });
-    Some((body..end, names))
+    Some((body..end, parameters))
 }
 
 fn comprehension<'a>(tokens: &[Token<'a>], open: usize) -> Vec<(Range<usize>, Vec<&'a str>)> {

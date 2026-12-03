@@ -89,6 +89,13 @@ fn python_dynamic_imports_through_bound_loaders_resolve_literal_modules() {
             vec![PLUGIN],
         ),
         ("value = f\"{{__import__('plugin')}}\"\n", vec![]),
+        ("value = rf\"\\{__import__('plugin')}\"\n", vec![PLUGIN]),
+        ("value = f\"\\{__import__('plugin')}\"\n", vec![PLUGIN]),
+        (
+            "value = f\"\\N{{DASH}}{__import__('plugin')}\"\n",
+            vec![PLUGIN],
+        ),
+        ("value = f\"\\N{DASH}\\{{__import__('plugin')}}\"\n", vec![]),
     ];
     for (entry, expected) in cases {
         let result = analyze(entry);
@@ -179,6 +186,18 @@ fn python_loader_calls_follow_the_binding_in_effect_at_the_call() {
         ),
         (
             "from importlib import import_module as load\nother = load = print\nload('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nload = print\nload('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nload = (lambda load: load)(print)\nload('plugin')\n",
+            vec![],
+        ),
+        (
+            "import importlib as il\nload = il.reload if cond else print\nload('plugin')\n",
             vec![],
         ),
         (
@@ -308,6 +327,22 @@ fn python_loader_calls_through_possibly_rebound_bindings_are_gaps() {
         (
             "from importlib import import_module as load\nif (load := print):\n    load('plugin')\n",
             "load",
+        ),
+        (
+            "from importlib import import_module as load\nload = load if True else print\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module as load\nload = cond and load or print\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nf = (import_module, print)[i]\nf('plugin')\n",
+            "f",
+        ),
+        (
+            "import importlib as il\nf = il.import_module if cond else print\nf('plugin')\n",
+            "f",
         ),
     ];
     for (entry, callee) in cases {

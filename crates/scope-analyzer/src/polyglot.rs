@@ -5,7 +5,7 @@ use crate::{
 use scope_domain::dependency_graph::{DependencyRoot, DependencyRootKind};
 use scope_polyglot_adapters::{
     AdapterEdgeKind, AdapterEdgePrecision, AdapterInputFile, AdapterNodeKind, AdapterResult,
-    analyze_go, analyze_path_references, analyze_python, is_go_header_input, is_go_input,
+    analyze_go, analyze_path_references, analyze_python, is_go_input, is_go_size_limited_input,
     is_python_input, scans_path_references,
 };
 use std::collections::BTreeSet;
@@ -85,7 +85,7 @@ pub(crate) fn analyze(snapshot: &Snapshot, languages: &[Language], graph: &mut G
                 path: path.clone(),
                 content: Some(content),
             }),
-            Err(_) if is_go_header_input(path) => Some(AdapterInputFile {
+            Err(_) if is_go_size_limited_input(path) => Some(AdapterInputFile {
                 path: path.clone(),
                 content: None,
             }),

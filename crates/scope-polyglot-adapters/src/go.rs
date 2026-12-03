@@ -2,7 +2,7 @@ use crate::{
     go_assembly::link_go_non_go_members,
     go_embed::link_go_embeds,
     go_manifest::{parse_go_mod, parse_go_work},
-    go_resolve::{GoIndex, GoResolver, GoTarget},
+    go_resolve::{GoIndex, GoResolver, GoTarget, GoVendorManifest},
     go_source::{go_build_ignored, go_imports, go_package_name},
     paths::{depth, extension, file_name, parent_directory},
     types::{
@@ -97,9 +97,15 @@ pub fn analyze_go(
             .filter(|path| file_name(path) == "go.mod" && !is_ignored(path))
             .map(|path| parent_directory(path).to_owned())
             .collect(),
-        vendor_roots: tracked_paths
+        vendor_manifests: tracked_paths
             .iter()
-            .filter_map(|path| vendor_root(path))
+            .filter_map(|path| {
+                let content = files
+                    .iter()
+                    .find(|file| file.path == *path)
+                    .and_then(|file| file.content.as_deref());
+                Some((vendor_root(path)?, GoVendorManifest::parse(content)))
+            })
             .collect(),
     };
     let main_modules = files
@@ -218,6 +224,15 @@ pub fn analyze_go(
                     );
                     continue;
                 }
+                GoTarget::UnreadableVendorManifest(root) => {
+                    result.gap(
+                        &file.path,
+                        format!(
+                            "Go package import {import} may resolve through vendor/modules.txt in {root}, which is not materialized"
+                        ),
+                    );
+                    continue;
+                }
                 GoTarget::ConflictingReplacements { module, targets } => {
                     result.gap(
                         &file.path,
@@ -244,11 +259,12 @@ pub fn analyze_go(
 pub fn is_go_input(path: &str) -> bool {
     !is_ignored(path)
         && (matches!(extension(path).as_str(), "go" | "s" | "h")
-            || matches!(file_name(path), "go.mod" | "go.work"))
+            || matches!(file_name(path), "go.mod" | "go.work")
+            || vendor_root(path).is_some())
 }
 
-pub fn is_go_header_input(path: &str) -> bool {
-    !is_ignored(path) && extension(path) == "h"
+pub fn is_go_size_limited_input(path: &str) -> bool {
+    !is_ignored(path) && (extension(path) == "h" || vendor_root(path).is_some())
 }
 
 fn is_go_source(path: &str) -> bool {

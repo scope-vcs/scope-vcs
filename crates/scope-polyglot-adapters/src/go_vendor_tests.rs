@@ -3,6 +3,8 @@ use std::collections::BTreeSet;
 
 const GO_MOD: &str = "module example.com/app\n\ngo 1.20\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/b v1.0.0\n)\n";
 const MANIFEST: &str = "# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n# example.com/b v1.0.0\n## explicit\nexample.com/b\n";
+const WORKSPACE_MANIFEST: &str =
+    "\u{feff}## workspace\n# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n";
 
 #[test]
 fn go_imports_of_vendored_modules_resolve_to_the_vendor_tree() {
@@ -55,7 +57,7 @@ fn go_workspace_vendor_trees_replace_module_vendor_trees() {
     let entry = "app/main.go";
     let (files, tracked) = snapshot(&[
         ("go.work", "go 1.22\n\nuse ./app\n"),
-        ("vendor/modules.txt", MANIFEST),
+        ("vendor/modules.txt", WORKSPACE_MANIFEST),
         ("vendor/example.com/dep/dep.go", "package dep\n"),
         ("app/go.mod", GO_MOD),
         ("app/vendor/modules.txt", MANIFEST),
@@ -114,7 +116,7 @@ fn go_workspace_vendor_trees_take_precedence_over_local_replacements() {
     let entry = "app/main.go";
     let (files, tracked) = snapshot(&[
         ("go.work", "go 1.22\n\nuse (\n\t./app\n\t./lib\n)\n"),
-        ("vendor/modules.txt", REPLACED_MANIFEST),
+        ("vendor/modules.txt", WORKSPACE_MANIFEST),
         ("vendor/example.com/dep/dep.go", "package dep\n"),
         ("app/go.mod", REPLACED_GO_MOD),
         ("app/fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
@@ -169,5 +171,90 @@ fn go_vendor_trees_stay_inactive_for_modules_before_go_1_14() {
             "{go_mod}"
         );
         assert!(result.gaps.is_empty(), "{go_mod}: {:?}", result.gaps);
+    }
+}
+
+fn entry_imports(result: &AdapterResult, entry: &str) -> BTreeSet<AdapterEdge> {
+    go_imports_of(result)
+        .into_iter()
+        .filter(|edge| edge.source_key == entry)
+        .collect()
+}
+
+#[test]
+fn go_workspaces_ignore_vendor_trees_generated_for_standalone_module_builds() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        ("go.work", "go 1.22\n\nuse .\n"),
+        ("go.mod", REPLACED_GO_MOD),
+        ("fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
+        ("fork/dep.go", "package dep\n"),
+        ("vendor/modules.txt", REPLACED_MANIFEST),
+        ("vendor/example.com/dep/dep.go", "package dep\n"),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        entry_imports(&result, entry),
+        BTreeSet::from([import(entry, package("go:fork"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_modules_ignore_vendor_trees_generated_for_workspace_builds() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        ("go.mod", REPLACED_GO_MOD),
+        ("fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
+        ("fork/dep.go", "package dep\n"),
+        ("vendor/modules.txt", WORKSPACE_MANIFEST),
+        ("vendor/example.com/dep/dep.go", "package dep\n"),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        entry_imports(&result, entry),
+        BTreeSet::from([import(entry, package("go:fork"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_vendor_manifests_without_content_are_gaps() {
+    let entry = "main.go";
+    for go_work in [None, Some("go 1.22\n\nuse .\n")] {
+        let (mut files, mut tracked) = snapshot(&[
+            ("go.mod", REPLACED_GO_MOD),
+            ("fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
+            ("fork/dep.go", "package dep\n"),
+            ("vendor/example.com/dep/dep.go", "package dep\n"),
+            (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ]);
+        files.push(unmaterialized("vendor/modules.txt"));
+        tracked.insert("vendor/modules.txt".to_owned());
+        if let Some(go_work) = go_work {
+            files.push(AdapterInputFile {
+                path: "go.work".into(),
+                content: Some(go_work.into()),
+            });
+            tracked.insert("go.work".to_owned());
+        }
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert!(entry_imports(&result, entry).is_empty(), "{go_work:?}");
+        assert_eq!(
+            result.gaps,
+            BTreeSet::from([gap(
+                entry,
+                "Go package import example.com/dep may resolve through vendor/modules.txt in ., which is not materialized",
+            )]),
+            "{go_work:?}"
+        );
     }
 }
