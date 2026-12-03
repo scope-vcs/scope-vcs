@@ -21,6 +21,7 @@ enum GoTarget {
     Package(String),
     Missing,
     External,
+    Ambiguous(Vec<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +74,13 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
         .iter()
         .map(|module| (module.path.clone(), module.directory.clone()))
         .collect::<Vec<_>>();
-    prefixes.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    prefixes.sort_by(|left, right| {
+        right
+            .0
+            .len()
+            .cmp(&left.0.len())
+            .then_with(|| left.cmp(right))
+    });
     let index = GoIndex {
         modules,
         prefixes,
@@ -93,7 +100,7 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
         }
         let directory = parent_directory(&file.path);
         let member = (AdapterNodeKind::File, file.path.as_str());
-        let package = index.package_key(directory);
+        let package = package_key(directory);
         let owner = (AdapterNodeKind::Package, package.as_str());
         let memberships = match role {
             GoFileRole::Production => [Some((member, owner)), Some((owner, member))],
@@ -112,12 +119,22 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
         let importer = index.owning_module(directory);
         for import in go_imports(content).into_iter().filter(|path| *path != "C") {
             let (kind, key) = match index.resolve(importer, import) {
-                GoTarget::Package(target) => (AdapterNodeKind::Package, index.package_key(&target)),
+                GoTarget::Package(target) => (AdapterNodeKind::Package, package_key(&target)),
                 GoTarget::External => (AdapterNodeKind::External, import.to_owned()),
                 GoTarget::Missing => {
                     result.gap(
                         &file.path,
                         format!("unresolved Go package import: {import}"),
+                    );
+                    continue;
+                }
+                GoTarget::Ambiguous(directories) => {
+                    result.gap(
+                        &file.path,
+                        format!(
+                            "ambiguous Go package import: {import} matches modules in {}",
+                            directories.join(", ")
+                        ),
                     );
                     continue;
                 }
@@ -157,48 +174,64 @@ impl GoIndex {
             .find(|module| is_within(&module.directory, directory))
     }
 
-    fn package_key(&self, directory: &str) -> String {
-        let Some(module) = self.owning_module(directory) else {
-            return if directory.is_empty() {
-                "go:.".to_owned()
-            } else {
-                format!("go:{directory}")
-            };
-        };
-        let relative = directory
-            .strip_prefix(module.directory.as_str())
-            .unwrap_or(directory)
-            .trim_start_matches('/');
-        if relative.is_empty() {
-            format!("go:{}", module.path)
-        } else {
-            format!("go:{}/{relative}", module.path)
-        }
-    }
-
     fn resolve(&self, importer: Option<&GoModule>, import: &str) -> GoTarget {
-        let replaced = importer.into_iter().flat_map(|module| {
+        let owned = importer.into_iter().flat_map(|module| {
             module
                 .replacements
                 .iter()
                 .map(|(old, local)| (old.as_str(), local.as_str()))
+                .chain([(module.path.as_str(), module.directory.as_str())])
         });
-        let modules = self
+        if let Some((_, directory, rest)) = owned
+            .filter_map(|(prefix, directory)| {
+                module_relative(import, prefix).map(|rest| (prefix.len(), directory, rest))
+            })
+            .max_by_key(|(length, _, _)| *length)
+        {
+            return self.package(directory, rest);
+        }
+        let others = self
             .prefixes
             .iter()
-            .map(|(path, directory)| (path.as_str(), directory.as_str()));
-        let Some(directory) = replaced.chain(modules).find_map(|(prefix, directory)| {
-            module_relative(import, prefix).map(|rest| join(directory, rest))
-        }) else {
+            .filter(|(_, directory)| importer.is_none_or(|module| module.directory != *directory));
+        let mut matching = others
+            .filter_map(|(path, directory)| {
+                module_relative(import, path).map(|rest| (path, directory, rest))
+            })
+            .peekable();
+        let Some(&(longest, _, _)) = matching.peek() else {
             return GoTarget::External;
         };
-        match directory {
+        let candidates = matching
+            .take_while(|(path, _, _)| *path == longest)
+            .collect::<Vec<_>>();
+        match candidates.as_slice() {
+            [(_, directory, rest)] => self.package(directory, rest),
+            _ => GoTarget::Ambiguous(
+                candidates
+                    .iter()
+                    .map(|(_, directory, _)| module_directory_label(directory).to_owned())
+                    .collect(),
+            ),
+        }
+    }
+
+    fn package(&self, module_directory: &str, relative: &str) -> GoTarget {
+        match join(module_directory, relative) {
             Some(directory) if self.package_directories.contains(&directory) => {
                 GoTarget::Package(directory)
             }
             Some(_) | None => GoTarget::Missing,
         }
     }
+}
+
+fn package_key(directory: &str) -> String {
+    format!("go:{}", module_directory_label(directory))
+}
+
+fn module_directory_label(directory: &str) -> &str {
+    if directory.is_empty() { "." } else { directory }
 }
 
 fn module_relative<'a>(import: &'a str, prefix: &str) -> Option<&'a str> {

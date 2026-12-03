@@ -1,7 +1,7 @@
 use super::{
     DependencyGraph, DependencyGraphEdgeInput,
     crossings::{CrossingRule, MAX_DEPENDENCY_FINDINGS, intern, ordered_findings},
-    pairs::{FilePairs, Presence},
+    pairs::{FilePairs, Presence, present_in, via_package_in},
     reachability::{DependencyRoot, FileReachabilityStatus, ReachabilityProfile},
 };
 use crate::{
@@ -75,9 +75,12 @@ pub fn diff_dependency_graphs(
     })?;
     let change = |source: usize, target: usize, presence: Presence| {
         let severity = crossing.severity(&labels[source].0, &labels[target].0)?;
-        match presence {
+        let lost_package_coverage = via_package_in(presence) & BASE_ONLY != 0 && labels[target].1;
+        match present_in(presence) {
             HEAD_ONLY => Some(CrossingDiff::New(severity)),
-            BASE_ONLY if !labels[source].1 => Some(CrossingDiff::Resolved(severity)),
+            BASE_ONLY if !labels[source].1 && !lost_package_coverage => {
+                Some(CrossingDiff::Resolved(severity))
+            }
             _ => None,
         }
     };

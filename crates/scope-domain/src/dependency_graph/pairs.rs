@@ -3,6 +3,16 @@ use crate::dependency_analysis::DependencyEdgeKind;
 use std::{cmp::Reverse, collections::BinaryHeap, collections::HashMap};
 
 pub(super) type Presence = u8;
+const PACKAGE_SHIFT: u32 = 4;
+const MAX_PAIRED_GRAPHS: usize = PACKAGE_SHIFT as usize;
+
+pub(super) fn present_in(presence: Presence) -> Presence {
+    presence & ((1 << PACKAGE_SHIFT) - 1)
+}
+
+pub(super) fn via_package_in(presence: Presence) -> Presence {
+    presence >> PACKAGE_SHIFT
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct TargetTally {
@@ -43,6 +53,7 @@ impl<'a> FilePairs<'a> {
         graphs: &[&'a DependencyGraph],
         mut classify: impl FnMut(&str) -> Result<usize, E>,
     ) -> Result<Self, E> {
+        assert!(graphs.len() <= MAX_PAIRED_GRAPHS);
         let mut paths = graphs
             .iter()
             .flat_map(|graph| graph.nodes.iter())
@@ -253,7 +264,7 @@ impl<'a> FilePairs<'a> {
                         targets.presences[group] = 0;
                         targets.groups.push(group);
                     }
-                    targets.presences[group] |= presence;
+                    targets.presences[group] |= presence | (presence << PACKAGE_SHIFT);
                 }
             }
             targets.explicit.extend(

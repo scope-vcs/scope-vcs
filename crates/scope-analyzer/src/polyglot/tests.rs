@@ -100,10 +100,7 @@ fn adapter_results_become_namespaced_graph_nodes_with_preserved_precision() {
         node_kind(&output, "go-external:fmt"),
         Some(NodeKind::External)
     );
-    assert_eq!(
-        node_kind(&output, "go:example.com/svc"),
-        Some(NodeKind::Package)
-    );
+    assert_eq!(node_kind(&output, "go:."), Some(NodeKind::Package));
     let precision = |source: &str, target: &str, kind: EdgeKind| {
         output
             .edges
@@ -116,7 +113,7 @@ fn adapter_results_become_namespaced_graph_nodes_with_preserved_precision() {
         Some(EdgePrecision::Confirmed)
     );
     assert_eq!(
-        precision("main.go", "go:example.com/svc", EdgeKind::PackageMember),
+        precision("main.go", "go:.", EdgeKind::PackageMember),
         Some(EdgePrecision::Confirmed)
     );
     assert_eq!(

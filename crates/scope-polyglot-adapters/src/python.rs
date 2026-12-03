@@ -288,8 +288,8 @@ impl PythonIndex<'_> {
         let package_files = ["__init__.py", "__init__.pyi"]
             .into_iter()
             .filter_map(|init| join(&path, init));
-        let target = module_files
-            .chain(package_files)
+        let target = package_files
+            .chain(module_files)
             .find(|candidate| self.tracked_paths.contains(candidate))
             .map(ModuleTarget::File)
             .or_else(|| {

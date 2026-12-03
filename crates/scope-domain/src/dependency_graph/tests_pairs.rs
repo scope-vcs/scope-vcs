@@ -373,3 +373,62 @@ fn aggregated_crossings_match_every_expanded_file_pair() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn package_crossings_are_not_resolved_when_the_head_member_loses_coverage() {
+    use DependencyEdgeKind::{Import, PackageMember};
+    use DependencyEdgePrecision::Confirmed;
+    use DependencyNodeKind::{File, Package};
+    const MEMBER: &str = "partners/lib/member.go";
+    const DIRECT: &str = "partners/direct.go";
+    let config = config();
+    let nodes = || {
+        vec![
+            node(File, "main.go"),
+            node(File, MEMBER),
+            node(File, DIRECT),
+            node(Package, PACKAGE),
+        ]
+    };
+    let base = DependencyGraph::from_parts(
+        "base",
+        ExtractorVersions::polyglot_default(),
+        nodes(),
+        vec![
+            link((File, "main.go"), (Package, PACKAGE), Import, Confirmed),
+            link((File, "main.go"), (File, DIRECT), Import, Confirmed),
+            link((File, MEMBER), (Package, PACKAGE), PackageMember, Confirmed),
+            link((Package, PACKAGE), (File, MEMBER), PackageMember, Confirmed),
+        ],
+        Vec::new(),
+    );
+    let head = DependencyGraph::from_parts(
+        "head",
+        ExtractorVersions::polyglot_default(),
+        nodes(),
+        vec![link(
+            (File, "main.go"),
+            (Package, PACKAGE),
+            Import,
+            Confirmed,
+        )],
+        [MEMBER, DIRECT]
+            .map(|path| DependencyGap {
+                path: path.into(),
+                reason: "file exceeds the analyzer size limit".into(),
+            })
+            .into(),
+    );
+
+    let diff = diff_dependency_graphs(&base, &head, &config, &[], &[]).unwrap();
+
+    assert_eq!(diff.resolved_crossing_count, 1);
+    assert_eq!(
+        diff.resolved_crossings
+            .iter()
+            .map(|finding| (finding.source_path.as_str(), finding.target_path.as_str()))
+            .collect::<Vec<_>>(),
+        [("main.go", DIRECT)]
+    );
+    assert_eq!(diff.new_crossing_count, 0);
+}

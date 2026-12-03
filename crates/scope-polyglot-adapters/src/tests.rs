@@ -487,31 +487,28 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
         import(main, external("github.com/pkg/errors")),
         import(main, external("net/http")),
         import(main, external("strings")),
-        import(main, package("go:example.com/app/internal/store")),
-        import(main, package("go:example.com/app/third_party/legacy/codec")),
-        import(main, package("go:example.com/shared/log")),
+        import(main, package("go:internal/store")),
+        import(main, package("go:third_party/legacy/codec")),
+        import(main, package("go:libs/shared/log")),
         import(store, external("sync")),
     ]);
-    expected.extend(member(main, "go:example.com/app/cmd/server"));
+    expected.extend(member(main, "go:cmd/server"));
     expected.insert(edge(
         file("cmd/server/main_test.go"),
-        package("go:example.com/app/cmd/server"),
+        package("go:cmd/server"),
         AdapterEdgeKind::PackageMember,
     ));
     expected.insert(import(
         "internal/store/store_test.go",
-        package("go:example.com/app/internal/store"),
+        package("go:internal/store"),
     ));
-    expected.extend(member("tools/gen.go", "go:example.com/app/tools"));
-    expected.extend(member(store, "go:example.com/app/internal/store"));
-    expected.extend(member(cache, "go:example.com/app/internal/store"));
-    expected.extend(member(
-        "libs/shared/log/log.go",
-        "go:example.com/shared/log",
-    ));
+    expected.extend(member("tools/gen.go", "go:tools"));
+    expected.extend(member(store, "go:internal/store"));
+    expected.extend(member(cache, "go:internal/store"));
+    expected.extend(member("libs/shared/log/log.go", "go:libs/shared/log"));
     expected.extend(member(
         "third_party/legacy/codec/codec.go",
-        "go:example.com/app/third_party/legacy/codec",
+        "go:third_party/legacy/codec",
     ));
     assert_eq!(result.edges, expected);
     assert_eq!(
@@ -542,5 +539,64 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
                 "source content is not materialized"
             ),
         ])
+    );
+}
+
+#[test]
+fn python_imports_prefer_a_package_over_a_same_named_module_file() {
+    let entry = "main.py";
+    let (files, tracked) = snapshot(&[
+        (entry, "import pkg\n"),
+        ("pkg.py", ""),
+        ("pkg/__init__.py", ""),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    assert_eq!(
+        result.edges,
+        BTreeSet::from([import(entry, file("pkg/__init__.py"))])
+    );
+    assert!(result.gaps.is_empty());
+}
+
+#[test]
+fn go_modules_sharing_a_module_path_keep_their_packages_apart() {
+    let (a, b, c) = ("a/main.go", "b/main.go", "c/main.go");
+    let (files, tracked) = snapshot(&[
+        ("a/go.mod", "module example.com/app\n"),
+        ("b/go.mod", "module example.com/app\n"),
+        ("c/go.mod", "module example.com/tool\n"),
+        (a, "package main\n\nimport \"example.com/app/lib\"\n"),
+        (b, "package main\n\nimport \"example.com/app/lib\"\n"),
+        (c, "package main\n\nimport \"example.com/app/lib\"\n"),
+        ("a/lib/lib.go", "package lib\n"),
+        ("b/lib/lib.go", "package lib\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    let member = |path, key| {
+        [
+            edge(file(path), package(key), AdapterEdgeKind::PackageMember),
+            edge(package(key), file(path), AdapterEdgeKind::PackageMember),
+        ]
+    };
+    let mut expected = BTreeSet::from([
+        import(a, package("go:a/lib")),
+        import(b, package("go:b/lib")),
+    ]);
+    expected.extend(member(a, "go:a"));
+    expected.extend(member(b, "go:b"));
+    expected.extend(member(c, "go:c"));
+    expected.extend(member("a/lib/lib.go", "go:a/lib"));
+    expected.extend(member("b/lib/lib.go", "go:b/lib"));
+    assert_eq!(result.edges, expected);
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            c,
+            "ambiguous Go package import: example.com/app/lib matches modules in a, b"
+        )])
     );
 }

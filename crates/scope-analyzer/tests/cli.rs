@@ -466,7 +466,7 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
         ),
         (
             DependencyNodeKind::Package,
-            "go:example.com/svc/internal/vault",
+            "go:go/internal/vault",
             GO_EXTRACTOR,
         ),
         (
