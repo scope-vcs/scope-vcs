@@ -17,6 +17,7 @@ pub(crate) struct GoModule {
     pub(crate) go_version: Option<(u32, u32)>,
     pub(crate) requirements: BTreeMap<String, String>,
     pub(crate) replacements: Vec<GoReplacement>,
+    pub(crate) exclusions: BTreeSet<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,11 +38,14 @@ pub(crate) fn parse_go_mod(directory: &str, content: &str) -> Result<GoModule, S
     let mut go_version = None;
     let mut requirements = BTreeMap::new();
     let mut replacements = Vec::new();
-    for (keyword, fields) in directives(content, &["module", "go", "require", "replace"]) {
+    let mut exclusions = BTreeSet::new();
+    let keywords = ["module", "go", "require", "exclude", "replace"];
+    for (keyword, fields) in directives(content, &keywords) {
         match keyword {
             "module" => path = fields.into_iter().next(),
             "go" => go_version = fields.first().and_then(|version| parse_go_version(version)),
             "require" => requirements.extend(parse_require(fields)),
+            "exclude" => exclusions.extend(parse_require(fields)),
             _ => replacements.extend(parse_replace(directory, &fields)),
         }
     }
@@ -52,6 +56,7 @@ pub(crate) fn parse_go_mod(directory: &str, content: &str) -> Result<GoModule, S
         go_version,
         requirements,
         replacements,
+        exclusions,
     })
 }
 

@@ -16,6 +16,7 @@ mod python_expression_locals;
 mod python_imports;
 mod python_lexer;
 mod python_loader_calls;
+mod python_loader_scopes;
 mod python_loader_values;
 mod python_loaders;
 mod python_patterns;
@@ -32,6 +33,8 @@ mod go_constraint_tests;
 mod go_scale_tests;
 #[cfg(test)]
 mod go_vendor_tests;
+#[cfg(test)]
+mod go_version_replacement_tests;
 #[cfg(test)]
 mod go_workspace_tests;
 #[cfg(test)]

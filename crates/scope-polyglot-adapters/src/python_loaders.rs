@@ -4,28 +4,12 @@ use crate::{
     python_imports::{ImportRequest, loader_requests},
     python_lexer::Token,
     python_loader_calls::callee_before,
+    python_loader_scopes::{Frame, Kind},
     python_loader_values::{Callee, Loader, Value, merge},
     python_patterns::CasePattern,
     python_sequences::{elements, parameters, starred, unparenthesized, with_items},
 };
 use std::collections::BTreeMap;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    Module,
-    Function,
-    Class,
-    Branch,
-}
-
-struct Frame<'a> {
-    indent: usize,
-    kind: Kind,
-    owner: Kind,
-    bindings: BTreeMap<&'a str, Value<'a>>,
-    cleared: Vec<&'a str>,
-    subject: Value<'a>,
-}
 
 struct DeferredCall<'t, 'a> {
     scope: usize,
@@ -39,8 +23,8 @@ enum Target<'a> {
     Attribute(Loader),
 }
 
-struct Tracker<'t, 'a> {
-    frames: Vec<Frame<'a>>,
+pub(crate) struct Tracker<'t, 'a> {
+    pub(crate) frames: Vec<Frame<'a>>,
     deferred: Vec<DeferredCall<'t, 'a>>,
     requests: Vec<Result<ImportRequest, String>>,
 }
@@ -48,9 +32,6 @@ struct Tracker<'t, 'a> {
 pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest, String>> {
     let mut tracker = Tracker {
         frames: vec![Frame {
-            indent: 0,
-            kind: Kind::Module,
-            owner: Kind::Module,
             bindings: BTreeMap::from([
                 ("__import__", Value::Builtin),
                 (
@@ -62,8 +43,7 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
                     Value::Function(Loader::BuiltinImport),
                 ),
             ]),
-            cleared: Vec::new(),
-            subject: Value::Unrelated,
+            ..Frame::new(0, Kind::Module, Kind::Module)
         }],
         deferred: Vec::new(),
         requests: Vec::new(),
@@ -99,12 +79,6 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
 }
 
 impl<'t, 'a> Tracker<'t, 'a> {
-    fn bind(&mut self, name: &'a str, value: Value<'a>) {
-        if let Some(frame) = self.frames.last_mut() {
-            frame.bindings.insert(name, value);
-        }
-    }
-
     fn bind_attribute(&mut self, loader: Loader, value: Value<'a>) {
         let owner = self.frames.last().map_or(Kind::Module, |frame| frame.owner);
         if owner == Kind::Module {
@@ -147,21 +121,6 @@ impl<'t, 'a> Tracker<'t, 'a> {
             .unwrap_or(Value::Function(loader))
     }
 
-    fn push(&mut self, indent: usize, kind: Kind) {
-        let owner = match kind {
-            Kind::Branch => self.frames.last().map_or(Kind::Module, |frame| frame.owner),
-            kind @ (Kind::Module | Kind::Function | Kind::Class) => kind,
-        };
-        self.frames.push(Frame {
-            indent,
-            kind,
-            owner,
-            bindings: BTreeMap::new(),
-            cleared: Vec::new(),
-            subject: Value::Unrelated,
-        });
-    }
-
     fn pop(&mut self) {
         let Some(mut frame) = self.frames.pop() else {
             return;
@@ -194,36 +153,6 @@ impl<'t, 'a> Tracker<'t, 'a> {
             );
             self.emit(call.callee, merge(call.value, last), call.call);
         }
-    }
-
-    fn local(&self, name: &str) -> Option<Value<'a>> {
-        for frame in self.frames.iter().rev() {
-            if let Some(value) = frame.bindings.get(name) {
-                return Some(*value);
-            }
-            if frame.kind != Kind::Branch {
-                break;
-            }
-        }
-        None
-    }
-
-    fn resolve(&self, name: &str) -> (Option<Value<'a>>, Option<usize>) {
-        let mut crossed = false;
-        for (index, frame) in self.frames.iter().enumerate().rev() {
-            if crossed && frame.owner == Kind::Class {
-                continue;
-            }
-            if let Some(value) = frame.bindings.get(name) {
-                let scope = self.frames[..=index]
-                    .iter()
-                    .rposition(|frame| frame.kind != Kind::Branch)
-                    .unwrap_or(0);
-                return (Some(*value), crossed.then_some(scope));
-            }
-            crossed |= frame.kind == Kind::Function;
-        }
-        (None, crossed.then_some(0))
     }
 
     fn header(&mut self, width: usize, header: &'t [Token<'a>]) {
@@ -335,16 +264,13 @@ impl<'t, 'a> Tracker<'t, 'a> {
                     }
                 }
             }
-            [Token::Name("global" | "nonlocal"), rest @ ..] => {
+            [Token::Name(keyword @ ("global" | "nonlocal")), rest @ ..] => {
+                let owner = match *keyword {
+                    "global" => Kind::Module,
+                    _ => Kind::Function,
+                };
                 for name in rest.iter().filter_map(|token| token.name()) {
-                    if self.resolve(name).0.is_some_and(Value::may_load) {
-                        for frame in &mut self.frames {
-                            if let Some(value) = frame.bindings.get_mut(name) {
-                                *value = Value::Uncertain;
-                            }
-                        }
-                        self.bind(name, Value::Uncertain);
-                    }
+                    self.declare(name, owner);
                 }
             }
             [Token::Name(name), Token::Colon, rest @ ..] => {
@@ -591,7 +517,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 continue;
             }
             let call = &tokens[open + 1..];
-            let (value, scope) = self.resolve(callee.binding());
+            let (value, scope) = self.resolve_from(callee.binding(), locals.within_lambda(index));
             let value = callee.called(value, |loader| self.state(loader));
             match scope {
                 Some(scope) => self.deferred.push(DeferredCall {

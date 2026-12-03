@@ -137,6 +137,11 @@ impl<'m> GoReplacementGroup<'m> {
         let Some(versions) = required.versions.get(self.module) else {
             return Some(unknown(unrequired));
         };
+        if required.excluded.contains(self.module) {
+            return Some(unknown(
+                "main-module exclude directives replace one of its required versions with a version chosen outside the repository",
+            ));
+        }
         let selected = versions
             .iter()
             .map(|required| GoVersion::parse(required))

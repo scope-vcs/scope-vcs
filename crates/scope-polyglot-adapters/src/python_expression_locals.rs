@@ -9,23 +9,34 @@ struct Scope<'a> {
 pub(crate) struct ExpressionLocals<'a> {
     scopes: Vec<Scope<'a>>,
     parameters: Vec<usize>,
+    lambdas: Vec<Range<usize>>,
 }
 
 impl<'a> ExpressionLocals<'a> {
     pub(crate) fn new(tokens: &[Token<'a>]) -> Self {
         let mut scopes = Vec::new();
         let mut parameters = Vec::new();
+        let mut lambdas = Vec::new();
         for (index, token) in tokens.iter().enumerate() {
             if *token == Token::Name("lambda") {
                 if let Some((body, declared)) = lambda_signature(tokens, index) {
                     parameters.extend(declared.iter().map(|(parameter, _)| *parameter));
+                    lambdas.push(body.clone());
                     scopes.push(lambda(tokens, body, declared));
                 }
             } else if matches!(token, Token::Open(_)) {
                 scopes.extend(comprehension(tokens, index));
             }
         }
-        Self { scopes, parameters }
+        Self {
+            scopes,
+            parameters,
+            lambdas,
+        }
+    }
+
+    pub(crate) fn within_lambda(&self, index: usize) -> bool {
+        self.lambdas.iter().any(|body| body.contains(&index))
     }
 
     pub(crate) fn declares(&self, index: usize) -> bool {

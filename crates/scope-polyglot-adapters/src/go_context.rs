@@ -14,6 +14,7 @@ pub(crate) enum GoContext {
 #[derive(Default)]
 pub(crate) struct GoRequirements<'i> {
     pub(crate) versions: HashMap<&'i str, BTreeSet<&'i str>>,
+    pub(crate) excluded: HashSet<&'i str>,
     pub(crate) open: bool,
 }
 
@@ -160,6 +161,11 @@ fn requirements<'i>(
     mut reached: Vec<&'i GoModule>,
     replacements: [&GoReplacements<'i>; 2],
 ) -> GoRequirements<'i> {
+    let exclusions = reached
+        .iter()
+        .flat_map(|module| &module.exclusions)
+        .map(|(path, version)| (path.as_str(), version.as_str()))
+        .collect::<HashSet<_>>();
     let mut seen = reached
         .iter()
         .map(|module| module.directory.as_str())
@@ -187,6 +193,9 @@ fn requirements<'i>(
     let mut required = GoRequirements::default();
     for (path, version) in reached.iter().flat_map(|module| &module.requirements) {
         required.versions.entry(path).or_default().insert(version);
+        if exclusions.contains(&(path.as_str(), version.as_str())) {
+            required.excluded.insert(path);
+        }
         required.open |= !paths.contains(path.as_str())
             && replacements
                 .iter()

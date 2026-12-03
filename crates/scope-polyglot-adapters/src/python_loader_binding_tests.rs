@@ -356,3 +356,62 @@ fn python_parenthesized_expressions_that_are_not_loader_callees_do_not_load() {
 
     assert!(loaded_files(&tuple).is_empty());
 }
+
+#[test]
+fn python_lambda_free_loader_names_follow_the_enclosing_binding_when_called() {
+    assert_rebound_gap(&[
+        (
+            "from importlib import import_module\nload = print\nf = lambda: load('plugin')\nload = import_module\nf()\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nload = import_module\nf = lambda: load('plugin')\nload = print\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\ndef run():\n    load = print\n    f = lambda: load('plugin')\n    load = import_module\n    f()\n",
+            "load",
+        ),
+    ]);
+    assert_unrelated(&[
+        "from importlib import import_module\nclass C:\n    load = import_module\n    f = lambda: load('plugin')\n",
+    ]);
+    assert_loads_plugin(&[
+        "from importlib import import_module\nload = import_module\nf = lambda: load('plugin')\n",
+    ]);
+}
+
+#[test]
+fn python_loaders_assigned_through_global_or_nonlocal_declarations_are_gaps() {
+    assert_rebound_gap(&[
+        (
+            "load = print\ndef initialize():\n    global load\n    load = __import__\ninitialize()\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "def initialize():\n    global load\n    load = __import__\ninitialize()\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "def outer():\n    load = print\n    def inner():\n        nonlocal load\n        load = __import__\n    inner()\n    load('plugin')\n",
+            "load",
+        ),
+        (
+            "def outer():\n    load = print\n    def inner():\n        nonlocal load\n        if cond:\n            load = __import__\n    def call():\n        load('plugin')\n",
+            "load",
+        ),
+        (
+            "def reset():\n    global __import__\n    __import__ = print\n__import__('plugin')\n",
+            "__import__",
+        ),
+    ]);
+}
+
+#[test]
+fn python_unrelated_writes_through_global_or_nonlocal_declarations_stay_unrelated() {
+    assert_unrelated(&[
+        "load = print\ndef f():\n    global load\n    load = len\nload('plugin')\n",
+        "def outer():\n    load = print\n    def inner():\n        nonlocal load\n        load = len\n    load('plugin')\n",
+        "x = 1\ndef f():\n    global x\n    x = 2\nx('plugin')\n",
+    ]);
+}

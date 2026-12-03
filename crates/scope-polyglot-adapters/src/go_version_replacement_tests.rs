@@ -1,0 +1,132 @@
+use crate::{tests::*, *};
+use std::collections::BTreeSet;
+
+#[test]
+fn go_version_replacements_skip_versions_raised_by_locally_replaced_dependencies() {
+    let dependency = "middle/middle.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/middle v0.0.0\n)\n\nreplace example.com/dep v1.0.0 => ./fork\n\nreplace example.com/middle => ./middle\n",
+        ),
+        ("main.go", "package main\n\nimport \"example.com/middle\"\n"),
+        (
+            "middle/go.mod",
+            "module example.com/middle\n\nrequire example.com/dep v1.1.0\n",
+        ),
+        (dependency, "package middle\n\nimport \"example.com/dep\"\n"),
+        ("fork/go.mod", "module example.com/dep\n"),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result)
+            .into_iter()
+            .filter(|edge| edge.source_key == dependency)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([import(dependency, external("example.com/dep"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_version_replacements_with_unreplaced_requirements_are_uncertain() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/unknown v1.0.0\n)\n\nreplace example.com/dep v1.0.0 => ./fork\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert!(go_imports_of(&result).is_empty());
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            entry,
+            "version-constrained Go replace directive for example.com/dep v1.0.0 applies only if that version is selected; requirements outside the repository may select a newer version"
+        )])
+    );
+}
+
+#[test]
+fn go_version_replacements_of_self_contained_requirements_apply() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep v1.0.0 => ./local\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("local/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, package("go:local"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_version_replacements_with_excluded_requirements_are_uncertain() {
+    let dependency = "middle/middle.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/middle v0.0.0\n)\n\nreplace example.com/dep v1.0.0 => ./dep\n\nreplace example.com/middle => ./middle\n\nexclude example.com/dep v1.1.0\n",
+        ),
+        ("main.go", "package main\n\nimport \"example.com/middle\"\n"),
+        (
+            "middle/go.mod",
+            "module example.com/middle\n\nrequire example.com/dep v1.1.0\n",
+        ),
+        (dependency, "package middle\n\nimport \"example.com/dep\"\n"),
+        ("dep/go.mod", "module example.com/dep\n"),
+        ("dep/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert!(
+        go_imports_of(&result)
+            .iter()
+            .all(|edge| edge.source_key != dependency)
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            dependency,
+            "version-constrained Go replace directive for example.com/dep v1.0.0 applies only if that version is selected; main-module exclude directives replace one of its required versions with a version chosen outside the repository"
+        )])
+    );
+}
+
+#[test]
+fn go_exclude_blocks_of_unrequired_versions_keep_replacements_certain() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep v1.0.0 => ./local\n\nexclude (\n\texample.com/dep v1.2.0\n)\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("local/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, package("go:local"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
