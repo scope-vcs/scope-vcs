@@ -4,5 +4,6 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 cd web
 pnpm test
+pnpm test:oracles
 pnpm check
 pnpm build

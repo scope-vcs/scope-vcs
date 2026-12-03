@@ -1,3 +1,4 @@
+import { vi } from 'vitest'
 import { differs, oracleProperty, pass, type Observation, type Verdict } from '@tanstack/oracles'
 import { createCachedResource } from './cached-resource'
 import {
@@ -6,6 +7,17 @@ import {
   type ResourceExpected, type ResourceHistory, type SettleOutcome, type SnapshotView, type StepView,
 } from './cached-resource-oracle-model'
 import { resetViewerState } from './viewer-state'
+
+const viewerResets = vi.hoisted(() => new Set<() => void>())
+
+vi.mock('./viewer-state', () => ({
+  onViewerChange: (reset: () => void) => {
+    viewerResets.add(reset)
+  },
+  resetViewerState: () => {
+    for (const reset of viewerResets) reset()
+  },
+}))
 
 type Value = { label: string; weight: number }
 type Deferred = { resolve: (value: Value) => void; reject: (error: Error) => void }
@@ -36,18 +48,20 @@ function snapshotView(snapshot: { value: Value | null; error: unknown; version: 
 
 async function driver(history: ResourceHistory, observe: (checkpoint: string, value: unknown) => void) {
   const { options } = history
+  const beforeResets = new Set(viewerResets)
   const weighed = new Map<string, number>()
   let created: ReturnType<typeof createCachedResource<Value>> | undefined
   try {
     created = createCachedResource<Value>({
-    maxEntries: options.maxEntries,
-    ...(options.maxWeight === null ? {} : { maxWeight: options.maxWeight }),
-    ...(options.weighted ? { weightOf: (value: Value) => { weighed.set(value.label, (weighed.get(value.label) ?? 0) + 1); return value.weight } } : {}),
-    ...(options.coalesce === null ? {} : { coalesceInvalidations: options.coalesce }),
-    ...(options.retainAcrossViewers === null ? {} : { retainAcrossViewers: options.retainAcrossViewers }),
-    ...(options.dropsFatal ? { dropsValueOn: (error: unknown) => errorText(error).startsWith('fatal') } : {}),
+      maxEntries: options.maxEntries,
+      ...(options.maxWeight === null ? {} : { maxWeight: options.maxWeight }),
+      ...(options.weighted ? { weightOf: (value: Value) => { weighed.set(value.label, (weighed.get(value.label) ?? 0) + 1); return value.weight } } : {}),
+      ...(options.coalesce === null ? {} : { coalesceInvalidations: options.coalesce }),
+      ...(options.retainAcrossViewers === null ? {} : { retainAcrossViewers: options.retainAcrossViewers }),
+      ...(options.dropsFatal ? { dropsValueOn: (error: unknown) => errorText(error).startsWith('fatal') } : {}),
     })
   } catch (error) {
+    for (const reset of viewerResets) if (!beforeResets.has(reset)) viewerResets.delete(reset)
     observe('final', { threw: errorText(error) })
     return
   }
@@ -149,6 +163,7 @@ async function driver(history: ResourceHistory, observe: (checkpoint: string, va
     })))
   } finally {
     for (const handle of handles) if (handle.active) handle.leave()
+    for (const reset of viewerResets) if (!beforeResets.has(reset)) viewerResets.delete(reset)
   }
 }
 
