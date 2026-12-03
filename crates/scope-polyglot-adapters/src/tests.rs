@@ -238,6 +238,7 @@ fn python_imports_resolve_through_pyproject_source_roots() {
             import(engine, external("numpy")),
             import(engine, external("requests")),
             import(engine, external("yaml")),
+            import(engine, file("src/app/__init__.py")),
             import(engine, file("src/app/cli/__init__.py")),
             import(engine, file("src/app/core/__init__.py")),
             import(engine, file("src/app/core/models.py")),
@@ -313,6 +314,47 @@ fn python_source_roots_come_from_setup_cfg_and_poetry() {
 }
 
 #[test]
+fn python_imports_prefer_the_importing_project_and_run_parent_package_initializers() {
+    let entry = "services/b/src/__main__.py";
+    let script = "run.py";
+    let (files, tracked) = snapshot(&[
+        ("services/a/pyproject.toml", "[project]\nname = \"a\"\n"),
+        ("services/a/src/common.py", ""),
+        ("services/b/pyproject.toml", "[project]\nname = \"b\"\n"),
+        ("services/b/src/common.py", ""),
+        ("services/b/src/pkg/__init__.py", "from pkg import boot\n"),
+        ("services/b/src/pkg/boot.py", ""),
+        ("services/b/src/pkg/sub/__init__.py", ""),
+        ("services/b/src/pkg/sub/child.py", ""),
+        (entry, "import common\nimport pkg.sub.child\n"),
+        (script, "import common\n"),
+    ]);
+
+    let result = analyze_python(&files, &tracked);
+
+    assert_eq!(
+        result.edges,
+        BTreeSet::from([
+            import(entry, file("services/b/src/common.py")),
+            import(entry, file("services/b/src/pkg/__init__.py")),
+            import(entry, file("services/b/src/pkg/sub/__init__.py")),
+            import(entry, file("services/b/src/pkg/sub/child.py")),
+            import(
+                "services/b/src/pkg/__init__.py",
+                file("services/b/src/pkg/boot.py")
+            ),
+        ])
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            script,
+            "ambiguous Python import: common matches services/a/src/common.py, services/b/src/common.py"
+        )])
+    );
+}
+
+#[test]
 fn go_packages_connect_sibling_files_and_resolve_module_imports() {
     let main = "cmd/server/main.go";
     let store = "internal/store/store.go";
@@ -348,6 +390,10 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
         (store, "package store\n\nimport \"sync\"\n"),
         (cache, "package store\n"),
         ("cmd/server/main_test.go", "package main\n"),
+        (
+            "internal/store/store_test.go",
+            "package store_test\n\nimport \"example.com/app/internal/store\"\n",
+        ),
         ("tools/gen.go", "// generator\npackage main\n"),
         ("internal/store/testdata/fixture.go", "package fixture\n"),
         ("internal/missing/README.md", ""),
@@ -377,9 +423,14 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
         import(store, external("sync")),
     ]);
     expected.extend(member(main, "go:example.com/app/cmd/server"));
-    expected.extend(member(
-        "cmd/server/main_test.go",
-        "go:example.com/app/cmd/server",
+    expected.insert(edge(
+        file("cmd/server/main_test.go"),
+        package("go:example.com/app/cmd/server"),
+        AdapterEdgeKind::PackageMember,
+    ));
+    expected.insert(import(
+        "internal/store/store_test.go",
+        package("go:example.com/app/internal/store"),
     ));
     expected.extend(member("tools/gen.go", "go:example.com/app/tools"));
     expected.extend(member(store, "go:example.com/app/internal/store"));

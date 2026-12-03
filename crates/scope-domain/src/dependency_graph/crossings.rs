@@ -1,22 +1,26 @@
-use super::{DependencyGraph, DependencyNodeCoverage, DependencyNodeKind};
+use super::{
+    DependencyGraph, DependencyNodeCoverage, DependencyNodeKind,
+    pairs::{FilePairs, Presence},
+};
 use crate::{
     dependency_analysis::{
         DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding, DependencyReport,
         LabeledPath, anyone_mask, crossing_severity,
     },
     repo_config::RepoConfig,
-    views::ViewId,
+    views::Views,
 };
-use std::collections::BTreeSet;
+use serde::{Deserialize, Serialize};
 
-type FindingKey<'a> = (
-    DependencyCrossingSeverity,
-    &'a str,
-    &'a str,
-    &'a ViewId,
-    &'a ViewId,
-    &'a [ViewId],
-);
+pub const MAX_DEPENDENCY_FINDINGS: usize = 500;
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct DependencyCrossings {
+    pub crossing_count: usize,
+    pub anyone_crossing_count: usize,
+    pub affected_source_count: usize,
+    pub findings: Vec<DependencyFinding>,
+}
 
 impl DependencyGraph {
     pub fn dependency_report(
@@ -24,7 +28,7 @@ impl DependencyGraph {
         analyzer_version: &str,
         config: &RepoConfig,
     ) -> Result<DependencyReport, DependencyAnalysisError> {
-        let findings = self.crossing_findings(config)?;
+        let crossings = self.crossings(config, MAX_DEPENDENCY_FINDINGS)?;
         Ok(DependencyReport {
             commit_oid: self.commit_oid.clone(),
             analyzer_version: analyzer_version.to_string(),
@@ -39,84 +43,155 @@ impl DependencyGraph {
                 .map(|node| node.key.clone())
                 .collect(),
             gaps: self.gaps.clone(),
-            affected_source_count: findings
-                .iter()
-                .map(|finding| finding.source_path.as_str())
-                .collect::<BTreeSet<_>>()
-                .len(),
-            anyone_crossing_count: anyone_count(&findings),
-            findings,
+            findings: crossings.findings,
+            crossing_count: crossings.crossing_count,
+            affected_source_count: crossings.affected_source_count,
+            anyone_crossing_count: crossings.anyone_crossing_count,
         })
     }
 
-    pub fn crossing_findings(
+    pub fn crossings(
         &self,
         config: &RepoConfig,
-    ) -> Result<Vec<DependencyFinding>, DependencyAnalysisError> {
-        let views = config.views();
-        let anyone = anyone_mask(views);
-        let pairs = self.confirmed_file_pairs();
-        let mut labels = (0..self.nodes.len()).map(|_| None).collect::<Vec<_>>();
-        let mut findings = Vec::new();
-        for (source, target) in pairs {
-            for node in [source, target] {
-                if labels[node].is_none() {
-                    labels[node] = Some(LabeledPath::new(config, &self.nodes[node].key)?);
+        max_findings: usize,
+    ) -> Result<DependencyCrossings, DependencyAnalysisError> {
+        let crossing = CrossingRule::new(config.views());
+        let (pairs, labels) = self.labeled_pairs(config)?;
+        let mut crossing_count = 0;
+        let mut anyone_crossing_count = 0;
+        let mut affected_source_count = 0;
+        pairs.for_each_source(|source, tallies| {
+            let source = &labels[pairs.class(source)];
+            let mut affected = false;
+            for tally in tallies {
+                if let Some(severity) = crossing.severity(source, &labels[tally.class]) {
+                    affected = true;
+                    crossing_count += tally.count;
+                    if severity == DependencyCrossingSeverity::Anyone {
+                        anyone_crossing_count += tally.count;
+                    }
                 }
             }
-            let (Some(source_path), Some(target_path)) = (&labels[source], &labels[target]) else {
-                continue;
-            };
-            let exposed = source_path.readers & !target_path.readers;
-            if exposed == 0 {
-                continue;
-            }
-            findings.push(DependencyFinding {
-                source_path: self.nodes[source].key.clone(),
-                target_path: self.nodes[target].key.clone(),
-                source_label: source_path.label.clone(),
-                target_label: target_path.label.clone(),
-                exposed_views: views.views_in_mask(exposed).into_iter().cloned().collect(),
-                severity: crossing_severity(exposed, anyone),
-            });
-        }
-        sort_findings(&mut findings);
-        Ok(findings)
+            affected_source_count += usize::from(affected);
+        });
+        let findings = ordered_findings(
+            &pairs,
+            |source, target, _| crossing.severity(&labels[source], &labels[target]),
+            max_findings,
+            |source, target| {
+                crossing.finding(
+                    &pairs,
+                    (source, &labels[pairs.class(source)]),
+                    (target, &labels[pairs.class(target)]),
+                )
+            },
+        );
+        Ok(DependencyCrossings {
+            crossing_count,
+            anyone_crossing_count,
+            affected_source_count,
+            findings,
+        })
     }
 }
 
-pub(super) fn sort_findings(findings: &mut [DependencyFinding]) {
-    findings.sort_by(|left, right| finding_key(left).cmp(&finding_key(right)));
+impl DependencyGraph {
+    pub(super) fn labeled_pairs(
+        &self,
+        config: &RepoConfig,
+    ) -> Result<(FilePairs<'_>, Vec<LabeledPath>), DependencyAnalysisError> {
+        let mut labels = Vec::new();
+        let pairs = FilePairs::new(&[self], |path| {
+            Ok::<_, DependencyAnalysisError>(intern(&mut labels, LabeledPath::new(config, path)?))
+        })?;
+        Ok((pairs, labels))
+    }
 }
 
-pub(super) fn findings_missing_from(
-    findings: &[DependencyFinding],
-    reference: &[DependencyFinding],
+pub(super) struct CrossingRule<'a> {
+    views: &'a Views,
+    anyone: u16,
+}
+
+impl<'a> CrossingRule<'a> {
+    pub(super) fn new(views: &'a Views) -> Self {
+        Self {
+            views,
+            anyone: anyone_mask(views),
+        }
+    }
+
+    pub(super) fn severity(
+        &self,
+        source: &LabeledPath,
+        target: &LabeledPath,
+    ) -> Option<DependencyCrossingSeverity> {
+        let exposed = exposed(source, target);
+        (exposed != 0).then(|| crossing_severity(exposed, self.anyone))
+    }
+
+    pub(super) fn severity_of_mask(&self, exposed: u16) -> DependencyCrossingSeverity {
+        crossing_severity(exposed, self.anyone)
+    }
+
+    pub(super) fn finding(
+        &self,
+        pairs: &FilePairs<'_>,
+        (source, source_label): (usize, &LabeledPath),
+        (target, target_label): (usize, &LabeledPath),
+    ) -> DependencyFinding {
+        let exposed = exposed(source_label, target_label);
+        DependencyFinding {
+            source_path: pairs.path(source).to_string(),
+            target_path: pairs.path(target).to_string(),
+            source_label: source_label.label.clone(),
+            target_label: target_label.label.clone(),
+            exposed_views: self
+                .views
+                .views_in_mask(exposed)
+                .into_iter()
+                .cloned()
+                .collect(),
+            severity: crossing_severity(exposed, self.anyone),
+        }
+    }
+}
+
+pub(super) fn ordered_findings(
+    pairs: &FilePairs<'_>,
+    select: impl Fn(usize, usize, Presence) -> Option<DependencyCrossingSeverity>,
+    limit: usize,
+    finding: impl Fn(usize, usize) -> DependencyFinding,
 ) -> Vec<DependencyFinding> {
-    let known = reference.iter().map(finding_key).collect::<BTreeSet<_>>();
-    let mut missing = findings
-        .iter()
-        .filter(|finding| !known.contains(&finding_key(finding)))
-        .cloned()
-        .collect::<Vec<_>>();
-    sort_findings(&mut missing);
-    missing
-}
-
-pub(super) fn anyone_count(findings: &[DependencyFinding]) -> usize {
+    let mut sampled = pairs.sampled(2, limit, |source, target, presence| {
+        select(source, target, presence).map(severity_rank)
+    });
+    let mut findings = std::mem::take(&mut sampled[0]);
+    findings.append(&mut sampled[1]);
+    findings.truncate(limit);
     findings
-        .iter()
-        .filter(|finding| finding.severity == DependencyCrossingSeverity::Anyone)
-        .count()
+        .into_iter()
+        .map(|(source, target)| finding(source, target))
+        .collect()
 }
 
-fn finding_key(finding: &DependencyFinding) -> FindingKey<'_> {
-    (
-        finding.severity,
-        finding.source_path.as_str(),
-        finding.target_path.as_str(),
-        &finding.source_label,
-        &finding.target_label,
-        finding.exposed_views.as_slice(),
-    )
+pub(super) fn severity_rank(severity: DependencyCrossingSeverity) -> usize {
+    match severity {
+        DependencyCrossingSeverity::Anyone => 0,
+        DependencyCrossingSeverity::Assigned => 1,
+    }
+}
+
+pub(super) fn intern<T: PartialEq>(values: &mut Vec<T>, value: T) -> usize {
+    match values.iter().position(|known| *known == value) {
+        Some(index) => index,
+        None => {
+            values.push(value);
+            values.len() - 1
+        }
+    }
+}
+
+pub(super) fn exposed(source: &LabeledPath, target: &LabeledPath) -> u16 {
+    source.readers & !target.readers
 }

@@ -1,9 +1,13 @@
 use super::{
     DependencyGraph, ViewClosureMatrix,
-    crossings::{anyone_count, findings_missing_from},
+    crossings::{CrossingRule, MAX_DEPENDENCY_FINDINGS, intern, ordered_findings},
+    pairs::FilePairs,
 };
 use crate::{
-    dependency_analysis::{DependencyAnalysisError, DependencyFinding, dependency_scope_path},
+    dependency_analysis::{
+        DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding, LabeledPath,
+        dependency_scope_path,
+    },
     repo_config::{RepoConfig, RepoConfigFileRule},
     repo_control::is_repo_control_pattern,
     views::ViewId,
@@ -23,6 +27,8 @@ pub struct VisibilityWhatIfResult {
     pub after_crossing_count: usize,
     pub before_anyone_count: usize,
     pub after_anyone_count: usize,
+    pub introduced_crossing_count: usize,
+    pub resolved_crossing_count: usize,
     pub introduced_crossings: Vec<DependencyFinding>,
     pub resolved_crossings: Vec<DependencyFinding>,
     pub after_matrix: ViewClosureMatrix,
@@ -53,17 +59,95 @@ impl DependencyGraph {
                 view: visibility_move.target_view.clone(),
             });
         }
-        let before = self.crossing_findings(config)?;
-        let after = self.crossing_findings(&after_config)?;
+        let crossing = CrossingRule::new(config.views());
+        let mut labels = Vec::<(LabeledPath, LabeledPath)>::new();
+        let pairs = FilePairs::new(&[self], |path| {
+            Ok::<_, DependencyAnalysisError>(intern(
+                &mut labels,
+                (
+                    LabeledPath::new(config, path)?,
+                    LabeledPath::new(&after_config, path)?,
+                ),
+            ))
+        })?;
+        let change = |source: usize, target: usize| {
+            let (source_before, source_after) = &labels[source];
+            let (target_before, target_after) = &labels[target];
+            let before = crossing.severity(source_before, target_before);
+            let after = crossing.severity(source_after, target_after);
+            let unchanged = source_before == source_after && target_before == target_after;
+            CrossingChange {
+                before,
+                after,
+                introduced: after.filter(|_| !(unchanged && before.is_some())),
+                resolved: before.filter(|_| !(unchanged && after.is_some())),
+            }
+        };
+        let mut counts = WhatIfCounts::default();
+        pairs.for_each_source(|source, targets| {
+            for target in targets {
+                counts.add(change(pairs.class(source), target.class), target.count);
+            }
+        });
+        let finding = |source: usize, target: usize, after: bool| {
+            let label = |path: usize| {
+                let (before, after_label) = &labels[pairs.class(path)];
+                if after { after_label } else { before }
+            };
+            crossing.finding(&pairs, (source, label(source)), (target, label(target)))
+        };
         Ok(VisibilityWhatIfResult {
             commit_oid: self.commit_oid.clone(),
-            before_crossing_count: before.len(),
-            after_crossing_count: after.len(),
-            before_anyone_count: anyone_count(&before),
-            after_anyone_count: anyone_count(&after),
-            introduced_crossings: findings_missing_from(&after, &before),
-            resolved_crossings: findings_missing_from(&before, &after),
+            before_crossing_count: counts.before,
+            after_crossing_count: counts.after,
+            before_anyone_count: counts.before_anyone,
+            after_anyone_count: counts.after_anyone,
+            introduced_crossing_count: counts.introduced,
+            resolved_crossing_count: counts.resolved,
+            introduced_crossings: ordered_findings(
+                &pairs,
+                |source, target, _| change(source, target).introduced,
+                MAX_DEPENDENCY_FINDINGS,
+                |source, target| finding(source, target, true),
+            ),
+            resolved_crossings: ordered_findings(
+                &pairs,
+                |source, target, _| change(source, target).resolved,
+                MAX_DEPENDENCY_FINDINGS,
+                |source, target| finding(source, target, false),
+            ),
             after_matrix: self.view_closure_matrix(&after_config, max_samples_per_cell)?,
         })
+    }
+}
+
+struct CrossingChange {
+    before: Option<DependencyCrossingSeverity>,
+    after: Option<DependencyCrossingSeverity>,
+    introduced: Option<DependencyCrossingSeverity>,
+    resolved: Option<DependencyCrossingSeverity>,
+}
+
+#[derive(Default)]
+struct WhatIfCounts {
+    before: usize,
+    after: usize,
+    before_anyone: usize,
+    after_anyone: usize,
+    introduced: usize,
+    resolved: usize,
+}
+
+impl WhatIfCounts {
+    fn add(&mut self, change: CrossingChange, count: usize) {
+        let anyone = |severity: Option<DependencyCrossingSeverity>| {
+            usize::from(severity == Some(DependencyCrossingSeverity::Anyone)) * count
+        };
+        self.before += usize::from(change.before.is_some()) * count;
+        self.after += usize::from(change.after.is_some()) * count;
+        self.before_anyone += anyone(change.before);
+        self.after_anyone += anyone(change.after);
+        self.introduced += usize::from(change.introduced.is_some()) * count;
+        self.resolved += usize::from(change.resolved.is_some()) * count;
     }
 }

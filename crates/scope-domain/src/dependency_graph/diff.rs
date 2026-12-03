@@ -1,16 +1,26 @@
 use super::{
     DependencyGraph, DependencyGraphEdgeInput,
-    crossings::findings_missing_from,
+    crossings::{CrossingRule, MAX_DEPENDENCY_FINDINGS, intern, ordered_findings},
+    pairs::{FilePairs, Presence},
     reachability::{DependencyRoot, FileReachabilityStatus, ReachabilityProfile},
 };
 use crate::{
-    dependency_analysis::{DependencyAnalysisError, DependencyFinding},
+    dependency_analysis::{
+        DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding, LabeledPath,
+    },
     repo_config::RepoConfig,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const MAX_DEPENDENCY_DIFF_EDGES: usize = 500;
+const BASE_ONLY: Presence = 0b01;
+const HEAD_ONLY: Presence = 0b10;
+
+enum CrossingDiff {
+    New(DependencyCrossingSeverity),
+    Resolved(DependencyCrossingSeverity),
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DependencyGraphDiff {
@@ -20,6 +30,8 @@ pub struct DependencyGraphDiff {
     pub removed_edges: Vec<DependencyGraphEdgeInput>,
     pub added_edge_count: usize,
     pub removed_edge_count: usize,
+    pub new_crossing_count: usize,
+    pub resolved_crossing_count: usize,
     pub new_crossings: Vec<DependencyFinding>,
     pub resolved_crossings: Vec<DependencyFinding>,
     pub newly_unreferenced_files: Vec<String>,
@@ -44,20 +56,67 @@ pub fn diff_dependency_graphs(
         .iter()
         .filter(|edge| !head_keys.contains(&edge_key(edge)))
         .collect::<Vec<_>>();
-    let base_crossings = base.crossing_findings(config)?;
-    let head_crossings = head.crossing_findings(config)?;
+    let crossing = CrossingRule::new(config.views());
     let head_has_repo_gap = head.gaps.iter().any(|gap| gap.path == ".");
     let head_gapped_paths = head
         .gaps
         .iter()
         .map(|gap| gap.path.as_str())
         .collect::<BTreeSet<_>>();
-    let resolved_crossings = findings_missing_from(&base_crossings, &head_crossings)
-        .into_iter()
-        .filter(|finding| {
-            !head_has_repo_gap && !head_gapped_paths.contains(finding.source_path.as_str())
-        })
-        .collect();
+    let mut labels = Vec::<(LabeledPath, bool)>::new();
+    let pairs = FilePairs::new(&[base, head], |path| {
+        Ok::<_, DependencyAnalysisError>(intern(
+            &mut labels,
+            (
+                LabeledPath::new(config, path)?,
+                head_has_repo_gap || head_gapped_paths.contains(path),
+            ),
+        ))
+    })?;
+    let change = |source: usize, target: usize, presence: Presence| {
+        let severity = crossing.severity(&labels[source].0, &labels[target].0)?;
+        match presence {
+            HEAD_ONLY => Some(CrossingDiff::New(severity)),
+            BASE_ONLY if !labels[source].1 => Some(CrossingDiff::Resolved(severity)),
+            _ => None,
+        }
+    };
+    let mut new_crossing_count = 0;
+    let mut resolved_crossing_count = 0;
+    pairs.for_each_source(|source, targets| {
+        for target in targets {
+            match change(pairs.class(source), target.class, target.presence) {
+                Some(CrossingDiff::New(_)) => new_crossing_count += target.count,
+                Some(CrossingDiff::Resolved(_)) => resolved_crossing_count += target.count,
+                None => {}
+            }
+        }
+    });
+    let finding = |source: usize, target: usize| {
+        crossing.finding(
+            &pairs,
+            (source, &labels[pairs.class(source)].0),
+            (target, &labels[pairs.class(target)].0),
+        )
+    };
+    let new_crossings = ordered_findings(
+        &pairs,
+        |source, target, presence| match change(source, target, presence)? {
+            CrossingDiff::New(severity) => Some(severity),
+            CrossingDiff::Resolved(_) => None,
+        },
+        MAX_DEPENDENCY_FINDINGS,
+        finding,
+    );
+    let resolved_crossings = ordered_findings(
+        &pairs,
+        |source, target, presence| match change(source, target, presence)? {
+            CrossingDiff::Resolved(severity) => Some(severity),
+            CrossingDiff::New(_) => None,
+        },
+        MAX_DEPENDENCY_FINDINGS,
+        finding,
+    );
     let base_reachability = base.compute_reachability(base_roots, ReachabilityProfile::All);
     let head_reachability = head.compute_reachability(head_roots, ReachabilityProfile::All);
     let newly_unreferenced_files = head_reachability
@@ -78,7 +137,9 @@ pub fn diff_dependency_graphs(
         removed_edge_count: removed.len(),
         added_edges: capped(added),
         removed_edges: capped(removed),
-        new_crossings: findings_missing_from(&head_crossings, &base_crossings),
+        new_crossing_count,
+        resolved_crossing_count,
+        new_crossings,
         resolved_crossings,
         newly_unreferenced_files,
     })

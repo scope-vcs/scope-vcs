@@ -9,6 +9,7 @@ use thiserror::Error;
 mod closure;
 mod crossings;
 mod diff;
+mod pairs;
 mod projection;
 mod query;
 mod reachability;
@@ -18,10 +19,13 @@ mod tests;
 #[cfg(test)]
 mod tests_insights;
 #[cfg(test)]
+mod tests_pairs;
+#[cfg(test)]
 mod tests_projection;
 mod what_if;
 
 pub use closure::{ViewClosureCell, ViewClosureColumn, ViewClosureMatrix};
+pub use crossings::{DependencyCrossings, MAX_DEPENDENCY_FINDINGS};
 pub use diff::{DependencyGraphDiff, MAX_DEPENDENCY_DIFF_EDGES, diff_dependency_graphs};
 pub use projection::{
     BlobExtractionEntry, DivergentResolution, MAX_DEPENDENCY_ERROR_CHARS,

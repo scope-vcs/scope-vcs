@@ -172,6 +172,7 @@ fn dependency_check_response(check: DependencyCheck) -> RepositoryDependencyChec
                         severity: finding.severity.into(),
                     })
                     .collect(),
+                crossing_count: report.crossing_count,
                 affected_source_count: report.affected_source_count,
                 anyone_crossing_count: report.anyone_crossing_count,
             }),

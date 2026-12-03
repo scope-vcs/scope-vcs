@@ -477,8 +477,8 @@ fn an_unparsable_manifest_does_not_claim_its_rust_crossings_were_resolved() {
         view: ViewId::parse("private").unwrap(),
     });
 
-    assert_eq!(base.crossing_findings(&config).unwrap().len(), 1);
-    assert!(head.crossing_findings(&config).unwrap().is_empty());
+    assert_eq!(base.crossings(&config, 10).unwrap().crossing_count, 1);
+    assert_eq!(head.crossings(&config, 10).unwrap().crossing_count, 0);
     assert!(
         gaps_for(&head_output, "")
             .iter()

@@ -2,13 +2,18 @@ use crate::{
     paths::{depth, file_name, join, parent_directory},
     types::AdapterInputFile,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) fn source_roots(
+pub(crate) struct PythonProject {
+    pub(crate) directory: String,
+    pub(crate) roots: Vec<String>,
+}
+
+pub(crate) fn python_projects(
     files: &[AdapterInputFile],
     package_directories: &BTreeSet<String>,
-) -> Vec<String> {
-    let mut roots = BTreeSet::from([String::new()]);
+) -> Vec<PythonProject> {
+    let mut projects = BTreeMap::<String, BTreeSet<String>>::new();
     for file in files {
         let name = file_name(&file.path);
         let Some(content) = file.content.as_deref() else {
@@ -20,6 +25,7 @@ pub(crate) fn source_roots(
             _ => continue,
         };
         let project = parent_directory(&file.path);
+        let roots = projects.entry(project.to_owned()).or_default();
         roots.insert(project.to_owned());
         if let Some(src) = join(project, "src")
             && package_directories.contains(&src)
@@ -32,7 +38,22 @@ pub(crate) fn source_roots(
                 .filter_map(|relative| join(project, relative)),
         );
     }
-    let mut roots = roots.into_iter().collect::<Vec<_>>();
+    let mut projects = projects
+        .into_iter()
+        .map(|(directory, roots)| PythonProject {
+            directory,
+            roots: deepest_first(roots.into_iter().collect()),
+        })
+        .collect::<Vec<_>>();
+    projects.sort_by(|left, right| {
+        depth(&right.directory)
+            .cmp(&depth(&left.directory))
+            .then_with(|| left.directory.cmp(&right.directory))
+    });
+    projects
+}
+
+fn deepest_first(mut roots: Vec<String>) -> Vec<String> {
     roots.sort_by(|left, right| depth(right).cmp(&depth(left)).then(left.cmp(right)));
     roots
 }

@@ -34,12 +34,12 @@ export function requestDependencyDiffPresentation({
       : { kind: 'hidden' }
   }
   const unchanged = diff.added_edge_count === 0 && diff.removed_edge_count === 0
-    && diff.new_crossings.length === 0 && diff.resolved_crossings.length === 0
+    && diff.new_crossing_count === 0 && diff.resolved_crossing_count === 0
     && diff.newly_unreferenced_files.length === 0
   if (unchanged) return { kind: 'hidden' }
   return {
     edges: `+${diff.added_edge_count} / −${diff.removed_edge_count} ${diff.added_edge_count + diff.removed_edge_count === 1 ? 'edge' : 'edges'}`,
-    highlights: highlights(diff.new_crossings.length, diff.resolved_crossings.length, diff.newly_unreferenced_files.length),
+    highlights: highlights(diff.new_crossing_count, diff.resolved_crossing_count, diff.newly_unreferenced_files.length),
     kind: 'diff',
     meta: failed
       ? 'Update failed; showing earlier dependency changes'

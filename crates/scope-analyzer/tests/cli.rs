@@ -317,7 +317,11 @@ const MIXED_REPOSITORY: &[(&str, &str)] = &[
     ("web/index.ts", "import './util';"),
     ("web/util.ts", "export {};"),
     ("python/pyproject.toml", "[project]\nname = \"pyapp\"\n"),
-    ("python/src/pyapp/__init__.py", ""),
+    ("python/src/pyapp/__init__.py", "from pyapp import boot\n"),
+    ("python/src/pyapp/boot.py", ""),
+    ("python/src/pyapp/__main__.py", "import pyapp.sub.child\n"),
+    ("python/src/pyapp/sub/__init__.py", ""),
+    ("python/src/pyapp/sub/child.py", ""),
     (
         "python/src/pyapp/main.py",
         "import requests\nimport pyapp.plugins\nfrom pyapp import secret_store\n",
@@ -327,8 +331,18 @@ const MIXED_REPOSITORY: &[(&str, &str)] = &[
     ("go/go.mod", "module example.com/svc\n"),
     (
         "go/main.go",
-        "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/svc/internal/vault\"\n)\n",
+        "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/svc/internal/vault\"\n\t\"example.com/svc/lib\"\n)\n",
     ),
+    ("go/lib/lib.go", "package lib\n"),
+    (
+        "go/lib/lib_test.go",
+        "package lib\n\nimport \"example.com/svc/testkit\"\n",
+    ),
+    (
+        "go/lib/ext_test.go",
+        "package lib_test\n\nimport \"example.com/svc/lib\"\n",
+    ),
+    ("go/testkit/kit.go", "package testkit\n"),
     ("go/helper.go", "package main\n"),
     ("go/internal/vault/vault.go", "package vault\n"),
     ("go/internal/vault/keys.go", "package vault\n"),
@@ -364,7 +378,10 @@ fn mixed_config(public: ViewId, private: &ViewId) -> RepoConfig {
     for path in [
         "/scripts/**",
         "/go/internal/**",
+        "/go/lib/lib_test.go",
+        "/go/testkit/**",
         "/python/src/pyapp/secret_store.py",
+        "/python/src/pyapp/sub/__init__.py",
     ] {
         config.files.rules.push(RepoConfigFileRule {
             path: path.into(),
@@ -500,12 +517,16 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
             ("go/main.go", "go/internal/vault/keys.go"),
             ("go/main.go", "go/internal/vault/vault.go"),
             (
+                "python/src/pyapp/__main__.py",
+                "python/src/pyapp/sub/__init__.py"
+            ),
+            (
                 "python/src/pyapp/main.py",
                 "python/src/pyapp/secret_store.py"
             ),
         ]
     );
-    assert_eq!(matrix.total_crossings, 3);
+    assert_eq!(matrix.total_crossings, 4);
 
     for (path, source) in [
         ("Dockerfile", "container build file convention"),
@@ -528,8 +549,26 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
         "go/main.go",
         "go/helper.go",
         "go/internal/vault/keys.go",
+        "go/lib/lib.go",
+        "python/src/pyapp/__init__.py",
+        "python/src/pyapp/boot.py",
+        "python/src/pyapp/sub/__init__.py",
+        "python/src/pyapp/sub/child.py",
     ] {
         assert_eq!(status(path), FileReachabilityStatus::Reachable, "{path}");
+    }
+    let everything = graph.compute_reachability(&graph.roots, ReachabilityProfile::All);
+    for path in [
+        "go/lib/lib_test.go",
+        "go/lib/ext_test.go",
+        "go/testkit/kit.go",
+    ] {
+        assert_ne!(status(path), FileReachabilityStatus::Reachable, "{path}");
+        assert_eq!(
+            everything.entry(path).expect(path).status,
+            FileReachabilityStatus::Reachable,
+            "{path}"
+        );
     }
     let deploy = reachability
         .entry("scripts/deploy.sh")

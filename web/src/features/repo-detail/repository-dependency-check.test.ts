@@ -31,6 +31,7 @@ const details: DependencyCheckDetails = {
       },
     ],
     gaps: [{ path: '.', reason: 'analyzer output exceeded its limit' }],
+    crossing_count: 7,
     affected_source_count: 2,
     anyone_crossing_count: 1,
     unsupported_files: [],
@@ -52,6 +53,7 @@ test('names each crossing by its views, marks anyone crossings, and leaves the r
   assert.match(html, /<button[^>]*>.*Public file.*src\/app\.ts.*<\/button>/)
   assert.match(html, /<button[^>]*>.*Partners file.*text-danger-strong">partners\/auth\.ts.*<\/button>.*Hidden from Public, Contractors/)
   assert.match(html, /<button[^>]*>.*Contractors file.*text-warning-strong">contractors\/rates\.ts.*<\/button>.*Hidden from Partners/)
+  assert.match(html, /Showing the first 2 of 7 imports/)
   assert.match(html, /Repository.*analyzer output exceeded its limit/)
   assert.equal((html.match(/<button /g) ?? []).length, 4)
 })

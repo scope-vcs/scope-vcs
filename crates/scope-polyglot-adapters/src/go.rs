@@ -23,6 +23,25 @@ enum GoTarget {
     External,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GoFileRole {
+    Production,
+    InternalTest,
+    ExternalTest,
+}
+
+impl GoFileRole {
+    fn of(path: &str, package: Option<&str>) -> Self {
+        if !path.ends_with("_test.go") {
+            Self::Production
+        } else if package.is_some_and(|name| name.ends_with("_test")) {
+            Self::ExternalTest
+        } else {
+            Self::InternalTest
+        }
+    }
+}
+
 struct GoIndex {
     modules: Vec<GoModule>,
     prefixes: Vec<(String, String)>,
@@ -68,15 +87,21 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
         let Some(content) = result.source(file, AdapterLanguage::Go, MAX_SOURCE_BYTES) else {
             continue;
         };
-        if go_package_name(content) == Some("main") && !file.path.ends_with("_test.go") {
+        let role = GoFileRole::of(&file.path, go_package_name(content));
+        if role == GoFileRole::Production && go_package_name(content) == Some("main") {
             result.entry(&file.path, GO_MAIN_PACKAGE_ENTRY);
         }
         let directory = parent_directory(&file.path);
-        let package = index.package_key(directory);
-        result.node(AdapterNodeKind::Package, &package, AdapterLanguage::Go);
         let member = (AdapterNodeKind::File, file.path.as_str());
+        let package = index.package_key(directory);
         let owner = (AdapterNodeKind::Package, package.as_str());
-        for (source, target) in [(member, owner), (owner, member)] {
+        let memberships = match role {
+            GoFileRole::Production => [Some((member, owner)), Some((owner, member))],
+            GoFileRole::InternalTest => [Some((member, owner)), None],
+            GoFileRole::ExternalTest => [None, None],
+        };
+        for (source, target) in memberships.into_iter().flatten() {
+            result.node(AdapterNodeKind::Package, &package, AdapterLanguage::Go);
             result.edge(
                 source,
                 target,

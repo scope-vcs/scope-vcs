@@ -53,6 +53,7 @@ pub struct RepositoryDependencyReportResponse {
     pub unsupported_files: Vec<String>,
     pub gaps: Vec<RepositoryDependencyGapResponse>,
     pub findings: Vec<RepositoryDependencyFindingResponse>,
+    pub crossing_count: usize,
     pub affected_source_count: usize,
     pub anyone_crossing_count: usize,
 }

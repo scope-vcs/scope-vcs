@@ -21,6 +21,11 @@ export function DependencyCheckDetailsBody({
           views={views}
         />
       )}
+      {report.findings.length < report.crossing_count && (
+        <p className="mt-2 text-muted-foreground">
+          Showing the first {report.findings.length} of {report.crossing_count} imports
+        </p>
+      )}
       {report.gaps.length > 0 && (
         <div className={report.findings.length > 0 ? 'mt-3' : undefined}>
           <p className="font-medium text-foreground">Coverage gaps</p>

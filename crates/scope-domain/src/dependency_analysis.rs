@@ -274,6 +274,7 @@ pub struct DependencyReport {
     pub unsupported_files: Vec<String>,
     pub gaps: Vec<DependencyGap>,
     pub findings: Vec<DependencyFinding>,
+    pub crossing_count: usize,
     pub affected_source_count: usize,
     pub anyone_crossing_count: usize,
 }
@@ -282,7 +283,7 @@ impl DependencyReport {
     pub fn is_unsupported(&self) -> bool {
         self.analyzed_file_count == 0
             && !self.unsupported_files.is_empty()
-            && self.findings.is_empty()
+            && self.crossing_count == 0
             && self.gaps.is_empty()
     }
 }
@@ -434,6 +435,7 @@ pub fn evaluate_dependency_analysis(
     DependencyGraph::from_analysis(analysis).dependency_report(&analysis.analyzer_version, config)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct LabeledPath {
     pub(crate) label: ViewId,
     pub(crate) readers: u16,

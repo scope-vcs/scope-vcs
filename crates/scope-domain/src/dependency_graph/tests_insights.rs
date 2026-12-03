@@ -609,111 +609,12 @@ fn production_reachability_skips_test_only_edges_that_the_all_profile_follows() 
             ("src/tests.rs", Reachable),
         ]
     );
-    let crossings = graph.crossing_findings(&config("[]")).unwrap();
+    let crossings = graph.crossings(&config("[]"), 10).unwrap().findings;
     assert_eq!(
         crossings
             .iter()
             .map(|finding| (finding.source_path.as_str(), finding.target_path.as_str()))
             .collect::<Vec<_>>(),
         [("src/tests.rs", "partners/helper.rs")]
-    );
-}
-
-#[test]
-fn crossings_follow_package_members_but_ignore_heuristic_and_package_root_edges() {
-    use DependencyEdgeKind::{CrateReference, Import, PackageMember, PackageRoot};
-    use DependencyEdgePrecision::{Confirmed, Heuristic};
-    use DependencyNodeKind::{File, Package};
-    let package = |key: &str| DependencyGraphNodeInput {
-        kind: Package,
-        key: key.into(),
-        language: None,
-        coverage: DependencyNodeCoverage::Package,
-    };
-    let link = |source: (DependencyNodeKind, &str),
-                target: (DependencyNodeKind, &str),
-                kind: DependencyEdgeKind,
-                precision: DependencyEdgePrecision| DependencyGraphEdgeInput {
-        source_kind: source.0,
-        source_key: source.1.into(),
-        target_kind: target.0,
-        target_key: target.1.into(),
-        kind,
-        precision,
-    };
-    let go_package = "go:example.com/app/partners/lib";
-    let crate_package = "cargo:partners";
-    let graph = DependencyGraph::from_parts(
-        "commit",
-        ExtractorVersions::js_ts_default(),
-        [
-            "main.go",
-            "partners/lib/a.go",
-            "partners/lib/b.go",
-            "Dockerfile",
-            "partners/deploy.sh",
-            "src/lib.rs",
-            "partners/src/lib.rs",
-        ]
-        .into_iter()
-        .map(|path| file(path, DependencyNodeCoverage::Analyzed))
-        .chain([package(go_package), package(crate_package)])
-        .collect(),
-        vec![
-            link((File, "main.go"), (Package, go_package), Import, Confirmed),
-            link(
-                (File, "partners/lib/a.go"),
-                (Package, go_package),
-                PackageMember,
-                Confirmed,
-            ),
-            link(
-                (Package, go_package),
-                (File, "partners/lib/a.go"),
-                PackageMember,
-                Confirmed,
-            ),
-            link(
-                (Package, go_package),
-                (File, "partners/lib/b.go"),
-                PackageMember,
-                Confirmed,
-            ),
-            link(
-                (File, "Dockerfile"),
-                (File, "partners/deploy.sh"),
-                DependencyEdgeKind::ConfigReference,
-                Heuristic,
-            ),
-            link(
-                (File, "src/lib.rs"),
-                (Package, crate_package),
-                CrateReference,
-                Confirmed,
-            ),
-            link(
-                (Package, crate_package),
-                (File, "partners/src/lib.rs"),
-                PackageRoot,
-                Confirmed,
-            ),
-        ],
-        Vec::new(),
-    );
-    let crossings = graph.crossing_findings(&config("[]")).unwrap();
-    assert_eq!(
-        crossings
-            .iter()
-            .map(|finding| (finding.source_path.as_str(), finding.target_path.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            ("main.go", "partners/lib/a.go"),
-            ("main.go", "partners/lib/b.go")
-        ]
-    );
-    let matrix = graph.view_closure_matrix(&config("[]"), 10).unwrap();
-    assert_eq!(
-        (matrix.total_confirmed_edges, matrix.total_crossings),
-        (3, 2)
     );
 }

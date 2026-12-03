@@ -1,7 +1,7 @@
 use crate::{
-    paths::{ancestors, extension, file_name, join, parent_directory},
+    paths::{ancestors, extension, file_name, is_within, join, parent_directory},
     python_lexer::{Token, tokenize},
-    python_roots::source_roots,
+    python_roots::{PythonProject, python_projects},
     types::{
         AdapterEdgeKind, AdapterEdgePrecision, AdapterInputFile, AdapterLanguage, AdapterNodeKind,
         AdapterResult, MAX_SOURCE_BYTES,
@@ -27,16 +27,44 @@ impl ImportRequest {
 }
 
 enum Resolution {
+    Module(Module),
+    External(String),
+    Ambiguous(Vec<String>),
+    Unresolved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Module {
+    target: ModuleTarget,
+    base: String,
+    dotted: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ModuleTarget {
     File(String),
     Namespace(String),
-    External(String),
-    Unresolved,
+}
+
+impl ModuleTarget {
+    fn node(&self) -> (AdapterNodeKind, String) {
+        match self {
+            Self::File(path) => (AdapterNodeKind::File, path.clone()),
+            Self::Namespace(path) => (AdapterNodeKind::Package, format!("py:{path}")),
+        }
+    }
+
+    fn path(&self) -> &str {
+        match self {
+            Self::File(path) | Self::Namespace(path) => path,
+        }
+    }
 }
 
 struct PythonIndex<'a> {
     tracked_paths: &'a BTreeSet<String>,
     package_directories: BTreeSet<String>,
-    roots: Vec<String>,
+    projects: Vec<PythonProject>,
 }
 
 pub fn analyze_python(
@@ -51,7 +79,7 @@ pub fn analyze_python(
         .collect::<BTreeSet<_>>();
     let index = PythonIndex {
         tracked_paths,
-        roots: source_roots(files, &package_directories),
+        projects: python_projects(files, &package_directories),
         package_directories,
     };
     let mut result = AdapterResult::default();
@@ -86,11 +114,29 @@ impl PythonIndex<'_> {
         directory: &str,
         request: &ImportRequest,
     ) {
-        let (kind, key) = match self.resolve(directory, request) {
-            Resolution::File(path) if path == source => return,
-            Resolution::File(path) => (AdapterNodeKind::File, path),
-            Resolution::Namespace(path) => (AdapterNodeKind::Package, format!("py:{path}")),
-            Resolution::External(name) => (AdapterNodeKind::External, name),
+        let module = match self.resolve(directory, request) {
+            Resolution::Module(module) => module,
+            Resolution::External(name) => {
+                result.node(AdapterNodeKind::External, &name, AdapterLanguage::Python);
+                result.edge(
+                    (AdapterNodeKind::File, source),
+                    (AdapterNodeKind::External, &name),
+                    AdapterEdgeKind::Import,
+                    AdapterEdgePrecision::Confirmed,
+                );
+                return;
+            }
+            Resolution::Ambiguous(candidates) => {
+                result.gap(
+                    source,
+                    format!(
+                        "ambiguous Python import: {} matches {}",
+                        request.describe(),
+                        candidates.join(", ")
+                    ),
+                );
+                return;
+            }
             Resolution::Unresolved => {
                 result.gap(
                     source,
@@ -99,13 +145,37 @@ impl PythonIndex<'_> {
                 return;
             }
         };
-        result.node(kind, &key, AdapterLanguage::Python);
-        result.edge(
-            (AdapterNodeKind::File, source),
-            (kind, &key),
-            AdapterEdgeKind::Import,
-            AdapterEdgePrecision::Confirmed,
-        );
+        let initializers = self
+            .package_initializers(&module)
+            .into_iter()
+            .map(|path| (AdapterNodeKind::File, path));
+        for (kind, key) in initializers.chain([module.target.node()]) {
+            if kind == AdapterNodeKind::File && key == source {
+                continue;
+            }
+            result.node(kind, &key, AdapterLanguage::Python);
+            result.edge(
+                (AdapterNodeKind::File, source),
+                (kind, &key),
+                AdapterEdgeKind::Import,
+                AdapterEdgePrecision::Confirmed,
+            );
+        }
+    }
+
+    fn package_initializers(&self, module: &Module) -> Vec<String> {
+        let segments = module.dotted.split('.').collect::<Vec<_>>();
+        (1..segments.len())
+            .filter_map(|count| join(&module.base, &segments[..count].join("/")))
+            .filter_map(|package| self.initializer(&package))
+            .collect()
+    }
+
+    fn initializer(&self, package: &str) -> Option<String> {
+        ["__init__.py", "__init__.pyi"]
+            .into_iter()
+            .filter_map(|init| join(package, init))
+            .find(|candidate| self.tracked_paths.contains(candidate))
     }
 
     fn resolve(&self, directory: &str, request: &ImportRequest) -> Resolution {
@@ -116,7 +186,7 @@ impl PythonIndex<'_> {
         if request.level == 0 {
             let top_level = request.module.split('.').next().unwrap_or_default();
             return self
-                .resolve_absolute(qualified.as_deref().unwrap_or(&request.module))
+                .resolve_absolute(directory, qualified.as_deref().unwrap_or(&request.module))
                 .unwrap_or_else(|| Resolution::External(top_level.to_owned()));
         }
         let Some(base) = relative_base(directory, request.level) else {
@@ -127,30 +197,64 @@ impl PythonIndex<'_> {
             .map(String::as_str)
             .chain([request.module.as_str()])
             .find_map(|module| self.resolve_module(base, module))
-            .unwrap_or(Resolution::Unresolved)
+            .map_or(Resolution::Unresolved, Resolution::Module)
     }
 
-    fn resolve_absolute(&self, dotted: &str) -> Option<Resolution> {
+    fn resolve_absolute(&self, directory: &str, dotted: &str) -> Option<Resolution> {
+        let owner = self
+            .projects
+            .iter()
+            .position(|project| is_within(&project.directory, directory));
+        let owned_roots = owner
+            .map(|owner| self.projects[owner].roots.as_slice())
+            .unwrap_or_default();
+        let local = owned_roots
+            .iter()
+            .map(String::as_str)
+            .chain([""])
+            .collect::<Vec<_>>();
+        if let Some(module) = self.search(&local, dotted) {
+            return Some(Resolution::Module(module));
+        }
+        let mut foreign = self
+            .projects
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != owner)
+            .filter_map(|(_, project)| {
+                let roots = project.roots.iter().map(String::as_str).collect::<Vec<_>>();
+                self.search(&roots, dotted)
+            })
+            .collect::<Vec<_>>();
+        foreign.sort_by(|left, right| left.target.path().cmp(right.target.path()));
+        foreign.dedup_by(|next, kept| next.target == kept.target);
+        match foreign.len() {
+            0 => None,
+            1 => foreign.pop().map(Resolution::Module),
+            _ => Some(Resolution::Ambiguous(
+                foreign
+                    .iter()
+                    .map(|module| module.target.path().to_owned())
+                    .collect(),
+            )),
+        }
+    }
+
+    fn search(&self, roots: &[&str], dotted: &str) -> Option<Module> {
         let mut candidate = dotted;
         loop {
-            if let Some(resolution) = self
-                .roots
+            if let Some(module) = roots
                 .iter()
                 .find_map(|root| self.resolve_module(root, candidate))
             {
-                return Some(resolution);
+                return Some(module);
             }
             candidate = &candidate[..candidate.rfind('.')?];
         }
     }
 
-    fn resolve_module(&self, base: &str, dotted: &str) -> Option<Resolution> {
+    fn resolve_module(&self, base: &str, dotted: &str) -> Option<Module> {
         let path = join(base, &dotted.replace('.', "/"))?;
-        let tracked = |candidate: String| {
-            self.tracked_paths
-                .contains(&candidate)
-                .then_some(Resolution::File(candidate))
-        };
         let module_files = (!dotted.is_empty())
             .then(|| [".py", ".pyi"].map(|suffix| format!("{path}{suffix}")))
             .into_iter()
@@ -158,14 +262,20 @@ impl PythonIndex<'_> {
         let package_files = ["__init__.py", "__init__.pyi"]
             .into_iter()
             .filter_map(|init| join(&path, init));
-        module_files
+        let target = module_files
             .chain(package_files)
-            .find_map(tracked)
+            .find(|candidate| self.tracked_paths.contains(candidate))
+            .map(ModuleTarget::File)
             .or_else(|| {
                 self.package_directories
                     .contains(&path)
-                    .then_some(Resolution::Namespace(path))
-            })
+                    .then_some(ModuleTarget::Namespace(path))
+            })?;
+        Some(Module {
+            target,
+            base: base.to_owned(),
+            dotted: dotted.to_owned(),
+        })
     }
 }
 

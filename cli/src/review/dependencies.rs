@@ -147,7 +147,7 @@ impl DependencyReview {
             ),
             DependencyStatus::Report(report) => {
                 let incomplete = !report.gaps.is_empty();
-                let label = if report.findings.is_empty() {
+                let label = if report.crossing_count == 0 {
                     if incomplete {
                         "Dependency check incomplete".to_string()
                     } else {
@@ -181,7 +181,7 @@ impl DependencyReview {
                 } else {
                     Some("JS/TS only".to_string())
                 };
-                (label, meta, true, !report.findings.is_empty() || incomplete)
+                (label, meta, true, report.crossing_count > 0 || incomplete)
             }
         };
         Some(DependencySummary {
