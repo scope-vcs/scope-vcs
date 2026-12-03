@@ -618,3 +618,22 @@ fn python_annotated_loader_bindings_keep_their_loader() {
         assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
     }
 }
+
+#[test]
+fn python_comments_inside_formatted_replacement_fields_do_not_close_the_field() {
+    let entries = [
+        "value = f\"\"\"{\n# }\n__import__('plugin')\n}\"\"\"\n",
+        "value = f\"\"\"{\n# :\n__import__('plugin')\n}\"\"\"\n",
+        "value = f\"\"\"{\n# \"\n__import__('plugin')\n}\"\"\"\n",
+    ];
+    for entry in entries {
+        let result = analyze(entry);
+
+        assert_eq!(
+            loaded_files(&result),
+            BTreeSet::from([PLUGIN.to_owned()]),
+            "{entry}"
+        );
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}

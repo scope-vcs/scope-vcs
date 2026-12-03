@@ -3,67 +3,11 @@ use crate::{
     python_expression_locals::{ExpressionLocals, walrus_targets},
     python_imports::{ImportRequest, loader_requests},
     python_lexer::Token,
+    python_loader_values::{Callee, Loader, Value, merge},
     python_patterns::CasePattern,
     python_sequences::{elements, starred, unparenthesized},
 };
 use std::collections::BTreeMap;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Loader {
-    ImportModule,
-    BuiltinImport,
-}
-
-impl Loader {
-    fn of(module: &str, member: &str) -> Option<Self> {
-        match (module, member) {
-            ("importlib", "import_module") => Some(Self::ImportModule),
-            ("builtins", "__import__") => Some(Self::BuiltinImport),
-            _ => None,
-        }
-    }
-
-    fn is_member(member: &str) -> bool {
-        matches!(member, "import_module" | "__import__")
-    }
-
-    fn wildcard_exports(module: &str) -> &'static [&'static str] {
-        match module {
-            "importlib" => &["import_module", "invalidate_caches", "reload"],
-            _ => &[],
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Value<'a> {
-    Module(&'a str),
-    Function(Loader),
-    Unrelated,
-    Uncertain,
-}
-
-impl<'a> Value<'a> {
-    fn module(name: &'a str) -> Self {
-        if matches!(name, "importlib" | "builtins") {
-            Self::Module(name)
-        } else {
-            Self::Unrelated
-        }
-    }
-
-    fn may_load(self) -> bool {
-        self != Self::Unrelated
-    }
-}
-
-fn merge<'a>(previous: Option<Value<'a>>, next: Option<Value<'a>>) -> Option<Value<'a>> {
-    match (previous, next) {
-        (None, value) | (value, None) => value,
-        (Some(previous), Some(next)) if previous == next => Some(next),
-        (Some(_), Some(_)) => Some(Value::Uncertain),
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -82,39 +26,16 @@ struct Frame<'a> {
     subject: Value<'a>,
 }
 
-#[derive(Clone, Copy)]
-enum Callee<'a> {
-    Name(&'a str),
-    Attribute(&'a str, &'a str),
-}
-
-impl<'a> Callee<'a> {
-    fn binding(self) -> &'a str {
-        match self {
-            Self::Name(name) | Self::Attribute(name, _) => name,
-        }
-    }
-
-    fn may_name_loader(self) -> bool {
-        match self {
-            Self::Name(_) => true,
-            Self::Attribute(_, member) => Loader::is_member(member),
-        }
-    }
-
-    fn describe(self) -> String {
-        match self {
-            Self::Name(name) => name.to_owned(),
-            Self::Attribute(owner, member) => format!("{owner}.{member}"),
-        }
-    }
-}
-
 struct DeferredCall<'t, 'a> {
     scope: usize,
     callee: Callee<'a>,
     value: Option<Value<'a>>,
     call: &'t [Token<'a>],
+}
+
+enum Target<'a> {
+    Name(&'a str),
+    Attribute(Loader),
 }
 
 struct Tracker<'t, 'a> {
@@ -129,7 +50,17 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
             indent: 0,
             kind: Kind::Module,
             owner: Kind::Module,
-            bindings: BTreeMap::from([("__import__", Value::Function(Loader::BuiltinImport))]),
+            bindings: BTreeMap::from([
+                ("__import__", Value::Builtin),
+                (
+                    Loader::ImportModule.attribute(),
+                    Value::Function(Loader::ImportModule),
+                ),
+                (
+                    Loader::BuiltinImport.attribute(),
+                    Value::Function(Loader::BuiltinImport),
+                ),
+            ]),
             cleared: Vec::new(),
             subject: Value::Unrelated,
         }],
@@ -173,6 +104,48 @@ impl<'t, 'a> Tracker<'t, 'a> {
         }
     }
 
+    fn bind_attribute(&mut self, loader: Loader, value: Value<'a>) {
+        let owner = self.frames.last().map_or(Kind::Module, |frame| frame.owner);
+        if owner == Kind::Module {
+            return self.bind(loader.attribute(), value);
+        }
+        for frame in &mut self.frames {
+            frame.bindings.insert(loader.attribute(), Value::Uncertain);
+        }
+    }
+
+    fn store(&mut self, target: Target<'a>, value: Value<'a>) {
+        match target {
+            Target::Name(name) => self.bind(name, value),
+            Target::Attribute(loader) => self.bind_attribute(loader, value),
+        }
+    }
+
+    fn attribute_target(&self, target: &[Token<'a>]) -> Option<(Loader, bool)> {
+        let [Token::Name(owner), Token::Dot, Token::Name(member)] = target else {
+            return None;
+        };
+        match self.resolve(owner).0? {
+            Value::Module(module) => Loader::of(module, member).map(|loader| (loader, true)),
+            Value::Uncertain => Loader::named(member).map(|loader| (loader, false)),
+            Value::Function(_) | Value::Builtin | Value::Unrelated => None,
+        }
+    }
+
+    fn write_attribute(&mut self, target: &[Token<'a>], value: Value<'a>) {
+        if let Some((loader, certain)) = self.attribute_target(target) {
+            self.bind_attribute(loader, if certain { value } else { Value::Uncertain });
+        }
+    }
+
+    fn state(&self, loader: Loader) -> Value<'a> {
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|frame| frame.bindings.get(loader.attribute()).copied())
+            .unwrap_or(Value::Function(loader))
+    }
+
     fn push(&mut self, indent: usize, kind: Kind) {
         let owner = match kind {
             Kind::Branch => self.frames.last().map_or(Kind::Module, |frame| frame.owner),
@@ -208,7 +181,16 @@ impl<'t, 'a> Tracker<'t, 'a> {
             .partition::<Vec<_>, _>(|call| call.scope == scope);
         self.deferred = pending;
         for call in settled {
-            let last = frame.bindings.get(call.callee.binding()).copied();
+            let last = call.callee.called(
+                frame.bindings.get(call.callee.binding()).copied(),
+                |loader| {
+                    frame
+                        .bindings
+                        .get(loader.attribute())
+                        .copied()
+                        .unwrap_or_else(|| self.state(loader))
+                },
+            );
             self.emit(call.callee, merge(call.value, last), call.call);
         }
     }
@@ -332,12 +314,16 @@ impl<'t, 'a> Tracker<'t, 'a> {
             [Token::Name("from"), rest @ ..] => self.from(rest),
             [Token::Name("del"), rest @ ..] => {
                 for target in rest.split(|token| *token == Token::Comma) {
-                    let mut tokens = target
+                    let target = target
                         .iter()
-                        .filter(|token| !matches!(token, Token::Open(_) | Token::Close));
-                    if let (Some(Token::Name(name)), None) = (tokens.next(), tokens.next()) {
+                        .filter(|token| !matches!(token, Token::Open(_) | Token::Close))
+                        .copied()
+                        .collect::<Vec<_>>();
+                    if let [Token::Name(name)] = target[..] {
                         let owner = self.frames.last().map_or(Kind::Module, |frame| frame.owner);
                         self.bind(name, deleted(owner, name));
+                    } else {
+                        self.write_attribute(&target, Value::Unrelated);
                     }
                 }
             }
@@ -360,6 +346,27 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 }
             }
             [Token::Name(name), Token::PlusEquals, ..] => self.bind(name, Value::Unrelated),
+            [
+                Token::Name(_),
+                Token::Dot,
+                Token::Name(_),
+                Token::Colon,
+                rest @ ..,
+            ] => {
+                if let Some(equals) = top_level_position(rest, Token::Equals) {
+                    let value = self.evaluate(&rest[equals + 1..]);
+                    self.write_attribute(&statement[..3], value);
+                }
+            }
+            [
+                Token::Name(_),
+                Token::Dot,
+                Token::Name(_),
+                Token::PlusEquals,
+                ..,
+            ] => {
+                self.write_attribute(&statement[..3], Value::Unrelated);
+            }
             statement => self.assign(statement),
         }
     }
@@ -375,8 +382,8 @@ impl<'t, 'a> Tracker<'t, 'a> {
         for target in segments {
             self.unpack(target, rest, &mut bindings);
         }
-        for (name, value) in bindings {
-            self.bind(name, value);
+        for (target, value) in bindings {
+            self.store(target, value);
         }
     }
 
@@ -384,11 +391,20 @@ impl<'t, 'a> Tracker<'t, 'a> {
         &self,
         target: &[Token<'a>],
         value: &[Token<'a>],
-        bindings: &mut Vec<(&'a str, Value<'a>)>,
+        bindings: &mut Vec<(Target<'a>, Value<'a>)>,
     ) {
         let target = unparenthesized(target);
         if let [Token::Name(name)] = target {
-            bindings.push((name, self.evaluate(value)));
+            bindings.push((Target::Name(name), self.evaluate(value)));
+            return;
+        }
+        if let Some((loader, certain)) = self.attribute_target(target) {
+            let value = if certain {
+                self.evaluate(value)
+            } else {
+                Value::Uncertain
+            };
+            bindings.push((Target::Attribute(loader), value));
             return;
         }
         if let (Some(targets), Some(values)) = (elements(target), elements(value))
@@ -408,15 +424,27 @@ impl<'t, 'a> Tracker<'t, 'a> {
         } else {
             Value::Unrelated
         };
-        bindings.extend(target_names(target).into_iter().map(|name| (name, value)));
+        bindings.extend(
+            target_names(target)
+                .into_iter()
+                .map(|name| (Target::Name(name), value)),
+        );
+        let attributes = (0..target.len().saturating_sub(2))
+            .filter(|&index| index == 0 || target[index - 1] != Token::Dot)
+            .filter_map(|index| self.attribute_target(&target[index..index + 3]));
+        bindings
+            .extend(attributes.map(|(loader, _)| (Target::Attribute(loader), Value::Uncertain)));
     }
 
     fn evaluate(&self, value: &[Token<'a>]) -> Value<'a> {
         match unparenthesized(value) {
-            [Token::Name(name)] => self.resolve(name).0.unwrap_or(Value::Unrelated),
+            [Token::Name(name)] => match self.resolve(name).0 {
+                Some(Value::Builtin) => self.state(Loader::BuiltinImport),
+                found => found.unwrap_or(Value::Unrelated),
+            },
             [Token::Name(owner), Token::Dot, Token::Name(member)] => match self.resolve(owner).0 {
                 Some(Value::Module(module)) => {
-                    Loader::of(module, member).map_or(Value::Unrelated, Value::Function)
+                    Loader::of(module, member).map_or(Value::Unrelated, |loader| self.state(loader))
                 }
                 Some(Value::Uncertain) if Loader::is_member(member) => Value::Uncertain,
                 _ => Value::Unrelated,
@@ -478,7 +506,8 @@ impl<'t, 'a> Tracker<'t, 'a> {
         if names.contains(&Token::Star) {
             for export in module.map_or(&[][..], Loader::wildcard_exports) {
                 let loader = module.and_then(|module| Loader::of(module, export));
-                self.bind(export, loader.map_or(Value::Unrelated, Value::Function));
+                let value = loader.map_or(Value::Unrelated, |loader| self.state(loader));
+                self.bind(export, value);
             }
             return;
         }
@@ -492,7 +521,8 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 _ => original,
             };
             let loader = module.and_then(|module| Loader::of(module, original));
-            self.bind(bound, loader.map_or(Value::Unrelated, Value::Function));
+            let value = loader.map_or(Value::Unrelated, |loader| self.state(loader));
+            self.bind(bound, value);
         }
     }
 
@@ -542,34 +572,29 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 continue;
             }
             let call = &tokens[index + 2..];
-            match self.resolve(callee.binding()) {
-                (value, Some(scope)) => self.deferred.push(DeferredCall {
+            let (value, scope) = self.resolve(callee.binding());
+            let value = callee.called(value, |loader| self.state(loader));
+            match scope {
+                Some(scope) => self.deferred.push(DeferredCall {
                     scope,
                     callee,
                     value,
                     call,
                 }),
-                (value, None) => self.emit(callee, value, call),
+                None => self.emit(callee, value, call),
             }
         }
     }
 
     fn emit(&mut self, callee: Callee<'a>, value: Option<Value<'a>>, call: &[Token<'_>]) {
-        let (loader, name) = match (callee, value) {
-            (Callee::Name(name), Some(Value::Function(loader))) => (loader, name),
-            (Callee::Attribute(_, member), Some(Value::Module(module))) => {
-                match Loader::of(module, member) {
-                    Some(loader) => (loader, member),
-                    None => return,
-                }
+        match value {
+            Some(Value::Function(loader)) => {
+                let requests = loader_requests(loader, callee.member(), call);
+                self.requests.extend(requests);
             }
-            (Callee::Name(_), Some(Value::Uncertain)) => return self.uncertain(callee),
-            (Callee::Attribute(_, member), Some(Value::Uncertain)) if Loader::is_member(member) => {
-                return self.uncertain(callee);
-            }
-            _ => return,
-        };
-        self.requests.extend(loader_requests(loader, name, call));
+            Some(Value::Uncertain) => self.uncertain(callee),
+            _ => {}
+        }
     }
 
     fn uncertain(&mut self, callee: Callee<'a>) {
@@ -582,7 +607,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
 
 fn deleted<'a>(owner: Kind, name: &str) -> Value<'a> {
     match (owner, name) {
-        (Kind::Module, "__import__") => Value::Function(Loader::BuiltinImport),
+        (Kind::Module, "__import__") => Value::Builtin,
         _ => Value::Unrelated,
     }
 }

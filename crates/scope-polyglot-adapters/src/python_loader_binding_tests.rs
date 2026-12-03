@@ -159,3 +159,58 @@ fn python_targets_bound_from_unrelated_sources_are_unrelated() {
         assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
     }
 }
+
+#[test]
+fn python_reassigned_loader_attributes_stop_loading() {
+    let entries = [
+        "import importlib\nimportlib.import_module = print\nimportlib.import_module('plugin')\n",
+        "import builtins\nbuiltins.__import__ = print\nbuiltins.__import__('plugin')\n__import__('plugin')\n",
+        "import importlib\nimportlib.import_module: object = print\nimportlib.import_module('plugin')\n",
+        "import importlib\nload = importlib.import_module = print\nimportlib.import_module('plugin')\n",
+        "import importlib\na, importlib.import_module = 1, print\nimportlib.import_module('plugin')\n",
+        "import importlib\ndel importlib.import_module\nimportlib.import_module('plugin')\n",
+        "import importlib as m\nm.import_module = print\nfrom importlib import import_module\nimport_module('plugin')\n",
+        "import builtins\nbuiltins.__import__ = print\nload = __import__\nload('plugin')\n",
+        "import importlib\nimportlib.import_module = print\ndef f():\n    importlib.import_module('plugin')\n",
+    ];
+    for entry in entries {
+        let result = analyze(entry);
+
+        assert!(loaded_files(&result).is_empty(), "{entry}");
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_loader_attributes_after_restoring_writes_still_load() {
+    assert_loads_plugin(&[
+        "import importlib\nkeep = importlib.import_module\nimportlib.import_module = print\nimportlib.import_module = keep\nimportlib.import_module('plugin')\n",
+        "import builtins\n__import__ = print\nbuiltins.__import__ = __import__\ndel __import__\nbuiltins.__import__('os')\nimport importlib\nimportlib.import_module('plugin')\n",
+    ]);
+}
+
+#[test]
+fn python_possibly_reassigned_loader_attributes_are_gaps() {
+    assert_rebound_gap(&[
+        (
+            "import importlib\nif cond:\n    importlib.import_module = print\nimportlib.import_module('plugin')\n",
+            "importlib.import_module",
+        ),
+        (
+            "import builtins\nif cond:\n    builtins.__import__ = print\n__import__('plugin')\n",
+            "__import__",
+        ),
+        (
+            "import importlib\ndef patch():\n    importlib.import_module = print\nimportlib.import_module('plugin')\n",
+            "importlib.import_module",
+        ),
+        (
+            "import importlib\ndef load():\n    importlib.import_module('plugin')\nimportlib.import_module = print\n",
+            "importlib.import_module",
+        ),
+        (
+            "import importlib\n(importlib.import_module, other) = pair()\nimportlib.import_module('plugin')\n",
+            "importlib.import_module",
+        ),
+    ]);
+}

@@ -1,7 +1,4 @@
-use crate::{
-    python_lexer::Token,
-    python_loaders::{Loader, dynamic_imports},
-};
+use crate::{python_lexer::Token, python_loader_values::Loader, python_loaders::dynamic_imports};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImportRequest {

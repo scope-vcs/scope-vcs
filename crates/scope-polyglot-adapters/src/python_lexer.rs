@@ -294,6 +294,10 @@ fn replacement_field(source: &str, start: usize, fields: &mut Vec<(usize, usize)
                 };
                 continue;
             }
+            b'#' => {
+                index = line_end(bytes, index);
+                continue;
+            }
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' => depth = depth.saturating_sub(1),
             b'}' if depth > 0 => depth -= 1,
