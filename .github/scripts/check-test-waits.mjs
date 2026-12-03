@@ -2,7 +2,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { repositorySources } from './repository-files.mjs'
 
-export const maxFixedWaitMs = 5_000
+export const maxFixedWaitMs = 1_000
 
 const scriptExtensions = new Set(['.cjs', '.js', '.jsx', '.mjs', '.ts', '.tsx'])
 const testTokens = new Set(['test', 'tests', 'spec'])
@@ -148,7 +148,7 @@ async function main() {
     waits.push(...findLongWaits(file, contents))
   }
   if (waits.length > 0) {
-    console.error(`Test wait guardrail failed. Tests may not wait ${maxFixedWaitMs} ms or more, or a computed number of seconds, on the real clock. Use a paused or injected clock, or wait for the event. See .agents/skills/scope-tests/SKILL.md.`)
+    console.error(`Test wait guardrail failed. Tests may not wait ${maxFixedWaitMs} ms or more, or a computed number of seconds, on the real clock. Use a paused or injected clock, or wait for the event.`)
     for (const { file, line, text } of waits) console.error(`  ${file}:${line}: ${text}`)
     process.exitCode = 1
   }

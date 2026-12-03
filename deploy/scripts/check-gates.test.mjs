@@ -201,7 +201,7 @@ const alwaysOnGateInputs = [
   /^deploy\/railway\/(maintenance\.Dockerfile|test-runtime-containers\.sh)$/,
   /^deploy\/railway\/(ssh-bin\/ssh|ssh_known_hosts)$/,
   /^bench\//, /^deploy\/postgres\//, /^dev\/analytics\//, /^dev\/legal\//, /^dev\/licensing\//,
-  /^dev\/checks\/(ops|policy)$/, /^dev\/(check|test_local_(process|stack|identity)\.py|install-test-postgres\.(sh|asc))$/,
+  /^dev\/checks\/(ops|policy)$/, /^dev\/(check|release|test_local_(process|stack|identity)\.py|install-test-postgres\.(sh|asc))$/,
   /^\.github\/(source-size-audit|railway-experiments)\.json$/,
   /^\.github\/workflows\/(audit-railway-experiments|daily-monitors|main-advisories|maintenance-runtime|preview-build|preview-environment(?:-cleanup|-signal)?)\.yml$/,
   /\.test\.mjs$/, /\.md$/,

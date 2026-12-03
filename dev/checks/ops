@@ -4,6 +4,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 bash -n deploy/scripts/deploy-preview-railway.sh deploy/scripts/deploy-production-railway.sh deploy/scripts/preview-comment.sh
 node --check deploy/scripts/deploy-railway-image.mjs
+node --check deploy/scripts/trigger-release.mjs
+bash -n dev/release
 bash -n deploy/railway/test-runtime-containers.sh
 bash -n deploy/scripts/railway-private-command.sh deploy/scripts/railway-private-maintenance.sh
 bash -n deploy/scripts/publish-maintenance-runtime.sh deploy/scripts/verify-maintenance-runtime.sh
@@ -50,4 +52,5 @@ node --test \
   deploy/scripts/deploy-maintenance-runtime.test.mjs \
   deploy/scripts/railway-predecessor-teardown.test.mjs \
   deploy/scripts/merge-prepared-release.test.mjs \
+  deploy/scripts/trigger-release.test.mjs \
   deploy/scripts/run-bounded-image-builds.test.mjs

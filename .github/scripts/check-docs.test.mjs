@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { isDocument } from './check-docs.mjs'
+import { isDocument, isOversizedAgentInstructions, maxAgentInstructionBytes } from './check-docs.mjs'
 
 test('reports documentation files anywhere in the repository', () => {
   for (const file of [
@@ -13,6 +13,7 @@ test('reports documentation files anywhere in the repository', () => {
     'crates/scope-git/NOTES.MD',
     'api/guide.rst',
     'web/src/features/requests/overview.mdx',
+    '.agents/skills/scope-tests/SKILL.md',
   ]) assert.equal(isDocument(file), true, file)
 })
 
@@ -23,7 +24,6 @@ test('leaves code, agent instructions, the homepage, legal text, and fixtures al
     'api/src/docs/render.rs',
     'AGENTS.md',
     'CLAUDE.md',
-    '.agents/skills/scope-tests/SKILL.md',
     'README.md',
     'README.html',
     'legal/privacy-policy.md',
@@ -36,4 +36,9 @@ test('leaves code, agent instructions, the homepage, legal text, and fixtures al
 test('agent instructions and the homepage are permitted only at the root', () => {
   assert.equal(isDocument('web/AGENTS.md'), true)
   assert.equal(isDocument('cli/README.md'), true)
+})
+
+test('root AGENTS.md stays within the byte budget', () => {
+  assert.equal(isOversizedAgentInstructions('a'.repeat(maxAgentInstructionBytes)), false)
+  assert.equal(isOversizedAgentInstructions('a'.repeat(maxAgentInstructionBytes + 1)), true)
 })

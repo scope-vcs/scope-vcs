@@ -834,10 +834,14 @@ async fn final_merge_fences_check_reads_and_rejects_expiry_while_publication_wai
         super::super::locks::wait_for_transaction_waiter(&store, merge_pid).await;
         assert!(!read.is_finished());
         if expires {
-            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(4)).await;
         }
         held.commit().await.unwrap();
         let result = merge.await.unwrap();
+        if expires {
+            tokio::time::resume();
+        }
         if expires {
             assert_eq!(
                 result.unwrap_err().kind,
@@ -924,10 +928,12 @@ async fn a_batched_merge_whose_checks_expire_before_the_batch_commits_does_not_l
             .await
     });
     super::super::locks::wait_for_transaction_waiter(&store, holder_pid).await;
-    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(4)).await;
     held.commit().await.unwrap();
 
     let outcome = batch.await.unwrap().unwrap();
+    tokio::time::resume();
     assert!(outcome.landed.is_empty());
     assert_eq!(
         outcome.rejected.unwrap().kind,

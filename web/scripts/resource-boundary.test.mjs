@@ -9,7 +9,15 @@ test('blocks direct, aliased, and locally wrapped server reads in effects', () =
     `import {useEffect as effect} from 'react'; import {loadThings as read} from '@/routes/-things'; function View(){ effect(() => { read().then(setData) }, []) }`,
     `import {useEffect,useCallback} from 'react'; import {loadThings} from '@/api/things'; function View(){ const run = useCallback(() => loadThings(), []); useEffect(() => { void run() }, [run]) }`,
     `import {useEffect} from 'react'; import * as api from '@/api/things'; function View(){ useEffect(() => { api.loadThings() }, []) }`,
-  ]) assert.equal(check(source).length, 1)
+  ]) assert.equal(check(source).filter((message) => message.includes('component effect owns a server read')).length, 1)
+})
+test('blocks direct fetch calls anywhere in component files', () => {
+  for (const source of [
+    `function View(){ return <button onClick={() => void fetch('/api/data')} /> }`,
+    `function View(){ return <button onClick={() => void window.fetch('/api/data')} /> }`,
+    `function View(){ return <button onClick={() => void globalThis.fetch('/api/data')} /> }`,
+  ]) assert.match(check(source)[0], /component calls fetch directly/)
+  assert.deepEqual(resourceBoundaryViolations('src/api/http.ts', `export const get = () => fetch('/api/data')`), [])
 })
 test('allows resource declarations and deliberate event handlers', () => {
   assert.deepEqual(check(`import {useEffect} from 'react'; import {loadThings} from '@/routes/-things'; function View(){ const resource = useCachedResource({load: loadThings}); useEffect(() => subscribe(resource.retry), []); return <button onClick={() => loadThings()}/> }`), [])
@@ -18,11 +26,20 @@ test('handles local recursive helpers without hanging', () => {
   assert.deepEqual(check(`import {useEffect} from 'react'; function View(){ const tick=()=>tick(); useEffect(tick, []) }`), [])
 })
 
-test('repository features create resources only through the owner that requires invalidation topics', () => {
+test('features, routes, and components create resources only through explicit cache factory owners', () => {
   const source = `import { createCachedResource } from '../../lib/cached-resource'`
-  assert.equal(resourceBoundaryViolations('src/features/runs/example-resource.ts', source).length, 1)
-  assert.deepEqual(resourceBoundaryViolations('src/features/repo-detail/repo-resource.ts', source), [])
-  assert.deepEqual(resourceBoundaryViolations('src/features/account/example-resource.ts', source), [])
+  for (const blocked of [
+    'src/features/runs/example-resource.ts',
+    'src/features/review/example-resource.ts',
+    'src/features/new-feature/example-resource.ts',
+    'src/routes/example.tsx',
+    'src/components/example.tsx',
+  ]) assert.equal(resourceBoundaryViolations(blocked, source).length, 1, blocked)
+  for (const owner of [
+    'src/features/repo-detail/repo-resource.ts',
+    'src/features/account/account-session-resource.ts',
+    'src/features/account/cli-sessions-resource.ts',
+  ]) assert.deepEqual(resourceBoundaryViolations(owner, source), [], owner)
 })
 test('a Windows path is checked like its POSIX form', () => {
   const source = `import { createCachedResource } from '../../lib/cached-resource'`

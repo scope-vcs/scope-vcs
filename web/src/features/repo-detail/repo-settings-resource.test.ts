@@ -37,13 +37,24 @@ test('a retained snapshot refreshes once when its earliest pending invite expire
   await repoSettingsResource.load('expiry-scope', '', async () => ({ collaboration, github: null }))
 
   assert.equal(refreshWhenNextInviteExpires('expiry-scope', { members: [], invites: [] }), undefined)
-  refreshWhenNextInviteExpires('expiry-scope', collaboration)
+  const cancel = refreshWhenNextInviteExpires('expiry-scope', collaboration)
+  cancel?.()
+  t.mock.timers.tick(60_000)
+  assert.equal(repoSettingsResource.getSnapshot('expiry-scope').stale, false)
+
+  refreshWhenNextInviteExpires('expiry-scope', {
+    members: [],
+    invites: [invite('later', 'Pending', 1_900), invite('soon', 'Pending', 1_120)],
+  })
   t.mock.timers.tick(59_999)
   assert.equal(repoSettingsResource.getSnapshot('expiry-scope').stale, false)
   t.mock.timers.tick(1)
   assert.equal(repoSettingsResource.getSnapshot('expiry-scope').stale, true)
 
-  assert.equal(refreshWhenNextInviteExpires('expiry-scope', collaboration), undefined)
+  assert.equal(refreshWhenNextInviteExpires('expiry-scope', {
+    members: [],
+    invites: [invite('later', 'Pending', 1_900), invite('soon', 'Pending', 1_120)],
+  }), undefined)
 })
 
 test('a GitHub connection change keeps the rest of the settings and refreshes every viewer of that repository', async () => {

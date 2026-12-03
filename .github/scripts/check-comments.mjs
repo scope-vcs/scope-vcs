@@ -81,7 +81,7 @@ async function main() {
     comments.push(...findComments(file, contents))
   }
   if (comments.length > 0) {
-    console.error('Comment guardrail failed. AGENTS.md: express intent in code, not comments.')
+    console.error('Comment guardrail failed. Express intent through names, types, structure, and tests, not comments.')
     for (const { file, line, text } of comments) console.error(`  ${file}:${line}: ${text}`)
     process.exitCode = 1
   }

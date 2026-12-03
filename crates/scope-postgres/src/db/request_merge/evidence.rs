@@ -82,7 +82,7 @@ pub(super) async fn locked_merge_checks(
     expected: &ExpectedRequestMergeEvidence,
     now_unix: u64,
 ) -> Result<LockedMergeChecks, PostgresError> {
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let revision = latest_revision_for_request(tx, &request.id)
         .await?
         .ok_or_else(|| PostgresError::conflict("request has no current revision"))?;
