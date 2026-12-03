@@ -1,10 +1,16 @@
-use crate::posix;
+use crate::{
+    posix,
+    wakeup::{Wakeup, Worker},
+};
 use std::{
     collections::BTreeSet,
     fs,
     io::ErrorKind,
-    process::{Child, Command},
-    sync::atomic::{AtomicI32, Ordering},
+    process::{Child, Command, ExitStatus},
+    sync::{
+        Arc,
+        atomic::{AtomicI32, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -157,20 +163,39 @@ pub fn kill_process_group(process_id: u32) {
     }
 }
 
-pub(crate) fn terminate_and_reap(child: &mut Child) {
-    kill_process_group(child.id());
-    child.kill().ok();
-    child.wait().ok();
-}
-
 pub(crate) struct ChildGuard {
     child: Child,
+    exit_watcher: Option<Worker<()>>,
     armed: bool,
 }
 
 impl ChildGuard {
     pub(crate) fn new(child: Child) -> Self {
-        Self { child, armed: true }
+        Self {
+            child,
+            exit_watcher: None,
+            armed: true,
+        }
+    }
+
+    pub(crate) fn notify_exit(&mut self, wakeup: &Arc<Wakeup>) {
+        let process_id = self.child.id() as libc::pid_t;
+        self.exit_watcher = Some(wakeup.spawn(move || {
+            posix::wait_for_exit_without_reaping(process_id).ok();
+        }));
+    }
+
+    pub(crate) fn has_exited(&self) -> bool {
+        self.exit_watcher.as_ref().is_some_and(Worker::is_finished)
+    }
+
+    pub(crate) fn reap(&mut self) -> std::io::Result<ExitStatus> {
+        if let Some(watcher) = self.exit_watcher.take() {
+            watcher.join().ok();
+        }
+        let status = self.child.wait()?;
+        self.disarm();
+        Ok(status)
     }
 
     pub(crate) fn disarm(&mut self) {
@@ -178,7 +203,12 @@ impl ChildGuard {
     }
 
     pub(crate) fn terminate_and_reap(&mut self) {
-        terminate_and_reap(&mut self.child);
+        kill_process_group(self.child.id());
+        self.child.kill().ok();
+        if let Some(watcher) = self.exit_watcher.take() {
+            watcher.join().ok();
+        }
+        self.child.wait().ok();
         self.disarm();
     }
 }

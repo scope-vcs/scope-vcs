@@ -275,3 +275,51 @@ fn head_content_needs_every_object_of_the_head_tree() {
     .unwrap();
     assert!(!head_content_readable(source.path(), &revision.new_head_oid).unwrap());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn separate_revision_inspections_reuse_a_pooled_blob_reader_on_the_shelf() {
+    let (source, revision) = fixture();
+    let blob_oid = source.oid(&format!("{}:file.txt", revision.new_head_oid));
+    let state = AppState::test_state();
+    let (incarnation, generation) = seed_repository(&state, Vec::new());
+    let repos = request_object_repos(&state, &incarnation, &generation, "owner").unwrap();
+    run_git(
+        Some(&repos.shared),
+        &[
+            "fetch",
+            source.to_str().unwrap(),
+            &revision.old_head_oid,
+            &revision.new_head_oid,
+        ],
+        "seed shared shelf for pooled blob reuse",
+    )
+    .unwrap();
+    let request = request_fixture();
+    let mut observed_pids = Vec::new();
+    for _ in 0..2 {
+        let inspection_state = state.clone();
+        let oid = blob_oid.clone();
+        let content = with_request_revision_shelf_repo(
+            &state,
+            &incarnation,
+            &request,
+            &revision,
+            move |_job, shelf, _rev| {
+                crate::use_cases::request_diff_file::request_blob_content(
+                    &inspection_state,
+                    shelf,
+                    &oid,
+                )
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            content,
+            crate::use_cases::request_diff_file::RequestBlobContent::Text("changed\n".to_string())
+        );
+        observed_pids.push(state.repository_engine.blob_readers().idle_pids());
+    }
+    assert_eq!(observed_pids[0].len(), 1);
+    assert_eq!(observed_pids[0], observed_pids[1]);
+}

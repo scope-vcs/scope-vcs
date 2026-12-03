@@ -20,6 +20,28 @@ pub(crate) fn try_wait_child(process_id: libc::pid_t) -> io::Result<Option<(libc
     Ok((reaped != 0).then_some((reaped, status)))
 }
 
+pub(crate) fn wait_for_exit_without_reaping(process_id: libc::pid_t) -> io::Result<()> {
+    let process_id = libc::id_t::try_from(process_id).map_err(io::Error::other)?;
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                process_id,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if waited == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
 pub(crate) fn install_signal_handler(
     signal: libc::c_int,
     handler: extern "C" fn(libc::c_int),

@@ -1,7 +1,7 @@
 use super::{DiscussionAnchorInput, MutationContext};
 use crate::{
     error::ApiError,
-    git::request_refs::with_request_revision_store_repo,
+    git::request_refs::with_request_revision_shelf_repo,
     state::AppState,
     use_cases::{
         request_diff_file::{
@@ -83,12 +83,12 @@ pub(super) async fn ensure_target(
     let inspection_state = state.clone();
     let access = repo_context.access.clone();
     let checked = anchor.clone();
-    with_request_revision_store_repo(
+    with_request_revision_shelf_repo(
         state,
         &repo_context.incarnation(),
         request,
         revision,
-        move |raw_repo, revision| {
+        move |raw_repo, shelf, revision| {
             let path = match (checked.path.as_ref(), checked.commit_oid.as_deref()) {
                 (Some(path), _) => path,
                 (None, None) => return Ok(()),
@@ -127,7 +127,7 @@ pub(super) async fn ensure_target(
             })?;
             if let Some(lines) = checked.lines {
                 let content = request_diff_side_oid(&file, lines.side)
-                    .map(|oid| request_blob_content(raw_repo, oid))
+                    .map(|oid| request_blob_content(&inspection_state, shelf, oid))
                     .transpose()?;
                 lines.ensure_target(match &content {
                     None => RequestLineTarget::Missing,

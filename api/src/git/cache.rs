@@ -3,6 +3,7 @@ use crate::git::command::run_git_output;
 use crate::{
     error::ApiError,
     git::{
+        batch_reader::GitBlobReaders,
         command::{git_ref_listing, run_git},
         storage::{remove_dir_if_exists, repository_storage_key},
     },
@@ -34,6 +35,7 @@ const LAST_USED_FILE: &str = "scope-cache-last-used";
 pub(crate) struct RepositoryGitCache {
     root: PathBuf,
     max_bytes: usize,
+    blob_readers: Arc<GitBlobReaders>,
 }
 
 pub(crate) struct GitRepoHandle {
@@ -67,13 +69,21 @@ impl RepositoryGitCache {
             ));
         }
         ensure_private_dir(&root)?;
-        let registry = Arc::new(Self { root, max_bytes });
+        let registry = Arc::new(Self {
+            root,
+            max_bytes,
+            blob_readers: GitBlobReaders::new(),
+        });
         registry.prune()?;
         Ok(registry)
     }
 
     pub(crate) fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(crate) fn blob_readers(&self) -> &GitBlobReaders {
+        &self.blob_readers
     }
 
     pub(crate) fn path_for(&self, incarnation: &RepositoryIncarnation) -> PathBuf {
@@ -98,7 +108,7 @@ impl RepositoryGitCache {
 
     pub(crate) fn evict_derived(&self, path: &Path) -> Result<bool, ApiError> {
         self.derived(path)?;
-        evict_unleased(path, remove_dir_if_exists)
+        self.evict_unleased(path, remove_dir_if_exists)
     }
 
     fn derived(&self, path: &Path) -> Result<(), ApiError> {
@@ -117,7 +127,7 @@ impl RepositoryGitCache {
 
     pub(crate) fn remove(&self, incarnation: &RepositoryIncarnation) -> Result<bool, ApiError> {
         let path = self.path_for(incarnation);
-        evict_unleased(&path, remove_dir_if_exists)
+        self.evict_unleased(&path, remove_dir_if_exists)
     }
 
     pub(crate) fn usage_bytes(&self) -> Result<u64, ApiError> {
@@ -133,7 +143,7 @@ impl RepositoryGitCache {
 
     pub(crate) fn prune_to(&self, max_bytes: u64) -> Result<(), ApiError> {
         let now = SystemTime::now();
-        prune_stale_materializations(&self.root, now, STALE_MATERIALIZATION_MAX_IDLE)?;
+        self.prune_stale_materializations(now, STALE_MATERIALIZATION_MAX_IDLE)?;
         let mut caches = repository_cache_directories(&self.root)?;
         caches.sort_by_key(|entry| entry.last_used);
 
@@ -144,7 +154,9 @@ impl RepositoryGitCache {
         let mut evicted_bytes = 0_u64;
         let mut evicted_repositories = 0_u64;
         for entry in caches {
-            if retained_bytes > max_bytes && evict_unleased(&entry.path, remove_dir_if_exists)? {
+            if retained_bytes > max_bytes
+                && self.evict_unleased(&entry.path, remove_dir_if_exists)?
+            {
                 retained_bytes = retained_bytes.saturating_sub(entry.size_bytes);
                 evicted_bytes += entry.size_bytes;
                 evicted_repositories += 1;
@@ -162,33 +174,74 @@ impl RepositoryGitCache {
         }
         Ok(())
     }
-}
 
-fn evict_unleased(
-    path: &Path,
-    remove: impl FnOnce(&Path) -> Result<(), ApiError>,
-) -> Result<bool, ApiError> {
-    static EVICTION: AtomicU64 = AtomicU64::new(1);
-    let retired = {
-        let users = cache_users()
-            .lock()
-            .map_err(|_| ApiError::internal_message("repository Git cache registry is poisoned"))?;
-        if users.get(path).copied().unwrap_or_default() > 0 {
-            return Ok(false);
+    fn evict_unleased(
+        &self,
+        path: &Path,
+        remove: impl FnOnce(&Path) -> Result<(), ApiError>,
+    ) -> Result<bool, ApiError> {
+        static EVICTION: AtomicU64 = AtomicU64::new(1);
+        let (canonical, retired) = {
+            let users = cache_users().lock().map_err(|_| {
+                ApiError::internal_message("repository Git cache registry is poisoned")
+            })?;
+            if users.get(path).copied().unwrap_or_default() > 0 {
+                return Ok(false);
+            }
+            let canonical = match path.canonicalize() {
+                Ok(canonical) => canonical,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+                Err(error) => return Err(ApiError::internal(error)),
+            };
+            let retired = path.with_extension(format!(
+                "evicting.{}.{}.tmp",
+                std::process::id(),
+                EVICTION.fetch_add(1, Ordering::Relaxed),
+            ));
+            match fs::rename(path, &retired) {
+                Ok(()) => (canonical, retired),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+                Err(error) => return Err(ApiError::internal(error)),
+            }
+        };
+        self.blob_readers.evict_repository(&canonical);
+        remove(&retired)?;
+        Ok(true)
+    }
+
+    fn prune_stale_materializations(
+        &self,
+        now: SystemTime,
+        max_idle: Duration,
+    ) -> Result<(), ApiError> {
+        for entry in fs::read_dir(&self.root).map_err(ApiError::internal)? {
+            let entry = entry.map_err(ApiError::internal)?;
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !path.is_dir() {
+                continue;
+            }
+            if name.starts_with("fetch-") {
+                self.evict_unleased(&path, remove_dir_if_exists)?;
+                continue;
+            }
+            if !name.ends_with(".tmp") {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            if now
+                .duration_since(modified)
+                .is_ok_and(|idle| idle >= max_idle)
+            {
+                remove_dir_if_exists(&path)?;
+            }
         }
-        let retired = path.with_extension(format!(
-            "evicting.{}.{}.tmp",
-            std::process::id(),
-            EVICTION.fetch_add(1, Ordering::Relaxed),
-        ));
-        match fs::rename(path, &retired) {
-            Ok(()) => retired,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-            Err(error) => return Err(ApiError::internal(error)),
-        }
-    };
-    remove(&retired)?;
-    Ok(true)
+        Ok(())
+    }
 }
 
 pub(crate) fn sanitize_repository_git_cache_repo(
@@ -222,40 +275,6 @@ pub(crate) fn sanitize_repository_git_cache_repo(
         return Err(ApiError::internal_message(
             "repository Git cache is missing the committed main ref",
         ));
-    }
-    Ok(())
-}
-
-fn prune_stale_materializations(
-    root: &Path,
-    now: SystemTime,
-    max_idle: Duration,
-) -> Result<(), ApiError> {
-    for entry in fs::read_dir(root).map_err(ApiError::internal)? {
-        let entry = entry.map_err(ApiError::internal)?;
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !path.is_dir() {
-            continue;
-        }
-        if name.starts_with("fetch-") {
-            evict_unleased(&path, remove_dir_if_exists)?;
-            continue;
-        }
-        if !name.ends_with(".tmp") {
-            continue;
-        }
-        let modified = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        if now
-            .duration_since(modified)
-            .is_ok_and(|idle| idle >= max_idle)
-        {
-            remove_dir_if_exists(&path)?;
-        }
     }
     Ok(())
 }

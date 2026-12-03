@@ -1,4 +1,4 @@
-use crate::{error::ApiError, git::command::run_git_output_bounded, state::AppState};
+use crate::{error::ApiError, git::batch_reader::BlobRead, state::AppState};
 use scope_domain::{
     content::SourceBlob, content_ref::ContentRef, repository::RepositoryIncarnation,
     repository::git::GitHead,
@@ -61,42 +61,38 @@ pub(crate) fn source_content_bytes_from_repo(
         ApiError::internal_message("Git blob content requires a materialized source repository")
     })?;
     let started_at = Instant::now();
-    let max_stdout_bytes = usize::try_from(blob.size_bytes)
-        .unwrap_or(usize::MAX)
-        .saturating_add(1);
-    let output = run_git_output_bounded(
-        Some(repo),
-        &["cat-file", "blob", &blob.git_oid],
-        "reading Git blob content",
-        max_stdout_bytes,
-    );
-    let actual_size_bytes = output.as_ref().map_or(0, |output| output.stdout.len());
-    let success = output
-        .as_ref()
-        .is_ok_and(|output| output.status.success() && actual_size_bytes as u64 == blob.size_bytes);
+    let read =
+        state
+            .repository_engine
+            .blob_readers()
+            .read_blob(repo, &blob.git_oid, blob.size_bytes);
+    let actual_size_bytes = match &read {
+        Ok(BlobRead::Content(bytes)) => bytes.len() as u64,
+        Ok(BlobRead::TooLarge { size_bytes }) => *size_bytes,
+        Err(_) => 0,
+    };
     tracing::info!(
         operation = "cat_file",
         duration_ms = started_at.elapsed().as_millis(),
         git_oid = blob.git_oid,
         expected_size_bytes = blob.size_bytes,
         actual_size_bytes,
-        success,
+        success = actual_size_bytes == blob.size_bytes && matches!(read, Ok(BlobRead::Content(_))),
         "Git content read completed"
     );
-    let output = output?;
-    if !output.status.success() {
-        return Err(ApiError::infrastructure_unavailable(format!(
-            "reading Git blob content: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+    match read? {
+        BlobRead::TooLarge { .. } => Err(ApiError::payload_too_large(format!(
+            "reading Git blob content exceeded {} bytes",
+            blob.size_bytes
+        ))),
+        BlobRead::Content(bytes) if bytes.len() as u64 != blob.size_bytes => {
+            Err(ApiError::internal_message(format!(
+                "Git blob {} size did not match persisted metadata",
+                blob.git_oid
+            )))
+        }
+        BlobRead::Content(bytes) => Ok(bytes),
     }
-    if output.stdout.len() as u64 != blob.size_bytes {
-        return Err(ApiError::internal_message(format!(
-            "Git blob {} size did not match persisted metadata",
-            blob.git_oid
-        )));
-    }
-    Ok(output.stdout)
 }
 
 #[cfg(test)]

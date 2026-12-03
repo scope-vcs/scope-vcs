@@ -30,6 +30,20 @@ pub(crate) async fn with_request_revision_store_repo<T: Send + 'static>(
     revision: &RequestRevision,
     action: impl FnOnce(&Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
+    with_request_revision_shelf_repo(state, incarnation, request, revision, move |job, _, rev| {
+        action(job, rev)
+    })
+    .await
+}
+
+#[tracing::instrument(skip_all)]
+pub(crate) async fn with_request_revision_shelf_repo<T: Send + 'static>(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    request: &Request,
+    revision: &RequestRevision,
+    action: impl FnOnce(&Path, &Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
     let heads = revision.comparison_oids();
     with_request_store_repo(state, incarnation, request, revision, heads, action).await
 }
@@ -43,7 +57,15 @@ pub(crate) async fn with_request_head_store_repo<T: Send + 'static>(
     action: impl FnOnce(&Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     let heads = vec![revision.new_head_oid.clone()];
-    with_request_store_repo(state, incarnation, request, revision, heads, action).await
+    with_request_store_repo(
+        state,
+        incarnation,
+        request,
+        revision,
+        heads,
+        move |job, _, rev| action(job, rev),
+    )
+    .await
 }
 
 pub(crate) fn head_content_readable(repo: &Path, head_oid: &str) -> Result<bool, ApiError> {
@@ -75,7 +97,7 @@ async fn with_request_store_repo<T: Send + 'static>(
     request: &Request,
     revision: &RequestRevision,
     heads: Vec<String>,
-    action: impl FnOnce(&Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
+    action: impl FnOnce(&Path, &Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     if revision.request_id != request.id || request.repo_id != incarnation.repository_id() {
         return Err(ApiError::not_found("request revision not found"));
@@ -266,7 +288,7 @@ async fn inspect_revision<T: Send + 'static>(
     request: &Request,
     revision: &RequestRevision,
     leases: Vec<GitRepoHandle>,
-    action: impl FnOnce(&Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
+    action: impl FnOnce(&Path, &Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     let permit = state.runtime_budgets.admit_git_read().await?;
     let root = state.data_dir.join("git-jobs");
@@ -296,7 +318,7 @@ async fn inspect_revision<T: Send + 'static>(
             &["update-ref", &request_ref, &revision.new_head_oid],
             "setting revision job head",
         )?;
-        action(job.path(), &revision)
+        action(job.path(), &shelf, &revision)
     })
     .await
 }

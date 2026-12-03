@@ -1,6 +1,6 @@
 use crate::{
     error::ApiError,
-    git::command::run_git_output,
+    git::batch_reader::BlobRead,
     state::AppState,
     use_cases::{
         request_inspection_policy,
@@ -159,41 +159,23 @@ pub(crate) fn request_diff_side_oid(file: &RequestChange, side: RequestDiffSide)
 }
 
 pub(crate) fn request_blob_content(
+    state: &AppState,
     raw_repo: &FsPath,
     oid: &str,
 ) -> Result<RequestBlobContent, ApiError> {
-    let size_output = run_git_output(
-        Some(raw_repo),
-        &["cat-file", "-s", oid],
-        "reading request file size",
-    )?;
-    if !size_output.status.success() {
-        return Err(ApiError::infrastructure_unavailable(format!(
-            "reading request file size: {}",
-            String::from_utf8_lossy(&size_output.stderr).trim()
-        )));
-    }
-    let size_bytes = std::str::from_utf8(&size_output.stdout)
-        .map_err(ApiError::bad_request)?
-        .trim()
-        .parse::<u64>()
-        .map_err(ApiError::bad_request)?;
-    if size_bytes > MAX_RENDERED_TEXT_BYTES as u64 {
-        return Ok(RequestBlobContent::Binary { size_bytes });
-    }
-    let output = run_git_output(
-        Some(raw_repo),
-        &["cat-file", "blob", oid],
-        "reading request file",
-    )?;
-    if !output.status.success() {
-        return Err(ApiError::infrastructure_unavailable(format!(
-            "reading request file: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let size_bytes = output.stdout.len() as u64;
-    Ok(String::from_utf8(output.stdout)
-        .map(RequestBlobContent::Text)
-        .unwrap_or(RequestBlobContent::Binary { size_bytes }))
+    Ok(
+        match state.repository_engine.blob_readers().read_blob(
+            raw_repo,
+            oid,
+            MAX_RENDERED_TEXT_BYTES as u64,
+        )? {
+            BlobRead::TooLarge { size_bytes } => RequestBlobContent::Binary { size_bytes },
+            BlobRead::Content(bytes) => {
+                let size_bytes = bytes.len() as u64;
+                String::from_utf8(bytes)
+                    .map(RequestBlobContent::Text)
+                    .unwrap_or(RequestBlobContent::Binary { size_bytes })
+            }
+        },
+    )
 }

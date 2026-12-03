@@ -3,6 +3,7 @@ mod lifecycle;
 mod posix;
 mod runner;
 mod stdio;
+mod wakeup;
 
 pub use lifecycle::{configure_process_group, install_pid1_reaper_if_needed, kill_process_group};
 pub use runner::{

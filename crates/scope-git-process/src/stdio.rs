@@ -1,8 +1,7 @@
-use crate::ProcessError;
+use crate::{ProcessError, wakeup::Worker};
 use std::{
     io::Read,
-    sync::{Arc, Mutex, PoisonError, mpsc},
-    thread,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -35,10 +34,21 @@ impl StdoutActivity {
     }
 
     pub(crate) fn idle(&self) -> Duration {
-        self.awaiting_output_since
+        self.awaiting_output_since()
+            .map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
+    pub(crate) fn deadline(&self, timeout: Duration, idle: Option<Duration>) -> Instant {
+        let timeout_at = self.started_at + timeout;
+        idle.zip(self.awaiting_output_since())
+            .map_or(timeout_at, |(idle, since)| timeout_at.min(since + idle))
+    }
+
+    fn awaiting_output_since(&self) -> Option<Instant> {
+        *self
+            .awaiting_output_since
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .map_or(Duration::ZERO, |since| since.elapsed())
     }
 
     fn record(&self, awaiting_output_since: Option<Instant>) {
@@ -65,11 +75,11 @@ impl<R: Read> Read for StdoutActivityReader<R> {
 pub(crate) fn read_stdout(
     mut stdout: impl Read,
     max_bytes: Option<usize>,
-    limit_sender: mpsc::Sender<usize>,
+    on_limit: impl FnOnce(),
 ) -> std::io::Result<Vec<u8>> {
     let mut retained = Vec::new();
     let mut buffer = [0_u8; 8 * 1024];
-    let mut limit_reported = false;
+    let mut on_limit = Some(on_limit);
     loop {
         let read = stdout.read(&mut buffer)?;
         if read == 0 {
@@ -82,9 +92,10 @@ pub(crate) fn read_stdout(
                 if remaining > 0 {
                     retained.extend_from_slice(&buffer[..read.min(remaining)]);
                 }
-                if retained.len() > max_bytes && !limit_reported {
-                    limit_sender.send(max_bytes).ok();
-                    limit_reported = true;
+                if retained.len() > max_bytes
+                    && let Some(on_limit) = on_limit.take()
+                {
+                    on_limit();
                 }
             }
             None => retained.extend_from_slice(&buffer[..read]),
@@ -112,7 +123,7 @@ pub(crate) fn read_stderr_diagnostic(
 }
 
 pub(crate) fn join_reader(
-    handle: thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    handle: Worker<std::io::Result<Vec<u8>>>,
     action: &str,
 ) -> Result<Vec<u8>, ProcessError> {
     handle
@@ -127,7 +138,7 @@ pub(crate) fn join_reader(
 }
 
 pub(crate) fn join_writer(
-    handle: Option<thread::JoinHandle<std::io::Result<()>>>,
+    handle: Option<Worker<std::io::Result<()>>>,
     action: &str,
 ) -> Result<(), ProcessError> {
     let Some(handle) = handle else {
