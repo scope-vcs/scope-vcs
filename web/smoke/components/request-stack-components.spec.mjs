@@ -120,7 +120,11 @@ test('same-view stack comparisons render child layers at the parent pin without 
   assert.equal(await dependency.getByRole('link', { name: 'Parent foundation' }).count(), 0)
   assert.equal(await dependency.locator('p.font-mono').textContent(), 'Pinned at aaaaaaaaaaaa')
   if (process.env.SCOPE_COMPONENT_SCREENSHOT) await page.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.unavailable-parent.mobile.png`, fullPage: true })
-  await page.evaluate(() => { window.setOpaque(false); window.setAncestorCount(14) })
+  await page.evaluate(() => { window.setOpaque(false); window.setAncestorCount(14); window.setStackStatus('needs_main_update') })
+  await page.setViewportSize({ width: 320, height: 700 })
+  await dependency.getByText('Update from main required', { exact: true }).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await page.setViewportSize({ width: 390, height: 844 })
   await dependency.getByRole('button', { name: 'Stack 15 of 16', exact: true }).click()
   await dependency.getByRole('button', { name: 'Stack 15 of 16', exact: true }).click()
   const deepScroll = await dependency.getByRole('list', { name: 'Stack' }).evaluate((list) => {

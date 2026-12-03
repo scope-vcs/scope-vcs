@@ -47,7 +47,7 @@ export function RequestStackContext({ detail, params, childrenLoading = false, c
   return (
     <section aria-label="Request dependency" className="min-w-0 border-b border-border text-xs">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 px-(--app-inset) py-2">
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
           <button aria-controls={panelId} aria-expanded={open} className="request-check-toggle text-[13px] leading-5" onClick={() => setOpen(!open)} type="button">
             <span aria-hidden="true" className="flex items-center gap-[3px]">
               {Array.from({ length: Math.min(depth - 1, MAX_ANCESTOR_PIPS) }, (_, index) => (
