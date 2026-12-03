@@ -403,3 +403,126 @@ fn go_work_remote_replacements_discard_the_requirements_of_overridden_local_repl
         )])
     );
 }
+
+fn exact_and_fallback_replacements_of_dep(
+    go_work: Option<&str>,
+    go_mod: &str,
+) -> BTreeSet<AdapterEdge> {
+    let entry = "main.go";
+    let mut files = vec![
+        ("go.mod", go_mod),
+        (entry, "package main\n\nimport \"example.com/other\"\n"),
+        (
+            "new/go.mod",
+            "module example.com/dep\n\nrequire example.com/other v1.0.0\n",
+        ),
+        ("new/dep.go", "package dep\n"),
+        (
+            "old/go.mod",
+            "module example.com/dep\n\nrequire example.com/other v1.1.0\n",
+        ),
+        ("old/dep.go", "package dep\n"),
+        ("v1/go.mod", "module example.com/other\n"),
+        ("v1/other.go", "package other\n"),
+        ("v2/go.mod", "module example.com/other\n"),
+        ("v2/other.go", "package other\n"),
+    ];
+    files.extend(go_work.map(|go_work| ("go.work", go_work)));
+    let (files, tracked) = snapshot(&files);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+    go_imports_of(&result)
+}
+
+#[test]
+fn go_exact_version_replacements_take_precedence_over_fallbacks_in_go_mod() {
+    let edges = exact_and_fallback_replacements_of_dep(
+        None,
+        "module example.com/app\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/other v1.0.0\n)\n\nreplace example.com/dep => ./old\n\nreplace example.com/dep v1.0.0 => ./new\n\nreplace example.com/other v1.0.0 => ./v1\n\nreplace example.com/other v1.1.0 => ./v2\n",
+    );
+
+    assert_eq!(edges, BTreeSet::from([import("main.go", package("go:v1"))]));
+}
+
+#[test]
+fn go_exact_version_replacements_take_precedence_over_fallbacks_in_go_work() {
+    let edges = exact_and_fallback_replacements_of_dep(
+        Some(
+            "use .\n\nreplace example.com/dep => ./old\n\nreplace example.com/dep v1.0.0 => ./new\n\nreplace example.com/other v1.0.0 => ./v1\n\nreplace example.com/other v1.1.0 => ./v2\n",
+        ),
+        "module example.com/app\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/other v1.0.0\n)\n",
+    );
+
+    assert_eq!(edges, BTreeSet::from([import("main.go", package("go:v1"))]));
+}
+
+#[test]
+fn go_work_replacements_of_other_versions_leave_module_fallbacks_in_effect() {
+    let entry = "app/main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.work",
+            "use ./app\n\nreplace example.com/dep v1.0.0 => ./work_v1\n",
+        ),
+        (
+            "app/go.mod",
+            "module example.com/app\n\nrequire (\n\texample.com/dep v1.1.0\n\texample.com/other v1.0.0\n)\n\nreplace example.com/dep => ../mod_fallback\n\nreplace example.com/other v1.0.0 => ../v1\n\nreplace example.com/other v1.1.0 => ../v2\n",
+        ),
+        (
+            entry,
+            "package main\n\nimport (\n\t\"example.com/dep\"\n\t\"example.com/other\"\n)\n",
+        ),
+        (
+            "work_v1/go.mod",
+            "module example.com/dep\n\nrequire example.com/other v1.1.0\n",
+        ),
+        ("work_v1/dep.go", "package dep\n"),
+        (
+            "mod_fallback/go.mod",
+            "module example.com/dep\n\nrequire example.com/other v1.0.0\n",
+        ),
+        ("mod_fallback/dep.go", "package dep\n"),
+        ("v1/go.mod", "module example.com/other\n"),
+        ("v1/other.go", "package other\n"),
+        ("v2/go.mod", "module example.com/other\n"),
+        ("v2/other.go", "package other\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([
+            import(entry, package("go:mod_fallback")),
+            import(entry, package("go:v1")),
+        ])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_exact_version_replacements_with_fallbacks_stay_uncertain_in_open_graphs() {
+    let entry = "main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/unknown v1.0.0\n)\n\nreplace example.com/dep => ./old\n\nreplace example.com/dep v1.0.0 => ./new\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("old/dep.go", "package dep\n"),
+        ("new/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert!(go_imports_of(&result).is_empty());
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            entry,
+            "version-constrained Go replace directive for example.com/dep v1.0.0 applies only if that version is selected; requirements outside the repository may select a newer version"
+        )])
+    );
+}

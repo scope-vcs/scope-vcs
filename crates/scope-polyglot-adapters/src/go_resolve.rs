@@ -320,13 +320,18 @@ impl<'i> GoResolver<'i> {
         };
         let replacements = module_prefixes(import)
             .filter_map(|prefix| {
-                let replacements = if rules.overrides.replaces(prefix, ignored) {
-                    &rules.overrides
-                } else {
-                    &rules.declared
-                };
-                replacements
+                rules
+                    .overrides
                     .find_at(prefix, import, required, ignored, UNREQUIRED_BY_WORKSPACE)
+                    .or_else(|| {
+                        rules.declared.find_at(
+                            prefix,
+                            import,
+                            required,
+                            ignored,
+                            UNREQUIRED_BY_WORKSPACE,
+                        )
+                    })
                     .map(|replacement| (prefix, replacement))
             })
             .collect();

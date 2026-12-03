@@ -80,11 +80,16 @@ impl<'m> GoReplacements<'m> {
         module: &'s str,
         version: &'s str,
     ) -> impl Iterator<Item = &'m GoReplaceTarget> + 's {
-        self.groups
+        let groups = self
+            .groups
             .get(module)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        groups
+            .iter()
+            .find(|group| group.version == Some(version))
+            .or_else(|| groups.iter().find(|group| group.version.is_none()))
             .into_iter()
-            .flatten()
-            .filter(move |group| group.version.is_none_or(|replaced| replaced == version))
             .flat_map(|group| group.targets.iter().copied())
     }
 
@@ -138,18 +143,6 @@ impl<'r, 'm> GoEffectiveReplacements<'r, 'm> {
 }
 
 impl<'m> GoReplacements<'m> {
-    pub(crate) fn replaces(
-        &self,
-        prefix: &str,
-        ignored: impl Fn(&str, Option<&str>) -> bool,
-    ) -> bool {
-        self.groups
-            .get(prefix)
-            .into_iter()
-            .flatten()
-            .any(|group| !ignored(group.module, group.version))
-    }
-
     pub(crate) fn find_at(
         &self,
         prefix: &str,
