@@ -10,10 +10,10 @@ use scope_domain::{
     repository::{RepositoryIncarnation, access::RepositoryAccess},
     requests::{Request, request_actor_role},
 };
+#[cfg(test)]
+use scope_postgres::db::MergeRequestContentCommand;
 use scope_postgres::db::{ExpectedRequestAutoMerge, ExpectedRequestMergeEvidence};
 use scope_product_analytics::{EventSource, ProductEvent, ProductOperation, RequestMergeMode};
-#[cfg(test)]
-use {scope_domain::repository::Repository, scope_postgres::db::MergeRequestContentCommand};
 
 mod committer;
 mod failures;
@@ -175,15 +175,28 @@ fn retries_preparation(failure: &RequestMergeFailure, attempt: usize) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) struct PreparedForTests {
+    pub(crate) prepared: PreparedRequestMerge,
+    pub(crate) projection_rebuilds: usize,
+    pub(crate) anyone_heads:
+        std::collections::BTreeMap<scope_domain::views::ViewId, Option<String>>,
+}
+
+#[cfg(test)]
 pub(crate) async fn prepare_request_merge(
     state: &AppState,
     owner: &str,
     repo_name: &str,
     actor_user_id: &str,
-    repo: &Repository,
     request: &Request,
-) -> Result<PreparedRequestMerge, ApiError> {
-    let mut staging = prepare::MergeStaging::open(state, repo).await?;
+) -> Result<PreparedForTests, ApiError> {
+    let repo = state
+        .metadata
+        .repositories()
+        .merge_main(owner, repo_name)
+        .await?
+        .ok_or_else(|| ApiError::not_found("repo not found"))?;
+    let mut staging = prepare::MergeStaging::open(state, &repo).await?;
     let prepared = prepare::prepare_merge_on(
         state,
         prepare::MergeAuthor {
@@ -191,7 +204,7 @@ pub(crate) async fn prepare_request_merge(
             repo_name,
             actor_user_id,
         },
-        repo,
+        &repo,
         &mut staging,
         request,
     )
@@ -199,7 +212,11 @@ pub(crate) async fn prepare_request_merge(
     let prepared = match prepared {
         Ok((prepared, proposed)) => {
             match prepare::preflight_anyone_views(state, &proposed, &mut staging).await {
-                Ok(()) => Ok(prepared),
+                Ok(anyone_heads) => Ok(PreparedForTests {
+                    prepared,
+                    projection_rebuilds: staging.projection_rebuilds(),
+                    anyone_heads,
+                }),
                 Err(error) => {
                     prepared.staged_pack.discard(state, &repo.record.id).await;
                     Err(error)

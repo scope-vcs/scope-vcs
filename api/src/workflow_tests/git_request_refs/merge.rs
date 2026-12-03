@@ -535,18 +535,15 @@ async fn prepared_merge(
     )
     .await
     .unwrap();
-    let repo = find_repo(state, TEST_REPO_OWNER, TEST_REPO_NAME)
-        .await
-        .unwrap();
     let request = stored_request(state, REQUEST_ID).await;
     prepare_request_merge(
         state,
         TEST_REPO_OWNER,
         TEST_REPO_NAME,
         actor_user_id,
-        &repo,
         &request,
     )
     .await
     .unwrap()
+    .prepared
 }

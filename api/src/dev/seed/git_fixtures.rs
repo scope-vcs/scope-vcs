@@ -263,8 +263,10 @@ fn fetch_public_main(
         &views,
         &public,
     );
-    let public_main_oid = scope_git::projection_head_oid(&projection)
-        .map_err(ApiError::internal)?
+    let identified = crate::git::projection_repo::IdentifiedProjection::of(&projection)?;
+    let public_main_oid = identified
+        .head_oid()
+        .map(str::to_string)
         .ok_or_else(|| ApiError::internal_message("seeded public view has no main"))?;
     let cache_root = temp_seed_git_repo_path("update-demo-public")?;
     fs::create_dir_all(&cache_root).map_err(ApiError::internal)?;
@@ -272,7 +274,7 @@ fn fetch_public_main(
         &cache_root,
         &repo.incarnation(),
         &views.labels(&public).into_iter().collect::<Vec<_>>(),
-        &projection,
+        &identified,
         None,
         None,
         |blob| object_store.bytes(blob),

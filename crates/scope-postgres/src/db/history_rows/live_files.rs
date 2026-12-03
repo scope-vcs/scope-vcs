@@ -19,7 +19,7 @@ pub(crate) struct LiveFiles {
 }
 
 impl LiveFiles {
-    fn insert(&mut self, row: live_file::Model) -> Result<(), PostgresError> {
+    pub(crate) fn insert(&mut self, row: live_file::Model) -> Result<(), PostgresError> {
         let path = ScopePath::parse(row.path).map_err(PostgresError::internal)?;
         if let Some(view) = row.view {
             self.rules.push(LabelRule {

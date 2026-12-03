@@ -21,12 +21,9 @@ use crate::{
     state::AppState,
 };
 use scope_domain::{
-    projection::project_graph,
     repo_actions::reviewed_update_domain_error,
-    repository::Repository,
-    repository::updates::RequestMergeOrigin,
+    repository::{main_tip::MainTip, updates::RequestMergeOrigin},
     requests::{Request, canonical_request_ref},
-    reviewed_updates::content::apply_request_merge_to_repo,
     views::{ViewId, Views},
 };
 use scope_git::DEFAULT_GIT_BRANCH;
@@ -35,12 +32,12 @@ use std::{collections::BTreeMap, path::PathBuf};
 pub(super) struct MergeStaging {
     path: PathBuf,
     projections: VerifiedProjections,
-    committed: Repository,
+    committed: MainTip,
     leases: Vec<GitRepoHandle>,
 }
 
 impl MergeStaging {
-    pub(super) async fn open(state: &AppState, repo: &Repository) -> Result<Self, ApiError> {
+    pub(super) async fn open(state: &AppState, repo: &MainTip) -> Result<Self, ApiError> {
         let current = repo
             .git_head
             .as_ref()
@@ -65,12 +62,18 @@ impl MergeStaging {
         })
     }
 
-    pub(super) fn committed(&self) -> &Repository {
+    pub(super) fn committed(&self) -> &MainTip {
         &self.committed
     }
 
-    pub(super) fn landed(&mut self, committed: Repository) {
+    pub(super) async fn landed(&mut self, state: &AppState, committed: MainTip) {
+        self.projections.publish(state, &committed).await;
         self.committed = committed;
+    }
+
+    #[cfg(test)]
+    pub(super) fn projection_rebuilds(&self) -> usize {
+        self.projections.rebuilds()
     }
 
     pub(super) fn close(self) -> Result<(), ApiError> {
@@ -87,10 +90,10 @@ pub(super) struct MergeAuthor<'a> {
 pub(super) async fn prepare_merge_on(
     state: &AppState,
     author: MergeAuthor<'_>,
-    base: &Repository,
+    base: &MainTip,
     staging: &mut MergeStaging,
     request: &Request,
-) -> Result<(PreparedRequestMerge, Repository), RequestMergeFailure> {
+) -> Result<(PreparedRequestMerge, MainTip), RequestMergeFailure> {
     let staging_repo = &staging.path.clone();
     let change = request.change().map_err(ApiError::from)?;
     let current = base.git_head.as_ref().ok_or_else(|| {
@@ -136,7 +139,7 @@ pub(super) async fn prepare_merge_on(
             change.base.review_base_oid().to_string(),
         )
     } else {
-        let git = RepositoryGit::of_repository(base);
+        let git = RepositoryGit::of_main(base);
         let validated = validate_view_request_merge_range(
             RequestView::new(&git, views, &request.view),
             &base.repo_config,
@@ -206,13 +209,11 @@ pub(super) async fn prepare_merge_on(
     phases.mark("update");
     let landed = async {
         let mut proposed = base.clone();
-        apply_request_merge_to_repo(
-            &mut proposed,
-            update.clone().into_reviewed_update(),
-            origin.clone(),
-        )
-        .map_err(reviewed_update_domain_error)
-        .map_err(ApiError::from)?;
+        learn_merged_paths(state, &mut proposed, &update).await?;
+        proposed
+            .accept_request_merge(update.clone().into_reviewed_update(), origin.clone())
+            .map_err(reviewed_update_domain_error)
+            .map_err(ApiError::from)?;
         let view_head = if &request.view == views.full() {
             None
         } else {
@@ -271,11 +272,30 @@ pub(super) async fn prepare_merge_on(
     ))
 }
 
+async fn learn_merged_paths(
+    state: &AppState,
+    proposed: &mut MainTip,
+    update: &crate::git::import::ReceivePackUpdate,
+) -> Result<(), ApiError> {
+    let unknown = proposed.unknown_paths(update.changes.iter().map(|change| &change.path));
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let loaded = state
+        .metadata
+        .repositories()
+        .merge_live_files(&proposed.incarnation(), &unknown)
+        .await?;
+    proposed
+        .learn(&loaded.main, &unknown, loaded.files, loaded.rules)
+        .map_err(|moved| ApiError::conflict(format!("{moved}; retry")))
+}
+
 pub(super) async fn preflight_anyone_views(
     state: &AppState,
-    proposed: &Repository,
+    proposed: &MainTip,
     staging: &mut MergeStaging,
-) -> Result<(), ApiError> {
+) -> Result<BTreeMap<ViewId, Option<String>>, ApiError> {
     let views = proposed.repo_config.views();
     preflight_projections(
         state,
@@ -284,27 +304,19 @@ pub(super) async fn preflight_anyone_views(
         views.anyone().into_iter().collect(),
     )
     .await
-    .map(drop)
 }
 
 async fn preflight_projections(
     state: &AppState,
-    proposed: &Repository,
+    proposed: &MainTip,
     staging: &mut MergeStaging,
     preflight_views: Vec<&ViewId>,
 ) -> Result<BTreeMap<ViewId, Option<String>>, ApiError> {
-    let views = proposed.repo_config.views();
     let mut heads = BTreeMap::new();
     for view in preflight_views {
-        let projection = project_graph(
-            &proposed.graph,
-            &proposed.visibility_change_sets,
-            views,
-            view,
-        );
         let head = staging
             .projections
-            .verify_and_restore(state, &staging.committed, projection, &staging.path)
+            .verify_merge(state, proposed, view, &staging.path)
             .await?;
         heads.insert(view.clone(), head);
     }
@@ -321,7 +333,7 @@ fn merge_preflight_views<'a>(views: &'a Views, request_view: &'a ViewId) -> Vec<
 
 pub(super) async fn record_integration_conflict(
     state: &AppState,
-    committed: &Repository,
+    committed: &MainTip,
     actor_user_id: &str,
     request: &Request,
 ) -> Result<(), ApiError> {

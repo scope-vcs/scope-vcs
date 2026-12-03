@@ -1,6 +1,7 @@
 use super::{
-    PROJECTION_CACHE_ATTEMPT, cached_projection_prefix, projection_bare_repo_for_state,
-    projection_bare_repo_with_loader, projection_cache_keys, view_labels,
+    IdentifiedProjection, PROJECTION_CACHE_ATTEMPT, cached_projection_prefix,
+    projection_bare_repo_for_state, projection_bare_repo_with_loader, projection_cache_keys,
+    view_labels,
 };
 use crate::{error::ApiError, git::content::source_content_bytes_from_repo, state::AppState};
 use scope_domain::{
@@ -15,9 +16,14 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 
+mod merge;
+
 pub(crate) struct VerifiedProjections {
     root: Arc<VerificationRoot>,
     latest: HashMap<ViewId, VerifiedProjection>,
+    tips: HashMap<ViewId, Vec<merge::ViewTip>>,
+    #[cfg(test)]
+    rebuilds: usize,
 }
 
 struct VerificationRoot(PathBuf);
@@ -47,6 +53,9 @@ impl VerifiedProjections {
         Ok(Self {
             root: Arc::new(VerificationRoot(root)),
             latest: HashMap::new(),
+            tips: HashMap::new(),
+            #[cfg(test)]
+            rebuilds: 0,
         })
     }
 
@@ -125,25 +134,31 @@ fn build_proposed_projection(
     native_source_repo: &FsPath,
     verified_root: &FsPath,
 ) -> Result<(Option<String>, PathBuf), ApiError> {
+    let identified = IdentifiedProjection::of(projection)?;
     let prefix = cached_projection_prefix(
         &state.repository_engine,
         incarnation,
         labels,
-        projection,
+        &identified,
         Some(verified_root),
     )?;
     let repo = projection_bare_repo_with_loader(
         verified_root,
         incarnation,
         labels,
-        projection,
+        &identified,
         Some(native_source_repo),
         prefix,
         |blob| source_content_bytes_from_repo(state, blob, Some(native_source_repo)),
     )?;
-    let Some(head) = scope_git::projection_head_oid(projection).map_err(ApiError::internal)? else {
+    let Some(head) = identified.head_oid().map(str::to_string) else {
         return Ok((None, repo));
     };
+    restore_view_main(native_source_repo, &repo)?;
+    Ok((Some(head), repo))
+}
+
+fn restore_view_main(native_source_repo: &FsPath, repo: &FsPath) -> Result<(), ApiError> {
     let refspec = "+refs/heads/main:refs/scope/internal/stack-view-main";
     crate::git::command::run_git(
         Some(native_source_repo),
@@ -160,5 +175,5 @@ fn build_proposed_projection(
         &["update-ref", "-d", "refs/scope/internal/stack-view-main"],
         "removing prepared stack view main ref",
     )?;
-    Ok((Some(head), repo))
+    Ok(())
 }

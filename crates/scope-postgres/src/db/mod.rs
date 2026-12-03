@@ -43,6 +43,7 @@ mod landing_files;
 mod locks;
 mod main_push_requests;
 mod maintenance;
+mod merge_preparation;
 mod merge_turns;
 #[cfg(test)]
 mod migration_tests;
@@ -152,6 +153,7 @@ use locks::acquire_aggregate_lock;
 pub use maintenance::{
     apply_maintenance_migrations, migration_plan, migration_preflight, verify_schema,
 };
+pub use merge_preparation::{MergeLiveFiles, MergeProjection, StoredProjection};
 pub use merge_turns::RepositoryMergeTurn;
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{

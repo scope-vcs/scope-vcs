@@ -4,7 +4,7 @@ use std::time::Duration;
 
 const PREPARATION_ON_UNCOMMITTED_BASE: Duration = Duration::from_secs(2);
 
-fn merge(
+pub(super) fn merge(
     state: &AppState,
     request_id: &str,
 ) -> impl std::future::Future<Output = Response> + 'static {
@@ -13,13 +13,18 @@ fn merge(
     async move { api_request(app, "POST", &route, Some(&bearer_header()), None).await }
 }
 
-async fn start_owner_request_on_secret(state: &AppState, source: &FsPath) -> String {
+pub(super) async fn start_owner_request(
+    state: &AppState,
+    source: &FsPath,
+    name: &str,
+    files: &[(&str, &str)],
+) -> String {
     let started = api_request(
         router(state.clone()),
         "POST",
         &format!("/v1/repos/{TEST_REPO_ID}/requests"),
         Some(&bearer_header()),
-        Some(&serde_json::json!({ "name": "owner-fix", "view": "private" }).to_string()),
+        Some(&serde_json::json!({ "name": name, "view": "private" }).to_string()),
     )
     .await;
     let request_id = expect_json(started, StatusCode::OK).await["request"]["id"]
@@ -41,12 +46,16 @@ async fn start_owner_request_on_secret(state: &AppState, source: &FsPath) -> Str
         "pick base",
     )
     .unwrap();
-    fs::write(source.join("secret.md"), "owner fix\n").unwrap();
+    for (path, content) in files {
+        let path = source.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
     run_git(Some(source), &["add", "-A"], "stage owner change").unwrap();
-    commit_all(source, "owner change");
+    commit_all(source, &format!("owner change {name}"));
     run_git(
         Some(source),
-        &["push", &remote, "HEAD:refs/heads/owner-fix"],
+        &["push", &remote, &format!("HEAD:refs/heads/{name}")],
         "push owner request",
     )
     .unwrap();
@@ -57,7 +66,13 @@ async fn start_owner_request_on_secret(state: &AppState, source: &FsPath) -> Str
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_agent_merge_prepared_on_an_uncommitted_owner_merge_lands_after_it() {
     let (state, _head, source) = fixture("pipelined-view-merge").await;
-    let owner_request = start_owner_request_on_secret(&state, &source).await;
+    let owner_request = start_owner_request(
+        &state,
+        &source,
+        "owner-fix",
+        &[("secret.md", "owner fix\n")],
+    )
+    .await;
     let agent_request = start_agent_request(&state, "agent-fix").await;
     let checkout = agent_checkout(&state, "pipelined-view-merge-clone").await;
     checkout.commit(

@@ -144,7 +144,7 @@ where
     .collect()
 }
 
-async fn load_projection_trees<C>(
+pub(super) async fn load_projection_trees<C>(
     conn: &C,
     repo_id: &str,
     audiences: impl IntoIterator<Item = String>,
