@@ -23,14 +23,36 @@ pub fn local_maintenance_database_url() -> anyhow::Result<String> {
     Ok(env::validate_local_dev_environment()?.database.into_url())
 }
 
-pub async fn app_state_from_env() -> anyhow::Result<AppState> {
+pub async fn app_state_from_env(runtime_role: crate::RuntimeRole) -> anyhow::Result<AppState> {
     let settings = env::validate_local_dev_environment()?;
     let git_public_url = git_public_url_from_env(Some(LOCAL_API_ORIGIN))?;
     let storage = StorageRuntime::from_env(StorageSource::Filesystem)?;
+    let metadata = MetadataStore::connect_local_dev(settings.database).await?;
+    if runtime_role != crate::RuntimeRole::Worker {
+        reset_to_seed_catalog(&storage, &metadata, settings.seed_user).await?;
+    }
+    AppState::connect(
+        AppServices {
+            storage,
+            metadata,
+            media_grants: crate::media_grants::MediaGrantIssuer::local()?,
+            product_analytics: ProductAnalytics::disabled(),
+            git_public_url,
+        },
+        runtime_role,
+    )
+    .await
+}
+
+async fn reset_to_seed_catalog(
+    storage: &StorageRuntime,
+    metadata: &MetadataStore,
+    seed_user: crate::seed_user::DevSeedUser,
+) -> anyhow::Result<()> {
     let catalog = seed::catalog(
         storage.object_store.as_ref(),
         storage.git_segment_store.as_ref(),
-        settings.seed_user.clone(),
+        seed_user,
     )
     .await
     .map_err(|error| {
@@ -39,28 +61,19 @@ pub async fn app_state_from_env() -> anyhow::Result<AppState> {
             error.into_operator_diagnostic()
         )
     })?;
-    let metadata = MetadataStore::connect_local_dev(settings.database).await?;
     metadata
         .admin()
         .replace_catalog_for_seed(catalog)
         .await
         .map_err(|error| anyhow::anyhow!("seeding local dev database: {}", error.message))?;
-    seed::seed_request_discussion_gallery(&metadata)
+    seed::seed_request_discussion_gallery(metadata)
         .await
         .map_err(|error| {
             anyhow::anyhow!(
                 "seeding local dev request discussions: {}",
                 error.into_operator_diagnostic()
             )
-        })?;
-    AppState::connect(AppServices {
-        storage,
-        metadata,
-        media_grants: crate::media_grants::MediaGrantIssuer::local()?,
-        product_analytics: ProductAnalytics::disabled(),
-        git_public_url,
-    })
-    .await
+        })
 }
 
 pub(crate) async fn create_bench_cli_session(

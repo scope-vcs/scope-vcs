@@ -1,11 +1,12 @@
 #[cfg(feature = "local-dev")]
 use super::connection::connect_postgres_store_with_options;
-use super::connection::{DEFAULT_METADATA_POOL_MAX_CONNECTIONS, connect_postgres_store};
+use super::connection::{MetadataPoolConfig, connect_postgres_store};
 #[cfg(any(test, feature = "test-support"))]
 use super::test_support::{self, TestDatabaseTarget};
 use super::{
-    ContentRefFence, content_fences, merge_turns::MergeTurnReleases,
-    repo_change_notifications::RepoChangeNotifier,
+    ContentRefFence, content_fences,
+    merge_turns::MergeTurnReleases,
+    repo_change_notifications::{MetadataNotifiers, QueuedNotifier},
 };
 use crate::error::PostgresError;
 use scope_domain::content_ref::ContentRef;
@@ -15,8 +16,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct MetadataStore {
     pub(super) db: Arc<DatabaseConnection>,
-    pub(super) postgres_database_url: Option<Arc<str>>,
-    pub(super) repo_change_notifier: RepoChangeNotifier,
+    pub(super) direct_database_url: Option<Arc<str>>,
+    pub(super) notifiers: MetadataNotifiers,
     pub(super) merge_turn_releases: MergeTurnReleases,
     #[cfg(any(test, feature = "test-support"))]
     pub(super) _test_schema: Option<Arc<test_support::TestSchemaLease>>,
@@ -25,6 +26,8 @@ pub struct MetadataStore {
 #[derive(Clone)]
 pub struct JobStore {
     pub(super) db: Arc<DatabaseConnection>,
+    pub(super) direct_database_url: Option<Arc<str>>,
+    pub(super) worker_wakeup_notifier: QueuedNotifier,
 }
 
 #[derive(Clone)]
@@ -35,7 +38,7 @@ pub struct AdminStore {
 #[derive(Clone)]
 pub struct AuthStore {
     pub(super) db: Arc<DatabaseConnection>,
-    pub(super) postgres_database_url: Option<Arc<str>>,
+    pub(super) direct_database_url: Option<Arc<str>>,
 }
 
 #[derive(Clone)]
@@ -46,8 +49,8 @@ pub struct CleanupStore {
 #[derive(Clone)]
 pub struct RepositoryStore {
     pub(super) db: Arc<DatabaseConnection>,
-    pub(super) postgres_database_url: Option<Arc<str>>,
-    pub(super) repo_change_notifier: RepoChangeNotifier,
+    pub(super) direct_database_url: Option<Arc<str>>,
+    pub(super) repo_change_notifier: QueuedNotifier,
     pub(super) merge_turn_releases: MergeTurnReleases,
 }
 
@@ -69,7 +72,7 @@ impl MetadataStore {
     ) -> Result<ContentRefFence, PostgresError> {
         content_fences::acquire_content_ref_fence(
             self.db.as_ref(),
-            self.postgres_database_url.as_deref(),
+            self.direct_database_url.as_ref(),
             content_refs,
         )
         .await
@@ -84,7 +87,7 @@ impl MetadataStore {
     pub fn auth(&self) -> AuthStore {
         AuthStore {
             db: Arc::clone(&self.db),
-            postgres_database_url: self.postgres_database_url.clone(),
+            direct_database_url: self.direct_database_url.clone(),
         }
     }
 
@@ -97,8 +100,8 @@ impl MetadataStore {
     pub fn repositories(&self) -> RepositoryStore {
         RepositoryStore {
             db: Arc::clone(&self.db),
-            postgres_database_url: self.postgres_database_url.clone(),
-            repo_change_notifier: self.repo_change_notifier.clone(),
+            direct_database_url: self.direct_database_url.clone(),
+            repo_change_notifier: self.notifiers.repo_changes.clone(),
             merge_turn_releases: self.merge_turn_releases.clone(),
         }
     }
@@ -118,20 +121,19 @@ impl MetadataStore {
     pub fn jobs(&self) -> JobStore {
         JobStore {
             db: Arc::clone(&self.db),
+            direct_database_url: self.direct_database_url.clone(),
+            worker_wakeup_notifier: self.notifiers.worker_wakeups.clone(),
         }
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "connect"))]
     pub async fn connect(database_url: String) -> anyhow::Result<Self> {
-        connect_postgres_store(database_url, DEFAULT_METADATA_POOL_MAX_CONNECTIONS).await
+        connect_postgres_store(MetadataPoolConfig::new(database_url)).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "connect"))]
-    pub async fn connect_with_max_connections(
-        database_url: String,
-        max_connections: u32,
-    ) -> anyhow::Result<Self> {
-        connect_postgres_store(database_url, max_connections).await
+    pub async fn connect_with_config(config: MetadataPoolConfig) -> anyhow::Result<Self> {
+        connect_postgres_store(config).await
     }
 
     #[cfg(feature = "local-dev")]
@@ -139,12 +141,8 @@ impl MetadataStore {
     pub async fn connect_local_dev(
         target: crate::local_dev_database::LocalDevDatabase,
     ) -> anyhow::Result<Self> {
-        connect_postgres_store_with_options(
-            target.url,
-            target.options,
-            DEFAULT_METADATA_POOL_MAX_CONNECTIONS,
-        )
-        .await
+        connect_postgres_store_with_options(MetadataPoolConfig::new(target.url), target.options)
+            .await
     }
 
     #[cfg(any(test, feature = "test-support"))]

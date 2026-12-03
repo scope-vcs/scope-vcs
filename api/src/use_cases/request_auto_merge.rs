@@ -119,7 +119,7 @@ impl BackgroundWork {
                 name: "request auto-merge reconciliation",
                 cadence: Cadence::AfterPass {
                     delay: RECONCILE_INTERVAL,
-                    wakeup: Some(|wakeups| &wakeups.auto_merge),
+                    wakeup: Some(Wakeup::AutoMerge),
                 },
                 readiness: Readiness::SchemaRequired,
             },

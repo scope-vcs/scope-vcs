@@ -1,3 +1,4 @@
+use crate::after_commit::Wakeup;
 use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     auth::tokens::random_token,
@@ -206,7 +207,7 @@ impl BackgroundWork {
                 name: "GitHub issue import pass",
                 cadence: Cadence::AfterPass {
                     delay: POLL_INTERVAL,
-                    wakeup: Some(|wakeups| &wakeups.github_issue_imports),
+                    wakeup: Some(Wakeup::GitHubIssueImports),
                 },
                 readiness: Readiness::SchemaRequired,
             },

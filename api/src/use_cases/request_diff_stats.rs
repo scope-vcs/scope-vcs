@@ -235,7 +235,7 @@ impl BackgroundWork {
                 name: "request diff stat backfill",
                 cadence: Cadence::AfterPass {
                     delay: BACKFILL_SWEEP_INTERVAL,
-                    wakeup: Some(|wakeups| &wakeups.request_diff_stats),
+                    wakeup: Some(Wakeup::RequestDiffStats),
                 },
                 readiness: Readiness::SchemaRequired,
             },

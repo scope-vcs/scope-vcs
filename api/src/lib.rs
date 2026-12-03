@@ -32,6 +32,7 @@ pub(crate) mod repo_access;
 pub(crate) mod repo_events;
 pub(crate) mod retention;
 pub(crate) mod runtime_budgets;
+mod runtime_role;
 #[cfg(any(test, feature = "local-dev", feature = "smoke-seed"))]
 pub(crate) mod seed_user;
 #[cfg(feature = "smoke-seed")]
@@ -43,8 +44,9 @@ pub(crate) mod use_cases;
 #[cfg(test)]
 mod workflow_tests;
 
-pub use app::router;
+pub use app::{router, worker_router};
 pub use background_work::BackgroundWork;
+pub use runtime_role::RuntimeRole;
 pub use state::AppState;
 
 #[cfg(feature = "type-export")]

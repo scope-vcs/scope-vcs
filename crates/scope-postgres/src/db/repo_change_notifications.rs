@@ -1,8 +1,9 @@
-use super::RepositoryStore;
+use super::{RepositoryStore, connection::session_database_url};
 use crate::error::PostgresError;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use sqlx::postgres::PgListener;
 use std::{
+    convert::Infallible,
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -12,6 +13,7 @@ use std::{
 use tokio::{sync::mpsc, task::JoinHandle};
 
 pub(crate) const POSTGRES_REPO_CHANGE_CHANNEL: &str = "scope_repo_changes";
+pub(in crate::db) const POSTGRES_WORKER_WAKEUP_CHANNEL: &str = "scope_worker_wakeups";
 const NOTIFICATIONS_LOST_PAYLOAD: &str = "notifications-lost";
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const LOSS_ANNOUNCEMENT_RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -59,20 +61,23 @@ impl RepositoryStore {
         on_payload: impl Fn(String) + Send + 'static,
         on_notifications_lost: impl Fn() + Send + 'static,
     ) -> Result<RepoChangeListener, PostgresError> {
-        let database_url = self.postgres_database_url.clone().ok_or_else(|| {
-            PostgresError::internal_message("repo change listener requires a PostgreSQL URL")
-        })?;
+        let database_url =
+            session_database_url(self.direct_database_url.as_ref(), "repo change listener")?;
         let listener = subscribe(&database_url, POSTGRES_REPO_CHANGE_CHANNEL)
             .await
             .map_err(|error| {
                 PostgresError::unavailable(format!("subscribing to repo changes: {error}"))
             })?;
-        let task = tokio::spawn(receive_repo_changes(
-            database_url,
-            listener,
-            on_payload,
-            on_notifications_lost,
-        ));
+        let task = tokio::spawn(async move {
+            match receive_notifications(
+                &database_url,
+                POSTGRES_REPO_CHANGE_CHANNEL,
+                listener,
+                on_payload,
+                on_notifications_lost,
+            )
+            .await {}
+        });
         Ok(RepoChangeListener {
             task: Mutex::new(Some(task)),
         })
@@ -83,18 +88,47 @@ impl RepositoryStore {
     }
 }
 
-#[derive(Clone, Default)]
-pub(in crate::db) struct RepoChangeNotifier {
+#[derive(Clone)]
+pub(in crate::db) struct MetadataNotifiers {
+    pub(in crate::db) repo_changes: QueuedNotifier,
+    pub(in crate::db) worker_wakeups: QueuedNotifier,
+}
+
+impl Default for MetadataNotifiers {
+    fn default() -> Self {
+        Self {
+            repo_changes: QueuedNotifier::new(POSTGRES_REPO_CHANGE_CHANNEL),
+            worker_wakeups: QueuedNotifier::new(POSTGRES_WORKER_WAKEUP_CHANNEL),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::db) struct QueuedNotifier {
+    channel: &'static str,
     queue: Arc<OnceLock<mpsc::Sender<String>>>,
     lost: Arc<AtomicBool>,
 }
 
-impl RepoChangeNotifier {
-    fn queue(&self, db: &Arc<DatabaseConnection>, payload: String) -> Result<(), PostgresError> {
+impl QueuedNotifier {
+    fn new(channel: &'static str) -> Self {
+        Self {
+            channel,
+            queue: Arc::default(),
+            lost: Arc::default(),
+        }
+    }
+
+    pub(in crate::db) fn queue(
+        &self,
+        db: &Arc<DatabaseConnection>,
+        payload: String,
+    ) -> Result<(), PostgresError> {
         let queue = self.queue.get_or_init(|| {
             let (queue, queued) = mpsc::channel(QUEUED_NOTIFICATION_LIMIT);
             tokio::spawn(send_queued_notifications(
                 Arc::clone(db),
+                self.channel,
                 queued,
                 Arc::clone(&self.lost),
             ));
@@ -102,20 +136,21 @@ impl RepoChangeNotifier {
         });
         queue.try_send(payload).map_err(|error| {
             self.lost.store(true, Ordering::Release);
-            match error {
-                mpsc::error::TrySendError::Full(_) => {
-                    PostgresError::internal_message("repo change notification queue is full")
-                }
-                mpsc::error::TrySendError::Closed(_) => {
-                    PostgresError::internal_message("repo change notification queue is closed")
-                }
-            }
+            let state = match error {
+                mpsc::error::TrySendError::Full(_) => "full",
+                mpsc::error::TrySendError::Closed(_) => "closed",
+            };
+            PostgresError::internal_message(format!(
+                "{} notification queue is {state}",
+                self.channel
+            ))
         })
     }
 }
 
 async fn send_queued_notifications(
     db: Arc<DatabaseConnection>,
+    channel: &'static str,
     mut queued: mpsc::Receiver<String>,
     lost: Arc<AtomicBool>,
 ) {
@@ -142,12 +177,13 @@ async fn send_queued_notifications(
         if lost.swap(false, Ordering::AcqRel) {
             payloads.push(NOTIFICATIONS_LOST_PAYLOAD.to_owned());
         }
-        if let Err(error) = notify_together(db.as_ref(), &payloads).await {
+        if let Err(error) = notify_together(db.as_ref(), channel, &payloads).await {
             lost.store(true, Ordering::Release);
             tracing::warn!(
                 %error,
+                channel,
                 notifications = payloads.len(),
-                "failed to publish repo change notifications"
+                "failed to publish queued notifications"
             );
         }
         payloads.clear();
@@ -156,19 +192,19 @@ async fn send_queued_notifications(
 
 async fn notify_together(
     db: &DatabaseConnection,
+    channel: &str,
     payloads: &[String],
 ) -> Result<(), sea_orm::DbErr> {
-    let rows = (1..=payloads.len())
+    let rows = (2..=payloads.len() + 1)
         .map(|index| format!("(${index})"))
         .collect::<Vec<_>>()
         .join(", ");
     db.execute_raw(Statement::from_sql_and_values(
         DbBackend::Postgres,
-        format!(
-            "SELECT pg_notify('{POSTGRES_REPO_CHANGE_CHANNEL}', payload)
-             FROM (VALUES {rows}) AS queued(payload)"
-        ),
-        payloads.iter().cloned().map(sea_orm::Value::from),
+        format!("SELECT pg_notify($1, payload) FROM (VALUES {rows}) AS queued(payload)"),
+        std::iter::once(channel.to_owned())
+            .chain(payloads.iter().cloned())
+            .map(sea_orm::Value::from),
     ))
     .await?;
     Ok(())
@@ -183,12 +219,13 @@ pub(in crate::db) async fn subscribe(
     Ok(listener)
 }
 
-async fn receive_repo_changes(
-    database_url: Arc<str>,
+pub(in crate::db) async fn receive_notifications(
+    database_url: &str,
+    channel: &'static str,
     mut listener: PgListener,
     on_payload: impl Fn(String),
     on_notifications_lost: impl Fn(),
-) {
+) -> Infallible {
     loop {
         match listener.try_recv().await {
             Ok(Some(notification)) if notification.payload() == NOTIFICATIONS_LOST_PAYLOAD => {
@@ -196,12 +233,15 @@ async fn receive_repo_changes(
             }
             Ok(Some(notification)) => on_payload(notification.payload().to_string()),
             Ok(None) => {
-                tracing::warn!("repo change listener reconnected after losing its connection");
+                tracing::warn!(
+                    channel,
+                    "Postgres listener reconnected after losing its connection"
+                );
                 on_notifications_lost();
             }
             Err(error) => {
-                tracing::warn!(%error, "repo change listener disconnected");
-                listener = resubscribe(&database_url, POSTGRES_REPO_CHANGE_CHANNEL).await;
+                tracing::warn!(%error, channel, "Postgres listener disconnected");
+                listener = resubscribe(database_url, channel).await;
                 on_notifications_lost();
             }
         }
@@ -230,7 +270,7 @@ mod tests {
         let target = TestDatabaseTarget::required().unwrap();
         let store = MetadataStore::connect_fresh_for_tests(&target).unwrap();
         let unreachable = RepositoryStore {
-            postgres_database_url: Some(Arc::from("postgres://scope@127.0.0.1:1/scope")),
+            direct_database_url: Some(Arc::from("postgres://scope@127.0.0.1:1/scope")),
             ..store.repositories()
         };
         assert!(

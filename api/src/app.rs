@@ -53,6 +53,14 @@ fn self_limited_routes() -> Router<AppState> {
         .route(routes::GIT_UPLOAD_PACK, post(git::git_upload_pack_rpc))
 }
 
+pub fn worker_router(state: AppState) -> Router {
+    Router::new()
+        .route(routes::HEALTH, get(http::account::healthz))
+        .route(routes::READINESS, get(http::account::readyz))
+        .with_state(state)
+        .layer(scope_service_runtime::request_tracing())
+}
+
 pub fn router(state: AppState) -> Router {
     let router = Router::new()
         .route(routes::HEALTH, get(http::account::healthz))

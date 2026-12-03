@@ -1,5 +1,5 @@
 use anyhow::Context;
-use api::{AppState, router};
+use api::{AppState, RuntimeRole, router, worker_router};
 use scope_service_runtime::{init_telemetry, shutdown_signal};
 use std::{
     net::{Ipv6Addr, SocketAddr},
@@ -24,16 +24,17 @@ fn main() -> anyhow::Result<ExitCode> {
 async fn run() -> anyhow::Result<()> {
     let port = scope_service_runtime::port_from_env(8080);
     let addr = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
-    let state = app_state_from_env().await?;
+    let role = RuntimeRole::from_env()?;
+    let state = app_state_from_env(role).await?;
 
-    serve(addr, state).await
+    serve(addr, state, role).await
 }
 
-async fn app_state_from_env() -> anyhow::Result<AppState> {
+async fn app_state_from_env(role: RuntimeRole) -> anyhow::Result<AppState> {
     #[cfg(feature = "local-dev")]
     {
         if api::dev::is_local_dev_env() {
-            return api::dev::app_state_from_env().await;
+            return api::dev::app_state_from_env(role).await;
         }
     }
 
@@ -44,10 +45,10 @@ async fn app_state_from_env() -> anyhow::Result<AppState> {
         }
     }
 
-    AppState::from_env().await
+    AppState::from_env(role).await
 }
 
-async fn serve(addr: SocketAddr, state: AppState) -> anyhow::Result<()> {
+async fn serve(addr: SocketAddr, state: AppState, role: RuntimeRole) -> anyhow::Result<()> {
     let shutdown_state = state.clone();
     let event_streams = state.clone();
     let listener = tokio::net::TcpListener::bind(addr)
@@ -55,8 +56,11 @@ async fn serve(addr: SocketAddr, state: AppState) -> anyhow::Result<()> {
         .with_context(|| format!("binding server on {addr}"))?;
     let background_work = state.start_background_work();
     let stop_background_work = background_work.stop_signal();
-    let app = router(state);
-    tracing::info!(%addr, "starting api");
+    let app = match role {
+        RuntimeRole::Worker => worker_router(state),
+        RuntimeRole::All | RuntimeRole::Api => router(state),
+    };
+    tracing::info!(%addr, ?role, "starting api");
     let result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),

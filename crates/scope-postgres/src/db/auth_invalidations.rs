@@ -1,4 +1,4 @@
-use super::{AuthStore, repo_change_notifications::resubscribe};
+use super::{AuthStore, connection::session_database_url, repo_change_notifications::resubscribe};
 use crate::error::PostgresError;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde::{Deserialize, Serialize};
@@ -34,9 +34,10 @@ impl AuthStore {
         &self,
         apply: impl Fn(AuthInvalidationFeed),
     ) -> Result<Infallible, PostgresError> {
-        let database_url = self.postgres_database_url.clone().ok_or_else(|| {
-            PostgresError::internal_message("auth invalidation listener requires a PostgreSQL URL")
-        })?;
+        let database_url = session_database_url(
+            self.direct_database_url.as_ref(),
+            "auth invalidation listener",
+        )?;
         loop {
             let mut listener = resubscribe(&database_url, POSTGRES_AUTH_INVALIDATION_CHANNEL).await;
             listener.eager_reconnect(false);

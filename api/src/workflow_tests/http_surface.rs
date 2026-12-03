@@ -15,31 +15,46 @@ use tower::ServiceExt;
 
 #[tokio::test]
 async fn health_and_readiness_cover_live_and_unavailable_dependencies() {
-    let app = crate::router(AppState::test_state());
-    let health = app
-        .clone()
-        .oneshot(request("GET", "/healthz"))
-        .await
-        .unwrap();
-    assert_eq!(health.status(), StatusCode::OK);
-    assert_eq!(
-        response_json(health).await,
-        serde_json::json!({"status": "ok", "service": "api"})
-    );
+    let state = AppState::test_state();
+    for app in [crate::router(state.clone()), crate::worker_router(state)] {
+        let health = app
+            .clone()
+            .oneshot(request("GET", "/healthz"))
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(health).await,
+            serde_json::json!({"status": "ok", "service": "api"})
+        );
 
-    let ready = app.oneshot(request("GET", "/readyz")).await.unwrap();
-    assert_eq!(ready.status(), StatusCode::OK);
-    assert_eq!(
-        response_json(ready).await,
-        serde_json::json!({
-            "status": "ok",
-            "service": "api",
-            "checks": [
-                {"name": "database", "status": "ok"},
-                {"name": "object_store", "status": "ok"}
-            ]
-        })
-    );
+        let ready = app.oneshot(request("GET", "/readyz")).await.unwrap();
+        assert_eq!(ready.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(ready).await,
+            serde_json::json!({
+                "status": "ok",
+                "service": "api",
+                "checks": [
+                    {"name": "database", "status": "ok"},
+                    {"name": "object_store", "status": "ok"}
+                ]
+            })
+        );
+    }
+    for (app, status) in [
+        (crate::router(AppState::test_state()), StatusCode::OK),
+        (
+            crate::worker_router(AppState::test_state()),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let session = app
+            .oneshot(request("GET", scope_api_contract::routes::ACCOUNT_SESSION))
+            .await
+            .unwrap();
+        assert_eq!(session.status(), status);
+    }
 
     let mut state = AppState::test_state();
     state.object_store = Arc::new(UnavailableObjectStore);

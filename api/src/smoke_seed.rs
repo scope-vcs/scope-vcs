@@ -1,7 +1,7 @@
 use crate::env_guard::{require_exact, required};
 use crate::{
     auth::cli::CliAuthService,
-    config::{database_url_from_env, non_empty_env},
+    config::{metadata_pool_config_from_env, non_empty_env},
     persistence::unix_now,
     seed_user::{DevSeedUser, seed_user_account},
 };
@@ -62,7 +62,7 @@ impl Snapshot {
 
 pub async fn run() -> anyhow::Result<()> {
     run_with_snapshot(Snapshot::from_env(), async {
-        MetadataStore::connect(database_url_from_env()?).await
+        MetadataStore::connect_with_config(metadata_pool_config_from_env()?).await
     })
     .await
 }

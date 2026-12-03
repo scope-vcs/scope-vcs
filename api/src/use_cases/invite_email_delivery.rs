@@ -1,3 +1,4 @@
+use crate::after_commit::Wakeup;
 use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
 use crate::{
     auth::tokens::{generate_repository_invite_token, random_token},
@@ -189,7 +190,7 @@ impl BackgroundWork {
                 name: "invite email delivery pass",
                 cadence: Cadence::AfterPass {
                     delay: POLL_INTERVAL,
-                    wakeup: Some(|wakeups| &wakeups.invite_emails),
+                    wakeup: Some(Wakeup::InviteEmails),
                 },
                 readiness: Readiness::SchemaRequired,
             },

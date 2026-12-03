@@ -1,5 +1,11 @@
 use super::*;
-use crate::db::{apply_maintenance_migrations, connect_postgres_store, connect_writer_database};
+use crate::{
+    db::{
+        MetadataPoolConfig, apply_maintenance_migrations, connect_postgres_store,
+        connect_writer_database,
+    },
+    error::PostgresError,
+};
 
 #[tokio::test]
 async fn ordinary_startup_refuses_pending_maintenance_migration() {
@@ -17,37 +23,46 @@ async fn ordinary_startup_refuses_pending_maintenance_migration() {
     );
     assert!(plan.applied.is_empty());
 
-    let api_error = match connect_postgres_store(
-        target.schema_database_url(),
-        crate::db::connection::DEFAULT_METADATA_POOL_MAX_CONNECTIONS,
-    )
-    .await
-    {
-        Ok(_) => panic!("API must refuse a pending maintenance migration"),
-        Err(error) => error,
-    };
+    let api_error =
+        match connect_postgres_store(MetadataPoolConfig::new(target.schema_database_url())).await {
+            Ok(_) => panic!("API must refuse a pending maintenance migration"),
+            Err(error) => error,
+        };
     assert!(api_error.to_string().contains("have not been applied"));
     assert_eq!(migrations::plan(db.as_ref()).await.unwrap(), plan);
 }
 
 #[tokio::test]
-async fn writer_sessions_run_queries_without_jit_compilation() {
+async fn direct_sessions_disable_jit_while_pgbouncer_sessions_keep_named_statements() {
     let (target, _db, _lease) = isolated_database().await;
     let database_url = target.schema_database_url();
-    let writer = connect_writer_database(&database_url, database_url.parse().unwrap(), 2)
+    let direct = MetadataPoolConfig::new(database_url.clone());
+    let pgbouncer = MetadataPoolConfig {
+        direct_database_url: Some(database_url.clone()),
+        statement_cache_capacity: Some(16),
+        ..direct.clone()
+    };
+    for (config, jit_off) in [(direct, true), (pgbouncer, false)] {
+        let writer = connect_writer_database(
+            &database_url,
+            config.session_options(database_url.parse().unwrap()),
+            1,
+        )
         .await
         .unwrap();
-    let jit = writer
-        .query_one_raw(Statement::from_string(
-            DatabaseBackend::Postgres,
-            "SELECT current_setting('jit') AS jit".to_string(),
-        ))
-        .await
-        .unwrap()
-        .unwrap()
-        .try_get::<String>("", "jit")
-        .unwrap();
-    assert_eq!(jit, "off");
+        let row = writer
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Postgres,
+                "SELECT (SELECT source = 'client' AND setting = 'off' FROM pg_settings WHERE name = 'jit') AS jit_off,
+                        EXISTS (SELECT 1 FROM pg_prepared_statements) AS prepared"
+                    .to_string(),
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.try_get::<bool>("", "jit_off").unwrap(), jit_off);
+        assert!(row.try_get::<bool>("", "prepared").unwrap());
+    }
 }
 
 #[tokio::test]
@@ -70,13 +85,53 @@ async fn maintenance_migrations_apply_while_a_writer_stays_connected() {
     writer.ping().await.unwrap();
     writer.close().await.unwrap();
 
-    let worker_store = connect_postgres_store(
-        target.schema_database_url(),
-        crate::db::connection::DEFAULT_METADATA_POOL_MAX_CONNECTIONS,
-    )
-    .await
-    .unwrap();
+    let worker_store =
+        connect_postgres_store(MetadataPoolConfig::new(target.schema_database_url()))
+            .await
+            .unwrap();
     worker_store.admin().readiness_check().await.unwrap();
+
+    let database_url = target.schema_database_url();
+    let pooled_config = MetadataPoolConfig {
+        direct_database_url: Some(format!("{database_url}&application_name=scope-direct")),
+        statement_cache_capacity: Some(16),
+        ..MetadataPoolConfig::new(database_url)
+    };
+    let uncached = connect_postgres_store(MetadataPoolConfig {
+        statement_cache_capacity: Some(0),
+        ..pooled_config.clone()
+    })
+    .await
+    .err()
+    .unwrap();
+    assert!(uncached.to_string().contains("statement cache capacity"));
+
+    let pooled_store = connect_postgres_store(pooled_config).await.unwrap();
+    pooled_store.admin().readiness_check().await.unwrap();
+    let repositories = pooled_store.repositories();
+    assert!(
+        repositories
+            .github_workflow_names("nobody/missing", 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let direct_sessions = repositories
+        .with_repo_storage_lock("fenced", || async {
+            Ok::<_, PostgresError>(
+                db.query_one_raw(Statement::from_string(
+                    DatabaseBackend::Postgres,
+                    "SELECT count(*) AS sessions FROM pg_stat_activity WHERE application_name = 'scope-direct'"
+                        .to_string(),
+                ))
+                .await?
+                .unwrap()
+                .try_get::<i64>("", "sessions")?,
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(direct_sessions, 1);
 
     db.execute_unprepared(
         "
