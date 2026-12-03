@@ -1,4 +1,5 @@
 use crate::{
+    go_assembly::link_go_non_go_members,
     go_embed::link_go_embeds,
     go_manifest::{parse_go_mod, parse_go_work},
     go_resolve::{GoIndex, GoResolver, GoTarget},
@@ -111,6 +112,12 @@ pub fn analyze_go(
         })
         .filter_map(|file| index.owning_module(parent_directory(&file.path)))
         .collect::<BTreeSet<_>>();
+    link_go_non_go_members(
+        &mut result,
+        files,
+        tracked_paths,
+        &index.package_directories,
+    );
     let mut resolver = GoResolver::new(&index, &main_modules);
     for file in files.iter().filter(|file| is_go_source(&file.path)) {
         if result.edge_budget_exhausted() {
@@ -242,7 +249,7 @@ fn is_go_source(path: &str) -> bool {
     extension(path) == "go" && !is_ignored(path)
 }
 
-fn is_ignored(path: &str) -> bool {
+pub(crate) fn is_ignored(path: &str) -> bool {
     path.split('/').any(|segment| {
         segment == "testdata" || segment.starts_with('.') || segment.starts_with('_')
     })
@@ -256,7 +263,7 @@ fn vendor_root(path: &str) -> Option<String> {
     }
 }
 
-fn package_key(directory: &str) -> String {
+pub(crate) fn package_key(directory: &str) -> String {
     format!("go:{}", module_directory_label(directory))
 }
 

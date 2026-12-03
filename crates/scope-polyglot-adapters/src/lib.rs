@@ -1,4 +1,5 @@
 mod go;
+mod go_assembly;
 mod go_context;
 mod go_embed;
 mod go_manifest;

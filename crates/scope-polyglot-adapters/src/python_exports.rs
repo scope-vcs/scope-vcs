@@ -144,9 +144,15 @@ impl PackageExports {
                     }
                     return;
                 }
+                let handler = header.first() == Some(&Token::Name("except"));
                 for pair in header.windows(2) {
                     if let [Token::Name("as"), Token::Name(name)] = pair {
-                        self.bind(Binding::Conditional, name);
+                        if handler {
+                            self.names.remove(*name);
+                            self.uncertain.insert((*name).to_owned());
+                        } else {
+                            self.bind(Binding::Conditional, name);
+                        }
                     }
                 }
             }

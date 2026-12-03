@@ -364,3 +364,63 @@ fn go_cgo_imports_report_a_coverage_gap_instead_of_an_external_package() {
             .any(|edge| edge.target_kind == AdapterNodeKind::External && edge.target_key == "fmt")
     );
 }
+
+#[test]
+fn go_assembly_and_system_objects_join_their_package() {
+    let (mut files, mut tracked) = snapshot(&[
+        ("go.mod", "module example.com/app\n"),
+        (
+            "main.go",
+            "package main\n\nfunc value() int\n\nfunc main() { println(value()) }\n",
+        ),
+        (
+            "value_amd64.s",
+            "#include \"textflag.h\"\n#include \"defs.h\"\n\nTEXT ·value(SB),NOSPLIT,$0-8\n\tRET\n",
+        ),
+        ("defs.h", "#define VALUE 42\n"),
+        ("_scratch.s", "TEXT ·scratch(SB),$0\n"),
+        ("ignored.s", "//go:build ignore\n\nTEXT ·ignored(SB),$0\n"),
+        ("broken.s", "#include \"../missing.h\"\n"),
+        ("rsrc_windows_amd64.syso", ""),
+        ("orphan/orphan.s", "TEXT ·orphan(SB),$0\n"),
+    ]);
+    files.retain(|file| file.path != "rsrc_windows_amd64.syso");
+    tracked.insert("unread.s".to_owned());
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    for path in [
+        "value_amd64.s",
+        "broken.s",
+        "unread.s",
+        "rsrc_windows_amd64.syso",
+        "defs.h",
+    ] {
+        assert!(
+            result.edges.contains(&edge(
+                package("go:."),
+                file(path),
+                AdapterEdgeKind::PackageMember
+            )),
+            "{path}"
+        );
+    }
+    assert!(result.edges.contains(&include("value_amd64.s", "defs.h")));
+    let reachable = reaches(&result, "main.go");
+    assert!(reachable.contains("value_amd64.s"));
+    assert!(reaches(&result, "value_amd64.s").contains("main.go"));
+    for path in ["_scratch.s", "ignored.s", "orphan/orphan.s"] {
+        assert!(!reachable.contains(path), "{path}");
+        assert!(
+            !result.edges.iter().any(|edge| edge.target_key == path),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        result.gaps.iter().collect::<Vec<_>>(),
+        [&AdapterGap {
+            path: "broken.s".to_owned(),
+            reason: "unresolved Go assembly #include: ../missing.h".to_owned(),
+        }]
+    );
+}
