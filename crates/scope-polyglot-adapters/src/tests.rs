@@ -847,3 +847,145 @@ fn go_version_constrained_replacements_without_a_requirement_are_uncertain() {
         )])
     );
 }
+
+fn go_imports_of(result: &AdapterResult) -> BTreeSet<AdapterEdge> {
+    result
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == AdapterEdgeKind::Import)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn go_workspace_modules_take_precedence_over_module_replacements() {
+    let entry = "a/main.go";
+    let (files, tracked) = snapshot(&[
+        ("go.work", "go 1.22\n\nuse (\n\t./a\n\t\"./b/\"\n)\n"),
+        (
+            "a/go.mod",
+            "module example.com/a\n\nreplace example.com/b => ./old\n",
+        ),
+        (entry, "package main\n\nimport \"example.com/b\"\n"),
+        ("a/old/dep.go", "package b\n"),
+        ("b/go.mod", "module example.com/b\n"),
+        ("b/b.go", "package b\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(entry, package("go:b"))])
+    );
+    assert!(result.gaps.is_empty());
+}
+
+#[test]
+fn go_module_replacements_apply_outside_workspace_members() {
+    let (member, outsider) = ("a/main.go", "c/main.go");
+    let (files, tracked) = snapshot(&[
+        ("go.work", "use ./a\nuse ./b\n"),
+        (
+            "a/go.mod",
+            "module example.com/a\nreplace example.com/dep => ./local\n",
+        ),
+        (member, "package main\n\nimport \"example.com/dep\"\n"),
+        ("a/local/dep.go", "package dep\n"),
+        ("b/go.mod", "module example.com/b\n"),
+        (
+            "c/go.mod",
+            "module example.com/c\nreplace example.com/b => ./old\n",
+        ),
+        (outsider, "package main\n\nimport \"example.com/b\"\n"),
+        ("c/old/b.go", "package b\n"),
+        ("b/b.go", "package b\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([
+            import(member, package("go:a/local")),
+            import(outsider, package("go:c/old")),
+        ])
+    );
+    assert!(result.gaps.is_empty());
+}
+
+#[test]
+fn go_workspace_replacements_take_precedence_over_workspace_modules() {
+    let cases = [
+        ("replace example.com/b => ./fork\n", Some("go:fork")),
+        (
+            "replace (\n\texample.com/b v1.0.0 => ./fork\n)\n",
+            Some("go:fork"),
+        ),
+        ("replace example.com/b v2.0.0 => ./fork\n", Some("go:b")),
+    ];
+    for (directives, target) in cases {
+        let entry = "a/main.go";
+        let go_work = format!("use (\n\t./a\n\t./b\n)\n{directives}");
+        let (files, tracked) = snapshot(&[
+            ("go.work", &go_work),
+            (
+                "a/go.mod",
+                "module example.com/a\nrequire example.com/b v1.0.0\n",
+            ),
+            (entry, "package main\n\nimport \"example.com/b\"\n"),
+            ("b/go.mod", "module example.com/b\n"),
+            ("b/b.go", "package b\n"),
+            ("fork/b.go", "package b\n"),
+        ]);
+
+        let result = analyze_go(&files, &tracked);
+
+        let expected = target.map(|key| import(entry, package(key)));
+        assert_eq!(
+            go_imports_of(&result),
+            expected.into_iter().collect(),
+            "{directives}"
+        );
+        assert!(result.gaps.is_empty(), "{directives}");
+    }
+}
+
+#[test]
+fn go_workspace_version_constrained_replacements_without_a_requirement_are_uncertain() {
+    let entry = "a/main.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.work",
+            "use ./a\nreplace example.com/dep v1.0.0 => ./fork\n",
+        ),
+        ("a/go.mod", "module example.com/a\n"),
+        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ("fork/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked);
+
+    assert!(go_imports_of(&result).is_empty());
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            entry,
+            "version-constrained Go replace directive for example.com/dep v1.0.0 applies only if that version is selected; no workspace module requires it"
+        )])
+    );
+}
+
+#[test]
+fn go_work_files_are_inputs_and_report_missing_content() {
+    assert!(is_go_input("go.work"));
+    assert!(is_go_input("services/go.work"));
+    assert!(!is_go_input("testdata/go.work"));
+    assert!(!is_go_input(".cache/go.work"));
+    let result = analyze_go(&[unmaterialized("go.work")], &BTreeSet::new());
+
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap("go.work", "go.work content is not materialized")])
+    );
+}

@@ -402,6 +402,7 @@ pub fn analyzer_language(path: &str) -> Option<&'static str> {
     match name {
         "setup.cfg" => return Some("ini"),
         "go.mod" => return Some("go-mod"),
+        "go.work" => return Some("go-work"),
         "Makefile" | "makefile" | "GNUmakefile" => return Some("make"),
         _ => {}
     }

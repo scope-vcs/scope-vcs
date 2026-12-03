@@ -272,6 +272,7 @@ fn polyglot_sources_manifests_and_path_reference_configs_are_analyzer_inputs() {
         ("lib/setup.cfg", Some("ini")),
         ("cmd/main.go", Some("go")),
         ("go.mod", Some("go-mod")),
+        ("go.work", Some("go-work")),
         ("Dockerfile", Some("dockerfile")),
         ("deploy/Dockerfile.prod", Some("dockerfile")),
         ("Containerfile", Some("dockerfile")),
@@ -314,6 +315,7 @@ fn rust_include_candidates_are_materialized_within_the_source_limit() {
         ),
         ("src/main.rs", MAX_RUST_INCLUDE_CANDIDATE_BYTES + 1, true),
         (".github/workflows/ci.yml", 64, true),
+        ("services/go.work", 64, true),
         ("src/message.txt", 64, false),
         ("assets/logo.png", 64, false),
     ] {

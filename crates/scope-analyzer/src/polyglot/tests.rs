@@ -35,6 +35,7 @@ fn every_path_an_adapter_reads_is_materialized_as_an_analyzer_input() {
         "lib/setup.cfg",
         "cmd/server/main.go",
         "go.mod",
+        "go.work",
         "Dockerfile",
         "deploy/Dockerfile.prod",
         "Containerfile",
