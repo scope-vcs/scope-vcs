@@ -60,7 +60,7 @@ async fn connecting_imports_recent_runs_page_by_page_and_the_runs_page_pages_thr
     assert_eq!(import["imported_count"], 120);
     assert_eq!(import["error"], serde_json::Value::Null);
     let kinds = std::iter::from_fn(|| events.try_recv().ok())
-        .map(|event| event.kind)
+        .map(|delivered| delivered.event.kind)
         .collect::<Vec<_>>();
     assert_eq!(
         kinds

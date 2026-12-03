@@ -1,13 +1,14 @@
 use scope_api_contract::RepoChangeNotification;
 pub(crate) use scope_api_contract::{RepoChangeEvent, RepoChangeKind};
 use scope_domain::repository::RepositoryIncarnation;
+use scope_domain::requests::Request;
 use scope_domain::views::ViewId;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::broadcast;
+use tokio::sync::{OnceCell, broadcast};
 
 const REPO_CHANGE_CHANNEL_CAPACITY: usize = 128;
 const RECENT_CHANGE_RETENTION_MS: u64 = 120_000;
@@ -15,75 +16,132 @@ const RECENT_CHANGES_PER_REPO: usize = 256;
 const REPLAY_CLOCK_SKEW_MS: u64 = 5_000;
 pub(crate) const REQUEST_SUMMARY_REFRESH_VERSION: u64 = 0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RepoChangeReason {
-    Redacted,
-    Lagged,
-    RepoDeleted,
-    ConfigApplied,
-    MetadataUpdated,
-    RequestMerged,
-    RequestDeleted,
-    RequestClosed,
-    RequestReopened,
-    RequestStarted,
-    RequestIdentityEdited,
-    RequestWorkChanged,
-    RequestLinksChanged,
-    RequestInviteeLeft,
-    RequestRevised,
-    RequestChecksUpdated,
-    RequestStackUpdated,
-    MemberAdded,
-    InviteUpdated,
-    MemberPermissionsChanged,
-    InviteRevoked,
-    MemberRemoved,
-    ContributorDeleted,
-    FirstPushApplied,
-    PushReceived,
-    RequestSubmitted,
-    RequestRated,
-    RequestInviteeAdded,
-    RequestInviteeRemoved,
-    RequestAttentionChanged,
-    GitHubConnectionChanged,
+macro_rules! repo_change_reasons {
+    ($($reason:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum RepoChangeReason {
+            $($reason),+
+        }
+
+        impl RepoChangeReason {
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$reason),+];
+
+            pub(crate) fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$reason => $name),+
+                }
+            }
+        }
+    };
+}
+
+repo_change_reasons! {
+    Redacted => "repo-changed",
+    Lagged => "lagged",
+    RepoDeleted => "repo-deleted",
+    ConfigApplied => "config-applied",
+    MetadataUpdated => "metadata-updated",
+    RequestMerged => "request-merged",
+    RequestDeleted => "request-deleted",
+    RequestClosed => "request-closed",
+    RequestReopened => "request-reopened",
+    RequestStarted => "request-started",
+    RequestIdentityEdited => "request-identity-edited",
+    RequestWorkChanged => "request-work-changed",
+    RequestLinksChanged => "request-links-changed",
+    RequestInviteeLeft => "request-invitee-left",
+    RequestRevised => "request-revised",
+    RequestChecksUpdated => "request-checks-updated",
+    RequestStackUpdated => "request-stack-updated",
+    MemberAdded => "member-added",
+    InviteUpdated => "invite-updated",
+    MemberPermissionsChanged => "member-permissions-changed",
+    InviteRevoked => "invite-revoked",
+    MemberRemoved => "member-removed",
+    ContributorDeleted => "contributor-deleted",
+    FirstPushApplied => "first-push-applied",
+    PushReceived => "push-received",
+    RequestSubmitted => "request-submitted",
+    RequestRated => "request-rated",
+    RequestInviteeAdded => "request-invitee-added",
+    RequestInviteeRemoved => "request-invitee-removed",
+    RequestAttentionChanged => "request-attention-changed",
+    GitHubConnectionChanged => "github-connection-changed",
 }
 
 impl RepoChangeReason {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) fn parse(reason: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|known| known.as_str() == reason)
+    }
+
+    pub(crate) fn affects_repository_access(self) -> bool {
         match self {
-            Self::Redacted => "repo-changed",
-            Self::Lagged => "lagged",
-            Self::RepoDeleted => "repo-deleted",
-            Self::ConfigApplied => "config-applied",
-            Self::MetadataUpdated => "metadata-updated",
-            Self::RequestMerged => "request-merged",
-            Self::RequestDeleted => "request-deleted",
-            Self::RequestClosed => "request-closed",
-            Self::RequestReopened => "request-reopened",
-            Self::RequestStarted => "request-started",
-            Self::RequestIdentityEdited => "request-identity-edited",
-            Self::RequestWorkChanged => "request-work-changed",
-            Self::RequestLinksChanged => "request-links-changed",
-            Self::RequestInviteeLeft => "request-invitee-left",
-            Self::RequestRevised => "request-revised",
-            Self::RequestChecksUpdated => "request-checks-updated",
-            Self::RequestStackUpdated => "request-stack-updated",
-            Self::MemberAdded => "member-added",
-            Self::InviteUpdated => "invite-updated",
-            Self::MemberPermissionsChanged => "member-permissions-changed",
-            Self::InviteRevoked => "invite-revoked",
-            Self::MemberRemoved => "member-removed",
-            Self::ContributorDeleted => "contributor-deleted",
-            Self::FirstPushApplied => "first-push-applied",
-            Self::PushReceived => "push-received",
-            Self::RequestSubmitted => "request-submitted",
-            Self::RequestRated => "request-rated",
-            Self::RequestInviteeAdded => "request-invitee-added",
-            Self::RequestInviteeRemoved => "request-invitee-removed",
-            Self::RequestAttentionChanged => "request-attention-changed",
-            Self::GitHubConnectionChanged => "github-connection-changed",
+            Self::Redacted
+            | Self::Lagged
+            | Self::RepoDeleted
+            | Self::ConfigApplied
+            | Self::MemberAdded
+            | Self::InviteUpdated
+            | Self::MemberPermissionsChanged
+            | Self::InviteRevoked
+            | Self::MemberRemoved
+            | Self::ContributorDeleted => true,
+            Self::MetadataUpdated
+            | Self::FirstPushApplied
+            | Self::PushReceived
+            | Self::RequestMerged
+            | Self::RequestDeleted
+            | Self::RequestClosed
+            | Self::RequestReopened
+            | Self::RequestStarted
+            | Self::RequestIdentityEdited
+            | Self::RequestWorkChanged
+            | Self::RequestLinksChanged
+            | Self::RequestInviteeLeft
+            | Self::RequestRevised
+            | Self::RequestChecksUpdated
+            | Self::RequestStackUpdated
+            | Self::RequestSubmitted
+            | Self::RequestRated
+            | Self::RequestInviteeAdded
+            | Self::RequestInviteeRemoved
+            | Self::RequestAttentionChanged
+            | Self::GitHubConnectionChanged => false,
+        }
+    }
+}
+
+pub(crate) fn affects_repository_access(kind: &RepoChangeKind) -> bool {
+    match kind {
+        RepoChangeKind::Lagged => true,
+        RepoChangeKind::RepositoryChanged { reason } => {
+            RepoChangeReason::parse(reason).is_none_or(RepoChangeReason::affects_repository_access)
+        }
+        RepoChangeKind::Synced { .. }
+        | RepoChangeKind::DependenciesChanged
+        | RepoChangeKind::GitHubWorkflowRunsChanged
+        | RepoChangeKind::GitHubWorkflowRunsExpired
+        | RepoChangeKind::GitHubWorkflowRunChanged { .. }
+        | RepoChangeKind::RequestStateChanged { .. }
+        | RepoChangeKind::RequestTimelineChanged { .. }
+        | RepoChangeKind::RequestAttachmentChanged { .. } => false,
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DeliveredRepoEvent {
+    pub(crate) event: RepoChangeEvent,
+    pub(crate) request: Arc<OnceCell<Option<Request>>>,
+}
+
+impl From<RepoChangeEvent> for DeliveredRepoEvent {
+    fn from(event: RepoChangeEvent) -> Self {
+        Self {
+            event,
+            request: Arc::default(),
         }
     }
 }
@@ -95,7 +153,7 @@ pub(crate) struct RepoChangeBus {
     origin_id: Arc<str>,
 }
 
-type RepoChannels = BTreeMap<String, broadcast::Sender<RepoChangeEvent>>;
+type RepoChannels = BTreeMap<String, broadcast::Sender<DeliveredRepoEvent>>;
 
 impl Default for RepoChangeBus {
     fn default() -> Self {
@@ -211,7 +269,7 @@ impl RepoChangeBus {
         }
     }
 
-    pub(crate) fn subscribe(&self, repo_id: &str) -> broadcast::Receiver<RepoChangeEvent> {
+    pub(crate) fn subscribe(&self, repo_id: &str) -> broadcast::Receiver<DeliveredRepoEvent> {
         match self.channels().as_mut() {
             Some(channels) => channels
                 .entry(repo_id.to_string())
@@ -247,7 +305,7 @@ impl RepoChangeBus {
         let Some(sender) = channels.get(&event.repo_id).cloned() else {
             return;
         };
-        if sender.receiver_count() == 0 || sender.send(event.clone()).is_err() {
+        if sender.receiver_count() == 0 || sender.send(event.clone().into()).is_err() {
             channels.remove(&event.repo_id);
         }
     }
@@ -417,7 +475,7 @@ mod tests {
         })
         .unwrap();
         bus.publish_notification_payload(&external_payload);
-        assert_eq!(receiver.try_recv().unwrap(), event("repo"));
+        assert_eq!(receiver.try_recv().unwrap().event, event("repo"));
     }
 
     #[test]
@@ -429,7 +487,7 @@ mod tests {
         bus.close();
         bus.publish_event(event("repo"));
 
-        assert_eq!(open.try_recv().unwrap(), event("repo"));
+        assert_eq!(open.try_recv().unwrap().event, event("repo"));
         for mut ended in [open, bus.subscribe("repo")] {
             assert!(matches!(
                 ended.try_recv(),
@@ -448,7 +506,77 @@ mod tests {
         let mut replacement = bus.subscribe("repo");
         bus.publish_event(event("repo"));
 
-        assert_eq!(replacement.try_recv().unwrap(), event("repo"));
+        assert_eq!(replacement.try_recv().unwrap().event, event("repo"));
+    }
+
+    #[test]
+    fn subscribers_share_one_request_lookup_per_published_event() {
+        let bus = RepoChangeBus::default();
+        let mut first = bus.subscribe("repo");
+        let mut second = bus.subscribe("repo");
+        bus.publish_event(event("repo"));
+        bus.publish_event(event("repo"));
+
+        let delivered = first.try_recv().unwrap();
+        assert!(Arc::ptr_eq(
+            &delivered.request,
+            &second.try_recv().unwrap().request
+        ));
+        assert!(!Arc::ptr_eq(
+            &delivered.request,
+            &first.try_recv().unwrap().request
+        ));
+    }
+
+    #[test]
+    fn only_listed_reasons_skip_access_revalidation_and_unknown_reasons_revalidate() {
+        let skipped = RepoChangeReason::ALL
+            .iter()
+            .filter(|reason| !reason.affects_repository_access())
+            .map(|reason| reason.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            skipped,
+            [
+                "metadata-updated",
+                "request-merged",
+                "request-deleted",
+                "request-closed",
+                "request-reopened",
+                "request-started",
+                "request-identity-edited",
+                "request-work-changed",
+                "request-links-changed",
+                "request-invitee-left",
+                "request-revised",
+                "request-checks-updated",
+                "request-stack-updated",
+                "first-push-applied",
+                "push-received",
+                "request-submitted",
+                "request-rated",
+                "request-invitee-added",
+                "request-invitee-removed",
+                "request-attention-changed",
+                "github-connection-changed",
+            ]
+        );
+        for &reason in RepoChangeReason::ALL {
+            assert_eq!(RepoChangeReason::parse(reason.as_str()), Some(reason));
+            assert_eq!(
+                affects_repository_access(
+                    &repository_change_event(&incarnation("repo"), 1, reason).kind
+                ),
+                reason.affects_repository_access(),
+                "{}",
+                reason.as_str()
+            );
+        }
+        assert!(affects_repository_access(
+            &RepoChangeKind::RepositoryChanged {
+                reason: "repository-transferred".to_string()
+            }
+        ));
     }
 
     fn timeline(repo_id: &str, through_position: u64) -> RepoChangeEvent {

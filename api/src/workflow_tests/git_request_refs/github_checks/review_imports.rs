@@ -467,7 +467,7 @@ async fn an_unlisted_bot_review_is_imported_once_its_bot_is_listed() {
     let mut events = owner.state.repo_events.subscribe(TEST_REPO_ID);
     assert_eq!(import_pass(&owner).await, 1);
     assert_eq!(
-        events.try_recv().unwrap().kind,
+        events.try_recv().unwrap().event.kind,
         crate::repo_events::RepoChangeKind::RepositoryChanged {
             reason: "github-connection-changed".into()
         }

@@ -105,7 +105,7 @@ async fn a_github_run_opens_on_the_run_page_with_its_jobs_and_finished_logs() {
         1
     );
     assert!(
-        std::iter::from_fn(|| events.try_recv().ok()).any(|event| event.kind
+        std::iter::from_fn(|| events.try_recv().ok()).any(|delivered| delivered.event.kind
             == crate::repo_events::RepoChangeKind::GitHubWorkflowRunChanged {
                 github_run_id: RUN_ID
             })
@@ -235,9 +235,8 @@ async fn a_github_run_opens_on_the_run_page_with_its_jobs_and_finished_logs() {
     );
     assert!(page.deleted_runs.is_empty());
     assert!(
-        std::iter::from_fn(|| expiry_events.try_recv().ok()).any(
-            |event| event.kind == crate::repo_events::RepoChangeKind::GitHubWorkflowRunsExpired
-        )
+        std::iter::from_fn(|| expiry_events.try_recv().ok()).any(|delivered| delivered.event.kind
+            == crate::repo_events::RepoChangeKind::GitHubWorkflowRunsExpired)
     );
     assert_eq!(
         apply_github_workflow_retention_page(state, expiry, page.next, 1)

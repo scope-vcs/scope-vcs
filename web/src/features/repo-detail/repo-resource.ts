@@ -17,6 +17,41 @@ const REPO_TOPICS = [
 
 export type RepoTopic = (typeof REPO_TOPICS)[number]
 
+const MEMBERSHIP_TOPICS = ['summary', 'repository', 'requestList', 'request'] as const
+const PUSH_TOPICS = ['summary', 'repository', 'content', 'dependencies', 'requestList', 'request', 'requestHead'] as const
+const REQUEST_TOPICS = ['summary', 'requestList', 'request', 'requestTimeline'] as const
+const REQUEST_REVISION_TOPICS = [...REQUEST_TOPICS, 'requestHead'] as const
+
+const REPOSITORY_CHANGE_TOPICS = new Map<string, readonly RepoTopic[]>([
+  ['metadata-updated', ['summary', 'repository']],
+  ['github-connection-changed', ['summary', 'repository', 'checks']],
+  ['member-added', MEMBERSHIP_TOPICS],
+  ['member-removed', MEMBERSHIP_TOPICS],
+  ['member-permissions-changed', MEMBERSHIP_TOPICS],
+  ['invite-updated', MEMBERSHIP_TOPICS],
+  ['invite-revoked', MEMBERSHIP_TOPICS],
+  ['contributor-deleted', [...MEMBERSHIP_TOPICS, 'requestTimeline']],
+  ['push-received', PUSH_TOPICS],
+  ['first-push-applied', PUSH_TOPICS],
+  ['request-merged', [...PUSH_TOPICS, 'requestTimeline']],
+  ['request-checks-updated', ['summary', 'requestList', 'request', 'checks']],
+  ['request-started', REQUEST_REVISION_TOPICS],
+  ['request-submitted', REQUEST_REVISION_TOPICS],
+  ['request-closed', REQUEST_REVISION_TOPICS],
+  ['request-reopened', REQUEST_REVISION_TOPICS],
+  ['request-deleted', REQUEST_REVISION_TOPICS],
+  ['request-revised', REQUEST_REVISION_TOPICS],
+  ['request-stack-updated', REQUEST_REVISION_TOPICS],
+  ['request-work-changed', REQUEST_REVISION_TOPICS],
+  ['request-rated', REQUEST_TOPICS],
+  ['request-identity-edited', REQUEST_TOPICS],
+  ['request-links-changed', REQUEST_TOPICS],
+  ['request-invitee-added', REQUEST_TOPICS],
+  ['request-invitee-removed', REQUEST_TOPICS],
+  ['request-invitee-left', REQUEST_TOPICS],
+  ['request-attention-changed', REQUEST_TOPICS],
+])
+
 export type RepoChange = {
   topic: RepoTopic
   requestId?: string
@@ -137,7 +172,10 @@ export function topicsOf(event: RepoChangeEvent, { versioned = false }: RepoResy
     }
   }
   if ('Synced' in kind) return []
-  if ('RepositoryChanged' in kind) return everyTopic().map((change) => change.topic === 'summary' ? summary : change)
+  if ('RepositoryChanged' in kind) {
+    const topics = REPOSITORY_CHANGE_TOPICS.get(kind.RepositoryChanged.reason) ?? REPO_TOPICS
+    return topics.map((topic) => topic === 'summary' ? summary : { topic })
+  }
   if ('GitHubWorkflowRunChanged' in kind) {
     return [{ topic: 'workflowRun', runId: kind.GitHubWorkflowRunChanged.github_run_id }]
   }

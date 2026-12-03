@@ -472,7 +472,7 @@ async fn the_reconciler_reads_results_a_delivery_never_announced() {
         1
     );
     assert_eq!(request.checks().await["mergeability"]["status"], "Ready");
-    assert!(matches!(events.try_recv().unwrap().kind,
+    assert!(matches!(events.try_recv().unwrap().event.kind,
         crate::repo_events::RepoChangeKind::RequestStateChanged { request_id, .. }
         if request_id == request.request_id));
     assert!(events.try_recv().is_err());

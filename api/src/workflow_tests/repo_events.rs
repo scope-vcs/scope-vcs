@@ -1,6 +1,6 @@
 use super::*;
 use crate::after_commit::AfterCommit;
-use crate::repo_events::{RepoChangeReason, repository_change_event};
+use crate::repo_events::{RepoChangeKind, RepoChangeReason, repository_change_event};
 use scope_domain::requests::{RequestActorRole, StartRequestInput};
 use scope_domain::views::ViewId;
 use std::time::Duration;
@@ -55,6 +55,30 @@ async fn next_repo_change_event(
     })
     .await
     .unwrap()
+}
+
+async fn advance_reconciliation() {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    tokio::time::resume();
+}
+
+async fn next_application_event(stream: &mut axum::body::BodyDataStream) -> String {
+    loop {
+        let event = next_event(stream).await;
+        if !event.starts_with(':') {
+            return event;
+        }
+    }
+}
+
+fn private_repo_with_readme(state: &AppState) -> Repository {
+    let private = ViewId::parse("private").unwrap();
+    let mut repo = repo_with_readme(state);
+    repo.repo_config = repo_config(private.clone());
+    repo.policy = Policy::new(private.clone());
+    repo.graph.commits[0].changes[0].label = private;
+    repo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -181,9 +205,7 @@ async fn real_git_push_emits_one_post_commit_event_and_failed_push_emits_none() 
 #[tokio::test]
 async fn repo_events_stay_private_when_only_canonical_rules_are_public() {
     let state = test_state_with_repo();
-    let mut repo = repo_with_readme(&state);
-    repo.repo_config = repo_config(ViewId::parse("private").unwrap());
-    repo.policy = Policy::new(ViewId::parse("private").unwrap());
+    let mut repo = private_repo_with_readme(&state);
     repo.policy
         .add_rule(
             LabelRule {
@@ -193,7 +215,6 @@ async fn repo_events_stay_private_when_only_canonical_rules_are_public() {
             &scope_domain::views::Views::builtin(),
         )
         .unwrap();
-    repo.graph.commits[0].changes[0].label = ViewId::parse("private").unwrap();
     replace_test_repo(&state, repo).await;
 
     let response = events(state, None).await;
@@ -261,6 +282,81 @@ async fn repo_events_stream_permission_changes_to_members() {
         event.contains(&format!(r#""version":{version}"#)),
         "{event}"
     );
+}
+
+#[tokio::test]
+async fn streams_reuse_cached_access_until_an_access_change_or_reconciliation_revalidates_it() {
+    let writer_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", "user_writer");
+    let changed = |reason: &str| {
+        Some(RepoChangeKind::RepositoryChanged {
+            reason: reason.to_string(),
+        })
+    };
+    for (case, revalidation) in [
+        ("member removed", changed("member-removed")),
+        ("config applied", changed("config-applied")),
+        ("repo deleted", changed("repo-deleted")),
+        ("redacted change", changed("repo-changed")),
+        ("unknown reason", changed("repository-transferred")),
+        ("lagged", Some(RepoChangeKind::Lagged)),
+        ("reconciliation", None),
+    ] {
+        let state = test_state_with_repo();
+        cache_test_jwks(&state);
+        let without_writer = private_repo_with_readme(&state);
+        let mut with_writer = without_writer.clone();
+        with_writer
+            .collaboration
+            .members
+            .push(test_repository_member(
+                TEST_REPO_ID,
+                writer_id.clone(),
+                member_permissions(true, false),
+            ));
+        replace_test_repo(&state, with_writer).await;
+        let response = events(
+            state.clone(),
+            Some(bearer_header_for("user_writer", "writer@example.com")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK, "{case}");
+        let mut stream = response.into_body().into_data_stream();
+        assert!(
+            next_event(&mut stream)
+                .await
+                .contains(r#""kind":{"Synced""#)
+        );
+
+        replace_test_repo(&state, without_writer).await;
+        for reason in [
+            RepoChangeReason::PushReceived,
+            RepoChangeReason::MetadataUpdated,
+        ] {
+            state.repo_events.publish_event(repository_change_event(
+                &test_repo_incarnation(),
+                1,
+                reason,
+            ));
+            let event = next_event(&mut stream).await;
+            assert!(event.contains(reason.as_str()), "{case}: {event}");
+        }
+
+        match revalidation {
+            Some(kind) => state
+                .repo_events
+                .publish_event(scope_api_contract::RepoChangeEvent {
+                    repo_id: TEST_REPO_ID.to_string(),
+                    incarnation_id: test_repo_incarnation().incarnation_id().to_string(),
+                    version: 2,
+                    kind,
+                }),
+            None => advance_reconciliation().await,
+        }
+        let error = next_application_event(&mut stream).await;
+        assert!(error.contains("event: error"), "{case}: {error}");
+        assert!(error.contains(r#""code":"not_found""#), "{case}: {error}");
+        assert!(stream.next().await.is_none(), "{case}");
+    }
 }
 
 #[tokio::test]

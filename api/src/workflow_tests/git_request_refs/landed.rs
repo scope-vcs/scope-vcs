@@ -90,13 +90,13 @@ async fn main_push_carrying_an_open_request_head_merges_only_that_request() {
     .unwrap();
 
     let mut merged_refreshes = Vec::new();
-    while let Ok(event) = changes.try_recv() {
-        if event.kind
+    while let Ok(delivered) = changes.try_recv() {
+        if delivered.event.kind
             == (crate::repo_events::RepoChangeKind::RepositoryChanged {
                 reason: "request-merged".into(),
             })
         {
-            merged_refreshes.push(event);
+            merged_refreshes.push(delivered.event);
         }
     }
     assert_eq!(merged_refreshes.len(), 1);

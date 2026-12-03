@@ -61,6 +61,38 @@ test('repository updates invalidate retained activity even when its page is unmo
   assert.equal(repositoryDependencyResource.getSnapshot('viewer-a').stale, true)
 })
 
+test('repository changes refresh only the topics their reason can affect', () => {
+  const everything = ['summary', 'repository', 'content', 'dependencies', 'requestList', 'request', 'requestHead', 'requestTimeline', 'requestAttachments', 'checks', 'workflowRun']
+  for (const [reason, topics] of [
+    ['metadata-updated', ['summary', 'repository']],
+    ['github-connection-changed', ['summary', 'repository', 'checks']],
+    ['request-checks-updated', ['summary', 'requestList', 'request', 'checks']],
+    ['request-rated', ['summary', 'requestList', 'request', 'requestTimeline']],
+    ['request-started', ['summary', 'requestList', 'request', 'requestTimeline', 'requestHead']],
+    ['push-received', ['summary', 'repository', 'content', 'dependencies', 'requestList', 'request', 'requestHead']],
+    ['request-merged', ['summary', 'repository', 'content', 'dependencies', 'requestList', 'request', 'requestHead', 'requestTimeline']],
+    ['member-removed', ['summary', 'repository', 'requestList', 'request']],
+    ['config-applied', everything],
+    ['repo-changed', everything],
+    ['repository-transferred', everything],
+  ] as const) {
+    const changes = topicsOf(event({ RepositoryChanged: { reason } }))
+    assert.deepEqual(changes.map(({ topic }) => topic), topics, reason)
+    assert.deepEqual(changes.find(({ topic }) => topic === 'summary'), { topic: 'summary', version: 2 }, reason)
+  }
+  assert.deepEqual(topicsOf({ ...event({ RepositoryChanged: { reason: 'metadata-updated' } }), version: 0 }), [{ topic: 'summary' }, { topic: 'repository' }])
+})
+
+test('a metadata update leaves retained requests and code reusable', () => {
+  seed()
+  invalidate('viewer-a', event({ RepositoryChanged: { reason: 'metadata-updated' } }))
+  assert.equal(historyFeedResource.getSnapshot('viewer-a\0public\0all').stale, true)
+  assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-a', 'private')).stale, false)
+  assert.equal(requestActivityResource.getSnapshot(requestActivityIdentity('viewer-a', 'one')).stale, false)
+  assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, false)
+  assert.equal(repositoryDependencyResource.getSnapshot('viewer-a').stale, false)
+})
+
 test('account deletions refresh history, whose authors carry no content version', () => {
   seed()
   invalidate('viewer-a', event({ RepositoryChanged: { reason: 'contributor-deleted' } }))
