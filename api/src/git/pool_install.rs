@@ -19,6 +19,7 @@ use scope_postgres::db::ListedMainPoolPack;
 use scope_storage::GitSegmentStore;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     path::Path as FsPath,
     process::Command,
     time::Instant,
@@ -152,7 +153,54 @@ pub(crate) async fn install_chain(
         }
         pending = waiting;
     }
+    if installed_total > 0 {
+        refresh_multi_pack_index(incarnation.repository_id(), objects_repo).await;
+    }
     Ok(installed_total)
+}
+
+pub(crate) async fn refresh_multi_pack_index(repository_id: &str, objects_repo: &FsPath) {
+    let repo = objects_repo.to_path_buf();
+    if let Err(error) = write_shelf(objects_repo, move || write_multi_pack_index(&repo)).await {
+        tracing::warn!(
+            repository_id,
+            error = %error.operator_diagnostic(),
+            "multi-pack-index was not refreshed"
+        );
+    }
+}
+
+pub(crate) fn refresh_multi_pack_index_blocking(repository_id: &str, objects_repo: &FsPath) {
+    if let Err(error) = write_multi_pack_index(objects_repo) {
+        tracing::warn!(
+            repository_id,
+            error = %error.operator_diagnostic(),
+            "multi-pack-index was not refreshed"
+        );
+    }
+}
+
+fn write_multi_pack_index(objects_repo: &FsPath) -> Result<(), ApiError> {
+    if pack_count(objects_repo) < 2 {
+        return Ok(());
+    }
+    git_command_output(
+        Command::new("git")
+            .arg("-C")
+            .arg(objects_repo)
+            .args(["multi-pack-index", "write"]),
+        None,
+    )
+    .map(drop)
+}
+
+pub(crate) fn pack_count(objects_repo: &FsPath) -> usize {
+    fs::read_dir(objects_repo.join("objects/pack")).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "idx"))
+            .count()
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -256,16 +304,15 @@ pub(crate) async fn fetch_pack(
 }
 
 pub(crate) async fn install_fetched(
-    objects_repo: &FsPath,
+    objects_repo: impl AsRef<FsPath> + Send + 'static,
     fetched: FetchedPack,
     timeout: std::time::Duration,
     cancellation: &ProcessCancellation,
 ) -> Result<(), ApiError> {
-    let objects_repo = objects_repo.to_path_buf();
-    let target = objects_repo.clone();
+    let target = objects_repo.as_ref().to_path_buf();
     let cancellation = cancellation.clone();
     write_shelf(&target, move || {
-        index_fetched(&objects_repo, fetched, timeout, &cancellation)
+        index_fetched(objects_repo.as_ref(), fetched, timeout, &cancellation)
     })
     .await
 }

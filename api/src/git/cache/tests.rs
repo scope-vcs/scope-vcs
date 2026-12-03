@@ -578,8 +578,147 @@ fn abandoned_fetch_folders_are_swept_without_removing_a_live_fetch() {
     .unwrap();
     let abandoned = root.join("fetch-interrupted");
     fs::create_dir(&abandoned).unwrap();
-    registry.prune().unwrap();
+    registry
+        .prune_stale_materializations(SystemTime::now(), STALE_MATERIALIZATION_MAX_IDLE)
+        .unwrap();
     assert!(!abandoned.exists());
     assert!(live.is_dir());
     drop(live);
+}
+
+#[test]
+fn eviction_trusts_tracked_sizes_until_a_lease_marks_a_repository_changed() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let shelf = root.join("request-objects-idle-generation.git");
+    run_git(
+        None,
+        &["init", "--bare", "-q", shelf.to_str().unwrap()],
+        "create request object shelf",
+    )
+    .unwrap();
+    let blob = String::from_utf8(
+        crate::git::command::git_command_output(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&shelf)
+                .args(["hash-object", "-w", "--stdin"]),
+            Some(b"shelved"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    fs::File::create(shelf.join(LAST_USED_FILE))
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH)
+        .unwrap();
+    let untouched = root.join("repo-untouched.git");
+    fs::create_dir(&untouched).unwrap();
+    fs::write(untouched.join("pack"), [0_u8; 40]).unwrap();
+    let registry = RepositoryGitCache::new(root.to_path_buf(), usize::MAX).unwrap();
+    registry
+        .blob_readers()
+        .read_blob(&shelf, blob.trim(), 1024)
+        .unwrap();
+    assert_eq!(registry.blob_readers().idle_pids().len(), 1);
+    let seeded = registry.usage_bytes().unwrap();
+    fs::write(untouched.join("grown"), vec![0_u8; seeded as usize]).unwrap();
+
+    registry.prune_to(seeded - 1).unwrap();
+
+    assert!(!shelf.exists());
+    assert!(registry.blob_readers().idle_pids().is_empty());
+    assert!(untouched.exists());
+    drop(registry.lease_derived(untouched.clone()).unwrap());
+    registry.prune_to(seeded - 1).unwrap();
+    assert!(!untouched.exists());
+}
+
+#[test]
+fn a_shared_request_object_shelf_is_evicted_only_with_its_dependent_repositories() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let registry = RepositoryGitCache::new(root.to_path_buf(), usize::MAX).unwrap();
+    let shared = root.join("request-objects-key-generation.git");
+    let authored = root.join("request-objects-key-generation-author.git");
+    let store = root.join("request-key-generation-request.git");
+    let unrelated = root.join("request-objects-key-other-author.git");
+    for path in [&shared, &authored, &store, &unrelated] {
+        fs::create_dir(path).unwrap();
+        fs::write(path.join("pack"), [0_u8; 40]).unwrap();
+    }
+    let authored_lease = registry.lease_derived(authored.clone()).unwrap();
+
+    assert!(!registry.evict_derived(&shared).unwrap());
+    assert!(store.exists());
+    registry.prune_to(0).unwrap();
+    assert!(shared.exists());
+    assert!(authored.exists());
+    assert!(!store.exists());
+    assert!(!unrelated.exists());
+
+    drop(authored_lease);
+    fs::create_dir(&store).unwrap();
+    assert!(registry.evict_derived(&shared).unwrap());
+    assert!(!shared.exists());
+    assert!(!authored.exists());
+    assert!(!store.exists());
+}
+
+#[test]
+fn replacing_a_materialized_repository_fails_closed_while_another_reader_holds_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let registry = RepositoryGitCache::new(directory.path().to_path_buf(), usize::MAX).unwrap();
+    let repo = incarnation("owner/replaced");
+    let path = registry.path_for(&repo);
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("old"), "old").unwrap();
+    let replacement = directory.path().join("replacement.tmp");
+    fs::create_dir(&replacement).unwrap();
+    fs::write(replacement.join("new"), "new").unwrap();
+    let builder = registry.lease(&repo).unwrap();
+    let reader = registry.lease(&repo).unwrap();
+
+    let refused = registry.replace_materialized(&builder, &replacement);
+
+    assert!(
+        refused
+            .unwrap_err()
+            .operator_diagnostic()
+            .contains("in use")
+    );
+    assert_eq!(fs::read_to_string(reader.join("old")).unwrap(), "old");
+    assert!(replacement.join("new").exists());
+    drop(reader);
+    registry
+        .replace_materialized(&builder, &replacement)
+        .unwrap();
+    assert_eq!(fs::read_to_string(builder.join("new")).unwrap(), "new");
+    assert!(!path.join("old").exists());
+    assert_eq!(
+        repository_cache_directories(directory.path()).unwrap(),
+        BTreeSet::from([path])
+    );
+}
+
+#[test]
+fn a_repository_stays_dirty_until_its_size_is_measured() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = tempfile::tempdir().unwrap();
+    let registry = RepositoryGitCache::new(directory.path().to_path_buf(), usize::MAX).unwrap();
+    let repo = incarnation("owner/measured");
+    let path = registry.path_for(&repo);
+    let unreadable = path.join("objects");
+    fs::create_dir_all(&unreadable).unwrap();
+    drop(registry.lease(&repo).unwrap());
+    assert_eq!(registry.usage_bytes().unwrap(), 0);
+
+    fs::write(unreadable.join("pack"), [0_u8; 40]).unwrap();
+    drop(registry.lease(&repo).unwrap());
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    let measured = registry.usage_bytes();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(measured.is_err());
+    assert!(registry.usage_bytes().unwrap() >= 40);
 }

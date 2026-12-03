@@ -186,7 +186,7 @@ async fn assert_restores(state: &AppState, objects: &FsPath, pack: &GitPoolPack)
         .await
         .unwrap();
     install_fetched(
-        objects,
+        objects.to_path_buf(),
         fetched,
         Duration::from_secs(30),
         &ProcessCancellation::new(),

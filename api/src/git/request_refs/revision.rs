@@ -115,11 +115,15 @@ async fn with_request_store_repo<T: Send + 'static>(
         let repos = ensure_full_object_repos(state, incarnation, &config, request).await?;
         let key = hex::encode(sha2::Sha256::digest(request.id.as_bytes()));
         let target = state.repository_engine.cache_root().join(format!(
-            "request-{}-{}-{key}.git",
+            "{}{}-{}-{key}.git",
+            crate::git::storage::REQUEST_STORE,
             crate::git::storage::repository_storage_key(incarnation),
             config.object_generation_for_view(config.views.full())
         ));
-        let handle = state.repository_engine.lease_derived(target.clone())?;
+        let handle = repos.leases()?.into_iter().fold(
+            state.repository_engine.lease_derived(target.clone())?,
+            GitRepoHandle::with_dependency,
+        );
         crate::git::blocking::run(move || {
             super::ensure_local_bare_repo(target.clone())?;
             add_receive_pack_alternate(&target, &repos.shared.join("objects"))
@@ -274,11 +278,14 @@ async fn lease_canonical(
 }
 
 pub(crate) fn sweep_revision_jobs(data_dir: &Path) -> std::io::Result<()> {
-    match fs::remove_dir_all(data_dir.join("git-jobs")) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+    for directory in ["git-jobs", "git-request-objects"] {
+        match fs::remove_dir_all(data_dir.join(directory)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
+    Ok(())
 }
 
 #[tracing::instrument(skip_all)]

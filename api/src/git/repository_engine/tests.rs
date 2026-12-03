@@ -285,20 +285,22 @@ fn delayed_post_push_sync_cannot_regress_a_newer_replica() {
     let fixture = incremental_push_fixture(&engine);
     let repo = incarnation("owner/repo");
 
+    let replica = engine.repository_path(&repo);
     assert_eq!(
         fixture.link_first(&engine, &repo).unwrap(),
         PushedPackLink::Linked
     );
+    assert!(!replica.join("objects/pack/multi-pack-index").is_file());
     assert_eq!(
         fixture.link_second(&engine, &repo).unwrap(),
         PushedPackLink::Linked
     );
+    assert!(replica.join("objects/pack/multi-pack-index").is_file());
     assert_eq!(
         fixture.link_first(&engine, &repo).unwrap(),
         PushedPackLink::Linked
     );
 
-    let replica = engine.repository_path(&repo);
     assert_eq!(git_head(&replica), fixture.second_head);
     assert_eq!(applied_push_sequence(&repo, &replica), Some(2));
     fs::remove_dir_all(root).unwrap();

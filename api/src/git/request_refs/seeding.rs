@@ -221,20 +221,17 @@ async fn provide_request_objects(
     missing: &[Request],
     staging_repo: &FsPath,
 ) -> Result<Vec<GitRepoHandle>, ApiError> {
+    let mut leases = repos.leases()?;
     if missing.is_empty() {
-        return Ok(Vec::new());
+        return Ok(leases);
     }
     let install = PoolInstall {
         incarnation,
         config,
         repos: PoolRepos::Full(repos, actor_user_id, staging_repo),
     };
-    let leases = install_request_pool_packs(state, &install, missing).await;
-    consolidate_pool_repos(
-        incarnation.repository_id(),
-        vec![repos.shared.clone(), repos.authored.clone()],
-    )
-    .await;
+    leases.extend(install_request_pool_packs(state, &install, missing).await);
+    consolidate_pool_repos(incarnation.repository_id(), repos.leases()?).await;
     Ok(leases)
 }
 

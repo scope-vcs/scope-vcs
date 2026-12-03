@@ -5,7 +5,10 @@ use crate::{
     git::{
         batch_reader::GitBlobReaders,
         command::{git_ref_listing, run_git},
-        storage::{remove_dir_if_exists, repository_storage_key},
+        storage::{
+            REQUEST_OBJECT_SHELF, REQUEST_STORE, remove_dir_if_exists, repository_storage_key,
+            request_object_shelf_prefix,
+        },
     },
     persistence::ensure_private_dir,
 };
@@ -13,21 +16,22 @@ use scope_domain::repository::RepositoryIncarnation;
 use scope_git::DEFAULT_GIT_BRANCH;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     ops::Deref,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 mod coordinator;
 pub(crate) use coordinator::{GitDerivedCacheCoordinator, GitDerivedCacheNamespace};
 
 const STALE_MATERIALIZATION_MAX_IDLE: Duration = Duration::from_secs(30 * 60);
+const STALE_MATERIALIZATION_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const REPOSITORY_GIT_CACHE_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 const APPLIED_FRONTIER_FILE: &str = "scope-cache-applied-frontier";
 const LAST_USED_FILE: &str = "scope-cache-last-used";
@@ -36,6 +40,43 @@ pub(crate) struct RepositoryGitCache {
     root: PathBuf,
     max_bytes: usize,
     blob_readers: Arc<GitBlobReaders>,
+    index: Arc<Mutex<CacheIndex>>,
+}
+
+#[derive(Default)]
+struct CacheIndex {
+    repositories: BTreeMap<PathBuf, IndexedRepository>,
+    swept_at: Option<Instant>,
+}
+
+struct IndexedRepository {
+    size_bytes: u64,
+    last_used: SystemTime,
+    changes: u64,
+    measured_changes: u64,
+}
+
+impl CacheIndex {
+    fn note_use(index: &Weak<Mutex<Self>>, path: &Path) {
+        let Some(index) = index.upgrade() else {
+            return;
+        };
+        index
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .repositories
+            .entry(path.to_path_buf())
+            .and_modify(|repository| {
+                repository.last_used = SystemTime::now();
+                repository.changes += 1;
+            })
+            .or_insert(IndexedRepository {
+                size_bytes: 0,
+                last_used: SystemTime::now(),
+                changes: 1,
+                measured_changes: 0,
+            });
+    }
 }
 
 pub(crate) struct GitRepoHandle {
@@ -54,6 +95,7 @@ struct AppliedRepositoryFrontier {
 
 struct RepositoryGitCacheLease {
     path: PathBuf,
+    index: Weak<Mutex<CacheIndex>>,
 }
 
 fn cache_users() -> &'static Mutex<BTreeMap<PathBuf, usize>> {
@@ -73,6 +115,7 @@ impl RepositoryGitCache {
             root,
             max_bytes,
             blob_readers: GitBlobReaders::new(),
+            index: Arc::default(),
         });
         registry.prune()?;
         Ok(registry)
@@ -95,7 +138,7 @@ impl RepositoryGitCache {
         self: &Arc<Self>,
         incarnation: &RepositoryIncarnation,
     ) -> Result<GitRepoHandle, ApiError> {
-        lease_path(self.path_for(incarnation))
+        self.lease_path(self.path_for(incarnation))
     }
 
     pub(crate) fn lease_derived(
@@ -103,7 +146,29 @@ impl RepositoryGitCache {
         path: PathBuf,
     ) -> Result<GitRepoHandle, ApiError> {
         self.derived(&path)?;
-        lease_path(path)
+        self.lease_path(path)
+    }
+
+    fn lease_path(&self, path: PathBuf) -> Result<GitRepoHandle, ApiError> {
+        {
+            let mut users = cache_users().lock().map_err(|_| {
+                ApiError::internal_message("repository Git cache registry is poisoned")
+            })?;
+            touch_if_materialized(&path)?;
+            *users.entry(path.clone()).or_default() += 1;
+        }
+        let index = Arc::downgrade(&self.index);
+        CacheIndex::note_use(&index, &path);
+        Ok(GitRepoHandle {
+            path: path.clone(),
+            _lease: RepositoryGitCacheLease { path, index },
+            temporary: None,
+            dependencies: Vec::new(),
+        })
+    }
+
+    fn index(&self) -> MutexGuard<'_, CacheIndex> {
+        self.index.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn evict_derived(&self, path: &Path) -> Result<bool, ApiError> {
@@ -126,15 +191,71 @@ impl RepositoryGitCache {
     }
 
     pub(crate) fn remove(&self, incarnation: &RepositoryIncarnation) -> Result<bool, ApiError> {
-        let path = self.path_for(incarnation);
-        self.evict_unleased(&path, remove_dir_if_exists)
+        let shelf_prefix = request_object_shelf_prefix(incarnation);
+        let shelves = repository_cache_directories(&self.root)?
+            .into_iter()
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(&shelf_prefix))
+            });
+        let mut removed = true;
+        for path in std::iter::once(self.path_for(incarnation)).chain(shelves) {
+            removed &= self.evict_unleased(&path, remove_dir_if_exists)?;
+        }
+        Ok(removed)
     }
 
     pub(crate) fn usage_bytes(&self) -> Result<u64, ApiError> {
-        repository_cache_directories(&self.root)?
-            .iter()
-            .try_fold(0_u64, |total, entry| total.checked_add(entry.size_bytes))
+        self.refresh()?;
+        self.index()
+            .repositories
+            .values()
+            .try_fold(0_u64, |total, repository| {
+                total.checked_add(repository.size_bytes)
+            })
             .ok_or_else(|| ApiError::internal_message("repository Git cache size overflow"))
+    }
+
+    fn refresh(&self) -> Result<(), ApiError> {
+        let on_disk = repository_cache_directories(&self.root)?;
+        let measure = {
+            let mut index = self.index();
+            index.repositories.retain(|path, _| on_disk.contains(path));
+            on_disk
+                .into_iter()
+                .filter_map(|path| match index.repositories.get(&path) {
+                    Some(repository) if repository.changes == repository.measured_changes => None,
+                    Some(repository) => Some((path, repository.changes)),
+                    None => Some((path, 0)),
+                })
+                .collect::<Vec<_>>()
+        };
+        for (path, changes) in measure {
+            let size_bytes = directory_size(&path)?;
+            let mut index = self.index();
+            match index.repositories.get_mut(&path) {
+                Some(repository) => {
+                    repository.size_bytes = size_bytes;
+                    repository.measured_changes = changes;
+                }
+                None => {
+                    let last_used = fs::metadata(path.join(LAST_USED_FILE))
+                        .or_else(|_| fs::metadata(&path))
+                        .and_then(|metadata| metadata.modified())
+                        .unwrap_or(SystemTime::UNIX_EPOCH);
+                    index.repositories.insert(
+                        path,
+                        IndexedRepository {
+                            size_bytes,
+                            last_used,
+                            changes: 0,
+                            measured_changes: 0,
+                        },
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn prune(&self) -> Result<(), ApiError> {
@@ -142,26 +263,55 @@ impl RepositoryGitCache {
     }
 
     pub(crate) fn prune_to(&self, max_bytes: u64) -> Result<(), ApiError> {
-        let now = SystemTime::now();
-        self.prune_stale_materializations(now, STALE_MATERIALIZATION_MAX_IDLE)?;
-        let mut caches = repository_cache_directories(&self.root)?;
+        let sweep = {
+            let mut index = self.index();
+            let due = index
+                .swept_at
+                .is_none_or(|swept| swept.elapsed() >= STALE_MATERIALIZATION_SWEEP_INTERVAL);
+            if due {
+                index.swept_at = Some(Instant::now());
+            }
+            due
+        };
+        if sweep {
+            self.prune_stale_materializations(SystemTime::now(), STALE_MATERIALIZATION_MAX_IDLE)?;
+        }
+        self.refresh()?;
+        let mut caches = self
+            .index()
+            .repositories
+            .iter()
+            .map(|(path, repository)| RepositoryCacheEntry {
+                path: path.clone(),
+                last_used: repository.last_used,
+                size_bytes: repository.size_bytes,
+            })
+            .collect::<Vec<_>>();
         caches.sort_by_key(|entry| entry.last_used);
 
         let mut retained_bytes = caches
             .iter()
             .try_fold(0_u64, |total, entry| total.checked_add(entry.size_bytes))
             .ok_or_else(|| ApiError::internal_message("repository Git cache size overflow"))?;
+        let mut evicted = BTreeSet::new();
         let mut evicted_bytes = 0_u64;
-        let mut evicted_repositories = 0_u64;
-        for entry in caches {
-            if retained_bytes > max_bytes
-                && self.evict_unleased(&entry.path, remove_dir_if_exists)?
+        for entry in &caches {
+            if retained_bytes <= max_bytes
+                || evicted.contains(&entry.path)
+                || !self.evict_unleased(&entry.path, remove_dir_if_exists)?
             {
-                retained_bytes = retained_bytes.saturating_sub(entry.size_bytes);
-                evicted_bytes += entry.size_bytes;
-                evicted_repositories += 1;
+                continue;
+            }
+            for removed in caches.iter().filter(|cache| {
+                cache.path == entry.path || depends_on_shelf(&cache.path, &entry.path)
+            }) {
+                if evicted.insert(removed.path.clone()) {
+                    retained_bytes = retained_bytes.saturating_sub(removed.size_bytes);
+                    evicted_bytes += removed.size_bytes;
+                }
             }
         }
+        let evicted_repositories = evicted.len();
         if evicted_repositories > 0 {
             tracing::info!(
                 reason = "size_pressure",
@@ -178,35 +328,71 @@ impl RepositoryGitCache {
     fn evict_unleased(
         &self,
         path: &Path,
-        remove: impl FnOnce(&Path) -> Result<(), ApiError>,
+        remove: impl Fn(&Path) -> Result<(), ApiError>,
     ) -> Result<bool, ApiError> {
-        static EVICTION: AtomicU64 = AtomicU64::new(1);
-        let (canonical, retired) = {
+        let mut group = repository_cache_directories(&self.root)?
+            .into_iter()
+            .filter(|dependent| depends_on_shelf(dependent, path))
+            .collect::<Vec<_>>();
+        group.push(path.to_path_buf());
+        let retired = {
             let users = cache_users().lock().map_err(|_| {
                 ApiError::internal_message("repository Git cache registry is poisoned")
             })?;
-            if users.get(path).copied().unwrap_or_default() > 0 {
+            if group
+                .iter()
+                .any(|path| users.get(path).copied().unwrap_or_default() > 0)
+            {
                 return Ok(false);
             }
-            let canonical = match path.canonicalize() {
-                Ok(canonical) => canonical,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-                Err(error) => return Err(ApiError::internal(error)),
-            };
-            let retired = path.with_extension(format!(
-                "evicting.{}.{}.tmp",
-                std::process::id(),
-                EVICTION.fetch_add(1, Ordering::Relaxed),
-            ));
-            match fs::rename(path, &retired) {
-                Ok(()) => (canonical, retired),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-                Err(error) => return Err(ApiError::internal(error)),
+            let mut retired = Vec::new();
+            for path in group {
+                if let Some((canonical, destination)) = retire(&path, "evicting")? {
+                    retired.push((path, canonical, destination));
+                }
             }
+            retired
         };
-        self.blob_readers.evict_repository(&canonical);
-        remove(&retired)?;
+        for (path, canonical, destination) in retired {
+            self.index().repositories.remove(&path);
+            self.blob_readers.evict_repository(&canonical);
+            remove(&destination)?;
+        }
         Ok(true)
+    }
+
+    pub(crate) fn replace_materialized(
+        &self,
+        lease: &GitRepoHandle,
+        replacement: &Path,
+    ) -> Result<(), ApiError> {
+        let path = lease.as_ref();
+        let retired = {
+            let users = cache_users().lock().map_err(|_| {
+                ApiError::internal_message("repository Git cache registry is poisoned")
+            })?;
+            if users.get(path).copied().unwrap_or_default() > 1 && path.exists() {
+                return Err(ApiError::infrastructure_unavailable(
+                    "repository Git cache is in use by another reader; retry",
+                ));
+            }
+            let retired = retire(path, "replacing")?;
+            if let Err(error) = fs::rename(replacement, path) {
+                if let Some((_, retired)) = &retired
+                    && let Err(restore) = fs::rename(retired, path)
+                {
+                    tracing::warn!(%restore, path = %path.display(), "failed to restore a repository Git cache after a failed replacement");
+                }
+                return Err(ApiError::internal(error));
+            }
+            retired
+        };
+        self.index().repositories.remove(path);
+        if let Some((canonical, retired)) = retired {
+            self.blob_readers.evict_repository(&canonical);
+            remove_dir_if_exists(&retired)?;
+        }
+        Ok(())
     }
 
     fn prune_stale_materializations(
@@ -279,22 +465,6 @@ pub(crate) fn sanitize_repository_git_cache_repo(
     Ok(())
 }
 
-fn lease_path(path: PathBuf) -> Result<GitRepoHandle, ApiError> {
-    {
-        let mut users = cache_users()
-            .lock()
-            .map_err(|_| ApiError::internal_message("repository Git cache registry is poisoned"))?;
-        touch_if_materialized(&path)?;
-        *users.entry(path.clone()).or_default() += 1;
-    }
-    Ok(GitRepoHandle {
-        path: path.clone(),
-        _lease: RepositoryGitCacheLease { path },
-        temporary: None,
-        dependencies: Vec::new(),
-    })
-}
-
 pub(crate) fn note_applied_push(
     incarnation: &RepositoryIncarnation,
     path: &Path,
@@ -341,7 +511,10 @@ impl GitRepoHandle {
             .map_err(|_| ApiError::internal_message("repository Git cache registry is poisoned"))?;
         *users.entry(path.clone()).or_default() += 1;
         Ok(Self {
-            _lease: RepositoryGitCacheLease { path: path.clone() },
+            _lease: RepositoryGitCacheLease {
+                path: path.clone(),
+                index: Weak::new(),
+            },
             path,
             temporary: Some(Arc::new(directory)),
             dependencies,
@@ -364,6 +537,7 @@ impl GitRepoHandle {
             path: self.path.clone(),
             _lease: RepositoryGitCacheLease {
                 path: self.path.clone(),
+                index: self._lease.index.clone(),
             },
             temporary: self.temporary.clone(),
             dependencies: self
@@ -400,6 +574,7 @@ impl Drop for RepositoryGitCacheLease {
                 None => {}
             }
         }
+        CacheIndex::note_use(&self.index, &self.path);
         if let Err(error) = touch_if_materialized(&self.path) {
             tracing::warn!(
                 path = %self.path.display(),
@@ -425,31 +600,58 @@ fn touch_if_materialized(path: &Path) -> Result<(), ApiError> {
     Ok(())
 }
 
+fn retire(path: &Path, reason: &str) -> Result<Option<(PathBuf, PathBuf)>, ApiError> {
+    static RETIREMENT: AtomicU64 = AtomicU64::new(1);
+    let canonical = match path.canonicalize() {
+        Ok(canonical) => canonical,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(ApiError::internal(error)),
+    };
+    let retired = path.with_extension(format!(
+        "{reason}.{}.{}.tmp",
+        std::process::id(),
+        RETIREMENT.fetch_add(1, Ordering::Relaxed),
+    ));
+    match fs::rename(path, &retired) {
+        Ok(()) => Ok(Some((canonical, retired))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(ApiError::internal(error)),
+    }
+}
+
+fn depends_on_shelf(dependent: &Path, shelf: &Path) -> bool {
+    let Some(shelf) = shelf
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(REQUEST_OBJECT_SHELF))
+        .and_then(|name| name.strip_suffix(".git"))
+        .filter(|shelf| shelf.split('-').count() == 2)
+    else {
+        return false;
+    };
+    dependent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.starts_with(&format!("{REQUEST_OBJECT_SHELF}{shelf}-"))
+                || name.starts_with(&format!("{REQUEST_STORE}{shelf}-"))
+        })
+}
+
 struct RepositoryCacheEntry {
     path: PathBuf,
     last_used: SystemTime,
     size_bytes: u64,
 }
 
-fn repository_cache_directories(root: &Path) -> Result<Vec<RepositoryCacheEntry>, ApiError> {
-    let mut caches = Vec::new();
+fn repository_cache_directories(root: &Path) -> Result<BTreeSet<PathBuf>, ApiError> {
+    let mut caches = BTreeSet::new();
     for entry in fs::read_dir(root).map_err(ApiError::internal)? {
         let entry = entry.map_err(ApiError::internal)?;
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !name.ends_with(".git") || !path.is_dir() {
-            continue;
+        let is_directory = entry.file_type().is_ok_and(|file_type| file_type.is_dir());
+        if is_directory && entry.file_name().to_string_lossy().ends_with(".git") {
+            caches.insert(entry.path());
         }
-        let last_used = fs::metadata(path.join(LAST_USED_FILE))
-            .or_else(|_| fs::metadata(&path))
-            .and_then(|metadata| metadata.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        caches.push(RepositoryCacheEntry {
-            size_bytes: directory_size(&path)?,
-            path,
-            last_used,
-        });
     }
     Ok(caches)
 }

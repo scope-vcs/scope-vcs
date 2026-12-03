@@ -560,11 +560,9 @@ async fn public_main_advance_stops_authorization_as_needing_a_main_update() {
 async fn private_request_pool_restores_from_the_private_replica() {
     let (state, source, remote, request_id, _head, _server) =
         pushed_request("thin-private-snapshot", ViewId::parse("private").unwrap()).await;
-    fs::remove_dir_all(crate::git::storage::request_objects_root(
-        &state,
-        &test_repo_incarnation(),
-    ))
-    .unwrap();
+    for shelf in request_object_shelves(&state, &test_repo_incarnation()) {
+        fs::remove_dir_all(shelf).unwrap();
+    }
     commit_file(&source, "auto-merge.txt", "second revision\n");
     push_head(&source, &remote, AUTO_REQUEST_NAME, "push second revision");
     let request = state

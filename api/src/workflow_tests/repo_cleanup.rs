@@ -1,9 +1,19 @@
 use super::*;
 
+fn request_object_shelf(
+    state: &AppState,
+    incarnation: &scope_domain::repository::RepositoryIncarnation,
+) -> PathBuf {
+    state.repository_engine.cache_root().join(format!(
+        "{}test.git",
+        request_object_shelf_prefix(incarnation)
+    ))
+}
+
 fn cleanup_paths(state: &AppState, suffix: &str) -> (PathBuf, PathBuf, PathBuf) {
     let incarnation = test_repo_incarnation();
     let raw = state.repository_engine.repository_path(&incarnation);
-    let request_refs = request_objects_root(state, &incarnation);
+    let request_refs = request_object_shelf(state, &incarnation);
     let rx = git_repo_storage_root(state).join("git-rx").join(format!(
         "{}-{suffix}.git",
         repository_storage_key(&incarnation)
@@ -92,8 +102,8 @@ async fn cleanup_removes_only_the_deleted_repository_incarnation() {
     .unwrap();
     let deleted_raw = state.repository_engine.repository_path(&deleted);
     let recreated_raw = state.repository_engine.repository_path(&recreated);
-    let deleted_refs = request_objects_root(&state, &deleted);
-    let recreated_refs = request_objects_root(&state, &recreated);
+    let deleted_refs = request_object_shelf(&state, &deleted);
+    let recreated_refs = request_object_shelf(&state, &recreated);
     let rx_root = git_repo_storage_root(&state).join("git-rx");
     let deleted_rx = rx_root.join(format!("{}-test.git", repository_storage_key(&deleted)));
     let recreated_rx = rx_root.join(format!("{}-test.git", repository_storage_key(&recreated)));
@@ -171,7 +181,7 @@ async fn delete_repo_route_records_pending_filesystem_cleanup_when_storage_delet
     let raw_repo = state
         .repository_engine
         .repository_path(&test_repo_incarnation());
-    let request_ref_repo = request_objects_root(&state, &test_repo_incarnation());
+    let request_ref_repo = request_object_shelf(&state, &test_repo_incarnation());
     let storage_root = git_repo_storage_root(&state);
     let rx_root = storage_root.join("git-rx");
     fs::create_dir_all(&raw_repo).unwrap();

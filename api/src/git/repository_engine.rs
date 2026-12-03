@@ -11,10 +11,10 @@ use crate::{
             sanitize_repository_git_cache_repo,
         },
         command::run_git,
-        pool_install::{install_main_head, present_commits},
+        pool_install::{install_main_head, present_commits, refresh_multi_pack_index_blocking},
         restore::{
-            advance_head_and_verify, install_verified_git_pack, restore_main_head,
-            run_timed_git_restore_phase,
+            advance_head, install_verified_git_pack, main_head, restore_main_head,
+            run_timed_git_restore_phase, verify_connected_since,
         },
     },
     state::AppState,
@@ -33,6 +33,7 @@ use std::{
 use tokio::time::MissedTickBehavior;
 
 static REPOSITORY_MATERIALIZATION_ATTEMPT: AtomicU64 = AtomicU64::new(1);
+const MAX_MATERIALIZATION_ATTEMPTS: usize = 3;
 const MATERIALIZATION_PATH_HIT: u8 = 0;
 const MATERIALIZATION_PATH_CATCH_UP: u8 = 1;
 const MATERIALIZATION_PATH_RESTORE: u8 = 2;
@@ -192,125 +193,72 @@ impl RepositoryEngine {
         head: &GitHead,
     ) -> Result<GitRepoHandle, ApiError> {
         let repository_id = incarnation.repository_id();
-        let repo = self.cache.lease(incarnation)?;
-        let repo_path = repo.as_ref().to_path_buf();
-        let cache_root = self.cache_root();
-        let incarnation_for_ready = incarnation.clone();
-        let repo_path_for_ready = repo_path.clone();
-        let requested_sequence = head.push_sequence;
-        let is_ready = move || {
-            repository_cache_is_ready(&repo_path_for_ready)
-                && applied_push_sequence(&incarnation_for_ready, &repo_path_for_ready)
-                    .is_some_and(|applied| applied >= requested_sequence)
+        let repo_path = self.cache.path_for(incarnation);
+        let is_ready = {
+            let incarnation = incarnation.clone();
+            let repo_path = repo_path.clone();
+            let requested_sequence = head.push_sequence;
+            move || {
+                repository_cache_is_ready(&repo_path)
+                    && applied_push_sequence(&incarnation, &repo_path)
+                        .is_some_and(|applied| applied >= requested_sequence)
+            }
         };
         let started_at = Instant::now();
         let applied_before = applied_push_sequence(incarnation, &repo_path);
-        let cache_hit = is_ready();
+        let mut cache_hit = None;
         let built = Arc::new(AtomicBool::new(false));
         let materialization_path = Arc::new(AtomicU8::new(MATERIALIZATION_PATH_HIT));
-        let engine_for_build = self.clone();
-        let state_for_build = state.clone();
-        let incarnation_for_build = incarnation.clone();
-        let head_for_build = head.clone();
-        let repo_path_for_build = repo_path.clone();
-        let cache_root_for_build = cache_root.to_path_buf();
-        let built_for_build = built.clone();
-        let materialization_path_for_build = materialization_path.clone();
-        let build_repo_lease = self.cache.lease(incarnation)?;
-        let result = self.coordinate_repository(incarnation, is_ready, move || async move {
-            let _build_repo_lease = build_repo_lease;
-            built_for_build.store(true, Ordering::Relaxed);
-            let _permit = state_for_build
-                .runtime_budgets
-                .admit_git_materialization()
-                .await?;
-            match applied_push_sequence(&incarnation_for_build, &repo_path_for_build)
-            {
-                Some(applied)
-                    if applied < head_for_build.push_sequence
-                        && repo_path_for_build.is_dir() =>
-                {
-                    materialization_path_for_build
-                        .store(MATERIALIZATION_PATH_CATCH_UP, Ordering::Relaxed);
-                    engine_for_build
-                        .catch_up(
-                            &state_for_build,
-                            &incarnation_for_build,
-                            &head_for_build,
-                            &repo_path_for_build,
-                        )
-                        .await?;
-                    note_applied_push(
-                        &incarnation_for_build,
-                        &repo_path_for_build,
-                        head_for_build.push_sequence,
-                    )
-                }
-                Some(applied) if applied >= head_for_build.push_sequence
-                    && repository_cache_is_ready(&repo_path_for_build) =>
-                {
-                    Ok(())
-                }
-                _ => {
-                    materialization_path_for_build
-                        .store(MATERIALIZATION_PATH_RESTORE, Ordering::Relaxed);
-                    let attempt =
-                        REPOSITORY_MATERIALIZATION_ATTEMPT.fetch_add(1, Ordering::Relaxed);
-                    let temp_path = cache_root_for_build.join(format!(
-                        "repo-materializing.{}.{}.tmp",
-                        std::process::id(),
-                        attempt
-                    ));
-                    if let Err(error) = restore_main_head(
-                        &state_for_build,
-                        &incarnation_for_build,
-                        &head_for_build,
-                        &temp_path,
-                    )
-                    .await
-                    {
-                        crate::git::storage::discard_dir(&temp_path);
-                        return Err(error);
-                    }
-                    note_applied_push(
-                        &incarnation_for_build,
-                        &temp_path,
-                        head_for_build.push_sequence,
-                    )?;
-                    if repo_path_for_build.exists()
-                        && let Err(error) = fs::remove_dir_all(&repo_path_for_build)
-                    {
-                        crate::git::storage::discard_dir(&temp_path);
-                        return Err(ApiError::internal(error));
-                    }
-                    match fs::rename(&temp_path, &repo_path_for_build) {
-                        Ok(()) => Ok(()),
-                        Err(error)
-                            if repository_cache_is_ready(&repo_path_for_build)
-                                && applied_push_sequence(
-                                        &incarnation_for_build,
-                                        &repo_path_for_build,
-                                    )
-                                    .is_some_and(|applied| {
-                                        applied >= head_for_build.push_sequence
-                                    }) =>
-                        {
-                            crate::git::storage::discard_dir(&temp_path);
-                            tracing::debug!(%error, path = %repo_path_for_build.display(), "using externally-created repository Git cache");
-                            Ok(())
-                        }
-                        Err(error) => {
-                            crate::git::storage::discard_dir(&temp_path);
-                            Err(ApiError::internal(error))
-                        }
-                    }
-                }
+        let mut result = Err(ApiError::infrastructure_unavailable(
+            "repository Git cache was evicted while it was materialized; retry",
+        ));
+        for attempt in 0..=MAX_MATERIALIZATION_ATTEMPTS {
+            let repo = self.cache.lease(incarnation)?;
+            let ready = is_ready();
+            cache_hit.get_or_insert(ready);
+            if ready {
+                result = Ok(repo);
+                break;
             }
-        })
-        .await;
+            drop(repo);
+            if attempt == MAX_MATERIALIZATION_ATTEMPTS {
+                break;
+            }
+            let build = {
+                let engine = self.clone();
+                let state = state.clone();
+                let incarnation = incarnation.clone();
+                let head = head.clone();
+                let built = built.clone();
+                let materialization_path = materialization_path.clone();
+                move || async move {
+                    let lease = engine.cache.lease(&incarnation)?;
+                    built.store(true, Ordering::Relaxed);
+                    engine
+                        .build_repository(
+                            &state,
+                            &incarnation,
+                            &head,
+                            &lease,
+                            &materialization_path,
+                        )
+                        .await
+                }
+            };
+            let coordinated = self
+                .coordinate_repository(incarnation, is_ready.clone(), build)
+                .await;
+            if let Err(error) = coordinated {
+                result = Err(error);
+                break;
+            }
+        }
         tracing::info!(
             repository_id,
-            cache_outcome = materialization_outcome(cache_hit, built.load(Ordering::Relaxed)),
+            cache_outcome = materialization_outcome(
+                cache_hit.unwrap_or_default(),
+                built.load(Ordering::Relaxed)
+            ),
             materialization_path = build_path_name(materialization_path.load(Ordering::Relaxed)),
             elapsed_us = started_at.elapsed().as_micros(),
             requested_sequence = head.push_sequence,
@@ -319,7 +267,7 @@ impl RepositoryEngine {
             success = result.is_ok(),
             "repository Git replica materialization completed"
         );
-        result?;
+        let repo = result?;
         if built.load(Ordering::Relaxed) {
             let engine = self.clone();
             let parent_span = tracing::Span::current();
@@ -333,6 +281,49 @@ impl RepositoryEngine {
             }
         }
         Ok(repo)
+    }
+
+    async fn build_repository(
+        &self,
+        state: &AppState,
+        incarnation: &RepositoryIncarnation,
+        head: &GitHead,
+        repo: &GitRepoHandle,
+        materialization_path: &AtomicU8,
+    ) -> Result<(), ApiError> {
+        let _permit = state.runtime_budgets.admit_git_materialization().await?;
+        let applied = applied_push_sequence(incarnation, repo);
+        if applied.is_some_and(|applied| applied >= head.push_sequence)
+            && repository_cache_is_ready(repo)
+        {
+            return Ok(());
+        }
+        if applied.is_some_and(|applied| applied < head.push_sequence) && repo.is_dir() {
+            materialization_path.store(MATERIALIZATION_PATH_CATCH_UP, Ordering::Relaxed);
+            match catch_up(state, incarnation, head, repo).await {
+                Ok(()) => return Ok(()),
+                Err(error) => tracing::warn!(
+                    repository_id = incarnation.repository_id(),
+                    error = %error.operator_diagnostic(),
+                    "repository Git cache catch-up failed; restoring from the pool"
+                ),
+            }
+        }
+        materialization_path.store(MATERIALIZATION_PATH_RESTORE, Ordering::Relaxed);
+        let attempt = REPOSITORY_MATERIALIZATION_ATTEMPT.fetch_add(1, Ordering::Relaxed);
+        let temp_path = self.cache_root().join(format!(
+            "repo-materializing.{}.{}.tmp",
+            std::process::id(),
+            attempt
+        ));
+        let restored = restore_main_head(state, incarnation, head, &temp_path)
+            .await
+            .and_then(|()| note_applied_push(incarnation, &temp_path, head.push_sequence))
+            .and_then(|()| self.cache.replace_materialized(repo, &temp_path));
+        if restored.is_err() {
+            crate::git::storage::discard_dir(&temp_path);
+        }
+        restored
     }
 
     pub(crate) async fn sync_after_push(
@@ -372,8 +363,7 @@ impl RepositoryEngine {
         let repository_id = incarnation.repository_id();
         let expected_head = head.head_oid.as_str();
         let push_sequence = head.push_sequence;
-        let repo = self.cache.lease(incarnation)?;
-        let target = repo.as_ref().to_path_buf();
+        let target = self.cache.path_for(incarnation);
         let is_ready = || {
             applied_push_sequence(incarnation, &target)
                 .is_some_and(|applied| applied >= push_sequence)
@@ -384,6 +374,7 @@ impl RepositoryEngine {
         let built = AtomicBool::new(false);
         let missing_prerequisites = AtomicBool::new(false);
         let result = self.coordinate_repository_blocking(incarnation, is_ready, || {
+            let _repo = self.cache.lease(incarnation)?;
             built.store(true, Ordering::Relaxed);
             let present = present_commits(&target, prerequisites.iter().map(String::as_str))?;
             if !prerequisites.iter().all(|oid| present.contains(oid)) {
@@ -397,6 +388,7 @@ impl RepositoryEngine {
                     crate::runtime_budgets::RuntimeBudgets::default_git_pack_processing_timeout(),
                     &scope_git_process::ProcessCancellation::new(),
                 )?;
+                refresh_multi_pack_index_blocking(repository_id, repo);
                 run_timed_git_restore_phase(
                     repository_id,
                     "promote_update_ref",
@@ -513,24 +505,36 @@ impl RepositoryEngine {
             operation,
         )
     }
+}
 
-    async fn catch_up(
-        &self,
-        state: &AppState,
-        incarnation: &RepositoryIncarnation,
-        head: &GitHead,
-        repo_root: &Path,
-    ) -> Result<(), ApiError> {
-        install_main_head(state, incarnation, repo_root, head).await?;
-        advance_head_and_verify(
-            incarnation.repository_id(),
-            repo_root,
-            &head.head_oid,
-            "advancing repository Git cache head",
-            "verifying caught-up repository Git cache",
-        )
-        .await
+async fn catch_up(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    head: &GitHead,
+    repo_root: &Path,
+) -> Result<(), ApiError> {
+    let previous_head = {
+        let repo_root = repo_root.to_path_buf();
+        crate::git::blocking::run(move || main_head(&repo_root)).await?
+    };
+    install_main_head(state, incarnation, repo_root, head).await?;
+    {
+        let repository_id = incarnation.repository_id().to_string();
+        let repo_root = repo_root.to_path_buf();
+        let head_oid = head.head_oid.clone();
+        crate::git::blocking::run(move || {
+            verify_connected_since(&repository_id, &repo_root, &previous_head, &head_oid)
+        })
+        .await?;
     }
+    advance_head(
+        incarnation.repository_id(),
+        repo_root,
+        &head.head_oid,
+        "advancing repository Git cache head",
+    )
+    .await?;
+    note_applied_push(incarnation, repo_root, head.push_sequence)
 }
 
 fn repository_cache_is_ready(repo_path: &Path) -> bool {

@@ -90,7 +90,7 @@ pub(crate) fn record_git_exit(span: &tracing::Span, status: ExitStatus) {
 }
 
 fn git_subcommand(command: &Command) -> &'static str {
-    const GIT_SUBCOMMANDS: [&str; 44] = [
+    const GIT_SUBCOMMANDS: [&str; 45] = [
         "add",
         "apply",
         "branch",
@@ -118,6 +118,7 @@ fn git_subcommand(command: &Command) -> &'static str {
         "merge-base",
         "merge-tree",
         "mktree",
+        "multi-pack-index",
         "pack-objects",
         "push",
         "read-tree",

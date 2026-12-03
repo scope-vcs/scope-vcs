@@ -8,11 +8,12 @@ use crate::{
         cache::GitRepoHandle,
         pool_install::{
             FetchedPack, install_chain, install_fetched, installable_packs, present_commits,
+            refresh_multi_pack_index,
         },
         pool_pack::{LocalPoolPack, StagedPoolPack},
         restore::install_verified_git_pack,
         staging::add_receive_pack_alternate,
-        storage::request_objects_root,
+        storage::request_object_shelf_prefix,
     },
     state::AppState,
 };
@@ -31,33 +32,49 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path as FsPath, PathBuf},
+    sync::Arc,
 };
 
 #[derive(Clone)]
 pub(crate) struct RequestObjectRepos {
     pub(crate) shared: PathBuf,
     pub(crate) authored: PathBuf,
+    leases: Arc<[GitRepoHandle; 2]>,
 }
 
 impl RequestObjectRepos {
-    pub(crate) fn initialize(
-        root: &FsPath,
-        generation: &str,
-        author_id: &str,
+    fn initialize(
+        shared: GitRepoHandle,
+        authored: GitRepoHandle,
         canonical: &FsPath,
     ) -> Result<Self, ApiError> {
-        let shared = super::ensure_local_bare_repo(root.join(format!("{generation}.git")))?;
-        let authored = super::ensure_local_bare_repo(root.join(format!(
-            "{generation}-{}.git",
-            hex::encode(&Sha256::digest(author_id.as_bytes())[..16])
-        )))?;
-        for repo in [&shared, &authored] {
+        let shared_path = super::ensure_local_bare_repo(shared.to_path_buf())?;
+        let authored_path = super::ensure_local_bare_repo(authored.to_path_buf())?;
+        for repo in [&shared_path, &authored_path] {
             if canonical.join("objects").is_dir() {
                 add_receive_pack_alternate(repo, &canonical.join("objects"))?;
             }
         }
-        add_receive_pack_alternate(&authored, &shared.join("objects"))?;
-        Ok(Self { shared, authored })
+        add_receive_pack_alternate(&authored_path, &shared_path.join("objects"))?;
+        let authored = authored.with_dependency(shared.share()?);
+        Ok(Self {
+            shared: shared_path,
+            authored: authored_path,
+            leases: Arc::new([shared, authored]),
+        })
+    }
+
+    pub(crate) fn leases(&self) -> Result<Vec<GitRepoHandle>, ApiError> {
+        self.leases.iter().map(GitRepoHandle::share).collect()
+    }
+
+    fn lease(&self, shared: bool) -> Result<GitRepoHandle, ApiError> {
+        let [shared_shelf, authored_shelf] = &*self.leases;
+        if shared {
+            shared_shelf.share()
+        } else {
+            authored_shelf.share()
+        }
     }
 
     pub(crate) fn add_alternates_to(&self, staging: &FsPath) -> Result<(), ApiError> {
@@ -74,12 +91,20 @@ pub(crate) fn request_object_repos(
     generation: &str,
     author_id: &str,
 ) -> Result<RequestObjectRepos, ApiError> {
-    let canonical = state.repository_engine.repository_path(incarnation);
+    let engine = &state.repository_engine;
+    let shelf = |suffix: String| {
+        engine.lease_derived(engine.cache_root().join(format!(
+            "{}{suffix}.git",
+            request_object_shelf_prefix(incarnation)
+        )))
+    };
     RequestObjectRepos::initialize(
-        &request_objects_root(state, incarnation),
-        generation,
-        author_id,
-        &canonical,
+        shelf(generation.to_string())?,
+        shelf(format!(
+            "{generation}-{}",
+            hex::encode(&Sha256::digest(author_id.as_bytes())[..16])
+        ))?,
+        &engine.repository_path(incarnation),
     )
 }
 
@@ -483,15 +508,11 @@ async fn install_staged_pool_pack(
         let generation = generation.to_string();
         let pusher_id = pusher_id.to_string();
         let pack = pool_pack.pack.clone();
-        let view_path = view_lease.as_ref().map(|repo| repo.as_ref().to_path_buf());
         blocking::run(move || {
-            let objects_repo = match view_path {
+            let objects_repo = match view_lease {
                 Some(repo) => repo,
-                None => {
-                    let repos =
-                        request_object_repos(&state, &incarnation, &generation, &pusher_id)?;
-                    if shared { repos.shared } else { repos.authored }
-                }
+                None => request_object_repos(&state, &incarnation, &generation, &pusher_id)?
+                    .lease(shared)?,
             };
             let (installable, _) = installable_packs(&objects_repo, vec![pack])?;
             Ok((objects_repo, !installable.is_empty()))
@@ -503,7 +524,7 @@ async fn install_staged_pool_pack(
     }
     let installed = match &pool_pack.local {
         LocalPoolPack::File(file) => {
-            let objects_repo = objects_repo.clone();
+            let objects_repo = objects_repo.share()?;
             let pack = file.pack.clone();
             let timeout = state.runtime_budgets.git_transfer_limits().pack_processing;
             blocking::run(move || {
@@ -523,7 +544,7 @@ async fn install_staged_pool_pack(
                 .await
                 .map_err(|error| ApiError::infrastructure_unavailable(error.to_string()))?;
             install_fetched(
-                &objects_repo,
+                objects_repo.share()?,
                 FetchedPack::Verified(verified),
                 state.runtime_budgets.git_transfer_limits().pack_processing,
                 &scope_git_process::ProcessCancellation::new(),
@@ -532,6 +553,7 @@ async fn install_staged_pool_pack(
         }
     };
     if installed.is_ok() {
+        refresh_multi_pack_index(incarnation.repository_id(), &objects_repo).await;
         consolidate_pool_repos(incarnation.repository_id(), vec![objects_repo]).await;
     }
     installed

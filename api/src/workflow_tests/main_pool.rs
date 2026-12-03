@@ -142,6 +142,9 @@ async fn a_fresh_replica_restores_and_catches_up_main_from_the_pool() {
         .trim(),
         first_head
     );
+    let midx = restored.join("objects/pack/multi-pack-index");
+    assert!(!midx.exists());
+    drop_first_readme_blob(&restored, &first_head);
     drop(restored);
 
     let second_head =
@@ -170,6 +173,106 @@ async fn a_fresh_replica_restores_and_catches_up_main_from_the_pool() {
         .unwrap(),
         "second\n"
     );
+    assert!(midx.exists());
+    assert!(!connected(&caught_up));
+    drop(caught_up);
+
+    let third_head = push_main_update(&state, &source, "main-pool-replica-third", "third\n").await;
+    let reader = replica
+        .repository_engine
+        .lease_repository(&incarnation)
+        .unwrap();
+    pack_objects(&source, &reader, &third_head);
+    let refused = replica
+        .repository_engine
+        .materialize_repository(&replica, &incarnation, &accepted_head(&state).await)
+        .await
+        .unwrap_err();
+    assert!(refused.operator_diagnostic().contains("in use"));
+    assert_eq!(
+        git_stdout_text(
+            &reader,
+            &["rev-parse", DEFAULT_GIT_BRANCH],
+            "read held main"
+        )
+        .unwrap()
+        .trim(),
+        second_head
+    );
+    drop(reader);
+    let restored = replica
+        .repository_engine
+        .materialize_repository(&replica, &incarnation, &accepted_head(&state).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        git_stdout_text(
+            &restored,
+            &["rev-parse", DEFAULT_GIT_BRANCH],
+            "read restored main"
+        )
+        .unwrap()
+        .trim(),
+        third_head
+    );
+    assert!(connected(&restored));
+}
+
+fn drop_first_readme_blob(repo: &FsPath, head: &str) {
+    let blob = git_stdout_text(
+        repo,
+        &["rev-parse", &format!("{head}:README.md")],
+        "read blob",
+    )
+    .unwrap();
+    let objects = git_stdout_text(repo, &["rev-list", "--objects", head], "list objects").unwrap();
+    let kept = objects
+        .lines()
+        .filter_map(|line| line.split(' ').next())
+        .filter(|oid| *oid != blob.trim())
+        .map(|oid| format!("{oid}\n"))
+        .collect::<String>();
+    let pack_dir = repo.join("objects/pack");
+    let previous = fs::read_dir(&pack_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    git_command_output(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["pack-objects", "-q"])
+            .arg(pack_dir.join("pack")),
+        Some(kept.as_bytes()),
+    )
+    .unwrap();
+    for path in previous {
+        fs::remove_file(path).unwrap();
+    }
+    assert!(!connected(repo));
+}
+
+fn pack_objects(source: &FsPath, repo: &FsPath, oids: &str) {
+    git_command_output(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(source)
+            .args(["pack-objects", "-q"])
+            .arg(repo.join("objects/pack/pack")),
+        Some(format!("{oids}\n").as_bytes()),
+    )
+    .unwrap();
+}
+
+fn connected(repo: &FsPath) -> bool {
+    run_git_output(
+        Some(repo),
+        &["fsck", "--connectivity-only", DEFAULT_GIT_BRANCH],
+        "check connectivity",
+    )
+    .unwrap()
+    .status
+    .success()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

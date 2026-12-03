@@ -265,11 +265,9 @@ async fn merge_stack_request(state: &AppState, request_id: &str, head: &str) -> 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn private_stack_extension_lands_parent_then_child_without_rewriting_child_review() {
     let fixture = PrivateStackFixture::create("private-stack-extension-landing").await;
-    fs::remove_dir_all(crate::git::storage::request_objects_root(
-        &fixture.state,
-        &test_repo_incarnation(),
-    ))
-    .unwrap();
+    for shelf in request_object_shelves(&fixture.state, &test_repo_incarnation()) {
+        fs::remove_dir_all(shelf).unwrap();
+    }
     let prepared = crate::use_cases::git_receive::prepare(
         &fixture.state,
         TEST_REPO_OWNER,

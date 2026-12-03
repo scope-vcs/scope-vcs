@@ -27,13 +27,14 @@ pub(crate) fn receive_pack_staging_repo_path(
         .join(format!("{digest}-{}.git", hex::encode(bytes))))
 }
 
-pub(crate) fn request_objects_root(
-    state: &AppState,
-    incarnation: &RepositoryIncarnation,
-) -> PathBuf {
-    git_repo_storage_root(state)
-        .join("git-request-objects")
-        .join(repository_storage_key(incarnation))
+pub(crate) const REQUEST_OBJECT_SHELF: &str = "request-objects-";
+pub(crate) const REQUEST_STORE: &str = "request-";
+
+pub(crate) fn request_object_shelf_prefix(incarnation: &RepositoryIncarnation) -> String {
+    format!(
+        "{REQUEST_OBJECT_SHELF}{}-",
+        repository_storage_key(incarnation)
+    )
 }
 
 pub(crate) fn repository_storage_key(incarnation: &RepositoryIncarnation) -> String {
@@ -64,7 +65,6 @@ pub(crate) fn delete_repo_storage(
             "repository Git cache is still in use",
         ));
     }
-    remove_dir_if_exists(&request_objects_root(state, &cleanup.incarnation))?;
 
     let rx_root = git_repo_storage_root(state).join("git-rx");
     let prefix = repository_storage_key(&cleanup.incarnation);

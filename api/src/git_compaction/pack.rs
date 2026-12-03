@@ -100,9 +100,14 @@ pub(crate) async fn build_compacted_pack(
             FetchedPack::Bytes(_) => inline_source_count += 1,
         }
         let index_started = Instant::now();
-        install_fetched(&repo.path, fetched, timeout, &ProcessCancellation::new())
-            .await
-            .map_err(|error| install_failure(error, index_started.elapsed(), timeout))?;
+        install_fetched(
+            repo.path.clone(),
+            fetched,
+            timeout,
+            &ProcessCancellation::new(),
+        )
+        .await
+        .map_err(|error| install_failure(error, index_started.elapsed(), timeout))?;
         index += index_started.elapsed();
         source_pack_bytes =
             source_pack_bytes.saturating_add(usize::try_from(bytes).unwrap_or(usize::MAX));
