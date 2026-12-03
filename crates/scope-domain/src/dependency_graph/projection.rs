@@ -99,6 +99,13 @@ impl ViewProjectionJobState {
     pub fn is_failure(self) -> bool {
         matches!(self, Self::Failed | Self::TerminalFailure)
     }
+
+    pub fn is_settled(self) -> bool {
+        matches!(
+            self,
+            Self::Ready | Self::Unsupported | Self::TerminalFailure
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

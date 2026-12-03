@@ -298,6 +298,24 @@ pub(crate) async fn analyze_claim_for_tests(
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) async fn project_views_for_tests(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+) -> anyhow::Result<()> {
+    let config = projections::projection_config(state, claim)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("dependency analysis claim is stale"))?;
+    projections::run_view_projections(
+        state,
+        claim,
+        &config,
+        &ProcessCancellation::new(),
+        unix_now()?,
+    )
+    .await
+}
+
 fn publish_change(state: &AppState, claim: &DependencyAnalysisClaim) {
     state.after_commit([AfterCommit::dependencies_changed(
         &claim.incarnation,

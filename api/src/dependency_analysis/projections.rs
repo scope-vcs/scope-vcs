@@ -75,6 +75,17 @@ pub(crate) async fn run_view_projections(
     now_unix: u64,
 ) -> anyhow::Result<()> {
     let views = config.views();
+    let settled = state
+        .metadata
+        .jobs()
+        .settled_view_projections(
+            claim.incarnation.repository_id(),
+            claim.incarnation.incarnation_id(),
+            claim.content_version,
+            &claim.git_head.head_oid,
+            &extractor_versions_key(),
+        )
+        .await?;
     let mut outcomes = HashMap::<String, ViewOutcome>::new();
     for view in views.iter().filter(|view| !views.is_full(&view.id)) {
         if cancellation.is_cancelled() {
@@ -83,6 +94,9 @@ pub(crate) async fn run_view_projections(
         let visible = visible_files(config, &view.id, &claim.files);
         let entries = manifest_entries(&visible);
         let manifest_hash = view_manifest_hash(&view.id, &entries);
+        if settled.get(&view.id) == Some(&manifest_hash) {
+            continue;
+        }
         let signature = content_signature(&entries);
         let outcome = match outcomes.get(&signature) {
             Some(outcome) => outcome.clone(),
@@ -101,6 +115,10 @@ pub(crate) async fn run_view_projections(
         save_view(state, claim, &view.id, manifest_hash, outcome, now_unix).await?;
     }
     Ok(())
+}
+
+fn extractor_versions_key() -> String {
+    ExtractorVersions::js_ts_default().canonical_key()
 }
 
 fn visible_files(
@@ -201,7 +219,7 @@ async fn save_view(
         head_oid: claim.git_head.head_oid.clone(),
         view_id: view_id.clone(),
         view_manifest_hash,
-        extractor_versions_key: ExtractorVersions::js_ts_default().canonical_key(),
+        extractor_versions_key: extractor_versions_key(),
         status: DependencyCheckStatus::Failed,
         terminal_failure: false,
         error: None,

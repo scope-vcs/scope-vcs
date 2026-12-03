@@ -371,6 +371,9 @@ fn stored_job_states_round_trip_and_unknown_states_are_rejected() {
     assert!(State::Failed.is_failure() && State::TerminalFailure.is_failure());
     assert!(!State::Pending.is_failure() && !State::Ready.is_failure());
     assert!(!State::Unsupported.is_failure());
+    assert!(State::Ready.is_settled() && State::Unsupported.is_settled());
+    assert!(State::TerminalFailure.is_settled());
+    assert!(!State::Pending.is_settled() && !State::Failed.is_settled());
 }
 
 #[test]

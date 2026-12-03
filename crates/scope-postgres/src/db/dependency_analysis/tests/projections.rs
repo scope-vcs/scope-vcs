@@ -535,3 +535,67 @@ async fn backfill_retries_missing_and_retryable_view_projections_until_they_sett
     .await;
     assert_eq!(backfill_at(&store, settled_terminal + retry).await, 0);
 }
+
+async fn settled(store: &MetadataStore, head_oid: &str) -> BTreeMap<ViewId, String> {
+    store
+        .jobs()
+        .settled_view_projections(
+            REPO_ID,
+            INCARNATION,
+            1,
+            head_oid,
+            &ExtractorVersions::js_ts_default().canonical_key(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn only_ready_unsupported_or_terminal_projections_of_the_current_revision_are_settled() {
+    let store = seeded_store().await;
+    save(
+        &store,
+        input(DependencyCheckStatus::Pending, None, manifest("1")),
+    )
+    .await;
+    assert!(settled(&store, &head()).await.is_empty());
+    save(
+        &store,
+        input(
+            DependencyCheckStatus::Ready,
+            Some(public_graph()),
+            manifest("1"),
+        ),
+    )
+    .await;
+    assert_eq!(
+        settled(&store, &head()).await,
+        BTreeMap::from([(public(), manifest("1"))])
+    );
+    assert!(settled(&store, &"b".repeat(40)).await.is_empty());
+    let mut retryable = input(DependencyCheckStatus::Failed, None, manifest("2"));
+    retryable.error = Some("retry".into());
+    save(&store, retryable.clone()).await;
+    assert!(settled(&store, &head()).await.is_empty());
+    save(
+        &store,
+        ViewProjectionWriteInput {
+            terminal_failure: true,
+            ..retryable
+        },
+    )
+    .await;
+    assert_eq!(
+        settled(&store, &head()).await,
+        BTreeMap::from([(public(), manifest("2"))])
+    );
+    save(
+        &store,
+        input(DependencyCheckStatus::Unsupported, None, manifest("3")),
+    )
+    .await;
+    assert_eq!(
+        settled(&store, &head()).await,
+        BTreeMap::from([(public(), manifest("3"))])
+    );
+}

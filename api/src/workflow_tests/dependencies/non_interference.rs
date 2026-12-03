@@ -1,9 +1,10 @@
 use super::*;
-use crate::dependency_analysis::analyze_claim_for_tests;
+use crate::dependency_analysis::{analyze_claim_for_tests, project_views_for_tests};
 use scope_domain::{
     dependency_analysis::DependencyCheckStatus,
     views::{ViewDefinition, ViewIncludes, ViewReaders, Views},
 };
+use scope_postgres::db::{DependencyAnalysisClaim, ViewProjectionWriteInput};
 
 const VISIBLE_FILES: &[(&str, &str)] = &[
     (
@@ -62,6 +63,13 @@ fn projection_config() -> scope_domain::repo_config::RepoConfig {
 }
 
 async fn analyzed_repository(label: &str, hidden: &[(&str, &str)]) -> AppState {
+    analyzed_claim(label, hidden).await.0
+}
+
+async fn analyzed_claim(
+    label: &str,
+    hidden: &[(&str, &str)],
+) -> (AppState, DependencyAnalysisClaim) {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
     let source = temp_git_repo(label);
@@ -86,8 +94,10 @@ async fn analyzed_repository(label: &str, hidden: &[(&str, &str)]) -> AppState {
         .await
         .unwrap()
         .unwrap();
-    analyze_claim_for_tests(&state, claim).await.unwrap();
-    state
+    analyze_claim_for_tests(&state, claim.clone())
+        .await
+        .unwrap();
+    (state, claim)
 }
 
 struct Projection {
@@ -291,4 +301,52 @@ async fn maintainers_see_resolutions_a_hidden_config_changes_and_outsiders_do_no
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
     let refused = response_json(refused).await.to_string();
     assert!(!refused.contains("public/util.ts"), "{refused}");
+}
+
+async fn record_failure(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    view_id: &str,
+    terminal: bool,
+    error: &str,
+) {
+    let view_manifest_hash = projection(state, view_id).await.view_manifest_hash;
+    state
+        .metadata
+        .jobs()
+        .save_view_dependency_projection(
+            ViewProjectionWriteInput {
+                repo_id: claim.incarnation.repository_id().to_string(),
+                incarnation_id: claim.incarnation.incarnation_id().to_string(),
+                repo_version: claim.content_version,
+                head_oid: claim.git_head.head_oid.clone(),
+                view_id: view(view_id),
+                view_manifest_hash,
+                extractor_versions_key: ExtractorVersions::js_ts_default().canonical_key(),
+                status: DependencyCheckStatus::Failed,
+                terminal_failure: terminal,
+                error: Some(error.to_string()),
+                graph: None,
+            },
+            unix_now(),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retried_projection_batches_skip_views_whose_current_projection_settled() {
+    let (state, claim) = analyzed_claim("projection-retry", REPO_B_HIDDEN_FILES).await;
+    record_failure(&state, &claim, "public", true, "settled before the retry").await;
+    record_failure(&state, &claim, "partners", false, "retry me").await;
+
+    project_views_for_tests(&state, &claim).await.unwrap();
+
+    let skipped = projection(&state, "public").await;
+    assert_eq!(skipped.status, DependencyCheckStatus::Failed);
+    assert_eq!(skipped.error.as_deref(), Some("settled before the retry"));
+    let retried = projection(&state, "partners").await;
+    assert_eq!(retried.status, DependencyCheckStatus::Ready);
+    assert_eq!(retried.error, None);
+    assert!(file_edges(&retried.graph).contains(&edge("partners/sdk.ts", "public/helper.ts")));
 }

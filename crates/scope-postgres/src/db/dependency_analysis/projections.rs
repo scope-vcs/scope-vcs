@@ -246,6 +246,44 @@ impl JobStore {
         Ok(DependencyCompletion::Completed)
     }
 
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "settled_view_projections"))]
+    pub async fn settled_view_projections(
+        &self,
+        repo_id: &str,
+        incarnation_id: &str,
+        repo_version: u64,
+        head_oid: &str,
+        extractor_versions_key: &str,
+    ) -> Result<BTreeMap<ViewId, String>, PostgresError> {
+        let mut settled = BTreeMap::new();
+        for row in self
+            .db
+            .query_all_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT view_id, view_manifest_hash, status FROM scope_dependency_view_jobs
+                 WHERE repo_id = $1 AND incarnation_id = $2 AND repo_version = $3
+                   AND head_oid = $4 AND extractor_versions_key = $5",
+                [
+                    repo_id.into(),
+                    incarnation_id.into(),
+                    dependency_version(repo_version)?.into(),
+                    head_oid.into(),
+                    extractor_versions_key.into(),
+                ],
+            ))
+            .await?
+        {
+            let state = ViewProjectionJobState::parse(&database_value::<String>(&row, "status")?)
+                .map_err(PostgresError::internal)?;
+            if state.is_settled() {
+                let view_id = ViewId::parse(&database_value::<String>(&row, "view_id")?)
+                    .map_err(PostgresError::internal)?;
+                settled.insert(view_id, database_value(&row, "view_manifest_hash")?);
+            }
+        }
+        Ok(settled)
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "load_blob_extractions"))]
     pub async fn load_blob_extractions(
         &self,
