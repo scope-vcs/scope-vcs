@@ -3,11 +3,14 @@ import test from 'node:test'
 import type {
   RepositoryActor,
   RepositoryDependencyCheckResponse,
+  RepositoryDependencyCheckStatus,
+  RepositoryDependencyProjectionsResponse,
   RepoSummaryResponse,
 } from '../../api/types.generated'
 import { resetViewerState } from '../../lib/viewer-state'
 import { invalidateRepoResources } from './repo-resource'
 import {
+  createRepositoryDependencyProjectionsResource,
   repositoryDependencyWhatIfIdentity,
   repositoryDependencyWhatIfResource,
 } from './repository-dependency-map-resources'
@@ -173,6 +176,56 @@ test('a viewer change cancels polls so a returning viewer schedules fresh ones',
   const [firstDelay, secondDelay] = scheduler.delays
   assert.ok(firstDelay !== undefined && secondDelay !== undefined)
   assert.ok(secondDelay < firstDelay)
+})
+
+function projections(
+  status: RepositoryDependencyCheckStatus,
+  viewStatuses: RepositoryDependencyCheckStatus[],
+): RepositoryDependencyProjectionsResponse {
+  return {
+    commit_oid: 'head',
+    error: null,
+    projections: viewStatuses.map((viewStatus, index) => ({
+      comparison_available: viewStatus === 'Ready',
+      divergent_resolutions: [],
+      edge_count: 0,
+      error: null,
+      gap_count: 0,
+      node_count: 0,
+      status: viewStatus,
+      view_id: `view-${index}`,
+      view_manifest_hash: null,
+      view_name: `View ${index}`,
+    })),
+    status,
+  }
+}
+
+test('keeps polling projections while any view is unfinished after the full view is ready', async () => {
+  const scheduler = pollScheduler()
+  const resource = createRepositoryDependencyProjectionsResource({ schedulePoll: scheduler.schedule })
+
+  for (const unfinished of ['Pending', 'Updating'] as const) {
+    await resource.ensure('repo', '4', async () => projections('Ready', ['Ready', unfinished]))
+    assert.equal(scheduler.pending, true, unfinished)
+    scheduler.fire()
+  }
+
+  await resource.ensure('repo', '4', async () => projections('Ready', ['Ready', 'Unsupported']))
+  assert.equal(scheduler.pending, false)
+  assert.equal(scheduler.delays.length, 2)
+})
+
+test('polls projections while the full view is unfinished even without view entries', async () => {
+  const scheduler = pollScheduler()
+  const resource = createRepositoryDependencyProjectionsResource({ schedulePoll: scheduler.schedule })
+
+  await resource.ensure('repo', '4', async () => projections('Updating', []))
+  assert.equal(scheduler.pending, true)
+  scheduler.fire()
+
+  await resource.ensure('repo', '4', async () => projections('Ready', ['Ready']))
+  assert.equal(scheduler.pending, false)
 })
 
 test('hides public access and isolates changes in viewer or maintainer access', () => {

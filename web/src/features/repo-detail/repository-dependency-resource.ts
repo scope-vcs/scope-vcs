@@ -10,9 +10,13 @@ import { repoResourceScope } from './repo-resource-scope'
 const DEPENDENCY_POLL_DELAY_MS = 5_000
 const FAILED_DEPENDENCY_POLL_DELAY_MS = 30_000
 
-type PollScheduler = (poll: () => void, delayMs: number) => () => void
+export type PollScheduler = (poll: () => void, delayMs: number) => () => void
 
 type DependencyStatusResponse = { status: RepositoryDependencyCheckStatus }
+
+export function isUnfinishedDependencyStatus(status: RepositoryDependencyCheckStatus) {
+  return status === 'Pending' || status === 'Updating'
+}
 
 export const repositoryDependencyResource = createRepositoryDependencyResource()
 
@@ -21,7 +25,12 @@ export function createRepositoryDependencyResource<
 >({
   maxEntries = 16,
   schedulePoll = browserPollScheduler,
-}: { maxEntries?: number; schedulePoll?: PollScheduler } = {}) {
+  shouldPoll = (value: T) => isUnfinishedDependencyStatus(value.status),
+}: {
+  maxEntries?: number
+  schedulePoll?: PollScheduler
+  shouldPoll?: (value: T) => boolean
+} = {}) {
   const polls = new Map<string, () => void>()
   const cache = createRepoResource<T>({
     invalidatedBy: ['content', 'dependencies'],
@@ -46,7 +55,7 @@ export function createRepositoryDependencyResource<
     value: T | null,
   ) {
     const retryFailedLoad = value === null && cache.getSnapshot(identity).error !== null
-    const delayMs = retryFailedLoad || value?.status === 'Pending' || value?.status === 'Updating'
+    const delayMs = retryFailedLoad || (value !== null && shouldPoll(value))
       ? DEPENDENCY_POLL_DELAY_MS
       : value?.status === 'Failed' ? FAILED_DEPENDENCY_POLL_DELAY_MS : null
     if (delayMs === null) {

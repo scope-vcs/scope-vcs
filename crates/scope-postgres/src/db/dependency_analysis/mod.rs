@@ -10,6 +10,7 @@ use scope_domain::{
         AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, StoredDependencyAnalysis,
         evaluate_dependency_analysis,
     },
+    dependency_graph::bounded_dependency_error,
     policy::ScopePath,
     repo_config::RepoConfig,
     repository::{Repository, RepositoryIncarnation, git::GitHead, git::GitPoolPack},
@@ -588,12 +589,4 @@ fn database_u64(row: &QueryResult, column: &str, label: &str) -> Result<u64, Pos
 fn database_value<T: TryGetable>(row: &QueryResult, column: &str) -> Result<T, PostgresError> {
     row.try_get::<T>("", column)
         .map_err(PostgresError::internal)
-}
-
-fn bounded_dependency_error(error: &str) -> String {
-    let mut error = error.trim().chars().take(2_000).collect::<String>();
-    if error.is_empty() {
-        error = "dependency analysis failed without a diagnostic".into();
-    }
-    error
 }

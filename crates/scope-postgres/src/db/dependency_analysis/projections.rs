@@ -1,6 +1,5 @@
 use super::{
-    DependencyCompletion, bounded_dependency_error, database_u64, database_value, dependency_time,
-    dependency_version,
+    DependencyCompletion, database_u64, database_value, dependency_time, dependency_version,
     graph_store::{GRAPH_CODEC_VERSION, encode_graph_bytes},
     reads::{
         CurrentRepository, DependencyGraphCacheKey, MaintainerDependencyGraphState,
@@ -15,8 +14,15 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{
-    dependency_analysis::DependencyCheckStatus, dependency_graph::DependencyGraph,
-    repository::repo_id, views::ViewId,
+    dependency_analysis::DependencyCheckStatus,
+    dependency_graph::{
+        DependencyGraph, ResolvedViewProjectionStatus, RetainedViewGraph,
+        ValidatedViewProjectionWrite, ViewProjectionGraphIdentity, ViewProjectionJob,
+        ViewProjectionJobState, ViewProjectionOutcome, ViewProjectionTarget,
+        resolve_view_projection_status, view_projection_target,
+    },
+    repository::repo_id,
+    views::ViewId,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, TransactionTrait};
 use std::collections::{BTreeMap, HashMap};
@@ -53,89 +59,12 @@ pub struct ViewProjectionWriteInput {
     pub graph: Option<DependencyGraph>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ViewJobStatus {
-    Pending,
-    Ready,
-    Failed,
-    TerminalFailure,
-    Unsupported,
-}
-
-impl ViewJobStatus {
-    fn from_input(input: &ViewProjectionWriteInput) -> Result<Self, PostgresError> {
-        let status = match (input.status, input.terminal_failure) {
-            (DependencyCheckStatus::Pending | DependencyCheckStatus::Updating, false) => {
-                Self::Pending
-            }
-            (DependencyCheckStatus::Ready, false) => Self::Ready,
-            (DependencyCheckStatus::Unsupported, false) => Self::Unsupported,
-            (DependencyCheckStatus::Failed, false) => Self::Failed,
-            (DependencyCheckStatus::Failed, true) => Self::TerminalFailure,
-            (
-                DependencyCheckStatus::Pending
-                | DependencyCheckStatus::Updating
-                | DependencyCheckStatus::Ready
-                | DependencyCheckStatus::Unsupported,
-                true,
-            ) => {
-                return Err(PostgresError::internal_message(
-                    "only a failed view projection can be a terminal failure",
-                ));
-            }
-        };
-        if status == Self::Ready && input.graph.is_none() {
-            return Err(PostgresError::internal_message(
-                "a ready view projection requires a graph",
-            ));
-        }
-        if status.is_failure() && input.graph.is_some() {
-            return Err(PostgresError::internal_message(
-                "a failed view projection cannot store a graph",
-            ));
-        }
-        if !status.is_failure() && input.error.is_some() {
-            return Err(PostgresError::internal_message(
-                "only a failed view projection can carry an error",
-            ));
-        }
-        Ok(status)
-    }
-
-    fn parse(value: &str) -> Result<Self, PostgresError> {
-        match value {
-            "pending" => Ok(Self::Pending),
-            "ready" => Ok(Self::Ready),
-            "failed" => Ok(Self::Failed),
-            "terminal_failure" => Ok(Self::TerminalFailure),
-            "unsupported" => Ok(Self::Unsupported),
-            other => Err(PostgresError::internal_message(format!(
-                "unknown dependency view job status {other}"
-            ))),
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Ready => "ready",
-            Self::Failed => "failed",
-            Self::TerminalFailure => "terminal_failure",
-            Self::Unsupported => "unsupported",
-        }
-    }
-
-    fn is_failure(self) -> bool {
-        matches!(self, Self::Failed | Self::TerminalFailure)
-    }
-}
-
 struct ViewJobRow {
     incarnation_id: String,
     repo_version: u64,
     head_oid: String,
     view_manifest_hash: String,
-    status: ViewJobStatus,
+    state: ViewProjectionJobState,
     last_error: Option<String>,
 }
 
@@ -146,7 +75,8 @@ impl ViewJobRow {
             repo_version: database_u64(row, "repo_version", "dependency view job version")?,
             head_oid: database_value(row, "head_oid")?,
             view_manifest_hash: database_value(row, "view_manifest_hash")?,
-            status: ViewJobStatus::parse(&database_value::<String>(row, "status")?)?,
+            state: ViewProjectionJobState::parse(&database_value::<String>(row, "status")?)
+                .map_err(PostgresError::internal)?,
             last_error: database_value(row, "last_error")?,
         })
     }
@@ -171,32 +101,24 @@ fn view_status(
     job: Option<&ViewJobRow>,
     graph_key: Option<&DependencyGraphCacheKey>,
     current: &CurrentRepository,
-) -> (DependencyCheckStatus, Option<String>) {
-    let waiting = if graph_key.is_some() {
-        DependencyCheckStatus::Updating
-    } else {
-        DependencyCheckStatus::Pending
-    };
-    let Some(job) = job else {
-        return (waiting, None);
-    };
-    if !current.is_current(&job.incarnation_id, job.repo_version, &job.head_oid) {
-        return (waiting, None);
-    }
-    match job.status {
-        ViewJobStatus::Failed | ViewJobStatus::TerminalFailure => {
-            (DependencyCheckStatus::Failed, job.last_error.clone())
-        }
-        ViewJobStatus::Unsupported => (DependencyCheckStatus::Unsupported, None),
-        ViewJobStatus::Ready
-            if graph_key.is_some_and(|key| {
-                key.view_manifest_hash == job.view_manifest_hash && key.head_oid == job.head_oid
-            }) =>
-        {
-            (DependencyCheckStatus::Ready, None)
-        }
-        ViewJobStatus::Ready | ViewJobStatus::Pending => (waiting, None),
-    }
+) -> ResolvedViewProjectionStatus {
+    resolve_view_projection_status(
+        job.map(|job| ViewProjectionJob {
+            state: job.state,
+            revision_is_current: current.is_current(
+                &job.incarnation_id,
+                job.repo_version,
+                &job.head_oid,
+            ),
+            view_manifest_hash: &job.view_manifest_hash,
+            head_oid: &job.head_oid,
+            last_error: job.last_error.as_deref(),
+        }),
+        graph_key.map(|key| RetainedViewGraph {
+            view_manifest_hash: &key.view_manifest_hash,
+            head_oid: &key.head_oid,
+        }),
+    )
 }
 
 const VIEW_JOB_COLUMNS: &str = "view_id, incarnation_id, repo_version, head_oid, \
@@ -211,40 +133,35 @@ impl JobStore {
         input: ViewProjectionWriteInput,
         now_unix: u64,
     ) -> Result<DependencyCompletion, PostgresError> {
-        let status = ViewJobStatus::from_input(&input)?;
+        let write = ValidatedViewProjectionWrite::validate(
+            ViewProjectionOutcome {
+                status: input.status,
+                terminal_failure: input.terminal_failure,
+                error: input.error.as_deref(),
+                graph: input.graph.as_ref(),
+            },
+            ViewProjectionGraphIdentity {
+                head_oid: &input.head_oid,
+                extractor_versions_key: &input.extractor_versions_key,
+            },
+        )
+        .map_err(PostgresError::internal)?;
         let now = dependency_time(now_unix)?;
         let repo_version = dependency_version(input.repo_version)?;
-        let error = status
-            .is_failure()
-            .then(|| bounded_dependency_error(input.error.as_deref().unwrap_or_default()));
-        let encoded = match &input.graph {
-            Some(graph)
-                if graph.commit_oid != input.head_oid
-                    || graph.extractor_versions.canonical_key() != input.extractor_versions_key =>
-            {
-                return Err(PostgresError::internal_message(
-                    "view dependency graph identity does not match its projection",
-                ));
-            }
-            Some(graph) => Some(encode_graph_bytes(graph)?),
-            None => None,
-        };
+        let encoded = input.graph.as_ref().map(encode_graph_bytes).transpose()?;
         let tx = self.db.begin().await?;
         lock_repository(&tx, &input.repo_id, RepositoryLock::MainWrite).await?;
         let Some(current) = current_repository(&tx, &input.repo_id).await? else {
             tx.commit().await?;
             return Ok(DependencyCompletion::Stale);
         };
-        let config = current.repo_config()?;
-        let views = config.views();
-        if views.is_full(&input.view_id) {
-            return Err(PostgresError::internal_message(
-                "the full view dependency graph is not a view projection",
-            ));
-        }
-        if !current.is_current(&input.incarnation_id, input.repo_version, &input.head_oid)
-            || views.get(&input.view_id).is_none()
-        {
+        let target = view_projection_target(
+            current.repo_config()?.views(),
+            &input.view_id,
+            current.is_current(&input.incarnation_id, input.repo_version, &input.head_oid),
+        )
+        .map_err(PostgresError::internal)?;
+        if target == ViewProjectionTarget::Stale {
             tx.commit().await?;
             return Ok(DependencyCompletion::Stale);
         }
@@ -319,8 +236,8 @@ impl JobStore {
                 input.head_oid.clone().into(),
                 input.view_manifest_hash.clone().into(),
                 input.extractor_versions_key.clone().into(),
-                status.as_str().into(),
-                error.into(),
+                write.state().as_str().into(),
+                write.error().map(str::to_string).into(),
                 now.into(),
             ],
         ))
@@ -489,13 +406,13 @@ impl RepositoryStore {
             .map(|definition| {
                 let job = jobs.get(definition.id.as_str());
                 let graph_key = graphs.get(definition.id.as_str()).cloned();
-                let (status, error) = view_status(job, graph_key.as_ref(), &current);
+                let resolved = view_status(job, graph_key.as_ref(), &current);
                 ViewDependencyProjectionRecord {
                     view_id: definition.id.clone(),
-                    status,
+                    status: resolved.status,
                     view_manifest_hash: job.map(|job| job.view_manifest_hash.clone()),
                     graph_key,
-                    error,
+                    error: resolved.error,
                 }
             })
             .collect::<Vec<_>>();
@@ -570,11 +487,11 @@ impl RepositoryStore {
                 .as_ref()
                 .map(|row| view_graph_key(row, &repo_id, &current))
                 .transpose()?;
-            let (status, error) = view_status(job.as_ref(), graph_key.as_ref(), &current);
+            let resolved = view_status(job.as_ref(), graph_key.as_ref(), &current);
             ProjectedViewGraphState {
                 view_id,
-                status,
-                error,
+                status: resolved.status,
+                error: resolved.error,
                 graph_key,
             }
         };

@@ -24,8 +24,12 @@ mod what_if;
 pub use closure::{ViewClosureCell, ViewClosureColumn, ViewClosureMatrix};
 pub use diff::{DependencyGraphDiff, MAX_DEPENDENCY_DIFF_EDGES, diff_dependency_graphs};
 pub use projection::{
-    BlobExtractionEntry, DivergentResolution, ViewProjectionSummary,
-    compare_matching_view_projection, compare_view_projection,
+    BlobExtractionEntry, DivergentResolution, MAX_DEPENDENCY_ERROR_CHARS,
+    ResolvedViewProjectionStatus, RetainedViewGraph, ValidatedViewProjectionWrite,
+    ViewProjectionError, ViewProjectionGraphIdentity, ViewProjectionJob, ViewProjectionJobState,
+    ViewProjectionOutcome, ViewProjectionSummary, ViewProjectionTarget, bounded_dependency_error,
+    compare_matching_view_projection, compare_view_projection, resolve_view_projection_status,
+    view_projection_target,
 };
 pub use query::{BlastRadius, BlastRadiusEntry, DependencyNeighbor, FileDependencyMap};
 pub use reachability::{
