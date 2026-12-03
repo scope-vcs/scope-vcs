@@ -101,6 +101,7 @@ pub(super) struct PostHogSink {
     worker: Mutex<Option<JoinHandle<()>>>,
     closed: AtomicBool,
     dropped: Arc<AtomicU64>,
+    in_flight: Arc<AtomicU64>,
 }
 
 impl PostHogSink {
@@ -122,10 +123,12 @@ impl PostHogSink {
     fn start(token: String, transport: impl BatchTransport) -> Self {
         let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
         let dropped = Arc::new(AtomicU64::new(0));
+        let in_flight = Arc::new(AtomicU64::new(0));
         let delivery = Delivery {
             transport,
             token,
             dropped: dropped.clone(),
+            in_flight: in_flight.clone(),
         };
         let worker = tokio::spawn(run(receiver, delivery));
         Self {
@@ -133,6 +136,7 @@ impl PostHogSink {
             worker: Mutex::new(Some(worker)),
             closed: AtomicBool::new(false),
             dropped,
+            in_flight,
         }
     }
 
@@ -161,6 +165,9 @@ impl PostHogSink {
         }
         self.sender
             .try_send(Message::Event(event))
+            .map(|()| {
+                self.in_flight.fetch_add(1, Ordering::Relaxed);
+            })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => DropReason::QueueFull,
                 mpsc::error::TrySendError::Closed(_) => DropReason::Closed,
@@ -194,10 +201,24 @@ impl ProductAnalyticsSink for PostHogSink {
                 self.sender.send(Message::Shutdown(finished)).await.ok();
                 received.await.ok();
             };
-            if timeout(SHUTDOWN_TIMEOUT, drain).await.is_err() {
+            let timed_out = timeout(SHUTDOWN_TIMEOUT, drain).await.is_err();
+            if timed_out {
                 handle.abort();
             }
             handle.await.ok();
+            if timed_out {
+                let remaining = self.in_flight.swap(0, Ordering::Relaxed);
+                if remaining > 0 {
+                    let dropped_total =
+                        self.dropped.fetch_add(remaining, Ordering::Relaxed) + remaining;
+                    tracing::warn!(
+                        dropped_count = remaining,
+                        dropped_total,
+                        reason = BatchDropReason::ShutdownTimeout.as_str(),
+                        "dropped product analytics batch"
+                    );
+                }
+            }
         })
     }
 }
@@ -207,6 +228,7 @@ enum BatchDropReason {
     InvalidBatch,
     Rejected,
     RetriesExhausted,
+    ShutdownTimeout,
 }
 
 impl BatchDropReason {
@@ -215,6 +237,7 @@ impl BatchDropReason {
             Self::InvalidBatch => "invalid_batch",
             Self::Rejected => "rejected",
             Self::RetriesExhausted => "retries_exhausted",
+            Self::ShutdownTimeout => "shutdown_timeout",
         }
     }
 }
@@ -223,6 +246,7 @@ struct Delivery<T> {
     transport: T,
     token: String,
     dropped: Arc<AtomicU64>,
+    in_flight: Arc<AtomicU64>,
 }
 
 async fn run<T: BatchTransport>(mut receiver: mpsc::Receiver<Message>, delivery: Delivery<T>) {
@@ -279,7 +303,9 @@ impl<T: BatchTransport> Delivery<T> {
 
     async fn deliver(&self, batch: Vec<Value>) {
         let count = batch.len();
-        if let Err(reason) = self.post(batch).await {
+        let outcome = self.post(batch).await;
+        self.in_flight.fetch_sub(count as u64, Ordering::Relaxed);
+        if let Err(reason) = outcome {
             let dropped_total =
                 self.dropped.fetch_add(count as u64, Ordering::Relaxed) + count as u64;
             tracing::warn!(
@@ -385,6 +411,7 @@ mod tests {
             worker: Mutex::new(None),
             closed: AtomicBool::new(false),
             dropped: Arc::new(AtomicU64::new(0)),
+            in_flight: Arc::new(AtomicU64::new(0)),
         };
         assert_eq!(
             sink.enqueue(ProductEvent::account_created("scope_usr_one")),
@@ -477,10 +504,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn shutdown_has_a_deadline_when_delivery_stalls() {
         let (sink, _posts) = scripted(&[Reply::Stall]);
-        capture_accounts(&sink, 1);
+        capture_accounts(&sink, BATCH_SIZE + 2);
         let started = Instant::now();
         sink.shutdown().await;
         assert_eq!(started.elapsed(), SHUTDOWN_TIMEOUT);
+        assert_eq!(sink.dropped.load(Ordering::Relaxed), BATCH_SIZE as u64 + 2);
     }
 
     #[tokio::test]

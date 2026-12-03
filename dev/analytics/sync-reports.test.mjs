@@ -16,8 +16,12 @@ function queryReport(key, events) {
     const seconds = (timestamp) => Date.parse(`${timestamp.replace(' ', 'T')}Z`) / 1000
     const conditional = (name, arity, step, result) => database.aggregate(name, { start: () => [], step, result, varargs: arity === undefined })
     const pick = (level, values) => {
+      if (!values.length) return null
       const sorted = values.toSorted((left, right) => left - right)
-      return sorted.length ? sorted[Math.ceil(level * sorted.length) - 1] : null
+      const position = level * (sorted.length - 1)
+      const lower = Math.floor(position)
+      const upper = Math.ceil(position)
+      return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower)
     }
     database.function('now', () => '2026-10-21 12:00:00')
     database.function('toFloat', (value) => value === null ? null : Number(value))
@@ -89,7 +93,7 @@ test('run log timing reports percentiles and stored share per trigger for the la
     timing('job_click', 9000, 'stored', { environment: 'test' }),
     timing('job_click', 9000, 'stored', { event: 'run_log_timing' }),
   ]), [
-    { trigger: 'job_click', samples: 4, p50_ms: 200, p75_ms: 300, p95_ms: 400, stored_percent: 75 },
+    { trigger: 'job_click', samples: 4, p50_ms: 250, p75_ms: 325, p95_ms: 385, stored_percent: 75 },
     { trigger: 'page_load', samples: 1, p50_ms: 900, p75_ms: 900, p95_ms: 900, stored_percent: 100 },
   ])
 })
@@ -150,7 +154,7 @@ test('request completion reports percentile latencies, closes without merge, aut
   ]), [{
     submitted_requests: 5, discussed_requests: 2, merged_requests: 3, auto_merged_requests: 1,
     closed_requests: 1, merge_percent: 60, close_percent: 20,
-    p50_seconds_to_discussion: 0, p50_seconds_to_merge: 7200, p90_seconds_to_merge: 10800,
+    p50_seconds_to_discussion: 900, p50_seconds_to_merge: 7200, p90_seconds_to_merge: 10080,
   }])
 })
 
@@ -165,7 +169,7 @@ test('operation failures group by operation, reason and source with tail latency
     failure(9000, { distinctId: 'scope_usr_internal' }),
     failure(9000, { event: 'operation:success' }),
   ]), [
-    { operation: 'push', reason: 'conflict', source: 'git', failures: 4, p95_ms: 40 },
+    { operation: 'push', reason: 'conflict', source: 'git', failures: 4, p95_ms: 39 },
     { operation: 'login', reason: 'authentication_rejected', source: 'cli', failures: 1, p95_ms: 5 },
   ])
 })
@@ -193,7 +197,7 @@ test('web vitals report fractional percentiles per route and metric for the last
     vital('LCP', 9000, { timestamp: '2026-10-14 11:59:59' }),
     vital('LCP', 9000, { event: 'web_vital' }),
   ]), [
-    { route_name: 'home', metric: 'CLS', samples: 4, p50: 0.02, p75: 0.05, p95: 0.25 },
+    { route_name: 'home', metric: 'CLS', samples: 4, p50: 0.035, p75: 0.1, p95: 0.22 },
     { route_name: 'home', metric: 'LCP', samples: 1, p50: 1200, p75: 1200, p95: 1200 },
   ])
 })
@@ -228,7 +232,7 @@ test('MCP tool usage counts calls and distinct actors with latency per tool, era
     call('scope_usr_c', 9000, { timestamp: '2026-09-21 11:59:59' }),
     call('scope_usr_internal', 9000),
   ]), [
-    { tool: 'request_view', protocol_era: 'modern', outcome: 'ok', calls: 3, unique_actors: 2, p50_ms: 20, p95_ms: 30 },
+    { tool: 'request_view', protocol_era: 'modern', outcome: 'ok', calls: 3, unique_actors: 2, p50_ms: 20, p95_ms: 29 },
     { tool: 'request_view', protocol_era: 'legacy', outcome: 'permission_denied', calls: 1, unique_actors: 1, p50_ms: 50, p95_ms: 50 },
   ])
 })
