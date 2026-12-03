@@ -33,9 +33,6 @@ pub fn analyze(
             }
         }
     }
-    if languages.contains(&Language::Rust) {
-        unsupported_files.retain(|path| !path.ends_with(".rs"));
-    }
     let analyzer_version = graph::extractor_versions(&languages).canonical_key();
     graph.finish(analyzer_version, languages, unsupported_files)
 }

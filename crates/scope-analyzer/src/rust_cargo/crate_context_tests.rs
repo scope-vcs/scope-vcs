@@ -1,6 +1,12 @@
 use super::tests::{analyze_rust, edge, fixture, gaps_for};
 use crate::model::{EdgeKind, EdgePrecision};
-use scope_domain::dependency_graph::{DependencyRoot, DependencyRootKind};
+use scope_domain::dependency_graph::{
+    DependencyRoot, DependencyRootKind,
+    FileReachabilityStatus::{NoKnownReferences, Reachable},
+    ReachabilityProfile, RepositoryReachability,
+};
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]
 fn unit_test_modules_resolve_dev_dependencies_that_production_code_cannot() {
@@ -115,10 +121,7 @@ fn autolib_false_ignores_the_conventional_library_root() {
     ]);
     let output = analyze_rust(root.path());
 
-    assert_eq!(
-        edge(&output, "cargo:app", "src/main.rs", EdgeKind::PackageRoot),
-        Some(EdgePrecision::Confirmed)
-    );
+    assert!(output.analyzed_files.contains(&"src/main.rs".to_owned()));
     assert_eq!(
         edge(&output, "cargo:app", "src/lib.rs", EdgeKind::PackageRoot),
         None
@@ -143,14 +146,7 @@ fn explicit_targets_replace_auto_discovered_targets_with_the_same_name() {
     ]);
     let output = analyze_rust(root.path());
 
-    assert_eq!(
-        edge(&output, "cargo:demo", "cli.rs", EdgeKind::PackageRoot),
-        Some(EdgePrecision::Confirmed)
-    );
-    assert_eq!(
-        edge(&output, "cargo:demo", "src/main.rs", EdgeKind::PackageRoot),
-        None
-    );
+    assert!(output.analyzed_files.contains(&"cli.rs".to_owned()));
     assert_eq!(
         edge(&output, "src/main.rs", "src/stale.rs", EdgeKind::Module),
         None
@@ -167,16 +163,22 @@ fn explicit_targets_replace_auto_discovered_targets_with_the_same_name() {
 }
 
 #[test]
-fn cargo_targets_become_reachability_roots() {
+fn crate_references_reach_only_the_library_target() {
     let root = fixture(&[
         ("Cargo.toml", "[package]\nname = \"acme\"\n"),
         ("build.rs", "fn main() {}\n"),
         ("src/lib.rs", "pub fn lib() {}\n"),
-        ("src/main.rs", "fn main() {}\n"),
+        ("src/main.rs", "fn main() { acme::lib(); }\n"),
         ("src/bin/tool.rs", "fn main() {}\n"),
-        ("tests/smoke.rs", "\n"),
+        ("tests/smoke.rs", "mod support;\n"),
+        ("tests/support/mod.rs", "pub fn helper() {}\n"),
         ("benches/speed/main.rs", "fn main() {}\n"),
         ("examples/demo.rs", "fn main() {}\n"),
+        (
+            "consumer/Cargo.toml",
+            "[package]\nname = \"consumer\"\n\n[dependencies]\nacme = { path = \"..\" }\n",
+        ),
+        ("consumer/src/main.rs", "fn main() { acme::lib(); }\n"),
     ]);
     let output = analyze_rust(root.path());
 
@@ -186,6 +188,11 @@ fn cargo_targets_become_reachability_roots() {
         [
             ("benches/speed/main.rs", Test, "Cargo.toml#bench:speed"),
             ("build.rs", PackageEntry, "Cargo.toml#build"),
+            (
+                "consumer/src/main.rs",
+                PackageEntry,
+                "consumer/Cargo.toml#bin:consumer",
+            ),
             ("examples/demo.rs", Test, "Cargo.toml#example:demo"),
             ("src/bin/tool.rs", PackageEntry, "Cargo.toml#bin:tool"),
             ("src/lib.rs", PackageEntry, "Cargo.toml#lib"),
@@ -194,6 +201,27 @@ fn cargo_targets_become_reachability_roots() {
         ]
         .map(|(path, kind, source)| DependencyRoot::new(path, kind, source))
     );
+    let graph = output.to_dependency_graph(COMMIT);
+    let production = graph.compute_reachability(&graph.roots, ReachabilityProfile::Production);
+    let all = graph.compute_reachability(&graph.roots, ReachabilityProfile::All);
+    let status = |reachability: &RepositoryReachability, path: &str| {
+        reachability
+            .entry(path)
+            .unwrap_or_else(|| panic!("missing reachability for {path}"))
+            .status
+    };
+    for path in ["src/lib.rs", "src/main.rs", "consumer/src/main.rs"] {
+        assert_eq!(status(&production, path), Reachable, "{path}");
+    }
+    for path in [
+        "tests/smoke.rs",
+        "tests/support/mod.rs",
+        "benches/speed/main.rs",
+        "examples/demo.rs",
+    ] {
+        assert_eq!(status(&production, path), NoKnownReferences, "{path}");
+        assert_eq!(status(&all, path), Reachable, "{path}");
+    }
 }
 
 #[test]

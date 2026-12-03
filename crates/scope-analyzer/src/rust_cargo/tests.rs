@@ -50,7 +50,7 @@ members = [
     "tools/cli",
 ]
 exclude = ["crates/excluded"]
-default-members = ["crates/core"]
+default-members = ["crates/*", "tools/cli"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -206,21 +206,6 @@ fn cargo_workspace_resolves_packages_and_dependencies() {
             EdgeKind::PackageRoot,
         ),
         (
-            "cargo:acme-core",
-            "crates/core/build.rs",
-            EdgeKind::PackageRoot,
-        ),
-        (
-            "cargo:acme-core",
-            "crates/core/tests/integration.rs",
-            EdgeKind::PackageRoot,
-        ),
-        (
-            "cargo:acme-app",
-            "crates/app/src/entry.rs",
-            EdgeKind::PackageRoot,
-        ),
-        (
             "cargo:acme-util",
             "crates/util/src/util.rs",
             EdgeKind::PackageRoot,
@@ -229,6 +214,17 @@ fn cargo_workspace_resolves_packages_and_dependencies() {
         assert_eq!(
             edge(&output, source, target, kind),
             confirmed,
+            "{source} -> {target}"
+        );
+    }
+    for (source, target) in [
+        ("cargo:acme-core", "crates/core/build.rs"),
+        ("cargo:acme-core", "crates/core/tests/integration.rs"),
+        ("cargo:acme-app", "crates/app/src/entry.rs"),
+    ] {
+        assert_eq!(
+            edge(&output, source, target, EdgeKind::PackageRoot),
+            None,
             "{source} -> {target}"
         );
     }
@@ -448,10 +444,12 @@ fn unresolvable_declarations_are_reported_as_gaps() {
 }
 
 #[test]
-fn manifest_snapshots_skip_unmaterialized_sources() {
+fn manifest_snapshots_keep_tracked_target_modules_and_skip_unmaterialized_sources() {
     let root = fixture(&[
         ("Cargo.toml", "[package]\nname = \"solo\"\n"),
-        ("src/lib.rs", "mod lazy;"),
+        ("src/lib.rs", "mod lazy;\nmod target;"),
+        ("src/target/mod.rs", "mod triple;"),
+        ("src/target/triple.rs", "pub fn triple() {}"),
     ]);
     let manifest_dir = tempfile::tempdir().expect("manifest directory");
     let manifest_path = manifest_dir.path().join("manifest.json");
@@ -473,6 +471,8 @@ fn manifest_snapshots_skip_unmaterialized_sources() {
                 entry("Cargo.toml", true),
                 entry("src/lib.rs", true),
                 entry("src/lazy.rs", false),
+                entry("src/target/mod.rs", true),
+                entry("src/target/triple.rs", true),
             ],
         },
     )
@@ -488,6 +488,60 @@ fn manifest_snapshots_skip_unmaterialized_sources() {
         gaps_for(&output, "src/lazy.rs")
             .iter()
             .any(|reason| reason.contains("not materialized"))
+    );
+    assert_target_module_analyzed(&output);
+}
+
+#[test]
+fn walking_skips_cargo_build_output_but_not_source_modules_named_target() {
+    let root = fixture(&[
+        ("Cargo.toml", "[package]\nname = \"solo\"\n"),
+        ("src/lib.rs", "mod target;"),
+        ("src/target/mod.rs", "mod triple;"),
+        ("src/target/triple.rs", "pub fn triple() {}"),
+        (
+            "target/package/solo-0.1.0/Cargo.toml",
+            "[package]\nname = \"solo\"\n",
+        ),
+        ("target/package/solo-0.1.0/src/lib.rs", "mod stale;"),
+        ("nested/Cargo.toml", "[package]\nname = \"nested\"\n"),
+        ("nested/src/lib.rs", ""),
+        (
+            "nested/target/package/nested-0.1.0/Cargo.toml",
+            "[package]\nname = \"nested\"\n",
+        ),
+    ]);
+
+    let output = analyze_rust(root.path());
+
+    assert_target_module_analyzed(&output);
+    assert!(output.gaps.is_empty(), "{:?}", output.gaps);
+    assert!(
+        output
+            .analyzed_files
+            .iter()
+            .all(|path| !path.starts_with("target/") && !path.starts_with("nested/target/"))
+    );
+}
+
+fn assert_target_module_analyzed(output: &PolyglotOutput) {
+    for (source, target) in [
+        ("src/lib.rs", "src/target/mod.rs"),
+        ("src/target/mod.rs", "src/target/triple.rs"),
+    ] {
+        assert_eq!(
+            edge(output, source, target, EdgeKind::Module),
+            Some(EdgePrecision::Confirmed),
+            "{source} -> {target}"
+        );
+    }
+    for path in ["src/lib.rs", "src/target/mod.rs"] {
+        assert!(gaps_for(output, path).is_empty(), "{path}");
+    }
+    assert!(
+        output
+            .analyzed_files
+            .contains(&"src/target/triple.rs".to_owned())
     );
 }
 

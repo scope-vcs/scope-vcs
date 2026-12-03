@@ -12,7 +12,10 @@ use std::{
 pub(crate) const MAX_FILES: usize = 100_000;
 pub(crate) const MAX_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
-const IGNORED_DIRECTORY_NAMES: &[&str] = &[".git", ".hg", ".svn", "node_modules", "target"];
+const IGNORED_DIRECTORY_NAMES: &[&str] = &[".git", ".hg", ".svn", "node_modules"];
+const CARGO_BUILD_DIRECTORY: &str = "target";
+const CARGO_MANIFEST: &str = "Cargo.toml";
+const CACHE_DIRECTORY_TAG: &str = "CACHEDIR.TAG";
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SnapshotFile {
@@ -197,7 +200,9 @@ impl Snapshot {
                         "Symbolic links are not followed by the analyzer.",
                     ));
                 } else if file_type.is_dir() {
-                    if !IGNORED_DIRECTORY_NAMES.contains(&name.as_str()) {
+                    if !IGNORED_DIRECTORY_NAMES.contains(&name.as_str())
+                        && !is_cargo_build_directory(&absolute, &parent, &name)
+                    {
                         self.directories.insert(path.clone());
                         pending.push((entry.path(), path));
                     }
@@ -225,6 +230,17 @@ fn read_manifest(path: &Path) -> Result<SnapshotManifest, String> {
     let file = fs::File::open(path).map_err(inventory_error)?;
     serde_json::from_reader(BufReader::new(file))
         .map_err(|error| format!("cannot read snapshot manifest: {error}"))
+}
+
+fn is_cargo_build_directory(parent_absolute: &Path, parent: &str, name: &str) -> bool {
+    name == CARGO_BUILD_DIRECTORY
+        && (parent.is_empty()
+            || is_regular_file(&parent_absolute.join(CARGO_MANIFEST))
+            || is_regular_file(&parent_absolute.join(name).join(CACHE_DIRECTORY_TAG)))
+}
+
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 fn is_in_ignored_directory(path: &str) -> bool {

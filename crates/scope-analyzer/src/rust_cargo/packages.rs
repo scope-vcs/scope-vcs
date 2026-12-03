@@ -132,18 +132,11 @@ fn resolve_workspace(
             );
             continue;
         };
-        let is_glob = pattern.contains(['*', '?', '[']);
-        for member in expand_directories(snapshot, &joined) {
+        for member in expand_members(snapshot, &joined, &excluded) {
             let manifest = manifest_in(&member);
-            if excluded
-                .iter()
-                .any(|exclude| paths::within(exclude, &member))
-            {
-                continue;
-            }
             if snapshot.contains_file(&manifest) {
                 members.insert(member);
-            } else if !is_glob {
+            } else {
                 graph.gap(
                     manifest_path,
                     format!("Workspace member manifest is missing from the snapshot: {manifest}"),
@@ -151,11 +144,13 @@ fn resolve_workspace(
             }
         }
     }
+    let is_member = |member: &String| {
+        members.contains(member) || (member == &dir && snapshot.contains_file(manifest_path))
+    };
     for pattern in &section.default_members {
-        let resolved = paths::join(&dir, pattern);
-        if resolved.as_ref().is_none_or(|member| {
-            !members.contains(member) && !(member == &dir && snapshot.contains_file(manifest_path))
-        }) {
+        let matched =
+            paths::join(&dir, pattern).map(|joined| expand_members(snapshot, &joined, &excluded));
+        if matched.is_none_or(|matched| matched.is_empty() || !matched.iter().all(is_member)) {
             graph.gap(
                 manifest_path,
                 format!("Workspace default member {pattern:?} is not a workspace member."),
@@ -169,8 +164,25 @@ fn resolve_workspace(
     }
 }
 
+fn is_glob(pattern: &str) -> bool {
+    pattern.contains(['*', '?', '['])
+}
+
+fn expand_members(snapshot: &Snapshot, pattern: &str, excluded: &BTreeSet<String>) -> Vec<String> {
+    let glob = is_glob(pattern);
+    expand_directories(snapshot, pattern)
+        .into_iter()
+        .filter(|member| {
+            !excluded
+                .iter()
+                .any(|exclude| paths::within(exclude, member))
+                && (!glob || snapshot.contains_file(&manifest_in(member)))
+        })
+        .collect()
+}
+
 fn expand_directories(snapshot: &Snapshot, pattern: &str) -> Vec<String> {
-    if !pattern.contains(['*', '?', '[']) {
+    if !is_glob(pattern) {
         return vec![pattern.to_owned()];
     }
     let mut matches = vec![String::new()];
@@ -408,12 +420,14 @@ fn package_roots(
         }
         graph.extend_roots([target.root(&package.manifest_path)]);
         let file_id = graph.node(GraphNode::file(&target.file));
-        graph.edge(
-            &package_id,
-            &file_id,
-            EdgeKind::PackageRoot,
-            EdgePrecision::Confirmed,
-        );
+        if target.kind == TargetKind::Lib {
+            graph.edge(
+                &package_id,
+                &file_id,
+                EdgeKind::PackageRoot,
+                EdgePrecision::Confirmed,
+            );
+        }
         let (externs, test_externs) = match target.kind {
             TargetKind::Lib => (&normal, &lib_tests),
             TargetKind::Bin => (&with_lib, &with_dev),

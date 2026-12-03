@@ -211,8 +211,10 @@ impl GraphBuilder {
         self,
         analyzer_version: String,
         languages: Vec<Language>,
-        unsupported_files: Vec<String>,
+        mut unsupported_files: Vec<String>,
     ) -> PolyglotOutput {
+        unsupported_files
+            .retain(|path| !self.analyzed_files.contains(path) && !self.nodes.contains_key(path));
         let mut gaps: Vec<AnalysisGap> = self.gaps.into_iter().collect();
         let mut nodes: Vec<GraphNode> = self.nodes.into_values().collect();
         let mut edges: Vec<GraphEdge> = self

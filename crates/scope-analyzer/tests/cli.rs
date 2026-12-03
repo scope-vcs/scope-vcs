@@ -89,7 +89,9 @@ fn binary_graph_keeps_javascript_entry_roots_for_reachability() {
 #[test]
 fn binary_graph_roots_make_rust_crates_reachable_beside_javascript() {
     let root = tempfile::tempdir().expect("snapshot");
-    fs::create_dir_all(root.path().join("src/child")).expect("src");
+    for directory in ["src/child", "scripts"] {
+        fs::create_dir_all(root.path().join(directory)).expect("fixture directory");
+    }
     for (path, contents) in [
         ("package.json", r#"{"main":"index.ts"}"#),
         ("index.ts", "import './util';"),
@@ -98,6 +100,8 @@ fn binary_graph_roots_make_rust_crates_reachable_beside_javascript() {
         ("src/lib.rs", "mod child;\n"),
         ("src/child.rs", "mod grandchild;\n"),
         ("src/child/grandchild.rs", ""),
+        ("src/unused.rs", ""),
+        ("scripts/orphan.rs", "fn main() {}\n"),
     ] {
         fs::write(root.path().join(path), contents).expect("fixture");
     }
@@ -139,11 +143,19 @@ fn binary_graph_roots_make_rust_crates_reachable_beside_javascript() {
         "src/child/grandchild.rs",
     ] {
         let entry = reachability
-            .entries
-            .iter()
-            .find(|entry| entry.path == path)
+            .entry(path)
             .unwrap_or_else(|| panic!("missing reachability for {path}"));
         assert_eq!(entry.status, FileReachabilityStatus::Reachable, "{path}");
+    }
+    for path in ["src/unused.rs", "scripts/orphan.rs"] {
+        let entry = reachability
+            .entry(path)
+            .unwrap_or_else(|| panic!("missing reachability for {path}"));
+        assert_eq!(
+            entry.status,
+            FileReachabilityStatus::UnknownDueToGaps,
+            "{path}"
+        );
     }
 }
 
