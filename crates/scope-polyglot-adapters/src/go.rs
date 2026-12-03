@@ -12,6 +12,9 @@ use crate::{
 use std::collections::BTreeSet;
 
 const GO_MAIN_PACKAGE_ENTRY: &str = "go package main";
+const CGO_PSEUDO_PACKAGE: &str = "C";
+const CGO_COVERAGE_GAP: &str =
+    "cgo import \"C\" may reference native C sources or headers not analyzed by the Go adapter";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GoFileRole {
@@ -147,9 +150,13 @@ pub fn analyze_go(
             link_go_embeds(&mut result, &file.path, content, tracked_paths);
         }
         let importer = index.owning_module(directory);
-        for import in imports.into_iter().filter(|path| *path != "C") {
+        for import in imports {
             if result.edge_budget_exhausted() {
                 break;
+            }
+            if import == CGO_PSEUDO_PACKAGE {
+                result.gap(&file.path, CGO_COVERAGE_GAP);
+                continue;
             }
             let (kind, key) = match resolver.resolve(importer, import) {
                 GoTarget::Package(target) => (AdapterNodeKind::Package, package_key(&target)),

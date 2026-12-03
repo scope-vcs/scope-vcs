@@ -328,3 +328,39 @@ fn go_manifests_and_sources_with_a_byte_order_mark_keep_their_directives() {
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }
+
+#[test]
+fn go_cgo_imports_report_a_coverage_gap_instead_of_an_external_package() {
+    let (files, tracked) = snapshot(&[
+        ("go.mod", "module example.com/app\n"),
+        (
+            "main.go",
+            "package main\n\n/*\n#include \"values.h\"\n*/\nimport \"C\"\n\nimport \"fmt\"\n",
+        ),
+        ("values.h", "int value(void);\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            "main.go",
+            "cgo import \"C\" may reference native C sources or headers not analyzed by the Go adapter"
+        )])
+    );
+    assert!(
+        result
+            .edges
+            .iter()
+            .all(|edge| !(edge.target_kind == AdapterNodeKind::External && edge.target_key == "C")),
+        "{:?}",
+        result.edges
+    );
+    assert!(
+        result
+            .edges
+            .iter()
+            .any(|edge| edge.target_kind == AdapterNodeKind::External && edge.target_key == "fmt")
+    );
+}

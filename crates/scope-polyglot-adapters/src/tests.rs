@@ -541,6 +541,10 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
                 "unresolved Go package import: example.com/app/internal/missing"
             ),
             gap(
+                main,
+                "cgo import \"C\" may reference native C sources or headers not analyzed by the Go adapter"
+            ),
+            gap(
                 "internal/store/lazy.go",
                 "source content is not materialized"
             ),
