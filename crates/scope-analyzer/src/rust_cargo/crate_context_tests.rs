@@ -157,6 +157,81 @@ fn test_only_modules_and_their_imports_are_reachable_only_in_the_all_profile() {
 }
 
 #[test]
+fn test_attributed_functions_are_test_only_without_a_cfg_test_wrapper() {
+    let root = fixture(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"acme\"\n\n[dev-dependencies]\ndev_helper = { path = \"dev_helper\" }\ntokio = { path = \"tokio\" }\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub fn production() {}\n#[test]\nfn sample() {\n    let _ = include_str!(\"fixture.txt\");\n    dev_helper::check();\n}\n#[tokio::test]\nasync fn asynchronous() {\n    let _ = include_str!(\"async_fixture.txt\");\n}\n#[core::prelude::v1::bench]\nfn measured() {\n    let _ = include_str!(\"bench_fixture.txt\");\n}\n",
+        ),
+        ("src/fixture.txt", "fixture\n"),
+        ("src/async_fixture.txt", "fixture\n"),
+        ("src/bench_fixture.txt", "fixture\n"),
+        (
+            "dev_helper/Cargo.toml",
+            "[package]\nname = \"dev_helper\"\n",
+        ),
+        ("dev_helper/src/lib.rs", "pub fn check() {}\n"),
+        ("tokio/Cargo.toml", "[package]\nname = \"tokio\"\n"),
+        ("tokio/src/lib.rs", "pub use core::prelude::v1::test;\n"),
+    ]);
+    let output = analyze_rust(root.path());
+    let fixtures = [
+        "src/fixture.txt",
+        "src/async_fixture.txt",
+        "src/bench_fixture.txt",
+    ];
+
+    for fixture in fixtures {
+        assert_eq!(
+            edge(&output, "src/lib.rs", fixture, EdgeKind::TestInclude),
+            Some(EdgePrecision::Confirmed),
+            "{fixture}"
+        );
+        assert_eq!(
+            edge(&output, "src/lib.rs", fixture, EdgeKind::Include),
+            None,
+            "{fixture}"
+        );
+    }
+    for dependency in ["cargo:dev_helper", "cargo:tokio"] {
+        assert_eq!(
+            edge(
+                &output,
+                "src/lib.rs",
+                dependency,
+                EdgeKind::TestCrateReference
+            ),
+            Some(EdgePrecision::Heuristic),
+            "{dependency}"
+        );
+        assert_eq!(
+            edge(&output, "src/lib.rs", dependency, EdgeKind::CrateReference),
+            None,
+            "{dependency}"
+        );
+    }
+
+    let graph = output.to_dependency_graph(COMMIT);
+    let production = graph.compute_reachability(&graph.roots, ReachabilityProfile::Production);
+    let all = graph.compute_reachability(&graph.roots, ReachabilityProfile::All);
+    let status = |reachability: &RepositoryReachability, path: &str| {
+        reachability
+            .entry(path)
+            .unwrap_or_else(|| panic!("missing reachability for {path}"))
+            .status
+    };
+    assert_eq!(status(&production, "src/lib.rs"), Reachable);
+    for path in fixtures {
+        assert_ne!(status(&production, path), Reachable, "{path}");
+        assert_eq!(status(&all, path), Reachable, "{path}");
+    }
+}
+
+#[test]
 fn included_rust_source_is_analyzed_in_the_including_module() {
     let root = fixture(&[
         (

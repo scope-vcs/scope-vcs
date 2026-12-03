@@ -289,7 +289,11 @@ impl Collector<'_> {
 
 impl Collector<'_> {
     fn cfg_scoped(&mut self, attributes: &[Attribute], walk: impl FnOnce(&mut Self)) {
-        let depth = usize::from(attributes.iter().any(requires_cfg_test));
+        self.test_scoped(attributes.iter().any(requires_cfg_test), walk);
+    }
+
+    fn test_scoped(&mut self, test_only: bool, walk: impl FnOnce(&mut Self)) {
+        let depth = usize::from(test_only);
         self.cfg_test_depth += depth;
         walk(self);
         self.cfg_test_depth -= depth;
@@ -360,7 +364,6 @@ impl<'ast> Visit<'ast> for Collector<'_> {
         visit_item_const(ItemConst) => syn::visit::visit_item_const;
         visit_item_enum(ItemEnum) => syn::visit::visit_item_enum;
         visit_item_extern_crate(ItemExternCrate) => Collector::extern_crate_item;
-        visit_item_fn(ItemFn) => syn::visit::visit_item_fn;
         visit_item_foreign_mod(ItemForeignMod) => syn::visit::visit_item_foreign_mod;
         visit_item_impl(ItemImpl) => syn::visit::visit_item_impl;
         visit_item_macro(ItemMacro) => syn::visit::visit_item_macro;
@@ -373,6 +376,16 @@ impl<'ast> Visit<'ast> for Collector<'_> {
         visit_item_union(ItemUnion) => syn::visit::visit_item_union;
         visit_item_use(ItemUse) => Collector::use_item;
         visit_impl_item_fn(ImplItemFn) => syn::visit::visit_impl_item_fn;
+    }
+
+    fn visit_item_fn(&mut self, node: &'ast ItemFn) {
+        let test_only = node
+            .attrs
+            .iter()
+            .any(|attribute| requires_cfg_test(attribute) || is_test_harness_attribute(attribute));
+        self.test_scoped(test_only, |collector| {
+            syn::visit::visit_item_fn(collector, node);
+        });
     }
 
     fn visit_macro(&mut self, node: &'ast Macro) {
@@ -483,6 +496,14 @@ fn requires_cfg_test(attribute: &Attribute) -> bool {
         && attribute
             .parse_args::<Meta>()
             .is_ok_and(|predicate| cfg_predicate_requires_test(&predicate))
+}
+
+fn is_test_harness_attribute(attribute: &Attribute) -> bool {
+    attribute
+        .path()
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "test" || segment.ident == "bench")
 }
 
 fn cfg_predicate_requires_test(predicate: &Meta) -> bool {
