@@ -2,8 +2,10 @@ use anyhow::Context as _;
 use axum::Router;
 use std::{
     net::{Ipv6Addr, SocketAddr},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
+use tokio::sync::Notify;
 
 pub fn port_from_env(default: u16) -> u16 {
     std::env::var("PORT")
@@ -24,7 +26,30 @@ pub async fn serve(port: u16, router: Router, service: &str) -> anyhow::Result<(
         .with_context(|| format!("serving {service}"))
 }
 
+static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN: Notify = Notify::const_new();
+
+pub fn shutdown_requested() -> bool {
+    SHUTDOWN_REQUESTED.load(Ordering::Acquire)
+}
+
 pub async fn shutdown_signal() {
+    let requested = SHUTDOWN.notified();
+    tokio::pin!(requested);
+    requested.as_mut().enable();
+    if shutdown_requested() {
+        return;
+    }
+    tokio::select! {
+        () = os_shutdown_signal() => {
+            SHUTDOWN_REQUESTED.store(true, Ordering::Release);
+            SHUTDOWN.notify_waiters();
+        }
+        () = requested => {}
+    }
+}
+
+async fn os_shutdown_signal() {
     let ctrl_c = async {
         #[expect(clippy::expect_used)]
         tokio::signal::ctrl_c()

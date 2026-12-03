@@ -1,7 +1,7 @@
 use crate::health::{MediaWorkerLoop, WorkerHealth};
 use scope_media_storage::MediaStorage;
 use scope_postgres::db::MetadataStore;
-use scope_service_runtime::{unix_now, wait_or_shutdown};
+use scope_service_runtime::{shutdown_requested, unix_now, wait_or_shutdown};
 use std::{
     future::Future,
     sync::atomic::{AtomicU64, Ordering},
@@ -33,7 +33,7 @@ impl JobLoop<'_> {
         Fut: Future<Output = anyhow::Result<JobOutcome>>,
     {
         let dependency_check = Cadence::new(DEPENDENCY_CHECK_INTERVAL);
-        loop {
+        while !shutdown_requested() {
             let now = unix_now()?;
             let ready = if dependency_check.due(now) {
                 let ready = dependencies_ready(self.metadata, self.storage, self.health).await;
@@ -65,6 +65,7 @@ impl JobLoop<'_> {
                 return Ok(());
             }
         }
+        Ok(())
     }
 }
 

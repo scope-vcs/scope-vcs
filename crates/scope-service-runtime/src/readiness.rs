@@ -2,7 +2,7 @@ use axum::{Router, extract::State, http::StatusCode, routing::get};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -19,7 +19,7 @@ pub struct ReadinessTracker<const GATES: usize, const LOOPS: usize> {
 struct TrackerState<const GATES: usize, const LOOPS: usize> {
     gates_open: [AtomicBool; GATES],
     valid_until_unix: [AtomicU64; LOOPS],
-    active: [AtomicBool; LOOPS],
+    active: [AtomicUsize; LOOPS],
     stale_after_secs: u64,
 }
 
@@ -32,7 +32,7 @@ impl<const GATES: usize, const LOOPS: usize> ReadinessTracker<GATES, LOOPS> {
             state: Arc::new(TrackerState {
                 gates_open: std::array::from_fn(|_| AtomicBool::new(false)),
                 valid_until_unix: std::array::from_fn(|_| AtomicU64::new(0)),
-                active: std::array::from_fn(|_| AtomicBool::new(false)),
+                active: std::array::from_fn(|_| AtomicUsize::new(0)),
                 stale_after_secs: stale_after.as_secs(),
             }),
         }
@@ -47,7 +47,7 @@ impl<const GATES: usize, const LOOPS: usize> ReadinessTracker<GATES, LOOPS> {
     }
 
     pub fn mark_poll(&self, supervised_loop: usize, now_unix: u64) {
-        self.state.valid_until_unix[supervised_loop].store(
+        self.state.valid_until_unix[supervised_loop].fetch_max(
             now_unix.saturating_add(self.state.stale_after_secs),
             Ordering::Release,
         );
@@ -86,7 +86,7 @@ impl<const GATES: usize, const LOOPS: usize> ReadinessTracker<GATES, LOOPS> {
     }
 
     fn loop_is_alive(&self, supervised_loop: usize, now_unix: u64) -> bool {
-        if self.state.active[supervised_loop].load(Ordering::Acquire) {
+        if self.state.active[supervised_loop].load(Ordering::Acquire) > 0 {
             return true;
         }
         let valid_until = self.state.valid_until_unix[supervised_loop].load(Ordering::Acquire);
@@ -94,18 +94,18 @@ impl<const GATES: usize, const LOOPS: usize> ReadinessTracker<GATES, LOOPS> {
     }
 }
 
-pub struct ActivityGuard<'a>(&'a AtomicBool);
+pub struct ActivityGuard<'a>(&'a AtomicUsize);
 
 impl<'a> ActivityGuard<'a> {
-    fn start(active: &'a AtomicBool) -> Self {
-        active.store(true, Ordering::Release);
+    fn start(active: &'a AtomicUsize) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
         Self(active)
     }
 }
 
 impl Drop for ActivityGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -183,6 +183,30 @@ mod tests {
         assert_eq!(tracker.status_at(251), READY);
         drop(activity);
         assert_eq!(tracker.status_at(251), STALE);
+    }
+
+    #[test]
+    fn overlapping_activity_holds_a_loop_alive_until_every_guard_drops() {
+        let tracker = ReadinessTracker::<1, 1>::new(Duration::from_secs(1));
+        tracker.open_gate(0);
+
+        let first = tracker.activity(0);
+        let second = tracker.activity(0);
+        drop(first);
+        assert_eq!(tracker.status_at(100), READY);
+
+        drop(second);
+        assert_eq!(tracker.status_at(100), STALE);
+    }
+
+    #[test]
+    fn a_late_poll_never_shortens_a_loop_lease() {
+        let tracker = ReadinessTracker::<1, 1>::new(Duration::from_secs(1));
+        tracker.open_gate(0);
+        tracker.mark_poll(0, 200);
+        tracker.mark_poll(0, 100);
+
+        assert_eq!(tracker.status_at(215), READY);
     }
 
     #[tokio::test]

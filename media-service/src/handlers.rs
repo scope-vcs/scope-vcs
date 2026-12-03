@@ -11,14 +11,14 @@ use axum::{
         HeaderMap, HeaderValue, Method, StatusCode,
         header::{
             ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
-            CONTENT_TYPE, ETAG,
+            CONTENT_TYPE, ETAG, IF_NONE_MATCH,
         },
     },
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use scope_api_contract::{RequestAttachmentMediaTarget, RequestAttachmentPartReceiptResponse};
 use scope_domain::requests::attachments::RequestMediaObject;
-use scope_media_storage::{MAX_CHUNK_BYTES, MEDIA_PUT_TIMEOUT, WriteAttempt};
+use scope_media_storage::{MAX_CHUNK_BYTES, MEDIA_PUT_TIMEOUT, MediaStorage, WriteAttempt};
 use scope_postgres::db::{
     AttachmentUploadSession, RequestMediaObjectTarget, ReserveUploadPartResult, StorePartResult,
 };
@@ -250,6 +250,7 @@ async fn serve_media(
     headers: HeaderMap,
     method: Method,
 ) -> Result<Response, ServiceError> {
+    let now_unix = unix_now()?;
     let target = match &derivative_id {
         Some(derivative_id) => RequestAttachmentMediaTarget::Derivative {
             derivative_id: derivative_id.clone(),
@@ -258,7 +259,7 @@ async fn serve_media(
     };
     let claims = state
         .verifier
-        .verify_media(&grant, &attachment_id, &target, unix_now()?)?;
+        .verify_media(&grant, &attachment_id, &target, now_unix)?;
     let db_target = match derivative_id.as_deref() {
         Some(id) => RequestMediaObjectTarget::Derivative(id),
         None => RequestMediaObjectTarget::Original,
@@ -278,11 +279,41 @@ async fn serve_media(
         .ok_or_else(media_not_found)?;
     let object = object.ok_or_else(media_not_found)?;
     let original_filename = derivative_id.is_none().then_some(attachment.filename);
-    let range = requested_range(&headers, object.plaintext_bytes)?;
+    respond_with_object(
+        &state.storage,
+        &state.read_slots,
+        &object,
+        &headers,
+        method,
+        cache_headers(&object)?,
+        original_filename.as_deref(),
+    )
+    .await
+}
+
+async fn respond_with_object(
+    storage: &MediaStorage,
+    read_slots: &Arc<Semaphore>,
+    object: &RequestMediaObject,
+    request_headers: &HeaderMap,
+    method: Method,
+    cache_headers: HeaderMap,
+    download_filename: Option<&str>,
+) -> Result<Response, ServiceError> {
+    if matches!(method, Method::GET | Method::HEAD)
+        && matches_if_none_match(request_headers, &cache_headers[ETAG])
+    {
+        return Ok((StatusCode::NOT_MODIFIED, cache_headers).into_response());
+    }
+    let range = requested_range(
+        request_headers,
+        object.plaintext_bytes,
+        &cache_headers[ETAG],
+    )?;
     let permit = if method == Method::GET && object.plaintext_bytes > 0 {
         Some(
             admit(
-                &state.read_slots,
+                read_slots,
                 READ_ADMISSION_WAIT,
                 "media read capacity is busy; retry",
             )
@@ -292,21 +323,61 @@ async fn serve_media(
         None
     };
     media_response(
-        &state.storage,
-        &object,
+        storage,
+        object,
         range,
         method,
         permit,
-        original_filename.as_deref(),
+        cache_headers,
+        download_filename,
     )
 }
 
+fn cache_headers(object: &RequestMediaObject) -> Result<HeaderMap, ServiceError> {
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    headers.insert(
+        ETAG,
+        HeaderValue::try_from(format!("\"{}\"", object.sha256))
+            .map_err(|_| ServiceError::internal("invalid media etag"))?,
+    );
+    Ok(headers)
+}
+
+fn matches_if_none_match(request_headers: &HeaderMap, etag: &HeaderValue) -> bool {
+    let tags = request_headers
+        .get_all(IF_NONE_MATCH)
+        .iter()
+        .flat_map(|value| list_elements(value.as_bytes()))
+        .collect::<Vec<_>>();
+    if tags == [b"*".as_slice()] {
+        return true;
+    }
+    !tags.contains(&b"*".as_slice())
+        && tags
+            .iter()
+            .any(|tag| tag.strip_prefix(b"W/").unwrap_or(tag) == etag.as_bytes())
+}
+
+fn list_elements(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut quoted = false;
+    value
+        .split(move |&byte| {
+            quoted ^= byte == b'"';
+            byte == b',' && !quoted
+        })
+        .map(<[u8]>::trim_ascii)
+        .filter(|element| !element.is_empty())
+}
+
 fn media_response(
-    storage: &scope_media_storage::MediaStorage,
+    storage: &MediaStorage,
     object: &RequestMediaObject,
     requested: RequestedRange,
     method: Method,
     permit: Option<OwnedSemaphorePermit>,
+    cache_headers: HeaderMap,
     download_filename: Option<&str>,
 ) -> Result<Response, ServiceError> {
     let (status, range, content_range) = match requested {
@@ -344,8 +415,7 @@ fn media_response(
     let mut response = Response::new(body);
     *response.status_mut() = status;
     let response_headers = response.headers_mut();
-    response_headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    response_headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    response_headers.extend(cache_headers);
     response_headers.insert(
         CONTENT_LENGTH,
         HeaderValue::from_str(&length.to_string())
@@ -355,11 +425,6 @@ fn media_response(
         CONTENT_TYPE,
         HeaderValue::from_str(&object.media_type)
             .map_err(|_| ServiceError::internal("invalid media content type"))?,
-    );
-    response_headers.insert(
-        ETAG,
-        HeaderValue::from_str(&format!("\"{}\"", object.sha256))
-            .map_err(|_| ServiceError::internal("invalid media etag"))?,
     );
     if let Some(content_range) = content_range {
         response_headers.insert(
@@ -422,155 +487,4 @@ fn content_disposition(filename: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::to_bytes;
-    use bytes::Bytes;
-    use scope_media_storage::WriteAttempt;
-    use scope_storage::MemoryBackend;
-    use sha2::{Digest, Sha256};
-    use tokio_stream::wrappers::ReceiverStream;
-
-    async fn fixture() -> (scope_media_storage::MediaStorage, RequestMediaObject) {
-        let storage = scope_media_storage::MediaStorage::encrypted(
-            Arc::new(MemoryBackend::default()),
-            [21; 32],
-            1,
-        )
-        .unwrap();
-        let attempt = WriteAttempt::new("att_test", "original", "upload_test").unwrap();
-        let plaintext = b"0123456789".to_vec();
-        let part = storage.plan_part(&attempt, 1, &plaintext).unwrap();
-        storage.write_part(&part, plaintext.clone()).await.unwrap();
-        let object = scope_media_storage::seal_parts(
-            "video/mp4",
-            plaintext.len() as u64,
-            &hex::encode(Sha256::digest(&plaintext)),
-            vec![part],
-        )
-        .unwrap();
-        (storage, object)
-    }
-
-    #[tokio::test]
-    async fn full_and_partial_get_emit_exact_headers_and_bytes() {
-        let (storage, object) = fixture().await;
-        let slots = Arc::new(Semaphore::new(1));
-        let permit = slots.clone().acquire_owned().await.unwrap();
-        let response = media_response(
-            &storage,
-            &object,
-            RequestedRange::Full,
-            Method::GET,
-            Some(permit),
-            Some("recording.mov"),
-        )
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers()[ACCEPT_RANGES], "bytes");
-        assert_eq!(response.headers()[CONTENT_LENGTH], "10");
-        assert_eq!(response.headers()[CONTENT_TYPE], "video/mp4");
-        assert_eq!(response.headers()[CACHE_CONTROL], "private, no-store");
-        assert!(
-            response.headers()[CONTENT_DISPOSITION]
-                .to_str()
-                .unwrap()
-                .starts_with("attachment; filename=\"recording.mov\"")
-        );
-        assert!(slots.try_acquire().is_err());
-        let body = to_bytes(response.into_body(), 10).await.unwrap();
-        assert_eq!(body, "0123456789");
-        assert!(slots.try_acquire().is_ok());
-
-        let permit = slots.clone().acquire_owned().await.unwrap();
-        let response = media_response(
-            &storage,
-            &object,
-            RequestedRange::Partial(3..=6),
-            Method::GET,
-            Some(permit),
-            None,
-        )
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
-        assert_eq!(response.headers()[CONTENT_RANGE], "bytes 3-6/10");
-        assert_eq!(response.headers()[CONTENT_LENGTH], "4");
-        assert_eq!(to_bytes(response.into_body(), 4).await.unwrap(), "3456");
-    }
-
-    #[tokio::test]
-    async fn range_head_has_get_headers_and_no_body() {
-        let (storage, object) = fixture().await;
-        let response = media_response(
-            &storage,
-            &object,
-            RequestedRange::Partial(3..=6),
-            Method::HEAD,
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
-        assert_eq!(response.headers()[CONTENT_RANGE], "bytes 3-6/10");
-        assert_eq!(response.headers()[CONTENT_LENGTH], "4");
-        assert!(to_bytes(response.into_body(), 1).await.unwrap().is_empty());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn admission_waits_for_a_slot_before_reporting_busy() {
-        let slots = Arc::new(Semaphore::new(1));
-        let held = slots.clone().acquire_owned().await.unwrap();
-        let release = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            drop(held);
-        });
-        drop(admit(&slots, READ_ADMISSION_WAIT, "busy").await.unwrap());
-        release.await.unwrap();
-
-        let _held = slots.clone().acquire_owned().await.unwrap();
-        let busy = admit(&slots, READ_ADMISSION_WAIT, "busy")
-            .await
-            .unwrap_err();
-        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
-    }
-
-    fn streamed_body(frames: Vec<(u64, &'static [u8])>) -> axum::extract::Request {
-        let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
-        tokio::spawn(async move {
-            for (delay_secs, frame) in frames {
-                tokio::time::sleep(Duration::from_secs(delay_secs)).await;
-                if sender.send(Ok(Bytes::from_static(frame))).await.is_err() {
-                    return;
-                }
-            }
-        });
-        axum::extract::Request::new(Body::from_stream(ReceiverStream::new(receiver)))
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn upload_bodies_fail_on_stalls_not_on_slow_steady_progress() {
-        let slow = buffer_upload_body(streamed_body(vec![(15, b"part"); 6]))
-            .await
-            .unwrap();
-        assert_eq!(slow, b"part".repeat(6));
-
-        let stalled = buffer_upload_body(streamed_body(vec![(0, b"part"), (3600, b"late")]))
-            .await
-            .unwrap_err();
-        assert_eq!(stalled.status(), StatusCode::REQUEST_TIMEOUT);
-
-        let endless = buffer_upload_body(streamed_body(vec![(15, b"x"); 100]))
-            .await
-            .unwrap_err();
-        assert_eq!(endless.status(), StatusCode::REQUEST_TIMEOUT);
-
-        let too_large = buffer_upload_body(axum::extract::Request::new(Body::from(vec![
-            0_u8;
-            MAX_CHUNK_BYTES
-                + 1
-        ])))
-        .await
-        .unwrap_err();
-        assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    }
-}
+mod tests;
