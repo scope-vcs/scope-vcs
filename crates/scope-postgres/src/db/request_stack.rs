@@ -374,6 +374,7 @@ pub(super) async fn lock_graphs(
         }
         let locked = landing_graph_ids(&attempt, repo_id, request_ids).await?;
         if locked == ids {
+            super::github::pull_requests::lock_carriers_for_batch(&attempt, repo_id, &ids).await?;
             attempt.commit().await?;
             return Ok(());
         }

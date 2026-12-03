@@ -34,7 +34,8 @@ pub struct GitHubMergeCheckedAgainstMain {
 
 mod intents;
 pub(in crate::db) use intents::{
-    lock_carrier_and_child_carriers, queue_carrier_for_pushed_head, queue_carriers_for_repository,
+    lock_carrier_and_child_carriers, lock_carriers_for_batch, queue_carrier_for_pushed_head,
+    queue_carriers_for_repository,
 };
 
 const SELECT_PULL_REQUEST: &str = "request_id, repo_id, installation_id, github_repository_id, \

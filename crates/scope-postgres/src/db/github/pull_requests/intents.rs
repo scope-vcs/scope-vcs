@@ -220,6 +220,21 @@ impl LockedCarriers {
     }
 }
 
+pub(in crate::db) async fn lock_carriers_for_batch(
+    tx: &DatabaseTransaction,
+    repo_id: &str,
+    request_ids: &BTreeSet<String>,
+) -> Result<(), PostgresError> {
+    if request_ids.is_empty() {
+        return Ok(());
+    }
+    for request_id in request_ids {
+        acquire_github_push_lock(tx, repo_id, &GitHubBranch::Request(request_id.clone())).await?;
+    }
+    lock_carriers(tx, repo_id, request_ids.iter().cloned()).await?;
+    Ok(())
+}
+
 pub(in crate::db) async fn lock_carrier_and_child_carriers(
     tx: &DatabaseTransaction,
     repo_id: &str,
