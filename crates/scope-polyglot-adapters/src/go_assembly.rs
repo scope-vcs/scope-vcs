@@ -100,10 +100,8 @@ fn link_assembly_includes(
             if result.edge_budget_exhausted() {
                 return;
             }
-            let target = [parent_directory(&source), package_directory]
-                .into_iter()
-                .filter_map(|directory| join(directory, header))
-                .find(|target| tracked_paths.contains(target));
+            let target =
+                join(package_directory, header).filter(|target| tracked_paths.contains(target));
             let Some(target) = target else {
                 if file_name(header) != header || !TOOLCHAIN_ASSEMBLY_HEADERS.contains(&header) {
                     result.gap(

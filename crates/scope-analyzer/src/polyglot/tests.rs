@@ -286,7 +286,7 @@ fn go_assembly_headers_in_a_production_snapshot_are_followed_transitively() {
             "value_amd64.s",
             b"#include \"textflag.h\"\n#include \"constants/outer.h\"\n\nTEXT \xc2\xb7value(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
         ),
-        ("constants/outer.h", b"#include \"inner.h\"\n"),
+        ("constants/outer.h", b"#include \"constants/inner.h\"\n"),
         ("constants/inner.h", b"#define VALUE 42\n"),
     ]);
 
@@ -300,6 +300,33 @@ fn go_assembly_headers_in_a_production_snapshot_are_followed_transitively() {
         "constants/outer.h",
         "constants/inner.h"
     ));
+    assert!(output.gaps.is_empty(), "{:?}", output.gaps);
+}
+
+#[test]
+fn go_assembly_transitive_includes_resolve_from_the_assembly_directory() {
+    let output = analyze_go_snapshot(&[
+        ("go.mod", b"module example.com/app\n"),
+        (
+            "main.go",
+            b"package main\n\nfunc value() int\n\nfunc main() { println(value()) }\n",
+        ),
+        (
+            "value_amd64.s",
+            b"#include \"textflag.h\"\n#include \"constants/outer.h\"\n\nTEXT \xc2\xb7value(SB),NOSPLIT,$0-8\n\tMOVQ $VALUE, ret+0(FP)\n\tRET\n",
+        ),
+        ("constants/outer.h", b"#include \"values.h\"\n"),
+        ("values.h", b"#define VALUE 42\n"),
+        ("constants/values.h", b"#define VALUE 7\n"),
+    ]);
+
+    assert!(confirmed_include(&output, "constants/outer.h", "values.h"));
+    assert!(
+        !output
+            .edges
+            .iter()
+            .any(|edge| { edge.kind == EdgeKind::Include && edge.target == "constants/values.h" })
+    );
     assert!(output.gaps.is_empty(), "{:?}", output.gaps);
 }
 
