@@ -461,7 +461,9 @@ fn set_tree_writable(path: &Path) -> std::io::Result<()> {
 }
 
 mod commit;
-pub(super) use commit::materialize_commit;
+mod view_merge;
+pub(super) use commit::materialize_tree;
+pub(super) use view_merge::{combined_object_repo, merge_view_request_tree};
 
 #[cfg(test)]
 mod restore_tests;

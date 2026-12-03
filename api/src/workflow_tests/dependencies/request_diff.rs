@@ -210,3 +210,85 @@ async fn request_dependency_diff_reuses_the_cached_main_graph_for_its_base() {
     );
     assert_eq!(edge_pairs(&diff["removed_edges"]), []);
 }
+
+async fn start_public_view_request(state: &AppState) -> String {
+    let started = expect_json(
+        api_request(
+            router(state.clone()),
+            "POST",
+            &format!("/v1/repos/{TEST_REPO_ID}/requests"),
+            Some(&bearer_header()),
+            Some(&serde_json::json!({ "name": REQUEST_NAME, "view": "public" }).to_string()),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(started["request"]["view"], "public", "{started}");
+    started["request"]["id"].as_str().unwrap().to_string()
+}
+
+async fn push_public_view_import_of_hidden_file(state: &AppState, label: &str) -> String {
+    let (origin, _server) = spawn_test_server(state).await;
+    let public = TempGitRepo(unique_test_path(label));
+    run_git(
+        None,
+        &[
+            "clone",
+            &format!("{origin}/git/public/{TEST_REPO_ID}"),
+            public.to_str().unwrap(),
+        ],
+        "clone the public view",
+    )
+    .unwrap();
+    assert!(!public.join("internal/c.ts").exists());
+    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
+    configure_bearer_header(&public, &remote, &bearer_header());
+    commit_file(
+        &public,
+        "src/a.ts",
+        "import { secret } from '../internal/c';\nexport const shown = secret;\n",
+    );
+    run_git(
+        Some(&public),
+        &["push", &remote, &format!("HEAD:refs/heads/{REQUEST_NAME}")],
+        "push the public view request revision",
+    )
+    .unwrap();
+    git_head_oid(&public)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn public_view_request_diff_sees_hidden_files_from_full_main() {
+    let (state, source) = request_fixture("dependency-request-diff-public-view").await;
+    let main_oid = git_head_oid(&source);
+    let request_id = start_public_view_request(&state).await;
+    let head_oid =
+        push_public_view_import_of_hidden_file(&state, "dependency-request-diff-public-clone")
+            .await;
+
+    let ready = expect_json(
+        read_request_diff(&state, &request_id, Some(&bearer_header())).await,
+        StatusCode::OK,
+    )
+    .await;
+
+    assert_eq!(ready["status"], "Ready", "{ready}");
+    let diff = &ready["diff"];
+    assert_eq!(diff["base_commit_oid"], main_oid);
+    assert_eq!(diff["head_commit_oid"], head_oid);
+    assert_eq!(
+        edge_pairs(&diff["added_edges"]),
+        [("src/a.ts".into(), "internal/c.ts".into())]
+    );
+    assert_eq!(
+        edge_pairs(&diff["removed_edges"]),
+        [("src/a.ts".into(), "src/b.ts".into())]
+    );
+    assert_eq!(
+        finding_pairs(&diff["new_crossings"]),
+        [("src/a.ts".into(), "internal/c.ts".into())]
+    );
+    assert_eq!(diff["new_crossings"][0]["severity"], "Anyone");
+    assert_eq!(finding_pairs(&diff["resolved_crossings"]), []);
+}

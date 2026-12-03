@@ -1,5 +1,9 @@
 use super::*;
 use crate::{SnapshotManifest, SnapshotManifestEntry, write_snapshot_manifest};
+use scope_domain::{
+    dependency_analysis::StoredDependencyAnalysis,
+    dependency_graph::{DependencyGraph, FileReachabilityStatus, ReachabilityProfile},
+};
 use std::{collections::HashSet, path::PathBuf, process::Command};
 
 fn write(root: &Path, path: &str, contents: &str) {
@@ -13,6 +17,10 @@ fn found(roots: &[DependencyRoot]) -> Vec<(&str, DependencyRootKind, &str)> {
         .iter()
         .map(|root| (root.path.as_str(), root.kind, root.source.as_str()))
         .collect()
+}
+
+fn gap_paths(discovery: &RootDiscovery) -> Vec<&str> {
+    discovery.gaps.iter().map(|gap| gap.path.as_str()).collect()
 }
 
 fn config(roots: &str) -> RepoConfig {
@@ -70,7 +78,7 @@ fn package_fields_scripts_workflows_conventions_and_config_become_roots() {
         write(root, path, "export {};\n");
     }
 
-    let roots = discover_js_ts_roots(root, None, Some(&config(r#"["/tools/**"]"#)));
+    let roots = discover_js_ts_roots(root, None, Some(&config(r#"["/tools/**"]"#))).roots;
 
     use DependencyRootKind::{Configured, FrameworkRoute, PackageEntry, Script, Test, Workflow};
     let workflow = ".github/workflows/ci.yml";
@@ -101,7 +109,7 @@ fn package_fields_scripts_workflows_conventions_and_config_become_roots() {
         ]
     );
     assert_eq!(
-        discover_js_ts_roots(root, None, None).len(),
+        discover_js_ts_roots(root, None, None).roots.len(),
         roots.len() - 2
     );
 }
@@ -119,7 +127,7 @@ fn scripts_naming_module_and_jsx_extensions_become_roots() {
         write(root, path, "export {};\n");
     }
 
-    let roots = discover_js_ts_roots(root, None, None);
+    let roots = discover_js_ts_roots(root, None, None).roots;
 
     use DependencyRootKind::Script;
     assert_eq!(
@@ -156,7 +164,9 @@ fn unmaterialized_manifests_are_never_read_and_symlinked_snapshots_yield_no_root
         },
     )
     .unwrap();
-    assert!(discover_js_ts_roots(root, Some(&manifest), None).is_empty());
+    let unread = discover_js_ts_roots(root, Some(&manifest), None);
+    assert!(unread.roots.is_empty());
+    assert_eq!(gap_paths(&unread), ["package.json"]);
 
     write_snapshot_manifest(
         &manifest,
@@ -166,7 +176,7 @@ fn unmaterialized_manifests_are_never_read_and_symlinked_snapshots_yield_no_root
     )
     .unwrap();
     assert_eq!(
-        found(&discover_js_ts_roots(root, Some(&manifest), None)),
+        found(&discover_js_ts_roots(root, Some(&manifest), None).roots),
         [(
             "src/index.ts",
             DependencyRootKind::PackageEntry,
@@ -177,7 +187,9 @@ fn unmaterialized_manifests_are_never_read_and_symlinked_snapshots_yield_no_root
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(root.join("src/index.ts"), root.join("src/link.ts")).unwrap();
-        assert!(discover_js_ts_roots(root, None, None).is_empty());
+        let rejected = discover_js_ts_roots(root, None, None);
+        assert!(rejected.roots.is_empty());
+        assert_eq!(gap_paths(&rejected), ["."]);
     }
 }
 
@@ -216,7 +228,7 @@ fn dogfood_discovers_this_repositorys_web_routes_scripts_and_tests() {
     let manifest = manifest_directory.path().join("manifest.json");
     write_snapshot_manifest(&manifest, &SnapshotManifest { files }).unwrap();
 
-    let roots = discover_js_ts_roots(&web, Some(&manifest), None);
+    let roots = discover_js_ts_roots(&web, Some(&manifest), None).roots;
 
     let tracked = tracked.iter().map(String::as_str).collect::<HashSet<_>>();
     assert!(
@@ -285,4 +297,34 @@ fn snapshot_analysis_reports_content_discovered_roots_without_repo_config() {
             ),
         ]
     );
+}
+
+#[test]
+fn invalid_package_manifest_becomes_a_gap_that_blocks_no_known_references() {
+    let snapshot = tempfile::tempdir().unwrap();
+    let root = snapshot.path();
+    write(root, "package.json", r#"{"main": "./src/index.ts","#);
+    write(root, "src/index.ts", "export {};\n");
+    write(root, "src/unused.ts", "export {};\n");
+    write(root, "src/routes/home.ts", "export {};\n");
+
+    let discovery = discover_js_ts_roots(root, None, None);
+
+    assert_eq!(gap_paths(&discovery), ["package.json"]);
+    assert!(discovery.gaps[0].reason.contains("not valid JSON"));
+    let output = crate::analyze_snapshot(root);
+    assert!(
+        output
+            .gaps
+            .iter()
+            .any(|gap| gap.path == "package.json" && gap.reason == discovery.gaps[0].reason)
+    );
+    let analysis = StoredDependencyAnalysis::from_output("commit", output).unwrap();
+    let graph = DependencyGraph::from_analysis(&analysis);
+    let reachability = graph.compute_reachability(&discovery.roots, ReachabilityProfile::All);
+    assert_eq!(
+        reachability.entry("src/unused.ts").unwrap().status,
+        FileReachabilityStatus::UnknownDueToGaps
+    );
+    assert_eq!(reachability.no_known_references_count, 0);
 }

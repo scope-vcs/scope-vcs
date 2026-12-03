@@ -1,5 +1,9 @@
-use crate::snapshot::{self, Inventory};
+use crate::{
+    findings::repository_gap,
+    snapshot::{self, Inventory},
+};
 use scope_domain::{
+    dependency_analysis::DependencyGap,
     dependency_graph::{
         DependencyRoot, DependencyRootKind, configured_roots, convention_roots,
         is_workflow_root_file, sorted_roots,
@@ -19,56 +23,85 @@ const TOKEN_SEPARATORS: &[char] = &[
 ];
 const WORKING_DIRECTORY_KEY: &str = "working-directory:";
 
+#[derive(Debug, Default)]
+pub struct RootDiscovery {
+    pub roots: Vec<DependencyRoot>,
+    pub gaps: Vec<DependencyGap>,
+}
+
 pub fn discover_js_ts_roots(
     snapshot_root: &Path,
     manifest: Option<&Path>,
     config: Option<&RepoConfig>,
-) -> Vec<DependencyRoot> {
-    let Ok(inventory) = snapshot::inventory(snapshot_root, manifest) else {
-        return Vec::new();
-    };
-    inventory_roots(&inventory, config)
+) -> RootDiscovery {
+    match snapshot::inventory(snapshot_root, manifest) {
+        Ok(inventory) => inventory_roots(&inventory, config),
+        Err(error) => RootDiscovery {
+            roots: Vec::new(),
+            gaps: vec![repository_gap(format!(
+                "entry roots could not be discovered: {}",
+                error.0
+            ))],
+        },
+    }
 }
 
-pub(crate) fn inventory_roots(
-    inventory: &Inventory,
-    config: Option<&RepoConfig>,
-) -> Vec<DependencyRoot> {
+pub(crate) fn inventory_roots(inventory: &Inventory, config: Option<&RepoConfig>) -> RootDiscovery {
     let mut paths = inventory.all_files.iter().cloned().collect::<Vec<_>>();
     paths.sort();
     let mut roots = convention_roots(&paths);
     if let Some(config) = config {
         roots.extend(configured_roots(&paths, config));
     }
+    let mut gaps = Vec::new();
     for path in &paths {
-        if is_package_manifest(path) {
-            roots.extend(package_roots(inventory, path));
+        let discovered = if is_package_manifest(path) {
+            package_roots(inventory, path)
         } else if is_workflow_root_file(path) {
-            roots.extend(workflow_roots(inventory, path));
+            workflow_roots(inventory, path)
+        } else {
+            continue;
+        };
+        match discovered {
+            Ok(discovered) => roots.extend(discovered),
+            Err(reason) => gaps.push(DependencyGap {
+                path: path.clone(),
+                reason,
+            }),
         }
     }
-    sorted_roots(roots)
+    RootDiscovery {
+        roots: sorted_roots(roots),
+        gaps,
+    }
 }
 
 fn is_package_manifest(path: &str) -> bool {
     path == PACKAGE_MANIFEST || path.ends_with("/package.json")
 }
 
-fn read_text(inventory: &Inventory, path: &str) -> Option<String> {
-    let absolute = inventory.materialized_path(path).ok()?;
-    let metadata = fs::symlink_metadata(&absolute).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_ROOT_SOURCE_BYTES {
-        return None;
+fn read_text(inventory: &Inventory, path: &str) -> Result<String, String> {
+    let absolute = inventory.materialized_path(path).map_err(|error| error.0)?;
+    let metadata = fs::symlink_metadata(&absolute)
+        .map_err(|error| format!("entry root source could not be inspected: {error}"))?;
+    if !metadata.is_file() {
+        return Err("entry root source is not a regular file".into());
     }
-    fs::read_to_string(absolute).ok()
+    if metadata.len() > MAX_ROOT_SOURCE_BYTES {
+        return Err(format!(
+            "entry root source exceeds {MAX_ROOT_SOURCE_BYTES} bytes"
+        ));
+    }
+    fs::read_to_string(absolute)
+        .map_err(|error| format!("entry root source could not be read: {error}"))
 }
 
-fn package_roots(inventory: &Inventory, manifest_path: &str) -> Vec<DependencyRoot> {
-    let Some(manifest) = read_text(inventory, manifest_path)
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-    else {
-        return Vec::new();
-    };
+fn package_roots(
+    inventory: &Inventory,
+    manifest_path: &str,
+) -> Result<Vec<DependencyRoot>, String> {
+    let manifest = serde_json::from_str::<Value>(&read_text(inventory, manifest_path)?)
+        .map_err(|error| format!("package manifest is not valid JSON: {error}"))?;
     let directory = manifest_path
         .strip_suffix(PACKAGE_MANIFEST)
         .unwrap_or_default();
@@ -122,13 +155,14 @@ fn package_roots(inventory: &Inventory, manifest_path: &str) -> Vec<DependencyRo
             }
         }
     }
-    roots
+    Ok(roots)
 }
 
-fn workflow_roots(inventory: &Inventory, workflow_path: &str) -> Vec<DependencyRoot> {
-    let Some(text) = read_text(inventory, workflow_path) else {
-        return Vec::new();
-    };
+fn workflow_roots(
+    inventory: &Inventory,
+    workflow_path: &str,
+) -> Result<Vec<DependencyRoot>, String> {
+    let text = read_text(inventory, workflow_path)?;
     let mut directories = vec![String::new()];
     for line in text.lines() {
         if let Some((_, value)) = line.split_once(WORKING_DIRECTORY_KEY) {
@@ -153,7 +187,7 @@ fn workflow_roots(inventory: &Inventory, workflow_path: &str) -> Vec<DependencyR
             }
         }
     }
-    roots
+    Ok(roots)
 }
 
 fn collect_strings<'a>(value: &'a Value, strings: &mut Vec<&'a str>) {

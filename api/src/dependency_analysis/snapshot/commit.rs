@@ -20,17 +20,17 @@ struct CommitTreeFile {
     size_bytes: u64,
 }
 
-pub(in crate::dependency_analysis) fn materialize_commit(
+pub(in crate::dependency_analysis) fn materialize_tree(
     scratch: &Path,
     repo: &Path,
-    commit_oid: &str,
+    tree_ish: &str,
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
     check_cancellation(cancellation)?;
-    let files = if commit_oid == EMPTY_GIT_OID {
+    let files = if tree_ish == EMPTY_GIT_OID {
         Vec::new()
     } else {
-        commit_tree_files(repo, commit_oid, cancellation)?
+        tree_files(repo, tree_ish, cancellation)?
     };
     validate_entries(files.iter().map(|file| SnapshotEntryFacts {
         path: &file.path,
@@ -72,17 +72,17 @@ pub(in crate::dependency_analysis) fn materialize_commit(
     Ok(snapshot)
 }
 
-fn commit_tree_files(
+fn tree_files(
     repo: &Path,
-    commit_oid: &str,
+    tree_ish: &str,
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<Vec<CommitTreeFile>> {
-    if commit_oid.len() != 40 || !commit_oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        anyhow::bail!("dependency snapshot commit has an invalid Git OID");
+    if tree_ish.len() != 40 || !tree_ish.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        anyhow::bail!("dependency snapshot tree has an invalid Git OID");
     }
     let output = git(
         Some(repo),
-        &["ls-tree", "-r", "-l", "-z", "--full-tree", commit_oid],
+        &["ls-tree", "-r", "-l", "-z", "--full-tree", tree_ish],
         None,
         (MAX_FILES + 1) * MAX_TREE_ENTRY_BYTES,
         GIT_TIMEOUT,
@@ -173,7 +173,7 @@ mod tests {
         let commit = run_git(worktree.path(), &["rev-parse", "HEAD"]);
         let scratch = tempfile::tempdir().unwrap();
 
-        let snapshot = materialize_commit(
+        let snapshot = materialize_tree(
             scratch.path(),
             &worktree.path().join(".git"),
             &commit,
@@ -188,7 +188,7 @@ mod tests {
                 .join(".github/workflows/nested/skip.yml")
                 .exists()
         );
-        let roots = discover_js_ts_roots(&snapshot.source, Some(&snapshot.manifest), None);
+        let roots = discover_js_ts_roots(&snapshot.source, Some(&snapshot.manifest), None).roots;
         assert!(roots.iter().any(|root| root.path == "tools/check.mjs"
             && root.kind == DependencyRootKind::Workflow
             && root.source == ".github/workflows/ci.yml"));
