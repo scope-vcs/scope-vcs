@@ -1,3 +1,5 @@
+use crate::text::without_bom;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Token<'a> {
     Name(&'a str),
@@ -7,6 +9,8 @@ pub(crate) enum Token<'a> {
     Colon,
     Semicolon,
     Star,
+    Equals,
+    PlusEquals,
     Open(u8),
     Close,
     Newline,
@@ -24,6 +28,8 @@ impl<'a> Token<'a> {
             | Self::Colon
             | Self::Semicolon
             | Self::Star
+            | Self::Equals
+            | Self::PlusEquals
             | Self::Open(_)
             | Self::Close
             | Self::Newline
@@ -36,6 +42,7 @@ impl<'a> Token<'a> {
 const STRING_PREFIXES: &[&str] = &["b", "br", "f", "fr", "r", "rb", "rf", "rt", "t", "tr", "u"];
 
 pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
+    let source = without_bom(source);
     let bytes = source.as_bytes();
     let mut tokens = Vec::new();
     let mut depth = 0_usize;
@@ -100,12 +107,31 @@ pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
                 }
             }
             _ => {
-                tokens.push(punctuation(byte));
-                index += 1;
+                let (token, length) = operator(&bytes[index..]);
+                tokens.push(token);
+                index += length;
             }
         }
     }
     tokens
+}
+
+fn operator(bytes: &[u8]) -> (Token<'static>, usize) {
+    match bytes {
+        [b'+', b'=', ..] => (Token::PlusEquals, 2),
+        [b'=', b'=', ..] => (Token::Other, 2),
+        [b'=', ..] => (Token::Equals, 1),
+        [first @ (b'*' | b'/' | b'<' | b'>'), second, b'=', ..] if first == second => {
+            (Token::Other, 3)
+        }
+        [
+            b':' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'@' | b'<' | b'>' | b'!',
+            b'=',
+            ..,
+        ] => (Token::Other, 2),
+        [byte, ..] => (punctuation(*byte), 1),
+        [] => (Token::Other, 1),
+    }
 }
 
 fn punctuation(byte: u8) -> Token<'static> {

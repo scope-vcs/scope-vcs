@@ -124,6 +124,119 @@ fn python_dynamic_imports_through_bound_loaders_with_unknown_modules_are_gaps() 
     }
 }
 
+#[test]
+fn python_loader_calls_follow_the_binding_in_effect_at_the_call() {
+    let cases = [
+        (
+            "from importlib import import_module as load; load = print; load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\ndef f(load):\n    load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nclass load:\n    pass\nload('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\ndel load\nload('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nimport json as load\nload('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\nfor load in loaders:\n    load('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\ndef f():\n    if cond:\n        load = print\n    load('plugin')\n",
+            vec![],
+        ),
+        (
+            "def __import__(name):\n    return name\n__import__('plugin')\n",
+            vec![],
+        ),
+        (
+            "from importlib import import_module as load\ndef f(load):\n    pass\nload('plugin')\n",
+            vec![PLUGIN],
+        ),
+        (
+            "load = print\nfrom importlib import import_module as load\nload('plugin')\n",
+            vec![PLUGIN],
+        ),
+        (
+            "import importlib\nload = importlib.import_module\nload('plugin')\n",
+            vec![PLUGIN],
+        ),
+        (
+            "def run():\n    load('plugin')\nfrom importlib import import_module as load\n",
+            vec![PLUGIN],
+        ),
+        (
+            "if cond:\n    from importlib import import_module as load\nelse:\n    from importlib import import_module as load\nload('plugin')\n",
+            vec![PLUGIN],
+        ),
+    ];
+    for (entry, expected) in cases {
+        let result = analyze(entry);
+
+        assert_eq!(
+            loaded_files(&result),
+            expected.into_iter().map(ToOwned::to_owned).collect(),
+            "{entry}"
+        );
+        assert!(
+            result.gaps.iter().all(|gap| gap.path != ENTRY),
+            "{entry}: {:?}",
+            result.gaps
+        );
+    }
+}
+
+#[test]
+fn python_loader_calls_through_possibly_rebound_bindings_are_gaps() {
+    let cases = [
+        (
+            "from importlib import import_module as load\nif cond:\n    load = print\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module as load\nif cond: del load\nload('plugin')\n",
+            "load",
+        ),
+        (
+            "import importlib as il\ntry:\n    il = None\nexcept Exception:\n    pass\nil.import_module('plugin')\n",
+            "il.import_module",
+        ),
+        (
+            "from importlib import import_module as load\ndef run():\n    load('plugin')\nload = print\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module as load\ndef reset():\n    global load\n    load = print\nload('plugin')\n",
+            "load",
+        ),
+    ];
+    for (entry, callee) in cases {
+        let result = analyze(entry);
+
+        assert_eq!(
+            result.gaps,
+            BTreeSet::from([gap(
+                ENTRY,
+                &format!(
+                    "dynamic import through a loader binding that may have been rebound: {callee}"
+                ),
+            )]),
+            "{entry}"
+        );
+        assert!(loaded_files(&result).is_empty(), "{entry}");
+    }
+}
+
 fn analyze_fromlist(initializer: &str, entry: &str) -> AdapterResult {
     let (files, tracked) = snapshot(&[
         (ENTRY, entry),

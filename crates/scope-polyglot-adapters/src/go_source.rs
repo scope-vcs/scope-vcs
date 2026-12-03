@@ -1,3 +1,5 @@
+use crate::text::without_bom;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GoToken<'a> {
     Ident(&'a str),
@@ -11,6 +13,15 @@ enum GoToken<'a> {
 struct GoLexer<'a> {
     source: &'a str,
     index: usize,
+}
+
+impl<'a> GoLexer<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            source: without_bom(source),
+            index: 0,
+        }
+    }
 }
 
 impl<'a> Iterator for GoLexer<'a> {
@@ -83,7 +94,7 @@ fn quoted_end(bytes: &[u8], mut index: usize, quote: u8) -> usize {
 }
 
 pub(crate) fn go_package_name(source: &str) -> Option<&str> {
-    let mut tokens = GoLexer { source, index: 0 };
+    let mut tokens = GoLexer::new(source);
     match (tokens.next(), tokens.next()) {
         (Some(GoToken::Ident("package")), Some(GoToken::Ident(name))) => Some(name),
         _ => None,
@@ -91,7 +102,7 @@ pub(crate) fn go_package_name(source: &str) -> Option<&str> {
 }
 
 pub(crate) fn go_imports(source: &str) -> Vec<&str> {
-    let mut tokens = GoLexer { source, index: 0 };
+    let mut tokens = GoLexer::new(source);
     let mut imports = Vec::new();
     while let Some(token) = tokens.next() {
         match token {
@@ -126,6 +137,7 @@ pub(crate) fn go_imports(source: &str) -> Vec<&str> {
 }
 
 pub(crate) fn go_line_start_comments(source: &str) -> Vec<&str> {
+    let source = without_bom(source);
     let bytes = source.as_bytes();
     let mut comments = Vec::new();
     let mut index = 0;
@@ -174,7 +186,7 @@ pub(crate) fn go_build_ignored(source: &str) -> bool {
     let mut go_build = None;
     let mut plus_build_ignored = false;
     let mut in_block = false;
-    for line in source.lines() {
+    for line in without_bom(source).lines() {
         let mut line = line.trim();
         if in_block {
             let Some(end) = line.find("*/") else {

@@ -1,7 +1,9 @@
 mod go;
+mod go_context;
 mod go_embed;
 mod go_manifest;
 mod go_replace;
+mod go_resolve;
 mod go_source;
 mod path_refs;
 mod paths;
@@ -10,13 +12,17 @@ mod python_builtins;
 mod python_exports;
 mod python_imports;
 mod python_lexer;
+mod python_loaders;
 mod python_roots;
+mod text;
 mod types;
 
 #[cfg(test)]
 mod edge_budget_tests;
 #[cfg(test)]
 mod go_constraint_tests;
+#[cfg(test)]
+mod go_scale_tests;
 #[cfg(test)]
 mod go_vendor_tests;
 #[cfg(test)]

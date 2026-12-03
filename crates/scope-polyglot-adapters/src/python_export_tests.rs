@@ -33,6 +33,8 @@ fn python_from_imports_of_attributes_the_package_defines_skip_the_same_named_sub
         "class helper:\n    pass\n",
         "helper = 1\n",
         "helper: int = 1\n",
+        "helper: str | None = None\n",
+        "helper: Callable[[int], str] = print\n",
         "first, helper = 1, 2\n",
         "import json as helper\n",
         "from json import loads as helper\n",
@@ -69,6 +71,9 @@ fn python_from_imports_load_the_submodule_when_the_package_does_not_define_the_n
         "first, helper = 1, 2\ndel (first, helper)\n",
         "helper = [1]\ndel helper[0], helper\n",
         "helper: int\n",
+        "helper: str | None\n",
+        "helper: Annotated[int, Field(default=1)]\n",
+        "helper: int == 1\n",
         "from . import helper\n",
         "from .helper import helper\n",
         "from pkg import helper\n",
@@ -84,6 +89,20 @@ fn python_from_imports_load_the_submodule_when_the_package_does_not_define_the_n
         );
         assert!(result.gaps.is_empty(), "{initializer}: {:?}", result.gaps);
     }
+}
+
+#[test]
+fn python_sources_with_a_byte_order_mark_keep_their_first_import() {
+    let entry = "__main__.py";
+    let (files, tracked) = snapshot(&[(entry, "\u{feff}import helper\n"), ("helper.py", "")]);
+
+    let result = analyze_python(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        imports_from(&result, entry),
+        BTreeSet::from([import(entry, file("helper.py"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }
 
 #[test]

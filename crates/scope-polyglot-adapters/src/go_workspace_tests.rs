@@ -342,3 +342,83 @@ fn go_quoted_manifest_paths_keep_their_spaces() {
         assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
     }
 }
+
+#[test]
+fn go_locally_replaced_dependencies_resolve_with_the_main_module_replacements() {
+    let dependency = "fork/dep.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "go.mod",
+            "module example.com/app\n\nreplace example.com/dep => ./fork\n\nreplace example.com/transitive => ./right\n",
+        ),
+        ("main.go", "package main\n\nimport \"example.com/dep\"\n"),
+        (
+            "fork/go.mod",
+            "module example.com/dep\n\nreplace example.com/transitive => ../wrong\n",
+        ),
+        (
+            dependency,
+            "package dep\n\nimport \"example.com/transitive\"\n",
+        ),
+        ("right/t.go", "package transitive\n"),
+        ("wrong/t.go", "package transitive\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result)
+            .into_iter()
+            .filter(|edge| edge.source_key == dependency)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([import(dependency, package("go:right"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_dependencies_shared_by_builds_that_disagree_on_an_import_are_ambiguous() {
+    let dependency = "fork/dep.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "app1/go.mod",
+            "module example.com/app1\n\nreplace example.com/dep => ../fork\n\nreplace example.com/transitive => ../right1\n",
+        ),
+        (
+            "app1/main.go",
+            "package main\n\nimport \"example.com/dep\"\n",
+        ),
+        (
+            "app2/go.mod",
+            "module example.com/app2\n\nreplace example.com/dep => ../fork\n\nreplace example.com/transitive => ../right2\n",
+        ),
+        (
+            "app2/main.go",
+            "package main\n\nimport \"example.com/dep\"\n",
+        ),
+        ("fork/go.mod", "module example.com/dep\n"),
+        (
+            dependency,
+            "package dep\n\nimport (\n\t\"fmt\"\n\t\"example.com/transitive\"\n)\n",
+        ),
+        ("right1/t.go", "package transitive\n"),
+        ("right2/t.go", "package transitive\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result)
+            .into_iter()
+            .filter(|edge| edge.source_key == dependency)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([import(dependency, external("fmt"))])
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            dependency,
+            "ambiguous Go package import: example.com/transitive resolves differently in the builds that use this module: go.mod in app1, go.mod in app2",
+        )])
+    );
+}

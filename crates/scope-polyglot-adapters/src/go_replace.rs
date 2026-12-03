@@ -1,5 +1,5 @@
 use crate::go::module_relative;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GoReplacement {
@@ -14,7 +14,7 @@ pub(crate) enum GoReplaceTarget {
     Remote(String),
 }
 
-pub(crate) struct GoReplacementGroup<'m> {
+struct GoReplacementGroup<'m> {
     module: &'m str,
     version: Option<&'m str>,
     targets: BTreeSet<&'m GoReplaceTarget>,
@@ -36,55 +36,80 @@ pub(crate) enum GoReplacementUse<'m> {
     },
 }
 
-pub(crate) fn grouped<'m>(
-    replacements: impl IntoIterator<Item = &'m GoReplacement>,
-) -> Vec<GoReplacementGroup<'m>> {
-    let mut groups = BTreeMap::<(&str, Option<&str>), BTreeSet<&GoReplaceTarget>>::new();
-    for replacement in replacements {
-        groups
-            .entry((&replacement.module, replacement.version.as_deref()))
-            .or_default()
-            .insert(&replacement.target);
-    }
-    let mut groups = groups
-        .into_iter()
-        .map(|((module, version), targets)| GoReplacementGroup {
-            module,
-            version,
-            targets,
-        })
-        .collect::<Vec<_>>();
-    groups.sort_by_key(|group| {
-        (
-            std::cmp::Reverse(group.module.len()),
-            group.version.is_none(),
-        )
-    });
-    groups
+#[derive(Default)]
+pub(crate) struct GoReplacements<'m> {
+    groups: HashMap<&'m str, Vec<GoReplacementGroup<'m>>>,
 }
 
-pub(crate) fn replacement<'m>(
-    groups: &[GoReplacementGroup<'m>],
-    import: &'m str,
-    required_versions: impl Fn(&str) -> BTreeSet<&'m str>,
-    unrequired: &'static str,
-) -> Option<GoReplacementUse<'m>> {
-    groups.iter().find_map(|group| {
-        let relative = module_relative(import, group.module)?;
-        let mut targets = group.targets.iter().copied();
+impl<'m> GoReplacements<'m> {
+    pub(crate) fn new(replacements: impl IntoIterator<Item = &'m GoReplacement>) -> Self {
+        let mut targets = BTreeMap::<(&str, Option<&str>), BTreeSet<&GoReplaceTarget>>::new();
+        for replacement in replacements {
+            targets
+                .entry((&replacement.module, replacement.version.as_deref()))
+                .or_default()
+                .insert(&replacement.target);
+        }
+        let mut groups = HashMap::<&str, Vec<GoReplacementGroup<'m>>>::new();
+        for ((module, version), targets) in targets {
+            groups.entry(module).or_default().push(GoReplacementGroup {
+                module,
+                version,
+                targets,
+            });
+        }
+        for versions in groups.values_mut() {
+            versions.sort_by_key(|group| group.version.is_none());
+        }
+        Self { groups }
+    }
+
+    pub(crate) fn local_targets(&self) -> impl Iterator<Item = &'m str> + '_ {
+        self.groups
+            .values()
+            .flatten()
+            .flat_map(|group| group.targets.iter())
+            .filter_map(|target| match target {
+                GoReplaceTarget::Local(directory) => Some(directory.as_str()),
+                GoReplaceTarget::Remote(_) => None,
+            })
+    }
+
+    pub(crate) fn find(
+        &self,
+        import: &'m str,
+        required_versions: impl Fn(&str) -> BTreeSet<&'m str>,
+        unrequired: &'static str,
+    ) -> Option<GoReplacementUse<'m>> {
+        module_prefixes(import)
+            .filter_map(|prefix| self.groups.get(prefix))
+            .flatten()
+            .find_map(|group| group.applies(import, &required_versions, unrequired))
+    }
+}
+
+impl<'m> GoReplacementGroup<'m> {
+    fn applies(
+        &self,
+        import: &'m str,
+        required_versions: impl Fn(&str) -> BTreeSet<&'m str>,
+        unrequired: &'static str,
+    ) -> Option<GoReplacementUse<'m>> {
+        let relative = module_relative(import, self.module)?;
+        let mut targets = self.targets.iter().copied();
         let (Some(target), None) = (targets.next(), targets.next()) else {
             return Some(GoReplacementUse::Conflict {
-                module: group.module,
-                targets: group.targets.iter().copied().collect(),
+                module: self.module,
+                targets: self.targets.iter().copied().collect(),
             });
         };
         let applies = GoReplacementUse::Applies { target, relative };
-        let Some(version) = group.version else {
+        let Some(version) = self.version else {
             return Some(applies);
         };
-        let required = required_versions(group.module);
+        let required = required_versions(self.module);
         let unknown = |reason| GoReplacementUse::VersionUnknown {
-            module: group.module,
+            module: self.module,
             version,
             reason,
         };
@@ -97,5 +122,11 @@ pub(crate) fn replacement<'m>(
         } else {
             Some(unknown("workspace modules require different versions"))
         }
+    }
+}
+
+pub(crate) fn module_prefixes(import: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(import), |current| {
+        current.rfind('/').map(|slash| &current[..slash])
     })
 }

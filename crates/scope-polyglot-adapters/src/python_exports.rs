@@ -30,7 +30,7 @@ pub(crate) struct PackageExports {
 const ALL: Token<'static> = Token::Name("__all__");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Block {
+pub(crate) enum Block {
     Scope,
     Branch,
 }
@@ -185,7 +185,7 @@ impl PackageExports {
                 }
             }
             [Token::Name(name), Token::Colon, rest @ ..] => {
-                if rest.contains(&Token::Other) {
+                if top_level_position(rest, Token::Equals).is_some() {
                     self.bind(binding, name);
                 }
             }
@@ -246,14 +246,14 @@ impl WildcardExports {
         }
         let extension = match statement {
             [ALL, Token::Colon, rest @ ..] => {
-                return match rest.iter().position(|token| *token == Token::Other) {
+                return match top_level_position(rest, Token::Equals) {
                     Some(equals) => {
                         string_list(&rest[equals + 1..]).map_or(Self::Dynamic, Self::Listed)
                     }
                     None => self,
                 };
             }
-            [ALL, Token::Other, Token::Other, value @ ..]
+            [ALL, Token::PlusEquals, value @ ..]
             | [
                 ALL,
                 Token::Dot,
@@ -262,7 +262,7 @@ impl WildcardExports {
                 value @ ..,
                 Token::Close,
             ] if matches!(value.first(), Some(Token::Open(b'[' | b'('))) => string_list(value),
-            [ALL, Token::Other, value @ ..] => {
+            [ALL, Token::Equals, value @ ..] => {
                 return string_list(value).map_or(Self::Dynamic, Self::Listed);
             }
             [
@@ -344,7 +344,7 @@ fn binding_within(blocks: &[(usize, Block)]) -> Option<Binding> {
     }
 }
 
-fn compound_header(line: &[Token<'_>]) -> Option<(Block, usize)> {
+pub(crate) fn compound_header(line: &[Token<'_>]) -> Option<(Block, usize)> {
     let header = match line {
         [Token::Name("async"), rest @ ..] => rest,
         line => line,
@@ -356,26 +356,24 @@ fn compound_header(line: &[Token<'_>]) -> Option<(Block, usize)> {
             if SOFT_BRANCH_KEYWORDS.contains(keyword)
                 && !matches!(
                     next,
-                    Token::Colon | Token::Other | Token::Dot | Token::Comma | Token::Close
+                    Token::Colon
+                        | Token::Equals
+                        | Token::PlusEquals
+                        | Token::Other
+                        | Token::Dot
+                        | Token::Comma
+                        | Token::Close
                 ) =>
         {
             Block::Branch
         }
         _ => return None,
     };
-    let mut depth = 0_usize;
-    let colon = line.iter().enumerate().position(|(index, token)| {
-        if matches!(token, Token::Open(_)) {
-            depth += 1;
-        } else if *token == Token::Close {
-            depth = depth.saturating_sub(1);
-        }
-        depth == 0 && *token == Token::Colon && line.get(index + 1) != Some(&Token::Other)
-    })?;
+    let colon = top_level_position(line, Token::Colon)?;
     Some((block, colon))
 }
 
-fn target_names<'a>(targets: &[Token<'a>]) -> Vec<&'a str> {
+pub(crate) fn target_names<'a>(targets: &[Token<'a>]) -> Vec<&'a str> {
     let simple = targets.windows(2).all(|pair| {
         !matches!(
             pair,
@@ -394,8 +392,20 @@ fn target_names<'a>(targets: &[Token<'a>]) -> Vec<&'a str> {
 }
 
 fn assignment_targets<'a>(statement: &[Token<'a>]) -> Vec<&'a str> {
-    let Some(end) = statement.iter().position(|token| *token == Token::Other) else {
+    let Some(end) = top_level_position(statement, Token::Equals) else {
         return Vec::new();
     };
     target_names(&statement[..end])
+}
+
+pub(crate) fn top_level_position(tokens: &[Token<'_>], wanted: Token<'_>) -> Option<usize> {
+    let mut depth = 0_usize;
+    tokens.iter().position(|token| {
+        if matches!(token, Token::Open(_)) {
+            depth += 1;
+        } else if *token == Token::Close {
+            depth = depth.saturating_sub(1);
+        }
+        depth == 0 && *token == wanted
+    })
 }

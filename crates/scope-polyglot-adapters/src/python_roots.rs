@@ -1,5 +1,6 @@
 use crate::{
     paths::{depth, file_name, join, parent_directory},
+    text::without_bom,
     types::AdapterInputFile,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,7 @@ pub(crate) fn python_projects(
         let Some(content) = file.content.as_deref() else {
             continue;
         };
+        let content = without_bom(content);
         let configured = match name {
             "pyproject.toml" => pyproject_roots(content),
             "setup.cfg" => setup_cfg_roots(content),

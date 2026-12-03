@@ -304,3 +304,27 @@ fn go_embed_glob_matching_stays_linear_for_backtracking_heavy_patterns() {
     );
     assert_eq!(result.gaps, BTreeSet::new());
 }
+
+#[test]
+fn go_manifests_and_sources_with_a_byte_order_mark_keep_their_directives() {
+    let (files, tracked) = snapshot(&[
+        ("go.mod", "\u{feff}module example.com/app\n"),
+        (
+            "main.go",
+            "\u{feff}package main\n\nimport \"example.com/app/lib\"\n",
+        ),
+        ("lib/lib.go", "package lib\n"),
+        (
+            "lib/generate.go",
+            "\u{feff}//go:build ignore\n\npackage main\n",
+        ),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        reaches(&result, "main.go"),
+        BTreeSet::from(["main.go".to_owned(), "lib/lib.go".to_owned()])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}

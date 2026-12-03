@@ -1,5 +1,7 @@
-use crate::python_lexer::Token;
-use std::collections::BTreeMap;
+use crate::{
+    python_lexer::Token,
+    python_loaders::{Loader, dynamic_imports},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImportRequest {
@@ -20,104 +22,7 @@ impl ImportRequest {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Loader {
-    ImportModule,
-    BuiltinImport,
-}
-
-impl Loader {
-    fn of(module: &str, member: &str) -> Option<Self> {
-        match (module, member) {
-            ("importlib", "import_module") => Some(Self::ImportModule),
-            ("builtins", "__import__") => Some(Self::BuiltinImport),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct LoaderBindings<'a> {
-    modules: BTreeMap<&'a str, &'a str>,
-    functions: BTreeMap<&'a str, Loader>,
-}
-
-impl<'a> LoaderBindings<'a> {
-    fn new() -> Self {
-        Self {
-            modules: BTreeMap::new(),
-            functions: BTreeMap::from([("__import__", Loader::BuiltinImport)]),
-        }
-    }
-
-    fn import(&mut self, rest: &[Token<'a>]) {
-        for part in rest.split(|token| *token == Token::Comma) {
-            let mut words = part.iter().filter_map(|token| token.name());
-            let Some(first) = words.next() else {
-                continue;
-            };
-            let dotted = part.contains(&Token::Dot);
-            match (words.next(), words.next()) {
-                (Some("as"), Some(alias)) if !dotted => {
-                    self.modules.insert(alias, first);
-                }
-                (Some("as"), Some(_)) => {}
-                _ => {
-                    self.modules.insert(first, first);
-                }
-            }
-        }
-    }
-
-    fn from(&mut self, rest: &[Token<'a>]) {
-        let [Token::Name(module), Token::Name("import"), names @ ..] = rest else {
-            return;
-        };
-        for part in names.split(|token| *token == Token::Comma) {
-            let mut words = part.iter().filter_map(|token| token.name());
-            let Some(Some(loader)) = words.next().map(|member| Loader::of(module, member)) else {
-                continue;
-            };
-            let bound = match (words.next(), words.next()) {
-                (Some("as"), Some(alias)) => alias,
-                _ => loader_member(loader),
-            };
-            self.functions.insert(bound, loader);
-        }
-    }
-
-    fn callee(&self, tokens: &[Token<'a>], index: usize) -> Option<(Loader, &'a str)> {
-        let Token::Name(name) = tokens[index] else {
-            return None;
-        };
-        let previous = index.checked_sub(1).map(|previous| tokens[previous]);
-        if previous == Some(Token::Name("def")) {
-            return None;
-        }
-        if previous != Some(Token::Dot) {
-            return self.functions.get(name).map(|loader| (*loader, name));
-        }
-        let owner = index.checked_sub(2).map(|owner| tokens[owner])?;
-        let qualified = index
-            .checked_sub(3)
-            .is_some_and(|before| tokens[before] == Token::Dot);
-        let (Token::Name(alias), false) = (owner, qualified) else {
-            return None;
-        };
-        let module = self.modules.get(alias)?;
-        Loader::of(module, name).map(|loader| (loader, name))
-    }
-}
-
-fn loader_member(loader: Loader) -> &'static str {
-    match loader {
-        Loader::ImportModule => "import_module",
-        Loader::BuiltinImport => "__import__",
-    }
-}
-
 pub(crate) fn import_requests(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest, String>> {
-    let mut bindings = LoaderBindings::new();
     let mut requests = Vec::new();
     for statement in statements(tokens) {
         let statement = match statement {
@@ -126,17 +31,15 @@ pub(crate) fn import_requests(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
         };
         match statement.split_first() {
             Some((Token::Name("import"), rest)) => {
-                bindings.import(rest);
                 requests.extend(parse_import(rest).into_iter().map(Ok));
             }
             Some((Token::Name("from"), rest)) => {
-                bindings.from(rest);
                 requests.extend(parse_from(rest).into_iter().map(Ok));
             }
             Some(_) | None => {}
         }
     }
-    requests.extend(dynamic_imports(tokens, &bindings));
+    requests.extend(dynamic_imports(tokens));
     requests
 }
 
@@ -222,25 +125,16 @@ fn parse_from(rest: &[Token<'_>]) -> Vec<ImportRequest> {
         .collect()
 }
 
-fn dynamic_imports(
-    tokens: &[Token<'_>],
-    bindings: &LoaderBindings<'_>,
+pub(crate) fn loader_requests(
+    loader: Loader,
+    callee: &str,
+    call: &[Token<'_>],
 ) -> Vec<Result<ImportRequest, String>> {
-    let mut requests = Vec::new();
-    for (index, token) in tokens.iter().enumerate() {
-        if tokens.get(index + 1) != Some(&Token::Open(b'(')) || token.name().is_none() {
-            continue;
-        }
-        let Some((loader, callee)) = bindings.callee(tokens, index) else {
-            continue;
-        };
-        let arguments = call_arguments(&tokens[index + 2..]);
-        match loader {
-            Loader::ImportModule => requests.push(dynamic_import(callee, &arguments)),
-            Loader::BuiltinImport => requests.extend(builtin_import(callee, &arguments)),
-        }
+    let arguments = call_arguments(call);
+    match loader {
+        Loader::ImportModule => vec![dynamic_import(callee, &arguments)],
+        Loader::BuiltinImport => builtin_import(callee, &arguments),
     }
-    requests
 }
 
 fn call_arguments<'t, 'a>(tokens: &'t [Token<'a>]) -> Vec<&'t [Token<'a>]> {
@@ -278,7 +172,7 @@ fn literal<'a>(argument: Option<&[Token<'a>]>) -> Option<&'a str> {
 
 fn keyword<'t, 'a>(arguments: &[&'t [Token<'a>]], name: &str) -> Option<&'t [Token<'a>]> {
     arguments.iter().find_map(|argument| match argument {
-        [Token::Name(keyword), Token::Other, value @ ..] if *keyword == name => Some(value),
+        [Token::Name(keyword), Token::Equals, value @ ..] if *keyword == name => Some(value),
         _ => None,
     })
 }
@@ -291,7 +185,7 @@ fn argument<'t, 'a>(
     keyword(arguments, name).or_else(|| {
         arguments
             .iter()
-            .filter(|argument| !matches!(argument, [Token::Name(_), Token::Other, ..]))
+            .filter(|argument| !matches!(argument, [Token::Name(_), Token::Equals, ..]))
             .nth(position)
             .copied()
     })

@@ -1,6 +1,7 @@
 use crate::{
     go_replace::{GoReplaceTarget, GoReplacement},
     paths::join,
+    text::without_bom,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -77,7 +78,7 @@ pub(crate) fn parse_go_work(directory: &str, content: &str) -> GoWorkspace {
 fn directives(content: &str, keywords: &[&'static str]) -> Vec<(&'static str, Vec<String>)> {
     let mut found = Vec::new();
     let mut block = None;
-    for line in content.lines() {
+    for line in without_bom(content).lines() {
         let fields = manifest_fields(line);
         if fields.is_empty() {
             continue;
