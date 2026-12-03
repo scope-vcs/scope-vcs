@@ -284,3 +284,75 @@ fn python_unknown_wildcard_imports_make_loader_bindings_gaps() {
 fn python_importlib_wildcard_import_still_loads() {
     assert_loads_plugin(&["from importlib import *\nimport_module('plugin')\n"]);
 }
+
+fn assert_unrelated(entries: &[&str]) {
+    for entry in entries {
+        let result = analyze(entry);
+
+        assert!(loaded_files(&result).is_empty(), "{entry}");
+        assert!(result.gaps.is_empty(), "{entry}: {:?}", result.gaps);
+    }
+}
+
+#[test]
+fn python_destructured_context_manager_targets_rebind_loaders() {
+    assert_unrelated(&[
+        "from importlib import import_module as load\nwith nullcontext((print,)) as (load,):\n    load('plugin')\n",
+        "from importlib import import_module as load\nwith (nullcontext((print,)) as (load,), nullcontext(1) as x):\n    load('plugin')\n",
+        "from importlib import import_module as load\nasync with ctx() as [a, load]:\n    load('plugin')\n",
+        "from importlib import import_module as load\nwith ctx() as a, other() as (b, (c, load)):\n    load('plugin')\n",
+    ]);
+    assert_rebound_gap(&[
+        (
+            "from importlib import import_module\nwith nullcontext((import_module,)) as (load,):\n    load('plugin')\n",
+            "load",
+        ),
+        (
+            "from importlib import import_module\nwith (open('x') as f, wrap(import_module) as [a, load],):\n    load('plugin')\n",
+            "load",
+        ),
+        (
+            "import importlib\nwith ctx(importlib.import_module) as importlib.import_module:\n    importlib.import_module('plugin')\n",
+            "importlib.import_module",
+        ),
+    ]);
+}
+
+#[test]
+fn python_parenthesized_loader_callees_load() {
+    assert_loads_plugin(&[
+        "(__import__)('plugin')\n",
+        "((__import__))('plugin')\n",
+        "import importlib\n(importlib.import_module)('plugin')\n",
+        "import importlib\n(importlib).import_module('plugin')\n",
+        "import importlib\n((importlib).import_module)('plugin')\n",
+        "import builtins\n(builtins.__import__)('plugin')\n",
+        "import builtins\n(builtins).__import__('plugin')\n",
+        "from importlib import import_module as load\n(load)('plugin')\n",
+        "from importlib import import_module as load\n((load))('plugin')\n",
+        "from importlib import import_module as load\nreturn_value = not (load)('plugin')\n",
+    ]);
+}
+
+#[test]
+fn python_parenthesized_uncertain_loader_callees_are_gaps() {
+    assert_rebound_gap(&[(
+        "from importlib import import_module as load\nif cond:\n    load = print\n(load)('plugin')\n",
+        "load",
+    )]);
+}
+
+#[test]
+fn python_parenthesized_expressions_that_are_not_loader_callees_do_not_load() {
+    assert_unrelated(&[
+        "from importlib import import_module\nf = lambda import_module: (import_module)('plugin')\n",
+        "from importlib import import_module\nf = lambda load: (load)('plugin')\n",
+        "from importlib import import_module\n(import_module)\n",
+        "from importlib import import_module\nwrap(import_module)\n",
+        "import importlib\n(a.importlib).import_module('plugin')\n",
+    ]);
+    let tuple =
+        analyze("from importlib import import_module\n(import_module, print)[0]('plugin')\n");
+
+    assert!(loaded_files(&tuple).is_empty());
+}

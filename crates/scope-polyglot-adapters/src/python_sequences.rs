@@ -59,3 +59,60 @@ pub(crate) fn elements<'t, 'a>(tokens: &'t [Token<'a>]) -> Option<Vec<&'t [Token
 pub(crate) fn starred(element: &[Token<'_>]) -> bool {
     element.first() == Some(&Token::Star)
 }
+
+pub(crate) fn with_items<'t, 'a>(
+    header: &'t [Token<'a>],
+) -> Vec<(&'t [Token<'a>], &'t [Token<'a>])> {
+    let mut rest = match grouped(header) {
+        Some((b'(', inner)) => inner,
+        _ => header,
+    };
+    let mut items = Vec::new();
+    loop {
+        let comma = top_level_position(rest, Token::Comma).unwrap_or(rest.len());
+        let item = &rest[..comma];
+        if let Some(alias) = top_level_position(item, Token::Name("as")) {
+            items.push((&item[..alias], &item[alias + 1..]));
+        }
+        let Some(next) = rest.get(comma + 1..) else {
+            return items;
+        };
+        rest = next;
+    }
+}
+
+pub(crate) fn parameters<'t, 'a>(signature: &'t [Token<'a>]) -> Vec<(&'a str, &'t [Token<'a>])> {
+    let Some(Token::Open(b'(')) = signature.first() else {
+        return Vec::new();
+    };
+    let mut depth = 0_usize;
+    let end = signature
+        .iter()
+        .position(|token| {
+            if matches!(token, Token::Open(_)) {
+                depth += 1;
+            } else if *token == Token::Close {
+                depth = depth.saturating_sub(1);
+            }
+            depth == 0
+        })
+        .unwrap_or(signature.len());
+    let mut found = Vec::new();
+    let mut rest = &signature[1..end];
+    loop {
+        let comma = top_level_position(rest, Token::Comma).unwrap_or(rest.len());
+        let stars = rest[..comma]
+            .iter()
+            .take_while(|token| **token == Token::Star)
+            .count();
+        if let [Token::Name(name), tail @ ..] = &rest[stars..comma] {
+            let default = top_level_position(tail, Token::Equals)
+                .map_or(&[][..], |equals| &tail[equals + 1..]);
+            found.push((*name, default));
+        }
+        let Some(next) = rest.get(comma + 1..) else {
+            return found;
+        };
+        rest = next;
+    }
+}

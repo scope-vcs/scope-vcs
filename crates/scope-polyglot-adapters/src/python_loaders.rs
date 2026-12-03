@@ -3,9 +3,10 @@ use crate::{
     python_expression_locals::{ExpressionLocals, walrus_targets},
     python_imports::{ImportRequest, loader_requests},
     python_lexer::Token,
+    python_loader_calls::callee_before,
     python_loader_values::{Callee, Loader, Value, merge},
     python_patterns::CasePattern,
-    python_sequences::{elements, starred, unparenthesized},
+    python_sequences::{elements, parameters, starred, unparenthesized, with_items},
 };
 use std::collections::BTreeMap;
 
@@ -274,18 +275,21 @@ impl<'t, 'a> Tracker<'t, 'a> {
                     frame.subject = subject;
                 }
             }
+            [Token::Name("with"), items @ ..] => {
+                self.push(width, Kind::Branch);
+                for (manager, target) in with_items(items) {
+                    let mut bindings = Vec::new();
+                    self.opaque(target, self.supplied(manager), &mut bindings);
+                    for (target, value) in bindings {
+                        self.store(target, value);
+                    }
+                }
+            }
             header => {
                 self.push(width, Kind::Branch);
-                let with = header.first() == Some(&Token::Name("with"));
-                let mut item = 1;
-                for (index, pair) in header.windows(2).enumerate() {
+                for pair in header.windows(2) {
                     if let [Token::Name("as"), Token::Name(name)] = pair {
-                        let value = match with {
-                            true => self.supplied(&header[item.min(index)..index]),
-                            false => Value::Unrelated,
-                        };
-                        item = index + 2;
-                        self.bind(name, value);
+                        self.bind(name, Value::Unrelated);
                         if header.first() == Some(&Token::Name("except"))
                             && let Some(frame) = self.frames.last_mut()
                         {
@@ -423,7 +427,16 @@ impl<'t, 'a> Tracker<'t, 'a> {
             }
             return;
         }
-        let value = if self.evaluate(value).may_load() {
+        self.opaque(target, self.evaluate(value), bindings);
+    }
+
+    fn opaque(
+        &self,
+        target: &[Token<'a>],
+        value: Value<'a>,
+        bindings: &mut Vec<(Target<'a>, Value<'a>)>,
+    ) {
+        let value = if value.may_load() {
             Value::Uncertain
         } else {
             Value::Unrelated
@@ -561,27 +574,12 @@ impl<'t, 'a> Tracker<'t, 'a> {
 
     fn calls(&mut self, tokens: &'t [Token<'a>]) {
         let locals = ExpressionLocals::new(tokens);
-        for (index, token) in tokens.iter().enumerate() {
-            let Token::Name(name) = *token else {
-                continue;
-            };
-            if tokens.get(index + 1) != Some(&Token::Open(b'(')) {
+        for (open, token) in tokens.iter().enumerate() {
+            if *token != Token::Open(b'(') {
                 continue;
             }
-            let previous = index.checked_sub(1).map(|previous| tokens[previous]);
-            let callee = match previous {
-                Some(Token::Name("def" | "class")) => continue,
-                Some(Token::Dot) => {
-                    let owner = index.checked_sub(2).map(|owner| tokens[owner]);
-                    let qualified = index
-                        .checked_sub(3)
-                        .is_some_and(|before| tokens[before] == Token::Dot);
-                    match (owner, qualified) {
-                        (Some(Token::Name(owner)), false) => Callee::Attribute(owner, name),
-                        _ => continue,
-                    }
-                }
-                _ => Callee::Name(name),
+            let Some((callee, index)) = callee_before(tokens, open) else {
+                continue;
             };
             if locals.shadows(index, callee.binding()) {
                 let fed = locals
@@ -592,7 +590,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 }
                 continue;
             }
-            let call = &tokens[index + 2..];
+            let call = &tokens[open + 1..];
             let (value, scope) = self.resolve(callee.binding());
             let value = callee.called(value, |loader| self.state(loader));
             match scope {
@@ -630,41 +628,5 @@ fn deleted<'a>(owner: Kind, name: &str) -> Value<'a> {
     match (owner, name) {
         (Kind::Module, "__import__") => Value::Builtin,
         _ => Value::Unrelated,
-    }
-}
-
-fn parameters<'t, 'a>(signature: &'t [Token<'a>]) -> Vec<(&'a str, &'t [Token<'a>])> {
-    let Some(Token::Open(b'(')) = signature.first() else {
-        return Vec::new();
-    };
-    let mut depth = 0_usize;
-    let end = signature
-        .iter()
-        .position(|token| {
-            if matches!(token, Token::Open(_)) {
-                depth += 1;
-            } else if *token == Token::Close {
-                depth = depth.saturating_sub(1);
-            }
-            depth == 0
-        })
-        .unwrap_or(signature.len());
-    let mut found = Vec::new();
-    let mut rest = &signature[1..end];
-    loop {
-        let comma = top_level_position(rest, Token::Comma).unwrap_or(rest.len());
-        let stars = rest[..comma]
-            .iter()
-            .take_while(|token| **token == Token::Star)
-            .count();
-        if let [Token::Name(name), tail @ ..] = &rest[stars..comma] {
-            let default = top_level_position(tail, Token::Equals)
-                .map_or(&[][..], |equals| &tail[equals + 1..]);
-            found.push((*name, default));
-        }
-        let Some(next) = rest.get(comma + 1..) else {
-            return found;
-        };
-        rest = next;
     }
 }

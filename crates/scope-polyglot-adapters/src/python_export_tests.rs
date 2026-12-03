@@ -123,6 +123,8 @@ fn python_from_imports_through_dynamic_or_conditional_package_exports_are_uncert
         "helper = 1\nif cond: del helper\n",
         "for helper in range(1):\n    pass\n",
         "with open(path) as helper:\n    pass\n",
+        "with ctx() as (helper,):\n    pass\n",
+        "with (ctx() as a, ctx() as [b, helper]):\n    pass\n",
         "helper = 1\ntry:\n    raise ValueError\nexcept ValueError as helper:\n    pass\n",
         "helper = 1\ntry:\n    pass\nexcept* ValueError as helper:\n    pass\n",
         "helper = 1\nif cond:\n    try:\n        pass\n    except (KeyError, ValueError) as helper:\n        pass\n",

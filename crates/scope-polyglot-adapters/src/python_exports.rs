@@ -3,6 +3,7 @@ use crate::{
     python_imports::dotted_name,
     python_lexer::{Token, tokenize},
     python_patterns::CasePattern,
+    python_sequences::with_items,
 };
 use std::collections::BTreeSet;
 
@@ -143,6 +144,14 @@ impl PackageExports {
                 if let Some(pattern) = CasePattern::parse(header) {
                     for name in pattern.captures {
                         self.bind(Binding::Conditional, name);
+                    }
+                    return;
+                }
+                if let [Token::Name("with"), items @ ..] = header {
+                    for (_, target) in with_items(items) {
+                        for name in target_names(target) {
+                            self.bind(Binding::Conditional, name);
+                        }
                     }
                     return;
                 }

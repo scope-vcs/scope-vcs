@@ -15,6 +15,7 @@ mod python_exports;
 mod python_expression_locals;
 mod python_imports;
 mod python_lexer;
+mod python_loader_calls;
 mod python_loader_values;
 mod python_loaders;
 mod python_patterns;
