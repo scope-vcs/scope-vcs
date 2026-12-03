@@ -89,6 +89,7 @@ mod m0129_merge_turn_leases;
 mod m0130_request_pack_compaction;
 mod m0131_dependency_analysis_terminal_failures;
 mod m0132_dependency_graphs;
+mod m0133_dependency_view_projections;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -174,6 +175,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0130_request_pack_compaction::Migration),
         Box::new(m0131_dependency_analysis_terminal_failures::Migration),
         Box::new(m0132_dependency_graphs::Migration),
+        Box::new(m0133_dependency_view_projections::Migration),
     ]
 }
 

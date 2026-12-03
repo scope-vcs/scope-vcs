@@ -9,6 +9,7 @@ use thiserror::Error;
 mod closure;
 mod crossings;
 mod diff;
+mod projection;
 mod query;
 mod reachability;
 mod roots;
@@ -16,10 +17,15 @@ mod roots;
 mod tests;
 #[cfg(test)]
 mod tests_insights;
+#[cfg(test)]
+mod tests_projection;
 mod what_if;
 
 pub use closure::{ViewClosureCell, ViewClosureColumn, ViewClosureMatrix};
 pub use diff::{DependencyGraphDiff, MAX_DEPENDENCY_DIFF_EDGES, diff_dependency_graphs};
+pub use projection::{
+    BlobExtractionEntry, DivergentResolution, ViewProjectionSummary, compare_view_projection,
+};
 pub use query::{BlastRadius, BlastRadiusEntry, DependencyNeighbor, FileDependencyMap};
 pub use reachability::{
     DependencyRoot, DependencyRootKind, FileReachabilityEntry, FileReachabilityStatus,

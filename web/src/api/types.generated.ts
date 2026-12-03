@@ -86,6 +86,12 @@ export type RepositoryRequestDependencyDiffDetailResponse = { base_commit_oid: s
 
 export type RepositoryRequestDependencyDiffResponse = { status: RepositoryDependencyCheckStatus, diff: RepositoryRequestDependencyDiffDetailResponse | null, error: string | null, };
 
+export type RepositoryDivergentResolutionResponse = { view_id: ViewId, source_path: string, full_target: string | null, projected_target: string | null, edge_kind: RepositoryDependencyEdgeKind, };
+
+export type RepositoryViewProjectionSummaryResponse = { view_id: ViewId, view_name: string, status: RepositoryDependencyCheckStatus, view_manifest_hash: string | null, node_count: number, edge_count: number, gap_count: number, divergent_resolutions: Array<RepositoryDivergentResolutionResponse>, error: string | null, };
+
+export type RepositoryDependencyProjectionsResponse = { status: RepositoryDependencyCheckStatus, commit_oid: string | null, projections: Array<RepositoryViewProjectionSummaryResponse>, error: string | null, };
+
 export type FirstPushTokenStatus = "Active" | "Expired" | "Used";
 
 export type FileChangeKind = "Added" | "Modified" | "Deleted" | "Renamed";
@@ -655,6 +661,7 @@ export const ApiRouteTemplates = {
   repoDependencyClosure: "/v1/repos/{owner}/{repo}/dependencies/closure",
   repoDependencyReachability: "/v1/repos/{owner}/{repo}/dependencies/reachability",
   repoDependencyWhatIf: "/v1/repos/{owner}/{repo}/dependencies/what-if",
+  repoDependencyProjections: "/v1/repos/{owner}/{repo}/dependencies/projections",
   repoPushIntents: "/v1/repos/{owner}/{repo}/push-intents",
   repoRequests: "/v1/repos/{owner}/{repo}/requests",
   repoRequestQueue: "/v1/repos/{owner}/{repo}/requests/queue",

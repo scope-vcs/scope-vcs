@@ -23,10 +23,14 @@ const MAX_DEPENDENCY_RETRY_SECONDS: i64 = 30 * 60;
 
 mod backfill;
 mod graph_store;
+mod projections;
 mod reads;
 #[cfg(test)]
 mod tests;
 
+pub use projections::{
+    ProjectedViewGraphState, ViewDependencyProjectionRecord, ViewProjectionWriteInput,
+};
 pub use reads::{DependencyGraphCacheKey, MaintainerDependencyGraphState};
 
 #[derive(Clone, Debug, Eq, PartialEq)]

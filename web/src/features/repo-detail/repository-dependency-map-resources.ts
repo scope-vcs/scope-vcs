@@ -1,4 +1,5 @@
 import type {
+  RepositoryDependencyProjectionsResponse,
   RepositoryDependencyReachabilityResponse,
   RepositoryFileDependencyMapResponse,
   RepositoryReachabilityProfile,
@@ -16,6 +17,9 @@ import {
 export const repositoryDependencyClosureResource =
   createRepositoryDependencyResource<RepositoryViewClosureMatrixResponse>()
 
+export const repositoryDependencyProjectionsResource =
+  createRepositoryDependencyResource<RepositoryDependencyProjectionsResponse>()
+
 export const repositoryDependencyFileResource =
   createRepositoryDependencyResource<RepositoryFileDependencyMapResponse>({ maxEntries: 64 })
 
@@ -29,6 +33,10 @@ export const repositoryDependencyWhatIfResource =
   createRepositoryDependencyResource<RepositoryVisibilityWhatIfResponse>({ maxEntries: 16 })
 
 export function repositoryDependencyClosureIdentity(repo: RepoSummaryResponse, viewerId: string | null) {
+  return repositoryDependencyIdentity(repo, viewerId)
+}
+
+export function repositoryDependencyProjectionsIdentity(repo: RepoSummaryResponse, viewerId: string | null) {
   return repositoryDependencyIdentity(repo, viewerId)
 }
 

@@ -18,9 +18,11 @@ use serde::Deserialize;
 use std::ops::RangeInclusive;
 
 mod insights;
+mod projections;
 mod request_diff;
 
 pub(crate) use insights::{get_repository_dependency_reachability, simulate_visibility_what_if};
+pub(crate) use projections::get_repository_dependency_projections;
 pub(crate) use request_diff::get_request_dependency_diff;
 
 const DEFAULT_FILE_DEPTH: usize = 3;

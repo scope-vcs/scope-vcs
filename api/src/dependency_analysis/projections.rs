@@ -1,0 +1,298 @@
+use super::{
+    RETRYABLE_FAILURE, TERMINAL_FAILURE, analyzer,
+    snapshot::{self, DeterministicSnapshotError},
+};
+use crate::state::AppState;
+use scope_domain::{
+    dependency_analysis::{
+        AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyAnalysisError,
+        DependencyCheckStatus, ExtractorVersions, StoredDependencyAnalysis, is_analyzer_input,
+        view_manifest_hash,
+    },
+    dependency_graph::DependencyGraph,
+    repo_config::RepoConfig,
+    views::ViewId,
+};
+use scope_git_process::ProcessCancellation;
+use scope_postgres::{
+    db::{DependencyAnalysisClaim, DependencySnapshotFile, ViewProjectionWriteInput},
+    error::{PostgresError, PostgresErrorKind},
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
+
+#[derive(Clone)]
+enum ViewOutcome {
+    Analyzed(Arc<ViewAnalysis>),
+    Failed { terminal: bool },
+}
+
+struct ViewAnalysis {
+    graph: DependencyGraph,
+    analyzed_files: BTreeSet<String>,
+    unsupported: bool,
+}
+
+#[derive(Serialize)]
+struct BlobExtraction {
+    size_bytes: u64,
+    analyzed: bool,
+}
+
+pub(crate) async fn projection_config(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+) -> anyhow::Result<Option<RepoConfig>> {
+    let Some((owner, name)) = claim.incarnation.repository_id().split_once('/') else {
+        anyhow::bail!("dependency analysis repository id has no owner");
+    };
+    let repositories = state.metadata.repositories();
+    let Some(context) = repositories.repository_access(owner, name, None).await? else {
+        return Ok(None);
+    };
+    if context.incarnation() != claim.incarnation
+        || context.record.content_version != claim.content_version
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        repositories
+            .repository_policy_config(&context)
+            .await?
+            .repo_config,
+    ))
+}
+
+pub(crate) async fn run_view_projections(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    config: &RepoConfig,
+    cancellation: &ProcessCancellation,
+    now_unix: u64,
+) -> anyhow::Result<()> {
+    let views = config.views();
+    let mut outcomes = HashMap::<String, ViewOutcome>::new();
+    for view in views.iter().filter(|view| !views.is_full(&view.id)) {
+        if cancellation.is_cancelled() {
+            anyhow::bail!("dependency view projection was canceled");
+        }
+        let visible = visible_files(config, &view.id, &claim.files);
+        let entries = manifest_entries(&visible);
+        let manifest_hash = view_manifest_hash(&view.id, &entries);
+        let signature = content_signature(&entries);
+        let outcome = match outcomes.get(&signature) {
+            Some(outcome) => outcome.clone(),
+            None => {
+                let outcome = analyze_view(state, claim, &visible, cancellation).await?;
+                if let ViewOutcome::Analyzed(analysis) = &outcome
+                    && let Err(error) =
+                        record_blob_extractions(state, claim, &visible, analysis, now_unix).await
+                {
+                    tracing::warn!(%error, "dependency blob extraction cache update failed");
+                }
+                outcomes.insert(signature, outcome.clone());
+                outcome
+            }
+        };
+        save_view(state, claim, &view.id, manifest_hash, outcome, now_unix).await?;
+    }
+    Ok(())
+}
+
+fn visible_files(
+    config: &RepoConfig,
+    view: &ViewId,
+    files: &[DependencySnapshotFile],
+) -> Vec<DependencySnapshotFile> {
+    let views = config.views();
+    files
+        .iter()
+        .filter(|file| views.shows(view, &file.path, &config.label_for_path(&file.path)))
+        .cloned()
+        .collect()
+}
+
+fn relative_path(file: &DependencySnapshotFile) -> &str {
+    file.path.as_str().trim_start_matches('/')
+}
+
+fn manifest_entries(files: &[DependencySnapshotFile]) -> Vec<(&str, &str)> {
+    let mut entries = files
+        .iter()
+        .map(|file| (relative_path(file), file.blob.git_oid.as_str()))
+        .collect::<Vec<_>>();
+    entries.sort_unstable();
+    entries.dedup();
+    entries
+}
+
+fn content_signature(entries: &[(&str, &str)]) -> String {
+    let mut digest = Sha256::new();
+    for (path, oid) in entries {
+        for value in [path, oid] {
+            digest.update((value.len() as u64).to_le_bytes());
+            digest.update(value.as_bytes());
+        }
+    }
+    hex::encode(digest.finalize())
+}
+
+async fn analyze_view(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    visible: &[DependencySnapshotFile],
+    cancellation: &ProcessCancellation,
+) -> anyhow::Result<ViewOutcome> {
+    let result = analyzed_graph(state, claim, visible, cancellation.clone()).await;
+    if cancellation.is_cancelled() {
+        anyhow::bail!("dependency view projection was canceled");
+    }
+    Ok(match result {
+        Ok(analysis) => ViewOutcome::Analyzed(Arc::new(analysis)),
+        Err(error) => {
+            tracing::warn!(repo_id = claim.incarnation.repository_id(), %error, "dependency view projection failed");
+            ViewOutcome::Failed {
+                terminal: is_terminal(&error),
+            }
+        }
+    })
+}
+
+async fn analyzed_graph(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    visible: &[DependencySnapshotFile],
+    cancellation: ProcessCancellation,
+) -> anyhow::Result<ViewAnalysis> {
+    let snapshot = snapshot::materialize_files(state, claim, visible, cancellation.clone()).await?;
+    let output: AnalyzerOutput =
+        tokio::task::spawn_blocking(move || analyzer::run_analyzer(&snapshot, &cancellation))
+            .await??;
+    let analysis = StoredDependencyAnalysis::from_output(claim.git_head.head_oid.as_str(), output)?;
+    Ok(ViewAnalysis {
+        graph: DependencyGraph::from_analysis(&analysis),
+        unsupported: analysis.analyzed_files.is_empty() && analysis.gaps.is_empty(),
+        analyzed_files: analysis.analyzed_files.into_iter().collect(),
+    })
+}
+
+fn is_terminal(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.is::<DeterministicSnapshotError>() || cause.is::<DependencyAnalysisError>()
+    })
+}
+
+async fn save_view(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    view_id: &ViewId,
+    view_manifest_hash: String,
+    outcome: ViewOutcome,
+    now_unix: u64,
+) -> anyhow::Result<()> {
+    let input = ViewProjectionWriteInput {
+        repo_id: claim.incarnation.repository_id().to_string(),
+        incarnation_id: claim.incarnation.incarnation_id().to_string(),
+        repo_version: claim.content_version,
+        head_oid: claim.git_head.head_oid.clone(),
+        view_id: view_id.clone(),
+        view_manifest_hash,
+        extractor_versions_key: ExtractorVersions::js_ts_default().canonical_key(),
+        status: DependencyCheckStatus::Failed,
+        terminal_failure: false,
+        error: None,
+        graph: None,
+    };
+    let jobs = state.metadata.jobs();
+    let input = match outcome {
+        ViewOutcome::Analyzed(analysis) => {
+            let ready = ViewProjectionWriteInput {
+                status: if analysis.unsupported {
+                    DependencyCheckStatus::Unsupported
+                } else {
+                    DependencyCheckStatus::Ready
+                },
+                graph: Some(analysis.graph.clone()),
+                ..input.clone()
+            };
+            match jobs.save_view_dependency_projection(ready, now_unix).await {
+                Ok(_) => return Ok(()),
+                Err(error) if is_exhausted(&error) => failed(input, true),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        ViewOutcome::Failed { terminal } => failed(input, terminal),
+    };
+    jobs.save_view_dependency_projection(input, now_unix)
+        .await?;
+    Ok(())
+}
+
+fn failed(input: ViewProjectionWriteInput, terminal: bool) -> ViewProjectionWriteInput {
+    ViewProjectionWriteInput {
+        terminal_failure: terminal,
+        error: Some(
+            if terminal {
+                TERMINAL_FAILURE
+            } else {
+                RETRYABLE_FAILURE
+            }
+            .to_string(),
+        ),
+        ..input
+    }
+}
+
+fn is_exhausted(error: &PostgresError) -> bool {
+    error.kind == PostgresErrorKind::ResourceExhausted
+}
+
+async fn record_blob_extractions(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    visible: &[DependencySnapshotFile],
+    analysis: &ViewAnalysis,
+    now_unix: u64,
+) -> anyhow::Result<()> {
+    let mut extractions = BTreeMap::<&str, BlobExtraction>::new();
+    for file in visible
+        .iter()
+        .filter(|file| !file.blob.git_oid.is_empty() && is_analyzer_input(relative_path(file)))
+    {
+        let extraction = extractions
+            .entry(file.blob.git_oid.as_str())
+            .or_insert(BlobExtraction {
+                size_bytes: file.blob.size_bytes,
+                analyzed: false,
+            });
+        extraction.analyzed |= analysis.analyzed_files.contains(relative_path(file));
+    }
+    let oids = extractions
+        .keys()
+        .map(|oid| (*oid).to_string())
+        .collect::<Vec<_>>();
+    let repo_id = claim.incarnation.repository_id();
+    let incarnation_id = claim.incarnation.incarnation_id();
+    let jobs = state.metadata.jobs();
+    let cached = jobs
+        .load_blob_extractions(repo_id, incarnation_id, DEPENDENCY_ANALYZER_VERSION, &oids)
+        .await?;
+    let missing = extractions
+        .into_iter()
+        .filter(|(oid, _)| !cached.contains_key(*oid))
+        .map(|(oid, extraction)| Ok((oid.to_string(), serde_json::to_value(extraction)?)))
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    jobs.save_blob_extractions(
+        repo_id,
+        incarnation_id,
+        DEPENDENCY_ANALYZER_VERSION,
+        &missing,
+        now_unix,
+    )
+    .await?;
+    Ok(())
+}

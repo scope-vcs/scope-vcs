@@ -91,8 +91,17 @@ pub(super) async fn materialize(
     claim: &DependencyAnalysisClaim,
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
+    materialize_files(state, claim, &claim.files, cancellation).await
+}
+
+pub(super) async fn materialize_files(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    files: &[DependencySnapshotFile],
+    cancellation: ProcessCancellation,
+) -> anyhow::Result<Snapshot> {
     check_cancellation(&cancellation)?;
-    let files = files_without_symlinks(&claim.files);
+    let files = files_without_symlinks(files);
     validate_files(&files)?;
     let snapshot = Snapshot::create(&scratch_root(state))?;
     let bare = snapshot.directory.path().join("git");
