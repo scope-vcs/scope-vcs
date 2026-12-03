@@ -273,6 +273,31 @@ fn rust_sources_and_cargo_manifests_are_analyzer_inputs() {
 }
 
 #[test]
+fn rust_include_candidates_are_materialized_within_the_source_limit() {
+    for (path, size_bytes, materialized) in [
+        ("src/implementation.inc", 64, true),
+        ("src/generated.rs.in", 64, true),
+        ("src/TABLE.INC", MAX_RUST_INCLUDE_CANDIDATE_BYTES, true),
+        (
+            "vendor/huge.inc",
+            MAX_RUST_INCLUDE_CANDIDATE_BYTES + 1,
+            false,
+        ),
+        ("src/main.rs", MAX_RUST_INCLUDE_CANDIDATE_BYTES + 1, true),
+        (".github/workflows/ci.yml", 64, true),
+        ("src/message.txt", 64, false),
+        ("assets/logo.png", 64, false),
+    ] {
+        assert_eq!(
+            is_snapshot_materialized_input(path, size_bytes),
+            materialized,
+            "{path}"
+        );
+    }
+    assert!(!is_analyzer_input("src/implementation.inc"));
+}
+
+#[test]
 fn a_polyglot_graph_report_includes_every_language_and_its_coverage() {
     use crate::dependency_graph::{
         DependencyEdgePrecision, DependencyGraph, DependencyGraphEdgeInput,

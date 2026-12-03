@@ -10,7 +10,8 @@ use crate::{
     snapshot::Snapshot,
 };
 use module_tree::{
-    CrateReference, IncludeKind, ModuleTarget, SourceContext, SourceFindings, analyze_source,
+    CrateReference, IncludeKind, ModuleTarget, SourceContext, SourceFindings, SourceSyntax,
+    analyze_source,
 };
 use packages::CrateRoot;
 use rayon::prelude::*;
@@ -22,6 +23,7 @@ const MAX_TOTAL_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
 struct PendingSource {
     file: String,
     module_directory: String,
+    syntax: SourceSyntax,
     scope: usize,
     test_only: bool,
 }
@@ -34,6 +36,7 @@ pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
         .map(|(scope, root)| PendingSource {
             file: root.file.clone(),
             module_directory: paths::parent(&root.file).to_owned(),
+            syntax: SourceSyntax::Module,
             scope,
             test_only: false,
         })
@@ -70,6 +73,7 @@ pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
                         &source,
                         &SourceContext {
                             file: &pending.file,
+                            syntax: pending.syntax,
                             module_directory: &pending.module_directory,
                             package_directory: &root.package_dir,
                             test_only: pending.test_only,
@@ -126,6 +130,7 @@ fn record_findings(
         children.push(PendingSource {
             file: child,
             module_directory,
+            syntax: SourceSyntax::Module,
             scope: pending.scope,
             test_only: module.test_only,
         });
@@ -148,10 +153,11 @@ fn record_findings(
             test_scoped(EdgeKind::Include, include.test_only),
             EdgePrecision::Confirmed,
         );
-        if include.kind == IncludeKind::RustSource && include.path.ends_with(".rs") {
+        if include.kind == IncludeKind::RustSource {
             children.push(PendingSource {
                 module_directory: paths::parent(&include.path).to_owned(),
                 file: include.path,
+                syntax: SourceSyntax::Inclusion,
                 scope: pending.scope,
                 test_only: include.test_only,
             });
@@ -247,5 +253,7 @@ fn resolve_module(
 
 #[cfg(test)]
 mod crate_context_tests;
+#[cfg(test)]
+mod source_resolution_tests;
 #[cfg(test)]
 mod tests;

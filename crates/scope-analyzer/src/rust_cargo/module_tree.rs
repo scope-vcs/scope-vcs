@@ -4,8 +4,8 @@ use crate::{
 };
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::{
-    Attribute, Expr, ExprLit, ExprMacro, ImplItemFn, ItemConst, ItemEnum, ItemExternCrate, ItemFn,
-    ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait,
+    Attribute, Block, Expr, ExprLit, ExprMacro, ImplItemFn, ItemConst, ItemEnum, ItemExternCrate,
+    ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait,
     ItemTraitAlias, ItemType, ItemUnion, ItemUse, Lit, Macro, Meta, MetaList, Token, UseTree,
     parse::Parser, punctuated::Punctuated, visit::Visit,
 };
@@ -55,8 +55,15 @@ pub(crate) struct SourceFindings {
     pub(crate) gaps: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum SourceSyntax {
+    Module,
+    Inclusion,
+}
+
 pub(crate) struct SourceContext<'a> {
     pub(crate) file: &'a str,
+    pub(crate) syntax: SourceSyntax,
     pub(crate) module_directory: &'a str,
     pub(crate) package_directory: &'a str,
     pub(crate) test_only: bool,
@@ -66,15 +73,19 @@ pub(crate) fn analyze_source(
     source: &str,
     context: &SourceContext<'_>,
 ) -> Result<SourceFindings, String> {
-    let file = syn::parse_file(source).map_err(|error| format!("Rust syntax error: {error}"))?;
-    let test_only = context.test_only || file.attrs.iter().any(requires_cfg_test);
+    let parsed = parse_source(source, context.syntax)?;
+    let test_only = context.test_only
+        || matches!(&parsed, ParsedSource::Items(file) if file.attrs.iter().any(requires_cfg_test));
     let mut collector = Collector {
         context,
         inline_directories: Vec::new(),
         cfg_test_depth: usize::from(test_only),
         findings: SourceFindings::default(),
     };
-    collector.visit_file(&file);
+    match &parsed {
+        ParsedSource::Items(file) => collector.visit_file(file),
+        ParsedSource::Statements(block) => collector.visit_block(block),
+    }
     let mut findings = collector.findings;
     findings.modules.sort();
     findings.modules.dedup();
@@ -85,6 +96,24 @@ pub(crate) fn analyze_source(
     findings.gaps.sort();
     findings.gaps.dedup();
     Ok(findings)
+}
+
+enum ParsedSource {
+    Items(syn::File),
+    Statements(Block),
+}
+
+fn parse_source(source: &str, syntax: SourceSyntax) -> Result<ParsedSource, String> {
+    let items_error = match syn::parse_file(source) {
+        Ok(file) => return Ok(ParsedSource::Items(file)),
+        Err(error) => error,
+    };
+    if syntax == SourceSyntax::Inclusion
+        && let Ok(block) = syn::parse_str::<Block>(&format!("{{\n{source}\n}}"))
+    {
+        return Ok(ParsedSource::Statements(block));
+    }
+    Err(format!("Rust syntax error: {items_error}"))
 }
 
 struct Collector<'a> {
@@ -103,6 +132,12 @@ impl Collector<'_> {
         self.inline_directories
             .last()
             .map_or(self.context.module_directory, String::as_str)
+    }
+
+    fn explicit_path_directory(&self) -> &str {
+        self.inline_directories
+            .last()
+            .map_or(paths::parent(self.context.file), String::as_str)
     }
 
     fn gap(&mut self, reason: String) {
@@ -265,10 +300,12 @@ impl Collector<'_> {
         let name = name.strip_prefix("r#").unwrap_or(&name).to_owned();
         let explicit = self.path_attribute(&node.attrs, &name);
         if node.content.is_some() {
-            let base = self.lookup_directory().to_owned();
             let directory = match explicit {
-                Some(path) => self.join_or_gap(&base, &path, "Inline module"),
-                None => paths::join(&base, &name),
+                Some(path) => {
+                    let base = self.explicit_path_directory().to_owned();
+                    self.join_or_gap(&base, &path, "Inline module")
+                }
+                None => paths::join(self.lookup_directory(), &name),
             };
             self.inline_directories.push(directory.unwrap_or_default());
             syn::visit::visit_item_mod(self, node);
@@ -277,11 +314,7 @@ impl Collector<'_> {
         }
         let target = match explicit {
             Some(path) => {
-                let base = if self.inline_directories.is_empty() {
-                    paths::parent(self.context.file).to_owned()
-                } else {
-                    self.lookup_directory().to_owned()
-                };
+                let base = self.explicit_path_directory().to_owned();
                 self.join_or_gap(&base, &path, "Module")
                     .map(ModuleTarget::Explicit)
             }

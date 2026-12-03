@@ -230,7 +230,7 @@ fn validate_git_restore(
     budget: GitRestoreBudget,
 ) -> anyhow::Result<bool> {
     let required = files.iter().any(|file| {
-        is_snapshot_materialized_input(file.path.as_str())
+        is_snapshot_materialized_input(file.path.as_str(), file.blob.size_bytes)
             && matches!(&file.blob.content_ref, ContentRef::GitBlob { .. })
     });
     if !required || budget == GitRestoreBudget::VisibleFiles {
@@ -298,7 +298,7 @@ fn validate_entries<'a>(
                 "invalid dependency snapshot path: {path:?}"
             )));
         }
-        if is_snapshot_materialized_input(path) {
+        if is_snapshot_materialized_input(path, entry.size_bytes) {
             if entry.size_bytes > MAX_FILE_BYTES as u64 {
                 return Err(deterministic_failure(format!(
                     "dependency source file exceeds {MAX_FILE_BYTES} bytes"
@@ -329,7 +329,7 @@ fn write_files(
     for file in files {
         check_cancellation(cancellation)?;
         let relative_path = file.path.as_str().trim_start_matches('/');
-        let materialized = is_snapshot_materialized_input(relative_path);
+        let materialized = is_snapshot_materialized_input(relative_path, file.blob.size_bytes);
         manifest.files.push(SnapshotManifestEntry {
             path: relative_path.to_owned(),
             size_bytes: file.blob.size_bytes,
