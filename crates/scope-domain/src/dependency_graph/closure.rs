@@ -1,20 +1,24 @@
 use super::{
-    DependencyGraph,
+    DependencyGraph, DependencyNodeCoverage, DependencyNodeKind,
     crossings::{CrossingRule, exposed, severity_rank},
 };
 use crate::{
-    dependency_analysis::{DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding},
+    dependency_analysis::{
+        DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding, DependencyGap,
+        LabeledPath,
+    },
     repo_config::RepoConfig,
     views::ViewId,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ViewClosureColumn {
     pub id: ViewId,
     pub name: String,
     pub anyone: bool,
+    pub file_count: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -35,6 +39,9 @@ pub struct ViewClosureMatrix {
     pub cells: Vec<ViewClosureCell>,
     pub total_confirmed_edges: usize,
     pub total_crossings: usize,
+    pub analyzed_file_count: usize,
+    pub languages: Vec<String>,
+    pub gaps: Vec<DependencyGap>,
 }
 
 #[derive(Default)]
@@ -51,14 +58,38 @@ impl DependencyGraph {
     ) -> Result<ViewClosureMatrix, DependencyAnalysisError> {
         let views = config.views();
         let crossing = CrossingRule::new(views);
-        let columns = views
+        let mut columns = views
             .iter()
             .map(|definition| ViewClosureColumn {
                 id: definition.id.clone(),
                 name: definition.name.clone(),
                 anyone: views.is_anyone(&definition.id),
+                file_count: 0,
             })
             .collect::<Vec<_>>();
+        let view_masks = columns
+            .iter()
+            .map(|column| views.view_mask(&column.id))
+            .collect::<Vec<_>>();
+        let mut analyzed_file_count = 0;
+        let mut languages = BTreeSet::new();
+        for node in &self.nodes {
+            if node.kind != DependencyNodeKind::File {
+                continue;
+            }
+            if node.coverage == DependencyNodeCoverage::Analyzed {
+                analyzed_file_count += 1;
+                if let Some(language) = node.language.as_deref() {
+                    languages.insert(language.to_string());
+                }
+            }
+            let labeled = LabeledPath::new(config, &node.key)?;
+            for (column, mask) in columns.iter_mut().zip(&view_masks) {
+                if labeled.readers & mask != 0 {
+                    column.file_count += 1;
+                }
+            }
+        }
         let position = columns
             .iter()
             .enumerate()
@@ -137,6 +168,9 @@ impl DependencyGraph {
             cells,
             total_confirmed_edges,
             total_crossings,
+            analyzed_file_count,
+            languages: languages.into_iter().collect(),
+            gaps: self.gaps.clone(),
         })
     }
 }

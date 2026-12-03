@@ -1,5 +1,4 @@
 import {
-  loadRepoDependenciesForRequest,
   loadRepoDependencyClosureForRequest,
   loadRepoDependencyFileForRequest,
   loadRepoDependencyProjectionsForRequest,
@@ -20,10 +19,6 @@ import {
 import type { ViewFileDependencyResult } from '@/features/repo-detail/repository-file-dependencies-model'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
-
-export const loadRepositoryDependencies = createServerFn({ method: 'GET' })
-  .validator(parseRepoParams)
-  .handler(({ data }) => loadRepoDependenciesForRequest(data, getRequest().signal))
 
 export const loadRepositoryDependencyFile = createServerFn({ method: 'GET' })
   .validator(parseRepoDependencyFileInput)
