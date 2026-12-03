@@ -12,6 +12,7 @@ pub(crate) enum Kind {
     Branch,
 }
 
+#[derive(Clone)]
 pub(crate) struct Frame<'a> {
     pub(crate) indent: usize,
     pub(crate) kind: Kind,
@@ -130,7 +131,28 @@ impl<'a> Tracker<'_, 'a> {
                 return (Some(*value), crossed.then_some(scope));
             }
             crossed |= frame.kind == Kind::Function;
+            if frame.kind != Kind::Branch && frame.declared.get(name) == Some(&Kind::Module) {
+                return self.resolve_global(name, crossed);
+            }
         }
         (None, crossed.then_some(0))
+    }
+
+    fn resolve_global(&self, name: &str, crossed: bool) -> (Option<Value<'a>>, Option<usize>) {
+        let found = self
+            .frames
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, frame)| {
+                (frame.owner == Kind::Module)
+                    .then(|| frame.bindings.get(name))
+                    .flatten()
+                    .map(|value| (*value, self.scope_of(index)))
+            });
+        match found {
+            Some((value, scope)) => (Some(value), crossed.then_some(scope)),
+            None => (None, crossed.then_some(0)),
+        }
     }
 }

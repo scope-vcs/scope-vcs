@@ -35,21 +35,86 @@ fn go_imports_of_vendored_modules_resolve_to_the_vendor_tree() {
 }
 
 #[test]
-fn go_vendor_trees_without_a_manifest_stay_inactive() {
+fn go_vendor_trees_without_a_manifest_cannot_satisfy_requirements() {
     let entry = "main.go";
     let (files, tracked) = snapshot(&[
         ("go.mod", GO_MOD),
-        (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        (
+            entry,
+            "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/dep\"\n)\n",
+        ),
         ("vendor/example.com/dep/dep.go", "package dep\n"),
     ]);
 
     let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
     assert_eq!(
-        go_imports_of(&result),
-        BTreeSet::from([import(entry, external("example.com/dep"))])
+        entry_imports(&result, entry),
+        BTreeSet::from([import(entry, external("fmt"))])
+    );
+    assert_eq!(
+        result.gaps,
+        BTreeSet::from([gap(
+            entry,
+            "Go package import example.com/dep cannot build because the vendor directory in . has no vendor/modules.txt for the requirements or replacements in go.mod",
+        )])
+    );
+}
+
+#[test]
+fn go_standalone_vendor_trees_without_a_manifest_resolve_unrequired_imports() {
+    let entry = "main.go";
+    let vendored = "vendor/example.com/dep/dep.go";
+    let (files, tracked) = snapshot(&[
+        ("go.mod", "module example.com/app\n\ngo 1.20\n"),
+        (
+            entry,
+            "package main\n\nimport (\n\t\"fmt\"\n\t\"example.com/dep\"\n)\n",
+        ),
+        (vendored, "package dep\n"),
+        ("vendor/fmt/fmt.go", "package fmt\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        entry_imports(&result, entry),
+        BTreeSet::from([
+            import(entry, external("fmt")),
+            import(entry, package("go:vendor/example.com/dep")),
+        ])
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_vendor_trees_without_a_manifest_stay_inactive_before_go_1_14_and_in_workspaces() {
+    let entry = "app/main.go";
+    for (go_mod, go_work) in [
+        ("module example.com/app\n\ngo 1.13\n", None),
+        ("module example.com/app\n", None),
+        (
+            "module example.com/app\n\ngo 1.20\n",
+            Some("go 1.22\n\nuse ./app\n"),
+        ),
+    ] {
+        let mut entries = vec![
+            ("app/go.mod", go_mod),
+            ("app/vendor/example.com/dep/dep.go", "package dep\n"),
+            (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ];
+        entries.extend(go_work.map(|go_work| ("go.work", go_work)));
+        let (files, tracked) = snapshot(&entries);
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert_eq!(
+            entry_imports(&result, entry),
+            BTreeSet::from([import(entry, external("example.com/dep"))]),
+            "{go_mod} {go_work:?}"
+        );
+        assert!(result.gaps.is_empty(), "{go_mod}: {:?}", result.gaps);
+    }
 }
 
 #[test]

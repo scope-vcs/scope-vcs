@@ -27,6 +27,7 @@ pub(crate) enum GoTarget {
         targets: Vec<String>,
     },
     UnreadableVendorManifest(String),
+    InconsistentVendorTree(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +35,7 @@ pub(crate) enum GoVendorManifest {
     Module,
     Workspace,
     Unmaterialized,
+    Unlisted,
 }
 
 impl GoVendorManifest {
@@ -184,7 +186,8 @@ impl<'i> GoResolver<'i> {
             | GoTarget::AmbiguousBuilds(_)
             | GoTarget::VersionDependentReplacement { .. }
             | GoTarget::ConflictingReplacements { .. }
-            | GoTarget::UnreadableVendorManifest(_)) => target,
+            | GoTarget::UnreadableVendorManifest(_)
+            | GoTarget::InconsistentVendorTree(_)) => target,
         }
     }
 
@@ -215,6 +218,7 @@ impl<'i> GoResolver<'i> {
                         self.vendored(
                             &main.directory,
                             GoVendorManifest::Module,
+                            main.requirements.is_empty() && main.replacements.is_empty(),
                             module,
                             import,
                             |directory| directory == main.directory,
@@ -228,6 +232,7 @@ impl<'i> GoResolver<'i> {
                 self.vendored(
                     &workspace.directory,
                     GoVendorManifest::Workspace,
+                    false,
                     module,
                     import,
                     |directory| workspace.modules.contains(directory),
@@ -241,21 +246,29 @@ impl<'i> GoResolver<'i> {
         &self,
         root: &str,
         mode: GoVendorManifest,
+        unlisted_consistent: bool,
         importer: &GoModule,
         import: &str,
         main_module: impl Fn(&str) -> bool,
     ) -> Option<GoTarget> {
-        match self.index.vendor_manifests.get(root)? {
+        let manifest = match self.index.vendor_manifests.get(root)? {
             GoVendorManifest::Unmaterialized => {
                 return Some(GoTarget::UnreadableVendorManifest(
                     module_directory_label(root).to_owned(),
                 ));
             }
-            manifest @ (GoVendorManifest::Module | GoVendorManifest::Workspace) => {
-                if *manifest != mode {
-                    return None;
-                }
-            }
+            GoVendorManifest::Unlisted => GoVendorManifest::Module,
+            manifest @ (GoVendorManifest::Module | GoVendorManifest::Workspace) => *manifest,
+        };
+        if manifest != mode {
+            return None;
+        }
+        if self.index.vendor_manifests.get(root) == Some(&GoVendorManifest::Unlisted)
+            && !unlisted_consistent
+        {
+            return Some(GoTarget::InconsistentVendorTree(
+                module_directory_label(root).to_owned(),
+            ));
         }
         if let Some(target) = self.longest_module(Some(importer), import, main_module) {
             return Some(target);

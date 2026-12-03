@@ -1,9 +1,10 @@
 use crate::{
-    python_exports::{compound_header, top_level_position},
+    python_exports::top_level_position,
     python_expression_locals::{ExpressionLocals, walrus_targets},
     python_imports::{ImportRequest, loader_requests},
     python_lexer::Token,
     python_loader_calls::callee_before,
+    python_loader_flow::{Bindings, Declarations, Line, logical_lines, scope_declarations},
     python_loader_scopes::{Frame, Kind},
     python_loader_values::{Callee, Loader, Value, merge},
     python_patterns::CasePattern,
@@ -11,7 +12,8 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-struct DeferredCall<'t, 'a> {
+#[derive(Clone)]
+pub(crate) struct DeferredCall<'t, 'a> {
     scope: usize,
     callee: Callee<'a>,
     receiver: Option<Value<'a>>,
@@ -26,11 +28,15 @@ enum Target<'a> {
 
 pub(crate) struct Tracker<'t, 'a> {
     pub(crate) frames: Vec<Frame<'a>>,
-    deferred: Vec<DeferredCall<'t, 'a>>,
-    requests: Vec<Result<ImportRequest, String>>,
+    pub(crate) deferred: Vec<DeferredCall<'t, 'a>>,
+    pub(crate) requests: Vec<Result<ImportRequest, String>>,
+    pub(crate) lines: Vec<Line<'t, 'a>>,
+    pub(crate) declarations: Declarations<'a>,
+    pub(crate) loop_entry: Option<Bindings<'a>>,
 }
 
 pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest, String>> {
+    let lines = logical_lines(tokens);
     let mut tracker = Tracker {
         frames: vec![Frame {
             bindings: BTreeMap::from([
@@ -48,31 +54,11 @@ pub(crate) fn dynamic_imports(tokens: &[Token<'_>]) -> Vec<Result<ImportRequest,
         }],
         deferred: Vec::new(),
         requests: Vec::new(),
+        declarations: scope_declarations(&lines),
+        lines,
+        loop_entry: None,
     };
-    for line in tokens.split(|token| *token == Token::Newline) {
-        let (width, line) = match line {
-            [Token::Indent(width), rest @ ..] => (*width, rest),
-            line => (0, line),
-        };
-        if line.is_empty() {
-            continue;
-        }
-        while tracker.frames.len() > 1
-            && tracker
-                .frames
-                .last()
-                .is_some_and(|frame| frame.indent >= width)
-        {
-            tracker.pop();
-        }
-        match compound_header(line) {
-            Some((_, colon)) => {
-                tracker.header(width, &line[..colon]);
-                tracker.statements(&line[colon + 1..]);
-            }
-            None => tracker.statements(line),
-        }
-    }
+    tracker.run(0..tracker.lines.len());
     while !tracker.frames.is_empty() {
         tracker.pop();
     }
@@ -167,7 +153,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         state(&self.frames, loader)
     }
 
-    fn pop(&mut self) {
+    pub(crate) fn pop(&mut self) {
         let Some(mut frame) = self.frames.pop() else {
             return;
         };
@@ -201,11 +187,15 @@ impl<'t, 'a> Tracker<'t, 'a> {
         }
     }
 
-    fn header(&mut self, width: usize, header: &'t [Token<'a>]) {
+    pub(crate) fn header(&mut self, width: usize, header: &'t [Token<'a>]) {
         let header = match header {
             [Token::Name("async"), rest @ ..] => rest,
             header => header,
         };
+        if let [Token::Name("for"), targets @ ..] = header {
+            return self.for_loop(width, targets);
+        }
+        self.enter_loop();
         if let Some(pattern) = CasePattern::parse(header) {
             let subject = self
                 .frames
@@ -234,16 +224,6 @@ impl<'t, 'a> Tracker<'t, 'a> {
             [Token::Name("class"), Token::Name(name), ..] => {
                 self.bind(name, Value::Unrelated);
                 self.push(width, Kind::Class);
-            }
-            [Token::Name("for"), targets @ ..] => {
-                self.push(width, Kind::Branch);
-                let end = top_level_position(targets, Token::Name("in")).unwrap_or(targets.len());
-                let value = self.supplied(targets.get(end + 1..).unwrap_or_default());
-                let mut bindings = Vec::new();
-                self.opaque(&targets[..end], value, &mut bindings);
-                for (target, value) in bindings {
-                    self.store(target, value);
-                }
             }
             [Token::Name("match"), subject @ ..] => {
                 let subject = self.supplied(subject);
@@ -278,6 +258,21 @@ impl<'t, 'a> Tracker<'t, 'a> {
         }
     }
 
+    fn for_loop(&mut self, width: usize, targets: &'t [Token<'a>]) {
+        let end = top_level_position(targets, Token::Name("in")).unwrap_or(targets.len());
+        let iterable = targets.get(end + 1..).unwrap_or_default();
+        self.bound_calls(iterable);
+        let value = self.supplied(iterable);
+        self.enter_loop();
+        self.bound_calls(&targets[..end]);
+        self.push(width, Kind::Branch);
+        let mut bindings = Vec::new();
+        self.opaque(&targets[..end], value, &mut bindings);
+        for (target, value) in bindings {
+            self.store(target, value);
+        }
+    }
+
     fn supplied(&self, source: &[Token<'a>]) -> Value<'a> {
         if self.references_loader(source) {
             Value::Uncertain
@@ -286,7 +281,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         }
     }
 
-    fn statements(&mut self, line: &'t [Token<'a>]) {
+    pub(crate) fn statements(&mut self, line: &'t [Token<'a>]) {
         for statement in line.split(|token| *token == Token::Semicolon) {
             self.bound_calls(statement);
             self.simple(statement);

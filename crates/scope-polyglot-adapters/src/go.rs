@@ -99,13 +99,15 @@ pub fn analyze_go(
             .collect(),
         vendor_manifests: tracked_paths
             .iter()
-            .filter_map(|path| {
+            .flat_map(|path| vendor_directories(path))
+            .map(|root| (root.to_owned(), GoVendorManifest::Unlisted))
+            .chain(tracked_paths.iter().filter_map(|path| {
                 let content = files
                     .iter()
                     .find(|file| file.path == *path)
                     .and_then(|file| file.content.as_deref());
                 Some((vendor_root(path)?, GoVendorManifest::parse(content)))
-            })
+            }))
             .collect(),
     };
     let main_modules = files
@@ -246,6 +248,15 @@ pub fn analyze_go(
                     );
                     continue;
                 }
+                GoTarget::InconsistentVendorTree(root) => {
+                    result.gap(
+                        &file.path,
+                        format!(
+                            "Go package import {import} cannot build because the vendor directory in {root} has no vendor/modules.txt for the requirements or replacements in go.mod"
+                        ),
+                    );
+                    continue;
+                }
                 GoTarget::ConflictingReplacements { module, targets } => {
                     result.gap(
                         &file.path,
@@ -288,6 +299,12 @@ pub(crate) fn is_ignored(path: &str) -> bool {
     path.split('/').any(|segment| {
         segment == "testdata" || segment.starts_with('.') || segment.starts_with('_')
     })
+}
+
+fn vendor_directories(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices("vendor/")
+        .filter(|(start, _)| *start == 0 || path.as_bytes()[start - 1] == b'/')
+        .map(|(start, _)| path[..start].strip_suffix('/').unwrap_or_default())
 }
 
 fn vendor_root(path: &str) -> Option<String> {
