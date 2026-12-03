@@ -347,6 +347,8 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
         ),
         (store, "package store\n\nimport \"sync\"\n"),
         (cache, "package store\n"),
+        ("cmd/server/main_test.go", "package main\n"),
+        ("tools/gen.go", "// generator\npackage main\n"),
         ("internal/store/testdata/fixture.go", "package fixture\n"),
         ("internal/missing/README.md", ""),
         ("libs/shared/log/log.go", "package log\n"),
@@ -375,6 +377,11 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
         import(store, external("sync")),
     ]);
     expected.extend(member(main, "go:example.com/app/cmd/server"));
+    expected.extend(member(
+        "cmd/server/main_test.go",
+        "go:example.com/app/cmd/server",
+    ));
+    expected.extend(member("tools/gen.go", "go:example.com/app/tools"));
     expected.extend(member(store, "go:example.com/app/internal/store"));
     expected.extend(member(cache, "go:example.com/app/internal/store"));
     expected.extend(member(
@@ -386,6 +393,17 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
         "go:example.com/app/third_party/legacy/codec",
     ));
     assert_eq!(result.edges, expected);
+    assert_eq!(
+        result
+            .entries
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.source))
+            .collect::<Vec<_>>(),
+        [
+            (main, "go package main"),
+            ("tools/gen.go", "go package main")
+        ]
+    );
     assert!(
         !result
             .analyzed_files

@@ -500,6 +500,21 @@ fn path_conventions_and_configured_roots_become_dependency_roots() {
         "pkg/math.spec.cjs",
         "tools/run.ts",
         "src/env.d.ts",
+        "cmd/server/main.go",
+        "cmd/server/main_test.go",
+        "py/app/__main__.py",
+        "py/app/test_views.py",
+        "py/app/views_test.py",
+        "py/conftest.py",
+        "py/app/views.py",
+        "deploy/Dockerfile",
+        "deploy/Dockerfile.worker",
+        "deploy/api.dockerfile",
+        "Containerfile",
+        "Makefile",
+        "build/rules.mk",
+        ".github/workflows/ci.yml",
+        ".github/workflows/nested/ci.yml",
     ]
     .map(String::from);
     let roots = discover_roots_from_paths(&paths, &config(r#"["/tools/**"]"#));
@@ -507,12 +522,24 @@ fn path_conventions_and_configured_roots_become_dependency_roots() {
         .iter()
         .map(|root| (root.path.as_str(), root.kind))
         .collect::<Vec<_>>();
-    use DependencyRootKind::{Configured, FrameworkRoute, Test};
+    use DependencyRootKind::{Configured, FrameworkRoute, PackageEntry, Script, Test, Workflow};
     assert_eq!(
         found,
         [
+            (".github/workflows/ci.yml", Workflow),
+            ("Containerfile", PackageEntry),
+            ("Makefile", Script),
+            ("build/rules.mk", Script),
+            ("cmd/server/main_test.go", Test),
+            ("deploy/Dockerfile", PackageEntry),
+            ("deploy/Dockerfile.worker", PackageEntry),
+            ("deploy/api.dockerfile", PackageEntry),
             ("pkg/__tests__/math.ts", Test),
             ("pkg/math.spec.cjs", Test),
+            ("py/app/__main__.py", PackageEntry),
+            ("py/app/test_views.py", Test),
+            ("py/app/views_test.py", Test),
+            ("py/conftest.py", Test),
             ("site/app/blog/page.tsx", FrameworkRoute),
             ("site/pages/about.jsx", FrameworkRoute),
             ("tools/run.ts", Configured),
@@ -524,7 +551,20 @@ fn path_conventions_and_configured_roots_become_dependency_roots() {
             ("web/vite.config.ts", FrameworkRoute),
         ]
     );
-    assert_eq!(roots[4].source, "repo config dependencies.roots /tools/**");
+    let source = |path: &str| {
+        roots
+            .iter()
+            .find(|root| root.path == path)
+            .map(|root| root.source.as_str())
+    };
+    assert_eq!(
+        source("tools/run.ts"),
+        Some("repo config dependencies.roots /tools/**")
+    );
+    assert_eq!(
+        source("deploy/Dockerfile"),
+        Some("container build file convention")
+    );
 }
 
 #[test]

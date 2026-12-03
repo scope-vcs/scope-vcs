@@ -1,5 +1,5 @@
 use crate::{
-    go_source::go_imports,
+    go_source::{go_imports, go_package_name},
     paths::{depth, extension, file_name, is_within, join, parent_directory},
     types::{
         AdapterEdgeKind, AdapterEdgePrecision, AdapterInputFile, AdapterLanguage, AdapterNodeKind,
@@ -7,6 +7,8 @@ use crate::{
     },
 };
 use std::collections::BTreeSet;
+
+const GO_MAIN_PACKAGE_ENTRY: &str = "go package main";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct GoModule {
@@ -66,6 +68,9 @@ pub fn analyze_go(files: &[AdapterInputFile], tracked_paths: &BTreeSet<String>) 
         let Some(content) = result.source(file, AdapterLanguage::Go, MAX_SOURCE_BYTES) else {
             continue;
         };
+        if go_package_name(content) == Some("main") && !file.path.ends_with("_test.go") {
+            result.entry(&file.path, GO_MAIN_PACKAGE_ENTRY);
+        }
         let directory = parent_directory(&file.path);
         let package = index.package_key(directory);
         result.node(AdapterNodeKind::Package, &package, AdapterLanguage::Go);

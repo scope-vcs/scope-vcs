@@ -2,6 +2,7 @@ use crate::{
     model::{EdgeKind, EdgePrecision, GraphBuilder, GraphNode, Language},
     snapshot::Snapshot,
 };
+use scope_domain::dependency_graph::{DependencyRoot, DependencyRootKind};
 use scope_polyglot_adapters::{
     AdapterEdgeKind, AdapterEdgePrecision, AdapterInputFile, AdapterNodeKind, AdapterResult,
     analyze_go, analyze_path_references, analyze_python, is_go_input, is_python_input,
@@ -111,6 +112,9 @@ fn record(graph: &mut GraphBuilder, adapter: Adapter, result: AdapterResult) {
     for gap in result.gaps {
         graph.gap(gap.path, gap.reason);
     }
+    graph.extend_roots(result.entries.into_iter().map(|entry| {
+        DependencyRoot::new(entry.path, DependencyRootKind::PackageEntry, entry.source)
+    }));
 }
 
 fn graph_node(adapter: Adapter, kind: AdapterNodeKind, key: &str) -> GraphNode {

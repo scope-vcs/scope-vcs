@@ -82,6 +82,14 @@ fn quoted_end(bytes: &[u8], mut index: usize, quote: u8) -> usize {
     bytes.len()
 }
 
+pub(crate) fn go_package_name(source: &str) -> Option<&str> {
+    let mut tokens = GoLexer { source, index: 0 };
+    match (tokens.next(), tokens.next()) {
+        (Some(GoToken::Ident("package")), Some(GoToken::Ident(name))) => Some(name),
+        _ => None,
+    }
+}
+
 pub(crate) fn go_imports(source: &str) -> Vec<&str> {
     let mut tokens = GoLexer { source, index: 0 };
     let mut imports = Vec::new();

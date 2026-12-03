@@ -51,6 +51,12 @@ pub struct AdapterGap {
     pub reason: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AdapterEntry {
+    pub path: String,
+    pub source: &'static str,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdapterInputFile {
     pub path: String,
@@ -63,6 +69,7 @@ pub struct AdapterResult {
     pub edges: BTreeSet<AdapterEdge>,
     pub gaps: BTreeSet<AdapterGap>,
     pub analyzed_files: BTreeSet<String>,
+    pub entries: BTreeSet<AdapterEntry>,
 }
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
@@ -95,6 +102,13 @@ impl AdapterResult {
             target_key: target.1.to_owned(),
             kind,
             precision,
+        });
+    }
+
+    pub(crate) fn entry(&mut self, path: &str, source: &'static str) {
+        self.entries.insert(AdapterEntry {
+            path: path.to_owned(),
+            source,
         });
     }
 

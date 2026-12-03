@@ -507,14 +507,30 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
     );
     assert_eq!(matrix.total_crossings, 3);
 
-    let reachability = graph.compute_reachability(
-        &[DependencyRoot::new(
-            "Dockerfile",
-            DependencyRootKind::Configured,
-            "test",
-        )],
-        ReachabilityProfile::All,
-    );
+    for (path, source) in [
+        ("Dockerfile", "container build file convention"),
+        ("go/helper.go", "go package main"),
+        ("go/main.go", "go package main"),
+    ] {
+        assert!(
+            graph.roots.contains(&DependencyRoot::new(
+                path,
+                DependencyRootKind::PackageEntry,
+                source,
+            )),
+            "{path}"
+        );
+    }
+    let reachability = graph.compute_reachability(&graph.roots, ReachabilityProfile::Production);
+    let status = |path: &str| reachability.entry(path).expect(path).status;
+    for path in [
+        "Dockerfile",
+        "go/main.go",
+        "go/helper.go",
+        "go/internal/vault/keys.go",
+    ] {
+        assert_eq!(status(path), FileReachabilityStatus::Reachable, "{path}");
+    }
     let deploy = reachability
         .entry("scripts/deploy.sh")
         .expect("deploy script entry");

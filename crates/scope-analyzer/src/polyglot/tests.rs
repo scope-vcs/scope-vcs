@@ -3,7 +3,10 @@ use crate::{
     model::{EdgeKind, EdgePrecision, Language, NodeKind, PolyglotOutput},
 };
 use scope_dependency_analyzer::{SnapshotManifest, SnapshotManifestEntry, write_snapshot_manifest};
-use scope_domain::dependency_analysis::is_analyzer_input;
+use scope_domain::{
+    dependency_analysis::is_analyzer_input,
+    dependency_graph::{DependencyRoot, DependencyRootKind},
+};
 use scope_polyglot_adapters::{is_go_input, is_python_input, scans_path_references};
 use std::fs;
 
@@ -127,6 +130,11 @@ fn adapter_results_become_namespaced_graph_nodes_with_preserved_precision() {
             .any(|gap| gap.path == "broken.sh" && gap.reason == "file is not valid UTF-8")
     );
     assert!(!output.analyzed_files.contains(&"broken.sh".to_owned()));
+    assert!(output.roots.contains(&DependencyRoot::new(
+        "main.go",
+        DependencyRootKind::PackageEntry,
+        "go package main",
+    )));
 }
 
 #[test]
