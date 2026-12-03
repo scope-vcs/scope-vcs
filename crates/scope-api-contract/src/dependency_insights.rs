@@ -281,6 +281,7 @@ pub struct RepositoryViewProjectionSummaryResponse {
     pub node_count: usize,
     pub edge_count: usize,
     pub gap_count: usize,
+    pub comparison_available: bool,
     pub divergent_resolutions: Vec<RepositoryDivergentResolutionResponse>,
     pub error: Option<String>,
 }
@@ -295,6 +296,7 @@ impl From<ViewProjectionSummary> for RepositoryViewProjectionSummaryResponse {
             node_count: summary.node_count,
             edge_count: summary.edge_count,
             gap_count: summary.gap_count,
+            comparison_available: summary.comparison_available,
             divergent_resolutions: summary
                 .divergent_resolutions
                 .into_iter()

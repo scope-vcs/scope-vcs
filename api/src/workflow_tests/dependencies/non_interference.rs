@@ -257,6 +257,7 @@ async fn maintainers_see_resolutions_a_hidden_config_changes_and_outsiders_do_no
         let view_id = projection["view_id"].as_str().unwrap();
         assert_eq!(projection["status"], "Ready", "{view_id}");
         assert_eq!(projection["error"], serde_json::Value::Null, "{view_id}");
+        assert_eq!(projection["comparison_available"], true, "{view_id}");
         assert_eq!(
             projection["divergent_resolutions"],
             serde_json::json!([{
@@ -277,6 +278,7 @@ async fn maintainers_see_resolutions_a_hidden_config_changes_and_outsiders_do_no
 
     let unaffected = response_json(read_projections(&repo_b, Some(&bearer_header())).await).await;
     for projection in unaffected["projections"].as_array().unwrap() {
+        assert_eq!(projection["comparison_available"], true);
         assert_eq!(projection["divergent_resolutions"], serde_json::json!([]));
     }
 

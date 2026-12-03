@@ -160,6 +160,53 @@ fn an_import_that_resolves_to_a_different_visible_file_is_redirected() {
 }
 
 #[test]
+fn several_changed_imports_from_one_source_are_reported_without_invented_pairings() {
+    let full = graph(&[
+        ("src/app.ts", "src/a/one.ts", Import, Confirmed),
+        ("src/app.ts", "src/a/two.ts", Import, Confirmed),
+        ("src/app.ts", "src/types.ts", TypeImport, Confirmed),
+    ]);
+    let projected = graph(&[
+        ("src/app.ts", "src/b/one.ts", Import, Confirmed),
+        ("src/app.ts", "src/b/two.ts", Import, Confirmed),
+        ("src/app.ts", "src/types.ts", TypeImport, Confirmed),
+    ]);
+    assert_eq!(
+        compare_view_projection(&full, &projected, &config(), &view("public")).unwrap(),
+        [
+            divergence("public", "src/app.ts", None, Some("src/b/one.ts"), Import),
+            divergence("public", "src/app.ts", None, Some("src/b/two.ts"), Import),
+            divergence("public", "src/app.ts", Some("src/a/one.ts"), None, Import),
+            divergence("public", "src/app.ts", Some("src/a/two.ts"), None, Import),
+        ]
+    );
+}
+
+#[test]
+fn projections_are_compared_only_against_a_full_graph_of_the_same_commit() {
+    let full = graph(&[("src/app.ts", "src/lib/util.ts", Import, Confirmed)]);
+    let projected = graph(&[]);
+    let mut older = graph(&[]);
+    older.commit_oid = "previous".into();
+    let compare = |full: Option<&DependencyGraph>, projected: Option<&DependencyGraph>| {
+        compare_matching_view_projection(full, projected, &config(), &view("public")).unwrap()
+    };
+    assert_eq!(
+        compare(Some(&full), Some(&projected)),
+        Some(vec![divergence(
+            "public",
+            "src/app.ts",
+            Some("src/lib/util.ts"),
+            None,
+            Import
+        )])
+    );
+    assert_eq!(compare(Some(&full), Some(&older)), None);
+    assert_eq!(compare(None, Some(&projected)), None);
+    assert_eq!(compare(Some(&full), None), None);
+}
+
+#[test]
 fn a_hidden_target_is_a_view_crossing_and_never_named_as_a_divergence() {
     let full = graph(&[
         ("src/app.ts", "internal/secret.ts", Import, Confirmed),

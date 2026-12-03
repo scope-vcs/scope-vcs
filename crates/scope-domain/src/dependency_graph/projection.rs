@@ -7,7 +7,7 @@ use crate::{
     views::ViewId,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct DivergentResolution {
@@ -27,6 +27,7 @@ pub struct ViewProjectionSummary {
     pub node_count: usize,
     pub edge_count: usize,
     pub gap_count: usize,
+    pub comparison_available: bool,
     pub divergent_resolutions: Vec<DivergentResolution>,
     pub error: Option<String>,
 }
@@ -40,6 +41,26 @@ pub struct BlobExtractionEntry {
 
 type ConfirmedEdge<'a> = (&'a str, &'a str, DependencyEdgeKind);
 
+#[derive(Default)]
+struct SourceDivergence<'a> {
+    lost_targets: Vec<&'a str>,
+    extra_targets: Vec<&'a str>,
+}
+
+pub fn compare_matching_view_projection(
+    full_graph: Option<&DependencyGraph>,
+    view_graph: Option<&DependencyGraph>,
+    config: &RepoConfig,
+    view_id: &ViewId,
+) -> Result<Option<Vec<DivergentResolution>>, DependencyAnalysisError> {
+    match (full_graph, view_graph) {
+        (Some(full), Some(view)) if full.commit_oid == view.commit_oid => {
+            compare_view_projection(full, view, config, view_id).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
 pub fn compare_view_projection(
     full_graph: &DependencyGraph,
     view_graph: &DependencyGraph,
@@ -52,8 +73,23 @@ pub fn compare_view_projection(
     let full_edges = full_graph.confirmed_file_edges();
     let view_edges = view_graph.confirmed_file_edges();
     let mut visibility = ViewVisibility::new(config, view_id);
-    let mut matched = BTreeSet::<ConfirmedEdge<'_>>::new();
-    let mut divergences = Vec::new();
+    let mut sources = BTreeMap::<(&str, DependencyEdgeKind), SourceDivergence<'_>>::new();
+    for &(source, target, kind) in full_edges.difference(&view_edges) {
+        if visibility.shows(source)? && visibility.shows(target)? {
+            sources
+                .entry((source, kind))
+                .or_default()
+                .lost_targets
+                .push(target);
+        }
+    }
+    for &(source, target, kind) in view_edges.difference(&full_edges) {
+        sources
+            .entry((source, kind))
+            .or_default()
+            .extra_targets
+            .push(target);
+    }
     let divergence =
         |source: &str, full: Option<&str>, projected: Option<&str>, kind| DivergentResolution {
             view_id: view_id.clone(),
@@ -62,37 +98,23 @@ pub fn compare_view_projection(
             projected_target: projected.map(str::to_string),
             edge_kind: kind,
         };
-    for &(source, target, kind) in &full_edges {
-        if view_edges.contains(&(source, target, kind))
-            || !visibility.shows(source)?
-            || !visibility.shows(target)?
-        {
+    let mut divergences = Vec::new();
+    for ((source, kind), targets) in sources {
+        if let ([lost], [extra]) = (
+            targets.lost_targets.as_slice(),
+            targets.extra_targets.as_slice(),
+        ) {
+            divergences.push(divergence(source, Some(lost), Some(extra), kind));
             continue;
         }
-        let redirected = view_edges
-            .range((source, "", kind)..)
-            .take_while(|(other_source, _, _)| *other_source == source)
-            .filter(|&&(_, other_target, other_kind)| {
-                other_kind == kind && !full_edges.contains(&(source, other_target, kind))
-            })
-            .copied()
-            .collect::<Vec<_>>();
-        if redirected.is_empty() {
-            divergences.push(divergence(source, Some(target), None, kind));
+        for lost in targets.lost_targets {
+            divergences.push(divergence(source, Some(lost), None, kind));
         }
-        for edge in redirected {
-            divergences.push(divergence(source, Some(target), Some(edge.1), kind));
-            matched.insert(edge);
-        }
-    }
-    for &edge in &view_edges {
-        let (source, target, kind) = edge;
-        if !matched.contains(&edge) && !full_edges.contains(&edge) {
-            divergences.push(divergence(source, None, Some(target), kind));
+        for extra in targets.extra_targets {
+            divergences.push(divergence(source, None, Some(extra), kind));
         }
     }
     divergences.sort();
-    divergences.dedup();
     Ok(divergences)
 }
 

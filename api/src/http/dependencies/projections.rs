@@ -9,7 +9,7 @@ use axum::{
 };
 use scope_api_contract::RepositoryDependencyProjectionsResponse;
 use scope_domain::{
-    dependency_graph::{DependencyGraph, ViewProjectionSummary, compare_view_projection},
+    dependency_graph::{DependencyGraph, ViewProjectionSummary, compare_matching_view_projection},
     repo_config::RepoConfig,
 };
 use scope_postgres::db::ViewDependencyProjectionRecord;
@@ -54,13 +54,9 @@ fn projection_summary(
     view_graph: Option<&DependencyGraph>,
     record: ViewDependencyProjectionRecord,
 ) -> Result<ViewProjectionSummary, ApiError> {
-    let divergent_resolutions = match (full_graph, view_graph) {
-        (Some(full), Some(view)) if full.commit_oid == view.commit_oid => {
-            compare_view_projection(full, view, config, &record.view_id)
-                .map_err(ApiError::internal)?
-        }
-        _ => Vec::new(),
-    };
+    let comparison =
+        compare_matching_view_projection(full_graph, view_graph, config, &record.view_id)
+            .map_err(ApiError::internal)?;
     let view_name = config
         .views()
         .get(&record.view_id)
@@ -74,7 +70,8 @@ fn projection_summary(
         node_count: view_graph.map_or(0, |graph| graph.nodes.len()),
         edge_count: view_graph.map_or(0, |graph| graph.forward_targets.len()),
         gap_count: view_graph.map_or(0, |graph| graph.gaps.len()),
-        divergent_resolutions,
+        comparison_available: comparison.is_some(),
+        divergent_resolutions: comparison.unwrap_or_default(),
         error: record.error,
     })
 }

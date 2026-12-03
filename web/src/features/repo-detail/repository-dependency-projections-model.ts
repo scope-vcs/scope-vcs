@@ -80,7 +80,7 @@ export function projectionViewRow(projection: RepositoryViewProjectionSummaryRes
     counts: analyzed
       ? `${plural(projection.edge_count, 'import')} · ${plural(projection.gap_count, 'gap')}`
       : null,
-    divergenceSummary: divergenceSummary(divergences.length, analyzed),
+    divergenceSummary: divergenceSummary(divergences.length, analyzed, projection.comparison_available),
     divergences,
     edgeCount: projection.edge_count,
     error: projection.status === 'Failed' ? projection.error ?? 'Analysis failed' : null,
@@ -112,8 +112,9 @@ function divergenceSegments({ full_target, projected_target }: RepositoryDiverge
   return [text('resolves to nothing in either view')]
 }
 
-function divergenceSummary(count: number, analyzed: boolean) {
+function divergenceSummary(count: number, analyzed: boolean, comparisonAvailable: boolean) {
   if (!analyzed) return null
+  if (!comparisonAvailable) return 'Waiting for matching full-view analysis to compare resolutions'
   if (count === 0) return 'Every import resolves as in the full view'
   return `${plural(count, 'import')} ${count === 1 ? 'resolves' : 'resolve'} differently than in the full view`
 }

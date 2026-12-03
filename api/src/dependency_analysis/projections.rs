@@ -168,7 +168,7 @@ async fn analyzed_graph(
     visible: &[DependencySnapshotFile],
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<ViewAnalysis> {
-    let snapshot = snapshot::materialize_files(state, claim, visible, cancellation.clone()).await?;
+    let snapshot = snapshot::materialize_view(state, claim, visible, cancellation.clone()).await?;
     let output: AnalyzerOutput =
         tokio::task::spawn_blocking(move || analyzer::run_analyzer(&snapshot, &cancellation))
             .await??;

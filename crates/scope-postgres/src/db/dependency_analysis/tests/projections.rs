@@ -458,3 +458,80 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
         .unwrap();
     assert_eq!(owner_public.graph_key, Some(key));
 }
+
+async fn backfill_at(store: &MetadataStore, now: u64) -> u64 {
+    store
+        .jobs()
+        .enqueue_dependency_analysis_backfill(DEPENDENCY_ANALYZER_VERSION, now, 10)
+        .await
+        .unwrap()
+}
+
+async fn reuse_analysis_at(store: &MetadataStore, now: u64) {
+    let claim = claim_job(store, "worker-b", now, 30).await.unwrap();
+    assert!(claim.reusable_analysis.is_some());
+    assert_eq!(
+        store
+            .jobs()
+            .complete_reused_dependency_analysis_claim(&claim, now)
+            .await
+            .unwrap(),
+        DependencyCompletion::Completed
+    );
+}
+
+async fn save_at(store: &MetadataStore, input: ViewProjectionWriteInput, now: u64) {
+    assert_eq!(
+        store
+            .jobs()
+            .save_view_dependency_projection(input, now)
+            .await
+            .unwrap(),
+        DependencyCompletion::Completed
+    );
+}
+
+#[tokio::test]
+async fn backfill_retries_missing_and_retryable_view_projections_until_they_settle() {
+    let store = seeded_store().await;
+    let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    store
+        .jobs()
+        .complete_dependency_analysis_claim(&first, output(), NOW)
+        .await
+        .unwrap();
+    let retry = super::backfill::VIEW_PROJECTION_RETRY_SECONDS + 1;
+
+    assert_eq!(backfill_at(&store, NOW).await, 0);
+    let missing = NOW + retry;
+    assert_eq!(backfill_at(&store, missing).await, 1);
+    assert_eq!(backfill_at(&store, missing).await, 0);
+    reuse_analysis_at(&store, missing).await;
+    let mut retryable = input(DependencyCheckStatus::Failed, None, manifest("1"));
+    retryable.error = Some("resolver interrupted".into());
+    save_at(&store, retryable.clone(), missing).await;
+
+    assert_eq!(backfill_at(&store, missing + 1).await, 0);
+    let failed = missing + retry;
+    assert_eq!(backfill_at(&store, failed).await, 1);
+    reuse_analysis_at(&store, failed).await;
+    let terminal = ViewProjectionWriteInput {
+        terminal_failure: true,
+        ..retryable
+    };
+    save_at(&store, terminal, failed).await;
+
+    let settled_terminal = failed + retry;
+    assert_eq!(backfill_at(&store, settled_terminal).await, 0);
+    save_at(
+        &store,
+        input(
+            DependencyCheckStatus::Ready,
+            Some(public_graph()),
+            manifest("1"),
+        ),
+        settled_terminal,
+    )
+    .await;
+    assert_eq!(backfill_at(&store, settled_terminal + retry).await, 0);
+}

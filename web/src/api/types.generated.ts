@@ -88,7 +88,7 @@ export type RepositoryRequestDependencyDiffResponse = { status: RepositoryDepend
 
 export type RepositoryDivergentResolutionResponse = { view_id: ViewId, source_path: string, full_target: string | null, projected_target: string | null, edge_kind: RepositoryDependencyEdgeKind, };
 
-export type RepositoryViewProjectionSummaryResponse = { view_id: ViewId, view_name: string, status: RepositoryDependencyCheckStatus, view_manifest_hash: string | null, node_count: number, edge_count: number, gap_count: number, divergent_resolutions: Array<RepositoryDivergentResolutionResponse>, error: string | null, };
+export type RepositoryViewProjectionSummaryResponse = { view_id: ViewId, view_name: string, status: RepositoryDependencyCheckStatus, view_manifest_hash: string | null, node_count: number, edge_count: number, gap_count: number, comparison_available: boolean, divergent_resolutions: Array<RepositoryDivergentResolutionResponse>, error: string | null, };
 
 export type RepositoryDependencyProjectionsResponse = { status: RepositoryDependencyCheckStatus, commit_oid: string | null, projections: Array<RepositoryViewProjectionSummaryResponse>, error: string | null, };
 

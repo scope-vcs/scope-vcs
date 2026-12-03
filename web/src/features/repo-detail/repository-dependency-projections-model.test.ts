@@ -18,6 +18,7 @@ function projection(
   overrides: Partial<RepositoryViewProjectionSummaryResponse> = {},
 ): RepositoryViewProjectionSummaryResponse {
   return {
+    comparison_available: true,
     divergent_resolutions: [],
     edge_count: 12,
     error: null,
@@ -88,6 +89,22 @@ test('divergent resolutions describe how the view resolves each import', () => {
   )
   assert.equal(row.divergences[1]?.sourcePath, 'src/app.ts')
   assert.equal(new Set(row.divergences.map((value) => value.key)).size, 3)
+})
+
+test('an analyzed view without a matching full graph waits instead of claiming agreement', () => {
+  const rows = rowsOf(present({
+    projections: [
+      projection({ comparison_available: false }),
+      projection({ comparison_available: false, status: 'Updating', view_id: 'partners', view_name: 'Partners' }),
+    ],
+  }))
+  assert.deepEqual(
+    rows.map((row) => [row.viewId, row.counts, row.divergences, row.divergenceSummary]),
+    [
+      ['public', '12 imports · 1 gap', [], 'Waiting for matching full-view analysis to compare resolutions'],
+      ['partners', '12 imports · 1 gap', [], 'Waiting for matching full-view analysis to compare resolutions'],
+    ],
+  )
 })
 
 test('pending and failed views show their state without counts', () => {
