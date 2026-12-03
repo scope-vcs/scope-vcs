@@ -2,6 +2,7 @@ use crate::{
     python_exports::{Block, compound_header},
     python_lexer::Token,
     python_loader_scopes::{Frame, Kind},
+    python_loader_sources::Source,
     python_loader_values::Value,
     python_loaders::Tracker,
 };
@@ -10,7 +11,10 @@ use std::{collections::BTreeMap, ops::Range};
 const LOOP_PASSES: usize = 4;
 
 pub(crate) type Line<'t, 'a> = (usize, &'t [Token<'a>]);
-pub(crate) type Bindings<'a> = Vec<BTreeMap<&'a str, Value<'a>>>;
+pub(crate) type Bindings<'a> = Vec<(
+    BTreeMap<&'a str, Value<'a>>,
+    BTreeMap<&'a str, Vec<Source<'a>>>,
+)>;
 pub(crate) type Declarations<'a> = BTreeMap<usize, Vec<(&'a str, Kind)>>;
 
 pub(crate) fn logical_lines<'t, 'a>(tokens: &'t [Token<'a>]) -> Vec<Line<'t, 'a>> {
@@ -79,20 +83,23 @@ fn is_loop(line: &[Token<'_>]) -> bool {
 }
 
 fn bindings<'a>(frames: &[Frame<'a>]) -> Bindings<'a> {
-    frames.iter().map(|frame| frame.bindings.clone()).collect()
+    frames
+        .iter()
+        .map(|frame| (frame.bindings.clone(), frame.sources.clone()))
+        .collect()
 }
 
 fn widen<'a>(entry: Bindings<'a>, exit: Bindings<'a>) -> Bindings<'a> {
     entry
         .into_iter()
         .zip(exit)
-        .map(|(entry, mut exit)| {
+        .map(|((entry, _), (mut exit, sources))| {
             for (name, value) in &mut exit {
                 if entry.get(name) != Some(value) {
                     *value = Value::Uncertain;
                 }
             }
-            exit
+            (exit, sources)
         })
         .collect()
 }
@@ -174,8 +181,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
 
     pub(crate) fn enter_loop(&mut self) {
         if let Some(entry) = self.loop_entry.take() {
-            for (frame, bindings) in self.frames.iter_mut().zip(entry) {
+            for (frame, (bindings, sources)) in self.frames.iter_mut().zip(entry) {
                 frame.bindings = bindings;
+                frame.sources = sources;
             }
         }
     }

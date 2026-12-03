@@ -94,7 +94,7 @@ pub(crate) fn merge<'a>(previous: Option<Value<'a>>, next: Option<Value<'a>>) ->
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Callee<'a> {
     Name(&'a str),
     Attribute(&'a str, &'a str),

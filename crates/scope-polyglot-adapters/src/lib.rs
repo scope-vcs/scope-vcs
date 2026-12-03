@@ -19,6 +19,7 @@ mod python_lexer;
 mod python_loader_calls;
 mod python_loader_flow;
 mod python_loader_scopes;
+mod python_loader_sources;
 mod python_loader_values;
 mod python_loaders;
 mod python_patterns;
@@ -50,6 +51,8 @@ mod python_deferred_loader_tests;
 mod python_dynamic_import_tests;
 #[cfg(test)]
 mod python_export_tests;
+#[cfg(test)]
+mod python_loader_alias_tests;
 #[cfg(test)]
 mod python_loader_binding_tests;
 #[cfg(test)]

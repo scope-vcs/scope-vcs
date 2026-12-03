@@ -1,4 +1,5 @@
 use crate::{
+    python_loader_sources::Source,
     python_loader_values::{Value, merge},
     python_loaders::Tracker,
 };
@@ -18,10 +19,12 @@ pub(crate) struct Frame<'a> {
     pub(crate) kind: Kind,
     pub(crate) owner: Kind,
     pub(crate) bindings: BTreeMap<&'a str, Value<'a>>,
+    pub(crate) sources: BTreeMap<&'a str, Vec<Source<'a>>>,
     pub(crate) declared: BTreeMap<&'a str, Kind>,
     pub(crate) cleared: Vec<&'a str>,
     pub(crate) escaped: Vec<(&'a str, Value<'a>)>,
     pub(crate) subject: Value<'a>,
+    pub(crate) subject_sources: Vec<Source<'a>>,
 }
 
 impl<'a> Frame<'a> {
@@ -31,16 +34,27 @@ impl<'a> Frame<'a> {
             kind,
             owner,
             bindings: BTreeMap::new(),
+            sources: BTreeMap::new(),
             declared: BTreeMap::new(),
             cleared: Vec::new(),
             escaped: Vec::new(),
             subject: Value::Unrelated,
+            subject_sources: Vec::new(),
         }
     }
 }
 
 impl<'a> Tracker<'_, 'a> {
     pub(crate) fn bind(&mut self, name: &'a str, value: Value<'a>) {
+        self.bind_sourced(name, value, Vec::new());
+    }
+
+    pub(crate) fn bind_sourced(
+        &mut self,
+        name: &'a str,
+        value: Value<'a>,
+        sources: Vec<Source<'a>>,
+    ) {
         if let Some(index) = self.declared_owner(name) {
             let frame = &mut self.frames[index];
             let previous = frame
@@ -56,12 +70,17 @@ impl<'a> Tracker<'_, 'a> {
         }
         if let Some(frame) = self.frames.last_mut() {
             frame.bindings.insert(name, value);
+            if sources.is_empty() {
+                frame.sources.remove(name);
+            } else {
+                frame.sources.insert(name, sources);
+            }
             let scope = self.scope_of(self.frames.len() - 1);
             self.observe_name(scope, name, value);
         }
     }
 
-    fn scope_of(&self, index: usize) -> usize {
+    pub(crate) fn scope_of(&self, index: usize) -> usize {
         self.frames[..=index]
             .iter()
             .rposition(|frame| frame.kind != Kind::Branch)
@@ -120,39 +139,30 @@ impl<'a> Tracker<'_, 'a> {
     pub(crate) fn resolve_from(
         &self,
         name: &str,
-        mut crossed: bool,
+        crossed: bool,
     ) -> (Option<Value<'a>>, Option<usize>) {
+        let (index, crossed) = self.find(name, crossed);
+        let scope = index.map_or(0, |index| self.scope_of(index));
+        let value = index.and_then(|index| self.frames[index].bindings.get(name).copied());
+        (value, crossed.then_some(scope))
+    }
+
+    pub(crate) fn find(&self, name: &str, mut crossed: bool) -> (Option<usize>, bool) {
         for (index, frame) in self.frames.iter().enumerate().rev() {
             if crossed && frame.owner == Kind::Class {
                 continue;
             }
-            if let Some(value) = frame.bindings.get(name) {
-                let scope = self.scope_of(index);
-                return (Some(*value), crossed.then_some(scope));
+            if frame.bindings.contains_key(name) {
+                return (Some(index), crossed);
             }
             crossed |= frame.kind == Kind::Function;
             if frame.kind != Kind::Branch && frame.declared.get(name) == Some(&Kind::Module) {
-                return self.resolve_global(name, crossed);
+                let global = self.frames.iter().rposition(|frame| {
+                    frame.owner == Kind::Module && frame.bindings.contains_key(name)
+                });
+                return (global, crossed);
             }
         }
-        (None, crossed.then_some(0))
-    }
-
-    fn resolve_global(&self, name: &str, crossed: bool) -> (Option<Value<'a>>, Option<usize>) {
-        let found = self
-            .frames
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, frame)| {
-                (frame.owner == Kind::Module)
-                    .then(|| frame.bindings.get(name))
-                    .flatten()
-                    .map(|value| (*value, self.scope_of(index)))
-            });
-        match found {
-            Some((value, scope)) => (Some(value), crossed.then_some(scope)),
-            None => (None, crossed.then_some(0)),
-        }
+        (None, crossed)
     }
 }

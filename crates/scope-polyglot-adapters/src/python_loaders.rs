@@ -6,24 +6,18 @@ use crate::{
     python_loader_calls::callee_before,
     python_loader_flow::{Bindings, Declarations, Line, logical_lines, scope_declarations},
     python_loader_scopes::{Frame, Kind},
+    python_loader_sources::{DeferredCall, Source, join},
     python_loader_values::{Callee, Loader, Value, merge},
     python_patterns::CasePattern,
     python_sequences::{dotted_path, elements, parameters, starred, unparenthesized, with_items},
 };
 
-#[derive(Clone)]
-pub(crate) struct DeferredCall<'t, 'a> {
-    scope: usize,
-    callee: Callee<'a>,
-    receiver: Option<Value<'a>>,
-    value: Option<Value<'a>>,
-    call: &'t [Token<'a>],
-}
-
 enum Target<'a> {
     Name(&'a str),
     Attribute(Vec<Loader>),
 }
+
+type Binding<'a> = (Target<'a>, Value<'a>, Vec<Source<'a>>);
 
 pub(crate) struct Tracker<'t, 'a> {
     pub(crate) frames: Vec<Frame<'a>>,
@@ -74,53 +68,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
         self.observe_attribute();
     }
 
-    pub(crate) fn observe_name(&mut self, scope: usize, name: &str, value: Value<'a>) {
-        let frames = &self.frames;
-        for call in &mut self.deferred {
-            if call.scope == scope && call.callee.binding() == name {
-                call.receiver = Some(value);
-                let current = call
-                    .callee
-                    .called(call.receiver, |loader| state(frames, loader));
-                call.value = merge(call.value, current);
-            }
-        }
-    }
-
-    fn observe_attribute(&mut self) {
-        let frames = &self.frames;
-        for call in &mut self.deferred {
-            let current = call
-                .callee
-                .called(call.receiver, |loader| state(frames, loader));
-            call.value = merge(call.value, current);
-        }
-    }
-
-    fn escaped_writes(&self, call: &mut DeferredCall<'t, 'a>) {
-        for (index, frame) in self.frames.iter().enumerate() {
-            for (name, value) in &frame.escaped {
-                let current = match Loader::attribute_named(name) {
-                    Some(loader) => call.callee.called(call.receiver, |found| {
-                        if found == loader {
-                            *value
-                        } else {
-                            self.state(found)
-                        }
-                    }),
-                    None if index == call.scope && *name == call.callee.binding() => call
-                        .callee
-                        .called(Some(*value), |loader| self.state(loader)),
-                    None => None,
-                };
-                call.value = merge(call.value, current);
-            }
-        }
-    }
-
-    fn store(&mut self, target: Target<'a>, value: Value<'a>) {
+    fn store(&mut self, target: Target<'a>, value: Value<'a>, sources: Vec<Source<'a>>) {
         match target {
-            Target::Name(name) => self.bind(name, value),
+            Target::Name(name) => self.bind_sourced(name, value, sources),
             Target::Attribute(loaders) => {
                 for loader in loaders {
                     self.bind_attribute(loader, value);
@@ -144,11 +94,11 @@ impl<'t, 'a> Tracker<'t, 'a> {
     fn write_attribute(&mut self, target: &[Token<'a>], value: Value<'a>) {
         if let Some((loaders, certain)) = self.attribute_target(target) {
             let value = if certain { value } else { Value::Uncertain };
-            self.store(Target::Attribute(loaders), value);
+            self.store(Target::Attribute(loaders), value, Vec::new());
         }
     }
 
-    fn state(&self, loader: Loader) -> Value<'a> {
+    pub(crate) fn state(&self, loader: Loader) -> Value<'a> {
         state(&self.frames, loader)
     }
 
@@ -160,10 +110,13 @@ impl<'t, 'a> Tracker<'t, 'a> {
         if frame.kind == Kind::Branch {
             for name in std::mem::take(&mut frame.cleared) {
                 frame.bindings.insert(name, deleted(frame.owner, name));
+                frame.sources.remove(name);
             }
             for (name, value) in frame.bindings {
                 let merged = merge(self.local(name), Some(value)).unwrap_or(value);
-                self.bind(name, merged);
+                let sources = frame.sources.remove(name).unwrap_or_default();
+                let sources = join(self.local_sources(name), sources);
+                self.bind_sourced(name, merged, sources);
             }
             return;
         }
@@ -172,17 +125,14 @@ impl<'t, 'a> Tracker<'t, 'a> {
             .partition::<Vec<_>, _>(|call| call.scope == scope);
         self.deferred = pending;
         for call in settled {
-            let last = call.callee.called(
-                frame.bindings.get(call.callee.binding()).copied(),
-                |loader| {
-                    frame
-                        .bindings
-                        .get(loader.attribute())
-                        .copied()
-                        .unwrap_or_else(|| self.state(loader))
-                },
-            );
-            self.emit(call.callee, merge(call.value, last), call.call);
+            let last = call.called(frame.bindings.get(call.binding()).copied(), |loader| {
+                frame
+                    .bindings
+                    .get(loader.attribute())
+                    .copied()
+                    .unwrap_or_else(|| self.state(loader))
+            });
+            self.emit(call.reported, merge(call.value, last), call.call);
         }
     }
 
@@ -196,13 +146,13 @@ impl<'t, 'a> Tracker<'t, 'a> {
         }
         self.enter_loop();
         if let Some(pattern) = CasePattern::parse(header) {
-            let subject = self
-                .frames
-                .last()
-                .map_or(Value::Unrelated, |frame| frame.subject);
+            let (subject, sources) = self.frames.last().map_or_else(
+                || (Value::Unrelated, Vec::new()),
+                |frame| (frame.subject, frame.subject_sources.clone()),
+            );
             self.push(width, Kind::Branch);
             for name in pattern.captures {
-                self.bind(name, subject);
+                self.bind_sourced(name, subject, sources.clone());
             }
             self.bound_calls(pattern.guard);
             return;
@@ -210,14 +160,17 @@ impl<'t, 'a> Tracker<'t, 'a> {
         self.bound_calls(header);
         match header {
             [Token::Name("def"), Token::Name(name), signature @ ..] => {
-                self.bind(name, Value::Unrelated);
                 let parameters = parameters(signature)
                     .into_iter()
-                    .map(|(parameter, default)| (parameter, self.supplied(default)))
+                    .map(|(parameter, default)| {
+                        let sources = self.supplied_sources(default);
+                        (parameter, self.supplied(default), sources)
+                    })
                     .collect::<Vec<_>>();
+                self.bind(name, Value::Unrelated);
                 self.push(width, Kind::Function);
-                for (parameter, value) in parameters {
-                    self.bind(parameter, value);
+                for (parameter, value, sources) in parameters {
+                    self.bind_sourced(parameter, value, sources);
                 }
             }
             [Token::Name("class"), Token::Name(name), ..] => {
@@ -225,19 +178,22 @@ impl<'t, 'a> Tracker<'t, 'a> {
                 self.push(width, Kind::Class);
             }
             [Token::Name("match"), subject @ ..] => {
+                let sources = self.supplied_sources(subject);
                 let subject = self.supplied(subject);
                 self.push(width, Kind::Branch);
                 if let Some(frame) = self.frames.last_mut() {
                     frame.subject = subject;
+                    frame.subject_sources = sources;
                 }
             }
             [Token::Name("with"), items @ ..] => {
                 self.push(width, Kind::Branch);
                 for (manager, target) in with_items(items) {
                     let mut bindings = Vec::new();
-                    self.opaque(target, self.supplied(manager), &mut bindings);
-                    for (target, value) in bindings {
-                        self.store(target, value);
+                    let value = (self.supplied(manager), self.supplied_sources(manager));
+                    self.opaque(target, value, &mut bindings);
+                    for (target, value, sources) in bindings {
+                        self.store(target, value, sources);
                     }
                 }
             }
@@ -261,14 +217,14 @@ impl<'t, 'a> Tracker<'t, 'a> {
         let end = top_level_position(targets, Token::Name("in")).unwrap_or(targets.len());
         let iterable = targets.get(end + 1..).unwrap_or_default();
         self.bound_calls(iterable);
-        let value = self.supplied(iterable);
+        let value = (self.supplied(iterable), self.supplied_sources(iterable));
         self.enter_loop();
         self.bound_calls(&targets[..end]);
         self.push(width, Kind::Branch);
         let mut bindings = Vec::new();
         self.opaque(&targets[..end], value, &mut bindings);
-        for (target, value) in bindings {
-            self.store(target, value);
+        for (target, value, sources) in bindings {
+            self.store(target, value, sources);
         }
     }
 
@@ -303,15 +259,16 @@ impl<'t, 'a> Tracker<'t, 'a> {
             }
             statement => {
                 if let Some(operator) = top_level_position(statement, Token::PlusEquals) {
-                    return self.overwrite(&statement[..operator], Value::Unrelated);
+                    return self.overwrite(&statement[..operator], Value::Unrelated, Vec::new());
                 }
                 match (
                     top_level_position(statement, Token::Colon),
                     top_level_position(statement, Token::Equals),
                 ) {
                     (Some(colon), Some(equals)) if colon < equals => {
-                        let value = self.evaluate(&statement[equals + 1..]);
-                        self.overwrite(&statement[..colon], value);
+                        let value = &statement[equals + 1..];
+                        let sources = self.sources(value);
+                        self.overwrite(&statement[..colon], self.evaluate(value), sources);
                     }
                     _ => self.assign(statement),
                 }
@@ -319,9 +276,9 @@ impl<'t, 'a> Tracker<'t, 'a> {
         }
     }
 
-    fn overwrite(&mut self, target: &[Token<'a>], value: Value<'a>) {
+    fn overwrite(&mut self, target: &[Token<'a>], value: Value<'a>, sources: Vec<Source<'a>>) {
         match unparenthesized(target) {
-            [Token::Name(name)] => self.bind(name, value),
+            [Token::Name(name)] => self.bind_sourced(name, value, sources),
             target => self.write_attribute(target, value),
         }
     }
@@ -353,20 +310,19 @@ impl<'t, 'a> Tracker<'t, 'a> {
         for target in segments {
             self.unpack(target, rest, &mut bindings);
         }
-        for (target, value) in bindings {
-            self.store(target, value);
+        for (target, value, sources) in bindings {
+            self.store(target, value, sources);
         }
     }
 
-    fn unpack(
-        &self,
-        target: &[Token<'a>],
-        value: &[Token<'a>],
-        bindings: &mut Vec<(Target<'a>, Value<'a>)>,
-    ) {
+    fn unpack(&self, target: &[Token<'a>], value: &[Token<'a>], bindings: &mut Vec<Binding<'a>>) {
         let target = unparenthesized(target);
         if let [Token::Name(name)] = target {
-            bindings.push((Target::Name(name), self.evaluate(value)));
+            bindings.push((
+                Target::Name(name),
+                self.evaluate(value),
+                self.sources(value),
+            ));
             return;
         }
         if let Some((loaders, certain)) = self.attribute_target(target) {
@@ -375,7 +331,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
             } else {
                 Value::Uncertain
             };
-            bindings.push((Target::Attribute(loaders), value));
+            bindings.push((Target::Attribute(loaders), value, Vec::new()));
             return;
         }
         if let (Some(targets), Some(values)) = (elements(target), elements(value))
@@ -390,31 +346,36 @@ impl<'t, 'a> Tracker<'t, 'a> {
             }
             return;
         }
-        self.opaque(target, self.evaluate(value), bindings);
+        self.opaque(
+            target,
+            (self.evaluate(value), self.sources(value)),
+            bindings,
+        );
     }
 
     fn opaque(
         &self,
         target: &[Token<'a>],
-        value: Value<'a>,
-        bindings: &mut Vec<(Target<'a>, Value<'a>)>,
+        (value, sources): (Value<'a>, Vec<Source<'a>>),
+        bindings: &mut Vec<Binding<'a>>,
     ) {
         let value = if value.may_load() {
             Value::Uncertain
         } else {
             Value::Unrelated
         };
+        let sources = sources.into_iter().map(Source::opaque).collect::<Vec<_>>();
         let target = unparenthesized(target);
         let target = target.strip_prefix(&[Token::Star]).unwrap_or(target);
         if let [Token::Name(name)] = target {
-            return bindings.push((Target::Name(name), value));
+            return bindings.push((Target::Name(name), value, sources));
         }
         if let Some((loaders, _)) = self.attribute_target(target) {
-            return bindings.push((Target::Attribute(loaders), Value::Uncertain));
+            return bindings.push((Target::Attribute(loaders), Value::Uncertain, Vec::new()));
         }
         for element in elements(target).unwrap_or_default() {
             if element.len() < target.len() {
-                self.opaque(element, value, bindings);
+                self.opaque(element, (value, sources.clone()), bindings);
             }
         }
     }
@@ -437,7 +398,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         }
     }
 
-    fn references_loader(&self, value: &[Token<'a>]) -> bool {
+    pub(crate) fn references_loader(&self, value: &[Token<'a>]) -> bool {
         let locals = ExpressionLocals::new(value);
         value.iter().enumerate().any(|(index, token)| {
             let Token::Name(name) = *token else {
@@ -529,11 +490,15 @@ impl<'t, 'a> Tracker<'t, 'a> {
     fn bound_calls(&mut self, tokens: &'t [Token<'a>]) {
         let targets = walrus_targets(tokens)
             .into_iter()
-            .map(|(name, value)| (name, self.evaluate(&tokens[value])))
+            .map(|(name, value)| {
+                let value = &tokens[value];
+                (name, self.evaluate(value), self.sources(value))
+            })
             .collect::<Vec<_>>();
-        for (name, value) in targets {
+        for (name, value, sources) in targets {
             let conditional = merge(self.resolve(name).0, Some(value)).unwrap_or(value);
-            self.bind(name, conditional);
+            let sources = join(self.local_sources(name), sources);
+            self.bind_sourced(name, conditional, sources);
         }
         self.calls(tokens);
     }
@@ -547,31 +512,22 @@ impl<'t, 'a> Tracker<'t, 'a> {
             let Some((callee, index)) = callee_before(tokens, open) else {
                 continue;
             };
+            let call = &tokens[open + 1..];
             if locals.shadows(index, callee.binding()) {
-                let fed = locals
-                    .sources(index, callee.binding())
-                    .any(|source| self.references_loader(&tokens[source]));
-                if fed && callee.may_name_loader() {
-                    self.uncertain(callee);
+                if callee.may_name_loader() {
+                    self.shadowed_call(tokens, &locals, (callee, index), call);
                 }
                 continue;
             }
-            let call = &tokens[open + 1..];
-            let (receiver, scope) = self.resolve_from(callee.binding(), locals.deferred(index));
+            let crossed = locals.deferred(index);
+            let (receiver, _) = self.resolve_from(callee.binding(), crossed);
             let value = callee.called(receiver, |loader| self.state(loader));
-            match scope {
-                Some(scope) => {
-                    let mut deferred = DeferredCall {
-                        scope,
-                        callee,
-                        receiver,
-                        value,
-                        call,
-                    };
-                    self.escaped_writes(&mut deferred);
-                    self.deferred.push(deferred);
-                }
-                None => self.emit(callee, value, call),
+            let sources = self.reference_sources(Callee::Name(callee.binding()), crossed, false);
+            if sources.is_empty() {
+                self.emit(callee, value, call);
+            }
+            for source in sources {
+                self.defer(source, callee, value, call);
             }
         }
     }
@@ -587,7 +543,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         }
     }
 
-    fn uncertain(&mut self, callee: Callee<'a>) {
+    pub(crate) fn uncertain(&mut self, callee: Callee<'a>) {
         self.requests.push(Err(format!(
             "dynamic import through a loader binding that may have been rebound: {}",
             callee.describe()
@@ -595,7 +551,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
     }
 }
 
-fn state<'a>(frames: &[Frame<'a>], loader: Loader) -> Value<'a> {
+pub(crate) fn state<'a>(frames: &[Frame<'a>], loader: Loader) -> Value<'a> {
     frames
         .iter()
         .rev()
