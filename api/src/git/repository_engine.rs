@@ -215,7 +215,10 @@ impl RepositoryEngine {
         let result = self.coordinate_repository(incarnation, is_ready, move || async move {
             let _build_repo_lease = build_repo_lease;
             built_for_build.store(true, Ordering::Relaxed);
-            let _permit = state_for_build.runtime_budgets.try_git_materialization()?;
+            let _permit = state_for_build
+                .runtime_budgets
+                .admit_git_materialization()
+                .await?;
             match applied_push_sequence(&incarnation_for_build, &repo_path_for_build)
             {
                 Some(applied)

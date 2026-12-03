@@ -461,27 +461,19 @@ fn failed_build_is_shared_with_followers_and_then_can_retry() {
 }
 
 #[test]
-fn cache_namespaces_do_not_hide_global_capacity_pressure() {
+fn cache_namespaces_build_the_same_key_independently() {
     let coordinator = Arc::new(GitDerivedCacheCoordinator::default());
-    let budgets = Arc::new(crate::runtime_budgets::RuntimeBudgets::from_config(
-        crate::runtime_budgets::RuntimeBudgetConfig {
-            git_materialization_concurrency: 1,
-            ..Default::default()
-        },
-    ));
     let projection_ready = Arc::new(AtomicBool::new(false));
     let (leader_started_tx, leader_started_rx) = mpsc::channel();
     let (release_leader_tx, release_leader_rx) = mpsc::channel();
     let leader = {
         let coordinator = coordinator.clone();
-        let budgets = budgets.clone();
         thread::spawn(move || {
             coordinator.materialize(
                 GitDerivedCacheNamespace::Projection,
                 "shared-value".to_string(),
                 || projection_ready.load(Ordering::SeqCst),
                 || {
-                    let _permit = budgets.try_git_materialization()?;
                     leader_started_tx.send(()).unwrap();
                     release_leader_rx.recv().unwrap();
                     projection_ready.store(true, Ordering::SeqCst);
@@ -492,23 +484,20 @@ fn cache_namespaces_do_not_hide_global_capacity_pressure() {
     };
     leader_started_rx.recv().unwrap();
 
-    let error = coordinator
+    let repository_built = AtomicBool::new(false);
+    coordinator
         .materialize(
             GitDerivedCacheNamespace::Repository,
             "shared-value".to_string(),
-            || false,
+            || repository_built.load(Ordering::SeqCst),
             || {
-                let _permit = budgets.try_git_materialization()?;
+                repository_built.store(true, Ordering::SeqCst);
                 Ok(())
             },
         )
-        .unwrap_err();
+        .unwrap();
 
-    assert_eq!(error.kind, crate::error::ErrorKind::TooManyRequests);
-    assert_eq!(
-        error.operator_diagnostic(),
-        "Git materialization capacity is exhausted; retry later"
-    );
+    assert!(repository_built.load(Ordering::SeqCst));
     release_leader_tx.send(()).unwrap();
     leader.join().unwrap().unwrap();
 }

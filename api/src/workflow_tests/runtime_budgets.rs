@@ -209,6 +209,7 @@ async fn cold_git_backed_projection_succeeds_with_one_build_permit() {
     fs::create_dir_all(&cache_root).unwrap();
     state.runtime_budgets = Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
         git_materialization_concurrency: 1,
+        git_admission_wait: Duration::ZERO,
         ..Default::default()
     }));
 

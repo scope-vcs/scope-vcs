@@ -1,5 +1,6 @@
 use super::pool::{
-    PoolInstall, PoolRepos, RequestObjectRepos, install_missing_request_packs, request_object_repos,
+    PoolInstall, PoolRepos, RequestObjectRepos, install_lineage_packs, lease_request_lineage,
+    request_object_repos,
 };
 use crate::{
     error::ApiError,
@@ -206,9 +207,10 @@ async fn install_revision_packs(
     request: &Request,
     heads: &[String],
 ) -> Result<Vec<GitRepoHandle>, ApiError> {
-    let _permit = state.runtime_budgets.try_git_materialization()?;
-    let (_, leases) =
-        install_missing_request_packs(state, install, std::slice::from_ref(request), heads).await?;
+    let (lineage, leases) =
+        lease_request_lineage(state, install, std::slice::from_ref(request)).await?;
+    let _permit = state.runtime_budgets.admit_git_materialization().await?;
+    install_lineage_packs(state, install, &lineage, heads).await?;
     Ok(leases)
 }
 
@@ -266,7 +268,7 @@ async fn inspect_revision<T: Send + 'static>(
     leases: Vec<GitRepoHandle>,
     action: impl FnOnce(&Path, &RequestRevision) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let permit = state.runtime_budgets.wait_git_materialization().await?;
+    let permit = state.runtime_budgets.admit_git_read().await?;
     let root = state.data_dir.join("git-jobs");
     let shelf = shelf.to_path_buf();
     let request_ref = canonical_request_ref(&request.change()?.branch_name);

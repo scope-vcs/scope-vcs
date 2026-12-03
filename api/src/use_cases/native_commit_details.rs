@@ -26,7 +26,7 @@ pub(crate) async fn native_commit_details(
         .repository_engine
         .materialize_repository(state, incarnation, &head)
         .await?;
-    let permit = state.runtime_budgets.try_git_materialization()?;
+    let permit = state.runtime_budgets.admit_git_read().await?;
     let commits = commits.to_vec();
     let parent_span = tracing::Span::current();
     tokio::task::spawn_blocking(move || {

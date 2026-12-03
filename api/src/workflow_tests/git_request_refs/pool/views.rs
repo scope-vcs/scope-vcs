@@ -175,33 +175,36 @@ async fn restricted_revisions_use_isolated_view_shelves_across_replicas_and_gene
     )
     .await;
     assert_eq!(ref_head(&fetch, REQUEST_REF), revision.new_head_oid);
-    let mixed_replica = state.replica_for_tests();
-    let busy = mixed_replica
-        .runtime_budgets
-        .try_git_materialization()
-        .unwrap();
-    let expected = revision.new_head_oid.clone();
-    let hidden = canonical.clone();
-    let (job, readable, hidden_reachable) =
-        crate::git::request_refs::with_request_revision_store_repo(
-            &mixed_replica,
-            &test_repo_incarnation(),
-            &request,
-            &revision,
-            move |job, _| {
-                Ok((
-                    job.to_path_buf(),
-                    has_commit(job, &expected),
-                    has_commit(job, &hidden),
-                ))
-            },
-        )
-        .await
-        .unwrap();
-    assert!(!job.exists());
-    assert!(readable);
-    assert!(!hidden_reachable);
-    drop(busy);
+    let mut mixed_replica = state.replica_for_tests();
+    for git_materialization_concurrency in [1, 0] {
+        mixed_replica.runtime_budgets =
+            Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
+                git_materialization_concurrency,
+                git_admission_wait: std::time::Duration::ZERO,
+                ..Default::default()
+            }));
+        let expected = revision.new_head_oid.clone();
+        let hidden = canonical.clone();
+        let (job, readable, hidden_reachable) =
+            crate::git::request_refs::with_request_revision_store_repo(
+                &mixed_replica,
+                &test_repo_incarnation(),
+                &request,
+                &revision,
+                move |job, _| {
+                    Ok((
+                        job.to_path_buf(),
+                        has_commit(job, &expected),
+                        has_commit(job, &hidden),
+                    ))
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!job.exists());
+        assert!(readable);
+        assert!(!hidden_reachable);
+    }
     let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
         .await
         .unwrap();

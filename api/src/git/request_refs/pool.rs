@@ -165,7 +165,16 @@ pub(crate) async fn install_missing_request_packs(
     missing: &[Request],
     heads: &[String],
 ) -> Result<(usize, Vec<GitRepoHandle>), ApiError> {
-    let incarnation = install.incarnation;
+    let (lineage, leases) = lease_request_lineage(state, install, missing).await?;
+    let installed = install_lineage_packs(state, install, &lineage, heads).await?;
+    Ok((installed, leases))
+}
+
+pub(crate) async fn lease_request_lineage(
+    state: &AppState,
+    install: &PoolInstall<'_>,
+    missing: &[Request],
+) -> Result<(BTreeMap<String, PooledRequest>, Vec<GitRepoHandle>), ApiError> {
     let request_ids = missing
         .iter()
         .map(|request| request.id.clone())
@@ -173,7 +182,7 @@ pub(crate) async fn install_missing_request_packs(
     let lineage = state
         .metadata
         .repositories()
-        .git_pool_request_lineage(incarnation.repository_id(), &request_ids)
+        .git_pool_request_lineage(install.incarnation.repository_id(), &request_ids)
         .await?
         .into_iter()
         .map(|request| (request.id.clone(), request))
@@ -193,12 +202,20 @@ pub(crate) async fn install_missing_request_packs(
             leases.extend(install.lease_view_base(state, view).await?);
         }
     }
-    let installed = catch_up_within_listings(
-        || packs_to_catch_up(state, install, &lineage, heads).boxed(),
+    Ok((lineage, leases))
+}
+
+pub(crate) async fn install_lineage_packs(
+    state: &AppState,
+    install: &PoolInstall<'_>,
+    lineage: &BTreeMap<String, PooledRequest>,
+    heads: &[String],
+) -> Result<usize, ApiError> {
+    catch_up_within_listings(
+        || packs_to_catch_up(state, install, lineage, heads).boxed(),
         |needed| install_listed(state, install, needed).boxed(),
     )
-    .await?;
-    Ok((installed, leases))
+    .await
 }
 
 pub(crate) const MISSING_POOL_HEADS: &str =
