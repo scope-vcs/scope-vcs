@@ -499,8 +499,8 @@ function keepNewestPreview(tabs: readonly RequestTab[]) {
     if (tab.pinned) continue
     if (
       !newestPreview ||
-      tab.updatedAt > newestPreview.updatedAt ||
-      (tab.updatedAt === newestPreview.updatedAt && tab.id > newestPreview.id)
+      tab.openedAt > newestPreview.openedAt ||
+      (tab.openedAt === newestPreview.openedAt && tab.id > newestPreview.id)
     ) {
       newestPreview = tab
     }
