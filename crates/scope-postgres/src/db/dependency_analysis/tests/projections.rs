@@ -402,7 +402,7 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
     let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(&claim, output(), NOW + 1)
+        .complete_dependency_analysis_claim(&claim, output(), None, NOW + 1)
         .await
         .unwrap();
     assert_eq!(

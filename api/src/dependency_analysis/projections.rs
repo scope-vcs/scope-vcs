@@ -5,9 +5,8 @@ use super::{
 use crate::state::AppState;
 use scope_domain::{
     dependency_analysis::{
-        AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyAnalysisError,
-        DependencyCheckStatus, ExtractorVersions, StoredDependencyAnalysis, is_analyzer_input,
-        view_manifest_hash,
+        DEPENDENCY_ANALYZER_VERSION, DependencyAnalysisError, DependencyCheckStatus,
+        ExtractorVersions, is_analyzer_input, view_manifest_hash,
     },
     dependency_graph::DependencyGraph,
     repo_config::RepoConfig,
@@ -187,14 +186,20 @@ async fn analyzed_graph(
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<ViewAnalysis> {
     let snapshot = snapshot::materialize_view(state, claim, visible, cancellation.clone()).await?;
-    let output: AnalyzerOutput =
-        tokio::task::spawn_blocking(move || analyzer::run_analyzer(&snapshot, &cancellation))
-            .await??;
-    let analysis = StoredDependencyAnalysis::from_output(claim.git_head.head_oid.as_str(), output)?;
+    let commit_oid = claim.git_head.head_oid.clone();
+    let graph = tokio::task::spawn_blocking(move || {
+        analyzer::analyze_snapshot(&snapshot, &commit_oid, &cancellation)
+    })
+    .await??
+    .graph;
+    let analyzed_files = graph
+        .analyzed_files()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
     Ok(ViewAnalysis {
-        graph: DependencyGraph::from_analysis(&analysis),
-        unsupported: analysis.analyzed_files.is_empty() && analysis.gaps.is_empty(),
-        analyzed_files: analysis.analyzed_files.into_iter().collect(),
+        unsupported: analyzed_files.is_empty() && graph.gaps.is_empty(),
+        analyzed_files,
+        graph,
     })
 }
 
@@ -229,6 +234,7 @@ async fn save_view(
     let input = match outcome {
         ViewOutcome::Analyzed(analysis) => {
             let ready = ViewProjectionWriteInput {
+                extractor_versions_key: analysis.graph.extractor_versions.canonical_key(),
                 status: if analysis.unsupported {
                     DependencyCheckStatus::Unsupported
                 } else {

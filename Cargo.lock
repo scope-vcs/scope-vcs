@@ -3551,6 +3551,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "scope-analyzer"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "proc-macro2",
+ "rayon",
+ "scope-dependency-analyzer",
+ "scope-domain",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "scope-api-contract"
 version = "0.1.0"
 dependencies = [

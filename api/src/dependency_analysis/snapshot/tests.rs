@@ -183,8 +183,14 @@ async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_file
         (
             "internal/private.rs",
             "pub const PRIVATE: bool = true;\n",
-            false,
+            true,
         ),
+        (
+            "internal/Cargo.toml",
+            "[package]\nname = \"internal\"\n",
+            true,
+        ),
+        ("internal/private.py", "PRIVATE = True\n", false),
         ("assets/logo.png", "not really a png", false),
     ];
     let mut files = Vec::new();

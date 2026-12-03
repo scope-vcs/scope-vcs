@@ -38,7 +38,7 @@ export type RepositoryDependencyEdgePrecision = "Confirmed" | "Heuristic";
 
 export type RepositoryDependencyNodeCoverage = "Analyzed" | "Unsupported" | "Package" | "External";
 
-export type RepositoryDependencyEdgeKind = "Import" | "TypeImport" | "ReExport" | "TypeReExport" | "DynamicImport" | "Require" | "SideEffectImport";
+export type RepositoryDependencyEdgeKind = "Import" | "TypeImport" | "ReExport" | "TypeReExport" | "DynamicImport" | "Require" | "SideEffectImport" | "PackageRoot" | "Dependency" | "DevDependency" | "BuildDependency" | "Module" | "Include" | "CrateReference" | "ExternCrate";
 
 export type RepositoryDependencyNeighborResponse = { key: string, node_kind: RepositoryDependencyNodeKind, edge_kind: RepositoryDependencyEdgeKind, precision: RepositoryDependencyEdgePrecision, coverage: RepositoryDependencyNodeCoverage, language: string | null, };
 

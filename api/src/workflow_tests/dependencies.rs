@@ -103,7 +103,7 @@ async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
         state
             .metadata
             .jobs()
-            .complete_dependency_analysis_claim(&claim, output, now + 1)
+            .complete_dependency_analysis_claim(&claim, output, None, now + 1)
             .await
             .unwrap(),
         DependencyCompletion::Completed

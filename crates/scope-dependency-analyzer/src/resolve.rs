@@ -277,7 +277,7 @@ fn resolve_reference(
         if names_path_outside(root, source_directory, specifier) {
             gap("resolved target escapes snapshot");
         } else {
-            gap(&format!("unresolved {}", kind_name(*kind)));
+            gap(&format!("unresolved {}", kind.as_str()));
         }
         return;
     };
@@ -291,18 +291,6 @@ fn resolve_reference(
 fn names_path_outside(root: &Path, directory: &Path, specifier: &str) -> bool {
     (specifier.starts_with(['.', '/']) || Path::new(specifier).is_absolute())
         && is_outside(root, &resolve_lexically(directory, specifier))
-}
-
-pub(crate) fn kind_name(kind: DependencyEdgeKind) -> &'static str {
-    match kind {
-        DependencyEdgeKind::Import => "import",
-        DependencyEdgeKind::TypeImport => "type-import",
-        DependencyEdgeKind::ReExport => "re-export",
-        DependencyEdgeKind::TypeReExport => "type-re-export",
-        DependencyEdgeKind::DynamicImport => "dynamic-import",
-        DependencyEdgeKind::Require => "require",
-        DependencyEdgeKind::SideEffectImport => "side-effect-import",
-    }
 }
 
 fn is_bare_specifier(specifier: &str) -> bool {

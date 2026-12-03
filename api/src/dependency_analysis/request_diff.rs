@@ -1,5 +1,5 @@
 use super::{
-    analyzer::run_analyzer,
+    analyzer::analyze_snapshot,
     snapshot::{
         self, DeterministicSnapshotError, Snapshot, combined_object_repo, materialize_tree,
         merge_view_request_tree,
@@ -12,7 +12,7 @@ use crate::{
 };
 use scope_dependency_analyzer::discover_js_ts_roots;
 use scope_domain::{
-    dependency_analysis::{DependencyAnalysisError, StoredDependencyAnalysis},
+    dependency_analysis::DependencyAnalysisError,
     dependency_graph::{
         DependencyGraph, DependencyGraphDiff, DependencyRoot, diff_dependency_graphs,
     },
@@ -229,7 +229,17 @@ fn diff_snapshots(
     config: &RepoConfig,
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<DependencyGraphDiff> {
-    let base_graph = match cached_base {
+    let head = snapshots
+        .head
+        .as_ref()
+        .map(|snapshot| {
+            analyzed_graph(snapshot, &commits.head_oid, cancellation).map(|graph| (snapshot, graph))
+        })
+        .transpose()?;
+    let base_graph = match cached_base.filter(|graph| {
+        head.as_ref()
+            .is_none_or(|(_, head)| head.extractor_versions == graph.extractor_versions)
+    }) {
         Some(graph) => graph,
         None => Arc::new(analyzed_graph(
             &snapshots.base,
@@ -238,20 +248,13 @@ fn diff_snapshots(
         )?),
     };
     let base_roots = snapshot_roots(&snapshots.base, config);
-    let Some(head) = snapshots.head else {
-        return Ok(diff_dependency_graphs(
-            &base_graph,
-            &base_graph,
-            config,
-            &base_roots,
-            &base_roots,
-        )?);
+    let (head_graph, head_roots) = match &head {
+        Some((snapshot, graph)) => (graph, snapshot_roots(snapshot, config)),
+        None => (base_graph.as_ref(), base_roots.clone()),
     };
-    let head_graph = analyzed_graph(&head, &commits.head_oid, cancellation)?;
-    let head_roots = snapshot_roots(&head, config);
     Ok(diff_dependency_graphs(
         &base_graph,
-        &head_graph,
+        head_graph,
         config,
         &base_roots,
         &head_roots,
@@ -263,9 +266,7 @@ fn analyzed_graph(
     commit_oid: &str,
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<DependencyGraph> {
-    let output = run_analyzer(snapshot, cancellation)?;
-    let analysis = StoredDependencyAnalysis::from_output(commit_oid, output)?;
-    Ok(DependencyGraph::from_analysis(&analysis))
+    Ok(analyze_snapshot(snapshot, commit_oid, cancellation)?.graph)
 }
 
 fn snapshot_roots(snapshot: &Snapshot, config: &RepoConfig) -> Vec<DependencyRoot> {

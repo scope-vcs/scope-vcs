@@ -1,4 +1,4 @@
-use crate::{limits, resolve::kind_name};
+use crate::limits;
 use scope_domain::dependency_analysis::{DependencyEdge, DependencyGap};
 use std::collections::BTreeSet;
 
@@ -60,7 +60,7 @@ impl Findings {
 }
 
 fn edge_key(edge: &DependencyEdge) -> (&str, &str, &str) {
-    (&edge.source_path, &edge.target_path, kind_name(edge.kind))
+    (&edge.source_path, &edge.target_path, edge.kind.as_str())
 }
 
 pub(crate) fn repository_gap(reason: String) -> DependencyGap {

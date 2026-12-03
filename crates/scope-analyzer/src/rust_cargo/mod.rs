@@ -1,0 +1,219 @@
+mod cargo_manifest;
+mod module_tree;
+mod packages;
+mod toml;
+
+use crate::{
+    model::{EdgeKind, EdgePrecision, GraphBuilder, GraphNode},
+    paths,
+    snapshot::Snapshot,
+};
+use module_tree::{CrateReference, ModuleTarget, SourceContext, SourceFindings, analyze_source};
+use packages::{CrateRoot, Externs};
+use rayon::prelude::*;
+use std::collections::BTreeSet;
+
+const MAX_TOTAL_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
+
+struct PendingSource {
+    file: String,
+    module_directory: String,
+    scope: usize,
+}
+
+pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
+    let roots = packages::analyze_packages(snapshot, graph);
+    let mut frontier: Vec<PendingSource> = roots
+        .iter()
+        .enumerate()
+        .map(|(scope, root)| PendingSource {
+            file: root.file.clone(),
+            module_directory: paths::parent(&root.file).to_owned(),
+            scope,
+        })
+        .collect();
+    let mut visited = BTreeSet::new();
+    let mut total_bytes = 0_u64;
+    while !frontier.is_empty() {
+        let mut admitted = Vec::new();
+        for pending in frontier {
+            if !visited.insert((
+                pending.file.clone(),
+                pending.module_directory.clone(),
+                pending.scope,
+            )) {
+                continue;
+            }
+            let size = snapshot
+                .file(&pending.file)
+                .map_or(0, |file| file.size_bytes);
+            if total_bytes + size > MAX_TOTAL_SOURCE_BYTES {
+                graph.gap(
+                    &pending.file,
+                    format!(
+                        "Rust source was not analyzed: the {MAX_TOTAL_SOURCE_BYTES} byte total input limit was reached."
+                    ),
+                );
+                continue;
+            }
+            total_bytes += size;
+            admitted.push(pending);
+        }
+        let analyzed: Vec<(PendingSource, Result<SourceFindings, String>)> = admitted
+            .into_par_iter()
+            .map(|pending| {
+                let root = &roots[pending.scope];
+                let findings = snapshot.read(&pending.file).and_then(|source| {
+                    analyze_source(
+                        &source,
+                        &SourceContext {
+                            file: &pending.file,
+                            module_directory: &pending.module_directory,
+                            package_directory: &root.package_dir,
+                        },
+                    )
+                });
+                (pending, findings)
+            })
+            .collect();
+        frontier = Vec::new();
+        for (pending, findings) in analyzed {
+            match findings {
+                Ok(findings) => {
+                    graph.analyzed(&pending.file);
+                    frontier.extend(record_findings(
+                        snapshot,
+                        graph,
+                        &roots[pending.scope],
+                        &pending,
+                        findings,
+                    ));
+                }
+                Err(reason) => graph.gap(
+                    &pending.file,
+                    format!("Rust source was not analyzed: {reason}"),
+                ),
+            }
+        }
+    }
+}
+
+fn record_findings(
+    snapshot: &Snapshot,
+    graph: &mut GraphBuilder,
+    root: &CrateRoot,
+    pending: &PendingSource,
+    findings: SourceFindings,
+) -> Vec<PendingSource> {
+    let source = graph.node(GraphNode::file(&pending.file));
+    let mut children = Vec::new();
+    for module in findings.modules {
+        let Some((child, module_directory)) = resolve_module(snapshot, graph, &source, &module)
+        else {
+            continue;
+        };
+        graph.node(GraphNode::file(&child));
+        graph.edge(&source, &child, EdgeKind::Module, EdgePrecision::Confirmed);
+        children.push(PendingSource {
+            file: child,
+            module_directory,
+            scope: pending.scope,
+        });
+    }
+    for include in findings.includes {
+        if snapshot.contains_file(&include) {
+            graph.node(GraphNode::file(&include));
+            graph.edge(
+                &source,
+                &include,
+                EdgeKind::Include,
+                EdgePrecision::Confirmed,
+            );
+        } else {
+            graph.gap(
+                &source,
+                format!("Included file is missing from the snapshot: {include}"),
+            );
+        }
+    }
+    record_crate_references(graph, &source, &root.externs, &findings.crate_references);
+    for reason in findings.gaps {
+        graph.gap(&source, reason);
+    }
+    children
+}
+
+fn record_crate_references(
+    graph: &mut GraphBuilder,
+    source: &str,
+    externs: &Externs,
+    references: &[CrateReference],
+) {
+    for reference in references {
+        if let Some(target) = externs.get(&reference.name) {
+            graph.edge(source, target, reference.kind, reference.precision);
+        } else if reference.kind == EdgeKind::ExternCrate
+            && !matches!(
+                reference.name.as_str(),
+                "std" | "core" | "alloc" | "proc_macro" | "test"
+            )
+        {
+            graph.gap(
+                source,
+                format!(
+                    "extern crate {} is not a declared Cargo dependency.",
+                    reference.name
+                ),
+            );
+        }
+    }
+}
+
+fn resolve_module(
+    snapshot: &Snapshot,
+    graph: &mut GraphBuilder,
+    source: &str,
+    module: &ModuleTarget,
+) -> Option<(String, String)> {
+    match module {
+        ModuleTarget::Explicit(path) => {
+            if snapshot.contains_file(path) {
+                return Some((path.clone(), paths::parent(path).to_owned()));
+            }
+            graph.gap(
+                source,
+                format!("Module file from #[path] is missing from the snapshot: {path}"),
+            );
+            None
+        }
+        ModuleTarget::Named { directory, name } => {
+            let module_directory = paths::join(directory, name)?;
+            let flat = format!("{module_directory}.rs");
+            let nested = format!("{module_directory}/mod.rs");
+            match (
+                snapshot.contains_file(&flat),
+                snapshot.contains_file(&nested),
+            ) {
+                (true, false) => Some((flat, module_directory)),
+                (false, true) => Some((nested, module_directory)),
+                (true, true) => {
+                    graph.gap(
+                        source,
+                        format!("Module {name} is ambiguous between {flat} and {nested}."),
+                    );
+                    None
+                }
+                (false, false) => {
+                    graph.gap(
+                        source,
+                        format!("Module {name} has no source file at {flat} or {nested}."),
+                    );
+                    None
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -6,6 +6,7 @@ members = [
     "crates/scope-media-storage",
     "crates/scope-api-contract",
     "crates/scope-content-lifecycle",
+    "crates/scope-analyzer",
     "crates/scope-dependency-analyzer",
     "crates/scope-domain",
     "crates/scope-languages",

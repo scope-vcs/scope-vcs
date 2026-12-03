@@ -12,6 +12,7 @@ use scope_domain::{
     views::ViewId,
 };
 
+mod polyglot;
 mod projections;
 
 const NOW: u64 = 1_700_000_000;
@@ -110,7 +111,7 @@ async fn retained_edges_are_reevaluated_and_stale_policy_completion_is_rejected(
     assert_eq!(
         store
             .jobs()
-            .complete_dependency_analysis_claim(&initial, output(), NOW + 1)
+            .complete_dependency_analysis_claim(&initial, output(), None, NOW + 1)
             .await
             .unwrap(),
         DependencyCompletion::Completed
@@ -178,7 +179,7 @@ async fn changes_outside_content_keep_the_report_current() {
     let initial = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(&initial, output(), NOW + 1)
+        .complete_dependency_analysis_claim(&initial, output(), None, NOW + 1)
         .await
         .unwrap();
     store
@@ -199,7 +200,7 @@ async fn failed_refresh_retains_the_previous_report() {
     let initial = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(&initial, output(), NOW + 1)
+        .complete_dependency_analysis_claim(&initial, output(), None, NOW + 1)
         .await
         .unwrap();
     store
@@ -240,7 +241,7 @@ async fn expired_completion_is_rejected_and_failure_uses_backoff() {
     assert_eq!(
         store
             .jobs()
-            .complete_dependency_analysis_claim(&expired, output(), NOW + 5)
+            .complete_dependency_analysis_claim(&expired, output(), None, NOW + 5)
             .await
             .unwrap(),
         DependencyCompletion::Stale
@@ -341,7 +342,7 @@ async fn repository_recreation_fences_the_old_incarnation() {
     assert_eq!(
         store
             .jobs()
-            .complete_dependency_analysis_claim(&old, output(), NOW + 2)
+            .complete_dependency_analysis_claim(&old, output(), None, NOW + 2)
             .await
             .unwrap(),
         DependencyCompletion::Stale
@@ -372,7 +373,7 @@ async fn repeated_backfill_preserves_a_lease_and_repository_updates_enqueue_new_
     );
     store
         .jobs()
-        .complete_dependency_analysis_claim(&claim, output(), NOW + 3)
+        .complete_dependency_analysis_claim(&claim, output(), None, NOW + 3)
         .await
         .unwrap();
     assert_eq!(
@@ -553,7 +554,7 @@ async fn completion_stores_a_graph_that_maintainers_can_load_by_key() {
     let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(&claim, output(), NOW + 1)
+        .complete_dependency_analysis_claim(&claim, output(), None, NOW + 1)
         .await
         .unwrap();
 
@@ -605,7 +606,7 @@ async fn a_new_commit_replaces_the_previous_graph_for_the_view() {
     let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(&first, output(), NOW + 1)
+        .complete_dependency_analysis_claim(&first, output(), None, NOW + 1)
         .await
         .unwrap();
     let old_key = graph_state(&store, "dependency-owner-id")
@@ -628,7 +629,7 @@ async fn a_new_commit_replaces_the_previous_graph_for_the_view() {
     let second = claim_job(&store, "worker-b", NOW + 2, 30).await.unwrap();
     store
         .jobs()
-        .complete_dependency_analysis_claim(&second, output(), NOW + 3)
+        .complete_dependency_analysis_claim(&second, output(), None, NOW + 3)
         .await
         .unwrap();
 
@@ -663,7 +664,7 @@ async fn reused_completion_restores_a_missing_graph_at_the_current_version() {
     let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(&first, output(), NOW + 1)
+        .complete_dependency_analysis_claim(&first, output(), None, NOW + 1)
         .await
         .unwrap();
     store
@@ -715,7 +716,7 @@ async fn backfill_rebuilds_a_missing_graph_behind_a_current_report() {
     let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(&first, output(), NOW + 1)
+        .complete_dependency_analysis_claim(&first, output(), None, NOW + 1)
         .await
         .unwrap();
     store

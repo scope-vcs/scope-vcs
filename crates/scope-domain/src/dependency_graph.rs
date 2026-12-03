@@ -330,6 +330,16 @@ impl DependencyGraph {
         Ok(graph)
     }
 
+    pub fn analyzed_files(&self) -> impl Iterator<Item = &str> {
+        self.nodes
+            .iter()
+            .filter(|node| {
+                node.kind == DependencyNodeKind::File
+                    && node.coverage == DependencyNodeCoverage::Analyzed
+            })
+            .map(|node| node.key.as_str())
+    }
+
     pub fn node_index(&self, kind: DependencyNodeKind, key: &str) -> Option<usize> {
         self.nodes
             .binary_search_by(|node| (node.kind, node.key.as_str()).cmp(&(kind, key)))
