@@ -3,7 +3,7 @@ use crate::{
     python_builtins::{BuiltinPrecedence, builtin_precedence},
     python_exports::{PackageAttribute, PackageExports, WildcardExports},
     python_imports::{ImportRequest, import_requests},
-    python_lexer::tokenize,
+    python_lexer::{FORMATTED_NESTING_EXCEEDED, tokenize_checked},
     python_roots::{PythonProject, python_projects},
     types::{
         AdapterEdgeKind, AdapterEdgePrecision, AdapterInputFile, AdapterLanguage, AdapterNodeKind,
@@ -148,7 +148,14 @@ pub fn analyze_python(
         if let Some(packages) = EnclosingPackages::executed_by(&file.path) {
             index.link_enclosing_initializers(&mut result, &file.path, packages);
         }
-        for request in import_requests(&tokenize(content)) {
+        let tokens = match tokenize_checked(content) {
+            Ok(tokens) => tokens,
+            Err(tokens) => {
+                result.gap(&file.path, FORMATTED_NESTING_EXCEEDED);
+                tokens
+            }
+        };
+        for request in import_requests(&tokens) {
             if result.edge_budget_exhausted() {
                 break;
             }

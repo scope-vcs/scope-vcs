@@ -119,7 +119,7 @@ pub use content_fences::ContentRefFence;
 pub use dependency_analysis::{
     DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind, DependencyGraphCacheKey,
     DependencySnapshotFile, MaintainerDependencyGraphState, ProjectedViewGraphState,
-    ViewDependencyProjectionRecord, ViewProjectionWriteInput,
+    ViewDependencyProjectionRecord, ViewProjectionIdentity, ViewProjectionWriteInput,
 };
 pub use fast_push::ApplyContentOnlyPushCommand;
 use generated_ids::GeneratedIdKind;

@@ -338,6 +338,13 @@ impl DependencyGraph {
         Ok(graph)
     }
 
+    pub fn at_commit(self, commit_oid: &str) -> Self {
+        Self {
+            commit_oid: commit_oid.to_string(),
+            ..self
+        }
+    }
+
     pub fn analyzed_files(&self) -> impl Iterator<Item = &str> {
         self.nodes
             .iter()

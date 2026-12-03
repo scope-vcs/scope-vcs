@@ -2,7 +2,7 @@ use super::{DependencyAnalysisClaim, dependency_version};
 use crate::error::PostgresError;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use scope_domain::{
-    dependency_analysis::{StoredDependencyAnalysis, view_manifest_hash},
+    dependency_analysis::{StoredDependencyAnalysis, full_view_manifest_hash},
     dependency_graph::DependencyGraph,
     repo_config::RepoConfig,
 };
@@ -84,7 +84,7 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
     now: i64,
 ) -> Result<DependencyGraph, PostgresError> {
     let view_id = config.views().full();
-    let manifest_hash = view_manifest_hash(view_id, &[("head", &claim.git_head.head_oid)]);
+    let manifest_hash = full_view_manifest_hash(view_id, &claim.git_head.head_oid);
     let kept = if graph.keep_current_head {
         refresh_current_head_graph(conn, claim, view_id.as_str(), &manifest_hash, now).await?
     } else {

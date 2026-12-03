@@ -113,6 +113,7 @@ pub(crate) async fn request_dependency_diff(
     .await?;
     let scratch = snapshot::scratch_root(state);
     let cancellation = ProcessCancellation::new();
+    let _cancel_on_drop = CancelOnDrop(cancellation.clone());
     let materialize_cancellation = cancellation.clone();
     let snapshots =
         with_request_revision_store_repo(state, incarnation, request, &revision, move |repo, _| {
@@ -149,6 +150,14 @@ pub(crate) async fn request_dependency_diff(
         Ok(diff) => RequestDependencyDiff::Ready(diff),
         Err(error) => RequestDependencyDiff::Failed(classify_failure(&error)),
     })
+}
+
+struct CancelOnDrop(ProcessCancellation);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 async fn full_main(

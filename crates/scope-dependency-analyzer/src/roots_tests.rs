@@ -96,6 +96,7 @@ fn package_fields_scripts_workflows_conventions_and_config_become_roots() {
             ("scripts/gen.mjs", Script, "package.json#scripts.gen"),
             ("scripts/other.ts", Script, "package.json#scripts.gen"),
             ("src/esm.mjs", PackageEntry, "package.json#exports"),
+            ("src/features/a.ts", PackageEntry, "package.json#exports"),
             ("src/index.ts", PackageEntry, "package.json#main"),
             ("src/util.test.ts", Test, "test file convention"),
             ("tools/check.mjs", Workflow, workflow),
@@ -333,4 +334,48 @@ fn invalid_package_manifest_becomes_a_gap_that_blocks_no_known_references() {
         FileReachabilityStatus::UnknownDueToGaps
     );
     assert_eq!(reachability.no_known_references_count, 0);
+}
+
+#[test]
+fn single_wildcard_exports_expand_over_tracked_files_and_multi_wildcards_are_gaps() {
+    let snapshot = tempfile::tempdir().unwrap();
+    let root = snapshot.path();
+    write(
+        root,
+        "packages/ui/package.json",
+        r#"{"exports": {
+            "./components/*": "./src/components/*.js",
+            "./internal/*": null,
+            "./*/legacy/*": "./src/*/legacy/*.js"
+        }}"#,
+    );
+    for path in [
+        "packages/ui/src/components/button.js",
+        "packages/ui/src/components/forms/input.js",
+        "packages/ui/src/components/button.css",
+        "packages/ui/src/other/legacy/old.js",
+        "src/components/outside.js",
+    ] {
+        write(root, path, "export {};\n");
+    }
+
+    let discovery = discover_js_ts_roots(root, None, None);
+
+    assert_eq!(
+        found(&discovery.roots),
+        [
+            (
+                "packages/ui/src/components/button.js",
+                DependencyRootKind::PackageEntry,
+                "packages/ui/package.json#exports"
+            ),
+            (
+                "packages/ui/src/components/forms/input.js",
+                DependencyRootKind::PackageEntry,
+                "packages/ui/package.json#exports"
+            ),
+        ]
+    );
+    assert_eq!(gap_paths(&discovery), ["packages/ui/package.json"]);
+    assert!(discovery.gaps[0].reason.contains("more than one wildcard"));
 }

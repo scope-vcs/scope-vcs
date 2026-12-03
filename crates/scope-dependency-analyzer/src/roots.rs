@@ -56,7 +56,7 @@ pub(crate) fn inventory_roots(inventory: &Inventory, config: Option<&RepoConfig>
     let mut gaps = Vec::new();
     for path in &paths {
         let discovered = if is_package_manifest(path) {
-            package_roots(inventory, path)
+            package_roots(inventory, path, &mut gaps)
         } else if is_workflow_root_file(path) {
             workflow_roots(inventory, path)
         } else {
@@ -99,6 +99,7 @@ fn read_text(inventory: &Inventory, path: &str) -> Result<String, String> {
 fn package_roots(
     inventory: &Inventory,
     manifest_path: &str,
+    gaps: &mut Vec<DependencyGap>,
 ) -> Result<Vec<DependencyRoot>, String> {
     let manifest = serde_json::from_str::<Value>(&read_text(inventory, manifest_path)?)
         .map_err(|error| format!("package manifest is not valid JSON: {error}"))?;
@@ -141,12 +142,30 @@ fn package_roots(
     if let Some(value) = manifest.get("exports") {
         collect_strings(value, &mut exports);
     }
+    let mut pattern_roots = Vec::new();
     for specifier in exports {
-        add(
-            specifier,
-            DependencyRootKind::PackageEntry,
-            "exports".into(),
-        );
+        match specifier.matches('*').count() {
+            0 => add(
+                specifier,
+                DependencyRootKind::PackageEntry,
+                "exports".into(),
+            ),
+            1 => pattern_roots.extend(
+                export_pattern_matches(inventory, directory, specifier).into_iter().map(|path| {
+                    DependencyRoot::new(
+                        path,
+                        DependencyRootKind::PackageEntry,
+                        format!("{manifest_path}#exports"),
+                    )
+                }),
+            ),
+            _ => gaps.push(DependencyGap {
+                path: manifest_path.to_string(),
+                reason: format!(
+                    "package export pattern {specifier:?} has more than one wildcard and was not expanded"
+                ),
+            }),
+        }
     }
     if let Some(Value::Object(scripts)) = manifest.get("scripts") {
         for (name, command) in scripts {
@@ -155,6 +174,7 @@ fn package_roots(
             }
         }
     }
+    roots.extend(pattern_roots);
     Ok(roots)
 }
 
@@ -235,6 +255,30 @@ fn resolve(inventory: &Inventory, directory: &str, specifier: &str) -> Option<St
                 .map(|extension| format!("{joined}/index.{extension}")),
         );
     candidates.find(|candidate| inventory.all_files.contains(candidate))
+}
+
+fn export_pattern_matches(inventory: &Inventory, directory: &str, specifier: &str) -> Vec<String> {
+    if specifier.starts_with('/') || specifier.contains(['\\', '$']) || specifier.contains("://") {
+        return Vec::new();
+    }
+    let Some(pattern) = normalize(&format!("{directory}{specifier}")) else {
+        return Vec::new();
+    };
+    let Some((prefix, suffix)) = pattern.split_once('*') else {
+        return Vec::new();
+    };
+    let mut matches = inventory
+        .all_files
+        .iter()
+        .filter(|path| {
+            path.len() > prefix.len() + suffix.len()
+                && path.starts_with(prefix)
+                && path.ends_with(suffix)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    matches.sort();
+    matches
 }
 
 fn normalize(path: &str) -> Option<String> {

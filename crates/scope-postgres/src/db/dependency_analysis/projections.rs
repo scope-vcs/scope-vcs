@@ -1,8 +1,6 @@
 use super::{
-    DependencyCompletion, DependencySnapshotFile, database_u64, database_value, dependency_time,
-    dependency_version,
+    DependencyCompletion, database_u64, database_value, dependency_time, dependency_version,
     graph_store::{GRAPH_CODEC_VERSION, encode_graph_bytes},
-    live_snapshot_files,
     reads::{
         CurrentRepository, DependencyGraphCacheKey, MaintainerDependencyGraphState,
         current_repository, full_view_graph_state, maintainer_repository,
@@ -16,7 +14,9 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{
-    dependency_analysis::{DependencyCheckStatus, view_manifest_entries, view_manifest_hash},
+    dependency_analysis::{
+        DependencyCheckStatus, ViewManifestFile, view_manifest_entries, view_manifest_hash,
+    },
     dependency_graph::{
         DependencyGraph, ExposedViewProjection, ResolvedViewProjectionStatus, RetainedViewGraph,
         ValidatedViewProjectionWrite, ViewProjectionGraphIdentity, ViewProjectionJob,
@@ -133,19 +133,62 @@ fn view_status(
     )
 }
 
-fn current_view_manifest_hash(
+struct LiveManifestFile {
+    path: ScopePath,
+    git_oid: String,
+    git_file_mode: String,
+}
+
+async fn current_view_manifest_hash<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
     config: &RepoConfig,
     view_id: &ViewId,
-    files: &[DependencySnapshotFile],
-) -> String {
+) -> Result<String, PostgresError> {
+    let files = conn
+        .query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT path, content->>'git_oid' AS git_oid,
+                    content->>'git_file_mode' AS git_file_mode
+             FROM scope_live_files WHERE repo_id = $1",
+            [repo_id.into()],
+        ))
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(LiveManifestFile {
+                path: ScopePath::parse(database_value::<String>(row, "path")?)
+                    .map_err(PostgresError::internal)?,
+                git_oid: database_value(row, "git_oid")?,
+                git_file_mode: database_value(row, "git_file_mode")?,
+            })
+        })
+        .collect::<Result<Vec<_>, PostgresError>>()?;
     let entries = view_manifest_entries(
         config,
         view_id,
-        files
-            .iter()
-            .map(|file| (&file.path, file.blob.git_oid.as_str())),
+        files.iter().map(|file| ViewManifestFile {
+            path: &file.path,
+            git_oid: &file.git_oid,
+            git_file_mode: &file.git_file_mode,
+        }),
     );
-    view_manifest_hash(view_id, &entries)
+    Ok(view_manifest_hash(view_id, &entries))
+}
+
+async fn live_file_exists<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    path: &ScopePath,
+) -> Result<bool, PostgresError> {
+    Ok(conn
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT 1 FROM scope_live_files WHERE repo_id = $1 AND path = $2",
+            [repo_id.into(), path.as_str().into()],
+        ))
+        .await?
+        .is_some())
 }
 
 const VIEW_JOB_COLUMNS: &str = "view_id, incarnation_id, repo_version, head_oid, \
@@ -514,10 +557,9 @@ impl RepositoryStore {
             return Ok(None);
         };
         let config = current.repo_config()?;
-        let files = live_snapshot_files(&tx, &repo_id).await?;
         if let Some(path) = requested_path
             && !(config.view_shows_path(&view_id, path)
-                && files.iter().any(|file| &file.path == path))
+                && live_file_exists(&tx, &repo_id, path).await?)
         {
             tx.commit().await?;
             return Ok(None);
@@ -562,7 +604,8 @@ impl RepositoryStore {
                 .as_ref()
                 .map(|row| view_graph_key(row, &repo_id, &current))
                 .transpose()?;
-            let manifest_hash = current_view_manifest_hash(&config, &view_id, &files);
+            let manifest_hash =
+                current_view_manifest_hash(&tx, &repo_id, &config, &view_id).await?;
             let ExposedViewProjection {
                 status,
                 error,

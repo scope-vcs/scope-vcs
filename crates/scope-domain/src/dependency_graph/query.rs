@@ -138,17 +138,27 @@ impl DependencyGraph {
         while !frontier.is_empty() && depth < max_depth {
             depth += 1;
             let mut reached = BTreeMap::<usize, DependencyEdgePrecision>::new();
-            for (node, path_precision) in frontier {
+            let mut pending = frontier;
+            while let Some((node, path_precision)) = pending.pop() {
                 for edge in self.reverse_range(node) {
                     let dependent = self.reverse_targets[edge] as usize;
                     if visited[dependent] {
                         continue;
                     }
                     let precision = path_precision.max(self.reverse_precisions[edge]);
-                    reached
-                        .entry(dependent)
-                        .and_modify(|best| *best = (*best).min(precision))
-                        .or_insert(precision);
+                    match self.nodes[dependent].kind {
+                        DependencyNodeKind::File => {
+                            reached
+                                .entry(dependent)
+                                .and_modify(|best| *best = (*best).min(precision))
+                                .or_insert(precision);
+                        }
+                        DependencyNodeKind::Package => {
+                            visited[dependent] = true;
+                            pending.push((dependent, precision));
+                        }
+                        DependencyNodeKind::External => {}
+                    }
                 }
             }
             for (&node, &via_precision) in &reached {

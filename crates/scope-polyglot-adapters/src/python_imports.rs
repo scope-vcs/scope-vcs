@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::{
     python_exports::top_level_position, python_lexer::Token, python_loader_values::Loader,
     python_loaders::dynamic_imports, python_strings::string_value,
@@ -15,14 +17,31 @@ impl ImportRequest {
     pub(crate) fn describe(&self) -> String {
         let dots = relative_prefix(self.level);
         match &self.member {
-            Some(member) => format!("from {dots}{} import {member}", self.module),
-            None if self.wildcard => format!("from {dots}{} import *", self.module),
-            None => format!("{dots}{}", self.module),
+            Some(member) => format!(
+                "from {dots}{} import {}",
+                shown(&self.module),
+                shown(member)
+            ),
+            None if self.wildcard => format!("from {dots}{} import *", shown(&self.module)),
+            None => format!("{dots}{}", shown(&self.module)),
         }
     }
 }
 
 const MAX_RENDERED_RELATIVE_LEVEL: usize = 16;
+const MAX_SHOWN_LITERAL_CHARS: usize = 120;
+const ELLIPSIS: &str = "...";
+
+pub(crate) fn shown(text: &str) -> Cow<'_, str> {
+    if text.chars().count() <= MAX_SHOWN_LITERAL_CHARS {
+        return Cow::Borrowed(text);
+    }
+    let kept = text
+        .chars()
+        .take(MAX_SHOWN_LITERAL_CHARS - ELLIPSIS.len())
+        .collect::<String>();
+    Cow::Owned(kept + ELLIPSIS)
+}
 
 fn relative_prefix(level: usize) -> String {
     if level <= MAX_RENDERED_RELATIVE_LEVEL {
@@ -196,7 +215,8 @@ fn argument<'t, 'a>(
 fn dynamic_import(callee: &str, arguments: &[&[Token<'_>]]) -> Result<ImportRequest, String> {
     let Some(module) = literal(argument(arguments, 0, "name")) else {
         return Err(format!(
-            "dynamic import with a non-literal module: {callee}"
+            "dynamic import with a non-literal module: {}",
+            shown(callee)
         ));
     };
     if is_absolute_module(&module) {
@@ -207,14 +227,19 @@ fn dynamic_import(callee: &str, arguments: &[&[Token<'_>]]) -> Result<ImportRequ
     if level > 0 && (relative.is_empty() || is_absolute_module(relative)) {
         let Some(package) = literal(argument(arguments, 1, "package")) else {
             return Err(format!(
-                "dynamic relative import {module} with a non-literal package: {callee}"
+                "dynamic relative import {} with a non-literal package: {}",
+                shown(&module),
+                shown(callee)
             ));
         };
         if let Some(resolved) = relative_to(&package, level, relative) {
             return Ok(absolute(&resolved));
         }
     }
-    Err(format!("unsupported dynamic import literal: {module}"))
+    Err(format!(
+        "unsupported dynamic import literal: {}",
+        shown(&module)
+    ))
 }
 
 enum FromList {
@@ -264,21 +289,29 @@ fn import_level(argument: Option<&[Token<'_>]>) -> Option<usize> {
 fn builtin_import(callee: &str, arguments: &[&[Token<'_>]]) -> Vec<Result<ImportRequest, String>> {
     let Some(module) = literal(argument(arguments, 0, "name")) else {
         return vec![Err(format!(
-            "dynamic import with a non-literal module: {callee}"
+            "dynamic import with a non-literal module: {}",
+            shown(callee)
         ))];
     };
     let Some(level) = import_level(argument(arguments, 4, "level")) else {
         return vec![Err(format!(
-            "dynamic import of {module} with a non-literal level: {callee}"
+            "dynamic import of {} with a non-literal level: {}",
+            shown(&module),
+            shown(callee)
         ))];
     };
     if !(is_absolute_module(&module) || (level > 0 && module.is_empty())) {
-        return vec![Err(format!("unsupported dynamic import literal: {module}"))];
+        return vec![Err(format!(
+            "unsupported dynamic import literal: {}",
+            shown(&module)
+        ))];
     }
     let Some((level, module)) = importing_package(arguments, level, &module) else {
         return vec![Err(format!(
-            "dynamic relative import {}{module} with globals whose package does not statically resolve: {callee}",
-            relative_prefix(level)
+            "dynamic relative import {}{} with globals whose package does not statically resolve: {}",
+            relative_prefix(level),
+            shown(&module),
+            shown(callee)
         ))];
     };
     let module = module.as_str();
@@ -303,7 +336,9 @@ fn builtin_import(callee: &str, arguments: &[&[Token<'_>]]) -> Vec<Result<Import
         FromList::Dynamic => vec![
             Ok(request(None, false)),
             Err(format!(
-                "dynamic import of {module} with a non-literal fromlist: {callee}"
+                "dynamic import of {} with a non-literal fromlist: {}",
+                shown(module),
+                shown(callee)
             )),
         ],
     }

@@ -1,7 +1,7 @@
 use crate::{
     python_exports::top_level_position,
     python_expression_locals::{ExpressionLocals, walrus_targets},
-    python_imports::{ImportRequest, loader_requests},
+    python_imports::{ImportRequest, loader_requests, shown},
     python_lexer::Token,
     python_loader_calls::callee_before,
     python_loader_flow::{
@@ -579,7 +579,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
     pub(crate) fn uncertain(&mut self, callee: Callee<'a>) {
         self.requests.push(Err(format!(
             "dynamic import through a loader binding that may have been rebound: {}",
-            callee.describe()
+            shown(&callee.describe())
         )));
     }
 }

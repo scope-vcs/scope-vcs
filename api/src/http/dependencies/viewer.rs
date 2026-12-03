@@ -12,7 +12,7 @@ use axum::{
     http::HeaderMap,
 };
 use scope_api_contract::RepositoryViewFileDependencyMapResponse;
-use scope_domain::{policy::ScopePath, views::ViewId};
+use scope_domain::{dependency_analysis::DependencyCheckStatus, policy::ScopePath, views::ViewId};
 use scope_postgres::{db::ProjectedViewGraphState, error::PostgresErrorKind};
 
 const VIEW_FILE_NOT_FOUND: &str = "repository file dependency map not found";
@@ -27,18 +27,23 @@ pub(crate) async fn get_repository_view_dependency_file(
     let view_id = ViewId::parse(&view).map_err(|_| view_file_not_found())?;
     let path = dependency_file_path(&query.path)?;
     let scope_path = ScopePath::parse(format!("/{path}")).map_err(|_| view_file_not_found())?;
-    let graph_state = readable_view_graph_state(
-        &state,
-        &owner,
-        &repo_name,
-        user.as_ref().map(|user| user.id.as_str()),
-        &view_id,
-        &scope_path,
-    )
-    .await?;
     let depth = bounded(query.depth, DEFAULT_FILE_DEPTH, FILE_DEPTH_RANGE, "depth")?;
     let limit = bounded(query.limit, DEFAULT_FILE_LIMIT, FILE_LIMIT_RANGE, "limit")?;
-    let file = match cached_dependency_graph(&state, graph_state.graph_key.as_ref()).await? {
+    let viewer = user.as_ref().map(|user| user.id.as_str());
+    let mut graph_state =
+        readable_view_graph_state(&state, &owner, &repo_name, viewer, &view_id, &scope_path)
+            .await?;
+    let mut graph = cached_dependency_graph(&state, graph_state.graph_key.as_ref()).await?;
+    if graph.is_none() && graph_state.graph_key.is_some() {
+        graph_state =
+            readable_view_graph_state(&state, &owner, &repo_name, viewer, &view_id, &scope_path)
+                .await?;
+        graph = cached_dependency_graph(&state, graph_state.graph_key.as_ref()).await?;
+    }
+    if graph.is_none() && graph_state.status == DependencyCheckStatus::Ready {
+        graph_state.status = DependencyCheckStatus::Pending;
+    }
+    let file = match graph {
         Some(graph) => Some(
             graph
                 .file_map(path, depth, limit)

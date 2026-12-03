@@ -90,36 +90,76 @@ impl From<BTreeMap<String, String>> for ExtractorVersions {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ViewManifestFile<'a> {
+    pub path: &'a ScopePath,
+    pub git_oid: &'a str,
+    pub git_file_mode: &'a str,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub struct ViewManifestEntry<'a> {
+    pub path: &'a str,
+    pub git_oid: &'a str,
+    pub git_file_mode: &'a str,
+}
+
 pub fn view_manifest_entries<'a>(
     config: &RepoConfig,
     view_id: &ViewId,
-    files: impl IntoIterator<Item = (&'a ScopePath, &'a str)>,
-) -> Vec<(&'a str, &'a str)> {
+    files: impl IntoIterator<Item = ViewManifestFile<'a>>,
+) -> Vec<ViewManifestEntry<'a>> {
     let mut entries = files
         .into_iter()
-        .filter(|(path, _)| config.view_shows_path(view_id, path))
-        .map(|(path, git_oid)| (path.as_str().trim_start_matches('/'), git_oid))
+        .filter(|file| config.view_shows_path(view_id, file.path))
+        .map(|file| ViewManifestEntry {
+            path: file.path.as_str().trim_start_matches('/'),
+            git_oid: file.git_oid,
+            git_file_mode: file.git_file_mode,
+        })
         .collect::<Vec<_>>();
     entries.sort_unstable();
     entries.dedup();
     entries
 }
 
-pub fn view_manifest_hash(view_id: &ViewId, entries: &[(&str, &str)]) -> String {
+pub fn view_manifest_hash(view_id: &ViewId, entries: &[ViewManifestEntry<'_>]) -> String {
     let mut entries = entries.to_vec();
     entries.sort_unstable();
     entries.dedup();
-    let mut digest = Sha256::new();
-    let mut frame = |value: &str| {
-        digest.update((value.len() as u64).to_le_bytes());
-        digest.update(value.as_bytes());
-    };
-    frame(view_id.as_str());
-    for (path, oid) in entries {
-        frame(path);
-        frame(oid);
+    let mut digest = ManifestDigest::new(view_id);
+    for entry in entries {
+        digest.frame(entry.path);
+        digest.frame(entry.git_oid);
+        digest.frame(entry.git_file_mode);
     }
-    hex::encode(digest.finalize())
+    digest.finish()
+}
+
+pub fn full_view_manifest_hash(view_id: &ViewId, head_oid: &str) -> String {
+    let mut digest = ManifestDigest::new(view_id);
+    digest.frame("head");
+    digest.frame(head_oid);
+    digest.finish()
+}
+
+struct ManifestDigest(Sha256);
+
+impl ManifestDigest {
+    fn new(view_id: &ViewId) -> Self {
+        let mut digest = Self(Sha256::new());
+        digest.frame(view_id.as_str());
+        digest
+    }
+
+    fn frame(&mut self, value: &str) {
+        self.0.update((value.len() as u64).to_le_bytes());
+        self.0.update(value.as_bytes());
+    }
+
+    fn finish(self) -> String {
+        hex::encode(self.0.finalize())
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

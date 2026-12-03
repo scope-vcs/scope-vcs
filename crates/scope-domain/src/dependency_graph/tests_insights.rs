@@ -181,6 +181,38 @@ fn reachability_reports_shortest_witnesses_and_only_claims_no_references_without
 }
 
 #[test]
+fn a_huge_gap_reason_yields_a_bounded_reachability_summary_on_every_unreached_file() {
+    use DependencyNodeCoverage::Analyzed;
+    let literal = "\u{e9}".repeat(4 * 1024 * 1024);
+    let graph = graph(
+        "head",
+        &[("src/main.ts", Analyzed), ("src/orphan.ts", Analyzed)],
+        &[],
+        vec![
+            DependencyGap {
+                path: "src/a.py".into(),
+                reason: format!("unsupported dynamic import literal: {literal}"),
+            },
+            DependencyGap {
+                path: "src/b.py".into(),
+                reason: "unresolved".into(),
+            },
+        ],
+    );
+    let reachability = graph.compute_reachability(
+        &[root("src/main.ts", DependencyRootKind::PackageEntry)],
+        ReachabilityProfile::Production,
+    );
+    let reasons = &reachability.entry("src/orphan.ts").unwrap().reasons;
+    assert_eq!(reasons.len(), 1);
+    assert!(reasons[0].chars().count() <= 200, "{}", reasons[0].len());
+    assert!(reasons[0].starts_with(
+        "analysis has coverage gaps: src/a.py: unsupported dynamic import literal: \u{e9}"
+    ));
+    assert!(reasons[0].ends_with("... and 1 more"));
+}
+
+#[test]
 fn generated_and_vendored_paths_are_recognized_by_name_and_directory() {
     for path in [
         "web/src/api/types.generated.ts",

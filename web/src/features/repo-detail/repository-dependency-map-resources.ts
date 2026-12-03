@@ -39,7 +39,7 @@ export const repositoryDependencyFileResource =
   createRepositoryDependencyResource<RepositoryFileDependencyMapResponse>({ maxEntries: 64 })
 
 export const repositoryViewDependencyFileResource =
-  createRepositoryDependencyResource<ViewFileDependencyResult>({ maxEntries: 64 })
+  createRepositoryDependencyResource<ViewFileDependencyResult>({ maxEntries: 64, retainsAcrossChanges: false })
 
 export const repositoryDependencyReachabilityResource =
   createRepositoryDependencyResource<RepositoryDependencyReachabilityResponse>({ maxEntries: 4 })
@@ -73,7 +73,7 @@ export function repositoryViewDependencyFileIdentity(
   view: ViewId,
   path: string,
 ) {
-  return repoResourceKey(repoResourceScope(repo, viewerId), 'view', view, path)
+  return repoResourceKey(repoResourceScope(repo, viewerId), 'view', view, repo.content_version, path)
 }
 
 export function repositoryDependencyReachabilityIdentity(

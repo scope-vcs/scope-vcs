@@ -367,3 +367,41 @@ fn unmaterialized_go_headers_leave_a_gap_only_when_assembly_includes_them() {
         )]
     );
 }
+
+#[test]
+fn exhausting_the_source_budget_stops_retaining_content_and_reports_a_repository_gap() {
+    let snapshot = tempfile::tempdir().unwrap();
+    let root = snapshot.path();
+    write(
+        root,
+        &[
+            ("a.py", b"import b\n"),
+            ("b.py", b"import c\n"),
+            ("c.py", b"import a\n"),
+        ],
+    );
+    let opened = crate::snapshot::Snapshot::open(root, None).unwrap();
+    let tracked = opened
+        .paths()
+        .map(ToOwned::to_owned)
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut graph = crate::model::GraphBuilder::default();
+
+    let files = super::input_files(&opened, &[super::Adapter::Python], &tracked, &mut graph, 18);
+
+    assert_eq!(
+        files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["a.py", "b.py"]
+    );
+    let output = graph.finish(String::new(), Vec::new(), Vec::new());
+    assert_eq!(output.gaps.len(), 1);
+    assert_eq!(output.gaps[0].path, "");
+    assert!(
+        output.gaps[0]
+            .reason
+            .contains("stopped reading sources after 18 bytes")
+    );
+}

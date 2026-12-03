@@ -5,7 +5,7 @@ use scope_dependency_analyzer::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::BufReader,
+    io::{BufReader, Read},
     path::{Path, PathBuf},
 };
 
@@ -103,15 +103,40 @@ impl Snapshot {
                 "file exceeds the {MAX_SOURCE_BYTES} byte analyzer input limit"
             ));
         }
-        let absolute = self.root.join(path);
-        let metadata = fs::symlink_metadata(&absolute)
-            .map_err(|error| format!("cannot read snapshot file: {error}"))?;
+        let absolute = self.contained_path(path)?;
+        let file = open_without_following(&absolute).map_err(read_error)?;
+        let metadata = file.metadata().map_err(read_error)?;
         if !metadata.is_file() || metadata.len() > MAX_SOURCE_BYTES {
             return Err("snapshot file is not a regular file within the size limit".into());
         }
-        let bytes =
-            fs::read(&absolute).map_err(|error| format!("cannot read snapshot file: {error}"))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_SOURCE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(read_error)?;
+        if bytes.len() as u64 > MAX_SOURCE_BYTES {
+            return Err("snapshot file is not a regular file within the size limit".into());
+        }
         String::from_utf8(bytes).map_err(|_| "file is not valid UTF-8".to_owned())
+    }
+
+    fn contained_path(&self, path: &str) -> Result<PathBuf, String> {
+        let mut absolute = self.root.clone();
+        let mut segments = path.split('/').peekable();
+        while let Some(segment) = segments.next() {
+            if matches!(segment, "" | "." | "..") {
+                return Err("snapshot path is not a normalized relative path".into());
+            }
+            absolute.push(segment);
+            if segments.peek().is_some() {
+                let metadata = fs::symlink_metadata(&absolute).map_err(read_error)?;
+                if !metadata.is_dir() {
+                    return Err(
+                        "snapshot file has an ancestor that is not a regular directory".into(),
+                    );
+                }
+            }
+        }
+        Ok(absolute)
     }
 
     fn insert(&mut self, path: String, file: SnapshotFile) -> Result<(), String> {
@@ -191,7 +216,13 @@ impl Snapshot {
                 .map_err(inventory_error)?;
             entries.sort_by_key(fs::DirEntry::file_name);
             for entry in entries {
-                let name = entry.file_name().to_string_lossy().into_owned();
+                let Some(name) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+                    self.gaps.push(AnalysisGap::new(
+                        parent.clone(),
+                        "A file name that is not valid UTF-8 was skipped by the analyzer.",
+                    ));
+                    continue;
+                };
                 let path = if parent.is_empty() {
                     name.clone()
                 } else {
@@ -257,3 +288,30 @@ fn is_in_ignored_directory(path: &str) -> bool {
 fn inventory_error(error: std::io::Error) -> String {
     format!("cannot inventory snapshot: {error}")
 }
+
+fn read_error(error: std::io::Error) -> String {
+    format!("cannot read snapshot file: {error}")
+}
+
+#[cfg(unix)]
+fn open_without_following(path: &Path) -> std::io::Result<fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_without_following(path: &Path) -> std::io::Result<fs::File> {
+    if fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "snapshot file is a symbolic link",
+        ));
+    }
+    fs::File::open(path)
+}
+
+#[cfg(test)]
+mod tests;

@@ -204,6 +204,9 @@ fn projections_are_compared_only_against_a_full_graph_of_the_same_commit() {
         )])
     );
     assert_eq!(compare(Some(&full), Some(&older)), None);
+    let mut fallback = graph(&[]);
+    fallback.extractor_versions = ExtractorVersions::polyglot_default();
+    assert_eq!(compare(Some(&full), Some(&fallback)), None);
     assert_eq!(compare(None, Some(&projected)), None);
     assert_eq!(compare(Some(&full), None), None);
 }

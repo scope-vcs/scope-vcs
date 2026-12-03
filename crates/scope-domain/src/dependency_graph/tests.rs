@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     dependency_analysis::{
         AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyCrossingSeverity, DependencyEdge,
-        evaluate_dependency_analysis, view_manifest_entries, view_manifest_hash,
+        ViewManifestEntry, ViewManifestFile, evaluate_dependency_analysis, full_view_manifest_hash,
+        view_manifest_entries, view_manifest_hash,
     },
     policy::ScopePath,
     repo_config::RepoConfig,
@@ -294,6 +295,55 @@ fn blast_radius_walks_dependents_by_depth_through_cycles_and_reports_truncation(
 }
 
 #[test]
+fn blast_radius_walks_through_packages_but_counts_only_files() {
+    use DependencyEdgeKind::{Import, PackageMember};
+    use DependencyEdgePrecision::Confirmed;
+    use DependencyNodeKind::{File, Package};
+    let link = |source: (DependencyNodeKind, &str), target: (DependencyNodeKind, &str), kind| {
+        DependencyGraphEdgeInput {
+            source_kind: source.0,
+            source_key: source.1.into(),
+            target_kind: target.0,
+            target_key: target.1.into(),
+            kind,
+            precision: Confirmed,
+        }
+    };
+    let graph = |edges| {
+        DependencyGraph::from_parts(
+            "head",
+            ExtractorVersions::polyglot_default(),
+            Vec::new(),
+            edges,
+            Vec::new(),
+        )
+    };
+    let lonely = graph(vec![link(
+        (Package, "go:lib"),
+        (File, "lib/a.go"),
+        PackageMember,
+    )]);
+    let radius = lonely.blast_radius("lib/a.go", 1, 100).unwrap();
+    assert_eq!((radius.total_visited, radius.entries.len()), (0, 0));
+
+    let imported = graph(vec![
+        link((Package, "go:lib"), (File, "lib/a.go"), PackageMember),
+        link((File, "cmd/main.go"), (Package, "go:lib"), Import),
+    ]);
+    let radius = imported.blast_radius("lib/a.go", 1, 100).unwrap();
+    assert_eq!(radius.total_visited, 1);
+    assert_eq!(
+        radius
+            .entries
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.node_kind, entry.depth))
+            .collect::<Vec<_>>(),
+        [("cmd/main.go", File, 1)]
+    );
+    assert!(!radius.truncated);
+}
+
+#[test]
 fn file_map_reports_coverage_language_and_relevant_gaps() {
     let graph = DependencyGraph::from_analysis(&analysis(&[
         ("public/a.ts", "public/b.js", DependencyEdgeKind::Import),
@@ -477,24 +527,46 @@ fn extractor_and_view_manifest_keys_are_canonical() {
     );
 
     let public = view("public");
-    let hash = view_manifest_hash(&public, &[("b.ts", "2"), ("a.ts", "1")]);
+    let entry = |path, git_oid| ViewManifestEntry {
+        path,
+        git_oid,
+        git_file_mode: "100644",
+    };
+    let hash = view_manifest_hash(&public, &[entry("b.ts", "2"), entry("a.ts", "1")]);
     assert_eq!(
         hash,
-        view_manifest_hash(&public, &[("a.ts", "1"), ("b.ts", "2")])
+        view_manifest_hash(&public, &[entry("a.ts", "1"), entry("b.ts", "2")])
     );
     assert_eq!(hash.len(), 64);
     assert_ne!(
         hash,
-        view_manifest_hash(&view("partners"), &[("a.ts", "1"), ("b.ts", "2")])
+        view_manifest_hash(&view("partners"), &[entry("a.ts", "1"), entry("b.ts", "2")])
     );
     assert_ne!(
         hash,
-        view_manifest_hash(&public, &[("a.ts", "2"), ("b.ts", "1")])
+        view_manifest_hash(&public, &[entry("a.ts", "2"), entry("b.ts", "1")])
     );
     assert_ne!(
-        view_manifest_hash(&public, &[("ab", "c")]),
-        view_manifest_hash(&public, &[("a", "bc")])
+        view_manifest_hash(&public, &[entry("ab", "c")]),
+        view_manifest_hash(&public, &[entry("a", "bc")])
     );
+    assert_ne!(
+        full_view_manifest_hash(&public, "a"),
+        full_view_manifest_hash(&public, "b")
+    );
+}
+
+#[test]
+fn view_manifest_hash_distinguishes_a_symlink_from_a_regular_file_with_the_same_blob() {
+    let public = view("public");
+    let entry = |git_file_mode| ViewManifestEntry {
+        path: "src/config.ts",
+        git_oid: "1111111111111111111111111111111111111111",
+        git_file_mode,
+    };
+    let regular = view_manifest_hash(&public, &[entry("100644")]);
+    assert_ne!(regular, view_manifest_hash(&public, &[entry("120000")]));
+    assert_ne!(regular, view_manifest_hash(&public, &[entry("100755")]));
 }
 
 #[test]
@@ -516,17 +588,33 @@ fn view_manifest_entries_list_only_paths_the_view_shows() {
     .unwrap();
     let paths = ["/public/b.ts", "/private/secret.ts", "/public/a.ts"]
         .map(|path| ScopePath::parse(path).unwrap());
-    let files = paths.iter().zip(["2", "3", "1"]);
+    let files = paths
+        .iter()
+        .zip(["2", "3", "1"])
+        .map(|(path, git_oid)| ViewManifestFile {
+            path,
+            git_oid,
+            git_file_mode: "100644",
+        });
+    let listed = |view_id: &str| {
+        view_manifest_entries(&config, &view(view_id), files.clone())
+            .into_iter()
+            .map(|entry| (entry.path, entry.git_oid, entry.git_file_mode))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        view_manifest_entries(&config, &view("public"), files.clone()),
-        [("public/a.ts", "1"), ("public/b.ts", "2")]
+        listed("public"),
+        [
+            ("public/a.ts", "1", "100644"),
+            ("public/b.ts", "2", "100644")
+        ]
     );
     assert_eq!(
-        view_manifest_entries(&config, &view("maintainer"), files),
+        listed("maintainer"),
         [
-            ("private/secret.ts", "3"),
-            ("public/a.ts", "1"),
-            ("public/b.ts", "2")
+            ("private/secret.ts", "3", "100644"),
+            ("public/a.ts", "1", "100644"),
+            ("public/b.ts", "2", "100644")
         ]
     );
 }

@@ -67,6 +67,7 @@ type RepoResync = {
 
 type RepoResourceOptions<T extends object> = Omit<CachedResourceOptions<T>, 'retainAcrossViewers'> & {
   invalidatedBy: readonly RepoTopic[]
+  forgetsOnChange?: boolean
   affectedBy?: (change: RepoChange, key: string[], entry: RepoResourceEntry<T>) => boolean
   onInvalidate?: (identity: string) => void
   keyIn?: (scope: string, entry: RepoResourceEntry<T>) => string[] | null
@@ -96,6 +97,7 @@ export function repoResourceKeyParts(scope: string, identity: string) {
 
 export function createRepoResource<T extends object>({
   invalidatedBy,
+  forgetsOnChange = false,
   affectedBy = () => true,
   onInvalidate,
   keyIn = (scope, { identity }) => repoResourceKeyParts(scope, identity),
@@ -110,7 +112,10 @@ export function createRepoResource<T extends object>({
       const relevant = changes.filter((change) => invalidatedBy.includes(change.topic))
       let invalidated = false
       if (relevant.length === 0) return invalidated
-      cache.invalidateMatching((identity) => {
+      const discard = (matches: (identity: string) => boolean) => forgetsOnChange
+        ? cache.removeMatching(matches)
+        : cache.invalidateMatching(matches)
+      discard((identity) => {
         const entry = { identity, snapshot: cache.getSnapshot(identity) }
         const key = keyIn(scope, entry)
         if (!key || !relevant.some((change) => affectedBy(change, key, entry))) return false

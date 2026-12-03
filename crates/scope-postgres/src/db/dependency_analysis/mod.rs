@@ -23,6 +23,7 @@ mod backfill;
 mod graph_store;
 mod projections;
 mod reads;
+mod reuse;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,7 @@ pub use projections::{
     ProjectedViewGraphState, ViewDependencyProjectionRecord, ViewProjectionWriteInput,
 };
 pub use reads::{DependencyGraphCacheKey, MaintainerDependencyGraphState};
+pub use reuse::ViewProjectionIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DependencySnapshotFile {

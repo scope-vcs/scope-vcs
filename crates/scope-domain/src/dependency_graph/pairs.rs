@@ -327,7 +327,10 @@ impl GraphPairs {
                         }
                     }
                     (DependencyNodeKind::Package, DependencyNodeKind::File)
-                        if graph.forward_kinds[edge] == DependencyEdgeKind::PackageMember =>
+                        if matches!(
+                            graph.forward_kinds[edge],
+                            DependencyEdgeKind::PackageMember | DependencyEdgeKind::PackageRoot
+                        ) =>
                     {
                         if let Some(member) = path_of[target] {
                             memberships[member][index].push(node);
