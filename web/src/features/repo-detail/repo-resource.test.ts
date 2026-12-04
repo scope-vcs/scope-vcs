@@ -91,7 +91,7 @@ test('a metadata update leaves retained requests and code reusable', () => {
   assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-a', 'private')).stale, false)
   assert.equal(requestActivityResource.getSnapshot(requestActivityIdentity('viewer-a', 'one')).stale, false)
   assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, false)
-  assert.equal(repositoryDependencyResource.getSnapshot('viewer-a').stale, false)
+  assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, false)
 })
 
 test('account deletions refresh history and activity, whose authors carry no content version', () => {
