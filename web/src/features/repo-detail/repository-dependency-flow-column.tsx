@@ -40,11 +40,11 @@ export function FlowColumn({
                 ? 'font-semibold text-warning-strong'
                 : 'text-muted-foreground'
             return (
-              <li key={`${flow.zoneId}:${flow.broken ? 'broken' : 'safe'}`}>
-                {viewIds.has(flow.zoneId) ? (
+              <li key={`${flow.id}:${flow.broken ? 'broken' : 'safe'}`}>
+                {viewIds.has(flow.id) ? (
                   <button
                     className="-mx-1.5 flex w-[calc(100%+0.75rem)] flex-col gap-1 rounded px-1.5 py-1 text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring"
-                    onClick={() => onSelectView(flow.zoneId)}
+                    onClick={() => onSelectView(flow.id)}
                     type="button"
                   >
                     <FlowBar barTone={barTone} flow={flow} valueTone={valueTone} width={width} />
@@ -72,7 +72,7 @@ function FlowBar({ barTone, flow, valueTone, width }: {
   return (
     <>
       <span className="flex items-baseline justify-between gap-2 text-xs">
-        <span className="truncate text-foreground">{flow.zoneName}</span>
+        <span className="truncate text-foreground">{flow.name}</span>
         <span className={cn('font-mono tabular-nums whitespace-nowrap', valueTone)}>
           {flow.edgeCount.toLocaleString()}{flow.broken ? ' broken' : ''}
         </span>

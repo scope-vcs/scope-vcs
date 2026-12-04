@@ -7,7 +7,10 @@ use super::{
 };
 use crate::{
     error::ApiError,
-    git::{cache::GitRepoHandle, request_refs::with_request_revision_store_repo},
+    git::{
+        cache::GitRepoHandle, command::git_stdout_text,
+        request_refs::with_request_revision_store_repo,
+    },
     state::AppState,
 };
 use scope_dependency_analyzer::discover_js_ts_roots;
@@ -93,7 +96,7 @@ pub(crate) async fn request_dependency_diff(
     let full_main = if repo_config.views().is_full(&request.view) {
         None
     } else {
-        let Some(full_main) = full_main(state, incarnation).await? else {
+        let Some(full_main) = full_main(state, incarnation, request).await? else {
             return Ok(RequestDependencyDiff::Pending);
         };
         Some(full_main)
@@ -163,6 +166,7 @@ impl Drop for CancelOnDrop {
 async fn full_main(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
+    request: &Request,
 ) -> Result<Option<FullMain>, ApiError> {
     let Some(head) = state
         .metadata
@@ -176,10 +180,24 @@ async fn full_main(
         .repository_engine
         .materialize_repository(state, incarnation, &head)
         .await?;
-    Ok(Some(FullMain {
-        head_oid: head.head_oid,
-        repo,
-    }))
+    let head_oid = match request.merged_main_oid() {
+        None => head.head_oid,
+        Some(merged_main_oid) => {
+            let path = repo.to_path_buf();
+            let landed_onto = format!("{merged_main_oid}^1");
+            crate::git::blocking::run(move || {
+                git_stdout_text(
+                    &path,
+                    &["rev-parse", "--verify", &landed_onto],
+                    "reading the main commit a request merged onto",
+                )
+            })
+            .await?
+            .trim()
+            .to_owned()
+        }
+    };
+    Ok(Some(FullMain { head_oid, repo }))
 }
 
 fn materialize_revision(

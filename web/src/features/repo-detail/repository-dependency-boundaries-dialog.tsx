@@ -218,7 +218,7 @@ function ViewBoundaryOverviewRow({
             <span className="truncate">
               {allowedTargets.length === 0
                 ? 'internal only'
-                : `uses ${allowedTargets.slice(0, 2).map((flow) => flow.zoneName).join(', ')}${allowedTargets.length > 2 ? ` +${allowedTargets.length - 2}` : ''}`}
+                : `uses ${allowedTargets.slice(0, 2).map((flow) => flow.name).join(', ')}${allowedTargets.length > 2 ? ` +${allowedTargets.length - 2}` : ''}`}
             </span>
           </>
         )}
@@ -321,7 +321,7 @@ function ViewBoundaryDetail({
       <div className="space-y-2 border-t border-border pt-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="text-xs font-semibold text-foreground">Boundary flows</h3>
-          <span className="text-xs text-muted-foreground">Click a zone to inspect its view</span>
+          <span className="text-xs text-muted-foreground">Click a zone or view to inspect it</span>
         </div>
         <div className="grid gap-5 sm:grid-cols-2">
           <FlowColumn
@@ -334,9 +334,9 @@ function ViewBoundaryDetail({
             title="Depends on"
           />
           <FlowColumn
-            emptyText={`No other zone imports from ${view.viewName}.`}
+            emptyText={`No other view imports from ${view.viewName}.`}
             flows={view.usedBy}
-            hint={`Zones importing files in ${view.viewName}`}
+            hint={`Views importing files in ${view.viewName}`}
             maxCount={maxIn}
             onSelectView={onSelectView}
             viewIds={viewIds}

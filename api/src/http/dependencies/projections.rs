@@ -54,9 +54,14 @@ fn projection_summary(
     view_graph: Option<&DependencyGraph>,
     record: ViewDependencyProjectionRecord,
 ) -> Result<ViewProjectionSummary, ApiError> {
-    let comparison =
-        compare_matching_view_projection(full_graph, view_graph, config, &record.view_id)
-            .map_err(ApiError::internal)?;
+    let comparison = compare_matching_view_projection(
+        full_graph,
+        view_graph,
+        record.status,
+        config,
+        &record.view_id,
+    )
+    .map_err(ApiError::internal)?;
     let view_name = config
         .views()
         .get(&record.view_id)

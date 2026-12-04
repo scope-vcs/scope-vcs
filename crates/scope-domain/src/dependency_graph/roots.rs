@@ -2,7 +2,7 @@ use super::reachability::{DependencyRoot, DependencyRootKind};
 use crate::repo_config::RepoConfig;
 
 const ROUTE_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx"];
-const TEST_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
+const TEST_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 const VITE_CONFIG_EXTENSIONS: &[&str] = &["ts", "js", "mjs"];
 const APP_ROUTER_FILES: &[&str] = &["page", "layout", "route", "loading", "error"];
 const WORKFLOW_DIRECTORY: &str = ".github/workflows/";
@@ -114,7 +114,7 @@ fn convention_root(path: &str) -> Option<DependencyRoot> {
 
 fn is_test(parts: &PathParts<'_>) -> bool {
     (parts.is_test_named() && parts.has_extension(TEST_EXTENSIONS))
-        || (parts.has_directory("__tests__") && parts.has_extension(ROUTE_EXTENSIONS))
+        || (parts.has_directory("__tests__") && parts.has_extension(TEST_EXTENSIONS))
 }
 
 fn polyglot_test_source(parts: &PathParts<'_>) -> Option<&'static str> {
