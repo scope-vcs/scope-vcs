@@ -739,7 +739,13 @@ async fn apply_github_read(
 
 #[tokio::test]
 async fn manual_merge_rejects_check_reads_that_changed_after_preparation() {
-    for change in ["in-flight", "failed", "new-passing-read", "expired"] {
+    use crate::error::PostgresErrorKind::{Conflict, Unavailable};
+    for (change, kind) in [
+        ("in-flight", Unavailable),
+        ("failed", Conflict),
+        ("new-passing-read", Conflict),
+        ("expired", Unavailable),
+    ] {
         let store = merge_store_with_github(true).await;
         apply_github_result(&store, true).await;
         let prepared = merge_preparation(&store).await;
@@ -762,11 +768,7 @@ async fn manual_merge_rejects_check_reads_that_changed_after_preparation() {
             .merge_request_content(&merge_turn(&store).await, command)
             .await
             .unwrap_err();
-        assert_eq!(
-            error.kind,
-            crate::error::PostgresErrorKind::Conflict,
-            "{change}"
-        );
+        assert_eq!(error.kind, kind, "{change}");
         let repo = store
             .repositories()
             .repository_for_tests("owner/repo")
@@ -845,7 +847,7 @@ async fn final_merge_fences_check_reads_and_rejects_expiry_while_publication_wai
         if expires {
             assert_eq!(
                 result.unwrap_err().kind,
-                crate::error::PostgresErrorKind::Conflict
+                crate::error::PostgresErrorKind::Unavailable
             );
         } else {
             assert_eq!(
@@ -937,7 +939,7 @@ async fn a_batched_merge_whose_checks_expire_before_the_batch_commits_does_not_l
     assert!(outcome.landed.is_empty());
     assert_eq!(
         outcome.rejected.unwrap().kind,
-        crate::error::PostgresErrorKind::Conflict
+        crate::error::PostgresErrorKind::Unavailable
     );
     assert_eq!(
         store

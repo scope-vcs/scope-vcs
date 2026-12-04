@@ -68,7 +68,7 @@ impl LockedMergeChecks {
             .valid_until_unix
             .is_some_and(|expiry| expiry <= now_unix)
         {
-            return Err(PostgresError::conflict(
+            return Err(PostgresError::unavailable(
                 "request CI confirmation expired; retry merge",
             ));
         }
@@ -158,7 +158,7 @@ async fn expected_evaluation(
         .await?
         .filter(|read| read.started_reads == read.applied_read)
         .ok_or_else(|| {
-            PostgresError::conflict("request CI confirmation is not settled; retry merge")
+            PostgresError::unavailable("request CI confirmation is not settled; retry merge")
         })?;
         (
             Some(ExpectedGitHubCheckRead {
