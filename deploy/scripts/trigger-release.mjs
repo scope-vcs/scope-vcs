@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
@@ -7,6 +7,7 @@ const execFileAsync = promisify(execFile)
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const VALID_SCOPES = new Set(['changed', 'all'])
 const WORKFLOW = 'release.yml'
+const RELEASE_JOB_NAMES = new Set(['CLI release', 'Deploy production'])
 
 function extractDispatchedRunId(output) {
   if (typeof output !== 'string') return null
@@ -64,6 +65,7 @@ export async function runRelease({
   scope = 'changed',
   watch = true,
   gh,
+  onRunReady = null,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   pollAttempts = 15,
   pollIntervalMs = 2_000,
@@ -131,24 +133,50 @@ export async function runRelease({
     }
   }
 
+  const effectiveScope = dispatched ? scope : null
+  if (onRunReady) {
+    onRunReady({
+      runId: run.databaseId,
+      url: run.url,
+      headSha: run.headSha,
+      dispatched,
+      scope: effectiveScope,
+      requestedScope: scope,
+    })
+  }
+
   let conclusion = 'in_progress'
   let failedLog = null
   let failingJobs = []
+  let deployedJobs = []
+  let noChanges = false
 
   if (watch) {
+    let watchFailed = false
     try {
       await gh(['run', 'watch', String(run.databaseId), '--exit-status'])
       conclusion = 'success'
     } catch {
+      watchFailed = true
       conclusion = 'failure'
-      const details = parseJson(
-        await gh(['run', 'view', String(run.databaseId), '--json', 'jobs,conclusion']),
-        'failed release run details',
-      )
-      conclusion = details.conclusion || 'failure'
-      failingJobs = (details.jobs ?? [])
-        .filter((job) => job.conclusion && job.conclusion !== 'success' && job.conclusion !== 'skipped')
-        .map((job) => job.name)
+    }
+
+    const details = parseJson(
+      await gh(['run', 'view', String(run.databaseId), '--json', 'jobs,conclusion']),
+      'release run details',
+    )
+    const jobs = details.jobs ?? []
+    conclusion = details.conclusion || (watchFailed ? 'failure' : 'success')
+    failingJobs = jobs
+      .filter((job) => job.conclusion && job.conclusion !== 'success' && job.conclusion !== 'skipped')
+      .map((job) => job.name)
+    deployedJobs = jobs
+      .filter((job) => RELEASE_JOB_NAMES.has(job.name) && job.conclusion === 'success')
+      .map((job) => job.name)
+    if (conclusion === 'success' && deployedJobs.length === 0) {
+      noChanges = true
+    }
+    if (watchFailed || conclusion !== 'success') {
       failedLog = await gh(['run', 'view', String(run.databaseId), '--log-failed'])
     }
   }
@@ -157,15 +185,29 @@ export async function runRelease({
     runId: run.databaseId,
     url: run.url,
     headSha: run.headSha,
-    scope,
+    scope: effectiveScope,
+    requestedScope: scope,
     dispatched,
     conclusion,
+    deployedJobs,
+    noChanges,
     failingJobs,
     failedLog,
   }
 }
 
 async function execGh(args) {
+  if (args[0] === 'run' && args[1] === 'watch') {
+    await new Promise((resolve, reject) => {
+      const child = spawn('gh', args, { cwd: REPO_ROOT, stdio: 'inherit' })
+      child.on('error', reject)
+      child.on('close', (code) => {
+        if (code === 0) resolve()
+        else reject(new Error(`gh ${args.join(' ')} exited with code ${code}`))
+      })
+    })
+    return ''
+  }
   const { stdout } = await execFileAsync('gh', args, {
     cwd: REPO_ROOT,
     encoding: 'utf8',
@@ -192,12 +234,26 @@ async function main() {
     scope: options.scope,
     watch: options.watch,
     gh: execGh,
+    onRunReady: (info) => {
+      const action = info.dispatched ? 'Dispatched release' : 'Watching in-progress release'
+      console.log(`${action}: ${info.url}`)
+      const scopeLine = info.scope
+        ? info.scope
+        : `existing in-progress run (requested --scope ${info.requestedScope} not applied)`
+      console.log(`Scope: ${scopeLine}`)
+    },
   })
-  const action = result.dispatched ? 'Dispatched release' : 'Watching in-progress release'
-  console.log(`${action}: ${result.url}`)
-  console.log(`Released SHA: ${result.headSha}`)
-  console.log(`Scope: ${result.scope}`)
-  console.log(`Result: ${result.conclusion}`)
+  if (result.noChanges) {
+    console.log(`Commit SHA: ${result.headSha}`)
+    console.log('Deployed: none (no deployable changes selected)')
+    console.log('Result: no_changes')
+  } else {
+    console.log(`Released SHA: ${result.headSha}`)
+    if (result.deployedJobs.length > 0) {
+      console.log(`Deployed: ${result.deployedJobs.join(', ')}`)
+    }
+    console.log(`Result: ${result.conclusion}`)
+  }
   if (result.conclusion !== 'success' && result.conclusion !== 'in_progress') {
     if (result.failingJobs.length > 0) {
       console.error(`Failing jobs: ${result.failingJobs.join(', ')}`)
