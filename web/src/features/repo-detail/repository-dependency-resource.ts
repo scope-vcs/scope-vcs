@@ -1,5 +1,4 @@
 import type {
-  RepositoryDependencyCheckResponse,
   RepositoryDependencyCheckStatus,
   RepoSummaryResponse,
 } from '../../api/types.generated'
@@ -18,10 +17,8 @@ export function isUnfinishedDependencyStatus(status: RepositoryDependencyCheckSt
   return status === 'Pending' || status === 'Updating'
 }
 
-export const repositoryDependencyResource = createRepositoryDependencyResource()
-
 export function createRepositoryDependencyResource<
-  T extends DependencyStatusResponse = RepositoryDependencyCheckResponse,
+  T extends DependencyStatusResponse = DependencyStatusResponse,
 >({
   maxEntries = 16,
   retainsAcrossChanges = true,

@@ -15,7 +15,9 @@ use crate::{
     error::ApiError,
     state::AppState,
 };
-use scope_domain::dependency_analysis::DEPENDENCY_ANALYZER_VERSION;
+use scope_domain::{
+    dependency_analysis::DEPENDENCY_ANALYZER_VERSION, dependency_graph::DependencyGraph,
+};
 use scope_git_process::ProcessCancellation;
 use scope_postgres::{
     db::{DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind},
@@ -165,7 +167,7 @@ async fn analyze_claimed(
     mut stop: StopSignal,
 ) -> anyhow::Result<PollOutcome> {
     let metadata = &state.metadata;
-    if claim.reusable_analysis.is_some() {
+    if claim.reusable_graph {
         let completed = metadata
             .jobs()
             .complete_reused_dependency_analysis_claim(&claim, unix_now()?)
@@ -215,14 +217,9 @@ async fn analyze_claimed(
         }
     };
     let completion = match result {
-        Ok(analysis) => metadata
+        Ok(graph) => metadata
             .jobs()
-            .complete_dependency_analysis_claim(
-                &claim,
-                analysis.output,
-                Some(analysis.graph),
-                unix_now()?,
-            )
+            .complete_dependency_analysis_claim(&claim, graph, unix_now()?)
             .await
             .map_err(anyhow::Error::from),
         Err(error) => Err(error),
@@ -293,7 +290,7 @@ fn classify_failure(error: &anyhow::Error) -> (DependencyFailureKind, &'static s
 
 async fn cancel_analysis(
     cancellation: &ProcessCancellation,
-    task: tokio::task::JoinHandle<anyhow::Result<analyzer::SnapshotAnalysis>>,
+    task: tokio::task::JoinHandle<anyhow::Result<DependencyGraph>>,
 ) {
     cancellation.cancel();
     if let Err(error) = task.await {
@@ -305,7 +302,7 @@ async fn analyze(
     state: &AppState,
     claim: &DependencyAnalysisClaim,
     cancellation: ProcessCancellation,
-) -> anyhow::Result<analyzer::SnapshotAnalysis> {
+) -> anyhow::Result<DependencyGraph> {
     let snapshot = snapshot::materialize(state, claim, cancellation.clone()).await?;
     let commit_oid = claim.git_head.head_oid.clone();
     tokio::task::spawn_blocking(move || {

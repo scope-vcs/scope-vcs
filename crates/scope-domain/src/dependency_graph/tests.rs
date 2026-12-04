@@ -747,3 +747,69 @@ fn view_manifest_entries_list_only_paths_the_view_shows() {
         ]
     );
 }
+
+#[test]
+fn unsupported_graph_requires_unsupported_files_without_analyzed_files_edges_or_gaps() {
+    let commit = "1".repeat(40);
+    let unsupported_only = DependencyGraph::from_parts(
+        commit.as_str(),
+        ExtractorVersions::js_ts_default(),
+        vec![DependencyGraphNodeInput {
+            kind: DependencyNodeKind::File,
+            key: "README.md".into(),
+            language: None,
+            coverage: DependencyNodeCoverage::Unsupported,
+        }],
+        Vec::new(),
+        Vec::new(),
+    );
+    assert!(unsupported_only.is_unsupported());
+
+    let empty = DependencyGraph::from_parts(
+        commit.as_str(),
+        ExtractorVersions::js_ts_default(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    assert!(!empty.is_unsupported());
+
+    let analyzed = DependencyGraph::from_parts(
+        commit.as_str(),
+        ExtractorVersions::js_ts_default(),
+        vec![
+            DependencyGraphNodeInput {
+                kind: DependencyNodeKind::File,
+                key: "README.md".into(),
+                language: None,
+                coverage: DependencyNodeCoverage::Unsupported,
+            },
+            DependencyGraphNodeInput {
+                kind: DependencyNodeKind::File,
+                key: "src/lib.rs".into(),
+                language: Some("rust".into()),
+                coverage: DependencyNodeCoverage::Analyzed,
+            },
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+    assert!(!analyzed.is_unsupported());
+
+    let with_gap = DependencyGraph::from_parts(
+        commit.as_str(),
+        ExtractorVersions::js_ts_default(),
+        vec![DependencyGraphNodeInput {
+            kind: DependencyNodeKind::File,
+            key: "README.md".into(),
+            language: None,
+            coverage: DependencyNodeCoverage::Unsupported,
+        }],
+        Vec::new(),
+        vec![DependencyGap {
+            path: ".".into(),
+            reason: "failed".into(),
+        }],
+    );
+    assert!(!with_gap.is_unsupported());
+}

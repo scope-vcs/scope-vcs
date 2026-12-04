@@ -1,14 +1,28 @@
 use super::{
-    DependencyAnalysisClaim, database_u64, database_value, decode_json, dependency_time,
-    dependency_version, enqueue_dependency_analysis_target, load_claim_from_job,
+    DependencyAnalysisClaim, database_u64, database_value, dependency_time,
+    enqueue_dependency_analysis_target, graph_store::GRAPH_CODEC_VERSION, load_claim_from_job,
     validate_analyzer_version,
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{db::JobStore, error::PostgresError};
-use scope_domain::{repo_config::RepoConfig, repository::RepositoryIncarnation};
+use scope_domain::repository::RepositoryIncarnation;
 use sea_orm::{ConnectionTrait, DatabaseBackend, IsolationLevel, Statement, TransactionTrait};
 
 pub(super) const VIEW_PROJECTION_RETRY_SECONDS: u64 = 60;
+
+const FULL_VIEW_GRAPH_JOIN: &str = r#"
+    LEFT JOIN LATERAL (
+        SELECT incarnation_id, repo_version, head_oid, analyzer_version, updated_at_unix
+        FROM scope_dependency_graphs
+        WHERE repo_id = repository.id
+          AND view_id = jsonb_path_query_first(
+              repository.repo_config, '$.views[*] ? (@.includes == "all").id'
+          ) #>> '{}'
+          AND codec_version = $4
+        ORDER BY updated_at_unix DESC
+        LIMIT 1
+    ) graph ON TRUE
+"#;
 
 const VIEW_PROJECTIONS_UNSETTLED: &str = r#"(
     EXISTS (
@@ -52,7 +66,7 @@ const VIEW_PROJECTIONS_DUE: &str = r#"(
               OR view_job.status IN ('pending', 'failed')
           )
     )
-    AND report.completed_at_unix <= $3
+    AND graph.updated_at_unix <= $3
     AND NOT EXISTS (
         SELECT 1 FROM scope_dependency_view_jobs attempted
         WHERE attempted.repo_id = repository.id AND attempted.updated_at_unix > $3
@@ -85,24 +99,15 @@ impl JobStore {
                     SELECT repository.id
                     FROM scope_repositories repository
                     JOIN scope_git_heads head ON head.repo_id = repository.id
-                    LEFT JOIN scope_dependency_reports report ON report.repo_id = repository.id
+                    {FULL_VIEW_GRAPH_JOIN}
                     LEFT JOIN scope_dependency_analysis_jobs job ON job.repo_id = repository.id
                     WHERE (
-                        report.repo_id IS NULL OR ROW(
-                            report.incarnation_id, report.repo_version,
-                            report.head_oid, report.analyzer_version
+                        graph.incarnation_id IS NULL OR ROW(
+                            graph.incarnation_id, graph.repo_version,
+                            graph.head_oid, graph.analyzer_version
                         ) IS DISTINCT FROM ROW(
                             repository.incarnation_id, repository.content_version,
                             head.head_oid, $1
-                        ) OR NOT EXISTS (
-                            SELECT 1 FROM scope_dependency_graphs graph
-                            WHERE graph.repo_id = repository.id
-                              AND graph.view_id = jsonb_path_query_first(
-                                  repository.repo_config, '$.views[*] ? (@.includes == "all").id'
-                              ) #>> '{{}}'
-                              AND graph.incarnation_id = repository.incarnation_id
-                              AND graph.repo_version = repository.content_version
-                              AND graph.head_oid = head.head_oid
                         ) OR {VIEW_PROJECTIONS_DUE}
                     ) AND (
                         job.repo_id IS NULL OR ROW(
@@ -121,6 +126,7 @@ impl JobStore {
                     analyzer_version.into(),
                     limit.into(),
                     projection_retry_cutoff.into(),
+                    GRAPH_CODEC_VERSION.into(),
                 ],
             ))
             .await?;
@@ -135,14 +141,14 @@ impl JobStore {
                     format!(
                         r#"
                         SELECT repository.incarnation_id, repository.content_version,
-                            repository.repo_config, head.head_oid,
+                            head.head_oid,
                             COALESCE(ROW(
-                                report.incarnation_id, report.repo_version,
-                                report.head_oid, report.analyzer_version
+                                graph.incarnation_id, graph.repo_version,
+                                graph.head_oid, graph.analyzer_version
                             ) IS NOT DISTINCT FROM ROW(
                                 repository.incarnation_id, repository.content_version,
                                 head.head_oid, $2
-                            ), FALSE) AS report_current,
+                            ), FALSE) AS graph_current,
                             COALESCE(ROW(
                                 job.incarnation_id, job.repo_version,
                                 job.head_oid, job.analyzer_version
@@ -153,7 +159,7 @@ impl JobStore {
                             COALESCE({VIEW_PROJECTIONS_DUE}, FALSE) AS projections_due
                         FROM scope_repositories repository
                         JOIN scope_git_heads head ON head.repo_id = repository.id
-                        LEFT JOIN scope_dependency_reports report ON report.repo_id = repository.id
+                        {FULL_VIEW_GRAPH_JOIN}
                         LEFT JOIN scope_dependency_analysis_jobs job ON job.repo_id = repository.id
                         WHERE repository.id = $1
                     "#
@@ -162,6 +168,7 @@ impl JobStore {
                         repo_id.clone().into(),
                         analyzer_version.into(),
                         projection_retry_cutoff.into(),
+                        GRAPH_CODEC_VERSION.into(),
                     ],
                 ))
                 .await?;
@@ -173,6 +180,12 @@ impl JobStore {
                 tx.commit().await?;
                 continue;
             }
+            if database_value::<bool>(&current, "graph_current")?
+                && !database_value::<bool>(&current, "projections_due")?
+            {
+                tx.commit().await?;
+                continue;
+            }
             let incarnation = RepositoryIncarnation::new(
                 &repo_id,
                 database_value::<String>(&current, "incarnation_id")?,
@@ -181,20 +194,6 @@ impl JobStore {
             let content_version =
                 database_u64(&current, "content_version", "repository content version")?;
             let head_oid = database_value::<String>(&current, "head_oid")?;
-            if database_value::<bool>(&current, "report_current")?
-                && !database_value::<bool>(&current, "projections_due")?
-                && current_graph_exists(
-                    &tx,
-                    &incarnation,
-                    &decode_json::<RepoConfig>(database_value(&current, "repo_config")?)?,
-                    content_version,
-                    &head_oid,
-                )
-                .await?
-            {
-                tx.commit().await?;
-                continue;
-            }
             enqueue_dependency_analysis_target(
                 &tx,
                 &incarnation,
@@ -263,29 +262,4 @@ impl JobStore {
         tx.commit().await?;
         Ok(claim)
     }
-}
-
-async fn current_graph_exists<C: ConnectionTrait>(
-    conn: &C,
-    incarnation: &RepositoryIncarnation,
-    config: &RepoConfig,
-    content_version: u64,
-    head_oid: &str,
-) -> Result<bool, PostgresError> {
-    Ok(conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT 1 AS present FROM scope_dependency_graphs
-             WHERE repo_id = $1 AND view_id = $2
-               AND incarnation_id = $3 AND repo_version = $4 AND head_oid = $5",
-            [
-                incarnation.repository_id().into(),
-                config.views().full().as_str().into(),
-                incarnation.incarnation_id().into(),
-                dependency_version(content_version)?.into(),
-                head_oid.into(),
-            ],
-        ))
-        .await?
-        .is_some())
 }

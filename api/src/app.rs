@@ -113,10 +113,6 @@ pub fn router(state: AppState) -> Router {
         )
         .route(routes::REPO_CONFIG, get(http::repos::get_repo_config))
         .route(
-            routes::REPO_DEPENDENCIES,
-            get(http::dependencies::get_repository_dependencies),
-        )
-        .route(
             routes::REPO_DEPENDENCY_FILE,
             get(http::dependencies::get_repository_dependency_file),
         )

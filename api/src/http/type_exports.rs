@@ -62,14 +62,13 @@ use scope_api_contract::{
 };
 use scope_api_contract::{
     RepoConfigDependencies, RepositoryBlastRadiusEntryResponse, RepositoryBlastRadiusResponse,
-    RepositoryDependencyCheckResponse, RepositoryDependencyCheckStatus,
-    RepositoryDependencyCrossingSeverity, RepositoryDependencyDiffEdgeResponse,
-    RepositoryDependencyEdgeKind, RepositoryDependencyEdgePrecision,
-    RepositoryDependencyFindingResponse, RepositoryDependencyGapResponse,
-    RepositoryDependencyNeighborResponse, RepositoryDependencyNodeCoverage,
-    RepositoryDependencyNodeKind, RepositoryDependencyProjectionsResponse,
-    RepositoryDependencyReachabilityDetailResponse, RepositoryDependencyReachabilityResponse,
-    RepositoryDependencyReportResponse, RepositoryDependencyRootKind,
+    RepositoryDependencyCheckStatus, RepositoryDependencyCrossingSeverity,
+    RepositoryDependencyDiffEdgeResponse, RepositoryDependencyEdgeKind,
+    RepositoryDependencyEdgePrecision, RepositoryDependencyFindingResponse,
+    RepositoryDependencyGapResponse, RepositoryDependencyNeighborResponse,
+    RepositoryDependencyNodeCoverage, RepositoryDependencyNodeKind,
+    RepositoryDependencyProjectionsResponse, RepositoryDependencyReachabilityDetailResponse,
+    RepositoryDependencyReachabilityResponse, RepositoryDependencyRootKind,
     RepositoryDependencyRootResponse, RepositoryDivergentResolutionResponse,
     RepositoryFileDependencyDetailResponse, RepositoryFileDependencyMapResponse,
     RepositoryFileReachabilityEntryResponse, RepositoryFileReachabilityStatus,
@@ -121,8 +120,6 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
         RepositoryDependencyCrossingSeverity,
         RepositoryDependencyGapResponse,
         RepositoryDependencyFindingResponse,
-        RepositoryDependencyReportResponse,
-        RepositoryDependencyCheckResponse,
         RepositoryDependencyNodeKind,
         RepositoryDependencyEdgePrecision,
         RepositoryDependencyNodeCoverage,
@@ -425,7 +422,6 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
         RepoChangeKind,
     );
     let schemas = response_schemas!(
-        RepositoryDependencyCheckResponse,
         RepositoryFileDependencyMapResponse,
         RepositoryViewFileDependencyMapResponse,
         RepositoryViewClosureMatrixResponse,

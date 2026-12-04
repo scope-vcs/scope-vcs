@@ -355,6 +355,22 @@ impl DependencyGraph {
             .map(|node| node.key.as_str())
     }
 
+    pub fn is_unsupported(&self) -> bool {
+        let mut has_analyzed = false;
+        let mut has_unsupported = false;
+        for node in &self.nodes {
+            if node.kind != DependencyNodeKind::File {
+                continue;
+            }
+            match node.coverage {
+                DependencyNodeCoverage::Analyzed => has_analyzed = true,
+                DependencyNodeCoverage::Unsupported => has_unsupported = true,
+                DependencyNodeCoverage::Package | DependencyNodeCoverage::External => {}
+            }
+        }
+        !has_analyzed && has_unsupported && self.forward_targets.is_empty() && self.gaps.is_empty()
+    }
+
     pub fn node_index(&self, kind: DependencyNodeKind, key: &str) -> Option<usize> {
         self.nodes
             .binary_search_by(|node| (node.kind, node.key.as_str()).cmp(&(kind, key)))

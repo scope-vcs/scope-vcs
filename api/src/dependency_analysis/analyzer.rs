@@ -19,27 +19,24 @@ const SCOPE_ANALYZER_BINARY: &str = "scope-analyzer";
 const POLYGLOT_LANGUAGES: &str = "js-ts,rust,python,go,path-refs";
 const POLYGLOT_FAILURE_GAP: &str = "Rust, Python, Go, and path reference dependency analysis did not finish, so only JavaScript and TypeScript dependencies are shown.";
 
-pub(super) struct SnapshotAnalysis {
-    pub(super) output: AnalyzerOutput,
-    pub(super) graph: DependencyGraph,
-}
-
 pub(super) fn analyze_snapshot(
     snapshot: &Snapshot,
     commit_oid: &str,
     cancellation: &ProcessCancellation,
-) -> anyhow::Result<SnapshotAnalysis> {
-    let output = run_analyzer(snapshot, cancellation)?;
-    let graph = match run_polyglot_graph(snapshot, commit_oid, cancellation) {
-        Ok(Some(graph)) => graph,
-        Ok(None) => js_ts_graph(commit_oid, &output, None)?,
-        Err(error) if cancellation.is_cancelled() => return Err(error),
+) -> anyhow::Result<DependencyGraph> {
+    match run_polyglot_graph(snapshot, commit_oid, cancellation) {
+        Ok(Some(graph)) => Ok(graph),
+        Ok(None) => {
+            let output = run_analyzer(snapshot, cancellation)?;
+            js_ts_graph(commit_oid, &output, None)
+        }
+        Err(error) if cancellation.is_cancelled() => Err(error),
         Err(error) => {
             tracing::warn!(%error, "polyglot dependency analysis failed");
-            js_ts_graph(commit_oid, &output, Some(POLYGLOT_FAILURE_GAP))?
+            let output = run_analyzer(snapshot, cancellation)?;
+            js_ts_graph(commit_oid, &output, Some(POLYGLOT_FAILURE_GAP))
         }
-    };
-    Ok(SnapshotAnalysis { output, graph })
+    }
 }
 
 pub(super) fn active_extractor_versions() -> ExtractorVersions {

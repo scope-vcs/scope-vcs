@@ -62,7 +62,7 @@ async fn polyglot_graphs_are_found_kept_on_reuse_and_satisfy_backfill() {
     let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(&first, output(), Some(polyglot_graph(&head)), NOW + 1)
+        .complete_dependency_analysis_claim(&first, polyglot_graph(&head), NOW + 1)
         .await
         .unwrap();
 
@@ -92,7 +92,7 @@ async fn polyglot_graphs_are_found_kept_on_reuse_and_satisfy_backfill() {
         .await
         .unwrap();
     let reused = claim_job(&store, "worker-b", NOW + 3, 30).await.unwrap();
-    assert!(reused.reusable_analysis.is_some());
+    assert!(reused.reusable_graph);
     store
         .jobs()
         .complete_reused_dependency_analysis_claim(&reused, NOW + 4)
@@ -121,12 +121,7 @@ async fn a_polyglot_graph_for_another_commit_is_rejected() {
 
     let error = store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &claim,
-            output(),
-            Some(polyglot_graph(&"b".repeat(40))),
-            NOW + 1,
-        )
+        .complete_dependency_analysis_claim(&claim, polyglot_graph(&"b".repeat(40)), NOW + 1)
         .await
         .unwrap_err();
 
@@ -139,14 +134,6 @@ async fn a_rust_only_repository_is_ready_when_its_polyglot_graph_analyzed_the_so
     let store = seeded_store().await;
     let head = "a".repeat(40);
     let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
-    let js_ts_output = AnalyzerOutput {
-        analyzer_version: DEPENDENCY_ANALYZER_VERSION.into(),
-        analyzed_files: Vec::new(),
-        unsupported_files: vec!["src/lib.rs".into()],
-        edges: Vec::new(),
-        gaps: Vec::new(),
-        discovered_roots: Vec::new(),
-    };
     let graph = DependencyGraph::from_parts(
         head.as_str(),
         polyglot_versions(),
@@ -162,24 +149,17 @@ async fn a_rust_only_repository_is_ready_when_its_polyglot_graph_analyzed_the_so
 
     store
         .jobs()
-        .complete_dependency_analysis_claim(&claim, js_ts_output, Some(graph), NOW + 1)
+        .complete_dependency_analysis_claim(&claim, graph, NOW + 1)
         .await
         .unwrap();
 
-    assert_eq!(
-        graph_state(&store, "dependency-owner-id")
-            .await
-            .unwrap()
-            .status,
-        DependencyCheckStatus::Ready
-    );
-    let report = read_report(&store).await.report.unwrap();
-    assert!(report.unsupported_files.is_empty());
-    assert!(!report.is_unsupported());
+    let (state, loaded) = read_state(&store).await;
+    assert_eq!(state.status, DependencyCheckStatus::Ready);
+    assert!(!loaded.unwrap().is_unsupported());
 }
 
 #[tokio::test]
-async fn rust_crossings_coverage_and_gaps_reach_the_persisted_report_and_survive_reuse() {
+async fn rust_crossings_coverage_and_gaps_survive_graph_reuse() {
     let store = seeded_store().await;
     store
         .repositories()
@@ -194,14 +174,6 @@ async fn rust_crossings_coverage_and_gaps_reach_the_persisted_report_and_survive
         .unwrap();
     let head = "a".repeat(40);
     let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
-    let js_ts_output = AnalyzerOutput {
-        analyzer_version: DEPENDENCY_ANALYZER_VERSION.into(),
-        analyzed_files: Vec::new(),
-        unsupported_files: vec!["src/lib.rs".into(), "src/secret.rs".into()],
-        edges: Vec::new(),
-        gaps: Vec::new(),
-        discovered_roots: Vec::new(),
-    };
     let gap = DependencyGap {
         path: "src/lib.rs".into(),
         reason: "Module missing has no source file at src/missing.rs or src/missing/mod.rs.".into(),
@@ -237,19 +209,21 @@ async fn rust_crossings_coverage_and_gaps_reach_the_persisted_report_and_survive
 
     store
         .jobs()
-        .complete_dependency_analysis_claim(&claim, js_ts_output, Some(graph), NOW + 1)
+        .complete_dependency_analysis_claim(&claim, graph, NOW + 1)
         .await
         .unwrap();
 
-    let check = read_report(&store).await;
-    assert_eq!(check.status, DependencyCheckStatus::Ready);
-    let report = check.report.unwrap();
-    assert_eq!(report.findings, std::slice::from_ref(&crossing));
-    assert_eq!(report.analyzed_file_count, 2);
-    assert!(report.unsupported_files.is_empty());
-    assert_eq!(report.gaps, std::slice::from_ref(&gap));
-    assert_eq!(report.affected_source_count, 1);
-    assert_eq!(report.anyone_crossing_count, 1);
+    let (state, loaded) = read_state(&store).await;
+    assert_eq!(state.status, DependencyCheckStatus::Ready);
+    let loaded = loaded.unwrap();
+    let crossings = loaded
+        .crossings(&state.repo_config, MAX_DEPENDENCY_FINDINGS)
+        .unwrap();
+    assert_eq!(crossings.findings, std::slice::from_ref(&crossing));
+    assert_eq!(loaded.analyzed_files().count(), 2);
+    assert_eq!(loaded.gaps, std::slice::from_ref(&gap));
+    assert_eq!(crossings.affected_source_count, 1);
+    assert_eq!(crossings.anyone_crossing_count, 1);
 
     store
         .repositories()
@@ -257,15 +231,22 @@ async fn rust_crossings_coverage_and_gaps_reach_the_persisted_report_and_survive
         .await
         .unwrap();
     let reused = claim_job(&store, "worker-b", NOW + 2, 30).await.unwrap();
-    assert!(reused.reusable_analysis.is_some());
+    assert!(reused.reusable_graph);
     store
         .jobs()
         .complete_reused_dependency_analysis_claim(&reused, NOW + 3)
         .await
         .unwrap();
 
-    let report = read_report(&store).await.report.unwrap();
-    assert_eq!(report.findings, [crossing]);
-    assert_eq!(report.analyzed_file_count, 2);
-    assert_eq!(report.gaps, [gap]);
+    let (state, loaded) = read_state(&store).await;
+    let loaded = loaded.unwrap();
+    assert_eq!(
+        loaded
+            .crossings(&state.repo_config, MAX_DEPENDENCY_FINDINGS)
+            .unwrap()
+            .findings,
+        [crossing]
+    );
+    assert_eq!(loaded.analyzed_files().count(), 2);
+    assert_eq!(loaded.gaps, [gap]);
 }

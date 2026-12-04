@@ -237,8 +237,7 @@ async fn analyzed_graph(
     let graph = tokio::task::spawn_blocking(move || {
         analyzer::analyze_snapshot(&snapshot, &commit_oid, &cancellation)
     })
-    .await??
-    .graph;
+    .await??;
     Ok(ViewAnalysis::new(graph))
 }
 

@@ -28,10 +28,6 @@ export type RepositoryDependencyGapResponse = { path: string, reason: string, };
 
 export type RepositoryDependencyFindingResponse = { source_path: string, target_path: string, source_label: ViewId, target_label: ViewId, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity, };
 
-export type RepositoryDependencyReportResponse = { commit_oid: string, analyzer_version: string, analyzed_file_count: number, unsupported_files: Array<string>, gaps: Array<RepositoryDependencyGapResponse>, findings: Array<RepositoryDependencyFindingResponse>, crossing_count: number, affected_source_count: number, anyone_crossing_count: number, };
-
-export type RepositoryDependencyCheckResponse = { status: RepositoryDependencyCheckStatus, report: RepositoryDependencyReportResponse | null, error: string | null, };
-
 export type RepositoryDependencyNodeKind = "File" | "Package" | "External";
 
 export type RepositoryDependencyEdgePrecision = "Confirmed" | "Heuristic";
@@ -660,7 +656,6 @@ export const ApiRouteTemplates = {
   repoGitHubRunImport: "/v1/repos/{owner}/{repo}/github/run-import",
   repoGitHubIssueImport: "/v1/repos/{owner}/{repo}/github/issue-import",
   githubSetup: "/v1/github/setup",
-  repoDependencies: "/v1/repos/{owner}/{repo}/dependencies",
   repoDependencyFile: "/v1/repos/{owner}/{repo}/dependencies/file",
   repoDependencyClosure: "/v1/repos/{owner}/{repo}/dependencies/closure",
   repoDependencyReachability: "/v1/repos/{owner}/{repo}/dependencies/reachability",

@@ -71,9 +71,6 @@ routes! {
         REPO_GITHUB_ISSUE_IMPORT = "/v1/repos/{owner}/{repo}/github/issue-import"
             => "repoGitHubIssueImport";
         GITHUB_SETUP = "/v1/github/setup" => "githubSetup";
-        REPO_DEPENDENCIES = "/v1/repos/{owner}/{repo}/dependencies"
-            => "repoDependencies",
-            repo_dependencies(owner: &str, repo: &str);
         REPO_DEPENDENCY_FILE = "/v1/repos/{owner}/{repo}/dependencies/file"
             => "repoDependencyFile",
             repo_dependency_file(owner: &str, repo: &str);
