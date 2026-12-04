@@ -340,7 +340,8 @@
         "dev/cargo-target-dir",
         ".github/scripts/select-cli-distribution-targets.mjs",
         ".github/actions/install-reviewed-git/action.yml",
-        ".github/workflows/warm-ci-caches.yml"
+        ".github/workflows/warm-ci-caches.yml",
+        "web/src/server/cli-installer-scripts.ts"
       ],
       "prefixes": [
         "cli/distribution/",
