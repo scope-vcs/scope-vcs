@@ -37,6 +37,13 @@ export function whatIfTargetZones(views: Pick<RepoViews, 'zones' | 'zoneName'>) 
   return views.zones.map((id) => ({ id, name: views.zoneName(id) }))
 }
 
+export function previewBoundarySummary(
+  base: DependencyClosureSummary,
+  simulated: DependencyClosureSummary | null,
+): DependencyClosureSummary {
+  return simulated ? { ...simulated, meta: base.meta } : base
+}
+
 export function whatIfDraftMove({ path, targetZone }: WhatIfDraft) {
   const trimmed = path.trim()
   if (trimmed === '' || targetZone === null) return null

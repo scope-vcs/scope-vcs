@@ -37,7 +37,7 @@ import {
 } from './repository-dependency-map-resources'
 import { projectionsPresentation, type ProjectionsPresentation } from './repository-dependency-projections-model'
 import { RuleSimulatorDialogBody } from './repository-dependency-what-if'
-import { whatIfPresentation } from './repository-dependency-what-if-model'
+import { previewBoundarySummary, whatIfPresentation } from './repository-dependency-what-if-model'
 import { viewingAsSearch } from './viewing-as'
 
 type SubmittedMove = { path: string; targetZone: ZoneId }
@@ -75,9 +75,10 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
     ?? (whatIf.result?.kind === 'status' && whatIf.result.tone === 'error' ? whatIf.result.label : null)
 
   const activeSummary = baseSummary
-    ? (simulationMatchesBase && !whatIf.refreshing && simulationError === null
-      ? simulationAfterSummary
-      : baseSummary)
+    ? previewBoundarySummary(
+      baseSummary,
+      simulationMatchesBase && !whatIf.refreshing && simulationError === null ? simulationAfterSummary : null,
+    )
     : null
 
   const activeSimulation: ActiveDependencySimulation | null = submittedMove

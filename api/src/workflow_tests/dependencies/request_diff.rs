@@ -291,6 +291,27 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
     );
     assert_eq!(diff["new_crossings"][0]["severity"], "Anyone");
     assert_eq!(finding_pairs(&diff["resolved_crossings"]), []);
+
+    submit_request(router(state.clone()), &request_id, &bearer_header()).await;
+    let merged = expect_json(
+        api_request(
+            router(state.clone()),
+            "POST",
+            &format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}/merge"),
+            Some(&bearer_header()),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(merged["request"]["state"], "Merged", "{merged}");
+    let after_merge = expect_json(
+        read_request_diff(&state, &request_id, Some(&bearer_header())).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(after_merge, ready);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

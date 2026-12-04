@@ -8,6 +8,7 @@ import type {
 import { repoViews } from '../../api/repo-views'
 import { closurePresentation } from './repository-dependency-closure-model'
 import {
+  previewBoundarySummary,
   whatIfCandidatePaths,
   whatIfDraftMove,
   whatIfPresentation,
@@ -122,6 +123,21 @@ test('a simulation result compares crossings before and after and previews the u
   assert.equal(presentation.resolved.length, 1)
   assert.equal(presentation.resolvedCount, 4)
   assert.equal(presentation.afterSummary.kind, 'ready')
+  for (const [freshness, meta] of [
+    [{ refreshError: null, status: 'Updating' }, 'Updating; showing main at b81e09c'],
+    [{ refreshError: 'Network down', status: 'Ready' }, 'Update failed; showing main at b81e09c'],
+  ] as const) {
+    const base = closurePresentation({
+      refreshError: freshness.refreshError,
+      refreshing: false,
+      response: { error: null, matrix: { ...matrix, total_crossings: 4 }, status: freshness.status },
+      views,
+    })
+    assert.equal(base.kind, 'ready')
+    const preview = previewBoundarySummary(base.summary, presentation.afterSummary.summary)
+    assert.equal(preview.meta, meta)
+    assert.equal(preview.crossingCount, 2)
+  }
 
   const worse = whatIfPresentation(response({
     what_if: { ...response({}).what_if!, after_crossing_count: 5, before_crossing_count: 4 },
