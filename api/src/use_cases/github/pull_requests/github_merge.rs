@@ -1,13 +1,10 @@
 use super::{Claim, Flow, take_step};
-use crate::{
-    git::command::git_contains_commit, github::GitHubApp, state::AppState,
-    use_cases::github::pushes::JobFailure,
-};
+use crate::{github::GitHubApp, state::AppState, use_cases::github::pushes::JobFailure};
 use scope_domain::{
     github::connection::GitHubConnection,
     requests::{
-        GITHUB_MERGE_PENDING_MESSAGE, GitHubHeadRead, GitHubMergeOutlook, GitHubPullRequest,
-        Request,
+        GITHUB_MERGE_PENDING_MESSAGE, GitHubBranch, GitHubHeadRead, GitHubMainContainment,
+        GitHubMergeOutlook, GitHubPullRequest,
     },
 };
 
@@ -30,12 +27,13 @@ pub(super) async fn settle(
         return Ok(Flow::Continue);
     };
     let head = GitHubHeadRead {
+        oid: github_head.to_string(),
         scope_push_pending: state
             .metadata
             .requests()
             .github_branch_push_pending(&request.id)
             .await?,
-        in_scope_main: head_in_scope_main(state, &request, github_head).await?,
+        github_main: github_main_containment(app, carrier, github_head).await,
     };
     let review_bots = connection
         .map(|connection| connection.review_bots.clone())
@@ -63,37 +61,23 @@ pub(super) async fn settle(
     }
 }
 
-async fn head_in_scope_main(
-    state: &AppState,
-    request: &Request,
+async fn github_main_containment(
+    app: &GitHubApp,
+    carrier: &GitHubPullRequest,
     head: &str,
-) -> Result<bool, JobFailure> {
-    if request.head_oid() == Some(head) {
-        return Ok(true);
-    }
-    let Some(incarnation) = state.repository_incarnation(&request.repo_id).await? else {
-        return Ok(false);
-    };
-    let Some(main) = state
-        .metadata
-        .repositories()
-        .repository_content_source(&incarnation)
-        .await?
-    else {
-        return Ok(false);
-    };
-    let repo = state
-        .repository_engine
-        .materialize_repository(state, &incarnation, &main)
-        .await?;
-    let head = head.to_string();
-    Ok(crate::git::blocking::run(move || {
-        git_contains_commit(
-            repo.as_ref(),
-            &head,
-            &main.head_oid,
-            "checking whether main carries a pull request's head",
+) -> GitHubMainContainment {
+    let destination = &carrier.destination;
+    match app
+        .branch_contains(
+            destination.installation_id,
+            &destination.github_full_name,
+            &GitHubBranch::Main.name(),
+            head,
         )
-    })
-    .await?)
+        .await
+    {
+        Ok(true) => GitHubMainContainment::Contains,
+        Ok(false) => GitHubMainContainment::Lacks,
+        Err(_) => GitHubMainContainment::Unknown,
+    }
 }

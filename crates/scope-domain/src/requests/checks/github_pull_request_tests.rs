@@ -296,9 +296,10 @@ fn a_merged_carrier_waits_while_github_may_record_the_merge_and_closes_when_it_n
         );
     }
 
-    let read = |scope_push_pending, in_scope_main| GitHubHeadRead {
+    let read = |oid: &str, scope_push_pending, github_main| GitHubHeadRead {
+        oid: oid.into(),
         scope_push_pending,
-        in_scope_main,
+        github_main,
     };
     let outlook = |connection, carrier: &GitHubPullRequest, head| {
         carrier.github_merge_outlook(&merged, connection, head, 100)
@@ -309,17 +310,24 @@ fn a_merged_carrier_waits_while_github_may_record_the_merge_and_closes_when_it_n
             recheck_at_unix: 170,
         })
     };
-    for head in [read(false, true), read(true, false)] {
+    let moved = "moved-head";
+    for head in [
+        read(HEAD, false, GitHubMainContainment::Lacks),
+        read(moved, false, GitHubMainContainment::Contains),
+        read(moved, false, GitHubMainContainment::Unknown),
+        read(moved, true, GitHubMainContainment::Lacks),
+    ] {
         assert_eq!(
-            outlook(Some(&publishing), &open_on("main"), head),
-            waiting(None)
+            outlook(Some(&publishing), &open_on("main"), head.clone()),
+            waiting(None),
+            "{head:?}"
         );
     }
     assert_eq!(
         outlook(
             Some(&publishing),
             &open_on("scope/requests/request_parent"),
-            read(false, true)
+            read(moved, false, GitHubMainContainment::Contains)
         ),
         waiting(Some(GitHubPullRequestStep::Retarget {
             number: 5,
@@ -327,13 +335,21 @@ fn a_merged_carrier_waits_while_github_may_record_the_merge_and_closes_when_it_n
         }))
     );
     assert_eq!(
-        outlook(Some(&publishing), &open_on("main"), read(false, false)),
+        outlook(
+            Some(&publishing),
+            &open_on("main"),
+            read(moved, false, GitHubMainContainment::Lacks)
+        ),
         Some(GitHubMergeOutlook::Never {
             close: GitHubPullRequestStep::Close { number: 5 }
         })
     );
     assert_eq!(
-        outlook(Some(&connection()), &open_on("main"), read(false, false)),
+        outlook(
+            Some(&connection()),
+            &open_on("main"),
+            read(moved, false, GitHubMainContainment::Lacks)
+        ),
         None
     );
 }

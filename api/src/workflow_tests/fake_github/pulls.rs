@@ -1,4 +1,5 @@
 use super::{FakeGitHub, GITHUB_FULL_NAME, GITHUB_REPOSITORY_ID};
+use crate::git::command::run_git_output;
 use axum::{
     Json, Router,
     extract::{Path as AxumPath, Query as AxumQuery, State as AxumState},
@@ -274,21 +275,97 @@ impl FakePulls {
 }
 
 impl FakeGitHub {
-    fn with_live_head(&self, mut pull: serde_json::Value) -> serde_json::Value {
-        if pull["state"] == "open" || pull["head"]["sha"] == "" {
-            let branch_head = self.branch_head(pull["head"]["ref"].as_str().unwrap());
-            pull["head"]["sha"] = branch_head
-                .or_else(|| pull["head"]["sha"].as_str().map(str::to_string))
-                .filter(|sha| !sha.is_empty())
-                .unwrap_or_else(|| "0".repeat(40))
-                .into();
+    fn branch_heads(&self) -> HashMap<String, String> {
+        let output = run_git_output(
+            Some(&self.repository_path()),
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads",
+            ],
+            "list fake GitHub branches",
+        )
+        .unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| {
+                let (name, oid) = line.split_once(' ')?;
+                Some((
+                    name.strip_prefix("refs/heads/")?.to_string(),
+                    oid.to_string(),
+                ))
+            })
+            .collect()
+    }
+
+    fn with_live_heads(&self, pulls: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+        let heads = self.branch_heads();
+        pulls
+            .into_iter()
+            .map(|mut pull| {
+                if pull["state"] == "open" || pull["head"]["sha"] == "" {
+                    let recorded = pull["head"]["sha"].as_str().map(str::to_string);
+                    pull["head"]["sha"] = heads
+                        .get(pull["head"]["ref"].as_str().unwrap())
+                        .cloned()
+                        .or(recorded)
+                        .filter(|sha| !sha.is_empty())
+                        .unwrap_or_else(|| "0".repeat(40))
+                        .into();
+                }
+                pull
+            })
+            .collect()
+    }
+
+    fn with_live_head(&self, pull: serde_json::Value) -> serde_json::Value {
+        self.with_live_heads(vec![pull]).remove(0)
+    }
+
+    fn comparison(&self, base: &str, head: &str) -> Option<&'static str> {
+        let repository = self.repository_path();
+        let succeeds = |args: &[&str]| {
+            run_git_output(Some(&repository), args, "compare fake GitHub commits")
+                .unwrap()
+                .status
+                .success()
+        };
+        let base = format!("refs/heads/{base}");
+        if !succeeds(&["cat-file", "-e", &format!("{head}^{{commit}}")]) {
+            return None;
         }
-        pull
+        let behind = succeeds(&["merge-base", "--is-ancestor", head, &base]);
+        let ahead = succeeds(&["merge-base", "--is-ancestor", &base, head]);
+        match (behind, ahead) {
+            (true, true) => Some("identical"),
+            (true, false) => Some("behind"),
+            (false, true) => Some("ahead"),
+            (false, false) => succeeds(&["merge-base", &base, head]).then_some("diverged"),
+        }
     }
 }
 
 pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
     Router::new()
+        .route(
+            "/repos/{owner}/{name}/compare/{basehead}",
+            get(
+                |AxumState(fake): AxumState<Arc<FakeGitHub>>,
+                 AxumPath((_, _, basehead)): AxumPath<(String, String, String)>| async move {
+                    if let Some(refused) = fake.pulls.refused() {
+                        return refused;
+                    }
+                    let (base, head) = basehead.split_once("...").unwrap();
+                    match fake.comparison(base, head) {
+                        Some(status) => {
+                            Json(serde_json::json!({ "status": status })).into_response()
+                        }
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
+                },
+            ),
+        )
         .route(
             "/repos/{owner}/{name}/pulls/{number}/reviews",
             get(
@@ -364,10 +441,8 @@ pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
                         .skip((page - 1) * per_page)
                         .take(per_page)
                         .cloned()
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .map(|pull| fake.with_live_head(pull))
                         .collect::<Vec<_>>();
+                    let open = fake.with_live_heads(open);
                     Json(open).into_response()
                 },
             )

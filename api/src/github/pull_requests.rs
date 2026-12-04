@@ -112,6 +112,11 @@ struct HeadBody {
 }
 
 #[derive(Deserialize)]
+struct ComparisonBody {
+    status: String,
+}
+
+#[derive(Deserialize)]
 struct IssueBody {
     closed_by: Option<UserBody>,
 }
@@ -262,6 +267,32 @@ impl GitHubApp {
         )
         .await
         .map(drop)
+    }
+
+    pub(crate) async fn branch_contains(
+        &self,
+        installation_id: u64,
+        full_name: &str,
+        branch: &str,
+        commit_oid: &str,
+    ) -> Result<bool, PullRequestCallError> {
+        let comparison: ComparisonBody = self
+            .pull_request_call(
+                installation_id,
+                Method::GET,
+                &format!("/repos/{full_name}/compare/{branch}...{commit_oid}"),
+                "/repos/{owner}/{repo}/compare/{basehead}",
+                None,
+            )
+            .await?;
+        match comparison.status.as_str() {
+            "behind" | "identical" => Ok(true),
+            "ahead" | "diverged" => Ok(false),
+            status => Err(unavailable(format!(
+                "GitHub compared {commit_oid} with {branch} as {status}"
+            ))
+            .into()),
+        }
     }
 
     pub(crate) async fn pull_request_snapshot(

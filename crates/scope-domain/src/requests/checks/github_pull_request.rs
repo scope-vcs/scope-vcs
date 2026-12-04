@@ -108,9 +108,17 @@ pub enum GitHubPullRequestStep {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitHubMainContainment {
+    Contains,
+    Lacks,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubHeadRead {
+    pub oid: String,
     pub scope_push_pending: bool,
-    pub in_scope_main: bool,
+    pub github_main: GitHubMainContainment,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -375,7 +383,10 @@ impl GitHubPullRequest {
             .pull_request
             .as_ref()
             .filter(|_| self.awaits_github_merge(request, connection))?;
-        if !head.scope_push_pending && !head.in_scope_main {
+        let github_never_merges = request.head_oid() != Some(head.oid.as_str())
+            && !head.scope_push_pending
+            && head.github_main == GitHubMainContainment::Lacks;
+        if github_never_merges {
             return Some(GitHubMergeOutlook::Never {
                 close: GitHubPullRequestStep::Close {
                     number: opened.number,

@@ -382,30 +382,57 @@ async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merg
     assert_eq!(fake.branch_head(&request.branch()), None);
 }
 
+fn commit_on_github(
+    fake: &super::super::fake_github::FakeGitHub,
+    label: &str,
+    onto: &str,
+    branches: &[&str],
+) -> String {
+    let work = temp_git_repo(label);
+    let github = fake.repository_path();
+    let github = github.to_str().unwrap();
+    run_git(
+        Some(&work),
+        &["fetch", "--quiet", github, &format!("refs/heads/{onto}")],
+        "fetch a GitHub branch",
+    )
+    .unwrap();
+    run_git(
+        Some(&work),
+        &["checkout", "--quiet", "--detach", "FETCH_HEAD"],
+        "check out a GitHub branch",
+    )
+    .unwrap();
+    fs::write(work.join("github-only.txt"), "pushed straight to GitHub\n").unwrap();
+    run_git(Some(&work), &["add", "-A"], "stage a GitHub-only change").unwrap();
+    commit_all(&work, "pushed straight to GitHub");
+    for branch in branches {
+        run_git(
+            Some(&work),
+            &[
+                "push",
+                "--quiet",
+                "--force",
+                github,
+                &format!("HEAD:refs/heads/{branch}"),
+            ],
+            "push to GitHub",
+        )
+        .unwrap();
+    }
+    git_head_oid(&work)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_carrier_whose_head_moved_on_github_after_the_merge_lets_its_branch_go() {
+async fn a_carrier_whose_head_moved_off_github_main_after_the_merge_is_closed() {
     let (request, _) = merged_with_published_main("github-main-publication-moved-head").await;
     let (state, fake) = (&request.state, &request.fake);
-    let elsewhere = temp_git_repo("github-main-publication-moved-head-elsewhere");
-    fs::write(elsewhere.join("README.md"), "pushed straight to GitHub\n").unwrap();
-    run_git(
-        Some(&elsewhere),
-        &["add", "-A"],
-        "stage a GitHub-only change",
-    )
-    .unwrap();
-    commit_all(&elsewhere, "pushed straight to GitHub");
-    run_git(
-        Some(&elsewhere),
-        &[
-            "push",
-            "--force",
-            fake.repository_path().to_str().unwrap(),
-            &format!("HEAD:refs/heads/{}", request.branch()),
-        ],
-        "force-push the carrier branch on GitHub",
-    )
-    .unwrap();
+    commit_on_github(
+        fake,
+        "github-main-publication-moved-head-elsewhere",
+        &request.branch(),
+        &[&request.branch()],
+    );
 
     push_pass(state, unix_now()).await;
     assert_eq!(
@@ -417,6 +444,29 @@ async fn a_carrier_whose_head_moved_on_github_after_the_merge_lets_its_branch_go
     assert_eq!(fake.pulls.pull(1)["state"], "closed");
     push_pass(state, unix_now()).await;
     assert_eq!(fake.branch_head(&request.branch()), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_carrier_whose_head_github_main_contains_waits_though_scope_lacks_it() {
+    let (request, _) = merged_with_published_main("github-main-publication-github-only").await;
+    let (state, fake) = (&request.state, &request.fake);
+    let github_only = commit_on_github(
+        fake,
+        "github-main-publication-github-only-elsewhere",
+        "main",
+        &[&request.branch(), "main"],
+    );
+
+    push_pass(state, unix_now()).await;
+    assert_eq!(
+        run_due_github_pull_requests(state, unix_now())
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(fake.pulls.pull(1)["state"], "open");
+    push_pass(state, unix_now()).await;
+    assert_eq!(fake.branch_head(&request.branch()), Some(github_only));
 }
 
 async fn branch_push_is_latest(request: &OwnerRequest) -> bool {
