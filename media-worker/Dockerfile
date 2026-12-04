@@ -108,7 +108,7 @@ FROM apt-base
 
 LABEL org.opencontainers.image.source="https://github.com/scope-vcs/scope-vcs"
 
-ARG OPENSSL_VERSION=3.5.7-1~deb13u3
+ARG OPENSSL_VERSION=3.5.10-1~deb13u1
 ARG PCRE2_VERSION=10.46-1~deb13u3
 ARG LIBRSVG_VERSION=2.60.0+dfsg-1+deb13u1
 ARG EXPAT_VERSION=2.9.0-1~deb13u1
