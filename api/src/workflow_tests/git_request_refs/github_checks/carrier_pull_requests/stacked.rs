@@ -171,7 +171,7 @@ impl Stack {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_merged_parents_branch_stays_until_the_childs_pull_request_has_moved_to_main() {
+async fn a_merged_parents_branch_stays_until_github_records_the_merge_and_the_child_has_moved() {
     let stack = Stack::create("carrier-stacked-merge").await;
     let (parent, state, fake) = (&stack.parent, &stack.parent.state, &stack.parent.fake);
     expect_json(set_publication(state, true).await, StatusCode::OK).await;
@@ -193,6 +193,19 @@ async fn a_merged_parents_branch_stays_until_the_childs_pull_request_has_moved_t
     assert_eq!(moved["base"]["ref"], "main");
     assert_eq!(moved["state"], "open");
     assert_eq!(moved["number"], opened["number"]);
+    assert_eq!(
+        stack.parent_branch_on_github(),
+        Some(stack.parent_head.clone())
+    );
+
+    fake.pulls.merge_as(
+        stack.parent_pull_request_number(),
+        "octocat",
+        &stack.parent_head,
+        &fake.branch_head("main").unwrap(),
+    );
+    stack.deliver_change_of(&parent.branch()).await;
+    stack.settle_pull_requests().await;
     assert_eq!(push_pass(state, FAR_FUTURE_UNIX).await, 1);
     assert_eq!(stack.parent_branch_on_github(), None);
 }

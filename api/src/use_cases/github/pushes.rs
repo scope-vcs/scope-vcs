@@ -381,7 +381,7 @@ async fn send(
         .await??;
         if !released.is_empty() {
             requests
-                .release_request_branches(&push.repo_id, &released, unix_now()?)
+                .release_published_merges(&push.repo_id, &released, unix_now()?)
                 .await?;
         }
         return Ok(());

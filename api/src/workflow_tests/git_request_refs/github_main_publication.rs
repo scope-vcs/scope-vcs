@@ -309,7 +309,7 @@ async fn main_is_not_published_to_a_github_repository_that_became_public_unconfi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_published_main_containing_the_merge_deletes_the_branch_its_carrier_kept() {
+async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merge() {
     let request = owner_request("github-main-publication-release", &[]).await;
     let (state, fake) = (&request.state, &request.fake);
     state
@@ -337,18 +337,32 @@ async fn a_published_main_containing_the_merge_deletes_the_branch_its_carrier_ke
     )
     .await;
     expect_json(merged, StatusCode::OK).await;
-    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
-    assert!(branch_push_is_latest(&request).await);
-
     assert!(push_pass(state, unix_now()).await >= 1);
     let latest = publication(state).await["latest"].clone();
     assert_eq!(latest["state"], "succeeded");
-    assert_eq!(
-        fake.branch_head("main").as_deref(),
-        latest["commit_oid"].as_str()
-    );
-    assert!(!branch_push_is_latest(&request).await);
+    let main_oid = latest["commit_oid"].as_str().unwrap().to_string();
+    assert_eq!(fake.branch_head("main"), Some(main_oid.clone()));
+
     push_pass(state, unix_now()).await;
+    assert_eq!(
+        run_due_github_pull_requests(state, unix_now())
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(branch_push_is_latest(&request).await);
+    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+    assert_eq!(fake.pulls.pull(1)["state"], "open");
+
+    fake.pulls
+        .merge_as(1, "octocat", &request.head(), &main_oid);
+    assert_eq!(
+        run_due_github_pull_requests(state, unix_now() + LATER)
+            .await
+            .unwrap(),
+        1
+    );
+    push_pass(state, unix_now() + LATER).await;
     assert_eq!(fake.branch_head(&request.branch()), None);
 }
 

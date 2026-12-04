@@ -729,7 +729,7 @@ async fn ended_requests_whose_branches_github_still_has_are_listed_and_released_
     );
 
     requests
-        .release_request_branches(REPO, &["req_1".to_string()], 40)
+        .release_published_merges(REPO, &["req_1".to_string()], 40)
         .await
         .unwrap();
     assert_eq!(request_branch_push(&store).await.target_oid, None);
@@ -765,7 +765,7 @@ async fn one_release_queues_the_deletion_of_every_named_branch() {
     );
 
     requests
-        .release_request_branches(REPO, &["req_1".to_string(), "req_2".to_string()], 50)
+        .release_published_merges(REPO, &["req_1".to_string(), "req_2".to_string()], 50)
         .await
         .unwrap();
     for id in ["req_1", "req_2"] {

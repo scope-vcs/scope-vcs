@@ -64,14 +64,15 @@ pub use merge_decision::{
 pub mod attachments;
 mod checks;
 pub use checks::{
-    CheckCommitBase, GITHUB_MAIN_DIVERGED_MESSAGE, GITHUB_WORKFLOWS_START_WITHIN_SECS,
-    GitHubBranch, GitHubBranchDeletion, GitHubCheckConclusion, GitHubCheckResults, GitHubCheckRun,
-    GitHubCheckStatus, GitHubCheckTarget, GitHubMergeLandingStep, GitHubMergeMainCheck,
-    GitHubPullRequest, GitHubPullRequestHead, GitHubPullRequestIntent, GitHubPullRequestJobState,
-    GitHubPullRequestMerge, GitHubPullRequestObservation, GitHubPullRequestObservedState,
-    GitHubPullRequestState, GitHubPullRequestStatus, GitHubPullRequestStatusState,
-    GitHubPullRequestStep, GitHubPullRequestsBasedOnBranch, GitHubPush, GitHubPushDestination,
-    GitHubPushFailure, GitHubPushNextAttempt, GitHubPushResult, GitHubPushState, GitHubPushStatus,
+    CheckCommitBase, GITHUB_MAIN_DIVERGED_MESSAGE, GITHUB_MERGE_PENDING_MESSAGE,
+    GITHUB_WORKFLOWS_START_WITHIN_SECS, GitHubBranch, GitHubBranchDeletion, GitHubCheckConclusion,
+    GitHubCheckResults, GitHubCheckRun, GitHubCheckStatus, GitHubCheckTarget,
+    GitHubMergeLandingStep, GitHubMergeMainCheck, GitHubPullRequest, GitHubPullRequestHead,
+    GitHubPullRequestIntent, GitHubPullRequestJobState, GitHubPullRequestMerge,
+    GitHubPullRequestObservation, GitHubPullRequestObservedState, GitHubPullRequestState,
+    GitHubPullRequestStatus, GitHubPullRequestStatusState, GitHubPullRequestStep,
+    GitHubPullRequestsBasedOnBranch, GitHubPush, GitHubPushDestination, GitHubPushFailure,
+    GitHubPushNextAttempt, GitHubPushResult, GitHubPushState, GitHubPushStatus,
     GitHubRequestChecks, GitHubReviewRequest, GitHubTestedCommit, NO_GITHUB_WORKFLOWS_STARTED,
     OpenedGitHubPullRequest, PRIVATE_CODE_CONFLICT_MESSAGE, RequestCheck, RequestCheckContext,
     RequestCheckEvaluation, RequestCheckEvaluationState, RequestCheckPlan, RequestCheckResults,
@@ -165,8 +166,8 @@ pub use reopen::{
 mod lifecycle_effects;
 pub use lifecycle_effects::{
     DELETED_DRAFT_EFFECTS, DISCARDED_CHANGE_EFFECTS, DeletedDraftEffect, DiscardedChangeEffect,
-    EndedRequestEffect, REOPENED_REQUEST_EFFECTS, ReopenedRequestEffect, RequestCarrierFacts,
-    ended_request_effects,
+    EndedRequestEffect, PublishedMergeEffect, REOPENED_REQUEST_EFFECTS, ReopenedRequestEffect,
+    RequestCarrierFacts, ended_request_effects, published_merge_effect,
 };
 mod invitees;
 pub use invitees::{

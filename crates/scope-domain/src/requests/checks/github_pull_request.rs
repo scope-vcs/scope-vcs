@@ -238,6 +238,9 @@ pub fn retains_request_branch_for_carrier(
             && carrier.is_some_and(GitHubPullRequest::is_open_on_github))
 }
 
+pub const GITHUB_MERGE_PENDING_MESSAGE: &str = "GitHub has not yet recorded this pull request as \
+    merged. Scope deletes its branch once GitHub does.";
+
 pub(super) const BRANCH_IS_A_PULL_REQUEST_BASE_MESSAGE: &str = "An open pull request from a Scope request \
     is still based on this branch. Scope deletes the branch once that pull request moves or closes.";
 
@@ -333,6 +336,21 @@ impl GitHubPullRequest {
         self.pull_request
             .as_ref()
             .is_some_and(|opened| opened.state == GitHubPullRequestState::Open)
+    }
+
+    pub fn awaits_github_merge(
+        &self,
+        request: &Request,
+        connection: Option<&GitHubConnection>,
+    ) -> bool {
+        let carries_merged_head = matches!(
+            &self.intent,
+            GitHubPullRequestIntent::Open { head_oid, .. }
+                if request.head_oid() == Some(head_oid.as_str())
+        );
+        request.state() == RequestState::Merged
+            && carries_merged_head
+            && retains_request_branch_for_carrier(request, connection, Some(self))
     }
 
     pub fn merge_of(&self, request: &Request) -> Option<&GitHubPullRequestMerge> {

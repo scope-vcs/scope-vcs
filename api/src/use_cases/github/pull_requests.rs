@@ -21,10 +21,11 @@ use scope_domain::{
         GitHubConnection, GitHubReviewBotSettings, PRIVATE_REQUESTS_WITHHELD_MESSAGE,
     },
     requests::{
-        GitHubMergeMainCheck, GitHubPullRequest, GitHubPullRequestIntent,
-        GitHubPullRequestObservation, GitHubPullRequestObservedState, GitHubPullRequestStep,
-        carrier_may_change, carrier_text_digest, carries_private_request, github_retry_at,
-        lands_with_main, may_carry_on_github, review_request_comment_body, review_request_marker,
+        GITHUB_MERGE_PENDING_MESSAGE, GitHubMergeMainCheck, GitHubPullRequest,
+        GitHubPullRequestIntent, GitHubPullRequestObservation, GitHubPullRequestObservedState,
+        GitHubPullRequestStep, carrier_may_change, carrier_text_digest, carries_private_request,
+        github_retry_at, lands_with_main, may_carry_on_github, review_request_comment_body,
+        review_request_marker,
     },
 };
 use scope_postgres::db::{
@@ -241,6 +242,15 @@ async fn advance(
         .map(|connection| connection.review_bots.clone())
         .unwrap_or_default();
     refresh_from_github(&app, carrier).await?;
+    if let Some(request) = state
+        .metadata
+        .requests()
+        .request_by_id(&carrier.request_id)
+        .await?
+        && carrier.awaits_github_merge(&request, connection.as_ref())
+    {
+        return Err(JobFailure::Retry(GITHUB_MERGE_PENDING_MESSAGE.to_string()));
+    }
     let text = match &carrier.intent {
         GitHubPullRequestIntent::Open { .. } if review_bots.open_pull_requests => {
             Some(pull_request_text(state, carrier).await?)

@@ -8,7 +8,10 @@ use crate::github::connection::{
     GitHubConnectionStatus, GitHubDisconnectReason, GitHubRepositoryVisibility,
     GitHubReviewBotSettings,
 };
-use crate::requests::{RequestBase, fixtures::open_request};
+use crate::requests::{
+    PublishedMergeEffect, RequestBase, RequestCarrierFacts, fixtures::open_request,
+    published_merge_effect,
+};
 use crate::views::{ViewId, Views};
 
 const HEAD: &str = "head";
@@ -251,6 +254,59 @@ fn a_merged_requests_branch_waits_only_for_a_carrier_github_still_has_open() {
             Some(&publishing),
             Some(&opened_carrier(ended))
         ));
+    }
+}
+
+#[test]
+fn a_published_merge_awaits_github_only_while_an_open_carrier_holds_the_merged_head() {
+    let publishing = GitHubConnection {
+        publishes_main: true,
+        ..connection()
+    };
+    let mut merged = full_view_request();
+    merged.lifecycle.merged_at_unix = Some(30);
+    let carrying = |head_oid: &str, state| GitHubPullRequest {
+        intent: GitHubPullRequestIntent::Open {
+            base: "main".into(),
+            head_oid: head_oid.into(),
+        },
+        ..opened_carrier(state)
+    };
+    let effect = |connection, carrier: &GitHubPullRequest| {
+        published_merge_effect(
+            &merged,
+            RequestCarrierFacts {
+                connection,
+                pull_request: Some(carrier),
+            },
+        )
+    };
+
+    assert_eq!(
+        effect(
+            Some(&publishing),
+            &carrying(HEAD, GitHubPullRequestState::Open)
+        ),
+        PublishedMergeEffect::AwaitCarrierMerge
+    );
+    for (connection, carrier) in [
+        (
+            Some(&publishing),
+            carrying("older-head", GitHubPullRequestState::Open),
+        ),
+        (
+            Some(&publishing),
+            carrying(HEAD, GitHubPullRequestState::ClosedOnGitHub),
+        ),
+        (
+            Some(&connection()),
+            carrying(HEAD, GitHubPullRequestState::Open),
+        ),
+    ] {
+        assert_eq!(
+            effect(connection, &carrier),
+            PublishedMergeEffect::DeleteGitHubBranch
+        );
     }
 }
 
