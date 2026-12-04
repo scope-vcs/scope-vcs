@@ -127,9 +127,19 @@ pub(crate) fn vendor_listing_matches_workspace(
     let mut declared = BTreeMap::<(String, Option<String>), GoReplacement>::new();
     for member in &members {
         for replacement in &member.replacements {
+            let target = workspace
+                .replacements
+                .iter()
+                .find(|overriding| {
+                    overriding.module == replacement.module && overriding.version.is_none()
+                })
+                .map_or(&replacement.target, |overriding| &overriding.target);
             declared.insert(
                 (replacement.module.clone(), replacement.version.clone()),
-                replacement.clone(),
+                GoReplacement {
+                    target: target.clone(),
+                    ..replacement.clone()
+                },
             );
         }
     }

@@ -179,34 +179,40 @@ fn go_vendor_trees_take_precedence_over_local_replacements() {
 #[test]
 fn go_workspace_vendor_trees_take_precedence_over_local_replacements() {
     let entry = "app/main.go";
-    let (files, tracked) = snapshot(&[
-        ("go.work", "go 1.22\n\nuse (\n\t./app\n\t./lib\n)\n"),
-        ("vendor/modules.txt", WORKSPACE_REPLACED_MANIFEST),
-        ("vendor/example.com/dep/dep.go", "package dep\n"),
-        ("app/go.mod", REPLACED_GO_MOD),
-        ("app/fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
-        ("app/fork/dep.go", "package dep\n"),
-        ("lib/go.mod", "module example.com/lib\n\ngo 1.20\n"),
-        ("lib/lib.go", "package lib\n"),
-        (
-            entry,
-            "package main\n\nimport (\n\t\"example.com/dep\"\n\t\"example.com/lib\"\n)\n",
-        ),
-    ]);
+    let uses = "go 1.22\n\nuse (\n\t./app\n\t./lib\n)\n";
+    let overriding = format!("{uses}\nreplace example.com/dep => ./app/fork\n");
+    let version_replaced = "module example.com/app\n\ngo 1.20\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep v1.0.0 => ./other\n";
+    for (go_work, go_mod) in [
+        (uses, REPLACED_GO_MOD),
+        (overriding.as_str(), version_replaced),
+    ] {
+        let (files, tracked) = snapshot(&[
+            ("go.work", go_work),
+            ("vendor/modules.txt", WORKSPACE_REPLACED_MANIFEST),
+            ("vendor/example.com/dep/dep.go", "package dep\n"),
+            ("app/go.mod", go_mod),
+            ("app/fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
+            ("app/fork/dep.go", "package dep\n"),
+            ("lib/go.mod", "module example.com/lib\n\ngo 1.20\n"),
+            ("lib/lib.go", "package lib\n"),
+            (
+                entry,
+                "package main\n\nimport (\n\t\"example.com/dep\"\n\t\"example.com/lib\"\n)\n",
+            ),
+        ]);
 
-    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
 
-    assert_eq!(
-        go_imports_of(&result)
-            .into_iter()
-            .filter(|edge| edge.source_key == entry)
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from([
-            import(entry, package("go:lib")),
-            import(entry, package("go:vendor/example.com/dep")),
-        ])
-    );
-    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+        assert_eq!(
+            entry_imports(&result, entry),
+            BTreeSet::from([
+                import(entry, package("go:lib")),
+                import(entry, package("go:vendor/example.com/dep")),
+            ]),
+            "{go_work}"
+        );
+        assert!(result.gaps.is_empty(), "{go_work}: {:?}", result.gaps);
+    }
 }
 
 #[test]
