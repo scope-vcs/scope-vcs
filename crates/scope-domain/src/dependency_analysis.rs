@@ -13,7 +13,7 @@ use std::{
 };
 use thiserror::Error;
 
-pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-9";
+pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-10";
 pub const JS_TS_EXTRACTOR: &str = "js-ts";
 pub const RUST_EXTRACTOR: &str = "rust";
 pub const RUST_EXTRACTOR_VERSION: &str = "syn@2.0.119+cargo-1";
