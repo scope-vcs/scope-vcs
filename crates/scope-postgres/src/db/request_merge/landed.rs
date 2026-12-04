@@ -25,6 +25,7 @@ pub struct LandedRequestCandidate {
     pub request_id: String,
     pub head_oid: String,
     pub main_contains: MainContains,
+    pub onto_main_oid: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +130,7 @@ pub(in crate::db) async fn land_request_merged_on_github(
                 head_oid: request.change()?.head_oid.clone(),
                 request_id: request.id,
                 main_contains: MainContains::GitHubMergeCommit(merge_commit_oid.to_string()),
+                onto_main_oid: None,
             }],
         },
         now_unix,
@@ -225,6 +227,7 @@ pub(in crate::db) async fn complete_landed_requests(
                 landing,
                 merged_head_oid: candidate.head_oid,
                 merged_main_oid: main_oid.to_string(),
+                merged_onto_main_oid: candidate.onto_main_oid,
                 merged_event_id: generate_id(GeneratedIdKind::RequestMergedEvent)?,
                 now_unix,
             },

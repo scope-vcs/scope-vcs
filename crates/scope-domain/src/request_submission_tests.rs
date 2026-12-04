@@ -42,7 +42,25 @@ fn merge_is_maintainer_only_and_terminal() {
     denied.actor_is_maintainer = false;
     assert!(merge_request(&open, denied).is_err());
 
+    assert_eq!(open.main_comparison_base(), MainComparisonBase::CurrentMain);
+    let mut onto_its_own_main = merge_input();
+    onto_its_own_main.merged_onto_main_oid = Some("main-after".to_string());
+    assert!(merge_request(&open, onto_its_own_main).is_err());
+    let mut unrecorded = merge_input();
+    unrecorded.merged_onto_main_oid = None;
+    assert_eq!(
+        merge_request(&open, unrecorded)
+            .unwrap()
+            .request
+            .main_comparison_base(),
+        MainComparisonBase::Unrecorded
+    );
+
     let merged = merge_request(&open, merge_input()).unwrap();
+    assert_eq!(
+        merged.request.main_comparison_base(),
+        MainComparisonBase::LandedOnto("main-before")
+    );
     assert_eq!(merged.request.state(), RequestState::Merged);
     assert_eq!(merged.request.merged_by_user_id(), Some("maintainer"));
     assert_eq!(merged.events.len(), 1);
@@ -58,6 +76,7 @@ fn merge_input() -> MergeRequestInput<'static> {
         landing: MergeRequestLanding::NativeMerge,
         merged_head_oid: "head".to_string(),
         merged_main_oid: "main-after".to_string(),
+        merged_onto_main_oid: Some("main-before".to_string()),
         merged_event_id: "event_merged".to_string(),
         now_unix: 31,
     }

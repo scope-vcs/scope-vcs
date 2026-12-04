@@ -7,10 +7,7 @@ use super::{
 };
 use crate::{
     error::ApiError,
-    git::{
-        cache::GitRepoHandle, command::git_stdout_text,
-        request_refs::with_request_revision_store_repo,
-    },
+    git::{cache::GitRepoHandle, request_refs::with_request_revision_store_repo},
     state::AppState,
 };
 use scope_dependency_analyzer::discover_js_ts_roots;
@@ -21,7 +18,7 @@ use scope_domain::{
     },
     repo_config::RepoConfig,
     repository::{RepositoryIncarnation, git::EMPTY_GIT_OID},
-    requests::Request,
+    requests::{MainComparisonBase, Request},
 };
 use scope_git_process::ProcessCancellation;
 use scope_postgres::db::DependencyGraphCacheKey;
@@ -29,6 +26,7 @@ use std::{path::Path, sync::Arc};
 
 const TERMINAL_FAILURE: &str = "Dependency diff cannot analyze this request.";
 const RETRYABLE_FAILURE: &str = "Dependency diff could not finish. Try again later.";
+const UNRECORDED_LANDING: &str = "Dependency diff is unavailable because Scope did not record which main commit this request landed onto.";
 
 pub(crate) enum RequestDependencyDiff {
     Pending,
@@ -96,7 +94,14 @@ pub(crate) async fn request_dependency_diff(
     let full_main = if repo_config.views().is_full(&request.view) {
         None
     } else {
-        let Some(full_main) = full_main(state, incarnation, request).await? else {
+        let landed_onto = match request.main_comparison_base() {
+            MainComparisonBase::CurrentMain => None,
+            MainComparisonBase::LandedOnto(main_oid) => Some(main_oid.to_owned()),
+            MainComparisonBase::Unrecorded => {
+                return Ok(RequestDependencyDiff::Failed(UNRECORDED_LANDING));
+            }
+        };
+        let Some(full_main) = full_main(state, incarnation, landed_onto).await? else {
             return Ok(RequestDependencyDiff::Pending);
         };
         Some(full_main)
@@ -166,7 +171,7 @@ impl Drop for CancelOnDrop {
 async fn full_main(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
-    request: &Request,
+    landed_onto: Option<String>,
 ) -> Result<Option<FullMain>, ApiError> {
     let Some(head) = state
         .metadata
@@ -180,24 +185,10 @@ async fn full_main(
         .repository_engine
         .materialize_repository(state, incarnation, &head)
         .await?;
-    let head_oid = match request.merged_main_oid() {
-        None => head.head_oid,
-        Some(merged_main_oid) => {
-            let path = repo.to_path_buf();
-            let landed_onto = format!("{merged_main_oid}^1");
-            crate::git::blocking::run(move || {
-                git_stdout_text(
-                    &path,
-                    &["rev-parse", "--verify", &landed_onto],
-                    "reading the main commit a request merged onto",
-                )
-            })
-            .await?
-            .trim()
-            .to_owned()
-        }
-    };
-    Ok(Some(FullMain { head_oid, repo }))
+    Ok(Some(FullMain {
+        head_oid: landed_onto.unwrap_or(head.head_oid),
+        repo,
+    }))
 }
 
 fn materialize_revision(
