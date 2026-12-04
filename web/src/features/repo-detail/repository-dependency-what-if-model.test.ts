@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import type {
+  RepositoryDependencyFindingResponse,
+  RepositoryViewClosureMatrixDetailResponse,
+  RepositoryVisibilityWhatIfResponse,
+} from '../../api/types.generated'
+import { closurePresentation } from './repository-dependency-closure-model'
+import {
+  whatIfCandidatePaths,
+  whatIfDraftMove,
+  whatIfPresentation,
+  whatIfTargetViews,
+} from './repository-dependency-what-if-model'
+
+function finding(source_path: string, target_path: string): RepositoryDependencyFindingResponse {
+  return {
+    exposed_views: ['public'],
+    severity: 'Anyone',
+    source_label: 'public',
+    source_path,
+    target_label: 'internal',
+    target_path,
+  }
+}
+
+const matrix: RepositoryViewClosureMatrixDetailResponse = {
+  cells: [
+    {
+      crossing: true,
+      edge_count: 2,
+      exposed_views: ['public'],
+      sample_edges: [finding('web/app.ts', 'core/secret.ts'), finding('web/page.ts', 'core/secret.ts')],
+      severity: 'Anyone',
+      source_label: 'public',
+      target_label: 'internal',
+    },
+    {
+      crossing: false,
+      edge_count: 3,
+      exposed_views: [],
+      sample_edges: [],
+      severity: null,
+      source_label: 'public',
+      target_label: 'public',
+    },
+  ],
+  commit_oid: 'b81e09c4ad1f',
+  total_confirmed_edges: 5,
+  total_crossings: 2,
+  views: [
+    { anyone: true, id: 'public', name: 'Public' },
+    { anyone: false, id: 'internal', name: 'Internal' },
+  ],
+}
+
+function response(partial: Partial<RepositoryVisibilityWhatIfResponse>): RepositoryVisibilityWhatIfResponse {
+  return {
+    error: null,
+    status: 'Ready',
+    what_if: {
+      after_crossing_count: 1,
+      after_anyone_count: 3,
+      after_matrix: matrix,
+      before_anyone_count: 3,
+      before_crossing_count: 4,
+      commit_oid: 'b81e09c4ad1f',
+      introduced_crossings: [finding('web/new.ts', 'core/secret.ts')],
+      resolved_crossings: [finding('web/app.ts', 'core/secret.ts')],
+    },
+    ...partial,
+  }
+}
+
+test('candidate paths come from sampled crossings without duplicates', () => {
+  const presentation = closurePresentation({
+    refreshError: null,
+    refreshing: false,
+    response: { error: null, matrix, status: 'Ready' },
+  })
+  assert.equal(presentation.kind, 'matrix')
+  assert.deepEqual(whatIfCandidatePaths(presentation.matrix), ['core/secret.ts', 'web/app.ts', 'web/page.ts'])
+})
+
+test('a draft becomes a move only with a path and a target view', () => {
+  assert.equal(whatIfDraftMove({ path: '  ', targetView: 'internal' }), null)
+  assert.equal(whatIfDraftMove({ path: 'core/secret.ts', targetView: null }), null)
+  assert.deepEqual(
+    whatIfDraftMove({ path: ' core/secret.ts ', targetView: 'public' }),
+    { path: 'core/secret.ts', target_view: 'public' },
+  )
+  assert.deepEqual(
+    whatIfTargetViews([{ id: 'public', includes: [], name: 'Public', readers: 'anyone' }]),
+    [{ id: 'public', name: 'Public' }],
+  )
+})
+
+test('a simulation result compares crossings before and after and previews the matrix', () => {
+  const presentation = whatIfPresentation(response({}))
+  assert.equal(presentation.kind, 'result')
+  assert.deepEqual(presentation.crossings, { after: 1, before: 4, delta: '−3', tone: 'better' })
+  assert.deepEqual(presentation.anyone, { after: 3, before: 3, delta: 'no change', tone: 'same' })
+  assert.equal(presentation.summary, "3 fewer imports would reach files some readers can't see")
+  assert.equal(presentation.introduced.length, 1)
+  assert.equal(presentation.resolved.length, 1)
+  assert.equal(presentation.afterMatrix.kind, 'matrix')
+
+  const worse = whatIfPresentation(response({
+    what_if: { ...response({}).what_if!, after_crossing_count: 5, before_crossing_count: 4 },
+  }))
+  assert.equal(worse.kind === 'result' && worse.crossings.delta, '+1')
+  assert.equal(worse.kind === 'result' && worse.summary, "1 more import would reach files some readers can't see")
+})
+
+test('simulations without a result explain why', () => {
+  assert.deepEqual(
+    whatIfPresentation(response({ status: 'Pending', what_if: null })),
+    { kind: 'status', label: 'The dependency map is still being built. Try again shortly.', tone: 'muted' },
+  )
+  assert.deepEqual(
+    whatIfPresentation(response({ error: 'unknown view', status: 'Failed', what_if: null })),
+    { kind: 'status', label: 'unknown view', tone: 'error' },
+  )
+  assert.equal(whatIfPresentation(response({ status: 'Unsupported', what_if: null })).kind, 'status')
+})

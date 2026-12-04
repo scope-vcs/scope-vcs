@@ -115,7 +115,10 @@ fn oversized_graph() -> PostgresError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scope_domain::dependency_analysis::{DependencyEdge, DependencyEdgeKind};
+    use scope_domain::{
+        dependency_analysis::{DependencyEdge, DependencyEdgeKind},
+        dependency_graph::{DependencyRoot, DependencyRootKind},
+    };
 
     fn graph() -> DependencyGraph {
         DependencyGraph::from_analysis(&StoredDependencyAnalysis {
@@ -129,6 +132,11 @@ mod tests {
                 kind: DependencyEdgeKind::Import,
             }],
             gaps: Vec::new(),
+            discovered_roots: vec![DependencyRoot::new(
+                "a.ts",
+                DependencyRootKind::PackageEntry,
+                "package.json#main",
+            )],
         })
     }
 
@@ -144,7 +152,9 @@ mod tests {
         let bytes = encode_graph_bytes(&graph).unwrap();
         assert!(bytes.starts_with(GRAPH_MAGIC));
         assert!(bytes.len() > GRAPH_MAGIC.len());
-        assert_eq!(decode_graph_bytes(&bytes).unwrap(), graph);
+        let decoded = decode_graph_bytes(&bytes).unwrap();
+        assert_eq!(decoded.roots.len(), 1);
+        assert_eq!(decoded, graph);
     }
 
     #[test]

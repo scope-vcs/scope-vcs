@@ -5,7 +5,7 @@ use scope_domain::{
         AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyEdge, DependencyEdgeKind,
         ExtractorVersions,
     },
-    dependency_graph::DependencyGraph,
+    dependency_graph::{DependencyGraph, DependencyRoot, DependencyRootKind},
     repo_config::RepoConfigFileRule,
 };
 use scope_postgres::db::DependencyCompletion;
@@ -50,6 +50,7 @@ fn reader_output() -> AnalyzerOutput {
             kind: DependencyEdgeKind::Import,
         }],
         gaps: Vec::new(),
+        discovered_roots: Vec::new(),
     }
 }
 
@@ -417,3 +418,6 @@ async fn dependency_map_endpoints_are_maintainer_only_and_validate_queries() {
         );
     }
 }
+
+mod insights;
+mod request_diff;

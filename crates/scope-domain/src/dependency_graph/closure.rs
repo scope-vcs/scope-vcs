@@ -144,7 +144,7 @@ impl DependencyGraph {
         })
     }
 
-    fn confirmed_file_pairs(&self) -> Vec<(usize, usize)> {
+    pub(super) fn confirmed_file_pairs(&self) -> Vec<(usize, usize)> {
         let mut pairs = Vec::new();
         for (source, node) in self.nodes.iter().enumerate() {
             if node.kind != DependencyNodeKind::File {

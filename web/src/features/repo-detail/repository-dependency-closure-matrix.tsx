@@ -42,7 +42,7 @@ export function RepositoryDependencyClosureMatrix({
   )
 }
 
-function ClosureMatrixTable({
+export function ClosureMatrixTable({
   matrix,
   onSelectFilePath,
   views,

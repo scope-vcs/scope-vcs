@@ -2,9 +2,17 @@ import {
   loadRepoDependenciesForRequest,
   loadRepoDependencyClosureForRequest,
   loadRepoDependencyFileForRequest,
+  loadRepoDependencyReachabilityForRequest,
+  loadRepoRequestDependenciesForRequest,
+  loadRepoDependencyWhatIfForRequest,
 } from '@/api/repo-detail'
 import { parseRepoParams } from '@/api/repo-params'
-import { parseRepoDependencyFileInput } from '@/api/request-inputs'
+import {
+  parseRepoDependencyFileInput,
+  parseRepoDependencyReachabilityInput,
+  parseRepoDependencyWhatIfInput,
+  parseRepoRequestDependencyDiffInput,
+} from '@/api/request-inputs'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 
@@ -19,3 +27,15 @@ export const loadRepositoryDependencyFile = createServerFn({ method: 'GET' })
 export const loadRepositoryDependencyClosure = createServerFn({ method: 'GET' })
   .validator(parseRepoParams)
   .handler(({ data }) => loadRepoDependencyClosureForRequest(data, getRequest().signal))
+
+export const loadRepositoryDependencyReachability = createServerFn({ method: 'GET' })
+  .validator(parseRepoDependencyReachabilityInput)
+  .handler(({ data }) => loadRepoDependencyReachabilityForRequest(data, getRequest().signal))
+
+export const loadRepositoryDependencyWhatIf = createServerFn({ method: 'POST' })
+  .validator(parseRepoDependencyWhatIfInput)
+  .handler(({ data }) => loadRepoDependencyWhatIfForRequest(data, getRequest().signal))
+
+export const loadRepositoryRequestDependencies = createServerFn({ method: 'GET' })
+  .validator(parseRepoRequestDependencyDiffInput)
+  .handler(({ data }) => loadRepoRequestDependenciesForRequest(data, getRequest().signal))

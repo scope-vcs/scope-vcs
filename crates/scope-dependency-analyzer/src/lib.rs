@@ -5,12 +5,14 @@ mod jsonc;
 mod memory;
 mod paths;
 mod resolve;
+mod roots;
 mod scan;
 mod snapshot;
 mod snapshot_file_system;
 
 use findings::{Findings, repository_gap};
 use resolve::GroupContext;
+pub use roots::{RootDiscovery, discover_js_ts_roots};
 use scope_domain::dependency_analysis::{
     AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyGap,
 };
@@ -114,6 +116,11 @@ fn analyze_snapshot_inner(snapshot: &Path, manifest: Option<&Path>) -> AnalyzerO
 
 fn analyze_inventory(inventory: &snapshot::Inventory) -> AnalyzerOutput {
     let mut findings = Findings::default();
+    let discovery = roots::inventory_roots(inventory, None);
+    discovery
+        .gaps
+        .into_iter()
+        .for_each(|gap| findings.add_gap(gap));
     let scan = scan::scan_sources(inventory, &mut findings);
     let groups = match config::group_sources_by_config(&scan.resolvable_files, &inventory.configs) {
         Ok(groups) => groups,
@@ -124,6 +131,7 @@ fn analyze_inventory(inventory: &snapshot::Inventory) -> AnalyzerOutput {
                 analyzed_files: scan.analyzed_files,
                 unsupported_files: inventory.unsupported_files.clone(),
                 gaps,
+                discovered_roots: discovery.roots,
                 ..incomplete_base()
             };
         }
@@ -160,6 +168,7 @@ fn analyze_inventory(inventory: &snapshot::Inventory) -> AnalyzerOutput {
         unsupported_files: inventory.unsupported_files.clone(),
         edges,
         gaps,
+        discovered_roots: discovery.roots,
     }
 }
 
@@ -170,6 +179,7 @@ fn incomplete_base() -> AnalyzerOutput {
         unsupported_files: Vec::new(),
         edges: Vec::new(),
         gaps: Vec::new(),
+        discovered_roots: Vec::new(),
     }
 }
 
@@ -198,6 +208,7 @@ fn within_output_budget(mut output: AnalyzerOutput) -> AnalyzerOutput {
     retain_output_prefix(&mut output.analyzed_files, 0, &mut remaining);
     retain_output_prefix(&mut output.unsupported_files, 0, &mut remaining);
     retain_output_prefix(&mut output.gaps, 1, &mut remaining);
+    retain_output_prefix(&mut output.discovered_roots, 0, &mut remaining);
     retain_output_prefix(&mut output.edges, 0, &mut remaining);
     output
 }

@@ -1,4 +1,5 @@
 use crate::{
+    dependency_graph::{DependencyRoot, is_workflow_root_file, sorted_roots},
     policy::ScopePath,
     repo_config::RepoConfig,
     repo_control::is_repo_rules_path,
@@ -12,7 +13,7 @@ use std::{
 };
 use thiserror::Error;
 
-pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-6";
+pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-7";
 pub const JS_TS_EXTRACTOR: &str = "js-ts";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -70,6 +71,8 @@ pub struct AnalyzerOutput {
     pub unsupported_files: Vec<String>,
     pub edges: Vec<DependencyEdge>,
     pub gaps: Vec<DependencyGap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovered_roots: Vec<DependencyRoot>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -105,6 +108,8 @@ pub struct StoredDependencyAnalysis {
     pub unsupported_files: Vec<String>,
     pub edges: Vec<DependencyEdge>,
     pub gaps: Vec<DependencyGap>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub discovered_roots: Vec<DependencyRoot>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -172,6 +177,8 @@ pub enum DependencyAnalysisError {
     InvalidPath(String),
     #[error("dependency coverage gap reason is required")]
     MissingGapReason,
+    #[error("dependency what-if target view is not configured: {0}")]
+    UnknownView(ViewId),
 }
 
 impl StoredDependencyAnalysis {
@@ -209,6 +216,10 @@ impl StoredDependencyAnalysis {
         gaps.sort();
         gaps.dedup();
 
+        for root in &output.discovered_roots {
+            dependency_scope_path(&root.path)?;
+        }
+
         Ok(Self {
             commit_oid,
             analyzer_version: output.analyzer_version,
@@ -216,6 +227,7 @@ impl StoredDependencyAnalysis {
             unsupported_files,
             edges,
             gaps,
+            discovered_roots: sorted_roots(output.discovered_roots),
         })
     }
 }
@@ -230,6 +242,10 @@ pub fn is_analyzer_input(path: &str) -> bool {
                 "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "json" | "jsonc"
             )
         })
+}
+
+pub fn is_snapshot_materialized_input(path: &str) -> bool {
+    is_analyzer_input(path) || is_workflow_root_file(path)
 }
 
 pub fn analyzer_language(path: &str) -> Option<&'static str> {
@@ -356,7 +372,7 @@ fn normalized_paths(paths: Vec<String>) -> Result<Vec<String>, DependencyAnalysi
     Ok(paths.into_iter().collect())
 }
 
-fn dependency_scope_path(path: &str) -> Result<ScopePath, DependencyAnalysisError> {
+pub(crate) fn dependency_scope_path(path: &str) -> Result<ScopePath, DependencyAnalysisError> {
     if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.ends_with('/') {
         return Err(DependencyAnalysisError::InvalidPath(path.to_string()));
     }
@@ -371,7 +387,7 @@ fn dependency_scope_path(path: &str) -> Result<ScopePath, DependencyAnalysisErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repo_config::RepoConfigFileRule;
+    use crate::{dependency_graph::DependencyRootKind, repo_config::RepoConfigFileRule};
 
     fn config() -> RepoConfig {
         let mut config = RepoConfig::with_default_view(ViewId::public());
@@ -399,6 +415,7 @@ mod tests {
                     path: ".".into(),
                     reason: "snapshot inventory incomplete".into(),
                 }],
+                discovered_roots: Vec::new(),
             },
         )
         .unwrap()
@@ -545,6 +562,7 @@ mod tests {
             unsupported_files: vec!["src/main.rs".into()],
             edges: Vec::new(),
             gaps,
+            discovered_roots: Vec::new(),
         };
         let report = |output| {
             let analysis = StoredDependencyAnalysis::from_output("a".repeat(40), output).unwrap();
@@ -583,19 +601,29 @@ mod tests {
 
     #[test]
     fn rejects_non_normalized_or_absolute_analyzer_paths() {
+        let base = AnalyzerOutput {
+            analyzer_version: "reader".into(),
+            analyzed_files: Vec::new(),
+            unsupported_files: Vec::new(),
+            edges: Vec::new(),
+            gaps: Vec::new(),
+            discovered_roots: Vec::new(),
+        };
         for path in ["/src/a.ts", "src//a.ts", "src/../a.ts", "src\\a.ts", ""] {
-            let error = StoredDependencyAnalysis::from_output(
-                "head",
+            let root = DependencyRoot::new(path, DependencyRootKind::PackageEntry, "package.json");
+            for output in [
                 AnalyzerOutput {
-                    analyzer_version: "reader".into(),
                     analyzed_files: vec![path.into()],
-                    unsupported_files: Vec::new(),
-                    edges: Vec::new(),
-                    gaps: Vec::new(),
+                    ..base.clone()
                 },
-            )
-            .unwrap_err();
-            assert_eq!(error, DependencyAnalysisError::InvalidPath(path.into()));
+                AnalyzerOutput {
+                    discovered_roots: vec![root],
+                    ..base.clone()
+                },
+            ] {
+                let error = StoredDependencyAnalysis::from_output("head", output).unwrap_err();
+                assert_eq!(error, DependencyAnalysisError::InvalidPath(path.into()));
+            }
         }
     }
 }

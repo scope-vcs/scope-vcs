@@ -2,9 +2,16 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type {
   RepositoryDependencyNeighborResponse,
+  RepositoryDependencyReachabilityResponse,
   RepositoryFileDependencyMapResponse,
+  RepositoryFileReachabilityEntryResponse,
 } from '../../api/types.generated'
-import { fileDependencyCounts, fileDependencyPresentation } from './repository-file-dependencies-model'
+import {
+  conciseWitness,
+  fileDependencyCounts,
+  fileDependencyPresentation,
+  fileReachabilityPresentation,
+} from './repository-file-dependencies-model'
 
 type Detail = NonNullable<RepositoryFileDependencyMapResponse['file']>
 
@@ -109,4 +116,120 @@ test('a stale map stays visible while it refreshes or after a refresh fails', ()
   assert.equal(mapOf(present({ status: 'Updating' })).meta, 'Updating…')
   assert.equal(mapOf(present({}, { refreshError: 'Network down' })).meta, 'Update failed; showing an earlier map')
   assert.deepEqual(mapOf(present({ file: { ...detail, coverage: 'Unsupported' } })).coverage, { analyzed: false, label: 'Not analyzed' })
+})
+
+function reachabilityEntry(entry: Partial<RepositoryFileReachabilityEntryResponse>): RepositoryFileReachabilityEntryResponse {
+  return {
+    excluded_generated_or_vendored: false,
+    path: 'src/auth.ts',
+    reasons: [],
+    root: null,
+    status: 'NoKnownReferences',
+    witness_omitted_count: 0,
+    witness_path: [],
+    ...entry,
+  }
+}
+
+function reach(
+  entries: RepositoryFileReachabilityEntryResponse[] | null,
+  {
+    refreshError = null,
+    refreshing = false,
+    status = 'Ready',
+  }: { refreshError?: string | null; refreshing?: boolean; status?: RepositoryDependencyReachabilityResponse['status'] } = {},
+) {
+  return fileReachabilityPresentation({
+    path: 'src/auth.ts',
+    refreshError,
+    refreshing,
+    response: {
+      error: null,
+      reachability: entries && {
+        commit_oid: 'a71c9f2',
+        entries,
+        no_known_references_count: 0,
+        profile: 'All',
+        reachable_count: 0,
+        roots: [],
+        unknown_count: 0,
+      },
+      status,
+    },
+  })
+}
+
+test('a reachable file names its root and a clickable witness path', () => {
+  const presentation = reach([reachabilityEntry({
+    root: { kind: 'PackageEntry', path: 'src/index.ts', source: 'package.json main' },
+    status: 'Reachable',
+    witness_path: ['src/index.ts', 'src/server.ts', 'src/auth.ts'],
+  })])
+  assert.deepEqual(presentation, {
+    kind: 'entry',
+    label: 'Reachable',
+    meta: null,
+    reasons: [],
+    root: { label: 'Package entry from package.json main', path: 'src/index.ts' },
+    status: 'Reachable',
+    witness: [
+      { kind: 'file', path: 'src/index.ts' },
+      { kind: 'file', path: 'src/server.ts' },
+      { kind: 'file', path: 'src/auth.ts' },
+    ],
+  })
+})
+
+test('long witness paths keep the root and the last two hops', () => {
+  assert.deepEqual(conciseWitness(['a', 'b', 'c', 'd', 'e', 'f'], 0), [
+    { kind: 'file', path: 'a' },
+    { count: 3, kind: 'elided' },
+    { kind: 'file', path: 'e' },
+    { kind: 'file', path: 'f' },
+  ])
+  assert.equal(conciseWitness(['a', 'b', 'c', 'd'], 0).length, 4)
+})
+
+test('a truncated witness counts every hop the server omitted', () => {
+  assert.deepEqual(conciseWitness(['a', 'v', 'w', 'x', 'y', 'z'], 94), [
+    { kind: 'file', path: 'a' },
+    { count: 97, kind: 'elided' },
+    { kind: 'file', path: 'y' },
+    { kind: 'file', path: 'z' },
+  ])
+})
+
+test('unreferenced and unknown files use neutral wording and list gap reasons', () => {
+  const unreferenced = reach([reachabilityEntry({ reasons: ['ignored'], status: 'NoKnownReferences' })])
+  assert.equal(unreferenced?.kind === 'entry' && unreferenced.label, 'No known references')
+  assert.deepEqual(unreferenced?.kind === 'entry' && unreferenced.reasons, [])
+
+  const unknown = reach([reachabilityEntry({
+    excluded_generated_or_vendored: true,
+    reasons: ['generated or vendored file excluded', 'no entry roots detected for this profile'],
+    status: 'UnknownDueToGaps',
+  })])
+  assert.equal(unknown?.kind === 'entry' && unknown.label, 'Unknown due to gaps')
+  assert.deepEqual(unknown?.kind === 'entry' && unknown.reasons, [
+    'Generated or vendored file excluded',
+    'No entry roots detected for this profile',
+  ])
+  for (const presentation of [unreferenced, unknown]) {
+    assert.doesNotMatch(JSON.stringify(presentation), /unused|dead/i)
+  }
+})
+
+test('reachability states without an entry explain themselves', () => {
+  assert.equal(reach(null, { status: 'Unsupported' }), null)
+  assert.deepEqual(reach(null, { status: 'Pending' }), { kind: 'status', label: 'Finding entry roots…', tone: 'muted' })
+  assert.deepEqual(reach(null, { status: 'Failed' }), { kind: 'status', label: 'Reachability unavailable', tone: 'error' })
+  assert.deepEqual(reach([]), { kind: 'status', label: 'This file is not in the reachability map.', tone: 'muted' })
+  assert.deepEqual(
+    fileReachabilityPresentation({ path: 'src/auth.ts', refreshError: null, refreshing: false, response: null }),
+    { kind: 'loading' },
+  )
+  const stale = reach([reachabilityEntry({})], { refreshError: 'Network down' })
+  assert.equal(stale?.kind === 'entry' && stale.meta, 'Update failed; showing earlier reachability')
+  const updating = reach([reachabilityEntry({})], { status: 'Updating' })
+  assert.equal(updating?.kind === 'entry' && updating.meta, 'Updating…')
 })

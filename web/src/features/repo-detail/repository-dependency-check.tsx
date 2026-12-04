@@ -18,6 +18,7 @@ import {
   repositoryDependencyClosureIdentity,
   repositoryDependencyClosureResource,
 } from './repository-dependency-map-resources'
+import { RepositoryDependencyWhatIf } from './repository-dependency-what-if'
 import { dependencyCheckPresentation, type DependencyCheckPresentation } from './repository-dependency-model'
 import {
   repositoryDependencyIdentity,
@@ -28,6 +29,7 @@ import { viewingAsSearch } from './viewing-as'
 export function RepositoryDependencySection({ params, repo }: { params: RepoParams; repo: ReadableRepoSummary }) {
   const presentation = useRepositoryDependencyCheck({ params, repo })
   const closure = useRepositoryDependencyClosure({ params, repo })
+  const reader = useDependencyReaderIdentity(repo)
   const views = useRepoViews()
   const navigate = useNavigate()
   const fullView = views.full
@@ -60,6 +62,16 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
           </div>
         )}
         <RepositoryDependencyClosureMatrix onSelectFilePath={openFile} presentation={closure} views={views} />
+        {closure.kind === 'matrix' && (
+          <RepositoryDependencyWhatIf
+            matrix={closure.matrix}
+            onSelectFilePath={openFile}
+            params={params}
+            repo={repo}
+            viewerId={reader?.viewerId ?? null}
+            views={views}
+          />
+        )}
       </SectionRow>
     </SectionRows>
   )

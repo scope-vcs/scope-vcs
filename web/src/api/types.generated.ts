@@ -58,11 +58,39 @@ export type RepositoryViewClosureMatrixDetailResponse = { commit_oid: string, vi
 
 export type RepositoryViewClosureMatrixResponse = { status: RepositoryDependencyCheckStatus, matrix: RepositoryViewClosureMatrixDetailResponse | null, error: string | null, };
 
+export type RepositoryDependencyRootKind = "PackageEntry" | "FrameworkRoute" | "Test" | "Script" | "Workflow" | "Configured";
+
+export type RepositoryReachabilityProfile = "Production" | "All";
+
+export type RepositoryFileReachabilityStatus = "Reachable" | "NoKnownReferences" | "UnknownDueToGaps";
+
+export type RepositoryDependencyRootResponse = { path: string, kind: RepositoryDependencyRootKind, source: string, };
+
+export type RepositoryFileReachabilityEntryResponse = { path: string, status: RepositoryFileReachabilityStatus, witness_path: Array<string>, witness_omitted_count: number, root: RepositoryDependencyRootResponse | null, reasons: Array<string>, excluded_generated_or_vendored: boolean, };
+
+export type RepositoryDependencyReachabilityDetailResponse = { commit_oid: string, profile: RepositoryReachabilityProfile, roots: Array<RepositoryDependencyRootResponse>, entries: Array<RepositoryFileReachabilityEntryResponse>, reachable_count: number, no_known_references_count: number, unknown_count: number, };
+
+export type RepositoryDependencyReachabilityResponse = { status: RepositoryDependencyCheckStatus, reachability: RepositoryDependencyReachabilityDetailResponse | null, error: string | null, };
+
+export type RepositoryVisibilityMoveRequest = { path: string, target_view: ViewId, };
+
+export type RepositoryVisibilityWhatIfRequest = { moves: Array<RepositoryVisibilityMoveRequest>, };
+
+export type RepositoryVisibilityWhatIfDetailResponse = { commit_oid: string, before_crossing_count: number, after_crossing_count: number, before_anyone_count: number, after_anyone_count: number, introduced_crossings: Array<RepositoryDependencyFindingResponse>, resolved_crossings: Array<RepositoryDependencyFindingResponse>, after_matrix: RepositoryViewClosureMatrixDetailResponse, };
+
+export type RepositoryVisibilityWhatIfResponse = { status: RepositoryDependencyCheckStatus, what_if: RepositoryVisibilityWhatIfDetailResponse | null, error: string | null, };
+
+export type RepositoryDependencyDiffEdgeResponse = { source_kind: RepositoryDependencyNodeKind, source_key: string, target_kind: RepositoryDependencyNodeKind, target_key: string, kind: RepositoryDependencyEdgeKind, precision: RepositoryDependencyEdgePrecision, };
+
+export type RepositoryRequestDependencyDiffDetailResponse = { base_commit_oid: string, head_commit_oid: string, added_edges: Array<RepositoryDependencyDiffEdgeResponse>, removed_edges: Array<RepositoryDependencyDiffEdgeResponse>, added_edge_count: number, removed_edge_count: number, new_crossings: Array<RepositoryDependencyFindingResponse>, resolved_crossings: Array<RepositoryDependencyFindingResponse>, newly_unreferenced_files: Array<string>, };
+
+export type RepositoryRequestDependencyDiffResponse = { status: RepositoryDependencyCheckStatus, diff: RepositoryRequestDependencyDiffDetailResponse | null, error: string | null, };
+
 export type FirstPushTokenStatus = "Active" | "Expired" | "Used";
 
 export type FileChangeKind = "Added" | "Modified" | "Deleted" | "Renamed";
 
-export type RepoConfig = { kind: string, version: number, views: Array<ViewDefinition>, files: RepoConfigFiles, history: RepoConfigHistory, };
+export type RepoConfig = { kind: string, version: number, views: Array<ViewDefinition>, files: RepoConfigFiles, history: RepoConfigHistory, dependencies?: RepoConfigDependencies, };
 
 export type ViewDefinition = { id: ViewId, name: string, includes: ViewIncludes, readers: ViewReaders, };
 
@@ -77,6 +105,8 @@ export type RepoConfigFiles = { default: ViewId, rules: Array<RepoConfigFileRule
 export type RepoConfigFileRule = { path: string, view: ViewId, };
 
 export type RepoConfigHistory = { rewrites: Array<HistoryRewriteRequest>, };
+
+export type RepoConfigDependencies = { roots: Array<string>, };
 
 export type HistoryRewriteRequest = { path: string, action: HistoryRewriteAction, };
 
@@ -623,6 +653,8 @@ export const ApiRouteTemplates = {
   repoDependencies: "/v1/repos/{owner}/{repo}/dependencies",
   repoDependencyFile: "/v1/repos/{owner}/{repo}/dependencies/file",
   repoDependencyClosure: "/v1/repos/{owner}/{repo}/dependencies/closure",
+  repoDependencyReachability: "/v1/repos/{owner}/{repo}/dependencies/reachability",
+  repoDependencyWhatIf: "/v1/repos/{owner}/{repo}/dependencies/what-if",
   repoPushIntents: "/v1/repos/{owner}/{repo}/push-intents",
   repoRequests: "/v1/repos/{owner}/{repo}/requests",
   repoRequestQueue: "/v1/repos/{owner}/{repo}/requests/queue",
@@ -638,6 +670,7 @@ export const ApiRouteTemplates = {
   repoRequestAutoMerge: "/v1/repos/{owner}/{repo}/requests/{request_id}/auto-merge",
   repoRequestChecks: "/v1/repos/{owner}/{repo}/requests/{request_id}/checks",
   repoRequestChecksApprove: "/v1/repos/{owner}/{repo}/requests/{request_id}/checks/approve",
+  repoRequestDependencies: "/v1/repos/{owner}/{repo}/requests/{request_id}/dependencies",
   repoRequestWork: "/v1/repos/{owner}/{repo}/requests/{request_id}/work",
   repoRequestChange: "/v1/repos/{owner}/{repo}/requests/{request_id}/change",
   repoRequestLinks: "/v1/repos/{owner}/{repo}/requests/{request_id}/links",

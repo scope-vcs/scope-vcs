@@ -1,7 +1,12 @@
+mod analyzer;
 mod cache;
+mod request_diff;
 mod snapshot;
 
 pub(crate) use cache::DependencyGraphCache;
+pub(crate) use request_diff::{
+    RequestDependencyDiff, cached_dependency_graph, request_dependency_diff,
+};
 
 use crate::{
     after_commit::AfterCommit,
@@ -9,23 +14,18 @@ use crate::{
     error::ApiError,
     state::AppState,
 };
-use scope_dependency_analyzer::{ANALYZE_COMMAND, MANIFEST_FLAG, MAX_OUTPUT_BYTES};
 use scope_domain::dependency_analysis::{AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION};
-use scope_git_process::{ProcessCancellation, ProcessLimits, run_cancellable};
+use scope_git_process::ProcessCancellation;
 use scope_postgres::{
     db::{DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind},
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_service_runtime::unix_now;
-use std::{
-    process::Command,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use tracing::Instrument as _;
 
 const LEASE_SECONDS: u64 = 60;
 const HEARTBEAT: Duration = Duration::from_secs(5);
-const ANALYZER_TIMEOUT: Duration = Duration::from_secs(120);
 const ANALYSIS_TIMEOUT: Duration = Duration::from_secs(300);
 const BACKFILL_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const BACKFILL_BATCH_SIZE: usize = 10;
@@ -249,30 +249,7 @@ async fn analyze(
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<AnalyzerOutput> {
     let snapshot = snapshot::materialize(state, claim, cancellation.clone()).await?;
-    tokio::task::spawn_blocking(move || {
-        let mut command = Command::new(std::env::current_exe()?);
-        command
-            .env_clear()
-            .arg(ANALYZE_COMMAND)
-            .arg(&snapshot.source)
-            .arg(MANIFEST_FLAG)
-            .arg(&snapshot.manifest);
-        let output = run_cancellable(
-            &mut command,
-            None,
-            ProcessLimits::new(ANALYZER_TIMEOUT).with_max_stdout_bytes(MAX_OUTPUT_BYTES),
-            "analyzing repository dependencies",
-            &cancellation,
-        )?;
-        if !output.status.success() {
-            anyhow::bail!(
-                "dependency analyzer failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
-        }
-        Ok(serde_json::from_slice(&output.stdout)?)
-    })
-    .await?
+    tokio::task::spawn_blocking(move || analyzer::run_analyzer(&snapshot, &cancellation)).await?
 }
 
 fn publish_change(state: &AppState, claim: &DependencyAnalysisClaim) {

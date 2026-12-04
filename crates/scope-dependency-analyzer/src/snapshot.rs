@@ -3,7 +3,7 @@ use crate::{
     paths::{extension, file_name, is_outside, is_resolution_config, resolve_lexically},
 };
 use rayon::prelude::*;
-use scope_domain::dependency_analysis::is_analyzer_input;
+use scope_domain::dependency_analysis::is_snapshot_materialized_input;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -306,7 +306,7 @@ fn walk(
             }
 
             check_file_limit(files.len() + 1)?;
-            let size_bytes = if is_analyzer_input(&path) {
+            let size_bytes = if is_snapshot_materialized_input(&path) {
                 entry.metadata().map_err(inventory_error)?.len()
             } else {
                 0

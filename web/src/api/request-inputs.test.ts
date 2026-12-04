@@ -26,6 +26,25 @@ test('files preserve significant whitespace and reject invalid path values', () 
   assert.equal(parsers.parseLoadRequestRevisionDiffInput({ ...request, budget: 'standard', revision_id: 'rev', commit_oid: 'oid', path: '/a' }).path, '/a')
 })
 
+test('dependency insight inputs validate profiles, moves, and request identifiers', () => {
+  const repo = { owner: 'scope', repo: 'vcs' }
+  assert.deepEqual(parsers.parseRepoDependencyReachabilityInput({ ...repo, profile: 'Production' }), { ...repo, profile: 'Production' })
+  for (const profile of [undefined, 'production', 'Everything', 1]) {
+    assert.throws(() => parsers.parseRepoDependencyReachabilityInput({ ...repo, profile }), /profile/)
+  }
+  assert.deepEqual(
+    parsers.parseRepoDependencyWhatIfInput({ ...repo, moves: [{ extra: true, path: 'src/a.ts', target_view: 'internal' }] }),
+    { ...repo, moves: [{ path: 'src/a.ts', target_view: 'internal' }] },
+  )
+  const move = { path: 'src/a.ts', target_view: 'internal' }
+  for (const moves of [undefined, [], 'src/a.ts', Array.from({ length: 33 }, () => move)]) {
+    assert.throws(() => parsers.parseRepoDependencyWhatIfInput({ ...repo, moves }), /moves/)
+  }
+  assert.throws(() => parsers.parseRepoDependencyWhatIfInput({ ...repo, moves: [{ path: '', target_view: 'internal' }] }))
+  assert.throws(() => parsers.parseRepoDependencyWhatIfInput({ ...repo, moves: [{ path: 'a', target_view: 'Not A View' }] }))
+  assert.deepEqual(parsers.parseRepoRequestDependencyDiffInput({ ...request, extra: 1 }), request)
+})
+
 test('pagination and booleans reject coercion, overflow, and invalid bounds', () => {
   for (const limit of [0, -1, 101, 1.5, NaN, Infinity, '25', null]) {
     assert.throws(() => parsers.parseLoadDiscussionsInput({ ...request, limit }))

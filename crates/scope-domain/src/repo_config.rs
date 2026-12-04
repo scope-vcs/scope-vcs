@@ -41,6 +41,8 @@ pub struct RepoConfig {
     pub files: RepoConfigFiles,
     #[serde(default)]
     pub history: RepoConfigHistory,
+    #[serde(default, skip_serializing_if = "RepoConfigDependencies::is_empty")]
+    pub dependencies: RepoConfigDependencies,
 }
 
 impl RepoConfig {
@@ -73,6 +75,7 @@ impl RepoConfig {
                 rules: Vec::new(),
             },
             history: RepoConfigHistory::default(),
+            dependencies: RepoConfigDependencies::default(),
         }
     }
 
@@ -114,7 +117,26 @@ impl RepoConfig {
                 return Err(RepoConfigError::ReservedControlPath(rewrite.path.clone()));
             }
         }
+        for root in &self.dependencies.roots {
+            validate_config_pattern(root)?;
+            if is_repo_control_pattern(root) {
+                return Err(RepoConfigError::ReservedControlPath(root.clone()));
+            }
+        }
         Ok(())
+    }
+
+    pub fn configured_root_pattern(&self, rel_path: &str) -> Option<&str> {
+        let path = format!("/{rel_path}");
+        self.dependencies
+            .roots
+            .iter()
+            .find(|pattern| pattern_matches_path(pattern, &path))
+            .map(String::as_str)
+    }
+
+    pub fn matches_configured_root(&self, rel_path: &str) -> bool {
+        self.configured_root_pattern(rel_path).is_some()
     }
 
     pub fn views(&self) -> &Views {
@@ -258,6 +280,18 @@ pub struct RepoConfigFileRule {
 pub struct RepoConfigHistory {
     #[serde(default)]
     pub rewrites: Vec<HistoryRewriteRequest>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoConfigDependencies {
+    #[serde(default)]
+    pub roots: Vec<String>,
+}
+
+impl RepoConfigDependencies {
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

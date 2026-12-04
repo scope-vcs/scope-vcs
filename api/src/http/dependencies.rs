@@ -1,4 +1,7 @@
-use crate::{auth::scope::require_scope_user, error::ApiError, state::AppState};
+use crate::{
+    auth::scope::require_scope_user, dependency_analysis::cached_dependency_graph, error::ApiError,
+    state::AppState,
+};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -9,10 +12,16 @@ use scope_api_contract::{
     RepositoryDependencyGapResponse, RepositoryDependencyReportResponse,
     RepositoryFileDependencyMapResponse, RepositoryViewClosureMatrixResponse,
 };
-use scope_domain::{dependency_analysis::DependencyCheck, dependency_graph::DependencyGraph};
-use scope_postgres::db::{DependencyGraphCacheKey, MaintainerDependencyGraphState};
+use scope_domain::dependency_analysis::DependencyCheck;
+use scope_postgres::db::MaintainerDependencyGraphState;
 use serde::Deserialize;
-use std::{ops::RangeInclusive, sync::Arc};
+use std::ops::RangeInclusive;
+
+mod insights;
+mod request_diff;
+
+pub(crate) use insights::{get_repository_dependency_reachability, simulate_visibility_what_if};
+pub(crate) use request_diff::get_request_dependency_diff;
 
 const DEFAULT_FILE_DEPTH: usize = 3;
 const FILE_DEPTH_RANGE: RangeInclusive<usize> = 1..=10;
@@ -54,7 +63,7 @@ pub(crate) async fn get_repository_dependency_file(
     let depth = bounded(query.depth, DEFAULT_FILE_DEPTH, FILE_DEPTH_RANGE, "depth")?;
     let limit = bounded(query.limit, DEFAULT_FILE_LIMIT, FILE_LIMIT_RANGE, "limit")?;
     let graph_state = maintainer_graph_state(&state, &owner, &repo_name, &user.id).await?;
-    let graph = cached_graph(&state, graph_state.graph_key.as_ref()).await?;
+    let graph = cached_dependency_graph(&state, graph_state.graph_key.as_ref()).await?;
     Ok(Json(RepositoryFileDependencyMapResponse {
         status: graph_state.status.into(),
         commit_oid: graph.as_ref().map(|graph| graph.commit_oid.clone()),
@@ -72,7 +81,7 @@ pub(crate) async fn get_repository_dependency_closure(
 ) -> Result<Json<RepositoryViewClosureMatrixResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
     let graph_state = maintainer_graph_state(&state, &owner, &repo_name, &user.id).await?;
-    let matrix = cached_graph(&state, graph_state.graph_key.as_ref())
+    let matrix = cached_dependency_graph(&state, graph_state.graph_key.as_ref())
         .await?
         .map(|graph| graph.view_closure_matrix(&graph_state.repo_config, CLOSURE_SAMPLES_PER_CELL))
         .transpose()
@@ -84,7 +93,7 @@ pub(crate) async fn get_repository_dependency_closure(
     }))
 }
 
-async fn maintainer_graph_state(
+pub(super) async fn maintainer_graph_state(
     state: &AppState,
     owner: &str,
     repo_name: &str,
@@ -96,21 +105,6 @@ async fn maintainer_graph_state(
         .maintainer_dependency_graph_state(owner, repo_name, user_id)
         .await?
         .ok_or_else(|| ApiError::not_found("repository dependency map not found"))
-}
-
-async fn cached_graph(
-    state: &AppState,
-    key: Option<&DependencyGraphCacheKey>,
-) -> Result<Option<Arc<DependencyGraph>>, ApiError> {
-    let Some(key) = key else {
-        return Ok(None);
-    };
-    let repositories = state.metadata.repositories();
-    state
-        .dependency_graphs
-        .load_or_fetch(key, || repositories.load_dependency_graph(key))
-        .await
-        .map_err(ApiError::from)
 }
 
 fn dependency_file_path(raw: &str) -> Result<&str, ApiError> {

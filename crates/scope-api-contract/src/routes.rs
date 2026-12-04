@@ -80,6 +80,12 @@ routes! {
         REPO_DEPENDENCY_CLOSURE = "/v1/repos/{owner}/{repo}/dependencies/closure"
             => "repoDependencyClosure",
             repo_dependency_closure(owner: &str, repo: &str);
+        REPO_DEPENDENCY_REACHABILITY = "/v1/repos/{owner}/{repo}/dependencies/reachability"
+            => "repoDependencyReachability",
+            repo_dependency_reachability(owner: &str, repo: &str);
+        REPO_DEPENDENCY_WHAT_IF = "/v1/repos/{owner}/{repo}/dependencies/what-if"
+            => "repoDependencyWhatIf",
+            repo_dependency_what_if(owner: &str, repo: &str);
         REPO_PUSH_INTENTS = "/v1/repos/{owner}/{repo}/push-intents"
             => "repoPushIntents",
             repo_push_intents(owner: &str, repo: &str);
@@ -122,6 +128,9 @@ routes! {
         REPO_REQUEST_CHECKS_APPROVE = "/v1/repos/{owner}/{repo}/requests/{request_id}/checks/approve"
             => "repoRequestChecksApprove",
             repo_request_checks_approve(owner: &str, repo: &str, request_id: &str);
+        REPO_REQUEST_DEPENDENCIES = "/v1/repos/{owner}/{repo}/requests/{request_id}/dependencies"
+            => "repoRequestDependencies",
+            repo_request_dependencies(owner: &str, repo: &str, request_id: &str);
         REPO_REQUEST_WORK = "/v1/repos/{owner}/{repo}/requests/{request_id}/work"
             => "repoRequestWork",
             repo_request_work(owner: &str, repo: &str, request_id: &str);

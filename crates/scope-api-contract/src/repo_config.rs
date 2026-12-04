@@ -13,6 +13,8 @@ pub struct RepoConfig {
     pub files: RepoConfigFiles,
     #[serde(default)]
     pub history: RepoConfigHistory,
+    #[serde(default, skip_serializing_if = "RepoConfigDependencies::is_empty")]
+    pub dependencies: RepoConfigDependencies,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -96,6 +98,19 @@ pub struct RepoConfigHistory {
     pub rewrites: Vec<HistoryRewriteRequest>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct RepoConfigDependencies {
+    #[serde(default)]
+    pub roots: Vec<String>,
+}
+
+impl RepoConfigDependencies {
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct HistoryRewriteRequest {
@@ -137,6 +152,7 @@ impl From<domain::RepoConfig> for RepoConfig {
             views: view_definitions(&value.views),
             files: value.files.into(),
             history: value.history.into(),
+            dependencies: value.dependencies.into(),
         }
     }
 }
@@ -178,6 +194,12 @@ impl From<domain::RepoConfigHistory> for RepoConfigHistory {
     }
 }
 
+impl From<domain::RepoConfigDependencies> for RepoConfigDependencies {
+    fn from(value: domain::RepoConfigDependencies) -> Self {
+        Self { roots: value.roots }
+    }
+}
+
 impl From<domain::HistoryRewriteRequest> for HistoryRewriteRequest {
     fn from(value: domain::HistoryRewriteRequest) -> Self {
         Self {
@@ -199,6 +221,7 @@ mod tests {
             path: "/README.md".to_string(),
             view: views.anyone().unwrap().clone(),
         });
+        domain.dependencies.roots.push("/tools/**".to_string());
         domain.history.rewrites.push(domain::HistoryRewriteRequest {
             path: "/secrets/**".to_string(),
             action: domain::HistoryRewriteAction::RedactHistory {
