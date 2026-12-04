@@ -2966,10 +2966,10 @@ Repository: {"type": "git", "url": "https://github.com/kpdecker/jsdiff.git"}
 LICENSE: text ef7eb99d9a97cb70eea06d108eb68f0448dac208ed55f1c56a147252cc4328fa
 
 ==============================================================================
-dompurify 3.4.17
+dompurify 3.5.0
 Declared license: (MPL-2.0 OR Apache-2.0)
 Selected license: Apache-2.0
-Source: https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz
+Source: https://registry.npmjs.org/dompurify/-/dompurify-3.5.0.tgz
 
 Published author metadata: "Dr.-Ing. Mario Heiderich, Cure53 <mario@cure53.de> (https://cure53.de/)"
 Repository: {"type": "git", "url": "git://github.com/cure53/DOMPurify.git"}
@@ -3134,10 +3134,10 @@ Repository: {"type": "git", "url": "https://github.com/dchest/fast-sha256-js"}
 LICENSE: text 79d0fc44716007dddc375601bca8879ad45bc1165bf9342b7a16572b4f41abe8
 
 ==============================================================================
-fast-uri 3.1.8
+fast-uri 3.1.9
 Declared license: BSD-3-Clause
 Selected license: BSD-3-Clause
-Source: https://registry.npmjs.org/fast-uri/-/fast-uri-3.1.8.tgz
+Source: https://registry.npmjs.org/fast-uri/-/fast-uri-3.1.9.tgz
 
 Published author metadata: "Vincent Le Goff <vince.legoff@gmail.com> (https://github.com/zekth)"
 Repository: {"type": "git", "url": "git+https://github.com/fastify/fast-uri.git"}
