@@ -84,6 +84,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
                             true,
                         )],
                         main_contains: crate::db::MainContains::RequestHead,
+                        onto_main_oid: None,
                     }],
                 },
             );
@@ -147,6 +148,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
                         contains_pin,
                     )],
                     main_contains: crate::db::MainContains::RequestHead,
+                    onto_main_oid: None,
                 }],
             },
             16,
@@ -182,6 +184,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
                         ..fact(&child.change().unwrap().head_oid, &grandchild, true)
                     }],
                     main_contains: crate::db::MainContains::RequestHead,
+                    onto_main_oid: None,
                 },
                 super::super::super::request_merge::LandedRequestCandidate {
                     request_id: parent.id.clone(),
@@ -193,6 +196,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
                         ..fact(&parent.change().unwrap().head_oid, &child, true)
                     }],
                     main_contains: crate::db::MainContains::RequestHead,
+                    onto_main_oid: None,
                 },
             ],
         },
@@ -273,6 +277,7 @@ async fn carried_main_orders_parents_before_children_and_retargets_remaining_des
                 head_oid: child.change().unwrap().head_oid.clone(),
                 stack_children: Vec::new(),
                 main_contains: crate::db::MainContains::RequestHead,
+                onto_main_oid: None,
             }],
         },
         17,

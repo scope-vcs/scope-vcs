@@ -281,12 +281,11 @@ async fn merge_one_request(
     let context = repository_access(tx, repo_id, Some(&actor_user_id))
         .await?
         .ok_or_else(|| PostgresError::not_found(format!("repo {owner}/{name} not found")))?;
-    let git_frontier = entities::git_head::Entity::find_by_id(repo_id)
+    let git_head = entities::git_head::Entity::find_by_id(repo_id)
         .one(tx)
         .await?
         .map(|head| head.try_into_domain())
-        .transpose()?
-        .map(|head| head.frontier());
+        .transpose()?;
     let checks = evidence::locked_merge_checks(
         tx,
         &request,
@@ -357,7 +356,7 @@ async fn merge_one_request(
             actor_exists,
             repository_incarnation_id: &repo_row.incarnation_id,
             repository_change_version: context.record.change_version,
-            git_head: MergeGitHead::observed(git_frontier.as_ref(), &expected_git_frontier),
+            git_head: MergeGitHead::observed(git_head.as_ref(), &expected_git_frontier),
             readiness: readiness.as_ref().map(|(view_mains, checks, reviews)| {
                 MergeReadinessFacts {
                     view_mains,

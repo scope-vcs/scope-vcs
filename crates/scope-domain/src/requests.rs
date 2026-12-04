@@ -192,9 +192,9 @@ pub use limits::{
 pub(super) use limits::{validate_body_size, validate_git_oid, validate_required};
 mod model;
 pub use model::{
-    Request, RequestActorRole, RequestChange, RequestCloseReason, RequestEvent, RequestEventKind,
-    RequestEventPayload, RequestIdentityAuditFact, RequestInvitee, RequestLifecycle, RequestState,
-    RequestTimelineMutation, StoredRequest, validate_request_facts,
+    MainComparisonBase, Request, RequestActorRole, RequestChange, RequestCloseReason, RequestEvent,
+    RequestEventKind, RequestEventPayload, RequestIdentityAuditFact, RequestInvitee,
+    RequestLifecycle, RequestState, RequestTimelineMutation, StoredRequest, validate_request_facts,
 };
 mod queue;
 pub use queue::{
