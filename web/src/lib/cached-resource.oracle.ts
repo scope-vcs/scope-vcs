@@ -2,7 +2,7 @@ import { vi } from 'vitest'
 import { differs, oracleProperty, pass, type Observation, type Verdict } from '@tanstack/oracles'
 import { createCachedResource } from './cached-resource'
 import {
-  drainLabel, failureMessage, historyArbitrary, ids, resourceModel, valueLabel,
+  drainLabel, failureMessage, historyArbitrary, ids, resourceModel, unavailable, valueLabel,
   type CallKind, type FinalView, type Id, type ListenerKind, type OutcomeView, type ResourceAction,
   type ResourceExpected, type ResourceHistory, type SettleOutcome, type SnapshotView, type StepView,
 } from './cached-resource-oracle-model'
@@ -36,10 +36,17 @@ const capture = (read: () => unknown) => {
 }
 const thrown = (value: unknown): value is { threw: string } => typeof value === 'object' && value !== null && 'threw' in value
 
-function snapshotView(snapshot: { value: Value | null; error: unknown; version: string | null; stale: boolean; pending: boolean }): SnapshotView {
+function snapshotView(
+  snapshot: { value: Value | null; error: unknown; version: string | null; stale: boolean; pending: boolean },
+  rejectedErrors?: ReadonlyMap<unknown, string>,
+): SnapshotView {
   return {
     value: snapshot.value?.label ?? null,
-    error: snapshot.error === null ? null : errorText(snapshot.error),
+    error: snapshot.error === null
+      ? null
+      : rejectedErrors
+        ? rejectedErrors.get(snapshot.error) ?? `cloned-error:${errorText(snapshot.error)}`
+        : errorText(snapshot.error),
     version: snapshot.version,
     stale: snapshot.stale,
     pending: snapshot.pending,
@@ -68,6 +75,7 @@ async function driver(history: ResourceHistory, observe: (checkpoint: string, va
   const store = created
   const server = capture(() => store.getServerSnapshot()) as ReturnType<typeof store.getServerSnapshot>
   const invocations: Array<Invocation> = []
+  const rejectedErrors = new Map<unknown, string>()
   const outcomes: Array<OutcomeView> = []
   const handles: Array<Handle> = []
 
@@ -79,7 +87,14 @@ async function driver(history: ResourceHistory, observe: (checkpoint: string, va
     outcomes.push(outcome)
     promise.then(
       (value) => { outcome.outcome = value === null ? null : `value:${value.label}` },
-      (error: unknown) => { outcome.outcome = `error:${errorText(error)}` },
+      (error: unknown) => {
+        const original = rejectedErrors.get(error)
+        outcome.outcome = original !== undefined
+          ? `error:${original}`
+          : error instanceof Error && error.message === unavailable
+            ? `error:${unavailable}`
+            : `cloned-error:${errorText(error)}`
+      },
     ).catch(() => undefined)
   }
   const subscribe = (id: Id, kind: ListenerKind) => {
@@ -99,7 +114,11 @@ async function driver(history: ResourceHistory, observe: (checkpoint: string, va
     if (!chosen) return
     chosen.settled = true
     if (outcome === 'resolve') chosen.deferred.resolve({ label: text, weight })
-    else chosen.deferred.reject(new Error(text))
+    else {
+      const failure = new Error(text)
+      rejectedErrors.set(failure, text)
+      chosen.deferred.reject(failure)
+    }
   }
   const apply = (action: ResourceAction, step: number): unknown => {
     switch (action.kind) {
@@ -128,7 +147,11 @@ async function driver(history: ResourceHistory, observe: (checkpoint: string, va
   }
   const view = (result: unknown): StepView => ({
     result,
-    snapshots: { x: snapshotView(store.getSnapshot('x')), y: snapshotView(store.getSnapshot('y')), z: snapshotView(store.getSnapshot('z')) },
+    snapshots: {
+      x: snapshotView(store.getSnapshot('x'), rejectedErrors),
+      y: snapshotView(store.getSnapshot('y'), rejectedErrors),
+      z: snapshotView(store.getSnapshot('z'), rejectedErrors),
+    },
     peeks: { x: store.peek('x')?.label ?? null, y: store.peek('y')?.label ?? null, z: store.peek('z')?.label ?? null },
     current: {
       x: [store.isCurrent('x', '1'), store.isCurrent('x', '2')],
@@ -341,12 +364,20 @@ oracleProperty({
   owns: ['src/lib/cached-resource.ts#createCachedResource'],
   ...common,
   check: (_history, trace, expected) => judge('load error fidelity', trace, expected, null, outcomesOf(['load'])),
-  calibrations: [{
-    name: 'failed route load reports unavailability',
-    law: 'load error fidelity',
-    history: { constructed: 'route load rethrows when a subscriber invalidates on error' },
-    corrupt: corruptFinal((final) => ({ ...final, outcomes: final.outcomes.map((outcome) => ({ ...outcome, outcome: 'error:Resource is no longer available.' })) })),
-  }],
+  calibrations: [
+    {
+      name: 'failed route load reports unavailability',
+      law: 'load error fidelity',
+      history: { constructed: 'route load rethrows when a subscriber invalidates on error' },
+      corrupt: corruptFinal((final) => ({ ...final, outcomes: final.outcomes.map((outcome) => ({ ...outcome, outcome: 'error:Resource is no longer available.' })) })),
+    },
+    {
+      name: 'failed route load clones error instead of preserving identity',
+      law: 'load error fidelity',
+      history: { constructed: 'route load rethrows when a subscriber invalidates on error' },
+      corrupt: corruptFinal((final) => ({ ...final, outcomes: final.outcomes.map((outcome) => ({ ...outcome, outcome: outcome.outcome?.replace(/^error:/, 'cloned-error:') ?? outcome.outcome })) })),
+    },
+  ],
 })
 
 oracleProperty({
