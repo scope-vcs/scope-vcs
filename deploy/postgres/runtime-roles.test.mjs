@@ -65,7 +65,11 @@ test('runtime roles enforce service boundaries on PostgreSQL', { skip: localClus
     const reader = spawn(join(pgBin, 'psql'), ['-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-h', dir, '-U', 'scope_api', '-d', 'postgres'], { stdio: ['pipe', 'pipe', 'inherit'] });
     const readerClosed = once(reader, 'close');
     reader.stdin.write(`BEGIN; LOCK TABLE ${tables.join(', ')} IN ACCESS SHARE MODE; SELECT 'reading';\n`);
-    await once(reader.stdout, 'data');
+    const readerReady = await Promise.race([
+      once(reader.stdout, 'data').then(() => true),
+      readerClosed.then(() => false),
+    ]);
+    assert.ok(readerReady, 'the reader holds its locks before grants run');
     try {
       query(renderPolicy({ mode: 'grants' }), 'scope_migrator');
     } finally {
