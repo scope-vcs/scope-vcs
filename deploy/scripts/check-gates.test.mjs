@@ -106,7 +106,7 @@ test('the backend gate bounds PostgreSQL test concurrency on larger hosts', () =
 
 test('web gate includes resource, Hooks and convention checks; backend owns the contract; CLI and integration retain their coverage', () => {
   assert.deepEqual(commands('web'), [
-    'pnpm test', 'pnpm check', 'pnpm build',
+    'pnpm test', 'pnpm test:oracles', 'pnpm check', 'pnpm build',
   ]);
   const webChecks = JSON.parse(read('web/package.json')).scripts.check;
   assert.equal(webChecks, 'pnpm typecheck && pnpm check:resource-boundary && pnpm check:lint && pnpm check:conventions');

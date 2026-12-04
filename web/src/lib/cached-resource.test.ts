@@ -155,8 +155,8 @@ test('identities keep values, requests, and notifications separate', async () =>
   const other = store.ensure('viewer-2:repo-1:guest', '1', async () => value('public'))
   assert.notEqual(first, other)
   await Promise.all([first, other])
-  assert.deepEqual(store.read('viewer-1:repo-1:member'), value('private'))
-  assert.deepEqual(store.read('viewer-2:repo-1:guest'), value('public'))
+  assert.deepEqual(store.peek('viewer-1:repo-1:member'), value('private'))
+  assert.deepEqual(store.peek('viewer-2:repo-1:guest'), value('public'))
   assert.equal(firstUpdates, 2)
   assert.equal(otherUpdates, 2)
   store.invalidate('viewer-1:repo-1:member')
@@ -165,13 +165,13 @@ test('identities keep values, requests, and notifications separate', async () =>
   assert.equal(store.getSnapshot('viewer-2:repo-1:guest').stale, false)
 })
 
-test('retention evicts least recently read resources by entry and weight limits', () => {
+test('retention evicts least recently read resources by entry and weight limits', async () => {
   const store = createCachedResource<Value>({
     maxEntries: 2, maxWeight: 6, weightOf: (item) => item.text.length,
   })
   store.write('a', value('aa'))
   store.write('b', value('bb'))
-  store.read('a')
+  await store.ensure('a', '', async () => value('unused'))
   store.write('c', value('cc'))
   assert.equal(store.peek('b'), null)
   assert.deepEqual(store.peek('a'), value('aa'))

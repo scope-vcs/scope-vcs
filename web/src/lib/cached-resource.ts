@@ -14,12 +14,16 @@ type ResourceAttempt<T> = {
   promise: Promise<T | null>
   settled: Promise<T>
   version: string
-  invalidated: boolean
+  snapshot: ResourceSnapshot<T>
+  failed: boolean
 }
 
 const emptySnapshot: ResourceSnapshot<never> = {
   value: null, error: null, version: null, stale: true, pending: false,
 }
+const inFlightSnapshot = (version: string, stale: boolean): ResourceSnapshot<never> => ({
+  value: null, error: null, version, stale, pending: true,
+})
 
 export type CachedResourceStore<T extends object> = ReturnType<typeof createCachedResource<T>>
 
@@ -46,7 +50,7 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
   const listeners = new Map<string, Set<() => void>>()
   const visible = new Map<string, ResourceSnapshot<T>>()
 
-  const getSnapshot = (identity: string): ResourceSnapshot<T> => visible.get(identity) ?? entries.peek(identity) ?? emptySnapshot
+  const getSnapshot = (identity: string): ResourceSnapshot<T> => visible.get(identity) ?? entries.peek(identity) ?? attempts.get(identity)?.snapshot ?? emptySnapshot
   const publish = (identity: string, snapshot: ResourceSnapshot<T>) => {
     entries.set(identity, snapshot)
     if (listeners.has(identity)) visible.set(identity, snapshot)
@@ -68,7 +72,7 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
     const current = getSnapshot(identity)
     const attempt = attempts.get(identity)
     if (coalesceInvalidations && attempt) {
-      attempt.invalidated = true
+      attempt.snapshot = inFlightSnapshot(attempt.version, true)
       publish(identity, { ...current, error: null, stale: true })
       return
     }
@@ -76,35 +80,49 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
     if (current !== emptySnapshot) publish(identity, { ...current, error: null, stale: true, pending: false })
   }
 
-  function ensure(identity: string, version: string, load: (signal: AbortSignal) => Promise<T>) {
+  function request(identity: string, version: string, load: (signal: AbortSignal) => Promise<T>) {
     const existing = attempts.get(identity)
-    if (existing?.version === version) return existing.promise
+    if (existing?.version === version) return existing
     entries.get(identity)
     const snapshot = getSnapshot(identity)
-    if (!snapshot.stale && snapshot.version === version) return Promise.resolve(snapshot.value)
+    if (!snapshot.stale && snapshot.version === version) return null
     cancel(identity)
     const controller = new AbortController()
-    const settled = Promise.resolve().then(() => load(controller.signal))
-    const attempt: ResourceAttempt<T> = { controller, promise: Promise.resolve(null), settled, version, invalidated: false }
+    const settled = Promise.resolve().then(() => {
+      controller.signal.throwIfAborted()
+      return load(controller.signal)
+    })
+    const attempt: ResourceAttempt<T> = {
+      controller,
+      settled,
+      version,
+      snapshot: inFlightSnapshot(version, false),
+      failed: false,
+      promise: settled.then(
+        (value) => {
+          if (attempts.get(identity) !== attempt) return null
+          attempts.delete(identity)
+          publish(identity, { value, error: null, version, stale: attempt.snapshot.stale, pending: false })
+          return value
+        },
+        (error: unknown) => {
+          if (attempts.get(identity) !== attempt) return null
+          attempts.delete(identity)
+          attempt.failed = true
+          const snapshot = getSnapshot(identity)
+          const value = dropsValueOn(error) ? null : snapshot.value
+          publish(identity, { ...snapshot, value, error: error ?? {}, version, stale: attempt.snapshot.stale, pending: false })
+          return null
+        },
+      ),
+    }
     attempts.set(identity, attempt)
     publish(identity, { ...snapshot, error: null, version, stale: false, pending: true })
-    attempt.promise = settled.then(
-      (value) => {
-        if (attempts.get(identity) !== attempt) return null
-        attempts.delete(identity)
-        publish(identity, { value, error: null, version, stale: attempt.invalidated, pending: false })
-        return value
-      },
-      (error: unknown) => {
-        if (attempts.get(identity) !== attempt) return null
-        attempts.delete(identity)
-        const snapshot = getSnapshot(identity)
-        const value = dropsValueOn(error) ? null : snapshot.value
-        publish(identity, { ...snapshot, value, error: error ?? {}, stale: attempt.invalidated, pending: false })
-        return null
-      },
-    )
-    return attempt.promise
+    return attempt
+  }
+
+  function ensure(identity: string, version: string, load: (signal: AbortSignal) => Promise<T>) {
+    return request(identity, version, load)?.promise ?? Promise.resolve(getSnapshot(identity).value)
   }
 
   function clear() {
@@ -121,17 +139,17 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
     ensure,
     async load(identity: string, version: string, load: (signal: AbortSignal) => Promise<T>): Promise<T> {
       if (getSnapshot(identity).error !== null) invalidate(identity)
-      const pending = ensure(identity, version, load)
-      const attempt = attempts.get(identity)
-      const value = await pending
+      const attempt = request(identity, version, load)
+      if (!attempt) return getSnapshot(identity).value as T
+      const value = await attempt.promise
       if (value !== null) return value
-      if (attempt?.promise === pending && getSnapshot(identity).error !== null) await attempt.settled
+      if (attempt.failed) await attempt.settled
       throw new Error('Resource is no longer available.')
     },
     getSnapshot,
     isCurrent(identity: string, version = '') {
       const snapshot = getSnapshot(identity)
-      return attempts.get(identity)?.version === version || (!snapshot.stale && snapshot.version === version)
+      return attempts.get(identity)?.version === version || (!snapshot.stale && snapshot.error === null && snapshot.version === version)
     },
     getServerSnapshot: (): ResourceSnapshot<T> => emptySnapshot,
     invalidate,
@@ -142,7 +160,6 @@ export function createCachedResource<T extends object>({ retainAcrossViewers = f
       for (const identity of identities()) if (matches(identity)) remove(identity)
     },
     peek: (identity: string) => getSnapshot(identity).value,
-    read: (identity: string) => entries.get(identity)?.value ?? null,
     seed(identity: string, value: T, version = '') {
       if (getSnapshot(identity).version !== null) return
       publish(identity, { value, version, error: null, stale: false, pending: false })

@@ -139,6 +139,20 @@
         }
       ]
     },
+    "web:stackback@0.0.2": {
+      "reason": "The checksum-verified published package.json declares MIT and author Roman Shtylman <shtylman@gmail.com>. Neither the published tarball nor the upstream shtylman/node-stackback repository supplies a separate license or copyright notice. Preserve the published declaration and attribution without inventing a copyright year, and supply the referenced standard MIT terms from SPDX. The canonical template copyright placeholder is omitted; the raw canonical source is retained for provenance.",
+      "documents": [
+        {
+          "path": "legal/upstream/spdx-d46e94e2c78c-MIT-permission-terms.txt",
+          "url": "https://raw.githubusercontent.com/spdx/license-list-data/d46e94e2c78ceede1cfc63cfa0396472d2798d4c/text/MIT.txt",
+          "sha256": "9645fb6e878aebd5e959be648a71973a108d4aa0d18eee478d0579066ad99958",
+          "source_path": "legal/upstream/spdx-d46e94e2c78c-MIT.txt",
+          "source_sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
+          "transformation": "Remove only the template line Copyright (c) <year> <copyright holders> and its following blank line; preserve all license terms."
+        }
+      ],
+      "declared_metadata": true
+    },
     "web:standardwebhooks@1.0.0": {
       "reason": "The checksum-verified published package declares MIT. Preserve the MIT license and Svix copyright notice from libraries/LICENSE, the parent directory of libraries/javascript, at the published npm gitHead. The repository-root LICENSE is Apache-2.0 and is not the library-specific license; it does not support the package MIT declaration.",
       "documents": [
