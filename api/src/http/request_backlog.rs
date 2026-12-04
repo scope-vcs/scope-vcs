@@ -55,6 +55,7 @@ pub(crate) async fn request_backlog(
             sort: query.sort.map(Into::into).unwrap_or_default(),
             after: after.as_ref(),
             limit: (limit + 1) as u64,
+            now_unix: crate::persistence::unix_now()?,
         })
         .await?;
     let has_more = page.rows.len() > limit;

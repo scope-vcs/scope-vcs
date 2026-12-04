@@ -125,6 +125,7 @@ struct Ask<'a> {
     sort: RequestBacklogSort,
     after: Option<RequestBacklogCursor>,
     limit: Option<u64>,
+    now_unix: u64,
 }
 
 async fn page(store: &MetadataStore, ask: Ask<'_>) -> RequestBacklogPage {
@@ -152,6 +153,7 @@ async fn page(store: &MetadataStore, ask: Ask<'_>) -> RequestBacklogPage {
             sort: ask.sort,
             after: ask.after.as_ref(),
             limit: ask.limit.unwrap_or(10),
+            now_unix: ask.now_unix,
         })
         .await
         .unwrap()
@@ -290,4 +292,98 @@ async fn the_backlog_query_pages_searches_filters_and_sorts_what_the_viewer_read
         .await;
         assert_eq!(ids(&filtered), expected, "{working:?} {signed_out}");
     }
+}
+
+#[tokio::test]
+async fn a_snoozed_ask_leaves_its_maintainers_backlog_for_set_aside_until_it_wakes() {
+    let store = seeded().await;
+    let ask = store
+        .requests()
+        .request_by_id("req_export")
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .requests()
+        .apply_request_attention(crate::db::ApplyRequestAttentionCommand {
+            repo_id: ask.repo_id.clone(),
+            request_id: ask.id.clone(),
+            actor_user_id: "user_owner".into(),
+            expected_activity_version: ask.activity_version,
+            action: scope_domain::requests::RequestAttentionAction::Snooze { until_unix: 100 },
+            now_unix: 50,
+        })
+        .await
+        .unwrap();
+    let queued = |section, now_unix| {
+        let store = &store;
+        async move {
+            let repo = repo_by_id(store.db.as_ref(), "owner/repo", "user_owner")
+                .await
+                .unwrap();
+            store
+                .requests()
+                .request_queue_page(crate::db::RequestQueuePageQuery {
+                    repo_id: "owner/repo",
+                    section,
+                    viewer_user_id: Some("user_owner"),
+                    access: repo.access,
+                    views: &repo.views,
+                    request_views: None,
+                    search: None,
+                    after: None,
+                    limit: 10,
+                    now_unix,
+                })
+                .await
+                .unwrap()
+                .rows
+                .into_iter()
+                .filter(|row| row.request.id == "req_export")
+                .map(|row| row.attention.reason)
+                .collect::<Vec<_>>()
+        }
+    };
+    use scope_domain::requests::{RequestAttentionReason, RequestQueueSection};
+
+    let asleep = page(
+        &store,
+        Ask {
+            now_unix: 99,
+            ..Ask::default()
+        },
+    )
+    .await;
+    assert_eq!(ids(&asleep), ["req_private", "req_limits", "req_login"]);
+    assert_eq!(asleep.total, 3);
+    let signed_out = page(
+        &store,
+        Ask {
+            signed_out: true,
+            now_unix: 99,
+            ..Ask::default()
+        },
+    )
+    .await;
+    assert!(ids(&signed_out).contains(&"req_export"));
+    assert_eq!(
+        queued(RequestQueueSection::SetAside, 99).await,
+        [RequestAttentionReason::Snoozed]
+    );
+    assert!(queued(RequestQueueSection::Active, 99).await.is_empty());
+
+    let awake = page(
+        &store,
+        Ask {
+            now_unix: 100,
+            ..Ask::default()
+        },
+    )
+    .await;
+    assert!(ids(&awake).contains(&"req_export"));
+    assert!(queued(RequestQueueSection::SetAside, 100).await.is_empty());
+    assert_eq!(
+        queued(RequestQueueSection::Active, 100).await,
+        [RequestAttentionReason::SnoozeExpired]
+    );
 }

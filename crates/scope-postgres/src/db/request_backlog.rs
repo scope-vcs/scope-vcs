@@ -3,7 +3,10 @@ use super::{
     auth::load_users_by_ids,
     begin_metadata_read_snapshot,
     request_discussion_actors::github_accounts_by_ids,
-    request_queue::{escaped_search_pattern, request_visibility_sql, restricted_to_request_views},
+    request_queue::{
+        QueuePlacementParameters, escaped_search_pattern, queue_placement_sql,
+        request_visibility_sql, restricted_to_request_views,
+    },
 };
 use crate::{
     db::integer_columns::{i64_to_u64, u64_to_i64},
@@ -13,9 +16,9 @@ use scope_domain::{
     account::UserAccount,
     github::account::GitHubAccount,
     requests::{
-        REQUEST_LIST_MAX_PAGE_SIZE, RequestAskOrigin, RequestBacklogSort, RequestBacklogWorking,
-        RequestResolutionRollup, RequestSearch, RequestViewer, request_ask_handle,
-        request_backlog_predicate, request_list_predicate,
+        REQUEST_BACKLOG_HIDDEN_QUEUE_SECTION, REQUEST_LIST_MAX_PAGE_SIZE, RequestAskOrigin,
+        RequestBacklogSort, RequestBacklogWorking, RequestResolutionRollup, RequestSearch,
+        RequestViewer, request_ask_handle, request_backlog_predicate, request_list_predicate,
     },
     views::{ViewId, Views},
 };
@@ -39,6 +42,7 @@ pub struct RequestBacklogPageQuery<'a> {
     pub sort: RequestBacklogSort,
     pub after: Option<&'a RequestBacklogCursor>,
     pub limit: u64,
+    pub now_unix: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,17 +117,30 @@ impl RequestStore {
         &self,
         input: RequestBacklogPageQuery<'_>,
     ) -> Result<RequestBacklogPage, PostgresError> {
-        let matching = BACKLOG_MATCH_SQL.replace(
-            "{backlog_membership}",
-            &request_visibility_sql(
-                &restricted_to_request_views(
-                    request_backlog_predicate(input.viewer, input.views),
-                    input.request_views.as_deref(),
+        let matching = BACKLOG_MATCH_SQL
+            .replace(
+                "{backlog_membership}",
+                &request_visibility_sql(
+                    &restricted_to_request_views(
+                        request_backlog_predicate(input.viewer, input.views),
+                        input.request_views.as_deref(),
+                    ),
+                    input.views,
                 ),
-                input.views,
-            ),
-        );
-        let matched_by: [Value; 7] = [
+            )
+            .replace(
+                "{queue_placement}",
+                &queue_placement_sql(QueuePlacementParameters {
+                    viewer_user_id: "$2::text",
+                    viewer_is_maintainer: "$8::boolean",
+                    now_unix: "$9::bigint",
+                }),
+            )
+            .replace(
+                "{hidden_section}",
+                REQUEST_BACKLOG_HIDDEN_QUEUE_SECTION.as_str(),
+            );
+        let matched_by: [Value; 9] = [
             input.repo_id.into(),
             input.viewer.user_id.map(str::to_string).into(),
             working_name(input.working).into(),
@@ -143,6 +160,8 @@ impl RequestStore {
                 .and_then(|search| search.ask_number)
                 .and_then(|number| i64::try_from(number).ok())
                 .into(),
+            input.viewer.access.is_maintainer().into(),
+            u64_to_i64(input.now_unix, "backlog time")?.into(),
         ];
         let (after, order) = match input.sort {
             RequestBacklogSort::Oldest => (">", "ASC"),
@@ -327,9 +346,19 @@ fn working_name(working: RequestBacklogWorking) -> &'static str {
 }
 
 const BACKLOG_MATCH_SQL: &str = r#"
-FROM scope_requests r
-WHERE r.repo_id = $1
-  AND {backlog_membership}
+FROM (
+    SELECT r.*, a.state AS attention_state, a.snoozed_until_unix, c.claimer_user_id,
+        EXISTS (
+            SELECT 1 FROM scope_request_invitees i
+            WHERE i.request_id = r.id AND i.user_id = $2::text
+        ) AS viewer_is_invitee
+    FROM scope_requests r
+    LEFT JOIN scope_request_attention_states a ON a.request_id = r.id AND a.user_id = $2::text
+    LEFT JOIN scope_request_claims c ON c.request_id = r.id
+    WHERE r.repo_id = $1
+) r
+WHERE {backlog_membership}
+  AND {queue_placement} <> '{hidden_section}'
   AND CASE $3::text
         WHEN 'nobody' THEN r.author_user_id IS NULL
         WHEN 'me' THEN r.author_user_id = $2::text
@@ -353,11 +382,11 @@ SELECT r.id, r.title, r.audience, r.author_user_id, r.ask_number, r.asker_user_i
        WHERE d.request_id = r.id) AS message_count
 {matching}
   AND (
-    $8::bigint IS NULL
-    OR (r.asked_at_unix, r.ask_number) {after} ($8::bigint, $9::bigint)
+    $10::bigint IS NULL
+    OR (r.asked_at_unix, r.ask_number) {after} ($10::bigint, $11::bigint)
   )
 ORDER BY r.asked_at_unix {order}, r.ask_number {order}
-LIMIT $10
+LIMIT $12
 "#;
 
 const RESOLUTION_SQL: &str = r#"

@@ -1,9 +1,11 @@
 use super::{
-    RequestListPredicate, RequestState, RequestViewer,
+    RequestListPredicate, RequestQueueSection, RequestState, RequestViewer,
     lifecycle::{RequestCloseSubject, ensure_close_allowed},
     request_list_predicate,
 };
 use crate::views::Views;
+
+pub const REQUEST_BACKLOG_HIDDEN_QUEUE_SECTION: RequestQueueSection = RequestQueueSection::SetAside;
 
 pub fn request_backlog_predicate<'a>(
     viewer: &RequestViewer<'a>,

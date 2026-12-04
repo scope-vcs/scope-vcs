@@ -52,7 +52,7 @@ export function useRepositorySearchResults({
     }),
     [owner, repoName, search, view],
   )
-  const queue = useRequestQueue(queueIdentity, String(repo.change_version), loadQueuePage, enabled)
+  const queue = useRequestQueue(scope, queueIdentity, String(repo.change_version), loadQueuePage, enabled)
 
   const historyIdentity = scope ? repoResourceKey(scope, view, feed, ...search ? [search] : []) : null
   const loadHistory = useCallback(

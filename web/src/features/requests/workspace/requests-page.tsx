@@ -72,7 +72,7 @@ function RequestWorkspaceContent({
     () => requestQueuePageLoader({ owner: params.owner, repo: params.repo }, view),
     [params.owner, params.repo, view],
   )
-  const queue = useRequestQueue(identity, version, load)
+  const queue = useRequestQueue(scope, identity, version, load)
   const loadAsks = useMemo(
     () => requestAsksSidebarLoader({ owner: params.owner, repo: params.repo }, view),
     [params.owner, params.repo, view],
