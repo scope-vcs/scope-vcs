@@ -14,7 +14,7 @@ import {
 import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import { RepositorySearch } from '@/features/repo-search/repository-search'
 import { RepositorySearchProvider } from '@/features/repo-search/repository-search-context'
-import { useRequestReturnLocation } from '@/features/requests/detail/use-request-return-location'
+import { useRequestTabRoute } from '@/features/requests/workspace/use-request-tab-route'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { Link, useLocation, useRouter } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
@@ -30,7 +30,7 @@ export function RepoShell({
 }) {
   const router = useRouter()
   const { isLoaded, userId } = useAuth()
-  const requestLocation = useRequestReturnLocation(
+  const requestLocation = useRequestTabRoute(
     isLoaded && repo ? repoResourceScope(repo, userId ?? null) : null,
     router.buildLocation({ params, to: '/$owner/$repo/requests' }).pathname,
   )

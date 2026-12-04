@@ -80,6 +80,8 @@ export function RequestWorkspaceSidebar({
   onLoadMore,
   onAction,
   onCustomSnooze,
+  onPin,
+  openTabIds,
   params,
   pendingId,
   selectedId,
@@ -88,7 +90,16 @@ export function RequestWorkspaceSidebar({
   viewingAs,
 }: Pick<
   RequestWorkspaceListProps,
-  'loading' | 'skeleton' | 'error' | 'onRetry' | 'onAction' | 'onCustomSnooze' | 'pendingId' | 'selectedId'
+  | 'loading'
+  | 'skeleton'
+  | 'error'
+  | 'onRetry'
+  | 'onAction'
+  | 'onCustomSnooze'
+  | 'onPin'
+  | 'openTabIds'
+  | 'pendingId'
+  | 'selectedId'
 > & {
   asks?: Omit<ComponentProps<typeof RequestWorkspaceAsks>, 'params' | 'selectedId'>
   asksPending?: boolean
@@ -221,6 +232,8 @@ export function RequestWorkspaceSidebar({
     onRetry,
     onAction,
     onCustomSnooze,
+    onPin,
+    openTabIds,
     params,
     pendingId,
     selectedId,
@@ -433,7 +446,13 @@ export function RequestWorkspaceSidebar({
                   </section>
                 )}
                 {asks && (asks.page === null || asks.page.total > 0) && !skeleton && (
-                  <RequestWorkspaceAsks {...asks} params={params} selectedId={selectedId} />
+                  <RequestWorkspaceAsks
+                    {...asks}
+                    onPin={onPin}
+                    openTabIds={openTabIds}
+                    params={params}
+                    selectedId={selectedId}
+                  />
                 )}
                 <div className="request-workspace-disclosures" hidden={asksPending}>
                   {disclosures.filter(({ count }) => count !== null && count !== '0').map(({ group, section, label, count, emptyLabel }) => (

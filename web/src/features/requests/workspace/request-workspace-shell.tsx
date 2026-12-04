@@ -15,6 +15,7 @@ type RequestWorkspaceShellProps = {
   focus?: boolean
   onCollapsedChange: (collapsed: boolean) => void
   sidebar: ReactNode
+  tabStrip: ReactNode
 }
 
 export function RequestWorkspaceShell({
@@ -24,6 +25,7 @@ export function RequestWorkspaceShell({
   focus = false,
   onCollapsedChange,
   sidebar,
+  tabStrip,
 }: RequestWorkspaceShellProps) {
   const [width, setWidth] = useState(FILE_PANE_MAX_WIDTH)
   const sidebarId = useId()
@@ -65,7 +67,10 @@ export function RequestWorkspaceShell({
           valueText={collapsed ? 'Collapsed' : `${width} pixels`}
           width={collapsed ? 0 : width}
         />
-        <section className="request-workspace-detail">{children}</section>
+        <section className="request-workspace-detail">
+          {tabStrip}
+          {children}
+        </section>
         {focus ? (
           <p className="request-workspace-focus-hint text-xs">focus · f or esc to leave</p>
         ) : null}

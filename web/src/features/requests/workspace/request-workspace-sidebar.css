@@ -280,6 +280,26 @@
   background: var(--foreground);
 }
 
+.request-workspace-row-tab {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 2px;
+  height: 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 32%, transparent);
+  translate: 0 -50%;
+  pointer-events: none;
+}
+
+.request-workspace-row--selected .request-workspace-row-tab {
+  background: var(--foreground);
+}
+
+.request-workspace-sidebar[data-state="closed"] .request-workspace-row-tab {
+  display: none;
+}
+
 .request-workspace-row-body {
   min-width: 0;
   transition: opacity 150ms ease;
@@ -450,7 +470,7 @@ html[data-focus] .application-topbar {
   display: none;
 }
 
-.request-workspace-shell[data-focus] .request-workspace-detail > * {
+.request-workspace-shell[data-focus] .request-workspace-detail > :not(.request-tab-strip) {
   max-width: 78ch;
   margin-inline: auto;
 }

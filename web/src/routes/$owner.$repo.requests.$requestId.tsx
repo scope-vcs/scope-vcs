@@ -5,6 +5,7 @@ import { RequestUnavailablePage } from '@/features/requests/detail/request-detai
 import { RequestDetailPagePending } from '@/features/requests/detail/request-page-pending'
 import { RequestStateProvider, useRequestState } from '@/features/requests/detail/request-state-context'
 import { requestParamsForRoute } from '@/features/requests/detail/request-route-data'
+import { useRequestTabDetail } from '@/features/requests/workspace/request-tab-store'
 import { loadRequestStateValue, requestStateIdentity } from '@/features/requests/detail/request-state-resource'
 import {
   loadRequestAttachmentValue,
@@ -112,13 +113,14 @@ function RequestRoute() {
   }), [params.owner, params.repo, params.requestId])
   return (
     <RequestStateProvider loadedViewerId={page.viewerId} params={requestParams}>
-      <RequestRouteContent params={{ owner: params.owner, repo: params.repo }} />
+      <RequestRouteContent params={{ owner: params.owner, repo: params.repo }} requestId={params.requestId} />
     </RequestStateProvider>
   )
 }
 
-function RequestRouteContent({ params }: { params: { owner: string; repo: string } }) {
+function RequestRouteContent({ params, requestId }: { params: { owner: string; repo: string }; requestId: string }) {
   const page = useRequestState()
+  useRequestTabDetail(page.scope, requestId, page.state?.detail.request ?? null, page.unavailable)
   if (page.unavailable) return <RequestUnavailablePage params={params} />
   if (!page.state && page.error) return (
     <EmptyState title="Request unavailable" description={page.error} action={<Button onClick={page.retry} variant="secondary">Try again</Button>} />
