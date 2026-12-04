@@ -66,6 +66,91 @@ pub enum DependencyCompletion {
     Stale,
 }
 
+pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
+    conn: &C,
+    job: &QueryResult,
+    lease_generation: String,
+    now_unix: u64,
+    load_reusable: bool,
+) -> Result<Option<DependencyAnalysisClaim>, PostgresError> {
+    let repo_id = database_value::<String>(job, "repo_id")?;
+    let repository = conn
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT incarnation_id, change_version, content_version FROM scope_repositories WHERE id = $1",
+            [repo_id.clone().into()],
+        ))
+        .await?
+        .ok_or_else(|| PostgresError::internal_message("dependency job has no repository"))?;
+    let head = super::entities::git_head::Entity::find_by_id(repo_id.clone())
+        .one(conn)
+        .await?
+        .ok_or_else(|| PostgresError::internal_message("dependency job has no Git head"))?
+        .try_into_domain()?;
+    let incarnation = RepositoryIncarnation::new(
+        repo_id.clone(),
+        database_value::<String>(&repository, "incarnation_id")?,
+    )
+    .map_err(PostgresError::internal)?;
+    let content_version =
+        database_u64(job, "repo_version", "dependency target repository version")?;
+    let analyzer_version = database_value::<String>(job, "analyzer_version")?;
+    if incarnation.incarnation_id() != database_value::<String>(job, "incarnation_id")?
+        || content_version
+            != database_u64(&repository, "content_version", "repository content version")?
+        || head.head_oid != database_value::<String>(job, "head_oid")?
+    {
+        enqueue_dependency_analysis_target(
+            conn,
+            &incarnation,
+            database_u64(&repository, "content_version", "repository content version")?,
+            &head.head_oid,
+            &analyzer_version,
+            now_unix,
+        )
+        .await?;
+        return Ok(None);
+    }
+    let rows = super::entities::live_file::Entity::find()
+        .filter(super::entities::live_file::Column::RepoId.eq(repo_id.clone()))
+        .order_by_asc(super::entities::live_file::Column::Path)
+        .all(conn)
+        .await?;
+    let files = rows
+        .into_iter()
+        .map(|row| {
+            Ok(DependencySnapshotFile {
+                path: ScopePath::parse(row.path).map_err(PostgresError::internal)?,
+                blob: decode_json(row.content)?,
+            })
+        })
+        .collect::<Result<Vec<_>, PostgresError>>()?;
+    let reusable_analysis = if load_reusable {
+        load_reusable_analysis(
+            conn,
+            &repo_id,
+            incarnation.incarnation_id(),
+            &head.head_oid,
+            &analyzer_version,
+        )
+        .await?
+    } else {
+        None
+    };
+    Ok(Some(DependencyAnalysisClaim {
+        incarnation,
+        content_version,
+        change_version: database_u64(&repository, "change_version", "repository change version")?,
+        main_packs: load_main_pool_packs(conn, &repo_id).await?,
+        git_head: head,
+        analyzer_version,
+        lease_generation,
+        files,
+        reusable_analysis,
+        queued_trace: QueuedTrace::from_column(database_value(job, "traceparent")?),
+    }))
+}
+
 pub(super) async fn enqueue_dependency_analysis_for_repository<C: ConnectionTrait>(
     conn: &C,
     repository: &Repository,
@@ -139,85 +224,9 @@ impl JobStore {
             tx.commit().await?;
             return Ok(None);
         };
-        let repo_id = database_value::<String>(&job, "repo_id")?;
-        let repository = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "SELECT incarnation_id, change_version, content_version FROM scope_repositories WHERE id = $1",
-                [repo_id.clone().into()],
-            ))
-            .await?
-            .ok_or_else(|| PostgresError::internal_message("dependency job has no repository"))?;
-        let head = super::entities::git_head::Entity::find_by_id(repo_id.clone())
-            .one(&tx)
-            .await?
-            .ok_or_else(|| PostgresError::internal_message("dependency job has no Git head"))?
-            .try_into_domain()?;
-        let incarnation = RepositoryIncarnation::new(
-            repo_id.clone(),
-            database_value::<String>(&repository, "incarnation_id")?,
-        )
-        .map_err(PostgresError::internal)?;
-        let content_version =
-            database_u64(&job, "repo_version", "dependency target repository version")?;
-        let analyzer_version = database_value::<String>(&job, "analyzer_version")?;
-        if incarnation.incarnation_id() != database_value::<String>(&job, "incarnation_id")?
-            || content_version
-                != database_u64(&repository, "content_version", "repository content version")?
-            || head.head_oid != database_value::<String>(&job, "head_oid")?
-        {
-            enqueue_dependency_analysis_target(
-                &tx,
-                &incarnation,
-                database_u64(&repository, "content_version", "repository content version")?,
-                &head.head_oid,
-                &analyzer_version,
-                now_unix,
-            )
-            .await?;
-            tx.commit().await?;
-            return Ok(None);
-        }
-        let rows = super::entities::live_file::Entity::find()
-            .filter(super::entities::live_file::Column::RepoId.eq(repo_id.clone()))
-            .order_by_asc(super::entities::live_file::Column::Path)
-            .all(&tx)
-            .await?;
-        let files = rows
-            .into_iter()
-            .map(|row| {
-                Ok(DependencySnapshotFile {
-                    path: ScopePath::parse(row.path).map_err(PostgresError::internal)?,
-                    blob: decode_json(row.content)?,
-                })
-            })
-            .collect::<Result<Vec<_>, PostgresError>>()?;
-        let reusable_analysis = load_reusable_analysis(
-            &tx,
-            &repo_id,
-            incarnation.incarnation_id(),
-            &head.head_oid,
-            &analyzer_version,
-        )
-        .await?;
-        let claim = DependencyAnalysisClaim {
-            incarnation,
-            content_version,
-            change_version: database_u64(
-                &repository,
-                "change_version",
-                "repository change version",
-            )?,
-            main_packs: load_main_pool_packs(&tx, &repo_id).await?,
-            git_head: head,
-            analyzer_version,
-            lease_generation,
-            files,
-            reusable_analysis,
-            queued_trace: QueuedTrace::from_column(database_value(&job, "traceparent")?),
-        };
+        let claim = load_claim_from_job(&tx, &job, lease_generation, now_unix, true).await?;
         tx.commit().await?;
-        Ok(Some(claim))
+        Ok(claim)
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "renew_dependency_analysis_claim"))]

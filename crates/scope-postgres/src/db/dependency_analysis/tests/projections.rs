@@ -599,3 +599,95 @@ async fn only_ready_unsupported_or_terminal_projections_of_the_current_revision_
         BTreeMap::from([(public(), manifest("3"))])
     );
 }
+
+#[tokio::test]
+async fn terminal_full_analysis_failure_retries_unsettled_view_projections_without_reclaiming_full_analysis()
+ {
+    let store = seeded_store().await;
+    let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    let retry = super::backfill::VIEW_PROJECTION_RETRY_SECONDS;
+    assert!(
+        store
+            .jobs()
+            .fail_dependency_analysis_claim(
+                &claim,
+                "snapshot too large",
+                DependencyFailureKind::Terminal,
+                NOW,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        claim_job(&store, "worker-a", NOW + retry, 30)
+            .await
+            .is_none()
+    );
+    assert!(
+        store
+            .jobs()
+            .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, NOW + retry - 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let retried = store
+        .jobs()
+        .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, NOW + retry)
+        .await
+        .unwrap()
+        .expect("missing view projection should be claimed after cooldown");
+    assert_eq!(retried.incarnation.repository_id(), REPO_ID);
+    assert!(
+        store
+            .jobs()
+            .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, NOW + retry)
+            .await
+            .unwrap()
+            .is_none(),
+        "cooldown should prevent immediate duplicate projection retries"
+    );
+
+    let mut failed = input(DependencyCheckStatus::Failed, None, manifest("1"));
+    failed.error = Some("transient".into());
+    save_at(&store, failed, NOW + retry).await;
+    assert!(
+        store
+            .jobs()
+            .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, NOW + retry * 2 - 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .jobs()
+            .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, NOW + retry * 2)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    save_at(
+        &store,
+        input(
+            DependencyCheckStatus::Ready,
+            Some(public_graph()),
+            manifest("1"),
+        ),
+        NOW + retry * 2,
+    )
+    .await;
+    assert!(
+        store
+            .jobs()
+            .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, NOW + retry * 3)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        claim_job(&store, "worker-a", NOW + retry * 3, 30)
+            .await
+            .is_none()
+    );
+}

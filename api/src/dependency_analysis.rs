@@ -117,7 +117,7 @@ async fn process_next(
             .await?;
         backfill.record(started, enqueued, BACKFILL_BATCH_SIZE);
     }
-    let Some(claim) = metadata
+    if let Some(claim) = metadata
         .jobs()
         .claim_dependency_analysis(
             state.repo_events.origin_id(),
@@ -126,18 +126,35 @@ async fn process_next(
             LEASE_SECONDS,
         )
         .await?
+    {
+        let span = tracing::info_span!(
+            parent: None,
+            "job.dependency_analysis",
+            otel.kind = "consumer",
+            scope.job.kind = "dependency_analysis",
+            scope.job.id = %claim.lease_generation,
+        );
+        claim.queued_trace.link(&span);
+        return analyze_claimed(state, claim, stop.clone())
+            .instrument(span)
+            .await;
+    }
+    let Some(claim) = metadata
+        .jobs()
+        .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, now)
+        .await?
     else {
         return Ok(PollOutcome::Idle);
     };
     let span = tracing::info_span!(
         parent: None,
-        "job.dependency_analysis",
+        "job.dependency_view_projections",
         otel.kind = "consumer",
-        scope.job.kind = "dependency_analysis",
-        scope.job.id = %claim.lease_generation,
+        scope.job.kind = "dependency_view_projections",
     );
     claim.queued_trace.link(&span);
-    analyze_claimed(state, claim, stop.clone())
+    let mut stop = stop.clone();
+    project_views(state, &claim, &mut stop)
         .instrument(span)
         .await
 }
