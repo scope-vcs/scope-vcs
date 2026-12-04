@@ -154,8 +154,20 @@ impl RequestTransaction {
         now_unix: u64,
     ) -> Result<(), PostgresError> {
         persist_lifecycle_mutation(&self.tx, &mutation.request, &mutation.events).await?;
+        self.reactivate_attention(&mutation.request).await?;
         self.queue_carrier_for_delivered_head(&mutation.request.id, now_unix)
             .await
+    }
+
+    async fn reactivate_attention(&self, request: &Request) -> Result<(), PostgresError> {
+        super::request_attention::reactivate_attention_for_activity(
+            &self.tx,
+            &request.id,
+            &self.actor_user_id,
+            request.activity_version,
+            request.updated_at_unix,
+        )
+        .await
     }
 
     async fn queue_carrier_for_delivered_head(
@@ -210,7 +222,8 @@ impl RequestTransaction {
         mutation: &RequestTimelineMutation,
     ) -> Result<(), PostgresError> {
         save_request_row(&self.tx, &mutation.request).await?;
-        insert_request_event_row(&self.tx, &mutation.event).await
+        insert_request_event_row(&self.tx, &mutation.event).await?;
+        self.reactivate_attention(&mutation.request).await
     }
 
     pub async fn named_requests(

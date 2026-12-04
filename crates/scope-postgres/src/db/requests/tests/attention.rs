@@ -7,6 +7,61 @@ use scope_domain::requests::{
 };
 
 #[tokio::test]
+async fn a_member_cannot_set_attention_on_a_request_outside_their_view() {
+    let store = postgres_store();
+    let request = open_public_request(&store).await;
+    let mut repo = store
+        .repositories()
+        .repository_for_tests("owner/repo")
+        .await
+        .unwrap()
+        .unwrap();
+    repo.collaboration
+        .members
+        .push(scope_domain::repository::collaboration::RepositoryMember {
+            repo_id: repo.record.id.clone(),
+            user_id: "user_guest".into(),
+            permissions:
+                scope_domain::repository::collaboration::RepositoryMemberPermissions::read_only(
+                    ViewId::parse("public").unwrap(),
+                ),
+            created_at_unix: 1,
+            updated_at_unix: 1,
+        });
+    repo.bump_content_version();
+    store
+        .repositories()
+        .replace_repository_for_tests(repo)
+        .await
+        .unwrap();
+    store
+        .admin()
+        .execute_for_tests(
+            "UPDATE scope_requests SET audience = 'private', is_open_audience = FALSE
+              WHERE id = 'req_1'",
+        )
+        .await
+        .unwrap();
+
+    let refused = store
+        .requests()
+        .apply_request_attention(ApplyRequestAttentionCommand {
+            actor_user_id: "user_guest".into(),
+            ..command(&request, RequestAttentionAction::Settle, 5)
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind, crate::error::PostgresErrorKind::NotFound);
+    assert!(
+        entities::request_attention_state::Entity::find()
+            .all(store.db.as_ref())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn other_peoples_discussions_and_replies_reactivate_settled_attention() {
     let store = postgres_store();
     let request = open_public_request(&store).await;
