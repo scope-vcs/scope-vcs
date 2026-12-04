@@ -49,6 +49,7 @@ struct FullMain {
 }
 
 struct ViewRevision {
+    main_ancestor_oid: String,
     base_oid: String,
     head_oid: String,
 }
@@ -83,6 +84,7 @@ pub(crate) async fn request_dependency_diff(
     else {
         return Ok(RequestDependencyDiff::Pending);
     };
+    let main_ancestor_oid = revision.main_ancestor_oid.clone();
     let revision_base_oid = revision.base.review_base_oid().to_owned();
     let head_oid = revision.new_head_oid.clone();
     if head_oid == EMPTY_GIT_OID || head_oid.is_empty() {
@@ -96,15 +98,17 @@ pub(crate) async fn request_dependency_diff(
         };
         Some(full_main)
     };
+    let stacked_view = full_main.is_some() && revision_base_oid != main_ancestor_oid;
     let commits = DiffCommits {
-        base_oid: full_main
-            .as_ref()
-            .map_or_else(|| revision_base_oid.clone(), |main| main.head_oid.clone()),
+        base_oid: match (&full_main, stacked_view) {
+            (Some(main), false) => main.head_oid.clone(),
+            _ => revision_base_oid.clone(),
+        },
         head_oid: head_oid.clone(),
     };
     let cached_base = cached_dependency_graph(
         state,
-        main_graph.filter(|key| key.head_oid == commits.base_oid),
+        main_graph.filter(|key| !stacked_view && key.head_oid == commits.base_oid),
     )
     .await?;
     let scratch = snapshot::scratch_root(state);
@@ -113,6 +117,7 @@ pub(crate) async fn request_dependency_diff(
     let snapshots =
         with_request_revision_store_repo(state, incarnation, request, &revision, move |repo, _| {
             let view = ViewRevision {
+                main_ancestor_oid,
                 base_oid: revision_base_oid,
                 head_oid,
             };
@@ -190,12 +195,23 @@ fn materialize_view_revision(
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<RevisionSnapshots> {
     let objects = combined_object_repo(scratch, &[main.repo.as_ref(), view_repo], cancellation)?;
-    let base = materialize_tree(scratch, &objects.path, &main.head_oid, cancellation)?;
+    let base_tree = if view.base_oid == view.main_ancestor_oid {
+        main.head_oid.clone()
+    } else {
+        merge_view_request_tree(
+            &objects.path,
+            &view.main_ancestor_oid,
+            &main.head_oid,
+            &view.base_oid,
+            cancellation,
+        )?
+    };
+    let base = materialize_tree(scratch, &objects.path, &base_tree, cancellation)?;
     let head = (view.head_oid != view.base_oid)
         .then(|| {
             let merged = merge_view_request_tree(
                 &objects.path,
-                &view.base_oid,
+                &view.main_ancestor_oid,
                 &main.head_oid,
                 &view.head_oid,
                 cancellation,

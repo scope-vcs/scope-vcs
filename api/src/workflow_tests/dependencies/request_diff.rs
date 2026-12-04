@@ -292,3 +292,121 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
     assert_eq!(diff["new_crossings"][0]["severity"], "Anyone");
     assert_eq!(finding_pairs(&diff["resolved_crossings"]), []);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stacked_public_view_request_diff_preserves_parent_request_files() {
+    let (state, _source) = request_fixture("dependency-request-diff-stacked-public-view").await;
+    let parent_id = start_public_view_request(&state).await;
+    let (origin, _server) = spawn_test_server(&state).await;
+    let public = TempGitRepo(unique_test_path("dependency-request-diff-stacked-clone"));
+    run_git(
+        None,
+        &[
+            "clone",
+            &format!("{origin}/git/public/{TEST_REPO_ID}"),
+            public.to_str().unwrap(),
+        ],
+        "clone the public view",
+    )
+    .unwrap();
+    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
+    configure_bearer_header(&public, &remote, &bearer_header());
+    commit_file(&public, "src/helper.ts", "export const helper = 1;\n");
+    commit_file(&public, "src/editable.ts", "export const editable = 2;\n");
+    run_git(
+        Some(&public),
+        &["push", &remote, &format!("HEAD:refs/heads/{REQUEST_NAME}")],
+        "push parent public view request",
+    )
+    .unwrap();
+    let parent_head = git_head_oid(&public);
+    expect_json(
+        api_request(
+            router(state.clone()),
+            "POST",
+            &format!("/v1/repos/{TEST_REPO_ID}/requests/{parent_id}/submit"),
+            Some(&bearer_header()),
+            Some(&serde_json::json!({ "title": "parent", "description_markdown": "" }).to_string()),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let parent_revision = state
+        .metadata
+        .requests()
+        .latest_request_revision(&parent_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let child = expect_json(
+        api_request(
+            router(state.clone()),
+            "POST",
+            &format!("/v1/repos/{TEST_REPO_ID}/requests"),
+            Some(&bearer_header()),
+            Some(
+                &serde_json::json!({
+                    "name": "dependency-diff-child",
+                    "view": "public",
+                    "base": {
+                        "kind": "request",
+                        "request_id": parent_id,
+                        "revision_id": parent_revision.id,
+                        "head_oid": parent_head,
+                    }
+                })
+                .to_string(),
+            ),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let child_id = child["request"]["id"].as_str().unwrap().to_string();
+    commit_file(
+        &public,
+        "src/a.ts",
+        "import { helper } from './helper';\nexport const shown = helper;\n",
+    );
+    commit_file(
+        &public,
+        "src/editable.ts",
+        "import { secret } from '../internal/c';\nexport const editable = secret;\n",
+    );
+    run_git(
+        Some(&public),
+        &["push", &remote, "HEAD:refs/heads/dependency-diff-child"],
+        "push child public view request",
+    )
+    .unwrap();
+    let child_head = git_head_oid(&public);
+
+    let ready = expect_json(
+        read_request_diff(&state, &child_id, Some(&bearer_header())).await,
+        StatusCode::OK,
+    )
+    .await;
+
+    assert_eq!(ready["status"], "Ready", "{ready}");
+    let diff = &ready["diff"];
+    assert_eq!(diff["base_commit_oid"], parent_head);
+    assert_eq!(diff["head_commit_oid"], child_head);
+    assert_eq!(
+        edge_pairs(&diff["added_edges"]),
+        [
+            ("src/a.ts".into(), "src/helper.ts".into()),
+            ("src/editable.ts".into(), "internal/c.ts".into()),
+        ]
+    );
+    assert_eq!(
+        edge_pairs(&diff["removed_edges"]),
+        [("src/a.ts".into(), "src/b.ts".into())]
+    );
+    assert_eq!(
+        finding_pairs(&diff["new_crossings"]),
+        [("src/editable.ts".into(), "internal/c.ts".into())]
+    );
+    assert_eq!(diff["new_crossings"][0]["severity"], "Anyone");
+}
