@@ -53,6 +53,8 @@ test('installers pin each binary to the release checksum and download through th
   const ps1 = await powershell.text()
   assert.match(ps1, /\$artifact = "scope-x86_64-pc-windows-msvc\.tar\.gz"\n {4}\$expected = "c{64}"/)
   assert.match(ps1, /Invoke-WebRequest -Uri "\$downloadUrl\/\$\{artifact\}\?installer=ps1"/)
+  assert.match(ps1, /^\$tar = Join-Path \$env:SystemRoot "System32\\tar\.exe"$/m)
+  assert.match(ps1, /^ {2}& \$tar -xzf \$tmpPath -C \$stagePath$/m)
   assert.doesNotMatch(ps1, /\.sha256|apple-darwin/)
 })
 

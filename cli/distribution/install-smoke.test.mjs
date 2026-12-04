@@ -85,6 +85,11 @@ test('native installer installs the CLI and preserves it on failed updates', { t
       $ErrorActionPreference = 'Stop'
       $previousUserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
       try {
+        $gitTools = Join-Path $env:ProgramFiles 'Git\\usr\\bin'
+        $env:Path = "$gitTools;$env:Path"
+        if ((Get-Command tar.exe).Source -ne (Join-Path $gitTools 'tar.exe')) {
+          throw 'Git for Windows tar must come first on PATH'
+        }
         if ($env:SCOPE_TEST_PROCESS_ONLY -eq 'true') {
           $env:Path = "$env:SCOPE_INSTALL_DIR;$env:Path"
         }

@@ -298,6 +298,11 @@ function Test-PathListContains([string] $pathList, [string] $directory) {
   return $false
 }
 
+$tar = Join-Path $env:SystemRoot "System32\\tar.exe"
+if (-not (Test-Path -LiteralPath $tar)) {
+  throw "scope installer needs $tar, which Windows 10 version 1803 and later include."
+}
+
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 $tmpFile = New-TemporaryFile
 $tmpPath = $tmpFile.FullName
@@ -317,7 +322,7 @@ try {
   }
 
   New-Item -ItemType Directory -Path $stagePath | Out-Null
-  & tar.exe -xzf $tmpPath -C $stagePath
+  & $tar -xzf $tmpPath -C $stagePath
   if ($LASTEXITCODE -ne 0) { throw "scope bundle extraction failed for $artifact." }
   $stagedBinary = Join-Path $stagePath "scope.exe"
   if (-not (Test-Path -LiteralPath $stagedBinary)) { throw "scope bundle is missing $stagedBinary." }
