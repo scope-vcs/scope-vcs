@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 
 const GO_MOD: &str = "module example.com/app\n\ngo 1.20\n\nrequire (\n\texample.com/dep v1.0.0\n\texample.com/b v1.0.0\n)\n";
 const MANIFEST: &str = "# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n# example.com/b v1.0.0\n## explicit\nexample.com/b\n";
-const WORKSPACE_MANIFEST: &str =
-    "\u{feff}## workspace\n# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n";
+const WORKSPACE_MANIFEST: &str = "\u{feff}## workspace\n# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n# example.com/b v1.0.0\n## explicit\nexample.com/b\n";
+const WORKSPACE_REPLACED_MANIFEST: &str = "\u{feff}## workspace\n# example.com/dep v1.0.0 => ./app/fork\n## explicit\nexample.com/dep\n# example.com/dep => ./app/fork\n";
 
 #[test]
 fn go_imports_of_vendored_modules_resolve_to_the_vendor_tree() {
@@ -181,7 +181,7 @@ fn go_workspace_vendor_trees_take_precedence_over_local_replacements() {
     let entry = "app/main.go";
     let (files, tracked) = snapshot(&[
         ("go.work", "go 1.22\n\nuse (\n\t./app\n\t./lib\n)\n"),
-        ("vendor/modules.txt", WORKSPACE_MANIFEST),
+        ("vendor/modules.txt", WORKSPACE_REPLACED_MANIFEST),
         ("vendor/example.com/dep/dep.go", "package dep\n"),
         ("app/go.mod", REPLACED_GO_MOD),
         ("app/fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
@@ -384,7 +384,7 @@ fn go_vendor_mode_rejects_replaced_packages_absent_from_the_vendor_tree() {
     ];
     let workspace = [
         ("go.work", "go 1.22\n\nuse (\n\t./app\n\t./lib\n)\n"),
-        ("vendor/modules.txt", WORKSPACE_MANIFEST),
+        ("vendor/modules.txt", WORKSPACE_REPLACED_MANIFEST),
         ("app/go.mod", REPLACED_GO_MOD),
         ("app/fork/go.mod", "module example.com/dep\n\ngo 1.20\n"),
         ("app/fork/dep.go", "package dep\n"),
@@ -411,6 +411,42 @@ fn go_vendor_mode_rejects_replaced_packages_absent_from_the_vendor_tree() {
         assert_eq!(
             result.gaps,
             BTreeSet::from([gap(entry, "unresolved Go package import: example.com/dep")])
+        );
+    }
+}
+
+#[test]
+fn go_vendor_manifests_inconsistent_with_go_mod_are_gaps() {
+    let entry = "main.go";
+    let inconsistent = "Go package import example.com/dep cannot build because vendor/modules.txt in . is inconsistent with the module requirements or replacements";
+    for (go_mod, manifest) in [
+        (
+            "module example.com/app\n\ngo 1.23\n\nrequire example.com/dep v1.1.0\n",
+            "# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n",
+        ),
+        (
+            "module example.com/app\n\ngo 1.23\n\nrequire example.com/dep v1.0.0\n",
+            "# example.com/dep v1.0.0\nexample.com/dep\n",
+        ),
+        (
+            "module example.com/app\n\ngo 1.23\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep => ./other\n",
+            "# example.com/dep v1.0.0 => ./fork\n## explicit\nexample.com/dep\n# example.com/dep => ./fork\n",
+        ),
+    ] {
+        let (files, tracked) = snapshot(&[
+            ("go.mod", go_mod),
+            ("vendor/modules.txt", manifest),
+            ("vendor/example.com/dep/dep.go", "package dep\n"),
+            (entry, "package main\n\nimport \"example.com/dep\"\n"),
+        ]);
+
+        let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+        assert!(entry_imports(&result, entry).is_empty(), "{go_mod}");
+        assert_eq!(
+            result.gaps,
+            BTreeSet::from([gap(entry, inconsistent)]),
+            "{go_mod}"
         );
     }
 }

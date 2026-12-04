@@ -1,11 +1,15 @@
+pub(crate) use crate::go_vendor::GoVendorManifest;
 use crate::{
     go::{module_directory_label, module_relative},
     go_context::{GoBuilds, GoContext, GoRequirements, GoRules},
     go_manifest::{GoModule, GoWorkspace, imports_only_listed_vendor_packages},
     go_replace::{GoReplaceTarget, GoReplacementUse, module_prefixes},
     go_standard::is_standard_package,
+    go_vendor::{
+        GoVendorListing, GoVendorMode, vendor_listing_matches_module,
+        vendor_listing_matches_workspace,
+    },
     paths::{is_within, join, parent_directory},
-    text::without_bom,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -28,42 +32,8 @@ pub(crate) enum GoTarget {
     },
     UnreadableVendorManifest(String),
     InconsistentVendorTree(String),
+    InconsistentVendorManifest(String),
     UnlistedVendorPackage(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GoVendorMode {
-    Module,
-    Workspace,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum GoVendorManifest {
-    Listed {
-        mode: GoVendorMode,
-        packages: BTreeSet<String>,
-    },
-    Unmaterialized,
-    Unlisted,
-}
-
-impl GoVendorManifest {
-    pub(crate) fn parse(content: Option<&str>) -> Self {
-        let Some(content) = content else {
-            return Self::Unmaterialized;
-        };
-        let lines = without_bom(content).lines().map(str::trim);
-        let mode = if lines.clone().any(|line| line == "## workspace") {
-            GoVendorMode::Workspace
-        } else {
-            GoVendorMode::Module
-        };
-        let packages = lines
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .map(ToOwned::to_owned)
-            .collect();
-        Self::Listed { mode, packages }
-    }
 }
 
 pub(crate) struct GoIndex {
@@ -200,6 +170,7 @@ impl<'i> GoResolver<'i> {
             | GoTarget::ConflictingReplacements { .. }
             | GoTarget::UnreadableVendorManifest(_)
             | GoTarget::InconsistentVendorTree(_)
+            | GoTarget::InconsistentVendorManifest(_)
             | GoTarget::UnlistedVendorPackage(_)) => target,
         }
     }
@@ -231,6 +202,7 @@ impl<'i> GoResolver<'i> {
                         self.vendored(
                             (&main.directory, GoVendorMode::Module, main.go_version),
                             main.requirements.is_empty() && main.replacements.is_empty(),
+                            |listing| vendor_listing_matches_module(listing, main),
                             module,
                             import,
                             |directory| directory == main.directory,
@@ -248,6 +220,9 @@ impl<'i> GoResolver<'i> {
                         workspace.go_version,
                     ),
                     false,
+                    |listing| {
+                        vendor_listing_matches_workspace(listing, workspace, &self.index.modules)
+                    },
                     module,
                     import,
                     |directory| workspace.modules.contains(directory),
@@ -261,6 +236,7 @@ impl<'i> GoResolver<'i> {
         &self,
         (root, mode, go_version): (&str, GoVendorMode, Option<(u32, u32)>),
         unlisted_consistent: bool,
+        listing_consistent: impl FnOnce(&GoVendorListing) -> bool,
         importer: &GoModule,
         import: &str,
         main_module: impl Fn(&str) -> bool,
@@ -270,17 +246,19 @@ impl<'i> GoResolver<'i> {
             GoVendorManifest::Unmaterialized => {
                 return Some(GoTarget::UnreadableVendorManifest(label()));
             }
-            GoVendorManifest::Listed {
-                mode: listed,
-                packages,
-            } if *listed == mode => Some(packages),
+            GoVendorManifest::Listed(listing) if listing.mode == mode => {
+                if !listing_consistent(listing) {
+                    return Some(GoTarget::InconsistentVendorManifest(label()));
+                }
+                Some(&listing.packages)
+            }
             GoVendorManifest::Unlisted if mode == GoVendorMode::Module => {
                 if !unlisted_consistent {
                     return Some(GoTarget::InconsistentVendorTree(label()));
                 }
                 None
             }
-            GoVendorManifest::Listed { .. } | GoVendorManifest::Unlisted => return None,
+            GoVendorManifest::Listed(_) | GoVendorManifest::Unlisted => return None,
         };
         if let Some(target) = self.longest_module(Some(importer), import, main_module) {
             return Some(target);

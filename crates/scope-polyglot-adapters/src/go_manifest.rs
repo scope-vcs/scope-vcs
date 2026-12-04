@@ -192,7 +192,7 @@ fn parse_require(fields: Vec<String>) -> Option<(String, String)> {
     Some((fields.next()?, fields.next()?))
 }
 
-fn parse_replace(directory: &str, fields: &[String]) -> Option<GoReplacement> {
+pub(crate) fn parse_replace(directory: &str, fields: &[String]) -> Option<GoReplacement> {
     let arrow = fields.iter().position(|field| field == "=>")?;
     let (old, new) = (&fields[..arrow], &fields[arrow + 1..]);
     let module = old.first()?;

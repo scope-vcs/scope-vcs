@@ -8,6 +8,7 @@ mod go_resolve;
 mod go_semver;
 mod go_source;
 mod go_standard;
+mod go_vendor;
 mod path_refs;
 mod paths;
 mod python;

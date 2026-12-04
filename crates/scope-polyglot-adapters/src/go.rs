@@ -113,7 +113,8 @@ pub fn analyze_go(
             .chain(tracked_paths.iter().filter_map(|path| {
                 let root = vendor_root(path)?;
                 let content = contents.get(path.as_str()).copied().flatten();
-                Some((root, GoVendorManifest::parse(content)))
+                let manifest = GoVendorManifest::parse(&root, content);
+                Some((root, manifest))
             }))
             .collect(),
     };
@@ -260,6 +261,15 @@ pub fn analyze_go(
                         &file.path,
                         format!(
                             "Go package import {import} cannot build because the vendor directory in {root} has no vendor/modules.txt for the requirements or replacements in go.mod"
+                        ),
+                    );
+                    continue;
+                }
+                GoTarget::InconsistentVendorManifest(root) => {
+                    result.gap(
+                        &file.path,
+                        format!(
+                            "Go package import {import} cannot build because vendor/modules.txt in {root} is inconsistent with the module requirements or replacements"
                         ),
                     );
                     continue;
