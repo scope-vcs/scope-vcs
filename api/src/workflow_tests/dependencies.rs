@@ -120,12 +120,18 @@ async fn dependency_report_is_persisted_and_maintainer_only() {
         owner_result["report"]["commit_oid"],
         claim.git_head.head_oid
     );
-    assert_eq!(owner_result["report"]["public_file_count"], 1);
+    assert_eq!(owner_result["report"]["affected_source_count"], 1);
+    assert_eq!(owner_result["report"]["anyone_crossing_count"], 1);
     assert_eq!(
         owner_result["report"]["findings"],
-        serde_json::json!([
-            { "source_path": "src/b.ts", "target_path": "internal/c.ts" }
-        ])
+        serde_json::json!([{
+            "source_path": "src/b.ts",
+            "target_path": "internal/c.ts",
+            "source_label": "public",
+            "target_label": "private",
+            "exposed_views": ["public"],
+            "severity": "Anyone",
+        }])
     );
     assert_eq!(
         read_check(&state, None).await.status(),

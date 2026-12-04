@@ -12,28 +12,46 @@ const details: DependencyCheckDetails = {
     analyzed_file_count: 2,
     analyzer_version: '1',
     commit_oid: 'a71c9f2',
-    findings: [{
-      source_path: 'src/app.ts',
-      target_path: 'internal/auth.ts',
-    }],
+    findings: [
+      {
+        exposed_views: ['public', 'contractors'],
+        severity: 'Anyone',
+        source_label: 'public',
+        source_path: 'src/app.ts',
+        target_label: 'partners',
+        target_path: 'partners/auth.ts',
+      },
+      {
+        exposed_views: ['partners'],
+        severity: 'Assigned',
+        source_label: 'partners',
+        source_path: 'partners/auth.ts',
+        target_label: 'contractors',
+        target_path: 'contractors/rates.ts',
+      },
+    ],
     gaps: [{ path: '.', reason: 'analyzer output exceeded its limit' }],
-    public_file_count: 1,
+    affected_source_count: 2,
+    anyone_crossing_count: 1,
     unsupported_files: [],
   },
 }
 
-test('makes findings navigable and leaves the repository gap non-navigable', () => {
+test('names each crossing by its views, marks anyone crossings, and leaves the repository gap non-navigable', () => {
   const html = renderToStaticMarkup(createElement(DependencyCheckDetailsBody, {
     details,
     onSelectFilePath: () => undefined,
     views: repoViews([
       { id: 'public', name: 'Public', includes: [], readers: 'anyone' },
-      { id: 'private', name: 'Private', includes: 'all', readers: 'assigned' },
+      { id: 'maintainers', name: 'Maintainers', includes: 'all', readers: 'assigned' },
+      { id: 'partners', name: 'Partners', includes: ['public'], readers: 'assigned' },
+      { id: 'contractors', name: 'Contractors', includes: ['public'], readers: 'assigned' },
     ]),
   }))
 
-  assert.match(html, /<button[^>]*type="button"[^>]*>.*Public file.*src\/app\.ts.*<\/button>/)
-  assert.match(html, /<button[^>]*type="button"[^>]*>.*Private file.*internal\/auth\.ts.*<\/button>/)
+  assert.match(html, /<button[^>]*>.*Public file.*src\/app\.ts.*<\/button>/)
+  assert.match(html, /<button[^>]*>.*Partners file.*text-danger-strong">partners\/auth\.ts.*<\/button>.*Hidden from Public, Contractors/)
+  assert.match(html, /<button[^>]*>.*Contractors file.*text-warning-strong">contractors\/rates\.ts.*<\/button>.*Hidden from Partners/)
   assert.match(html, /Repository.*analyzer output exceeded its limit/)
-  assert.equal((html.match(/<button /g) ?? []).length, 2)
+  assert.equal((html.match(/<button /g) ?? []).length, 4)
 })

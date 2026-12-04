@@ -4,7 +4,8 @@ use crate::job_trace::test_support::queued_by;
 use scope_domain::{
     account::UserAccount,
     dependency_analysis::{
-        DependencyCheckStatus, DependencyEdge, DependencyEdgeKind, DependencyFinding,
+        DependencyCheckStatus, DependencyCrossingSeverity, DependencyEdge, DependencyEdgeKind,
+        DependencyFinding,
     },
     repo_config::RepoConfigFileRule,
     repository::{RepoLifecycleState, Repository, git::GitHead},
@@ -118,6 +119,10 @@ async fn retained_edges_are_reevaluated_and_stale_policy_completion_is_rejected(
         vec![DependencyFinding {
             source_path: "public.ts".into(),
             target_path: "private.ts".into(),
+            source_label: ViewId::parse("public").unwrap(),
+            target_label: ViewId::parse("private").unwrap(),
+            exposed_views: vec![ViewId::parse("public").unwrap()],
+            severity: DependencyCrossingSeverity::Anyone,
         }]
     );
 
@@ -209,7 +214,12 @@ async fn failed_refresh_retains_the_previous_report() {
     assert!(
         store
             .jobs()
-            .fail_dependency_analysis_claim(&refresh, "reader failed", NOW + 3)
+            .fail_dependency_analysis_claim(
+                &refresh,
+                "reader failed",
+                DependencyFailureKind::Retryable,
+                NOW + 3
+            )
             .await
             .unwrap()
     );
@@ -237,12 +247,74 @@ async fn expired_completion_is_rejected_and_failure_uses_backoff() {
     assert!(
         store
             .jobs()
-            .fail_dependency_analysis_claim(&reclaimed, "reader failed", NOW + 6)
+            .fail_dependency_analysis_claim(
+                &reclaimed,
+                "reader failed",
+                DependencyFailureKind::Retryable,
+                NOW + 6
+            )
             .await
             .unwrap()
     );
     assert!(claim_job(&store, "worker-c", NOW + 10, 30).await.is_none());
     assert!(claim_job(&store, "worker-c", NOW + 11, 30).await.is_some());
+}
+
+#[tokio::test]
+async fn terminal_failure_is_not_retried_until_the_target_changes() {
+    let store = seeded_store().await;
+    let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    assert!(
+        store
+            .jobs()
+            .fail_dependency_analysis_claim(
+                &claim,
+                "too large",
+                DependencyFailureKind::Terminal,
+                NOW + 1
+            )
+            .await
+            .unwrap()
+    );
+    let failed = read_report(&store).await;
+    assert_eq!(failed.status, DependencyCheckStatus::Failed);
+    assert_eq!(failed.error.as_deref(), Some("too large"));
+
+    let after_longest_backoff = NOW + 2 + MAX_DEPENDENCY_RETRY_SECONDS as u64;
+    assert_eq!(
+        store
+            .jobs()
+            .enqueue_dependency_analysis_backfill(
+                DEPENDENCY_ANALYZER_VERSION,
+                after_longest_backoff,
+                10
+            )
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        claim_job(&store, "worker-b", after_longest_backoff, 30)
+            .await
+            .is_none()
+    );
+
+    store
+        .repositories()
+        .mutate_repository_for_tests(REPO_ID, |repository| {
+            repository.bump_content_version();
+            repository.git_head = Some(GitHead::new("c".repeat(40), 2, 2));
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        read_report(&store).await.status,
+        DependencyCheckStatus::Pending
+    );
+    let retried = claim_job(&store, "worker-b", after_longest_backoff, 30)
+        .await
+        .unwrap();
+    assert_eq!(retried.git_head.head_oid, "c".repeat(40));
 }
 
 #[tokio::test]
@@ -330,7 +402,12 @@ async fn failed_first_page_job_does_not_starve_later_backfill_candidates() {
     assert!(
         store
             .jobs()
-            .fail_dependency_analysis_claim(&first, "reader failed", NOW + 1)
+            .fail_dependency_analysis_claim(
+                &first,
+                "reader failed",
+                DependencyFailureKind::Retryable,
+                NOW + 1
+            )
             .await
             .unwrap()
     );
@@ -378,4 +455,50 @@ async fn a_claim_carries_the_trace_that_queued_it() {
         claim.queued_trace,
         QueuedTrace::from_column(Some("trace-dependency-push".into()))
     );
+}
+
+#[tokio::test]
+async fn dependency_check_ignores_reports_from_older_analyzer_versions() {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+
+    let store = seeded_store().await;
+    store
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO scope_dependency_reports (
+                repo_id,
+                incarnation_id,
+                repo_version,
+                head_oid,
+                analyzer_version,
+                report,
+                completed_at_unix
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            [
+                REPO_ID.into(),
+                "repoi_dependency_test".into(),
+                1_i64.into(),
+                "a".repeat(40).into(),
+                "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-5".into(),
+                serde_json::json!({
+                    "commit_oid": "a".repeat(40),
+                    "analyzer_version": "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-5",
+                    "public_file_count": 1,
+                    "analyzed_file_count": 1,
+                    "unsupported_files": [],
+                    "findings": [],
+                    "gaps": []
+                })
+                .into(),
+                (NOW as i64).into(),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let check = read_report(&store).await;
+    assert_eq!(check.status, DependencyCheckStatus::Pending);
+    assert!(check.report.is_none());
+    assert!(check.error.is_none());
 }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::{TempDir, commit_all};
+use scope_dependency_analyzer::{SnapshotManifest, SnapshotManifestEntry};
 use scope_domain::dependency_analysis::{
     DEPENDENCY_ANALYZER_VERSION, DependencyEdge, DependencyEdgeKind, DependencyGap,
 };
@@ -61,6 +62,7 @@ fn snapshot_reads_committed_bytes_and_resolver_config_without_worktree_edits() {
     let token = CancellationToken::new();
     let directory = snapshot::materialize(repo.path(), &commit, &token).unwrap();
     let path = directory.path().to_path_buf();
+    let manifest_path = directory.manifest_path().to_path_buf();
     assert_eq!(
         fs::read_to_string(path.join("src/index.ts")).unwrap(),
         "import '../internal/client';\n"
@@ -70,10 +72,18 @@ fn snapshot_reads_committed_bytes_and_resolver_config_without_worktree_edits() {
             .unwrap()
             .contains("baseUrl")
     );
-    assert_eq!(fs::read(path.join("asset.png")).unwrap(), b"");
+    assert!(!path.join("asset.png").exists());
+    let manifest: SnapshotManifest =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    assert!(manifest.files.contains(&SnapshotManifestEntry {
+        path: "asset.png".into(),
+        size_bytes: b"large asset contents are not analyzer inputs".len() as u64,
+        materialized: false,
+    }));
     assert!(!path.join("new.ts").exists());
     drop(directory);
     assert!(!path.exists());
+    assert!(!manifest_path.exists());
 }
 
 #[test]
@@ -81,12 +91,12 @@ fn analysis_retains_edges_and_gaps_when_reusing_the_commit_cache() {
     let (repo, commit) = repository();
     let calls = AtomicUsize::new(0);
     let token = CancellationToken::new();
-    let first = analyze_cached(repo.path(), &commit, &token, |_, _| {
+    let first = analyze_cached(repo.path(), &commit, &token, |_, _, _| {
         calls.fetch_add(1, Ordering::SeqCst);
         Ok(output())
     })
     .unwrap();
-    let second = analyze_cached(repo.path(), &commit, &token, |_, _| {
+    let second = analyze_cached(repo.path(), &commit, &token, |_, _, _| {
         calls.fetch_add(1, Ordering::SeqCst);
         Ok(output())
     })
@@ -101,13 +111,13 @@ fn analysis_retains_edges_and_gaps_when_reusing_the_commit_cache() {
 fn new_commit_and_wrong_cached_analyzer_version_require_new_analysis() {
     let (repo, commit) = repository();
     let token = CancellationToken::new();
-    let first = analyze_cached(repo.path(), &commit, &token, |_, _| Ok(output())).unwrap();
+    let first = analyze_cached(repo.path(), &commit, &token, |_, _, _| Ok(output())).unwrap();
     let cache_path = cache::path(repo.path(), &commit, &token).unwrap();
     let mut stale = first;
     stale.analyzer_version = "old-analyzer".into();
     cache::write(&cache_path, &stale).unwrap();
     let calls = AtomicUsize::new(0);
-    analyze_cached(repo.path(), &commit, &token, |_, _| {
+    analyze_cached(repo.path(), &commit, &token, |_, _, _| {
         calls.fetch_add(1, Ordering::SeqCst);
         Ok(output())
     })
@@ -119,7 +129,7 @@ fn new_commit_and_wrong_cached_analyzer_version_require_new_analysis() {
     .unwrap();
     let next = commit_all(repo.path(), "change imports");
     assert_ne!(commit, next);
-    let result = analyze_cached(repo.path(), &next, &token, |source, _| {
+    let result = analyze_cached(repo.path(), &next, &token, |source, _, _| {
         calls.fetch_add(1, Ordering::SeqCst);
         assert!(
             fs::read_to_string(source.join("src/index.ts"))
@@ -153,8 +163,8 @@ fn worktrees_share_analysis_for_the_same_commit() {
         cache::path(repo.path(), &commit, &token).unwrap(),
         cache::path(&worktree, &commit, &token).unwrap()
     );
-    analyze_cached(repo.path(), &commit, &token, |_, _| Ok(output())).unwrap();
-    analyze_cached(&worktree, &commit, &token, |_, _| {
+    analyze_cached(repo.path(), &commit, &token, |_, _, _| Ok(output())).unwrap();
+    analyze_cached(&worktree, &commit, &token, |_, _, _| {
         panic!("worktree should reuse analysis")
     })
     .unwrap();
@@ -184,7 +194,7 @@ fn canceled_analysis_does_not_launch_or_publish_cache() {
     let path = cache::path(repo.path(), &commit, &token).unwrap();
     token.cancel();
     assert!(
-        analyze_cached(repo.path(), &commit, &token, |_, _| panic!(
+        analyze_cached(repo.path(), &commit, &token, |_, _, _| panic!(
             "canceled analysis ran"
         ))
         .is_err()

@@ -1,4 +1,9 @@
-use crate::{policy::ScopePath, repo_config::RepoConfig, views::ViewId};
+use crate::{
+    policy::ScopePath,
+    repo_config::RepoConfig,
+    repo_control::is_repo_rules_path,
+    views::{ViewId, Views},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -6,7 +11,7 @@ use std::{
 };
 use thiserror::Error;
 
-pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-5";
+pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-6";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AnalyzerOutput {
@@ -52,10 +57,21 @@ pub struct StoredDependencyAnalysis {
     pub gaps: Vec<DependencyGap>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyCrossingSeverity {
+    Anyone,
+    Assigned,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DependencyFinding {
     pub source_path: String,
     pub target_path: String,
+    pub source_label: ViewId,
+    pub target_label: ViewId,
+    pub exposed_views: Vec<ViewId>,
+    pub severity: DependencyCrossingSeverity,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,7 +82,8 @@ pub struct DependencyReport {
     pub unsupported_files: Vec<String>,
     pub gaps: Vec<DependencyGap>,
     pub findings: Vec<DependencyFinding>,
-    pub public_file_count: usize,
+    pub affected_source_count: usize,
+    pub anyone_crossing_count: usize,
 }
 
 impl DependencyReport {
@@ -171,35 +188,60 @@ pub fn evaluate_dependency_analysis(
 ) -> Result<DependencyReport, DependencyAnalysisError> {
     let views = config.views();
     let anyone = views.anyone().map_or(0, |anyone| views.view_mask(anyone));
-    let mut labels = HashMap::<&str, ViewId>::new();
+    let mut labels = HashMap::<&str, LabeledPath>::new();
     for path in analysis
         .edges
         .iter()
         .flat_map(|edge| [edge.source_path.as_str(), edge.target_path.as_str()])
     {
         if !labels.contains_key(path) {
-            labels.insert(path, config.label_for_path(&dependency_scope_path(path)?));
+            labels.insert(path, LabeledPath::new(config, path)?);
         }
     }
-    let mut findings = BTreeSet::new();
+    let mut findings = Vec::new();
     for edge in &analysis.edges {
-        if let (Some(source), Some(target)) = (
+        let (Some(source), Some(target)) = (
             labels.get(edge.source_path.as_str()),
             labels.get(edge.target_path.as_str()),
-        ) && views.exposed_views_mask(source, target) & anyone != 0
-        {
-            findings.insert(DependencyFinding {
-                source_path: edge.source_path.clone(),
-                target_path: edge.target_path.clone(),
-            });
+        ) else {
+            continue;
+        };
+        let exposed = source.readers & !target.readers;
+        if exposed == 0 {
+            continue;
         }
+        findings.push(DependencyFinding {
+            source_path: edge.source_path.clone(),
+            target_path: edge.target_path.clone(),
+            source_label: source.label.clone(),
+            target_label: target.label.clone(),
+            exposed_views: views.views_in_mask(exposed).into_iter().cloned().collect(),
+            severity: if exposed & anyone != 0 {
+                DependencyCrossingSeverity::Anyone
+            } else {
+                DependencyCrossingSeverity::Assigned
+            },
+        });
     }
-    let findings = findings.into_iter().collect::<Vec<_>>();
-    let public_file_count = findings
+    findings.sort_by(|left, right| {
+        (left.severity, &left.source_path, &left.target_path).cmp(&(
+            right.severity,
+            &right.source_path,
+            &right.target_path,
+        ))
+    });
+    findings.dedup_by(|left, right| {
+        left.source_path == right.source_path && left.target_path == right.target_path
+    });
+    let affected_source_count = findings
         .iter()
         .map(|finding| finding.source_path.as_str())
         .collect::<BTreeSet<_>>()
         .len();
+    let anyone_crossing_count = findings
+        .iter()
+        .filter(|finding| finding.severity == DependencyCrossingSeverity::Anyone)
+        .count();
 
     Ok(DependencyReport {
         commit_oid: analysis.commit_oid.clone(),
@@ -208,8 +250,34 @@ pub fn evaluate_dependency_analysis(
         unsupported_files: analysis.unsupported_files.clone(),
         gaps: analysis.gaps.clone(),
         findings,
-        public_file_count,
+        affected_source_count,
+        anyone_crossing_count,
     })
+}
+
+struct LabeledPath {
+    label: ViewId,
+    readers: u16,
+}
+
+impl LabeledPath {
+    fn new(config: &RepoConfig, path: &str) -> Result<Self, DependencyAnalysisError> {
+        let scope_path = dependency_scope_path(path)?;
+        let views = config.views();
+        let label = config.label_for_path(&scope_path);
+        let readers = if is_repo_rules_path(&scope_path) {
+            all_views_mask(views)
+        } else {
+            views.reader_mask(&label)
+        };
+        Ok(Self { label, readers })
+    }
+}
+
+fn all_views_mask(views: &Views) -> u16 {
+    views
+        .iter()
+        .fold(0, |mask, definition| mask | views.view_mask(&definition.id))
 }
 
 fn normalized_paths(paths: Vec<String>) -> Result<Vec<String>, DependencyAnalysisError> {
@@ -276,13 +344,18 @@ mod tests {
         }
     }
 
+    fn view(id: &str) -> ViewId {
+        ViewId::parse(id).unwrap()
+    }
+
     #[test]
-    fn reports_only_direct_public_to_private_pairs() {
+    fn reports_only_direct_edges_that_expose_a_target_to_anyone() {
         let report = evaluate_dependency_analysis(
             &analysis(vec![
                 edge("public/a.ts", "public/b.ts", DependencyEdgeKind::Import),
                 edge("public/b.ts", "private/c.ts", DependencyEdgeKind::Import),
                 edge("private/c.ts", "private/d.ts", DependencyEdgeKind::Import),
+                edge("private/d.ts", "public/a.ts", DependencyEdgeKind::Import),
             ]),
             &config(),
         )
@@ -293,10 +366,88 @@ mod tests {
             vec![DependencyFinding {
                 source_path: "public/b.ts".into(),
                 target_path: "private/c.ts".into(),
+                source_label: ViewId::public(),
+                target_label: ViewId::private(),
+                exposed_views: vec![ViewId::public()],
+                severity: DependencyCrossingSeverity::Anyone,
             }]
         );
-        assert_eq!(report.public_file_count, 1);
+        assert_eq!(report.affected_source_count, 1);
+        assert_eq!(report.anyone_crossing_count, 1);
         assert_eq!(report.gaps[0].path, ".");
+    }
+
+    #[test]
+    fn custom_views_report_sibling_crossings_after_anyone_crossings() {
+        let config = RepoConfig::parse_json(
+            br#"{
+                "kind": "scope.repo-config",
+                "version": 4,
+                "views": [
+                    {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
+                    {"id":"public","name":"Public","includes":[],"readers":"anyone"},
+                    {"id":"partners","name":"Partners","includes":["public"],"readers":"assigned"},
+                    {"id":"contractors","name":"Contractors","includes":["public"],"readers":"assigned"},
+                    {"id":"auditors","name":"Auditors","includes":[],"readers":"assigned"}
+                ],
+                "files": {
+                    "default": "public",
+                    "rules": [
+                        {"path":"/partners/**","view":"partners"},
+                        {"path":"/contractors/**","view":"contractors"}
+                    ]
+                }
+            }"#,
+        )
+        .unwrap();
+        let analysis = analysis(vec![
+            edge(
+                "partners/b.ts",
+                "contractors/c.ts",
+                DependencyEdgeKind::Import,
+            ),
+            edge(
+                "contractors/c.ts",
+                "public/a.ts",
+                DependencyEdgeKind::Import,
+            ),
+            edge(".scope/RULES.md", "public/a.ts", DependencyEdgeKind::Import),
+            edge("public/a.ts", "partners/b.ts", DependencyEdgeKind::Import),
+        ]);
+
+        let report = evaluate_dependency_analysis(&analysis, &config).unwrap();
+
+        assert_eq!(
+            report.findings,
+            vec![
+                DependencyFinding {
+                    source_path: "public/a.ts".into(),
+                    target_path: "partners/b.ts".into(),
+                    source_label: view("public"),
+                    target_label: view("partners"),
+                    exposed_views: vec![view("public"), view("contractors")],
+                    severity: DependencyCrossingSeverity::Anyone,
+                },
+                DependencyFinding {
+                    source_path: ".scope/RULES.md".into(),
+                    target_path: "public/a.ts".into(),
+                    source_label: view("public"),
+                    target_label: view("public"),
+                    exposed_views: vec![view("auditors")],
+                    severity: DependencyCrossingSeverity::Assigned,
+                },
+                DependencyFinding {
+                    source_path: "partners/b.ts".into(),
+                    target_path: "contractors/c.ts".into(),
+                    source_label: view("partners"),
+                    target_label: view("contractors"),
+                    exposed_views: vec![view("partners")],
+                    severity: DependencyCrossingSeverity::Assigned,
+                },
+            ]
+        );
+        assert_eq!(report.affected_source_count, 3);
+        assert_eq!(report.anyone_crossing_count, 1);
     }
 
     #[test]
@@ -314,7 +465,8 @@ mod tests {
 
         let report = evaluate_dependency_analysis(&analysis, &config()).unwrap();
         assert_eq!(report.findings.len(), 2);
-        assert_eq!(report.public_file_count, 1);
+        assert_eq!(report.affected_source_count, 1);
+        assert_eq!(report.anyone_crossing_count, 2);
     }
 
     #[test]

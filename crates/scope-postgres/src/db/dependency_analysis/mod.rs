@@ -46,6 +46,12 @@ pub struct DependencyAnalysisClaim {
     pub queued_trace: QueuedTrace,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DependencyFailureKind {
+    Retryable,
+    Terminal,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DependencyCompletion {
     Completed,
@@ -105,6 +111,7 @@ impl JobStore {
                         WHERE next_run_at_unix <= $1
                           AND (lease_expires_at_unix IS NULL OR lease_expires_at_unix <= $1)
                           AND analyzer_version = $5
+                          AND NOT terminal_failure
                         ORDER BY next_run_at_unix, updated_at_unix, repo_id
                         FOR UPDATE SKIP LOCKED LIMIT 1
                     ) claimed
@@ -366,6 +373,7 @@ impl JobStore {
         &self,
         claim: &DependencyAnalysisClaim,
         error: &str,
+        failure_kind: DependencyFailureKind,
         now_unix: u64,
     ) -> Result<bool, PostgresError> {
         let now = dependency_time(now_unix)?;
@@ -388,7 +396,9 @@ impl JobStore {
                 UPDATE scope_dependency_analysis_jobs
                 SET lease_generation = NULL, lease_owner = NULL, lease_expires_at_unix = NULL,
                     attempts = attempts + 1,
-                    next_run_at_unix = $3 + LEAST($5, 5 * (1::bigint << LEAST(attempts, 9))),
+                    terminal_failure = $6,
+                    next_run_at_unix = CASE WHEN $6 THEN $3
+                        ELSE $3 + LEAST($5, 5 * (1::bigint << LEAST(attempts, 9))) END,
                     last_error = $4, updated_at_unix = GREATEST(updated_at_unix, $3)
                 WHERE repo_id = $1 AND lease_generation = $2
             "#,
@@ -398,6 +408,7 @@ impl JobStore {
                     now.into(),
                     error.clone().into(),
                     MAX_DEPENDENCY_RETRY_SECONDS.into(),
+                    (failure_kind == DependencyFailureKind::Terminal).into(),
                 ],
             ))
             .await?;
@@ -440,6 +451,7 @@ pub(super) async fn enqueue_dependency_analysis_target<C: ConnectionTrait>(
                 lease_owner = NULL,
                 lease_expires_at_unix = NULL,
                 last_error = NULL,
+                terminal_failure = FALSE,
                 updated_at_unix = GREATEST(scope_dependency_analysis_jobs.updated_at_unix, EXCLUDED.updated_at_unix),
                 traceparent = COALESCE(EXCLUDED.traceparent, scope_dependency_analysis_jobs.traceparent)
             WHERE ROW(

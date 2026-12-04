@@ -96,6 +96,7 @@ async fn cancellation_stops_a_cold_pack_restoration_the_remote_never_answers() {
         .unwrap()
         .unwrap_err();
     assert_eq!(error.to_string(), "dependency snapshot was canceled");
+    assert!(!error.is::<DeterministicSnapshotError>());
 }
 
 #[tokio::test]

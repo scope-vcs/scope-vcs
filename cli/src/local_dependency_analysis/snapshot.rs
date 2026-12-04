@@ -1,7 +1,17 @@
 use crate::progress::{CancellationToken, run_cancellable};
 use anyhow::{Context, bail, ensure};
+use scope_dependency_analyzer::{
+    SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
+    write_snapshot_manifest,
+};
 use scope_domain::dependency_analysis::is_analyzer_input;
-use std::{collections::BTreeMap, fs, path::Path, process::Command, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
 use tempfile::TempDir;
 
 const MAX_FILES: usize = 20_000;
@@ -14,7 +24,23 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 struct File {
     path: String,
     oid: String,
-    size: usize,
+    size: u64,
+}
+
+pub(super) struct Snapshot {
+    _directory: TempDir,
+    source: PathBuf,
+    manifest: PathBuf,
+}
+
+impl Snapshot {
+    pub(super) fn path(&self) -> &Path {
+        &self.source
+    }
+
+    pub(super) fn manifest_path(&self) -> &Path {
+        &self.manifest
+    }
 }
 
 pub(super) fn validate_commit(commit: &str) -> anyhow::Result<()> {
@@ -29,7 +55,7 @@ pub(super) fn materialize(
     repo: &Path,
     commit: &str,
     cancellation: &CancellationToken,
-) -> anyhow::Result<TempDir> {
+) -> anyhow::Result<Snapshot> {
     validate_commit(commit)?;
     let tree = git(
         repo,
@@ -69,26 +95,40 @@ pub(super) fn materialize(
         )?;
         parse_blobs(&bytes, &expected)?
     };
+    let source = directory.path().join("source");
+    fs::create_dir(&source)?;
+    let mut manifest = SnapshotManifest {
+        files: Vec::with_capacity(files.len()),
+    };
     for file in files {
         cancellation.check()?;
-        let path = directory.path().join(&file.path);
-        fs::create_dir_all(path.parent().context("Snapshot path has no parent")?)?;
-        let bytes = if is_analyzer_input(&file.path) {
-            blobs
+        let materialized = is_analyzer_input(&file.path);
+        if materialized {
+            let path = source.join(&file.path);
+            fs::create_dir_all(path.parent().context("Snapshot path has no parent")?)?;
+            let bytes = blobs
                 .get(&file.oid)
-                .context("Snapshot Git blob is missing")?
-                .as_slice()
-        } else {
-            &[]
-        };
-        fs::write(path, bytes)?;
+                .context("Snapshot Git blob is missing")?;
+            fs::write(path, bytes)?;
+        }
+        manifest.files.push(SnapshotManifestEntry {
+            path: file.path,
+            size_bytes: file.size,
+            materialized,
+        });
     }
-    Ok(directory)
+    let manifest_path = directory.path().join(SNAPSHOT_MANIFEST_FILE);
+    write_snapshot_manifest(&manifest_path, &manifest)?;
+    Ok(Snapshot {
+        _directory: directory,
+        source,
+        manifest: manifest_path,
+    })
 }
 
 fn parse_tree(bytes: &[u8]) -> anyhow::Result<Vec<File>> {
     let mut files = Vec::new();
-    let mut source_bytes = 0usize;
+    let mut source_bytes = 0_u64;
     for record in bytes
         .split(|byte| *byte == 0)
         .filter(|record| !record.is_empty())
@@ -113,17 +153,17 @@ fn parse_tree(bytes: &[u8]) -> anyhow::Result<Vec<File>> {
         let path = std::str::from_utf8(&record[separator + 1..])
             .context("Dependency snapshot contains a non-UTF-8 path")?;
         validate_path(path)?;
-        let size: usize = header[3].parse().context("Invalid Git blob size")?;
+        let size: u64 = header[3].parse().context("Invalid Git blob size")?;
         if is_analyzer_input(path) {
             ensure!(
-                size <= MAX_FILE_BYTES,
+                size <= MAX_FILE_BYTES as u64,
                 "Dependency source exceeds {MAX_FILE_BYTES} bytes"
             );
             source_bytes = source_bytes
                 .checked_add(size)
                 .context("Dependency source size overflow")?;
             ensure!(
-                source_bytes <= MAX_SOURCE_BYTES,
+                source_bytes <= MAX_SOURCE_BYTES as u64,
                 "Dependency snapshot exceeds {MAX_SOURCE_BYTES} source bytes"
             );
         }
@@ -138,26 +178,15 @@ fn parse_tree(bytes: &[u8]) -> anyhow::Result<Vec<File>> {
 
 fn validate_path(path: &str) -> anyhow::Result<()> {
     ensure!(
-        !path.is_empty() && path.len() <= MAX_PATH_BYTES && !path.contains('\\'),
+        is_snapshot_manifest_path(path),
         "Unsupported dependency snapshot path"
     );
-    for part in path.split('/') {
-        ensure!(
-            !part.is_empty() && !matches!(part, "." | "..") && !part.eq_ignore_ascii_case(".git"),
-            "Unsafe dependency snapshot path"
-        );
-        #[cfg(windows)]
-        ensure!(
-            !part.contains(':') && !part.ends_with(['.', ' ']),
-            "Unsupported Windows dependency snapshot path"
-        );
-    }
     Ok(())
 }
 
 fn parse_blobs(
     bytes: &[u8],
-    expected: &BTreeMap<String, usize>,
+    expected: &BTreeMap<String, u64>,
 ) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
     let mut remaining = bytes;
     let mut blobs = BTreeMap::new();
@@ -171,12 +200,13 @@ fn parse_blobs(
             "Git blob identity or size changed during snapshot"
         );
         remaining = &remaining[end + 1..];
+        let size = usize::try_from(*size)?;
         ensure!(
-            remaining.get(*size) == Some(&b'\n'),
+            remaining.get(size) == Some(&b'\n'),
             "Git blob batch is truncated"
         );
-        blobs.insert(oid.clone(), remaining[..*size].to_vec());
-        remaining = &remaining[*size + 1..];
+        blobs.insert(oid.clone(), remaining[..size].to_vec());
+        remaining = &remaining[size + 1..];
     }
     ensure!(remaining.is_empty(), "Unexpected trailing Git blob content");
     Ok(blobs)

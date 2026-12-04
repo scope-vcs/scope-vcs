@@ -537,7 +537,7 @@ fn findings_recompute_from_cached_analysis_and_keep_selected_tree_path() {
     assert!(matches!(
         &state.visible_rows(0, 1)[0],
         ReviewRow::DependencySummary(summary)
-            if summary.label == "No public → private imports found"
+            if summary.label == "No imports cross view boundaries"
     ));
 }
 
@@ -565,7 +565,8 @@ fn incomplete_result_keeps_known_findings_and_coverage_gaps() {
     assert!(matches!(
         &rows[0],
         ReviewRow::DependencySummary(summary)
-            if summary.label == "1 public file imports private files"
+            if summary.label
+                == "1 file imports files some readers can't see; 1 import breaks an open view"
                 && summary.meta.as_deref() == Some("Check incomplete")
     ));
     assert!(

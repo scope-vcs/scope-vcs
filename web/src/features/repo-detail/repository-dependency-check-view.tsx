@@ -8,30 +8,33 @@ export function DependencyCheckDetailsBody({
 }: {
   details: DependencyCheckDetails
   onSelectFilePath: (path: string) => void
-  views: Pick<RepoViews, 'anyone' | 'full' | 'name'>
+  views: Pick<RepoViews, 'name'>
 }) {
   return (
     <>
       {report.findings.length > 0 && (
-        <ul aria-label="Public files importing private files" className="max-w-4xl">
+        <ul aria-label="Files importing files some readers can't see" className="max-w-4xl">
           {report.findings.map((finding) => (
             <li
-              className="grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-2 border-t border-border py-2.5 sm:gap-4"
+              className="grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-x-2 gap-y-1 border-t border-border py-2.5 sm:gap-x-4"
               key={`${finding.source_path}\0${finding.target_path}`}
             >
               <DependencyPath
-                visibility="open"
                 onSelectFilePath={onSelectFilePath}
                 path={finding.source_path}
-                viewName={views.anyone === null ? 'Open' : views.name(views.anyone)}
+                tone="source"
+                viewName={views.name(finding.source_label)}
               />
               <span aria-label="imports" className="text-center text-muted-foreground">→</span>
               <DependencyPath
-                visibility="restricted"
                 onSelectFilePath={onSelectFilePath}
                 path={finding.target_path}
-                viewName={views.full === null ? 'Restricted' : views.name(views.full)}
+                tone={finding.severity === 'Anyone' ? 'anyone' : 'assigned'}
+                viewName={views.name(finding.target_label)}
               />
+              <p className="col-span-3 text-muted-foreground">
+                Hidden from {finding.exposed_views.map((view) => views.name(view)).join(', ')}
+              </p>
             </li>
           ))}
         </ul>
@@ -66,15 +69,21 @@ export function DependencyCheckDetailsBody({
   )
 }
 
+const pathTones = {
+  anyone: 'text-danger-strong',
+  assigned: 'text-warning-strong',
+  source: 'text-foreground',
+} as const
+
 function DependencyPath({
-  visibility,
   onSelectFilePath,
   path,
+  tone,
   viewName,
 }: {
-  visibility: 'open' | 'restricted'
   onSelectFilePath: (path: string) => void
   path: string
+  tone: keyof typeof pathTones
   viewName: string
 }) {
   return (
@@ -84,7 +93,7 @@ function DependencyPath({
       type="button"
     >
       <span className="mb-0.5 block font-sans text-xs text-muted-foreground">{viewName} file</span>
-      <span className={`block break-all ${visibility === 'open' ? 'text-success-strong' : 'text-danger-strong'}`}>{path}</span>
+      <span className={`block break-all ${pathTones[tone]}`}>{path}</span>
     </button>
   )
 }

@@ -2,6 +2,10 @@ use crate::{
     git::pool_install::{fetch_pack, install_fetched},
     state::AppState,
 };
+use scope_dependency_analyzer::{
+    SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
+    write_snapshot_manifest,
+};
 use scope_domain::{
     content::{SYMLINK_GIT_FILE_MODE, SourceBlob, is_supported_git_file_mode},
     content_ref::ContentRef,
@@ -13,7 +17,7 @@ use scope_postgres::db::{DependencyAnalysisClaim, DependencySnapshotFile};
 use scope_storage::{GitSegmentStore, ObjectStore, write_source_blob_to};
 use std::{
     collections::BTreeMap,
-    fs,
+    fmt, fs,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -27,9 +31,32 @@ const MAX_GIT_MAIN_PACKS: usize = 128;
 const MAX_GIT_PACK_BYTES: u64 = 256 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
+#[derive(Debug)]
+pub(super) struct DeterministicSnapshotError(pub(super) String);
+
+impl fmt::Display for DeterministicSnapshotError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DeterministicSnapshotError {}
+
+fn deterministic_failure(reason: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(DeterministicSnapshotError(reason.into()))
+}
+
 pub(super) struct Snapshot {
     directory: TempDir,
     pub(super) source: PathBuf,
+    pub(super) manifest: PathBuf,
+}
+
+impl Snapshot {
+    fn freeze(&self) -> std::io::Result<()> {
+        freeze_tree(&self.source)?;
+        freeze_tree(&self.manifest)
+    }
 }
 
 impl Drop for Snapshot {
@@ -54,8 +81,13 @@ pub(super) async fn materialize(
         .prefix("snapshot-")
         .tempdir_in(scratch)?;
     let source = directory.path().join("source");
+    let manifest = directory.path().join(SNAPSHOT_MANIFEST_FILE);
     fs::create_dir(&source)?;
-    let snapshot = Snapshot { directory, source };
+    let snapshot = Snapshot {
+        directory,
+        source,
+        manifest,
+    };
     let bare = snapshot.directory.path().join("git");
     if validate_git_restore(&files, &claim.main_packs)? {
         let deadline = Instant::now() + GIT_TIMEOUT;
@@ -92,13 +124,13 @@ pub(super) async fn materialize(
     }
     let blocking_cancellation = cancellation.clone();
     let (snapshot, stored) = tokio::task::spawn_blocking(move || {
-        let stored = write_files(&snapshot.source, &bare, &files, &blocking_cancellation)?;
+        let stored = write_files(&snapshot, &bare, &files, &blocking_cancellation)?;
         anyhow::Ok((snapshot, stored))
     })
     .await??;
     write_stored_files(state.object_store.as_ref(), stored, &cancellation).await?;
     tokio::task::spawn_blocking(move || {
-        freeze_tree(&snapshot.source)?;
+        snapshot.freeze()?;
         Ok(snapshot)
     })
     .await?
@@ -113,24 +145,17 @@ async fn restore_pack(
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<()> {
     check_cancellation(cancellation)?;
-    let fetch_budget = remaining_git_time(deadline)?;
+    let to_err = |error: crate::error::ApiError| anyhow::anyhow!(error.into_operator_diagnostic());
+    let budget = remaining_git_time(deadline)?;
     let fetched = tokio::select! {
-        fetched = fetch_pack(store, incarnation, pack) => {
-            fetched.map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?
-        }
+        fetched = fetch_pack(store, incarnation, pack) => fetched.map_err(to_err)?,
         () = cancellation.cancelled() => anyhow::bail!("dependency snapshot was canceled"),
-        () = tokio::time::sleep(fetch_budget) => {
-            anyhow::bail!("dependency snapshot Git restoration timed out")
-        }
+        () = tokio::time::sleep(budget) => anyhow::bail!("dependency snapshot Git restoration timed out"),
     };
-    install_fetched(
-        bare.to_path_buf(),
-        fetched,
-        remaining_git_time(deadline)?,
-        cancellation,
-    )
-    .await
-    .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))
+    let budget = remaining_git_time(deadline)?;
+    install_fetched(bare.to_path_buf(), fetched, budget, cancellation)
+        .await
+        .map_err(to_err)
 }
 
 async fn write_stored_files(
@@ -140,9 +165,6 @@ async fn write_stored_files(
 ) -> anyhow::Result<()> {
     for (path, blob) in stored {
         check_cancellation(cancellation)?;
-        if blob.size_bytes > MAX_FILE_BYTES as u64 {
-            anyhow::bail!("dependency source file exceeds {MAX_FILE_BYTES} bytes");
-        }
         let mut file = tokio::fs::File::create(&path).await?;
         write_source_blob_to(objects, &blob, &mut file).await?;
     }
@@ -196,45 +218,68 @@ fn files_without_symlinks(files: &[DependencySnapshotFile]) -> Vec<DependencySna
 
 fn validate_files(files: &[DependencySnapshotFile]) -> anyhow::Result<()> {
     if files.len() > MAX_FILES {
-        anyhow::bail!("dependency snapshot exceeds {MAX_FILES} files");
+        return Err(deterministic_failure(format!(
+            "dependency snapshot exceeds {MAX_FILES} files"
+        )));
     }
     let mut bytes = 0_u64;
     for file in files {
         if !is_supported_git_file_mode(&file.blob.git_file_mode) {
-            anyhow::bail!("dependency snapshot contains an unsupported file mode");
+            return Err(deterministic_failure(
+                "dependency snapshot contains an unsupported file mode",
+            ));
         }
-        if is_analyzer_input(file.path.as_str()) {
+        let path = file.path.as_str().trim_start_matches('/');
+        if !is_snapshot_manifest_path(path) {
+            return Err(deterministic_failure(format!(
+                "invalid dependency snapshot path: {path:?}"
+            )));
+        }
+        if is_analyzer_input(path) {
             if file.blob.size_bytes > MAX_FILE_BYTES as u64 {
-                anyhow::bail!("dependency source file exceeds {MAX_FILE_BYTES} bytes");
+                return Err(deterministic_failure(format!(
+                    "dependency source file exceeds {MAX_FILE_BYTES} bytes"
+                )));
             }
             bytes = bytes.saturating_add(file.blob.size_bytes);
         }
     }
     if bytes > MAX_SOURCE_BYTES as u64 {
-        anyhow::bail!("dependency snapshot exceeds {MAX_SOURCE_BYTES} source bytes");
+        return Err(deterministic_failure(format!(
+            "dependency snapshot exceeds {MAX_SOURCE_BYTES} source bytes"
+        )));
     }
     Ok(())
 }
 
 fn write_files(
-    source: &Path,
+    snapshot: &Snapshot,
     bare: &Path,
     files: &[DependencySnapshotFile],
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<Vec<(PathBuf, SourceBlob)>> {
     let mut git_targets: BTreeMap<String, GitBlobTarget> = BTreeMap::new();
     let mut stored = Vec::new();
+    let mut manifest = SnapshotManifest {
+        files: Vec::with_capacity(files.len()),
+    };
     for file in files {
         check_cancellation(cancellation)?;
-        let path = source.join(file.path.as_str().trim_start_matches('/'));
+        let relative_path = file.path.as_str().trim_start_matches('/');
+        let materialized = is_analyzer_input(relative_path);
+        manifest.files.push(SnapshotManifestEntry {
+            path: relative_path.to_owned(),
+            size_bytes: file.blob.size_bytes,
+            materialized,
+        });
+        if !materialized {
+            continue;
+        }
+        let path = snapshot.source.join(relative_path);
         let parent = path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("snapshot file has no parent"))?;
         fs::create_dir_all(parent)?;
-        if !is_analyzer_input(file.path.as_str()) {
-            fs::write(path, [])?;
-            continue;
-        }
         match &file.blob.content_ref {
             ContentRef::GitBlob { git_oid } => {
                 if git_oid != &file.blob.git_oid {
@@ -257,6 +302,7 @@ fn write_files(
         }
     }
     write_git_blobs(bare, &git_targets, cancellation)?;
+    write_snapshot_manifest(&snapshot.manifest, &manifest)?;
     Ok(stored)
 }
 
@@ -405,6 +451,10 @@ mod tests {
     use scope_storage::{EncryptedObjectStore, EncryptionKey, MemoryBackend, put_source_blob};
     use std::sync::Arc;
 
+    fn assert_deterministic(error: anyhow::Error) {
+        assert!(error.is::<DeterministicSnapshotError>(), "{error:#}");
+    }
+
     fn snapshot_file(path: &str, size_bytes: u64, git_file_mode: &str) -> DependencySnapshotFile {
         DependencySnapshotFile {
             path: ScopePath::parse(format!("/{path}")).unwrap(),
@@ -467,7 +517,7 @@ mod tests {
     fn snapshot_validation_rejects_unsupported_modes_and_each_resource_limit() {
         for mode in ["040000", "160000"] {
             let unsupported_mode = snapshot_file("src/main.ts", 1, mode);
-            assert!(validate_files(&[unsupported_mode]).is_err());
+            assert_deterministic(validate_files(&[unsupported_mode]).unwrap_err());
         }
         let kept = files_without_symlinks(&[
             snapshot_file("src/link.ts", 12, SYMLINK_GIT_FILE_MODE),
@@ -482,7 +532,7 @@ mod tests {
 
         let too_many = vec![snapshot_file("asset.bin", 0, "100644"); MAX_FILES + 1];
         assert!(validate_files(&too_many[..MAX_FILES]).is_ok());
-        assert!(validate_files(&too_many).is_err());
+        assert_deterministic(validate_files(&too_many).unwrap_err());
 
         let oversized_file = snapshot_file("src/MAIN.TS", MAX_FILE_BYTES as u64 + 1, "100644");
         assert!(
@@ -493,13 +543,13 @@ mod tests {
             )])
             .is_ok()
         );
-        assert!(validate_files(&[oversized_file]).is_err());
+        assert_deterministic(validate_files(&[oversized_file]).unwrap_err());
 
         let total_limit_files = (0..=(MAX_SOURCE_BYTES / MAX_FILE_BYTES))
             .map(|index| snapshot_file(&format!("src/{index}.ts"), MAX_FILE_BYTES as u64, "100644"))
             .collect::<Vec<_>>();
         assert!(validate_files(&total_limit_files[..MAX_SOURCE_BYTES / MAX_FILE_BYTES]).is_ok());
-        assert!(validate_files(&total_limit_files).is_err());
+        assert_deterministic(validate_files(&total_limit_files).unwrap_err());
     }
 
     #[test]
@@ -507,7 +557,13 @@ mod tests {
         let exact_count = vec![main_pack(1); MAX_GIT_MAIN_PACKS];
         assert!(validate_git_restore(&[git_snapshot_file("src/main.ts")], &exact_count).unwrap());
         let over_count = vec![main_pack(1); MAX_GIT_MAIN_PACKS + 1];
-        assert!(validate_git_restore(&[git_snapshot_file("src/main.ts")], &over_count).is_err());
+        let count_error =
+            validate_git_restore(&[git_snapshot_file("src/main.ts")], &over_count).unwrap_err();
+        assert!(
+            count_error
+                .chain()
+                .all(|cause| !cause.is::<DeterministicSnapshotError>())
+        );
 
         assert!(
             validate_git_restore(
@@ -516,12 +572,15 @@ mod tests {
             )
             .unwrap()
         );
+        let bytes_error = validate_git_restore(
+            &[git_snapshot_file("src/main.ts")],
+            &[main_pack(MAX_GIT_PACK_BYTES + 1)],
+        )
+        .unwrap_err();
         assert!(
-            validate_git_restore(
-                &[git_snapshot_file("src/main.ts")],
-                &[main_pack(MAX_GIT_PACK_BYTES + 1)]
-            )
-            .is_err()
+            bytes_error
+                .chain()
+                .all(|cause| !cause.is::<DeterministicSnapshotError>())
         );
 
         assert!(
@@ -534,7 +593,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn blob_snapshot_preserves_analyzer_inputs_and_cleans_up_readonly_placeholders() {
+    async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_files() {
         let objects = EncryptedObjectStore::new(
             Arc::new(MemoryBackend::default()),
             EncryptionKey::new("primary", [3; 32]).unwrap(),
@@ -570,13 +629,18 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("source");
+        let manifest = directory.path().join(SNAPSHOT_MANIFEST_FILE);
         fs::create_dir(&source).unwrap();
-        let snapshot = Snapshot { directory, source };
+        let snapshot = Snapshot {
+            directory,
+            source,
+            manifest,
+        };
         let snapshot_root = snapshot.directory.path().to_path_buf();
 
         let cancellation = ProcessCancellation::new();
         let stored = write_files(
-            &snapshot.source,
+            &snapshot,
             &snapshot.directory.path().join("unused-git"),
             &files,
             &cancellation,
@@ -585,19 +649,33 @@ mod tests {
         write_stored_files(&objects, stored, &cancellation)
             .await
             .unwrap();
-        freeze_tree(&snapshot.source).unwrap();
+        snapshot.freeze().unwrap();
 
+        let manifest_path = snapshot_root.join(SNAPSHOT_MANIFEST_FILE);
+        let manifest: SnapshotManifest =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest.files.len(), fixtures.len());
         for (path, content, materialized) in fixtures {
-            assert_eq!(
-                fs::read(snapshot.source.join(path)).unwrap(),
-                if materialized {
-                    content.as_bytes()
-                } else {
-                    b""
-                },
-                "unexpected snapshot contents for {path}"
-            );
+            let entry = manifest
+                .files
+                .iter()
+                .find(|entry| entry.path == path)
+                .unwrap();
+            assert_eq!(entry.size_bytes, content.len() as u64, "{path}");
+            assert_eq!(entry.materialized, materialized, "{path}");
+            let path = snapshot.source.join(path);
+            if materialized {
+                assert_eq!(fs::read(&path).unwrap(), content.as_bytes(), "{path:?}");
+            } else {
+                assert!(!path.exists(), "{path:?}");
+            }
         }
+        assert!(
+            fs::metadata(manifest_path)
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
         assert!(
             fs::metadata(&snapshot.source)
                 .unwrap()

@@ -49,9 +49,14 @@ fn dependency_check_response(check: DependencyCheck) -> RepositoryDependencyChec
                     .map(|finding| RepositoryDependencyFindingResponse {
                         source_path: finding.source_path,
                         target_path: finding.target_path,
+                        source_label: finding.source_label.into(),
+                        target_label: finding.target_label.into(),
+                        exposed_views: finding.exposed_views.into_iter().map(Into::into).collect(),
+                        severity: finding.severity.into(),
                     })
                     .collect(),
-                public_file_count: report.public_file_count,
+                affected_source_count: report.affected_source_count,
+                anyone_crossing_count: report.anyone_crossing_count,
             }),
         error: check.error,
     }

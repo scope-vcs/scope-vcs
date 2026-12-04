@@ -7,7 +7,9 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{
-    dependency_analysis::{DependencyCheck, DependencyCheckStatus, DependencyReport},
+    dependency_analysis::{
+        DEPENDENCY_ANALYZER_VERSION, DependencyCheck, DependencyCheckStatus, DependencyReport,
+    },
     repository::repo_id,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
@@ -52,8 +54,9 @@ impl RepositoryStore {
             .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "SELECT incarnation_id, repo_version, head_oid, report
-                 FROM scope_dependency_reports WHERE repo_id = $1",
-                [repo_id.clone().into()],
+                 FROM scope_dependency_reports
+                 WHERE repo_id = $1 AND analyzer_version = $2",
+                [repo_id.clone().into(), DEPENDENCY_ANALYZER_VERSION.into()],
             ))
             .await?;
         let report = report_row

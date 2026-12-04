@@ -14,6 +14,11 @@ use resolve::GroupContext;
 use scope_domain::dependency_analysis::{
     AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyGap,
 };
+use serde::Serialize;
+pub use snapshot::{
+    SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
+    write_snapshot_manifest,
+};
 use std::{
     ffi::OsString,
     io::Write,
@@ -23,6 +28,7 @@ use std::{
 
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 pub const ANALYZE_COMMAND: &str = "__analyze-dependencies";
+pub const MANIFEST_FLAG: &str = "--manifest";
 const MAX_ANALYZER_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
 const ANALYZER_THREADS: usize = 2;
 
@@ -48,9 +54,20 @@ fn run_analysis_command(
     mut arguments: impl Iterator<Item = OsString>,
     memory_limit_bytes: u64,
 ) -> Option<ExitCode> {
-    let snapshot = match (arguments.nth(1), arguments.next(), arguments.next()) {
-        (Some(command), Some(snapshot), None) if command == ANALYZE_COMMAND => {
-            PathBuf::from(snapshot)
+    let (snapshot, manifest) = match (
+        arguments.nth(1),
+        arguments.next(),
+        arguments.next(),
+        arguments.next(),
+        arguments.next(),
+    ) {
+        (Some(command), Some(snapshot), None, None, None) if command == ANALYZE_COMMAND => {
+            (PathBuf::from(snapshot), None)
+        }
+        (Some(command), Some(snapshot), Some(flag), Some(manifest), None)
+            if command == ANALYZE_COMMAND && flag == MANIFEST_FLAG =>
+        {
+            (PathBuf::from(snapshot), Some(PathBuf::from(manifest)))
         }
         _ => return None,
     };
@@ -65,7 +82,10 @@ fn run_analysis_command(
         eprintln!("cannot limit dependency analyzer threads: {error}");
         return Some(ExitCode::FAILURE);
     }
-    let output = analyze_snapshot(&snapshot);
+    let output = match manifest {
+        Some(manifest) => analyze_snapshot_with_manifest(&snapshot, &manifest),
+        None => analyze_snapshot(&snapshot),
+    };
     let written = serde_json::to_writer(std::io::stdout().lock(), &output)
         .map_err(std::io::Error::from)
         .and_then(|()| std::io::stdout().flush());
@@ -77,7 +97,15 @@ fn run_analysis_command(
 }
 
 pub fn analyze_snapshot(snapshot: &Path) -> AnalyzerOutput {
-    let output = match snapshot::inventory(snapshot) {
+    analyze_snapshot_inner(snapshot, None)
+}
+
+pub fn analyze_snapshot_with_manifest(snapshot: &Path, manifest: &Path) -> AnalyzerOutput {
+    analyze_snapshot_inner(snapshot, Some(manifest))
+}
+
+fn analyze_snapshot_inner(snapshot: &Path, manifest: Option<&Path>) -> AnalyzerOutput {
+    let output = match snapshot::inventory(snapshot, manifest) {
         Ok(inventory) => analyze_inventory(&inventory),
         Err(error) => incomplete(error.0),
     };
@@ -152,15 +180,62 @@ fn incomplete(reason: String) -> AnalyzerOutput {
     }
 }
 
-fn within_output_budget(output: AnalyzerOutput) -> AnalyzerOutput {
+fn within_output_budget(mut output: AnalyzerOutput) -> AnalyzerOutput {
     if serialized_len(&output) <= MAX_OUTPUT_BYTES {
         return output;
     }
-    incomplete("Dependency results exceed the 8 MiB limit; analysis is incomplete.".into())
+    let reason = "Dependency results were truncated at the 8 MiB output limit.";
+    let gap = repository_gap(reason.into());
+    let base = AnalyzerOutput {
+        analyzer_version: output.analyzer_version.clone(),
+        gaps: vec![gap.clone()],
+        ..incomplete_base()
+    };
+    let Some(mut remaining) = MAX_OUTPUT_BYTES.checked_sub(serialized_len(&base)) else {
+        return incomplete(reason.into());
+    };
+    output.gaps.insert(0, gap);
+    retain_output_prefix(&mut output.analyzed_files, 0, &mut remaining);
+    retain_output_prefix(&mut output.unsupported_files, 0, &mut remaining);
+    retain_output_prefix(&mut output.gaps, 1, &mut remaining);
+    retain_output_prefix(&mut output.edges, 0, &mut remaining);
+    output
 }
 
-fn serialized_len(output: &AnalyzerOutput) -> usize {
-    serde_json::to_vec(output).map_or(usize::MAX, |bytes| bytes.len())
+fn retain_output_prefix<T: Serialize>(
+    items: &mut Vec<T>,
+    already_counted: usize,
+    remaining: &mut usize,
+) {
+    let mut count = already_counted;
+    for item in &items[already_counted..] {
+        let bytes = serialized_len(item) + usize::from(count > 0);
+        let Some(bytes_left) = remaining.checked_sub(bytes) else {
+            break;
+        };
+        *remaining = bytes_left;
+        count += 1;
+    }
+    items.truncate(count);
+}
+
+fn serialized_len(value: &impl Serialize) -> usize {
+    #[derive(Default)]
+    struct ByteCount(usize);
+
+    impl Write for ByteCount {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut bytes = ByteCount::default();
+    serde_json::to_writer(&mut bytes, value).map_or(usize::MAX, |()| bytes.0)
 }
 
 #[cfg(test)]

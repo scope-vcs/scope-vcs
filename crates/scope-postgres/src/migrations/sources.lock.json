@@ -45,5 +45,6 @@
   "m0127_open_audience_request_indexes.rs": "51646b62d5e05d77ddd270809592b4a53280af484d9fd65c93a0a08a4c8f055e",
   "m0128_projection_trees.rs": "0d94569c2a37c9ea400d654569ace62395be36d0374d70aa634724886c422063",
   "m0129_merge_turn_leases.rs": "13d0ca16bf00cd934a60cbff6c05b1750a7caa01e64f2391bf864887383a5ca0",
-  "m0130_request_pack_compaction.rs": "912ab8b3ec6bf67916434bd384a4f4f21b4bec10e3b4cceeb31e8695e36a8053"
+  "m0130_request_pack_compaction.rs": "912ab8b3ec6bf67916434bd384a4f4f21b4bec10e3b4cceeb31e8695e36a8053",
+  "m0131_dependency_analysis_terminal_failures.rs": "64f4fd5b6950d709482b1025d4c9045c7a2cefeab4d583f0cb5f1b2f0a90e7b4"
 }

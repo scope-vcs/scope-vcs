@@ -371,7 +371,7 @@ impl ConfigLoader<'_> {
     fn load_uncached(&mut self, config_path: &str) -> Result<LoadedConfig, String> {
         let inventory = self.inventory;
         let root = &inventory.root;
-        let config_file = inventory.absolute(config_path)?;
+        let config_file = inventory.materialized_path(config_path)?;
         let config =
             read_config(&config_file).ok_or_else(|| format!("malformed JSONC at {config_path}"))?;
         let compiler_options = match config.values.get("compilerOptions") {

@@ -220,9 +220,6 @@ pub(crate) fn resolve_group(
         })
         .collect::<Vec<_>>();
     for batch in references.chunks(limits::RESOLUTION_BATCH) {
-        if !findings.within_limits() {
-            return;
-        }
         let batch_findings = batch
             .par_iter()
             .fold(

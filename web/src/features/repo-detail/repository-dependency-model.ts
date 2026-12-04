@@ -25,8 +25,12 @@ export function dependencyCheckPresentation({
 }): DependencyCheckPresentation {
   if (response?.status === 'Unsupported') return { kind: 'hidden' }
   const failed = refreshError !== null || response?.status === 'Failed'
+  const failureLabel =
+    refreshError === null && response?.status === 'Failed' && response.error
+      ? response.error
+      : UNAVAILABLE
   if (!response?.report) {
-    return failed ? { kind: 'status', label: UNAVAILABLE, details: null } : { kind: 'hidden' }
+    return failed ? { kind: 'status', label: failureLabel, details: null } : { kind: 'hidden' }
   }
   const report = response.report
   const updating = refreshing || response.status === 'Updating' || response.status === 'Pending'
@@ -36,13 +40,20 @@ export function dependencyCheckPresentation({
     return {
       details,
       kind: 'leak',
-      label: `${report.public_file_count} public ${report.public_file_count === 1 ? 'file imports' : 'files import'} private files`,
+      label: dependencyLeakLabel(report),
       meta: failed ? 'Update failed' : updating ? 'Updating…' : 'JS/TS only',
     }
   }
   if (report.gaps.length > 0) return { details, kind: 'status', label: 'Dependency check incomplete' }
-  if (failed) return { details, kind: 'status', label: UNAVAILABLE }
+  if (failed) return { details, kind: 'status', label: failureLabel }
   return { kind: 'hidden' }
+}
+
+function dependencyLeakLabel(report: DependencyReport) {
+  const sources = `${report.affected_source_count} ${report.affected_source_count === 1 ? 'file imports' : 'files import'} files some readers can't see`
+  if (report.anyone_crossing_count === 0) return sources
+  const openView = report.anyone_crossing_count === 1 ? 'import breaks' : 'imports break'
+  return `${sources}; ${report.anyone_crossing_count} ${openView} an open view`
 }
 
 function dependencyCoverage(report: DependencyReport, stale: boolean) {
