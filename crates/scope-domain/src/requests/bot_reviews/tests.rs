@@ -91,9 +91,14 @@ fn codex_receipt(reviewed_commit: &str) -> String {
 }
 
 fn commented(body: String) -> GitHubReviewBotSignal {
+    commented_at(body, PUSHED_AT)
+}
+
+fn commented_at(body: String, written_at_unix: u64) -> GitHubReviewBotSignal {
     GitHubReviewBotSignal::Commented {
         login: CODEX.to_string(),
         body,
+        written_at_unix,
     }
 }
 
@@ -673,40 +678,62 @@ fn codex_unresolved_findings_scope_already_holds_open_need_no_head_review() {
 }
 
 #[test]
-fn codex_unresolved_findings_resolved_in_scope_stop_holding_once_codex_reviewed_the_head_clean() {
-    let finished_head_with_earlier_findings_unresolved_on_github = commented(codex_comment(
-        &part(HEAD, "completed", "true"),
-        &part(OLD, "completed", "null"),
-    ));
-    let earlier_review = reviewed(CODEX, 41, OLD);
-    let signals = |receipt: &str| {
-        [
-            finished_head_with_earlier_findings_unresolved_on_github.clone(),
-            earlier_review.clone(),
-            commented(codex_receipt(receipt)),
-        ]
+fn codex_unresolved_findings_resolved_in_scope_stop_holding_only_while_codex_last_reviewed_the_head_clean()
+ {
+    const RECEIPT_AT: u64 = PUSHED_AT + 100;
+    let summary_at = |written_at_unix| {
+        commented_at(
+            codex_comment(
+                &part(HEAD, "completed", "true"),
+                &part(OLD, "completed", "null"),
+            ),
+            written_at_unix,
+        )
     };
-    for receipt in [&HEAD[..10], HEAD] {
+    let earlier_review = reviewed(CODEX, 41, OLD);
+    let state_after = |summary_written_at: u64, receipt: &str| {
+        state_holding(
+            &[
+                summary_at(summary_written_at),
+                earlier_review.clone(),
+                commented_at(codex_receipt(receipt), RECEIPT_AT),
+            ],
+            CODEX,
+            &[41],
+            &[],
+        )
+    };
+    for (summary_written_at, receipt) in [
+        (RECEIPT_AT + 2, &HEAD[..10]),
+        (RECEIPT_AT + 30, &HEAD[..10]),
+        (RECEIPT_AT - 1, HEAD),
+    ] {
         assert_eq!(
-            state_holding(&signals(receipt), CODEX, &[41], &[]),
+            state_after(summary_written_at, receipt),
             GitHubReviewBotState::Commented,
-            "{receipt}"
+            "{summary_written_at} {receipt}"
         );
     }
-    for receipt in [&OLD[..10], &HEAD[..6], "1196D9CA5D", ""] {
+    for (summary_written_at, receipt) in [
+        (RECEIPT_AT + 31, &HEAD[..10]),
+        (RECEIPT_AT + 120, HEAD),
+        (RECEIPT_AT + 2, &OLD[..10]),
+        (RECEIPT_AT + 2, &HEAD[..6]),
+        (RECEIPT_AT + 2, "1196D9CA5D"),
+        (RECEIPT_AT + 2, ""),
+    ] {
         assert_eq!(
-            state_holding(&signals(receipt), CODEX, &[41], &[]),
+            state_after(summary_written_at, receipt),
             GitHubReviewBotState::Working,
-            "{receipt}"
+            "{summary_written_at} {receipt}"
         );
     }
-    let receipt_without_commit = commented("<!-- codex-review-receipt:v1 -->".to_string());
     assert_eq!(
         state_holding(
             &[
-                finished_head_with_earlier_findings_unresolved_on_github,
+                summary_at(RECEIPT_AT + 2),
                 earlier_review,
-                receipt_without_commit,
+                commented_at("<!-- codex-review-receipt:v1 -->".to_string(), RECEIPT_AT),
             ],
             CODEX,
             &[41],

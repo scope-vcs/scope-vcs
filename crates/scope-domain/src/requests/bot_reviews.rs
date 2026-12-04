@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 mod codex_state;
 pub use codex_state::is_codex_review_comment;
-use codex_state::{CODEX_REVIEW_BOT_LOGIN, CodexReviewState, receipt_reviewed};
+use codex_state::{CODEX_REVIEW_BOT_LOGIN, CodexReviewState, receipt_reports_latest_run};
 
 #[cfg(test)]
 mod tests;
@@ -58,6 +58,7 @@ pub enum GitHubReviewBotSignal {
     Commented {
         login: String,
         body: String,
+        written_at_unix: u64,
     },
 }
 
@@ -197,14 +198,24 @@ fn bot_state(
     let reported = signals
         .iter()
         .filter_map(|signal| match signal {
-            GitHubReviewBotSignal::Commented { body, .. } => CodexReviewState::parse(body),
+            GitHubReviewBotSignal::Commented {
+                body,
+                written_at_unix,
+                ..
+            } => CodexReviewState::parse(body).map(|state| (*written_at_unix, state)),
             GitHubReviewBotSignal::Reviewed { .. } | GitHubReviewBotSignal::Reacted { .. } => None,
         })
         .collect::<Vec<_>>();
-    let receipted_without_review = signals.iter().any(|signal| {
-        matches!(signal, GitHubReviewBotSignal::Commented { body, .. }
-            if receipt_reviewed(body, head_oid))
-    });
+    let receipted_without_review = reported
+        .iter()
+        .map(|(reported_at_unix, _)| *reported_at_unix)
+        .max()
+        .is_some_and(|reported_at_unix| {
+            signals.iter().any(|signal| {
+                matches!(signal, GitHubReviewBotSignal::Commented { body, written_at_unix, .. }
+                    if receipt_reports_latest_run(body, *written_at_unix, head_oid, reported_at_unix))
+            })
+        });
     let head_reviews = signals
         .iter()
         .filter_map(|signal| match signal {
@@ -224,7 +235,7 @@ fn bot_state(
     if reports_state || !reported.is_empty() {
         let states = reported
             .iter()
-            .filter_map(|state| state.state_for(head_oid))
+            .filter_map(|(_, state)| state.state_for(head_oid))
             .collect::<Vec<_>>();
         let state = states
             .iter()
@@ -234,7 +245,7 @@ fn bot_state(
             .unwrap_or_else(working);
         let findings_unseen = reported
             .iter()
-            .any(|state| state.reports_unresolved_findings_for(head_oid))
+            .any(|(_, state)| state.reports_unresolved_findings_for(head_oid))
             && head_reviews.is_empty()
             && !receipted_without_review
             && !holds_open_findings;

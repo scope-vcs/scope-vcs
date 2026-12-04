@@ -9,6 +9,7 @@ const RECEIPT_MARKER: &str = "<!-- codex-review-receipt:v1 -->";
 const RECEIPT_COMMIT: &str = "**Reviewed commit:** `";
 const FULL_OID_LENGTH: usize = 40;
 const SHORT_OID_MIN_LENGTH: usize = 7;
+const RECEIPT_RUN_REPORT_SECS: u64 = 30;
 const REVIEW_SUFFIX: &str = "_review";
 const CODE_REVIEW: &str = "code_review";
 const COMPLETED: &str = "completed";
@@ -42,7 +43,17 @@ pub fn is_codex_review_comment(body: &str) -> bool {
     body.contains(MARKER) || body.contains(RECEIPT_MARKER)
 }
 
-pub(super) fn receipt_reviewed(body: &str, head_oid: &str) -> bool {
+pub(super) fn receipt_reports_latest_run(
+    body: &str,
+    written_at_unix: u64,
+    head_oid: &str,
+    reported_at_unix: u64,
+) -> bool {
+    receipt_reviewed(body, head_oid)
+        && reported_at_unix <= written_at_unix.saturating_add(RECEIPT_RUN_REPORT_SECS)
+}
+
+fn receipt_reviewed(body: &str, head_oid: &str) -> bool {
     receipt_commit(body).is_some_and(|commit| {
         commit.len() >= SHORT_OID_MIN_LENGTH && is_lower_hex(commit) && head_oid.starts_with(commit)
     })

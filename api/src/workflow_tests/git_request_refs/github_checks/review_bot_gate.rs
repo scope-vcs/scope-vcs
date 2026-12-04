@@ -73,16 +73,23 @@ fn codex_state_on(code: (&str, &str), security: (&str, &str), findings: &str) ->
 }
 
 async fn codex_comments(request: &OwnerRequest, action: &str, body: &str) {
-    request.fake.pulls.comment_as(1, CODEX, body);
+    codex_comments_at(request, action, body, AFTER_PUSH).await;
+}
+
+async fn codex_comments_at(request: &OwnerRequest, action: &str, body: &str, written_at: &str) {
+    request.fake.pulls.comment_as(1, CODEX, body, written_at);
     deliver_codex_comment(request, action, body).await;
 }
 
-async fn codex_posts_clean_receipt(request: &OwnerRequest, head: &str) {
+async fn codex_posts_clean_receipt(request: &OwnerRequest, head: &str, written_at: &str) {
     let body = format!(
         "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. :tada:\n\n**Reviewed commit:** `{}`",
         &head[..10]
     );
-    request.fake.pulls.post_comment_as(1, CODEX, &body);
+    request
+        .fake
+        .pulls
+        .post_comment_as(1, CODEX, &body, written_at);
     deliver_codex_comment(request, "created", &body).await;
 }
 
@@ -566,10 +573,10 @@ async fn a_thumbs_up_on_the_comment_that_asked_for_the_review_clears_the_bot() {
     let request = gated_request("review-bot-comment-reaction").await;
     let pulls = &request.fake.pulls;
     for _ in 0..12 {
-        let earlier = pulls.post_comment_as(1, "octocat", "@greptileai review");
+        let earlier = pulls.post_comment_as(1, "octocat", "@greptileai review", AFTER_PUSH);
         pulls.react_to_comment_as(earlier, "octocat", "+1", AFTER_PUSH);
     }
-    let asked = pulls.post_comment_as(1, "octocat", "@greptileai review");
+    let asked = pulls.post_comment_as(1, "octocat", "@greptileai review", AFTER_PUSH);
     pulls.react_to_comment_as(asked, "octocat", "+1", AFTER_PUSH);
     pulls.react_to_comment_as(asked, GREPTILE, "+1", BEFORE_PUSH);
     reconcile_now(&request).await;
@@ -635,7 +642,8 @@ async fn codex_findings_hold_the_merge_until_their_review_is_imported() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn codex_findings_resolved_in_scope_stop_holding_once_codex_reviews_a_later_head_clean() {
+async fn codex_findings_resolved_in_scope_stop_holding_only_while_codex_last_reviewed_the_head_clean()
+ {
     let request = gated_request("review-bot-resolved-in-scope").await;
     let first_head = request.head();
     request.fake.report_pull_review(
@@ -701,11 +709,49 @@ async fn codex_findings_resolved_in_scope_stop_holding_once_codex_reviews_a_late
         (states("working", "not_started"), "ReviewsPending".into())
     );
 
-    codex_posts_clean_receipt(&request, &head).await;
+    codex_posts_clean_receipt(&request, &head, AFTER_PUSH).await;
     assert_eq!(reconcile(&request, unix_now()).await, 1);
     assert_eq!(
         bot_states(&request).await,
         (states("commented", "not_started"), "Ready".into())
+    );
+
+    codex_comments_at(
+        &request,
+        "edited",
+        &codex_state(&head, "completed", "completed", "true"),
+        "2099-01-01T00:02:00Z",
+    )
+    .await;
+    assert_eq!(reconcile(&request, unix_now()).await, 1);
+    assert_eq!(
+        bot_states(&request).await,
+        (states("working", "not_started"), "ReviewsPending".into())
+    );
+
+    request.fake.report_pull_review(
+        serde_json::json!({
+            "id": 312,
+            "user": { "id": 88, "login": CODEX, "type": "Bot", "avatar_url": null },
+            "body": "Bound the retry.",
+            "html_url": format!("https://github.com/{GITHUB_FULL_NAME}/pull/1#pullrequestreview-312"),
+            "commit_id": head,
+            "submitted_at": "2026-10-20T12:05:00Z",
+        }),
+        Vec::new(),
+    );
+    request.fake.pulls.review_as(1, 312, CODEX, &head);
+    reconcile_now(&request).await;
+    import_due_github_reviews(&request.state, unix_now())
+        .await
+        .unwrap();
+    reconcile_now(&request).await;
+    assert_eq!(
+        bot_states(&request).await,
+        (
+            states("commented", "not_started"),
+            "ReviewFindingsOpen".into()
+        )
     );
 }
 
