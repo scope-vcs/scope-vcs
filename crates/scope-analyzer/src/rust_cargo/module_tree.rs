@@ -4,10 +4,11 @@ use crate::{
 };
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use syn::{
-    Attribute, Block, Expr, ExprLit, ExprMacro, ImplItemFn, ItemConst, ItemEnum, ItemExternCrate,
-    ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait,
-    ItemTraitAlias, ItemType, ItemUnion, ItemUse, Lit, Macro, Meta, MetaList, Token, UseTree,
-    parse::Parser, punctuated::Punctuated, visit::Visit,
+    Arm, Attribute, Block, Expr, ExprLit, ExprMacro, ImplItemConst, ImplItemFn, ImplItemMacro,
+    ImplItemType, ItemConst, ItemEnum, ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl,
+    ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait, ItemTraitAlias, ItemType, ItemUnion,
+    ItemUse, Lit, Local, Macro, Meta, MetaList, StmtMacro, Token, TraitItemConst, TraitItemFn,
+    TraitItemMacro, TraitItemType, UseTree, parse::Parser, punctuated::Punctuated, visit::Visit,
 };
 
 const SOURCE_INCLUDE_MACRO: &str = "include";
@@ -361,6 +362,11 @@ macro_rules! cfg_scoped_items {
 
 impl<'ast> Visit<'ast> for Collector<'_> {
     cfg_scoped_items! {
+        visit_arm(Arm) => syn::visit::visit_arm;
+        visit_impl_item_const(ImplItemConst) => syn::visit::visit_impl_item_const;
+        visit_impl_item_fn(ImplItemFn) => syn::visit::visit_impl_item_fn;
+        visit_impl_item_macro(ImplItemMacro) => syn::visit::visit_impl_item_macro;
+        visit_impl_item_type(ImplItemType) => syn::visit::visit_impl_item_type;
         visit_item_const(ItemConst) => syn::visit::visit_item_const;
         visit_item_enum(ItemEnum) => syn::visit::visit_item_enum;
         visit_item_extern_crate(ItemExternCrate) => Collector::extern_crate_item;
@@ -375,7 +381,18 @@ impl<'ast> Visit<'ast> for Collector<'_> {
         visit_item_type(ItemType) => syn::visit::visit_item_type;
         visit_item_union(ItemUnion) => syn::visit::visit_item_union;
         visit_item_use(ItemUse) => Collector::use_item;
-        visit_impl_item_fn(ImplItemFn) => syn::visit::visit_impl_item_fn;
+        visit_local(Local) => syn::visit::visit_local;
+        visit_stmt_macro(StmtMacro) => syn::visit::visit_stmt_macro;
+        visit_trait_item_const(TraitItemConst) => syn::visit::visit_trait_item_const;
+        visit_trait_item_fn(TraitItemFn) => syn::visit::visit_trait_item_fn;
+        visit_trait_item_macro(TraitItemMacro) => syn::visit::visit_trait_item_macro;
+        visit_trait_item_type(TraitItemType) => syn::visit::visit_trait_item_type;
+    }
+
+    fn visit_expr(&mut self, node: &'ast Expr) {
+        self.cfg_scoped(expr_attrs(node), |collector| {
+            syn::visit::visit_expr(collector, node);
+        });
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
@@ -427,6 +444,51 @@ impl<'ast> Visit<'ast> for Collector<'_> {
             );
         }
         syn::visit::visit_path(self, node);
+    }
+}
+
+fn expr_attrs(expr: &Expr) -> &[Attribute] {
+    match expr {
+        Expr::Array(node) => &node.attrs,
+        Expr::Assign(node) => &node.attrs,
+        Expr::Async(node) => &node.attrs,
+        Expr::Await(node) => &node.attrs,
+        Expr::Binary(node) => &node.attrs,
+        Expr::Block(node) => &node.attrs,
+        Expr::Break(node) => &node.attrs,
+        Expr::Call(node) => &node.attrs,
+        Expr::Cast(node) => &node.attrs,
+        Expr::Closure(node) => &node.attrs,
+        Expr::Const(node) => &node.attrs,
+        Expr::Continue(node) => &node.attrs,
+        Expr::Field(node) => &node.attrs,
+        Expr::ForLoop(node) => &node.attrs,
+        Expr::Group(node) => &node.attrs,
+        Expr::If(node) => &node.attrs,
+        Expr::Index(node) => &node.attrs,
+        Expr::Infer(node) => &node.attrs,
+        Expr::Let(node) => &node.attrs,
+        Expr::Lit(node) => &node.attrs,
+        Expr::Loop(node) => &node.attrs,
+        Expr::Macro(node) => &node.attrs,
+        Expr::Match(node) => &node.attrs,
+        Expr::MethodCall(node) => &node.attrs,
+        Expr::Paren(node) => &node.attrs,
+        Expr::Path(node) => &node.attrs,
+        Expr::Range(node) => &node.attrs,
+        Expr::RawAddr(node) => &node.attrs,
+        Expr::Reference(node) => &node.attrs,
+        Expr::Repeat(node) => &node.attrs,
+        Expr::Return(node) => &node.attrs,
+        Expr::Struct(node) => &node.attrs,
+        Expr::Try(node) => &node.attrs,
+        Expr::TryBlock(node) => &node.attrs,
+        Expr::Tuple(node) => &node.attrs,
+        Expr::Unary(node) => &node.attrs,
+        Expr::Unsafe(node) => &node.attrs,
+        Expr::While(node) => &node.attrs,
+        Expr::Yield(node) => &node.attrs,
+        Expr::Verbatim(_) | _ => &[],
     }
 }
 

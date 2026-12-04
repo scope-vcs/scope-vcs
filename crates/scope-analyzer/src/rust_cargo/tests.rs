@@ -712,6 +712,85 @@ fn dogfood_scope_workspace_manifests() {
     assert!(output.analyzed_files.len() > 50);
 }
 
+#[test]
+fn cfg_test_locals_and_expressions_stay_in_test_only_scope() {
+    let root = fixture(&[
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"app\", \"devhelper\"]\n",
+        ),
+        (
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\n[dev-dependencies]\ndevhelper = { path = \"../devhelper\" }\n",
+        ),
+        (
+            "app/src/lib.rs",
+            concat!(
+                "pub fn run() {\n",
+                "    #[cfg(test)]\n",
+                "    let _ = (include_str!(\"local_fixture.txt\"), devhelper::mark());\n",
+                "    #[cfg(test)]\n",
+                "    {\n",
+                "        let _ = include_str!(\"expr_fixture.txt\");\n",
+                "    }\n",
+                "}\n",
+            ),
+        ),
+        ("app/src/local_fixture.txt", "local\n"),
+        ("app/src/expr_fixture.txt", "expr\n"),
+        ("devhelper/Cargo.toml", "[package]\nname = \"devhelper\"\n"),
+        ("devhelper/src/lib.rs", "pub fn mark() {}\n"),
+    ]);
+
+    let output = analyze_rust(root.path());
+
+    assert_eq!(
+        edge(
+            &output,
+            "app/src/lib.rs",
+            "app/src/local_fixture.txt",
+            EdgeKind::Include
+        ),
+        None
+    );
+    assert_eq!(
+        edge(
+            &output,
+            "app/src/lib.rs",
+            "app/src/expr_fixture.txt",
+            EdgeKind::Include
+        ),
+        None
+    );
+    assert_eq!(
+        edge(
+            &output,
+            "app/src/lib.rs",
+            "app/src/local_fixture.txt",
+            EdgeKind::Include.in_test_code(),
+        ),
+        Some(EdgePrecision::Confirmed)
+    );
+    assert_eq!(
+        edge(
+            &output,
+            "app/src/lib.rs",
+            "app/src/expr_fixture.txt",
+            EdgeKind::Include.in_test_code(),
+        ),
+        Some(EdgePrecision::Confirmed)
+    );
+    assert_eq!(
+        edge(
+            &output,
+            "app/src/lib.rs",
+            "cargo:devhelper",
+            EdgeKind::CrateReference.in_test_code(),
+        ),
+        Some(EdgePrecision::Heuristic)
+    );
+}
+
 fn manifest_entry(root: &Path, path: &str) -> SnapshotManifestEntry {
     SnapshotManifestEntry {
         path: path.to_owned(),
