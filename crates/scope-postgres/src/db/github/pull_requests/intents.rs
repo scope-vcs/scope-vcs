@@ -125,7 +125,6 @@ pub(in crate::db) async fn queue_carrier_for_pushed_head<C: ConnectionTrait>(
                     THEN pull_request.merge_commit_oid END,
                 merged_head_oid = CASE WHEN {SAME_REPOSITORY}
                     THEN pull_request.merged_head_oid END,
-                head_oid = CASE WHEN {SAME_REPOSITORY} THEN pull_request.head_oid END,
                 commented_head_oid = CASE WHEN {SAME_REPOSITORY}
                     THEN pull_request.commented_head_oid END,
                 commented_at_unix = CASE WHEN {SAME_REPOSITORY}

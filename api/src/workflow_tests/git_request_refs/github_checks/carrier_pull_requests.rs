@@ -91,10 +91,9 @@ async fn revise(request: &OwnerRequest, contents: &str) {
     push_pass(&request.state, unix_now()).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_revision_merged_before_the_carrier_reads_github_again_keeps_its_branch() {
-    let request = owner_request("carrier-revised-then-merged", &[]).await;
-    let (state, fake) = (&request.state, &request.fake);
+async fn carried_on_published_main(label: &str) -> OwnerRequest {
+    let request = owner_request(label, &[]).await;
+    let state = &request.state;
     state
         .metadata
         .repositories()
@@ -111,11 +110,17 @@ async fn a_revision_merged_before_the_carrier_reads_github_again_keeps_its_branc
     .await;
     while push_pass(state, unix_now()).await > 0 {}
     assert_eq!(pull_request_pass(state).await, 1);
+    request
+}
 
-    revise(&request, "revised work\n").await;
-    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+async fn revise_and_merge(request: &OwnerRequest) {
+    revise(request, "revised work\n").await;
+    assert_eq!(
+        request.fake.branch_head(&request.branch()),
+        Some(request.head())
+    );
     let merged = api_request(
-        router(state.clone()),
+        router(request.state.clone()),
         "POST",
         &repo_request_merge(TEST_REPO_OWNER, TEST_REPO_NAME, &request.request_id),
         Some(&bearer_header()),
@@ -123,6 +128,47 @@ async fn a_revision_merged_before_the_carrier_reads_github_again_keeps_its_branc
     )
     .await;
     expect_json(merged, StatusCode::OK).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_carrier_job_that_read_github_before_a_revision_and_merge_keeps_the_branch() {
+    let request = carried_on_published_main("carrier-read-before-revision").await;
+    let (state, fake) = (&request.state, &request.fake);
+    let requests = state.metadata.requests();
+    let now = unix_now();
+    assert!(
+        requests
+            .requeue_github_pull_request(GITHUB_REPOSITORY_ID, &request.request_id, now)
+            .await
+            .unwrap()
+    );
+    let reading = requests
+        .claim_due_github_pull_requests("read_before_revision", now, now + 300, 1)
+        .await
+        .unwrap()
+        .remove(0);
+
+    revise_and_merge(&request).await;
+    requests
+        .finish_github_pull_request(
+            &reading,
+            "read_before_revision",
+            scope_postgres::db::GitHubJobOutcome::Succeeded(()),
+            None,
+            unix_now(),
+        )
+        .await
+        .unwrap();
+    while push_pass(state, unix_now()).await > 0 {}
+    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+    assert_eq!(fake.pulls.pull(1)["state"], "open");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revision_merged_before_the_carrier_reads_github_again_keeps_its_branch() {
+    let request = carried_on_published_main("carrier-revised-then-merged").await;
+    let (state, fake) = (&request.state, &request.fake);
+    revise_and_merge(&request).await;
     while push_pass(state, unix_now()).await > 0 {}
     assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
     assert_eq!(fake.pulls.pull(1)["state"], "open");
@@ -442,7 +488,6 @@ async fn a_close_delivered_before_the_first_run_saved_the_pull_request_still_win
         number,
         format!("https://github.com/{GITHUB_FULL_NAME}/pull/{number}"),
         "main".into(),
-        "head".into(),
         None,
     );
 

@@ -207,7 +207,6 @@ async fn a_pushed_head_queues_one_carrier_and_the_newest_intent_wins_over_a_runn
         5,
         "https://github.com/octo/checks/pull/5".into(),
         "main".into(),
-        "head".into(),
         None,
     );
     assert_eq!(
@@ -343,7 +342,6 @@ async fn ending_a_request_turns_its_carrier_intent_into_a_close() {
         5,
         "https://github.com/octo/checks/pull/5".into(),
         "main".into(),
-        "head".into(),
         None,
     );
     store
@@ -399,7 +397,6 @@ async fn a_claim_for_the_old_repository_cannot_record_its_pull_request_after_a_r
         5,
         "https://github.com/octo/checks-42/pull/5".into(),
         "main".into(),
-        "head".into(),
         None,
     );
     assert_eq!(
@@ -431,7 +428,6 @@ async fn opened_carrier(store: &MetadataStore) {
         5,
         "https://github.com/octo/checks-42/pull/5".into(),
         "main".into(),
-        "head".into(),
         None,
     );
     opened.record_commented(oid('a'), 11);
@@ -474,7 +470,7 @@ async fn a_delivery_requeues_only_the_carrier_in_that_github_repository() {
 }
 
 #[tokio::test]
-async fn a_head_read_from_github_before_scope_pushes_again_is_not_kept() {
+async fn a_push_to_the_branch_fences_a_carrier_job_already_reading_github() {
     let store = postgres_store();
     opened_carrier(&store).await;
     let requests = store.requests();
@@ -484,16 +480,17 @@ async fn a_head_read_from_github_before_scope_pushes_again_is_not_kept() {
             .await
             .unwrap()
     );
-    let mut reading = claim(&store, "claim_2", 20).await.remove(0);
-    reading.observe(GitHubPullRequestObservation {
-        number: 5,
-        url: "https://github.com/octo/checks-42/pull/5".into(),
-        base: "main".into(),
-        head_oid: oid('a'),
-        state: GitHubPullRequestObservedState::Open,
-    });
+    let reading = claim(&store, "claim_2", 20).await.remove(0);
+    assert!(!requests.github_branch_push_pending("req_1").await.unwrap());
 
     queue_branch_push(&store, &GitHubBranch::Request("req_1".into()), 'b', 21).await;
+    assert!(requests.github_branch_push_pending("req_1").await.unwrap());
+    assert!(
+        !requests
+            .github_pull_request_claim_holds("req_1", "claim_2", reading.intent_sequence)
+            .await
+            .unwrap()
+    );
     requests
         .finish_github_pull_request(
             &reading,
@@ -504,9 +501,10 @@ async fn a_head_read_from_github_before_scope_pushes_again_is_not_kept() {
         )
         .await
         .unwrap();
-    let finished = carrier(&store, "req_1").await.unwrap();
-    assert_eq!(finished.pull_request.unwrap().head_oid, None);
-    assert_eq!(finished.job_state, GitHubPullRequestJobState::Queued);
+    assert_eq!(
+        carrier(&store, "req_1").await.unwrap().job_state,
+        GitHubPullRequestJobState::Queued
+    );
 }
 
 #[tokio::test]
@@ -583,7 +581,6 @@ async fn open_carrier_and_merge(store: &MetadataStore, id: &str, number: u64, at
         number,
         format!("https://github.com/octo/checks-42/pull/{number}"),
         "main".into(),
-        request.change().unwrap().head_oid.clone(),
         None,
     );
     store
@@ -613,13 +610,13 @@ async fn open_carrier_and_merge(store: &MetadataStore, id: &str, number: u64, at
     persist_ended(store, &request).await;
 }
 
-async fn github_moves_head(store: &MetadataStore, request_id: &str) {
+async fn github_closes_pull_request(store: &MetadataStore, request_id: &str) {
     store
         .db
         .execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "UPDATE scope_github_pull_requests SET head_oid = $2 WHERE request_id = $1",
-            [request_id.into(), oid('f').into()],
+            "UPDATE scope_github_pull_requests SET state = 'closed_on_github' WHERE request_id = $1",
+            [request_id.into()],
         ))
         .await
         .unwrap();
@@ -672,7 +669,6 @@ async fn a_merge_leaves_carrier_and_branch_to_github_only_when_main_is_published
                 number: 5,
                 url: "https://github.com/octo/checks-42/pull/5".into(),
                 base: "main".into(),
-                head_oid: "head".into(),
                 state: GitHubPullRequestObservedState::Merged(merge.clone()),
             });
             assert_eq!(
@@ -804,7 +800,7 @@ async fn ended_requests_whose_branches_github_still_has_are_listed_and_released_
         [("req_1", Some(oid('m')))]
     );
 
-    github_moves_head(&store, "req_1").await;
+    github_closes_pull_request(&store, "req_1").await;
     requests
         .release_published_merges(REPO, &["req_1".to_string()], 40)
         .await
@@ -824,12 +820,12 @@ async fn ended_requests_whose_branches_github_still_has_are_listed_and_released_
 }
 
 #[tokio::test]
-async fn a_release_keeps_a_branch_github_may_still_merge_and_deletes_one_whose_head_moved() {
+async fn a_release_keeps_a_branch_github_may_still_merge_and_deletes_one_github_closed() {
     let store = postgres_store();
     connect_publishing(&store, true).await;
     open_carrier_and_merge(&store, "req_1", 5, 10).await;
     open_carrier_and_merge(&store, "req_2", 6, 30).await;
-    github_moves_head(&store, "req_2").await;
+    github_closes_pull_request(&store, "req_2").await;
     let requests = store.requests();
     assert_eq!(
         requests

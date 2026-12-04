@@ -22,7 +22,6 @@ pub(crate) struct GitHubPullRequestRecord {
     pub(crate) number: u64,
     pub(crate) url: String,
     pub(crate) base: String,
-    pub(crate) head_oid: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +55,6 @@ struct PullRequestBody {
     number: u64,
     html_url: String,
     base: BranchBody,
-    head: HeadBody,
 }
 
 #[derive(Deserialize)]
@@ -135,7 +133,6 @@ impl From<PullRequestBody> for GitHubPullRequestRecord {
             number: body.number,
             url: body.html_url,
             base: body.base.name,
-            head_oid: body.head.sha,
         }
     }
 }

@@ -21,17 +21,18 @@ use scope_domain::{
         GitHubConnection, GitHubReviewBotSettings, PRIVATE_REQUESTS_WITHHELD_MESSAGE,
     },
     requests::{
-        GITHUB_MERGE_PENDING_MESSAGE, GitHubMergeMainCheck, GitHubPullRequest,
-        GitHubPullRequestIntent, GitHubPullRequestObservation, GitHubPullRequestObservedState,
-        GitHubPullRequestStep, carrier_may_change, carrier_text_digest, carries_private_request,
-        github_retry_at, lands_with_main, may_carry_on_github, review_request_comment_body,
-        review_request_marker,
+        GitHubMergeMainCheck, GitHubPullRequest, GitHubPullRequestIntent,
+        GitHubPullRequestObservation, GitHubPullRequestObservedState, GitHubPullRequestStep,
+        carrier_may_change, carrier_text_digest, carries_private_request, github_retry_at,
+        lands_with_main, may_carry_on_github, review_request_comment_body, review_request_marker,
     },
 };
 use scope_postgres::db::{
     GitHubJobOutcome, GitHubMergeCheckedAgainstMain, GitHubPullRequestFinish,
 };
 use std::time::Duration;
+
+mod github_merge;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const BATCH_SIZE: usize = 4;
@@ -244,22 +245,21 @@ async fn advance(
         .as_ref()
         .map(|connection| connection.review_bots.clone())
         .unwrap_or_default();
-    refresh_from_github(&app, carrier).await?;
-    if let Some(request) = state
-        .metadata
-        .requests()
-        .request_by_id(&carrier.request_id)
+    let github_head = refresh_from_github(&app, carrier).await?;
+    if let Some(github_head) = github_head
+        && github_merge::settle(
+            state,
+            &app,
+            &claim,
+            carrier,
+            connection.as_ref(),
+            &github_head,
+            now_unix,
+        )
         .await?
-        && let Some(recheck_at_unix) =
-            carrier.github_merge_recheck_at(&request, connection.as_ref(), now_unix)
+            == Flow::Stop
     {
-        if let Some(retarget) = carrier.retarget_for_github_merge(&request, connection.as_ref()) {
-            take_step(&app, &claim, carrier, retarget, &review_bots, None).await?;
-        }
-        return Err(JobFailure::AwaitingGitHub {
-            error: GITHUB_MERGE_PENDING_MESSAGE.to_string(),
-            recheck_at_unix,
-        });
+        return Ok(());
     }
     let text = match &carrier.intent {
         GitHubPullRequestIntent::Open { .. } if review_bots.open_pull_requests => {
@@ -327,9 +327,9 @@ impl Claim<'_> {
 async fn refresh_from_github(
     app: &GitHubApp,
     carrier: &mut GitHubPullRequest,
-) -> Result<(), JobFailure> {
+) -> Result<Option<String>, JobFailure> {
     let Some(number) = carrier.pull_request.as_ref().map(|opened| opened.number) else {
-        return Ok(());
+        return Ok(None);
     };
     let destination = &carrier.destination;
     let snapshot = app
@@ -340,11 +340,11 @@ async fn refresh_from_github(
         )
         .await
         .map_err(call_failure)?;
+    let head_oid = snapshot.head_oid;
     carrier.observe(GitHubPullRequestObservation {
         number,
         url: snapshot.url,
         base: snapshot.base,
-        head_oid: snapshot.head_oid,
         state: match snapshot.merge {
             Some(merge) => GitHubPullRequestObservedState::Merged(merge),
             None if snapshot.open => GitHubPullRequestObservedState::Open,
@@ -353,7 +353,7 @@ async fn refresh_from_github(
             },
         },
     });
-    Ok(())
+    Ok(Some(head_oid))
 }
 
 async fn ensure_may_carry(
@@ -423,25 +423,15 @@ async fn take_step(
                 .await
                 .map_err(call_failure)?
             {
-                Some(GitHubPullRequestRecord {
-                    number,
-                    url,
-                    base,
-                    head_oid,
-                }) => {
-                    carrier.record_opened(number, url, base, head_oid, None);
+                Some(GitHubPullRequestRecord { number, url, base }) => {
+                    carrier.record_opened(number, url, base, None);
                 }
                 None => {
                     let text = text()?;
                     if !claim.holds().await? {
                         return Ok(Flow::Stop);
                     }
-                    let GitHubPullRequestRecord {
-                        number,
-                        url,
-                        base,
-                        head_oid,
-                    } = app
+                    let GitHubPullRequestRecord { number, url, base } = app
                         .create_pull_request(
                             installation_id,
                             &full_name,
@@ -452,7 +442,7 @@ async fn take_step(
                         )
                         .await
                         .map_err(call_failure)?;
-                    carrier.record_opened(number, url, base, head_oid, Some(text.digest.clone()));
+                    carrier.record_opened(number, url, base, Some(text.digest.clone()));
                 }
             }
         }
@@ -518,19 +508,14 @@ async fn take_step(
         }
         GitHubPullRequestStep::AdoptToClose => {
             let head = carrier.branch().name();
-            let Some(GitHubPullRequestRecord {
-                number,
-                url,
-                base,
-                head_oid,
-            }) = app
+            let Some(GitHubPullRequestRecord { number, url, base }) = app
                 .open_pull_request_for_head(installation_id, &full_name, &head)
                 .await
                 .map_err(call_failure)?
             else {
                 return Ok(Flow::Stop);
             };
-            carrier.record_opened(number, url, base, head_oid, None);
+            carrier.record_opened(number, url, base, None);
         }
         GitHubPullRequestStep::Close { number } => {
             match app

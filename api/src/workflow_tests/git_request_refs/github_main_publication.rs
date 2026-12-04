@@ -414,6 +414,7 @@ async fn a_carrier_whose_head_moved_on_github_after_the_merge_lets_its_branch_go
             .unwrap(),
         1
     );
+    assert_eq!(fake.pulls.pull(1)["state"], "closed");
     push_pass(state, unix_now()).await;
     assert_eq!(fake.branch_head(&request.branch()), None);
 }

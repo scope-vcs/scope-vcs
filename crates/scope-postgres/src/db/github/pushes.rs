@@ -205,6 +205,16 @@ impl RequestStore {
             .and_then(|push| push.delivered_at(head_oid)))
     }
 
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_branch_push_pending"))]
+    pub async fn github_branch_push_pending(
+        &self,
+        request_id: &str,
+    ) -> Result<bool, PostgresError> {
+        Ok(latest_github_push(self.db.as_ref(), request_id)
+            .await?
+            .is_some_and(|push| push.sends_head()))
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "finish_github_push"))]
     pub async fn finish_github_push(
         &self,
@@ -265,7 +275,7 @@ impl RequestStore {
         if let (GitHubBranch::Request(request_id), Some(target_oid), GitHubPushState::Succeeded) =
             (&push.branch, &push.target_oid, push.state)
         {
-            super::pull_requests::forget_carrier_head(&tx, request_id).await?;
+            super::pull_requests::fence_carrier_job(&tx, request_id).await?;
             super::pull_requests::queue_carrier_for_pushed_head(
                 &tx, request_id, target_oid, now_unix,
             )
@@ -318,7 +328,7 @@ pub(in crate::db) async fn queue_github_push(
     ))
     .await?;
     if let (Some(request_id), Some(_)) = (&request_id, target_oid) {
-        super::pull_requests::forget_carrier_head(conn, request_id).await?;
+        super::pull_requests::fence_carrier_job(conn, request_id).await?;
     }
     conn.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,

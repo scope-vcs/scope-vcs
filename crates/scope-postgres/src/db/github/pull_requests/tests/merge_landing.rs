@@ -52,12 +52,11 @@ pub(crate) fn squash_merged_on_github(
     head_oid: &str,
 ) -> GitHubPullRequest {
     let url = "https://github.com/octo/checks-42/pull/5".to_string();
-    claimed.record_opened(5, url.clone(), "main".into(), "head".into(), None);
+    claimed.record_opened(5, url.clone(), "main".into(), None);
     claimed.observe(GitHubPullRequestObservation {
         number: 5,
         url,
         base: "main".into(),
-        head_oid: "head".into(),
         state: GitHubPullRequestObservedState::Merged(GitHubPullRequestMerge {
             merge_commit_oid: oid(SQUASH),
             head_oid: head_oid.to_string(),

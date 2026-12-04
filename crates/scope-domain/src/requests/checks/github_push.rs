@@ -101,6 +101,14 @@ impl GitHubPush {
             .then_some(self.updated_at_unix)
     }
 
+    pub fn sends_head(&self) -> bool {
+        self.target_oid.is_some()
+            && matches!(
+                self.state,
+                GitHubPushState::Queued | GitHubPushState::Running
+            )
+    }
+
     pub fn delivered_head(&self) -> Option<&str> {
         (self.state == GitHubPushState::Succeeded)
             .then_some(self.target_oid.as_deref())
