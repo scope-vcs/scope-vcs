@@ -248,7 +248,7 @@ async fn a_pushed_head_queues_one_carrier_and_the_newest_intent_wins_over_a_runn
 }
 
 #[tokio::test]
-async fn a_failed_attempt_waits_for_its_retry_and_a_final_failure_keeps_the_error() {
+async fn retries_and_github_waits_run_at_their_time_and_a_final_failure_keeps_the_error() {
     let store = postgres_store();
     connect(&store, true).await;
     submitted_full_view_request(&store, "req_1").await;
@@ -272,23 +272,45 @@ async fn a_failed_attempt_waits_for_its_retry_and_a_final_failure_keeps_the_erro
     assert!(claim(&store, "claim_2", 39).await.is_empty());
     let retried = claim(&store, "claim_3", 40).await.remove(0);
     assert_eq!(retried.last_error.as_deref(), Some("GitHub was down"));
+    assert_eq!(retried.attempts, 2);
 
     requests
         .finish_github_pull_request(
             &retried,
             "claim_3",
-            GitHubJobOutcome::Failed {
-                error: "The Scope GitHub App cannot open pull requests here.".into(),
-                retry_at_unix: None,
+            GitHubJobOutcome::AwaitingGitHub {
+                error: "GitHub has not merged it yet".into(),
+                recheck_at_unix: 70,
             },
             None,
             41,
         )
         .await
         .unwrap();
+    assert!(claim(&store, "claim_4", 69).await.is_empty());
+    let rechecked = claim(&store, "claim_5", 70).await.remove(0);
+    assert_eq!(
+        rechecked.last_error.as_deref(),
+        Some("GitHub has not merged it yet")
+    );
+    assert_eq!(rechecked.attempts, 1);
+
+    requests
+        .finish_github_pull_request(
+            &rechecked,
+            "claim_5",
+            GitHubJobOutcome::Failed {
+                error: "The Scope GitHub App cannot open pull requests here.".into(),
+                retry_at_unix: None,
+            },
+            None,
+            71,
+        )
+        .await
+        .unwrap();
     let failed = carrier(&store, "req_1").await.unwrap();
     assert_eq!(failed.job_state, GitHubPullRequestJobState::Failed);
-    assert!(claim(&store, "claim_4", 10_000).await.is_empty());
+    assert!(claim(&store, "claim_6", 10_000).await.is_empty());
 }
 
 #[tokio::test]
@@ -448,6 +470,44 @@ async fn a_delivery_requeues_only_the_carrier_in_that_github_repository() {
 }
 
 #[tokio::test]
+async fn a_push_to_the_branch_fences_a_carrier_job_already_reading_github() {
+    let store = postgres_store();
+    opened_carrier(&store).await;
+    let requests = store.requests();
+    assert!(
+        requests
+            .requeue_github_pull_request(42, "req_1", 20)
+            .await
+            .unwrap()
+    );
+    let reading = claim(&store, "claim_2", 20).await.remove(0);
+    assert!(!requests.github_branch_push_pending("req_1").await.unwrap());
+
+    queue_branch_push(&store, &GitHubBranch::Request("req_1".into()), 'b', 21).await;
+    assert!(requests.github_branch_push_pending("req_1").await.unwrap());
+    assert!(
+        !requests
+            .github_pull_request_claim_holds("req_1", "claim_2", reading.intent_sequence)
+            .await
+            .unwrap()
+    );
+    requests
+        .finish_github_pull_request(
+            &reading,
+            "claim_2",
+            GitHubJobOutcome::Succeeded(()),
+            None,
+            22,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        carrier(&store, "req_1").await.unwrap().job_state,
+        GitHubPullRequestJobState::Queued
+    );
+}
+
+#[tokio::test]
 async fn a_delivery_during_a_running_claim_runs_the_job_again_after_it() {
     let store = postgres_store();
     opened_carrier(&store).await;
@@ -548,6 +608,18 @@ async fn open_carrier_and_merge(store: &MetadataStore, id: &str, number: u64, at
     })
     .unwrap();
     persist_ended(store, &request).await;
+}
+
+async fn github_closes_pull_request(store: &MetadataStore, request_id: &str) {
+    store
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "UPDATE scope_github_pull_requests SET state = 'closed_on_github' WHERE request_id = $1",
+            [request_id.into()],
+        ))
+        .await
+        .unwrap();
 }
 
 async fn persist_ended(store: &MetadataStore, request: &Request) {
@@ -728,8 +800,9 @@ async fn ended_requests_whose_branches_github_still_has_are_listed_and_released_
         [("req_1", Some(oid('m')))]
     );
 
+    github_closes_pull_request(&store, "req_1").await;
     requests
-        .release_request_branches(REPO, &["req_1".to_string()], 40)
+        .release_published_merges(REPO, &["req_1".to_string()], 40)
         .await
         .unwrap();
     assert_eq!(request_branch_push(&store).await.target_oid, None);
@@ -747,11 +820,12 @@ async fn ended_requests_whose_branches_github_still_has_are_listed_and_released_
 }
 
 #[tokio::test]
-async fn one_release_queues_the_deletion_of_every_named_branch() {
+async fn a_release_keeps_a_branch_github_may_still_merge_and_deletes_one_github_closed() {
     let store = postgres_store();
     connect_publishing(&store, true).await;
     open_carrier_and_merge(&store, "req_1", 5, 10).await;
     open_carrier_and_merge(&store, "req_2", 6, 30).await;
+    github_closes_pull_request(&store, "req_2").await;
     let requests = store.requests();
     assert_eq!(
         requests
@@ -765,16 +839,21 @@ async fn one_release_queues_the_deletion_of_every_named_branch() {
     );
 
     requests
-        .release_request_branches(REPO, &["req_1".to_string(), "req_2".to_string()], 50)
+        .release_published_merges(REPO, &["req_1".to_string(), "req_2".to_string()], 50)
         .await
         .unwrap();
-    for id in ["req_1", "req_2"] {
-        assert_eq!(
-            branch_push_of(&store, id).await.unwrap().target_oid,
-            None,
-            "{id}"
-        );
-    }
+    assert_eq!(
+        branch_push_of(&store, "req_1").await.unwrap().target_oid,
+        Some(oid('a'))
+    );
+    assert_eq!(
+        carrier(&store, "req_1").await.unwrap().job_state,
+        GitHubPullRequestJobState::Queued
+    );
+    assert_eq!(
+        branch_push_of(&store, "req_2").await.unwrap().target_oid,
+        None
+    );
 }
 
 #[tokio::test]

@@ -32,6 +32,8 @@ use scope_postgres::db::{
 };
 use std::time::Duration;
 
+mod github_merge;
+
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const BATCH_SIZE: usize = 4;
 const LEASE_SECS: u64 = 5 * 60;
@@ -72,7 +74,7 @@ async fn run_claimed(
     claim_token: &str,
     now_unix: u64,
 ) {
-    let advanced = advance(state, &mut carrier, claim_token).await;
+    let advanced = advance(state, &mut carrier, claim_token, now_unix).await;
     let (result, merge_checked_against_main) = match check_merge_against_main(state, &carrier).await
     {
         Ok(check) => (advanced, check),
@@ -114,7 +116,9 @@ async fn run_claimed(
                 "could not land a request whose pull request merged on GitHub"
             );
             let outcome = match outcome {
-                GitHubJobOutcome::Failed { .. } | GitHubJobOutcome::RateLimited { .. } => outcome,
+                GitHubJobOutcome::Failed { .. }
+                | GitHubJobOutcome::RateLimited { .. }
+                | GitHubJobOutcome::AwaitingGitHub { .. } => outcome,
                 GitHubJobOutcome::Succeeded(()) => GitHubJobOutcome::Failed {
                     error: error.into_public_message(),
                     retry_at_unix,
@@ -220,6 +224,7 @@ async fn advance(
     state: &AppState,
     carrier: &mut GitHubPullRequest,
     claim_token: &str,
+    now_unix: u64,
 ) -> Result<(), JobFailure> {
     let claim = Claim {
         state,
@@ -240,7 +245,22 @@ async fn advance(
         .as_ref()
         .map(|connection| connection.review_bots.clone())
         .unwrap_or_default();
-    refresh_from_github(&app, carrier).await?;
+    let github_head = refresh_from_github(&app, carrier).await?;
+    if let Some(github_head) = github_head
+        && github_merge::settle(
+            state,
+            &app,
+            &claim,
+            carrier,
+            connection.as_ref(),
+            &github_head,
+            now_unix,
+        )
+        .await?
+            == Flow::Stop
+    {
+        return Ok(());
+    }
     let text = match &carrier.intent {
         GitHubPullRequestIntent::Open { .. } if review_bots.open_pull_requests => {
             Some(pull_request_text(state, carrier).await?)
@@ -307,9 +327,9 @@ impl Claim<'_> {
 async fn refresh_from_github(
     app: &GitHubApp,
     carrier: &mut GitHubPullRequest,
-) -> Result<(), JobFailure> {
+) -> Result<Option<String>, JobFailure> {
     let Some(number) = carrier.pull_request.as_ref().map(|opened| opened.number) else {
-        return Ok(());
+        return Ok(None);
     };
     let destination = &carrier.destination;
     let snapshot = app
@@ -320,6 +340,7 @@ async fn refresh_from_github(
         )
         .await
         .map_err(call_failure)?;
+    let head_oid = snapshot.head_oid;
     carrier.observe(GitHubPullRequestObservation {
         number,
         url: snapshot.url,
@@ -332,7 +353,7 @@ async fn refresh_from_github(
             },
         },
     });
-    Ok(())
+    Ok(Some(head_oid))
 }
 
 async fn ensure_may_carry(

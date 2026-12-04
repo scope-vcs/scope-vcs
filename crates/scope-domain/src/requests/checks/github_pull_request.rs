@@ -1,4 +1,4 @@
-use super::{GitHubBranch, GitHubCheckTarget, GitHubPushDestination};
+use super::{GitHubBranch, GitHubCheckTarget, GitHubPushDestination, github_recheck_at};
 use crate::{
     github::connection::{GitHubConnection, GitHubReviewBotSettings},
     requests::{Request, RequestState},
@@ -105,6 +105,31 @@ pub enum GitHubPullRequestStep {
     Comment { number: u64, head_oid: String },
     AdoptToClose,
     Close { number: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitHubMainContainment {
+    Contains,
+    Lacks,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitHubHeadRead {
+    pub oid: String,
+    pub scope_push_pending: bool,
+    pub github_main: GitHubMainContainment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitHubMergeOutlook {
+    Pending {
+        retarget: Option<GitHubPullRequestStep>,
+        recheck_at_unix: u64,
+    },
+    Never {
+        close: GitHubPullRequestStep,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,9 +259,11 @@ pub fn retains_request_branch_for_carrier(
     carrier: Option<&GitHubPullRequest>,
 ) -> bool {
     !request.is_terminal()
-        || (!closes_carrier_pull_request(request, connection)
-            && carrier.is_some_and(GitHubPullRequest::is_open_on_github))
+        || carrier.is_some_and(|carrier| carrier.awaits_github_merge(request, connection))
 }
+
+pub const GITHUB_MERGE_PENDING_MESSAGE: &str = "GitHub has not yet recorded this pull request as \
+    merged. Scope deletes its branch once GitHub does.";
 
 pub(super) const BRANCH_IS_A_PULL_REQUEST_BASE_MESSAGE: &str = "An open pull request from a Scope request \
     is still based on this branch. Scope deletes the branch once that pull request moves or closes.";
@@ -333,6 +360,55 @@ impl GitHubPullRequest {
         self.pull_request
             .as_ref()
             .is_some_and(|opened| opened.state == GitHubPullRequestState::Open)
+    }
+
+    pub fn awaits_github_merge(
+        &self,
+        request: &Request,
+        connection: Option<&GitHubConnection>,
+    ) -> bool {
+        request.state() == RequestState::Merged
+            && !closes_carrier_pull_request(request, connection)
+            && self.is_open_on_github()
+    }
+
+    pub fn github_merge_outlook(
+        &self,
+        request: &Request,
+        connection: Option<&GitHubConnection>,
+        head: GitHubHeadRead,
+        now_unix: u64,
+    ) -> Option<GitHubMergeOutlook> {
+        let opened = self
+            .pull_request
+            .as_ref()
+            .filter(|_| self.awaits_github_merge(request, connection))?;
+        let github_never_merges = request.head_oid() != Some(head.oid.as_str())
+            && !head.scope_push_pending
+            && head.github_main == GitHubMainContainment::Lacks;
+        if github_never_merges {
+            return Some(GitHubMergeOutlook::Never {
+                close: GitHubPullRequestStep::Close {
+                    number: opened.number,
+                },
+            });
+        }
+        let retarget = match &self.intent {
+            GitHubPullRequestIntent::Open { base, .. } if scope_moves_base(&opened.base, base) => {
+                Some(GitHubPullRequestStep::Retarget {
+                    number: opened.number,
+                    base: base.clone(),
+                })
+            }
+            GitHubPullRequestIntent::Open { .. } | GitHubPullRequestIntent::Close => None,
+        };
+        Some(GitHubMergeOutlook::Pending {
+            retarget,
+            recheck_at_unix: github_recheck_at(
+                request.lifecycle.merged_at_unix.unwrap_or(now_unix),
+                now_unix,
+            ),
+        })
     }
 
     pub fn merge_of(&self, request: &Request) -> Option<&GitHubPullRequestMerge> {

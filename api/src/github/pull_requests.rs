@@ -28,6 +28,7 @@ pub(crate) struct GitHubPullRequestRecord {
 pub(crate) struct GitHubPullRequestSnapshot {
     pub(crate) url: String,
     pub(crate) base: String,
+    pub(crate) head_oid: String,
     pub(crate) open: bool,
     pub(crate) merge: Option<GitHubPullRequestMerge>,
     pub(crate) closed_by: Option<String>,
@@ -108,6 +109,11 @@ struct PullRequestStateBody {
 #[derive(Deserialize)]
 struct HeadBody {
     sha: String,
+}
+
+#[derive(Deserialize)]
+struct ComparisonBody {
+    status: String,
 }
 
 #[derive(Deserialize)]
@@ -263,6 +269,32 @@ impl GitHubApp {
         .map(drop)
     }
 
+    pub(crate) async fn branch_contains(
+        &self,
+        installation_id: u64,
+        full_name: &str,
+        branch: &str,
+        commit_oid: &str,
+    ) -> Result<bool, PullRequestCallError> {
+        let comparison: ComparisonBody = self
+            .pull_request_call(
+                installation_id,
+                Method::GET,
+                &format!("/repos/{full_name}/compare/{branch}...{commit_oid}"),
+                "/repos/{owner}/{repo}/compare/{basehead}",
+                None,
+            )
+            .await?;
+        match comparison.status.as_str() {
+            "behind" | "identical" => Ok(true),
+            "ahead" | "diverged" => Ok(false),
+            status => Err(unavailable(format!(
+                "GitHub compared {commit_oid} with {branch} as {status}"
+            ))
+            .into()),
+        }
+    }
+
     pub(crate) async fn pull_request_snapshot(
         &self,
         installation_id: u64,
@@ -283,7 +315,7 @@ impl GitHubApp {
             (false, _) => None,
             (true, Some(merge_commit_oid)) => Some(GitHubPullRequestMerge {
                 merge_commit_oid,
-                head_oid: pull_request.head.sha,
+                head_oid: pull_request.head.sha.clone(),
             }),
             (true, None) => {
                 return Err(unavailable(format!(
@@ -309,6 +341,7 @@ impl GitHubApp {
         Ok(GitHubPullRequestSnapshot {
             url: pull_request.html_url,
             base: pull_request.base.name,
+            head_oid: pull_request.head.sha,
             open,
             merge,
             closed_by,

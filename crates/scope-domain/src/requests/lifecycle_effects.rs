@@ -12,6 +12,12 @@ pub enum EndedRequestEffect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishedMergeEffect {
+    DeleteGitHubBranch,
+    AwaitCarrierMerge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeletedDraftEffect {
     RetirePoolPacks,
     DeleteGitHubBranch,
@@ -81,4 +87,18 @@ pub fn ended_request_effects(
     }
     effects.push(EndedRequestEffect::RecomputeChildCarrierBases);
     effects
+}
+
+pub fn published_merge_effect(
+    request: &Request,
+    carrier: RequestCarrierFacts<'_>,
+) -> PublishedMergeEffect {
+    if carrier
+        .pull_request
+        .is_some_and(|pull_request| pull_request.awaits_github_merge(request, carrier.connection))
+    {
+        PublishedMergeEffect::AwaitCarrierMerge
+    } else {
+        PublishedMergeEffect::DeleteGitHubBranch
+    }
 }

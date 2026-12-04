@@ -124,6 +124,7 @@ impl RequestStore {
         now_unix: u64,
     ) -> Result<GitHubPullRequestFinish, PostgresError> {
         let now = u64_to_i64(now_unix, "GitHub pull request time")?;
+        let awaiting_github = matches!(outcome, GitHubJobOutcome::AwaitingGitHub { .. });
         let (job_state, retry_at, error) = match outcome {
             GitHubJobOutcome::Succeeded(()) => ("done", None, None),
             GitHubJobOutcome::Failed {
@@ -133,6 +134,10 @@ impl RequestStore {
             | GitHubJobOutcome::RateLimited {
                 error,
                 reset_at_unix: retry_at,
+            }
+            | GitHubJobOutcome::AwaitingGitHub {
+                error,
+                recheck_at_unix: retry_at,
             } => (
                 "queued",
                 Some(u64_to_i64(retry_at, "GitHub pull request retry time")?),
@@ -195,6 +200,7 @@ impl RequestStore {
             None => (None, GitHubMergeLandingStep::AwaitMain),
         };
         values.push(landing_step.requeues_job(retry_at.is_some()).into());
+        values.push(awaiting_github.into());
         let child_carriers =
             lock_carrier_and_child_carriers(&tx, &progress.repo_id, &progress.request_id).await?;
         let had_ended_on_github = github_pull_request(&tx, &progress.request_id)
@@ -209,7 +215,7 @@ impl RequestStore {
                         merged_head_oid = $18,
                         job_state = CASE WHEN intent_sequence <> $9 OR $19 THEN 'queued'
                             ELSE $10 END,
-                        attempts = CASE WHEN intent_sequence <> $9 OR $19 THEN 0
+                        attempts = CASE WHEN intent_sequence <> $9 OR $19 OR $20 THEN 0
                             ELSE attempts END,
                         next_attempt_at_unix = CASE WHEN intent_sequence <> $9 OR $19 THEN $13
                             ELSE coalesce($11, next_attempt_at_unix) END,
@@ -229,8 +235,11 @@ impl RequestStore {
             tx.commit().await?;
             return Ok(GitHubPullRequestFinish::ClaimLost);
         }
-        release_request_branch_after_carrier_change(&tx, progress, now_unix).await?;
-        if progress.has_ended_on_github() != had_ended_on_github {
+        let saved = github_pull_request(&tx, &progress.request_id)
+            .await?
+            .ok_or_else(|| PostgresError::internal_message("a finished carrier has no row"))?;
+        release_request_branch_after_carrier_change(&tx, &saved, now_unix).await?;
+        if saved.has_ended_on_github() != had_ended_on_github {
             child_carriers.recompute_bases(&tx, now_unix).await?;
         }
         let mut stopped_auto_merges = Vec::new();
@@ -388,6 +397,20 @@ pub(in crate::db) async fn github_pull_request<C: ConnectionTrait>(
     .await?
     .map(PullRequestRow::into_domain)
     .transpose()
+}
+
+pub(in crate::db) async fn fence_carrier_job<C: ConnectionTrait>(
+    conn: &C,
+    request_id: &str,
+) -> Result<(), PostgresError> {
+    conn.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "UPDATE scope_github_pull_requests SET intent_sequence = intent_sequence + 1
+          WHERE request_id = $1",
+        [request_id.into()],
+    ))
+    .await?;
+    Ok(())
 }
 
 pub(in crate::db) async fn requeue_carrier<C: ConnectionTrait>(

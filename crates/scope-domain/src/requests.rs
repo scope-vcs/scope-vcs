@@ -64,9 +64,10 @@ pub use merge_decision::{
 pub mod attachments;
 mod checks;
 pub use checks::{
-    CheckCommitBase, GITHUB_MAIN_DIVERGED_MESSAGE, GITHUB_WORKFLOWS_START_WITHIN_SECS,
-    GitHubBranch, GitHubBranchDeletion, GitHubCheckConclusion, GitHubCheckResults, GitHubCheckRun,
-    GitHubCheckStatus, GitHubCheckTarget, GitHubMergeLandingStep, GitHubMergeMainCheck,
+    CheckCommitBase, GITHUB_MAIN_DIVERGED_MESSAGE, GITHUB_MERGE_PENDING_MESSAGE,
+    GITHUB_WORKFLOWS_START_WITHIN_SECS, GitHubBranch, GitHubBranchDeletion, GitHubCheckConclusion,
+    GitHubCheckResults, GitHubCheckRun, GitHubCheckStatus, GitHubCheckTarget, GitHubHeadRead,
+    GitHubMainContainment, GitHubMergeLandingStep, GitHubMergeMainCheck, GitHubMergeOutlook,
     GitHubPullRequest, GitHubPullRequestHead, GitHubPullRequestIntent, GitHubPullRequestJobState,
     GitHubPullRequestMerge, GitHubPullRequestObservation, GitHubPullRequestObservedState,
     GitHubPullRequestState, GitHubPullRequestStatus, GitHubPullRequestStatusState,
@@ -77,7 +78,7 @@ pub use checks::{
     RequestCheckEvaluation, RequestCheckEvaluationState, RequestCheckPlan, RequestCheckResults,
     RequestCheckReviewer, RequestChecksOutcome, carrier_may_change, carrier_pull_request_base,
     carrier_text_digest, carries_private_request, changes_github_workflows, check_commit_message,
-    closes_carrier_pull_request, ensure_approving_reviewed_head, github_branch_deletion_recheck_at,
+    closes_carrier_pull_request, ensure_approving_reviewed_head, github_recheck_at,
     github_retry_at, main_publication_contains_merge, may_carry_on_github, request_checks_message,
     request_checks_outcome, request_head_awaits_evaluation, retains_request_branch_for_carrier,
     review_delivery_belongs_to_request, review_request_comment_body, review_request_marker,
@@ -165,8 +166,8 @@ pub use reopen::{
 mod lifecycle_effects;
 pub use lifecycle_effects::{
     DELETED_DRAFT_EFFECTS, DISCARDED_CHANGE_EFFECTS, DeletedDraftEffect, DiscardedChangeEffect,
-    EndedRequestEffect, REOPENED_REQUEST_EFFECTS, ReopenedRequestEffect, RequestCarrierFacts,
-    ended_request_effects,
+    EndedRequestEffect, PublishedMergeEffect, REOPENED_REQUEST_EFFECTS, ReopenedRequestEffect,
+    RequestCarrierFacts, ended_request_effects, published_merge_effect,
 };
 mod invitees;
 pub use invitees::{

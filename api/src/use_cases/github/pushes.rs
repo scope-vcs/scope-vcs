@@ -31,6 +31,7 @@ const LEASE_SECS: u64 = 45 * 60;
 pub(in crate::use_cases) enum JobFailure {
     Retry(String),
     RateLimited { error: String, reset_at_unix: u64 },
+    AwaitingGitHub { error: String, recheck_at_unix: u64 },
     GiveUp(String),
     Deferred,
     Stale,
@@ -70,6 +71,13 @@ pub(in crate::use_cases) fn job_outcome<T>(
         }) => Some(GitHubJobOutcome::RateLimited {
             error,
             reset_at_unix,
+        }),
+        Err(JobFailure::AwaitingGitHub {
+            error,
+            recheck_at_unix,
+        }) => Some(GitHubJobOutcome::AwaitingGitHub {
+            error,
+            recheck_at_unix,
         }),
         Err(JobFailure::GiveUp(error)) => Some(GitHubJobOutcome::Failed {
             error,
@@ -118,10 +126,16 @@ pub(crate) async fn run_claimed_push(
         Ok(()) => (None, None),
         Err(JobFailure::Deferred | JobFailure::Stale) => return,
         Err(JobFailure::Retry(error)) => (Some(error), Some(GitHubPushFailure::Retryable)),
-        Err(JobFailure::RateLimited {
-            error,
-            reset_at_unix,
-        }) => (
+        Err(
+            JobFailure::RateLimited {
+                error,
+                reset_at_unix,
+            }
+            | JobFailure::AwaitingGitHub {
+                error,
+                recheck_at_unix: reset_at_unix,
+            },
+        ) => (
             Some(error),
             Some(GitHubPushFailure::RateLimited { reset_at_unix }),
         ),
@@ -381,7 +395,7 @@ async fn send(
         .await??;
         if !released.is_empty() {
             requests
-                .release_request_branches(&push.repo_id, &released, unix_now()?)
+                .release_published_merges(&push.repo_id, &released, unix_now()?)
                 .await?;
         }
         return Ok(());

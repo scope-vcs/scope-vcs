@@ -8,7 +8,10 @@ use crate::github::connection::{
     GitHubConnectionStatus, GitHubDisconnectReason, GitHubRepositoryVisibility,
     GitHubReviewBotSettings,
 };
-use crate::requests::{RequestBase, fixtures::open_request};
+use crate::requests::{
+    PublishedMergeEffect, RequestBase, RequestCarrierFacts, fixtures::open_request,
+    published_merge_effect,
+};
 use crate::views::{ViewId, Views};
 
 const HEAD: &str = "head";
@@ -252,6 +255,103 @@ fn a_merged_requests_branch_waits_only_for_a_carrier_github_still_has_open() {
             Some(&opened_carrier(ended))
         ));
     }
+}
+
+#[test]
+fn a_merged_carrier_waits_while_github_may_record_the_merge_and_closes_when_it_never_can() {
+    let publishing = GitHubConnection {
+        publishes_main: true,
+        ..connection()
+    };
+    let mut merged = full_view_request();
+    merged.lifecycle.merged_at_unix = Some(30);
+    let open_on = |base: &str| {
+        let mut carrier = opened_carrier(GitHubPullRequestState::Open);
+        carrier.pull_request.as_mut().unwrap().base = base.into();
+        carrier
+    };
+    let effect = |connection, carrier: &GitHubPullRequest| {
+        published_merge_effect(
+            &merged,
+            RequestCarrierFacts {
+                connection,
+                pull_request: Some(carrier),
+            },
+        )
+    };
+    assert_eq!(
+        effect(Some(&publishing), &open_on("main")),
+        PublishedMergeEffect::AwaitCarrierMerge
+    );
+    for (connection, carrier) in [
+        (
+            Some(&publishing),
+            opened_carrier(GitHubPullRequestState::ClosedOnGitHub),
+        ),
+        (Some(&connection()), open_on("main")),
+    ] {
+        assert_eq!(
+            effect(connection, &carrier),
+            PublishedMergeEffect::DeleteGitHubBranch
+        );
+    }
+
+    let read = |oid: &str, scope_push_pending, github_main| GitHubHeadRead {
+        oid: oid.into(),
+        scope_push_pending,
+        github_main,
+    };
+    let outlook = |connection, carrier: &GitHubPullRequest, head| {
+        carrier.github_merge_outlook(&merged, connection, head, 100)
+    };
+    let waiting = |retarget| {
+        Some(GitHubMergeOutlook::Pending {
+            retarget,
+            recheck_at_unix: 170,
+        })
+    };
+    let moved = "moved-head";
+    for head in [
+        read(HEAD, false, GitHubMainContainment::Lacks),
+        read(moved, false, GitHubMainContainment::Contains),
+        read(moved, false, GitHubMainContainment::Unknown),
+        read(moved, true, GitHubMainContainment::Lacks),
+    ] {
+        assert_eq!(
+            outlook(Some(&publishing), &open_on("main"), head.clone()),
+            waiting(None),
+            "{head:?}"
+        );
+    }
+    assert_eq!(
+        outlook(
+            Some(&publishing),
+            &open_on("scope/requests/request_parent"),
+            read(moved, false, GitHubMainContainment::Contains)
+        ),
+        waiting(Some(GitHubPullRequestStep::Retarget {
+            number: 5,
+            base: "main".into()
+        }))
+    );
+    assert_eq!(
+        outlook(
+            Some(&publishing),
+            &open_on("main"),
+            read(moved, false, GitHubMainContainment::Lacks)
+        ),
+        Some(GitHubMergeOutlook::Never {
+            close: GitHubPullRequestStep::Close { number: 5 }
+        })
+    );
+    assert_eq!(
+        outlook(
+            Some(&connection()),
+            &open_on("main"),
+            read(moved, false, GitHubMainContainment::Lacks)
+        ),
+        None
+    );
 }
 
 #[test]
