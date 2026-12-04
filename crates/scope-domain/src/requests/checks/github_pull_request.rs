@@ -58,6 +58,7 @@ pub struct OpenedGitHubPullRequest {
     pub number: u64,
     pub url: String,
     pub base: String,
+    pub head_oid: Option<String>,
     pub state: GitHubPullRequestState,
     pub written_text: Option<String>,
 }
@@ -112,6 +113,7 @@ pub struct GitHubPullRequestObservation {
     pub number: u64,
     pub url: String,
     pub base: String,
+    pub head_oid: String,
     pub state: GitHubPullRequestObservedState,
 }
 
@@ -234,8 +236,7 @@ pub fn retains_request_branch_for_carrier(
     carrier: Option<&GitHubPullRequest>,
 ) -> bool {
     !request.is_terminal()
-        || (!closes_carrier_pull_request(request, connection)
-            && carrier.is_some_and(GitHubPullRequest::is_open_on_github))
+        || carrier.is_some_and(|carrier| carrier.awaits_github_merge(request, connection))
 }
 
 pub const GITHUB_MERGE_PENDING_MESSAGE: &str = "GitHub has not yet recorded this pull request as \
@@ -343,14 +344,35 @@ impl GitHubPullRequest {
         request: &Request,
         connection: Option<&GitHubConnection>,
     ) -> bool {
-        let carries_merged_head = matches!(
-            &self.intent,
-            GitHubPullRequestIntent::Open { head_oid, .. }
-                if request.head_oid() == Some(head_oid.as_str())
-        );
+        let github_holds_merged_head = self.pull_request.as_ref().is_some_and(|opened| {
+            opened.state == GitHubPullRequestState::Open
+                && request
+                    .head_oid()
+                    .is_some_and(|head| opened.head_oid.as_deref() == Some(head))
+        });
         request.state() == RequestState::Merged
-            && carries_merged_head
-            && retains_request_branch_for_carrier(request, connection, Some(self))
+            && !closes_carrier_pull_request(request, connection)
+            && github_holds_merged_head
+    }
+
+    pub fn retarget_for_github_merge(
+        &self,
+        request: &Request,
+        connection: Option<&GitHubConnection>,
+    ) -> Option<GitHubPullRequestStep> {
+        let opened = self.pull_request.as_ref()?;
+        match &self.intent {
+            GitHubPullRequestIntent::Open { base, .. }
+                if self.awaits_github_merge(request, connection)
+                    && scope_moves_base(&opened.base, base) =>
+            {
+                Some(GitHubPullRequestStep::Retarget {
+                    number: opened.number,
+                    base: base.clone(),
+                })
+            }
+            GitHubPullRequestIntent::Open { .. } | GitHubPullRequestIntent::Close => None,
+        }
     }
 
     pub fn github_merge_recheck_at(
@@ -447,6 +469,7 @@ impl GitHubPullRequest {
         number: u64,
         url: String,
         base: String,
+        head_oid: String,
         written_text: Option<String>,
     ) {
         if self.pull_request.as_ref().map(|opened| opened.number) != Some(number) {
@@ -456,6 +479,7 @@ impl GitHubPullRequest {
             number,
             url,
             base,
+            head_oid: Some(head_oid),
             state: GitHubPullRequestState::Open,
             written_text,
         });
@@ -497,6 +521,7 @@ impl GitHubPullRequest {
         };
         opened.url = observation.url;
         opened.base = observation.base;
+        opened.head_oid = Some(observation.head_oid);
         opened.state = match observation.state {
             GitHubPullRequestObservedState::Open => GitHubPullRequestState::Open,
             GitHubPullRequestObservedState::Merged(merge) => GitHubPullRequestState::Merged(merge),

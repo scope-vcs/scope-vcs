@@ -41,7 +41,7 @@ pub(in crate::db) use intents::{
 const SELECT_PULL_REQUEST: &str = "request_id, repo_id, installation_id, github_repository_id, \
     github_full_name, intent, intent_base, intent_head_oid, intent_sequence, number, url, base, \
     state, commented_head_oid, commented_at_unix, job_state, attempts, last_error, \
-    written_text_sha256, merge_commit_oid, merged_head_oid";
+    written_text_sha256, merge_commit_oid, merged_head_oid, head_oid";
 
 const REQUEUE: &str = "intent_sequence = pull_request.intent_sequence + 1,
     job_state = CASE WHEN pull_request.job_state = 'running' THEN 'running' ELSE 'queued' END,
@@ -72,6 +72,7 @@ struct PullRequestRow {
     written_text_sha256: Option<String>,
     merge_commit_oid: Option<String>,
     merged_head_oid: Option<String>,
+    head_oid: Option<String>,
 }
 
 impl RequestStore {
@@ -201,6 +202,13 @@ impl RequestStore {
         };
         values.push(landing_step.requeues_job(retry_at.is_some()).into());
         values.push(awaiting_github.into());
+        values.push(
+            progress
+                .pull_request
+                .as_ref()
+                .and_then(|opened| opened.head_oid.clone())
+                .into(),
+        );
         let child_carriers =
             lock_carrier_and_child_carriers(&tx, &progress.repo_id, &progress.request_id).await?;
         let had_ended_on_github = github_pull_request(&tx, &progress.request_id)
@@ -212,7 +220,7 @@ impl RequestStore {
                 format!(
                     "UPDATE scope_github_pull_requests pull_request SET {RECORDED},
                         written_text_sha256 = $16, merge_commit_oid = $17,
-                        merged_head_oid = $18,
+                        merged_head_oid = $18, head_oid = $21,
                         job_state = CASE WHEN intent_sequence <> $9 OR $19 THEN 'queued'
                             ELSE $10 END,
                         attempts = CASE WHEN intent_sequence <> $9 OR $19 OR $20 THEN 0
@@ -523,6 +531,7 @@ impl PullRequestRow {
                 number,
                 url,
                 base,
+                head_oid: self.head_oid,
                 state: match (state.as_str(), self.merge_commit_oid, self.merged_head_oid) {
                     ("open", None, None) => GitHubPullRequestState::Open,
                     ("closed", None, None) => GitHubPullRequestState::Closed,

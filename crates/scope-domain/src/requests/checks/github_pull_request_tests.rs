@@ -195,6 +195,7 @@ fn opened_carrier(state: GitHubPullRequestState) -> GitHubPullRequest {
         5,
         "https://github.com/octo/repo/pull/5".into(),
         "main".into(),
+        HEAD.into(),
         None,
     );
     carrier.pull_request.as_mut().unwrap().state = state;
@@ -258,19 +259,23 @@ fn a_merged_requests_branch_waits_only_for_a_carrier_github_still_has_open() {
 }
 
 #[test]
-fn a_published_merge_awaits_github_only_while_an_open_carrier_holds_the_merged_head() {
+fn a_published_merge_awaits_github_only_while_github_holds_the_merged_head_open() {
     let publishing = GitHubConnection {
         publishes_main: true,
         ..connection()
     };
     let mut merged = full_view_request();
     merged.lifecycle.merged_at_unix = Some(30);
-    let carrying = |head_oid: &str, state| GitHubPullRequest {
-        intent: GitHubPullRequestIntent::Open {
-            base: "main".into(),
+    let observed = |base: &str, head_oid: &str| {
+        let mut carrier = opened_carrier(GitHubPullRequestState::Open);
+        carrier.observe(GitHubPullRequestObservation {
+            number: 5,
+            url: "https://github.com/octo/repo/pull/5".into(),
+            base: base.into(),
             head_oid: head_oid.into(),
-        },
-        ..opened_carrier(state)
+            state: GitHubPullRequestObservedState::Open,
+        });
+        carrier
     };
     let effect = |connection, carrier: &GitHubPullRequest| {
         published_merge_effect(
@@ -281,31 +286,40 @@ fn a_published_merge_awaits_github_only_while_an_open_carrier_holds_the_merged_h
             },
         )
     };
+    let on_parent = "scope/requests/request_parent";
 
-    assert_eq!(
-        effect(
-            Some(&publishing),
-            &carrying(HEAD, GitHubPullRequestState::Open)
-        ),
-        PublishedMergeEffect::AwaitCarrierMerge
-    );
+    for base in ["main", on_parent] {
+        assert_eq!(
+            effect(Some(&publishing), &observed(base, HEAD)),
+            PublishedMergeEffect::AwaitCarrierMerge,
+            "{base}"
+        );
+    }
     for (connection, carrier) in [
+        (Some(&publishing), observed("main", "force-pushed")),
         (
             Some(&publishing),
-            carrying("older-head", GitHubPullRequestState::Open),
+            opened_carrier(GitHubPullRequestState::ClosedOnGitHub),
         ),
-        (
-            Some(&publishing),
-            carrying(HEAD, GitHubPullRequestState::ClosedOnGitHub),
-        ),
-        (
-            Some(&connection()),
-            carrying(HEAD, GitHubPullRequestState::Open),
-        ),
+        (Some(&connection()), observed("main", HEAD)),
     ] {
         assert_eq!(
             effect(connection, &carrier),
             PublishedMergeEffect::DeleteGitHubBranch
+        );
+    }
+
+    assert_eq!(
+        observed(on_parent, HEAD).retarget_for_github_merge(&merged, Some(&publishing)),
+        Some(GitHubPullRequestStep::Retarget {
+            number: 5,
+            base: "main".into()
+        })
+    );
+    for carrier in [observed("main", HEAD), observed(on_parent, "force-pushed")] {
+        assert_eq!(
+            carrier.retarget_for_github_merge(&merged, Some(&publishing)),
+            None
         );
     }
 }
@@ -428,6 +442,7 @@ fn an_open_intent_opens_retargets_then_comments_once_per_head() {
         5,
         "https://github.com/octo/repo/pull/5".into(),
         "other".into(),
+        HEAD.into(),
         None,
     );
     assert_eq!(
@@ -465,6 +480,7 @@ fn an_open_intent_opens_retargets_then_comments_once_per_head() {
         6,
         "https://github.com/octo/repo/pull/6".into(),
         "main".into(),
+        HEAD.into(),
         None,
     );
     assert_eq!(carrier.review_request, None);
@@ -480,7 +496,7 @@ fn a_close_intent_finds_an_unrecorded_carrier_and_closes_only_an_open_one_even_w
         Some(GitHubPullRequestStep::AdoptToClose)
     );
     assert_eq!(carrier.status(), None);
-    carrier.record_opened(5, "url".into(), "main".into(), None);
+    carrier.record_opened(5, "url".into(), "main".into(), HEAD.into(), None);
     assert_eq!(
         carrier.next_step(off, None),
         Some(GitHubPullRequestStep::Close { number: 5 })
@@ -494,7 +510,7 @@ fn turning_the_setting_off_stops_every_open_step() {
     let off = &settings(false, Some("review please"));
     let mut carrier = carrier(open_intent("main"));
     assert_eq!(carrier.next_step(off, None), None);
-    carrier.record_opened(5, "url".into(), "other".into(), None);
+    carrier.record_opened(5, "url".into(), "other".into(), HEAD.into(), None);
     assert_eq!(carrier.next_step(off, None), None);
     carrier.record_retargeted("main".into());
     assert_eq!(carrier.next_step(off, None), None);
@@ -520,6 +536,7 @@ fn observation(number: u64, state: GitHubPullRequestObservedState) -> GitHubPull
         number,
         url: format!("https://github.com/octo/repo/pull/{number}"),
         base: "main".into(),
+        head_oid: HEAD.into(),
         state,
     }
 }
@@ -541,7 +558,7 @@ fn merge(head_oid: &str) -> GitHubPullRequestMerge {
 fn a_carrier_someone_closes_on_github_stays_closed_until_reopened_there() {
     let comment = &settings(true, Some("review please"));
     let mut carrier = carrier(open_intent("main"));
-    carrier.record_opened(5, "url".into(), "main".into(), None);
+    carrier.record_opened(5, "url".into(), "main".into(), HEAD.into(), None);
 
     carrier.observe(observation(5, CLOSED_BY_SOMEONE));
     assert_eq!(
@@ -571,6 +588,7 @@ fn a_carrier_scope_closes_is_replaced_by_the_next_open_intent() {
         5,
         "url".into(),
         "scope/requests/request_parent".into(),
+        HEAD.into(),
         None,
     );
     carrier.observe(observation(5, CLOSED_BY_SCOPE));
@@ -615,7 +633,13 @@ fn scope_rewrites_only_the_title_and_body_it_wrote_when_they_change() {
     assert_ne!(written, edited);
 
     let mut created = carrier(open_intent("main"));
-    created.record_opened(5, "url".into(), "main".into(), Some(written.clone()));
+    created.record_opened(
+        5,
+        "url".into(),
+        "main".into(),
+        HEAD.into(),
+        Some(written.clone()),
+    );
     assert_eq!(created.next_step(silent, Some(&written)), None);
     assert_eq!(
         created.next_step(silent, Some(&edited)),
@@ -628,7 +652,7 @@ fn scope_rewrites_only_the_title_and_body_it_wrote_when_they_change() {
     assert_eq!(created.next_step(silent, Some(&edited)), None);
 
     let mut adopted = carrier(open_intent("main"));
-    adopted.record_opened(7, "url".into(), "main".into(), None);
+    adopted.record_opened(7, "url".into(), "main".into(), HEAD.into(), None);
     assert_eq!(adopted.next_step(silent, Some(&edited)), None);
 }
 
@@ -639,12 +663,14 @@ fn a_close_while_scope_is_moving_the_base_is_scopes_and_the_carrier_is_recreated
         5,
         "url".into(),
         "scope/requests/request_parent".into(),
+        HEAD.into(),
         None,
     );
     child.observe(GitHubPullRequestObservation {
         number: 5,
         url: "url".into(),
         base: "scope/requests/request_parent".into(),
+        head_oid: HEAD.into(),
         state: CLOSED_BY_SOMEONE,
     });
     assert_eq!(
@@ -664,7 +690,7 @@ fn a_pull_request_on_main_is_never_moved_onto_a_request_branch() {
     const PARENT_BRANCH: &str = "scope/requests/request_parent";
     let retarget = |from: &str, to: &str| {
         let mut carrier = carrier(open_intent(to));
-        carrier.record_opened(5, "url".into(), from.into(), None);
+        carrier.record_opened(5, "url".into(), from.into(), HEAD.into(), None);
         carrier.next_step(&settings(true, None), None)
     };
     let moved_onto = |base: &str| {
@@ -683,7 +709,7 @@ fn a_pull_request_on_main_is_never_moved_onto_a_request_branch() {
     let written = carrier_text_digest("Fix parser", "Review copy");
     let edited = carrier_text_digest("Fix the parser", "Review copy");
     let mut left_on_main = carrier(open_intent(PARENT_BRANCH));
-    left_on_main.record_opened(5, "url".into(), "main".into(), Some(written));
+    left_on_main.record_opened(5, "url".into(), "main".into(), HEAD.into(), Some(written));
     assert_eq!(
         left_on_main.next_step(&settings(true, None), Some(&edited)),
         Some(GitHubPullRequestStep::UpdateText {
@@ -718,12 +744,14 @@ fn a_pull_request_merged_on_github_keeps_its_merge_and_is_never_replaced() {
         5,
         "url".into(),
         "scope/requests/request_parent".into(),
+        HEAD.into(),
         None,
     );
     moving.observe(GitHubPullRequestObservation {
         number: 5,
         url: "url".into(),
         base: "scope/requests/request_parent".into(),
+        head_oid: HEAD.into(),
         state: GitHubPullRequestObservedState::Merged(merge(HEAD)),
     });
     assert_eq!(

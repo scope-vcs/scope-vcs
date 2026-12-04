@@ -464,6 +464,7 @@ async fn review_deliveries_are_queued_only_from_the_recorded_carrier() {
         5,
         "https://github.com/octo/checks-42/pull/5".into(),
         "main".into(),
+        "head".into(),
         None,
     );
     requests

@@ -22,12 +22,14 @@ pub(crate) struct GitHubPullRequestRecord {
     pub(crate) number: u64,
     pub(crate) url: String,
     pub(crate) base: String,
+    pub(crate) head_oid: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GitHubPullRequestSnapshot {
     pub(crate) url: String,
     pub(crate) base: String,
+    pub(crate) head_oid: String,
     pub(crate) open: bool,
     pub(crate) merge: Option<GitHubPullRequestMerge>,
     pub(crate) closed_by: Option<String>,
@@ -54,6 +56,7 @@ struct PullRequestBody {
     number: u64,
     html_url: String,
     base: BranchBody,
+    head: HeadBody,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +135,7 @@ impl From<PullRequestBody> for GitHubPullRequestRecord {
             number: body.number,
             url: body.html_url,
             base: body.base.name,
+            head_oid: body.head.sha,
         }
     }
 }
@@ -283,7 +287,7 @@ impl GitHubApp {
             (false, _) => None,
             (true, Some(merge_commit_oid)) => Some(GitHubPullRequestMerge {
                 merge_commit_oid,
-                head_oid: pull_request.head.sha,
+                head_oid: pull_request.head.sha.clone(),
             }),
             (true, None) => {
                 return Err(unavailable(format!(
@@ -309,6 +313,7 @@ impl GitHubApp {
         Ok(GitHubPullRequestSnapshot {
             url: pull_request.html_url,
             base: pull_request.base.name,
+            head_oid: pull_request.head.sha,
             open,
             merge,
             closed_by,

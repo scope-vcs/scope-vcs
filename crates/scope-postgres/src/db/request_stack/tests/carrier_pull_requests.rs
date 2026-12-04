@@ -340,7 +340,7 @@ async fn a_request_restacked_onto_a_parent_whose_pull_request_is_ending_is_carri
     let succeeded = || crate::db::GitHubJobOutcome::Succeeded(());
     let mut opened = claim(&store, "opened", 12).await.remove(0);
     let url = "https://github.com/octo/checks/pull/5".to_string();
-    opened.record_opened(5, url.clone(), "main".into(), None);
+    opened.record_opened(5, url.clone(), "main".into(), "head".into(), None);
     requests
         .finish_github_pull_request(&opened, "opened", succeeded(), None, 12)
         .await
@@ -354,6 +354,7 @@ async fn a_request_restacked_onto_a_parent_whose_pull_request_is_ending_is_carri
         number: 5,
         url,
         base: "main".into(),
+        head_oid: "head".into(),
         state: GitHubPullRequestObservedState::Closed { by_scope: false },
     });
     let new_head = "e".repeat(40);

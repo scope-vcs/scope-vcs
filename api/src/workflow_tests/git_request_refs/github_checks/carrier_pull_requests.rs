@@ -394,6 +394,7 @@ async fn a_close_delivered_before_the_first_run_saved_the_pull_request_still_win
         number,
         format!("https://github.com/{GITHUB_FULL_NAME}/pull/{number}"),
         "main".into(),
+        "head".into(),
         None,
     );
 

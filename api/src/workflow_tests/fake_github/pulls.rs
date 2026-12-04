@@ -273,6 +273,20 @@ impl FakePulls {
     }
 }
 
+impl FakeGitHub {
+    fn with_live_head(&self, mut pull: serde_json::Value) -> serde_json::Value {
+        if pull["state"] == "open" || pull["head"]["sha"] == "" {
+            let branch_head = self.branch_head(pull["head"]["ref"].as_str().unwrap());
+            pull["head"]["sha"] = branch_head
+                .or_else(|| pull["head"]["sha"].as_str().map(str::to_string))
+                .filter(|sha| !sha.is_empty())
+                .unwrap_or_else(|| "0".repeat(40))
+                .into();
+        }
+        pull
+    }
+}
+
 pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
     Router::new()
         .route(
@@ -350,6 +364,9 @@ pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
                         .skip((page - 1) * per_page)
                         .take(per_page)
                         .cloned()
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .map(|pull| fake.with_live_head(pull))
                         .collect::<Vec<_>>();
                     Json(open).into_response()
                 },
@@ -369,7 +386,9 @@ pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
                     pull["title"] = body["title"].clone();
                     pull["body"] = body["body"].clone();
                     pull["draft"] = body["draft"].clone();
-                    (StatusCode::CREATED, Json(pull.clone())).into_response()
+                    let pull = pull.clone();
+                    drop(pulls);
+                    (StatusCode::CREATED, Json(fake.with_live_head(pull))).into_response()
                 },
             ),
         )
@@ -381,7 +400,7 @@ pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
                     if let Some(refused) = fake.pulls.refused() {
                         return refused;
                     }
-                    Json(fake.pulls.pull(number)).into_response()
+                    Json(fake.with_live_head(fake.pulls.pull(number))).into_response()
                 },
             )
             .patch(
@@ -405,7 +424,9 @@ pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
                             pull[field] = value.clone();
                         }
                     }
-                    Json(pull.clone()).into_response()
+                    let pull = pull.clone();
+                    drop(pulls);
+                    Json(fake.with_live_head(pull)).into_response()
                 },
             ),
         )

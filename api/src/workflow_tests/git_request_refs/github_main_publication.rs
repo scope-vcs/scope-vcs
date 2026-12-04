@@ -308,9 +308,8 @@ async fn main_is_not_published_to_a_github_repository_that_became_public_unconfi
     assert_eq!(refused["message"], MAIN_WITHHELD_MESSAGE);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merge() {
-    let request = owner_request("github-main-publication-release", &[]).await;
+async fn merged_with_published_main(label: &str) -> (OwnerRequest, String) {
+    let request = owner_request(label, &[]).await;
     let (state, fake) = (&request.state, &request.fake);
     state
         .metadata
@@ -342,7 +341,13 @@ async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merg
     assert_eq!(latest["state"], "succeeded");
     let main_oid = latest["commit_oid"].as_str().unwrap().to_string();
     assert_eq!(fake.branch_head("main"), Some(main_oid.clone()));
+    (request, main_oid)
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merge() {
+    let (request, main_oid) = merged_with_published_main("github-main-publication-release").await;
+    let (state, fake) = (&request.state, &request.fake);
     push_pass(state, unix_now()).await;
     assert_eq!(
         run_due_github_pull_requests(state, unix_now())
@@ -374,6 +379,42 @@ async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merg
         1
     );
     push_pass(state, unix_now() + 6 * LATER).await;
+    assert_eq!(fake.branch_head(&request.branch()), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_carrier_whose_head_moved_on_github_after_the_merge_lets_its_branch_go() {
+    let (request, _) = merged_with_published_main("github-main-publication-moved-head").await;
+    let (state, fake) = (&request.state, &request.fake);
+    let elsewhere = temp_git_repo("github-main-publication-moved-head-elsewhere");
+    fs::write(elsewhere.join("README.md"), "pushed straight to GitHub\n").unwrap();
+    run_git(
+        Some(&elsewhere),
+        &["add", "-A"],
+        "stage a GitHub-only change",
+    )
+    .unwrap();
+    commit_all(&elsewhere, "pushed straight to GitHub");
+    run_git(
+        Some(&elsewhere),
+        &[
+            "push",
+            "--force",
+            fake.repository_path().to_str().unwrap(),
+            &format!("HEAD:refs/heads/{}", request.branch()),
+        ],
+        "force-push the carrier branch on GitHub",
+    )
+    .unwrap();
+
+    push_pass(state, unix_now()).await;
+    assert_eq!(
+        run_due_github_pull_requests(state, unix_now())
+            .await
+            .unwrap(),
+        1
+    );
+    push_pass(state, unix_now()).await;
     assert_eq!(fake.branch_head(&request.branch()), None);
 }
 

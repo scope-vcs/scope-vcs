@@ -40,6 +40,7 @@ async fn open_carrier(store: &MetadataStore, request_id: &str, number: u64) {
         number,
         format!("https://github.com/octo/checks-42/pull/{number}"),
         "main".into(),
+        "head".into(),
         None,
     );
     carrier.record_commented(oid('a'), 11);

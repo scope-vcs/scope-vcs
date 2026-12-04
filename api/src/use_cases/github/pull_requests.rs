@@ -253,6 +253,9 @@ async fn advance(
         && let Some(recheck_at_unix) =
             carrier.github_merge_recheck_at(&request, connection.as_ref(), now_unix)
     {
+        if let Some(retarget) = carrier.retarget_for_github_merge(&request, connection.as_ref()) {
+            take_step(&app, &claim, carrier, retarget, &review_bots, None).await?;
+        }
         return Err(JobFailure::AwaitingGitHub {
             error: GITHUB_MERGE_PENDING_MESSAGE.to_string(),
             recheck_at_unix,
@@ -341,6 +344,7 @@ async fn refresh_from_github(
         number,
         url: snapshot.url,
         base: snapshot.base,
+        head_oid: snapshot.head_oid,
         state: match snapshot.merge {
             Some(merge) => GitHubPullRequestObservedState::Merged(merge),
             None if snapshot.open => GitHubPullRequestObservedState::Open,
@@ -419,15 +423,25 @@ async fn take_step(
                 .await
                 .map_err(call_failure)?
             {
-                Some(GitHubPullRequestRecord { number, url, base }) => {
-                    carrier.record_opened(number, url, base, None);
+                Some(GitHubPullRequestRecord {
+                    number,
+                    url,
+                    base,
+                    head_oid,
+                }) => {
+                    carrier.record_opened(number, url, base, head_oid, None);
                 }
                 None => {
                     let text = text()?;
                     if !claim.holds().await? {
                         return Ok(Flow::Stop);
                     }
-                    let GitHubPullRequestRecord { number, url, base } = app
+                    let GitHubPullRequestRecord {
+                        number,
+                        url,
+                        base,
+                        head_oid,
+                    } = app
                         .create_pull_request(
                             installation_id,
                             &full_name,
@@ -438,7 +452,7 @@ async fn take_step(
                         )
                         .await
                         .map_err(call_failure)?;
-                    carrier.record_opened(number, url, base, Some(text.digest.clone()));
+                    carrier.record_opened(number, url, base, head_oid, Some(text.digest.clone()));
                 }
             }
         }
@@ -504,14 +518,19 @@ async fn take_step(
         }
         GitHubPullRequestStep::AdoptToClose => {
             let head = carrier.branch().name();
-            let Some(GitHubPullRequestRecord { number, url, base }) = app
+            let Some(GitHubPullRequestRecord {
+                number,
+                url,
+                base,
+                head_oid,
+            }) = app
                 .open_pull_request_for_head(installation_id, &full_name, &head)
                 .await
                 .map_err(call_failure)?
             else {
                 return Ok(Flow::Stop);
             };
-            carrier.record_opened(number, url, base, None);
+            carrier.record_opened(number, url, base, head_oid, None);
         }
         GitHubPullRequestStep::Close { number } => {
             match app
