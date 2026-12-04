@@ -145,24 +145,17 @@ async fn restore_pack(
     cancellation: &ProcessCancellation,
 ) -> anyhow::Result<()> {
     check_cancellation(cancellation)?;
-    let fetch_budget = remaining_git_time(deadline)?;
+    let to_err = |error: crate::error::ApiError| anyhow::anyhow!(error.into_operator_diagnostic());
+    let budget = remaining_git_time(deadline)?;
     let fetched = tokio::select! {
-        fetched = fetch_pack(store, incarnation, pack) => {
-            fetched.map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?
-        }
+        fetched = fetch_pack(store, incarnation, pack) => fetched.map_err(to_err)?,
         () = cancellation.cancelled() => anyhow::bail!("dependency snapshot was canceled"),
-        () = tokio::time::sleep(fetch_budget) => {
-            anyhow::bail!("dependency snapshot Git restoration timed out")
-        }
+        () = tokio::time::sleep(budget) => anyhow::bail!("dependency snapshot Git restoration timed out"),
     };
-    install_fetched(
-        bare.to_path_buf(),
-        fetched,
-        remaining_git_time(deadline)?,
-        cancellation,
-    )
-    .await
-    .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))
+    let budget = remaining_git_time(deadline)?;
+    install_fetched(bare.to_path_buf(), fetched, budget, cancellation)
+        .await
+        .map_err(to_err)
 }
 
 async fn write_stored_files(
