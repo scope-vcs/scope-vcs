@@ -109,13 +109,16 @@ END $attributes$;`,
       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
         AND d.objid = p.oid AND d.deptype = 'e') \\gexec`,
     `SELECT format('ALTER TABLE public.%I OWNER TO scope_migrator', relname)
-      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') \\gexec`,
+      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+        AND relowner <> 'scope_migrator'::regrole ORDER BY relname \\gexec`,
     `SELECT format('ALTER SEQUENCE public.%I OWNER TO scope_migrator', relname)
-      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'S' \\gexec`,
+      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'S'
+        AND relowner <> 'scope_migrator'::regrole ORDER BY relname \\gexec`,
     `SELECT format('ALTER ROUTINE %s OWNER TO scope_migrator', p.oid::regprocedure)
       FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace
+      AND p.proowner <> 'scope_migrator'::regrole
       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass
-        AND d.objid = p.oid AND d.deptype = 'e') \\gexec`,
+        AND d.objid = p.oid AND d.deptype = 'e') ORDER BY p.oid::regprocedure::text \\gexec`,
     `ALTER DEFAULT PRIVILEGES FOR ROLE scope_migrator REVOKE ALL ON TABLES FROM PUBLIC, ${roles.join(', ')};`,
     `ALTER DEFAULT PRIVILEGES FOR ROLE scope_migrator REVOKE ALL ON SEQUENCES FROM PUBLIC, ${roles.join(', ')};`,
     `ALTER DEFAULT PRIVILEGES FOR ROLE scope_migrator REVOKE ALL ON FUNCTIONS FROM PUBLIC, ${roles.join(', ')};`,
