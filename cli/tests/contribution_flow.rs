@@ -1,3 +1,5 @@
+#[path = "contribution_flow/ask_attention.rs"]
+mod ask_attention;
 #[path = "../src/test_support/git.rs"]
 mod git;
 #[path = "cli/support/git_output.rs"]
@@ -412,6 +414,7 @@ fn two_actor_contribution_flow_agrees_across_cli_api_and_git() {
     public_stacks::exercise(&contributor, &maintainer, &suffix);
     private_stacks::exercise(&contributor, &maintainer, &suffix);
     private_auto_merge::exercise(&contributor, &maintainer, &suffix);
+    ask_attention::exercise(&maintainer, &suffix);
 }
 
 fn assert_error<const N: usize>(actor: &Actor, args: [&str; N], code: &str) -> Value {

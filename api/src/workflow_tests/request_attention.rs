@@ -246,6 +246,75 @@ async fn reply_wait_is_atomic_and_only_other_activity_reactivates_attention() {
     assert_eq!(woke_from_snooze["attention"]["reason"], "new_activity");
 }
 
+#[tokio::test]
+async fn a_maintainer_sets_an_ask_aside_from_the_backlog_and_restores_it_from_set_aside() {
+    let state = test_state_with_readme().await;
+    cache_test_jwks(&state);
+    let app = router(state);
+    let owner = bearer_header();
+    let opened = api_request(
+        app.clone(),
+        "POST",
+        "/v1/repos/owner/repo/requests/asks",
+        Some(&owner),
+        Some(r#"{"title":"Snooze this ask","text_markdown":"","view":null}"#),
+    )
+    .await;
+    let ask = expect_json(opened, StatusCode::OK).await["request"].clone();
+    let ask_id = ask["id"].as_str().unwrap();
+    let version = ask["activity_version"].as_u64().unwrap();
+    let attention = AttentionClient::new(&app, ask_id, &owner);
+    let backlog_ids = async |bearer: Option<&str>| {
+        let read = api_request(
+            app.clone(),
+            "GET",
+            "/v1/repos/owner/repo/requests/backlog",
+            bearer,
+            None,
+        )
+        .await;
+        expect_json(read, StatusCode::OK).await["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let queued = async |section: &str| {
+        queue_page(&app, section, Some(&owner)).await["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["request"]["id"] == ask_id)
+    };
+    assert_eq!(backlog_ids(Some(&owner)).await, [ask_id]);
+    assert!(!queued("active").await);
+
+    let snoozed = attention
+        .apply("snooze", version, Some(unix_now() + 600))
+        .await;
+    assert_eq!(snoozed["attention"]["state"], "snoozed");
+    let aside = queue_item(&app, "set_aside", ask_id, Some(&owner)).await;
+    assert_eq!(aside["attention"]["can_restore"], true);
+    assert_eq!(aside["request"]["change"], serde_json::Value::Null);
+    assert!(!queued("active").await);
+    assert!(backlog_ids(Some(&owner)).await.is_empty());
+    assert_eq!(
+        attention_request(&app, ask_id, Some(&owner), "claim", version, None)
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+
+    let restored = attention.apply("restore", version, None).await;
+    assert_eq!(restored["attention"]["reason"], "restored");
+    assert_eq!(restored["attention"]["can_claim"], false);
+    assert_eq!(restored["attention"]["can_set_aside"], true);
+    assert!(queued("active").await);
+    assert!(!queued("set_aside").await);
+    assert_eq!(backlog_ids(Some(&owner)).await, [ask_id]);
+}
+
 async fn open_request(state: &AppState, request_id: &str, now_unix: u64) {
     state
         .metadata

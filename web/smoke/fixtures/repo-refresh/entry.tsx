@@ -52,7 +52,8 @@ const load: LoadRequestQueuePage = async section => {
   return { requests: section === 'active' ? server.ids.map(id => ({ request: { id } })) as never[] : [], next_cursor: null, next_attention_at_unix: null }
 }
 function Queue({ current }: { current: RepoLiveState }) {
-  const queue = useRequestQueue(requestQueueIdentity(repoResourceScope(current.repo, 'viewer'), current.repo.access.view), String(current.repo.change_version), load)
+  const scope = repoResourceScope(current.repo, 'viewer')
+  const queue = useRequestQueue(scope, requestQueueIdentity(scope, current.repo.access.view), String(current.repo.change_version), load)
   return <ul aria-label="Request queue">{queue.value?.pages.active.requests.map(item => <li key={item.request.id}>{item.request.id}</li>)}</ul>
 }
 function App() {

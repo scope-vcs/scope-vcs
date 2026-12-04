@@ -1,6 +1,8 @@
 use super::*;
 use crate::error::DomainErrorKind;
-use crate::requests::fixtures::open_request;
+use crate::repository::access::RepositoryActor;
+use crate::requests::fixtures::{access, actor_views, asked_request, open_request};
+use crate::views::ViewId;
 
 #[test]
 fn groups_split_active_rows_by_who_acts_next() {
@@ -386,8 +388,88 @@ fn every_attention_write_advances_the_revision() {
 }
 
 #[test]
+fn an_ask_is_set_aside_and_returns_like_an_open_request_but_cannot_be_claimed() {
+    let ask = asked_request();
+    assert_eq!(ask.state(), RequestState::Asked);
+    let apply = |action, existing_attention: Option<&RequestAttention>| {
+        apply_request_attention_action(ApplyRequestAttentionInput {
+            request: &ask,
+            actor_user_id: "maintainer",
+            actor_is_maintainer: true,
+            expected_activity_version: ask.activity_version,
+            existing_attention,
+            existing_claim: None,
+            action,
+            now_unix: 10,
+        })
+    };
+    let place = |attention: Option<&RequestAttention>, now_unix| {
+        classify_request_queue_item(RequestQueueFacts {
+            request_state: ask.state(),
+            request_activity_version: ask.activity_version,
+            request_author_user_id: ask.author_user_id.as_deref(),
+            viewer_user_id: Some("maintainer"),
+            viewer_is_maintainer: true,
+            viewer_is_invitee: false,
+            attention,
+            claim: None,
+            now_unix,
+        })
+    };
+
+    let unattended = place(None, 10);
+    assert!(unattended.can_set_aside);
+    assert!(!unattended.can_claim);
+    for action in [
+        RequestAttentionAction::Claim,
+        RequestAttentionAction::Release,
+    ] {
+        assert_eq!(
+            apply(action, None).unwrap_err().kind,
+            DomainErrorKind::Conflict
+        );
+    }
+
+    for action in [
+        RequestAttentionAction::Wait,
+        RequestAttentionAction::Settle,
+        RequestAttentionAction::Snooze { until_unix: 20 },
+    ] {
+        let aside = apply(action, None).unwrap().attention.unwrap();
+        let placed = place(Some(&aside), 10);
+        assert_eq!(placed.section, RequestQueueSection::SetAside, "{action:?}");
+        assert!(placed.can_restore, "{action:?}");
+        let restored = apply(RequestAttentionAction::Restore, Some(&aside))
+            .unwrap()
+            .attention
+            .unwrap();
+        assert_eq!(restored.reason, RequestAttentionReason::Restored);
+        assert_eq!(
+            place(Some(&restored), 10).section,
+            RequestQueueSection::Active
+        );
+    }
+
+    let snoozed = apply(RequestAttentionAction::Snooze { until_unix: 20 }, None)
+        .unwrap()
+        .attention
+        .unwrap();
+    let woke = place(Some(&snoozed), 20);
+    assert_eq!(woke.section, RequestQueueSection::Active);
+    assert_eq!(woke.reason, RequestAttentionReason::SnoozeExpired);
+
+    let membership = request_queue_membership(
+        access(RepositoryActor::Member, ViewId::private(), true),
+        Some("maintainer"),
+        actor_views(),
+    );
+    assert!(!membership.includes(&ask, false, None));
+    assert!(membership.includes(&ask, false, Some(&snoozed)));
+}
+
+#[test]
 fn reply_wait_capability_requires_a_maintainer_and_an_open_request() {
-    use crate::repository::access::{RepositoryAccess, RepositoryActor};
+    use crate::repository::access::RepositoryAccess;
     use crate::requests::{RequestViewer, request_policy};
     for state in [
         RequestState::Draft,

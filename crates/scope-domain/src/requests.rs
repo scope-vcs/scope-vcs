@@ -137,7 +137,8 @@ pub use ask::{
 };
 mod backlog;
 pub use backlog::{
-    RequestBacklogSort, RequestBacklogWorking, backlog_request_closable, request_backlog_predicate,
+    REQUEST_BACKLOG_HIDDEN_QUEUE_SECTION, RequestBacklogSort, RequestBacklogWorking,
+    backlog_request_closable, request_backlog_predicate,
 };
 mod search;
 pub use search::RequestSearch;
@@ -199,12 +200,12 @@ mod queue;
 pub use queue::{
     ApplyRequestAttentionInput, REQUEST_QUEUE_RULES, RequestAttention, RequestAttentionAction,
     RequestAttentionMutation, RequestAttentionReason, RequestAttentionState, RequestClaim,
-    RequestQueueClassification, RequestQueueFacts, RequestQueueGroup, RequestQueueNextStep,
-    RequestQueuePredicate, RequestQueuePredicateAtom, RequestQueueRule, RequestQueueSection,
-    RequestQueueStackMember, apply_request_attention_action, classify_request_queue_item,
-    reactivate_request_attention, reactivate_request_attention_for_stack_blocker,
-    request_queue_group, request_queue_next_step, request_queue_stack_groups,
-    request_queue_visibility_predicate,
+    RequestQueueClassification, RequestQueueFacts, RequestQueueGroup, RequestQueueMembership,
+    RequestQueueNextStep, RequestQueuePredicate, RequestQueuePredicateAtom, RequestQueueRule,
+    RequestQueueSection, RequestQueueStackMember, apply_request_attention_action,
+    classify_request_queue_item, reactivate_request_attention,
+    reactivate_request_attention_for_stack_blocker, request_queue_group, request_queue_membership,
+    request_queue_next_step, request_queue_stack_groups,
 };
 mod ratings;
 pub use ratings::{

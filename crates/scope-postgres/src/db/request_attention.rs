@@ -1,6 +1,6 @@
 use super::{
     RequestStore, entities,
-    request_access::{ensure_user_exists, lock_request_repository},
+    request_access::{ensure_user_exists, lock_request_repository, request_policy_for_user},
     request_invitees::request_is_invitee,
 };
 use crate::error::PostgresError;
@@ -43,7 +43,11 @@ impl RequestStore {
         let tx = db.begin().await?;
         let (repo, request) =
             lock_request_repository(&tx, &command.request_id, &command.actor_user_id).await?;
-        if request.repo_id != command.repo_id {
+        if request.repo_id != command.repo_id
+            || !request_policy_for_user(&tx, &repo, &request, &command.actor_user_id)
+                .await?
+                .exact_visible
+        {
             return Err(PostgresError::not_found("request not found"));
         }
         ensure_user_exists(&tx, &command.actor_user_id).await?;

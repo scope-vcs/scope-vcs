@@ -423,3 +423,104 @@ async fn native_asks_share_one_repo_numbering_and_count_against_their_public_ask
         }
     );
 }
+
+#[tokio::test]
+async fn work_and_submission_return_a_set_aside_ask_with_new_activity() {
+    let store = postgres_store();
+    let requests = store.requests();
+    start_public_request(&store).await;
+    let mut repo = store
+        .repositories()
+        .repository_for_tests("owner/repo")
+        .await
+        .unwrap()
+        .unwrap();
+    repo.collaboration
+        .members
+        .push(scope_domain::repository::collaboration::RepositoryMember {
+            repo_id: repo.record.id.clone(),
+            user_id: "user_guest".into(),
+            permissions: scope_domain::repository::collaboration::RepositoryMemberPermissions {
+                can_push: true,
+                ..scope_domain::repository::collaboration::RepositoryMemberPermissions::read_only(
+                    ViewId::parse("private").unwrap(),
+                )
+            },
+            created_at_unix: 1,
+            updated_at_unix: 1,
+        });
+    store
+        .repositories()
+        .replace_repository_for_tests(repo)
+        .await
+        .unwrap();
+    requests.open_request_from_ask(command()).await.unwrap();
+    let settle = async |now_unix| {
+        let ask = requests.request_by_id("req_ask").await.unwrap().unwrap();
+        requests
+            .apply_request_attention(crate::db::ApplyRequestAttentionCommand {
+                repo_id: ask.repo_id.clone(),
+                request_id: ask.id.clone(),
+                actor_user_id: "user_owner".into(),
+                expected_activity_version: ask.activity_version,
+                action: scope_domain::requests::RequestAttentionAction::Settle,
+                now_unix,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            queued_ids(&store, RequestQueueSection::SetAside).await,
+            ["req_ask"]
+        );
+    };
+    settle(6).await;
+    let tx = requests
+        .begin_request("req_ask", "user_guest")
+        .await
+        .unwrap();
+    let taken = start_request_work(
+        tx.request().clone(),
+        tx.actor(),
+        false,
+        RequestWorkInput {
+            request_id: "req_ask".to_string(),
+            actor_user_id: "user_guest".to_string(),
+            event_id: "event_work".to_string(),
+            now_unix: 7,
+        },
+    )
+    .unwrap();
+    tx.save_work_change(&taken).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        queued_ids(&store, RequestQueueSection::Active).await,
+        ["req_ask"]
+    );
+
+    settle(8).await;
+    store
+        .admin()
+        .execute_for_tests(
+            "UPDATE scope_requests
+                SET name = 'login-timeout', head_oid = 'base', main_ancestor_oid = 'base',
+                    review_base_oid = 'base', base_kind = 'Main', base_version = 1,
+                    stack_status = 'main', stack_depth = 1, pushed_at_unix = 8
+              WHERE id = 'req_ask'",
+        )
+        .await
+        .unwrap();
+    crate::db::test_support::request_fixtures::submitted(
+        &requests,
+        scope_domain::requests::SubmitRequestInput {
+            request_id: "req_ask".into(),
+            actor_user_id: "user_guest".into(),
+            event_id: "event_submit".into(),
+            now_unix: 9,
+        },
+    )
+    .await;
+    assert_eq!(
+        queued_ids(&store, RequestQueueSection::Active).await,
+        ["req_ask"]
+    );
+}

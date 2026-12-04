@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 mod placement;
 mod stacks;
 pub use placement::{
-    REQUEST_QUEUE_RULES, RequestQueuePredicate, RequestQueuePredicateAtom, RequestQueueRule,
-    request_queue_visibility_predicate,
+    REQUEST_QUEUE_RULES, RequestQueueMembership, RequestQueuePredicate, RequestQueuePredicateAtom,
+    RequestQueueRule, request_queue_membership,
 };
 pub use stacks::{RequestQueueStackMember, request_queue_stack_groups};
 
@@ -248,6 +248,32 @@ pub enum RequestAttentionAction {
     Acknowledge,
 }
 
+impl RequestAttentionAction {
+    fn ensure_applies_to(self, state: RequestState) -> Result<(), DomainError> {
+        let (applies, requirement) = match self {
+            Self::Claim | Self::Release => (
+                state == RequestState::Open,
+                "attention actions require an open request",
+            ),
+            Self::Wait | Self::Settle | Self::Snooze { .. } | Self::Restore | Self::Acknowledge => {
+                (
+                    matches!(state, RequestState::Asked | RequestState::Open),
+                    "attention actions require an open request or an ask",
+                )
+            }
+        };
+        if applies {
+            Ok(())
+        } else {
+            Err(DomainError::conflict(requirement))
+        }
+    }
+
+    fn available(self, facts: &RequestQueueFacts<'_>) -> bool {
+        facts.viewer_is_maintainer && self.ensure_applies_to(facts.request_state).is_ok()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ApplyRequestAttentionInput<'a> {
     pub request: &'a Request,
@@ -301,11 +327,7 @@ pub fn apply_request_attention_action(
             "repository maintainer access required",
         ));
     }
-    if input.request.state() != RequestState::Open {
-        return Err(DomainError::conflict(
-            "attention actions require an open request",
-        ));
-    }
+    input.action.ensure_applies_to(input.request.state())?;
     if input.expected_activity_version != input.request.activity_version {
         return Err(DomainError::conflict(
             "request has newer activity; refresh before changing attention",
@@ -439,8 +461,9 @@ pub fn classify_request_queue_item(facts: RequestQueueFacts<'_>) -> RequestQueue
         .copied()
         .find(|rule| rule.predicate().matches(&facts))
         .expect("request queue placement has a fallback rule");
-    let actionable = facts.viewer_is_maintainer && facts.request_state == RequestState::Open;
-    let can_release = actionable
+    let claimable = RequestAttentionAction::Claim.available(&facts);
+    let can_set_aside = RequestAttentionAction::Settle.available(&facts);
+    let can_release = RequestAttentionAction::Release.available(&facts)
         && facts
             .viewer_user_id
             .zip(facts.claim)
@@ -529,8 +552,8 @@ pub fn classify_request_queue_item(facts: RequestQueueFacts<'_>) -> RequestQueue
                     .map_or(request_version, |state| state.through_activity_version),
                 snoozed_until_unix: None,
                 revision,
-                can_claim: actionable && facts.claim.is_none(),
-                can_set_aside: actionable,
+                can_claim: claimable && facts.claim.is_none(),
+                can_set_aside,
                 can_restore: false,
                 can_release,
             }
@@ -542,8 +565,8 @@ pub fn classify_request_queue_item(facts: RequestQueueFacts<'_>) -> RequestQueue
             through_activity_version: request_version,
             snoozed_until_unix: None,
             revision,
-            can_claim: actionable,
-            can_set_aside: actionable,
+            can_claim: claimable,
+            can_set_aside,
             can_restore: false,
             can_release: false,
         },

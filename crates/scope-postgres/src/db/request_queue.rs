@@ -18,8 +18,7 @@ use scope_domain::{
         RequestAttention, RequestAttentionReason, RequestAttentionState, RequestClaim,
         RequestListPredicate, RequestQueueClassification, RequestQueueFacts, RequestQueuePredicate,
         RequestQueuePredicateAtom, RequestQueueSection, RequestSearch, author_record_subject,
-        author_record_viewer_can_read, classify_request_queue_item,
-        request_queue_visibility_predicate,
+        author_record_viewer_can_read, classify_request_queue_item, request_queue_membership,
     },
     views::Views,
 };
@@ -351,16 +350,24 @@ fn queue_sql(
     views: &Views,
     request_views: Option<&[scope_domain::views::ViewId]>,
 ) -> String {
-    let predicate = restricted_to_request_views(
-        request_queue_visibility_predicate(access, viewer_user_id, views),
-        request_views,
+    let membership = request_queue_membership(access, viewer_user_id, views);
+    let membership_sql = |predicate| {
+        request_visibility_sql(
+            &restricted_to_request_views(predicate, request_views),
+            views,
+        )
+    };
+    let membership = format!(
+        "({} OR (a.request_id IS NOT NULL AND {}))",
+        membership_sql(membership.listed),
+        membership_sql(membership.listed_once_attended),
     );
     QUEUE_SQL
+        .replace("{queue_membership}", &membership)
         .replace(
-            "{request_visibility}",
-            &request_visibility_sql(&predicate, views),
+            "{queue_placement}",
+            &queue_placement_sql(QUEUE_PLACEMENT_PARAMETERS),
         )
-        .replace("{queue_placement}", &queue_placement_sql())
 }
 
 pub(super) fn restricted_to_request_views<'a>(
@@ -426,14 +433,27 @@ fn join_sql_predicates(
     format!("({})", predicates.join(operator))
 }
 
-fn queue_placement_sql() -> String {
+#[derive(Clone, Copy)]
+pub(super) struct QueuePlacementParameters {
+    pub(super) viewer_user_id: &'static str,
+    pub(super) viewer_is_maintainer: &'static str,
+    pub(super) now_unix: &'static str,
+}
+
+const QUEUE_PLACEMENT_PARAMETERS: QueuePlacementParameters = QueuePlacementParameters {
+    viewer_user_id: "$2",
+    viewer_is_maintainer: "$3",
+    now_unix: "$6",
+};
+
+pub(super) fn queue_placement_sql(parameters: QueuePlacementParameters) -> String {
     let mut sql = String::from("CASE");
     for rule in REQUEST_QUEUE_RULES {
         #[expect(clippy::expect_used)]
         write!(
             sql,
             " WHEN {} THEN '{}'",
-            queue_predicate_sql(rule.predicate()),
+            queue_predicate_sql(rule.predicate(), parameters),
             rule.section().as_str()
         )
         .expect("writing to a string cannot fail");
@@ -442,42 +462,55 @@ fn queue_placement_sql() -> String {
     sql
 }
 
-fn queue_predicate_sql(predicate: RequestQueuePredicate) -> String {
+fn queue_predicate_sql(
+    predicate: RequestQueuePredicate,
+    parameters: QueuePlacementParameters,
+) -> String {
     match predicate {
-        RequestQueuePredicate::Atom(atom) => queue_atom_sql(atom).into(),
-        RequestQueuePredicate::All(left, right) => {
-            format!("({} AND {})", queue_atom_sql(left), queue_atom_sql(right))
-        }
+        RequestQueuePredicate::Atom(atom) => queue_atom_sql(atom, parameters),
+        RequestQueuePredicate::All(left, right) => format!(
+            "({} AND {})",
+            queue_atom_sql(left, parameters),
+            queue_atom_sql(right, parameters)
+        ),
     }
 }
 
-fn queue_atom_sql(atom: RequestQueuePredicateAtom) -> &'static str {
+fn queue_atom_sql(
+    atom: RequestQueuePredicateAtom,
+    QueuePlacementParameters {
+        viewer_user_id: viewer,
+        viewer_is_maintainer: maintainer,
+        now_unix: now,
+    }: QueuePlacementParameters,
+) -> String {
     match atom {
         RequestQueuePredicateAtom::Terminal => {
-            "closed_at_unix IS NOT NULL OR merged_at_unix IS NOT NULL"
+            "closed_at_unix IS NOT NULL OR merged_at_unix IS NOT NULL".into()
         }
-        RequestQueuePredicateAtom::ViewerIsMaintainer => "$3",
-        RequestQueuePredicateAtom::ViewerIsNotMaintainer => "NOT $3",
-        RequestQueuePredicateAtom::ViewerIsAuthor => "author_user_id = $2",
-        RequestQueuePredicateAtom::ViewerIsInvitee => "viewer_is_invitee",
+        RequestQueuePredicateAtom::ViewerIsMaintainer => maintainer.into(),
+        RequestQueuePredicateAtom::ViewerIsNotMaintainer => format!("NOT {maintainer}"),
+        RequestQueuePredicateAtom::ViewerIsAuthor => format!("author_user_id = {viewer}"),
+        RequestQueuePredicateAtom::ViewerIsInvitee => "viewer_is_invitee".into(),
         RequestQueuePredicateAtom::AttentionIsWaitingOrSettled => {
-            "attention_state IN ('waiting', 'settled')"
+            "attention_state IN ('waiting', 'settled')".into()
         }
-        RequestQueuePredicateAtom::AttentionIsActive => "attention_state = 'active'",
+        RequestQueuePredicateAtom::AttentionIsActive => "attention_state = 'active'".into(),
         RequestQueuePredicateAtom::SnoozedAfterNow => {
-            "attention_state = 'snoozed' AND snoozed_until_unix > $6"
+            format!("attention_state = 'snoozed' AND snoozed_until_unix > {now}")
         }
         RequestQueuePredicateAtom::SnoozedAtOrBeforeNow => {
-            "attention_state = 'snoozed' AND snoozed_until_unix <= $6"
+            format!("attention_state = 'snoozed' AND snoozed_until_unix <= {now}")
         }
-        RequestQueuePredicateAtom::ClaimedByViewer => "claimer_user_id = $2",
+        RequestQueuePredicateAtom::ClaimedByViewer => format!("claimer_user_id = {viewer}"),
         RequestQueuePredicateAtom::ClaimedByOther => {
-            "claimer_user_id IS NOT NULL AND claimer_user_id <> $2"
+            format!("claimer_user_id IS NOT NULL AND claimer_user_id <> {viewer}")
         }
         RequestQueuePredicateAtom::RequestIsOpen => {
             "submitted_at_unix IS NOT NULL AND closed_at_unix IS NULL AND merged_at_unix IS NULL"
+                .into()
         }
-        RequestQueuePredicateAtom::Always => "TRUE",
+        RequestQueuePredicateAtom::Always => "TRUE".into(),
     }
 }
 
@@ -542,7 +575,7 @@ WITH facts AS (
         ON a.request_id = r.id AND a.user_id = $2
     LEFT JOIN scope_request_claims c ON c.request_id = r.id
     WHERE r.repo_id = $1
-      AND {request_visibility}
+      AND {queue_membership}
       AND (
         NOT $10::boolean
         OR r.ask_number = $11::bigint

@@ -9,6 +9,7 @@ const OTHER: &str = "other";
 #[tokio::test]
 async fn queue_placement_sql_matches_domain_for_fact_combinations() {
     let states = [
+        RequestState::Asked,
         RequestState::Draft,
         RequestState::Open,
         RequestState::Closed,
@@ -90,10 +91,11 @@ async fn queue_placement_sql_matches_domain_for_fact_combinations() {
         }
     }
 
-    let placement = queue_placement_sql()
-        .replace("$2", "viewer_user_id")
-        .replace("$3", "viewer_is_maintainer")
-        .replace("$6", "now_unix");
+    let placement = queue_placement_sql(QueuePlacementParameters {
+        viewer_user_id: "viewer_user_id",
+        viewer_is_maintainer: "viewer_is_maintainer",
+        now_unix: "now_unix",
+    });
     let sql = format!(
         "WITH facts(case_id, submitted_at_unix, closed_at_unix, merged_at_unix, \
          author_user_id, viewer_user_id, viewer_is_maintainer, viewer_is_invitee, \

@@ -15,8 +15,7 @@ use crate::{
             access, actor_views, asked_request, author_actor, owner_actor, working_request,
         },
         record_working_request_upload, request_change_predicate, request_mergeability,
-        request_policy, request_queue_visibility_predicate, request_readable_in_git,
-        submit_request,
+        request_policy, request_queue_membership, request_readable_in_git, submit_request,
     },
 };
 
@@ -69,8 +68,8 @@ fn pushed(request: Request, access: &RepositoryAccess, actor_user_id: &str) -> R
 }
 
 fn in_review_queue(request: &Request, viewer_user_id: &str) -> bool {
-    request_queue_visibility_predicate(maintainer(), Some(viewer_user_id), actor_views())
-        .matches(request, false)
+    request_queue_membership(maintainer(), Some(viewer_user_id), actor_views())
+        .includes(request, false, None)
 }
 
 #[test]
@@ -607,12 +606,12 @@ fn closing_an_asked_request_keeps_it_and_records_the_reason() {
     assert!(!closed.is_submitted());
     assert!(in_review_queue(&closed, "priya"));
     assert!(
-        request_queue_visibility_predicate(
+        request_queue_membership(
             RepositoryAccess::anonymous(&crate::views::Views::builtin()),
             None,
             actor_views()
         )
-        .matches(&closed, false)
+        .includes(&closed, false, None)
     );
 
     let priya = maintainer();
