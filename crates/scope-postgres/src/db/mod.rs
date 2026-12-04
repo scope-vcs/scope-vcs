@@ -117,7 +117,8 @@ pub use connection::{DEFAULT_METADATA_POOL_MAX_CONNECTIONS, MetadataPoolConfig};
 use connection::{connect_postgres_store, connect_writer_database};
 pub use content_fences::ContentRefFence;
 pub use dependency_analysis::{
-    DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind, DependencySnapshotFile,
+    DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind, DependencyGraphCacheKey,
+    DependencySnapshotFile, MaintainerDependencyGraphState,
 };
 pub use fast_push::ApplyContentOnlyPushCommand;
 use generated_ids::GeneratedIdKind;

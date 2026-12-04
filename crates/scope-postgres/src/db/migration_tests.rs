@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 mod current_schema_baseline;
 mod dependency_analysis_terminal_failures;
+mod dependency_graphs;
 mod github_connections;
 mod github_discussion_authors;
 mod github_issue_import_counts;

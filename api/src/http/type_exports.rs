@@ -61,9 +61,16 @@ use scope_api_contract::{
     UpdateRepoMetadataRequest, UserResponse, ViewDefinition, ViewId, ViewIncludes, ViewReaders,
 };
 use scope_api_contract::{
+    RepositoryBlastRadiusEntryResponse, RepositoryBlastRadiusResponse,
     RepositoryDependencyCheckResponse, RepositoryDependencyCheckStatus,
-    RepositoryDependencyCrossingSeverity, RepositoryDependencyFindingResponse,
-    RepositoryDependencyGapResponse, RepositoryDependencyReportResponse,
+    RepositoryDependencyCrossingSeverity, RepositoryDependencyEdgeKind,
+    RepositoryDependencyEdgePrecision, RepositoryDependencyFindingResponse,
+    RepositoryDependencyGapResponse, RepositoryDependencyNeighborResponse,
+    RepositoryDependencyNodeCoverage, RepositoryDependencyNodeKind,
+    RepositoryDependencyReportResponse, RepositoryFileDependencyDetailResponse,
+    RepositoryFileDependencyMapResponse, RepositoryViewClosureCellResponse,
+    RepositoryViewClosureColumnResponse, RepositoryViewClosureMatrixDetailResponse,
+    RepositoryViewClosureMatrixResponse,
 };
 use std::{collections::BTreeMap, fs, path::Path};
 use ts_rs::TS;
@@ -107,6 +114,19 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
         RepositoryDependencyFindingResponse,
         RepositoryDependencyReportResponse,
         RepositoryDependencyCheckResponse,
+        RepositoryDependencyNodeKind,
+        RepositoryDependencyEdgePrecision,
+        RepositoryDependencyNodeCoverage,
+        RepositoryDependencyEdgeKind,
+        RepositoryDependencyNeighborResponse,
+        RepositoryBlastRadiusEntryResponse,
+        RepositoryBlastRadiusResponse,
+        RepositoryFileDependencyDetailResponse,
+        RepositoryFileDependencyMapResponse,
+        RepositoryViewClosureColumnResponse,
+        RepositoryViewClosureCellResponse,
+        RepositoryViewClosureMatrixDetailResponse,
+        RepositoryViewClosureMatrixResponse,
         FirstPushTokenStatus,
         FileChangeKind,
         RepoConfig,
@@ -377,6 +397,8 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
     );
     let schemas = response_schemas!(
         RepositoryDependencyCheckResponse,
+        RepositoryFileDependencyMapResponse,
+        RepositoryViewClosureMatrixResponse,
         ApproveRequestChecksRequest,
         AuthorizeRequestAutoMergeRequest,
         CancelRequestAutoMergeRequest,

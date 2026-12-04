@@ -2,13 +2,22 @@ import type { ReadableRepoSummary, RepoParams } from '@/api/types'
 import { SectionRow, SectionRows } from '@/components/section-rows'
 import { displayRouteFilePath } from '@/lib/route-file'
 import { useCachedResource } from '@/lib/use-cached-resource'
-import { loadRepositoryDependencies } from '@/routes/-repo-dependency-actions'
+import {
+  loadRepositoryDependencies,
+  loadRepositoryDependencyClosure,
+} from '@/routes/-repo-dependency-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useNavigate } from '@tanstack/react-router'
 import { Network } from 'lucide-react'
 import { useCallback } from 'react'
 import { useRepoViews } from './repo-layout-context'
 import { DependencyCheckDetailsBody } from './repository-dependency-check-view'
+import { RepositoryDependencyClosureMatrix } from './repository-dependency-closure-matrix'
+import { closurePresentation, type ClosurePresentation } from './repository-dependency-closure-model'
+import {
+  repositoryDependencyClosureIdentity,
+  repositoryDependencyClosureResource,
+} from './repository-dependency-map-resources'
 import { dependencyCheckPresentation, type DependencyCheckPresentation } from './repository-dependency-model'
 import {
   repositoryDependencyIdentity,
@@ -18,10 +27,12 @@ import { viewingAsSearch } from './viewing-as'
 
 export function RepositoryDependencySection({ params, repo }: { params: RepoParams; repo: ReadableRepoSummary }) {
   const presentation = useRepositoryDependencyCheck({ params, repo })
+  const closure = useRepositoryDependencyClosure({ params, repo })
   const views = useRepoViews()
   const navigate = useNavigate()
   const fullView = views.full
-  if (presentation.kind === 'hidden' || fullView === null) return null
+  const showsCheck = presentation.kind !== 'hidden'
+  if (fullView === null || closure === null || (!showsCheck && closure.kind !== 'matrix')) return null
 
   const openFile = (path: string) => void navigate({
     params,
@@ -37,18 +48,30 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
         id="dependency-check"
         title="Dependency check"
       >
-        <p className="flex flex-wrap items-baseline gap-x-3 text-sm text-warning-strong">
-          <span>{presentation.label}</span>
-          {presentation.kind === 'leak' && <span className="text-xs text-muted-foreground">{presentation.meta}</span>}
-        </p>
-        {presentation.details && (
+        {showsCheck && (
+          <p className="flex flex-wrap items-baseline gap-x-3 text-sm text-warning-strong">
+            <span>{presentation.label}</span>
+            {presentation.kind === 'leak' && <span className="text-xs text-muted-foreground">{presentation.meta}</span>}
+          </p>
+        )}
+        {showsCheck && presentation.details && (
           <div className="mt-3 text-xs">
             <DependencyCheckDetailsBody details={presentation.details} onSelectFilePath={openFile} views={views} />
           </div>
         )}
+        <RepositoryDependencyClosureMatrix onSelectFilePath={openFile} presentation={closure} views={views} />
       </SectionRow>
     </SectionRows>
   )
+}
+
+function useDependencyReaderIdentity(repo: ReadableRepoSummary) {
+  const { isLoaded, userId } = useAuth()
+  const views = useRepoViews()
+  const readsFullView = views.full !== null && views.mayRead(repo.access.view, views.full)
+  return isLoaded && repo.lifecycle_state === 'Ready' && readsFullView
+    ? { viewerId: userId ?? null }
+    : null
 }
 
 function useRepositoryDependencyCheck({
@@ -58,13 +81,9 @@ function useRepositoryDependencyCheck({
   params: RepoParams
   repo: ReadableRepoSummary
 }): DependencyCheckPresentation {
-  const { isLoaded, userId } = useAuth()
-  const views = useRepoViews()
+  const reader = useDependencyReaderIdentity(repo)
   const { owner, repo: repoName } = params
-  const readsFullView = views.full !== null && views.mayRead(repo.access.view, views.full)
-  const identity = isLoaded && repo.lifecycle_state === 'Ready' && readsFullView
-    ? repositoryDependencyIdentity(repo, userId ?? null)
-    : null
+  const identity = reader ? repositoryDependencyIdentity(repo, reader.viewerId) : null
   const load = useCallback((signal: AbortSignal) => loadRepositoryDependencies({
     data: { owner, repo: repoName },
     signal,
@@ -79,6 +98,36 @@ function useRepositoryDependencyCheck({
 
   if (!identity) return { kind: 'hidden' }
   return dependencyCheckPresentation({
+    refreshError: resource.error,
+    refreshing: resource.refreshing,
+    response: resource.value,
+  })
+}
+
+function useRepositoryDependencyClosure({
+  params,
+  repo,
+}: {
+  params: RepoParams
+  repo: ReadableRepoSummary
+}): ClosurePresentation | null {
+  const reader = useDependencyReaderIdentity(repo)
+  const { owner, repo: repoName } = params
+  const identity = reader ? repositoryDependencyClosureIdentity(repo, reader.viewerId) : null
+  const load = useCallback((signal: AbortSignal) => loadRepositoryDependencyClosure({
+    data: { owner, repo: repoName },
+    signal,
+  }), [owner, repoName])
+  const resource = useCachedResource({
+    fallbackError: 'View dependency map unavailable.',
+    identity,
+    load,
+    resource: repositoryDependencyClosureResource,
+    version: String(repo.content_version),
+  })
+
+  if (!identity) return null
+  return closurePresentation({
     refreshError: resource.error,
     refreshing: resource.refreshing,
     response: resource.value,

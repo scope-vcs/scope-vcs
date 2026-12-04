@@ -32,6 +32,32 @@ export type RepositoryDependencyReportResponse = { commit_oid: string, analyzer_
 
 export type RepositoryDependencyCheckResponse = { status: RepositoryDependencyCheckStatus, report: RepositoryDependencyReportResponse | null, error: string | null, };
 
+export type RepositoryDependencyNodeKind = "File" | "Package" | "External";
+
+export type RepositoryDependencyEdgePrecision = "Confirmed" | "Heuristic";
+
+export type RepositoryDependencyNodeCoverage = "Analyzed" | "Unsupported" | "Package" | "External";
+
+export type RepositoryDependencyEdgeKind = "Import" | "TypeImport" | "ReExport" | "TypeReExport" | "DynamicImport" | "Require" | "SideEffectImport";
+
+export type RepositoryDependencyNeighborResponse = { key: string, node_kind: RepositoryDependencyNodeKind, edge_kind: RepositoryDependencyEdgeKind, precision: RepositoryDependencyEdgePrecision, coverage: RepositoryDependencyNodeCoverage, language: string | null, };
+
+export type RepositoryBlastRadiusEntryResponse = { key: string, node_kind: RepositoryDependencyNodeKind, depth: number, via_precision: RepositoryDependencyEdgePrecision, };
+
+export type RepositoryBlastRadiusResponse = { entries: Array<RepositoryBlastRadiusEntryResponse>, truncated: boolean, total_visited: number, max_depth: number, };
+
+export type RepositoryFileDependencyDetailResponse = { path: string, coverage: RepositoryDependencyNodeCoverage, language: string | null, direct_dependencies: Array<RepositoryDependencyNeighborResponse>, direct_dependents: Array<RepositoryDependencyNeighborResponse>, blast_radius: RepositoryBlastRadiusResponse, gaps: Array<RepositoryDependencyGapResponse>, };
+
+export type RepositoryFileDependencyMapResponse = { status: RepositoryDependencyCheckStatus, commit_oid: string | null, file: RepositoryFileDependencyDetailResponse | null, error: string | null, };
+
+export type RepositoryViewClosureColumnResponse = { id: ViewId, name: string, anyone: boolean, };
+
+export type RepositoryViewClosureCellResponse = { source_label: ViewId, target_label: ViewId, edge_count: number, crossing: boolean, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity | null, sample_edges: Array<RepositoryDependencyFindingResponse>, };
+
+export type RepositoryViewClosureMatrixDetailResponse = { commit_oid: string, views: Array<RepositoryViewClosureColumnResponse>, cells: Array<RepositoryViewClosureCellResponse>, total_confirmed_edges: number, total_crossings: number, };
+
+export type RepositoryViewClosureMatrixResponse = { status: RepositoryDependencyCheckStatus, matrix: RepositoryViewClosureMatrixDetailResponse | null, error: string | null, };
+
 export type FirstPushTokenStatus = "Active" | "Expired" | "Used";
 
 export type FileChangeKind = "Added" | "Modified" | "Deleted" | "Renamed";
@@ -595,6 +621,8 @@ export const ApiRouteTemplates = {
   repoGitHubIssueImport: "/v1/repos/{owner}/{repo}/github/issue-import",
   githubSetup: "/v1/github/setup",
   repoDependencies: "/v1/repos/{owner}/{repo}/dependencies",
+  repoDependencyFile: "/v1/repos/{owner}/{repo}/dependencies/file",
+  repoDependencyClosure: "/v1/repos/{owner}/{repo}/dependencies/closure",
   repoPushIntents: "/v1/repos/{owner}/{repo}/push-intents",
   repoRequests: "/v1/repos/{owner}/{repo}/requests",
   repoRequestQueue: "/v1/repos/{owner}/{repo}/requests/queue",

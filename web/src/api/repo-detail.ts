@@ -12,6 +12,8 @@ import type {
   RepoLanguageResponse,
   RepoSummaryResponse,
   RepositoryDependencyCheckResponse,
+  RepositoryFileDependencyMapResponse,
+  RepositoryViewClosureMatrixResponse,
   ViewId,
 } from './types.generated'
 import { ApiRouteTemplates, buildApiPath } from './types.generated'
@@ -21,7 +23,11 @@ import {
   RepoLanguageResponseValidator,
   RepoSummaryResponseValidator,
   RepositoryDependencyCheckResponseValidator,
+  RepositoryFileDependencyMapResponseValidator,
+  RepositoryViewClosureMatrixResponseValidator,
 } from './validators.generated'
+
+type RepoDependencyFileInput = RepoParams & { path: string; depth?: number; limit?: number }
 
 export async function loadRepoContentForRequest(
   data: RepoParams & { view: ViewId } & RepositoryVersionSearch,
@@ -89,6 +95,31 @@ export async function loadRepoDependenciesForRequest(
   return createApiClient().get(
     repoRoute(ApiRouteTemplates.repoDependencies, data),
     RepositoryDependencyCheckResponseValidator,
+    { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
+  )
+}
+
+export async function loadRepoDependencyFileForRequest(
+  data: RepoDependencyFileInput,
+  signal?: AbortSignal,
+): Promise<RepositoryFileDependencyMapResponse> {
+  const query = new URLSearchParams({ path: data.path })
+  if (data.depth !== undefined) query.set('depth', String(data.depth))
+  if (data.limit !== undefined) query.set('limit', String(data.limit))
+  return createApiClient().get(
+    `${repoRoute(ApiRouteTemplates.repoDependencyFile, data)}?${query}`,
+    RepositoryFileDependencyMapResponseValidator,
+    { auth: 'required', signal },
+  )
+}
+
+export async function loadRepoDependencyClosureForRequest(
+  data: RepoParams,
+  signal?: AbortSignal,
+): Promise<RepositoryViewClosureMatrixResponse> {
+  return createApiClient().get(
+    repoRoute(ApiRouteTemplates.repoDependencyClosure, data),
+    RepositoryViewClosureMatrixResponseValidator,
     { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
   )
 }

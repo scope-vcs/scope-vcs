@@ -54,6 +54,8 @@ export function RepositoryCodeView({
   onSelectFilePath,
   params,
   selectedPath,
+  sourceDrawer,
+  sourceTools,
   version,
   workspaceTabs,
 }: {
@@ -62,6 +64,8 @@ export function RepositoryCodeView({
   onSelectFilePath: (path: string) => void
   params: RepoParams
   selectedPath: string | null
+  sourceDrawer?: ReactNode
+  sourceTools?: ReactNode
   version: RepositoryVersion
   workspaceTabs: ReturnType<typeof useWorkspaceTabs>
 }) {
@@ -144,6 +148,8 @@ export function RepositoryCodeView({
           scrollKey={file.identity}
           selectedPath={openPath}
           showVisibility={hasMixedVisibility}
+          sourceDrawer={sourceDrawer}
+          sourceTools={sourceTools}
           version={version}
           workspaceTabs={workspaceTabs}
         />
@@ -184,6 +190,8 @@ function SourcePane({
   scrollKey,
   selectedPath,
   showVisibility,
+  sourceDrawer,
+  sourceTools,
   version,
   workspaceTabs,
 }: {
@@ -200,6 +208,8 @@ function SourcePane({
   scrollKey: string | null
   selectedPath: string | null
   showVisibility: boolean
+  sourceDrawer: ReactNode
+  sourceTools: ReactNode
   version: RepositoryVersion
   workspaceTabs: ReturnType<typeof useWorkspaceTabs>
 }) {
@@ -218,6 +228,7 @@ function SourcePane({
   const htmlMode = display.identity === fileIdentity ? display.mode : 'preview'
   const meta = file && selectedPath && !loading && !error ? (
     <>
+      {sourceTools}
       {file.content.kind === 'text' && isRepositoryHtmlPath(file.path) && (
         <RepositoryHtmlModeToggle
           mode={htmlMode}
@@ -248,6 +259,7 @@ function SourcePane({
           workspaceTabs={workspaceTabs}
         />
       )}
+      {selectedPath && sourceDrawer}
       <div
         aria-label={activeTabDomIds ? undefined : 'Repository file viewer'}
         aria-labelledby={activeTabDomIds?.tabId}

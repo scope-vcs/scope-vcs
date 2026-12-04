@@ -117,6 +117,14 @@ pub fn router(state: AppState) -> Router {
             get(http::dependencies::get_repository_dependencies),
         )
         .route(
+            routes::REPO_DEPENDENCY_FILE,
+            get(http::dependencies::get_repository_dependency_file),
+        )
+        .route(
+            routes::REPO_DEPENDENCY_CLOSURE,
+            get(http::dependencies::get_repository_dependency_closure),
+        )
+        .route(
             routes::REPO_METADATA,
             axum::routing::patch(http::repo_metadata::update_repo_metadata),
         )

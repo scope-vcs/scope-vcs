@@ -22,9 +22,12 @@ use sea_orm::{
 const MAX_DEPENDENCY_RETRY_SECONDS: i64 = 30 * 60;
 
 mod backfill;
+mod graph_store;
 mod reads;
 #[cfg(test)]
 mod tests;
+
+pub use reads::{DependencyGraphCacheKey, MaintainerDependencyGraphState};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DependencySnapshotFile {
@@ -284,6 +287,7 @@ impl JobStore {
             ));
         }
         let now = dependency_time(now_unix)?;
+        let graph = graph_store::EncodedDependencyGraph::encode(&analysis)?;
         let tx = self.db.begin().await?;
         lock_repository(
             &tx,
@@ -349,6 +353,7 @@ impl JobStore {
             ],
         ))
         .await?;
+        graph_store::store_dependency_graph(&tx, claim, &config, graph, now).await?;
         let deleted = tx
             .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,

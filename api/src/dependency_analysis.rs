@@ -1,4 +1,7 @@
+mod cache;
 mod snapshot;
+
+pub(crate) use cache::DependencyGraphCache;
 
 use crate::{
     after_commit::AfterCommit,
@@ -9,7 +12,10 @@ use crate::{
 use scope_dependency_analyzer::{ANALYZE_COMMAND, MANIFEST_FLAG, MAX_OUTPUT_BYTES};
 use scope_domain::dependency_analysis::{AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION};
 use scope_git_process::{ProcessCancellation, ProcessLimits, run_cancellable};
-use scope_postgres::db::{DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind};
+use scope_postgres::{
+    db::{DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind},
+    error::{PostgresError, PostgresErrorKind},
+};
 use scope_service_runtime::unix_now;
 use std::{
     process::Command,
@@ -215,10 +221,12 @@ async fn analyze_claimed(
 }
 
 fn classify_failure(error: &anyhow::Error) -> (DependencyFailureKind, &'static str) {
-    if error
-        .chain()
-        .any(|cause| cause.is::<snapshot::DeterministicSnapshotError>())
-    {
+    if error.chain().any(|cause| {
+        cause.is::<snapshot::DeterministicSnapshotError>()
+            || cause
+                .downcast_ref::<PostgresError>()
+                .is_some_and(|error| error.kind == PostgresErrorKind::ResourceExhausted)
+    }) {
         (DependencyFailureKind::Terminal, TERMINAL_FAILURE)
     } else {
         (DependencyFailureKind::Retryable, RETRYABLE_FAILURE)
@@ -297,7 +305,8 @@ mod tests {
     }
 
     #[test]
-    fn only_deterministic_snapshot_failures_are_terminal_and_never_expose_their_cause() {
+    fn deterministic_snapshot_and_oversized_graph_failures_are_terminal_and_never_expose_their_cause()
+     {
         let deterministic = anyhow::Error::new(snapshot::DeterministicSnapshotError(
             "dependency snapshot exceeds 20000 files at /srv/scope/tmp".into(),
         ))
@@ -310,6 +319,18 @@ mod tests {
             classify_failure(&anyhow::anyhow!(
                 "dependency analysis exceeded its total deadline"
             )),
+            (DependencyFailureKind::Retryable, RETRYABLE_FAILURE)
+        );
+        assert_eq!(
+            classify_failure(&anyhow::Error::from(PostgresError::resource_exhausted(
+                "dependency graph exceeds 33554432 bytes"
+            ))),
+            (DependencyFailureKind::Terminal, TERMINAL_FAILURE)
+        );
+        assert_eq!(
+            classify_failure(&anyhow::Error::from(PostgresError::unavailable(
+                "database unavailable"
+            ))),
             (DependencyFailureKind::Retryable, RETRYABLE_FAILURE)
         );
     }

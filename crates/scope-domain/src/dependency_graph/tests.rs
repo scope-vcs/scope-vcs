@@ -1,0 +1,496 @@
+use super::*;
+use crate::{
+    dependency_analysis::{
+        AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyCrossingSeverity, DependencyEdge,
+        evaluate_dependency_analysis, view_manifest_hash,
+    },
+    repo_config::RepoConfig,
+    views::ViewId,
+};
+use std::collections::BTreeMap;
+
+type Corruption = (fn(&mut DependencyGraph), DependencyGraphError);
+
+fn view(id: &str) -> ViewId {
+    ViewId::parse(id).unwrap()
+}
+
+fn analysis(edges: &[(&str, &str, DependencyEdgeKind)]) -> StoredDependencyAnalysis {
+    StoredDependencyAnalysis::from_output(
+        "a".repeat(40),
+        AnalyzerOutput {
+            analyzer_version: DEPENDENCY_ANALYZER_VERSION.into(),
+            analyzed_files: vec![
+                "public/a.ts".into(),
+                "public/b.js".into(),
+                "partners/c.ts".into(),
+                "contractors/d.ts".into(),
+            ],
+            unsupported_files: vec!["public/e.rs".into()],
+            edges: edges
+                .iter()
+                .map(|(source, target, kind)| DependencyEdge {
+                    source_path: (*source).into(),
+                    target_path: (*target).into(),
+                    kind: *kind,
+                })
+                .collect(),
+            gaps: vec![
+                DependencyGap {
+                    path: ".".into(),
+                    reason: "inventory incomplete".into(),
+                },
+                DependencyGap {
+                    path: "public/b.js".into(),
+                    reason: "unresolved specifier".into(),
+                },
+                DependencyGap {
+                    path: "partners/c.ts".into(),
+                    reason: "parse error".into(),
+                },
+            ],
+        },
+    )
+    .unwrap()
+}
+
+fn file_edge(
+    source: &str,
+    target: &str,
+    kind: DependencyEdgeKind,
+    precision: DependencyEdgePrecision,
+) -> DependencyGraphEdgeInput {
+    DependencyGraphEdgeInput {
+        source_kind: DependencyNodeKind::File,
+        source_key: source.into(),
+        target_kind: DependencyNodeKind::File,
+        target_key: target.into(),
+        kind,
+        precision,
+    }
+}
+
+fn keys(
+    neighbors: &[DependencyNeighbor],
+) -> Vec<(&str, DependencyEdgeKind, DependencyEdgePrecision)> {
+    neighbors
+        .iter()
+        .map(|neighbor| {
+            (
+                neighbor.key.as_str(),
+                neighbor.edge_kind,
+                neighbor.precision,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn builds_sorted_nodes_and_matching_forward_and_reverse_adjacency() {
+    use DependencyEdgeKind::{Import, TypeImport};
+    use DependencyEdgePrecision::{Confirmed, Heuristic};
+    let graph = DependencyGraph::from_parts(
+        "head",
+        ExtractorVersions::js_ts_default(),
+        vec![
+            DependencyGraphNodeInput {
+                kind: DependencyNodeKind::File,
+                key: "src/a.ts".into(),
+                language: None,
+                coverage: DependencyNodeCoverage::Unsupported,
+            },
+            DependencyGraphNodeInput {
+                kind: DependencyNodeKind::File,
+                key: "src/a.ts".into(),
+                language: Some("typescript".into()),
+                coverage: DependencyNodeCoverage::Analyzed,
+            },
+        ],
+        vec![
+            file_edge("src/a.ts", "src/b.ts", Import, Heuristic),
+            file_edge("src/a.ts", "src/b.ts", Import, Confirmed),
+            file_edge("src/a.ts", "src/b.ts", TypeImport, Heuristic),
+            DependencyGraphEdgeInput {
+                source_kind: DependencyNodeKind::File,
+                source_key: "src/b.ts".into(),
+                target_kind: DependencyNodeKind::Package,
+                target_key: "react".into(),
+                kind: Import,
+                precision: Confirmed,
+            },
+        ],
+        Vec::new(),
+    );
+
+    graph.validate().unwrap();
+    assert_eq!(
+        graph
+            .nodes
+            .iter()
+            .map(|node| (node.id, node.kind, node.key.as_str(), node.coverage))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                0,
+                DependencyNodeKind::File,
+                "src/a.ts",
+                DependencyNodeCoverage::Analyzed
+            ),
+            (
+                1,
+                DependencyNodeKind::File,
+                "src/b.ts",
+                DependencyNodeCoverage::Unsupported
+            ),
+            (
+                2,
+                DependencyNodeKind::Package,
+                "react",
+                DependencyNodeCoverage::Package
+            ),
+        ]
+    );
+    assert_eq!(graph.nodes[0].language.as_deref(), Some("typescript"));
+    assert_eq!(
+        keys(&graph.direct_dependencies("src/a.ts").unwrap()),
+        vec![
+            ("src/b.ts", Import, Confirmed),
+            ("src/b.ts", TypeImport, Heuristic)
+        ]
+    );
+    assert_eq!(
+        keys(&graph.direct_dependents("src/b.ts").unwrap()),
+        vec![
+            ("src/a.ts", Import, Confirmed),
+            ("src/a.ts", TypeImport, Heuristic)
+        ]
+    );
+    assert_eq!(
+        keys(&graph.direct_dependencies("src/b.ts").unwrap()),
+        vec![("react", Import, Confirmed)]
+    );
+    assert_eq!(graph.node_index(DependencyNodeKind::File, "react"), None);
+    assert_eq!(graph.direct_dependents("react"), None);
+}
+
+#[test]
+fn decoding_rejects_graphs_whose_adjacency_does_not_fit_the_node_table() {
+    let graph = DependencyGraph::from_analysis(&analysis(&[
+        ("public/a.ts", "public/b.js", DependencyEdgeKind::Import),
+        ("public/b.js", "partners/c.ts", DependencyEdgeKind::Require),
+    ]));
+    assert_eq!(
+        DependencyGraph::from_bytes(&graph.to_bytes().unwrap()).unwrap(),
+        graph
+    );
+
+    let corruptions: [Corruption; 6] = [
+        (
+            |graph| graph.forward_offsets.truncate(1),
+            DependencyGraphError::Offsets("forward"),
+        ),
+        (
+            |graph| graph.reverse_offsets[1] = 9,
+            DependencyGraphError::Offsets("reverse"),
+        ),
+        (
+            |graph| graph.forward_targets[0] = 99,
+            DependencyGraphError::TargetOutOfBounds("forward"),
+        ),
+        (
+            |graph| graph.reverse_kinds.clear(),
+            DependencyGraphError::ColumnLengths("reverse"),
+        ),
+        (
+            |graph| graph.nodes.swap(0, 1),
+            DependencyGraphError::NodeOrder,
+        ),
+        (
+            |graph| {
+                graph.forward_targets.push(0);
+                graph.forward_kinds.push(DependencyEdgeKind::Import);
+                graph
+                    .forward_precisions
+                    .push(DependencyEdgePrecision::Confirmed);
+                if let Some(last) = graph.forward_offsets.last_mut() {
+                    *last += 1;
+                }
+            },
+            DependencyGraphError::EdgeCountMismatch,
+        ),
+    ];
+    for (corrupt, expected) in corruptions {
+        let mut corrupted = graph.clone();
+        corrupt(&mut corrupted);
+        assert_eq!(
+            DependencyGraph::from_bytes(&corrupted.to_bytes().unwrap()),
+            Err(expected)
+        );
+    }
+}
+
+#[test]
+fn blast_radius_walks_dependents_by_depth_through_cycles_and_reports_truncation() {
+    use DependencyEdgeKind::Import;
+    use DependencyEdgePrecision::{Confirmed, Heuristic};
+    let graph = DependencyGraph::from_parts(
+        "head",
+        ExtractorVersions::js_ts_default(),
+        Vec::new(),
+        vec![
+            file_edge("b.ts", "a.ts", Import, Heuristic),
+            file_edge("c.ts", "a.ts", Import, Confirmed),
+            file_edge("d.ts", "b.ts", Import, Confirmed),
+            file_edge("d.ts", "c.ts", Import, Confirmed),
+            file_edge("e.ts", "b.ts", Import, Confirmed),
+            file_edge("a.ts", "e.ts", Import, Confirmed),
+            file_edge("f.ts", "e.ts", Import, Confirmed),
+        ],
+        Vec::new(),
+    );
+    fn entries(radius: &BlastRadius) -> Vec<(&str, usize, DependencyEdgePrecision)> {
+        radius
+            .entries
+            .iter()
+            .map(|entry| (entry.key.as_str(), entry.depth, entry.via_precision))
+            .collect()
+    }
+
+    let full = graph.blast_radius("a.ts", 10, 100).unwrap();
+    assert_eq!(
+        entries(&full),
+        vec![
+            ("b.ts", 1, Heuristic),
+            ("c.ts", 1, Confirmed),
+            ("d.ts", 2, Confirmed),
+            ("e.ts", 2, Heuristic),
+            ("f.ts", 3, Heuristic),
+        ]
+    );
+    assert!(!full.truncated);
+    assert_eq!(full.total_visited, 5);
+
+    let shallow = graph.blast_radius("a.ts", 1, 100).unwrap();
+    assert_eq!(
+        entries(&shallow),
+        vec![("b.ts", 1, Heuristic), ("c.ts", 1, Confirmed)]
+    );
+    assert!(!shallow.truncated);
+
+    let capped = graph.blast_radius("a.ts", 10, 3).unwrap();
+    assert_eq!(
+        entries(&capped),
+        vec![
+            ("b.ts", 1, Heuristic),
+            ("c.ts", 1, Confirmed),
+            ("d.ts", 2, Confirmed)
+        ]
+    );
+    assert!(capped.truncated);
+    assert_eq!(capped.total_visited, 5);
+    assert_eq!(capped.max_depth, 10);
+}
+
+#[test]
+fn file_map_reports_coverage_language_and_relevant_gaps() {
+    let graph = DependencyGraph::from_analysis(&analysis(&[
+        ("public/a.ts", "public/b.js", DependencyEdgeKind::Import),
+        ("public/b.js", "public/e.rs", DependencyEdgeKind::Require),
+    ]));
+
+    let map = graph.file_map("public/b.js", 4, 50).unwrap();
+    assert_eq!(map.coverage, DependencyNodeCoverage::Analyzed);
+    assert_eq!(map.language.as_deref(), Some("javascript"));
+    assert_eq!(
+        map.direct_dependencies[0].coverage,
+        DependencyNodeCoverage::Unsupported
+    );
+    assert_eq!(map.direct_dependents[0].key, "public/a.ts");
+    assert_eq!(
+        map.gaps
+            .iter()
+            .map(|gap| gap.path.as_str())
+            .collect::<Vec<_>>(),
+        vec![".", "public/b.js"]
+    );
+    assert_eq!(graph.file_map("public/e.rs", 4, 50).unwrap().language, None);
+    assert_eq!(graph.file_map("missing.ts", 4, 50), None);
+}
+
+#[test]
+fn view_closure_matrix_agrees_with_the_dependency_report_for_confirmed_file_edges() {
+    let config = RepoConfig::parse_json(
+        br#"{
+            "kind": "scope.repo-config",
+            "version": 4,
+            "views": [
+                {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
+                {"id":"public","name":"Public","includes":[],"readers":"anyone"},
+                {"id":"partners","name":"Partners","includes":["public"],"readers":"assigned"},
+                {"id":"contractors","name":"Contractors","includes":["public"],"readers":"assigned"}
+            ],
+            "files": {
+                "default": "public",
+                "rules": [
+                    {"path":"/partners/**","view":"partners"},
+                    {"path":"/contractors/**","view":"contractors"}
+                ]
+            }
+        }"#,
+    )
+    .unwrap();
+    let analysis = analysis(&[
+        ("public/a.ts", "partners/c.ts", DependencyEdgeKind::Import),
+        (
+            "public/a.ts",
+            "partners/c.ts",
+            DependencyEdgeKind::TypeImport,
+        ),
+        ("public/b.js", "partners/c.ts", DependencyEdgeKind::Require),
+        (
+            "partners/c.ts",
+            "contractors/d.ts",
+            DependencyEdgeKind::Import,
+        ),
+        ("partners/c.ts", "public/a.ts", DependencyEdgeKind::Import),
+        (".scope/RULES.md", "public/a.ts", DependencyEdgeKind::Import),
+    ]);
+    let base = DependencyGraph::from_analysis(&analysis);
+    let graph = DependencyGraph::from_parts(
+        base.commit_oid.as_str(),
+        base.extractor_versions.clone(),
+        base.nodes
+            .into_iter()
+            .map(|node| DependencyGraphNodeInput {
+                kind: node.kind,
+                key: node.key,
+                language: node.language,
+                coverage: node.coverage,
+            })
+            .collect(),
+        analysis
+            .edges
+            .iter()
+            .map(|edge| {
+                file_edge(
+                    &edge.source_path,
+                    &edge.target_path,
+                    edge.kind,
+                    DependencyEdgePrecision::Confirmed,
+                )
+            })
+            .chain([
+                file_edge(
+                    "contractors/d.ts",
+                    "partners/c.ts",
+                    DependencyEdgeKind::Import,
+                    DependencyEdgePrecision::Heuristic,
+                ),
+                DependencyGraphEdgeInput {
+                    source_kind: DependencyNodeKind::File,
+                    source_key: "public/a.ts".into(),
+                    target_kind: DependencyNodeKind::Package,
+                    target_key: "react".into(),
+                    kind: DependencyEdgeKind::Import,
+                    precision: DependencyEdgePrecision::Confirmed,
+                },
+            ])
+            .collect(),
+        analysis.gaps.clone(),
+    );
+
+    let matrix = graph.view_closure_matrix(&config, 1).unwrap();
+    let report = evaluate_dependency_analysis(&analysis, &config).unwrap();
+
+    assert_eq!(
+        matrix
+            .views
+            .iter()
+            .map(|column| (column.id.as_str(), column.anyone))
+            .collect::<Vec<_>>(),
+        vec![
+            ("public", true),
+            ("maintainer", false),
+            ("partners", false),
+            ("contractors", false)
+        ]
+    );
+    assert_eq!(matrix.cells.len(), 16);
+    assert_eq!(matrix.total_confirmed_edges, 5);
+    assert_eq!(matrix.total_crossings, report.findings.len());
+    let cell = |source: &str, target: &str| {
+        matrix
+            .cells
+            .iter()
+            .find(|cell| cell.source_label == view(source) && cell.target_label == view(target))
+            .unwrap()
+    };
+    let public_to_partners = cell("public", "partners");
+    assert_eq!(public_to_partners.edge_count, 2);
+    assert_eq!(
+        public_to_partners.exposed_views,
+        vec![view("public"), view("contractors")]
+    );
+    assert_eq!(
+        public_to_partners.severity,
+        Some(DependencyCrossingSeverity::Anyone)
+    );
+    assert_eq!(
+        public_to_partners.sample_edges,
+        report.findings[..1].to_vec()
+    );
+    let partners_to_contractors = cell("partners", "contractors");
+    assert_eq!(
+        partners_to_contractors.severity,
+        Some(DependencyCrossingSeverity::Assigned)
+    );
+    assert_eq!(
+        partners_to_contractors.exposed_views,
+        vec![view("partners")]
+    );
+    let public_to_public = cell("public", "public");
+    assert_eq!(public_to_public.edge_count, 1);
+    assert!(!public_to_public.crossing);
+    let partners_to_public = cell("partners", "public");
+    assert_eq!(partners_to_public.edge_count, 1);
+    assert!(!partners_to_public.crossing);
+    assert_eq!(partners_to_public.severity, None);
+    assert!(partners_to_public.exposed_views.is_empty());
+    assert_eq!(cell("contractors", "partners").edge_count, 0);
+}
+
+#[test]
+fn extractor_and_view_manifest_keys_are_canonical() {
+    assert_eq!(
+        ExtractorVersions::from(BTreeMap::from([
+            ("rust".to_string(), "syn@2".to_string()),
+            ("js-ts".to_string(), "oxc@1".to_string()),
+        ]))
+        .canonical_key(),
+        "js-ts=oxc@1;rust=syn@2"
+    );
+    assert_eq!(
+        ExtractorVersions::js_ts_default().get("js-ts"),
+        Some(DEPENDENCY_ANALYZER_VERSION)
+    );
+
+    let public = view("public");
+    let hash = view_manifest_hash(&public, &[("b.ts", "2"), ("a.ts", "1")]);
+    assert_eq!(
+        hash,
+        view_manifest_hash(&public, &[("a.ts", "1"), ("b.ts", "2")])
+    );
+    assert_eq!(hash.len(), 64);
+    assert_ne!(
+        hash,
+        view_manifest_hash(&view("partners"), &[("a.ts", "1"), ("b.ts", "2")])
+    );
+    assert_ne!(
+        hash,
+        view_manifest_hash(&public, &[("a.ts", "2"), ("b.ts", "1")])
+    );
+    assert_ne!(
+        view_manifest_hash(&public, &[("ab", "c")]),
+        view_manifest_hash(&public, &[("a", "bc")])
+    );
+}

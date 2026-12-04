@@ -4,6 +4,7 @@ use crate::{
     background_work::BackgroundWakeups,
     clerk_backend::ClerkBackend,
     config::{git_public_url_from_env, metadata_pool_config_from_env},
+    dependency_analysis::DependencyGraphCache,
     git::repository_engine::RepositoryEngine,
     github::GitHubApp,
     invite_mailer::InviteMailer,
@@ -41,6 +42,7 @@ pub struct AppState {
     pub(crate) push_intent_signing_key: Arc<[u8]>,
     pub(crate) repository_engine: Arc<RepositoryEngine>,
     pub(crate) git_public_url: Arc<str>,
+    pub(crate) dependency_graphs: Arc<DependencyGraphCache>,
     #[cfg(test)]
     pub(crate) test_object_backend: Arc<scope_storage::MemoryBackend>,
     #[cfg(test)]
@@ -179,6 +181,7 @@ impl AppState {
             push_intent_signing_key: storage.push_intent_signing_key,
             repository_engine: storage.repository_engine,
             git_public_url: Arc::from(git_public_url),
+            dependency_graphs: Arc::default(),
             #[cfg(test)]
             test_object_backend: storage.test_object_backend,
             #[cfg(test)]
@@ -241,6 +244,7 @@ impl AppState {
             merge_committer: Arc::default(),
             auth_cache: AuthCache::default(),
             repo_events: RepoChangeBus::default(),
+            dependency_graphs: Arc::default(),
             data_dir: Arc::new(data_dir),
             git_segment_store,
             repository_engine,
