@@ -374,7 +374,7 @@ fn go_locally_replaced_dependencies_resolve_with_the_main_module_replacements() 
     let (files, tracked) = snapshot(&[
         (
             "go.mod",
-            "module example.com/app\n\nreplace example.com/dep => ./fork\n\nreplace example.com/transitive => ./right\n",
+            "module example.com/app\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep => ./fork\n\nreplace example.com/transitive => ./right\n",
         ),
         ("main.go", "package main\n\nimport \"example.com/dep\"\n"),
         (
@@ -397,6 +397,33 @@ fn go_locally_replaced_dependencies_resolve_with_the_main_module_replacements() 
             .filter(|edge| edge.source_key == dependency)
             .collect::<BTreeSet<_>>(),
         BTreeSet::from([import(dependency, package("go:right"))])
+    );
+    assert!(result.gaps.is_empty(), "{:?}", result.gaps);
+}
+
+#[test]
+fn go_unrequired_replacements_leave_the_replaced_module_in_its_own_build() {
+    let library = "lib/lib.go";
+    let (files, tracked) = snapshot(&[
+        (
+            "app/go.mod",
+            "module example.com/app\n\nreplace example.com/lib => ../lib\n",
+        ),
+        ("app/main.go", "package main\n"),
+        (
+            "lib/go.mod",
+            "module example.com/lib\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep => ../dep\n",
+        ),
+        (library, "package lib\n\nimport \"example.com/dep\"\n"),
+        ("dep/go.mod", "module example.com/dep\n"),
+        ("dep/dep.go", "package dep\n"),
+    ]);
+
+    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
+
+    assert_eq!(
+        go_imports_of(&result),
+        BTreeSet::from([import(library, package("go:dep"))])
     );
     assert!(result.gaps.is_empty(), "{:?}", result.gaps);
 }
@@ -430,7 +457,7 @@ fn go_dependencies_shared_by_builds_that_disagree_on_an_import_are_ambiguous() {
     let (files, tracked) = snapshot(&[
         (
             "app1/go.mod",
-            "module example.com/app1\n\nreplace example.com/dep => ../fork\n\nreplace example.com/transitive => ../right1\n",
+            "module example.com/app1\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep => ../fork\n\nreplace example.com/transitive => ../right1\n",
         ),
         (
             "app1/main.go",
@@ -438,7 +465,7 @@ fn go_dependencies_shared_by_builds_that_disagree_on_an_import_are_ambiguous() {
         ),
         (
             "app2/go.mod",
-            "module example.com/app2\n\nreplace example.com/dep => ../fork\n\nreplace example.com/transitive => ../right2\n",
+            "module example.com/app2\n\nrequire example.com/dep v1.0.0\n\nreplace example.com/dep => ../fork\n\nreplace example.com/transitive => ../right2\n",
         ),
         (
             "app2/main.go",
