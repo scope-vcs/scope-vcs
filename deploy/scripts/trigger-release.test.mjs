@@ -110,3 +110,57 @@ test('surfaces failing jobs and failed logs when watching a release fails', asyn
   assert.deepEqual(result.failingJobs, ['Validate selected components'])
   assert.equal(result.failedLog, 'error: assertion failed\n')
 })
+
+test('follows the exact run ID returned by workflow dispatch even when a newer run exists', async () => {
+  const watched = []
+  const result = await runRelease({
+    sleep: async () => {},
+    gh: async (args) => {
+      if (args.includes('in_progress')) return '[]'
+      if (args[0] === 'api') return 'main-sha\n'
+      if (args.includes('workflow_dispatch')) {
+        return JSON.stringify([{ databaseId: 100, url: 'https://example.test/runs/100', headSha: 'older' }])
+      }
+      if (args[0] === 'workflow') {
+        return 'Created workflow_dispatch event: https://github.com/scope-vcs/scope-vcs/actions/runs/101\n'
+      }
+      if (args[0] === 'run' && args[1] === 'view' && args[2] === '101') {
+        return JSON.stringify({ databaseId: 101, url: 'https://github.com/scope-vcs/scope-vcs/actions/runs/101', headSha: 'main-sha' })
+      }
+      if (args[0] === 'run' && args[1] === 'watch') {
+        watched.push(args[2])
+        return ''
+      }
+      throw new Error(`unexpected call: ${args.join(' ')}`)
+    },
+  })
+  assert.equal(result.runId, 101)
+  assert.deepEqual(watched, ['101'])
+})
+
+test('rejects ambiguous concurrent dispatches instead of watching an unrelated run', async () => {
+  let dispatchPolls = 0
+  await assert.rejects(
+    runRelease({
+      sleep: async () => {},
+      gh: async (args) => {
+        if (args.includes('in_progress')) return '[]'
+        if (args[0] === 'api') return 'main-sha\n'
+        if (args.includes('workflow_dispatch')) {
+          dispatchPolls += 1
+          return JSON.stringify(
+            dispatchPolls === 1
+              ? [{ databaseId: 100, url: 'https://example.test/runs/100', headSha: 'older' }]
+              : [
+                  { databaseId: 102, url: 'https://example.test/runs/102', headSha: 'main-sha' },
+                  { databaseId: 101, url: 'https://example.test/runs/101', headSha: 'main-sha' },
+                ],
+          )
+        }
+        if (args[0] === 'workflow') return ''
+        throw new Error(`unexpected call: ${args.join(' ')}`)
+      },
+    }),
+    /ambiguous release dispatch/,
+  )
+})

@@ -4,8 +4,26 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
 
 const execFileAsync = promisify(execFile)
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const VALID_SCOPES = new Set(['changed', 'all'])
 const WORKFLOW = 'release.yml'
+
+function extractDispatchedRunId(output) {
+  if (typeof output !== 'string') return null
+  const urlMatch = output.match(/\/actions\/runs\/(\d+)/)
+  if (urlMatch) return Number(urlMatch[1])
+  const trimmed = output.trim()
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      const id = parsed.workflow_run_id ?? parsed.databaseId ?? parsed.id
+      if (Number.isInteger(id) && id > 0) return id
+    } catch {
+      return null
+    }
+  }
+  return null
+}
 
 export function parseReleaseArgs(argv) {
   let scope = 'changed'
@@ -72,23 +90,40 @@ export async function runRelease({
     )
     const priorId = priorRuns[0]?.databaseId ?? null
 
-    await gh(['workflow', 'run', WORKFLOW, '--ref', 'main', '-f', `scope=${scope}`])
+    const dispatchOutput = await gh(['workflow', 'run', WORKFLOW, '--ref', 'main', '-f', `scope=${scope}`])
     dispatched = true
 
-    for (let attempt = 0; attempt < pollAttempts; attempt += 1) {
-      const latestRuns = parseJson(
-        await gh(['run', 'list', '-w', WORKFLOW, '-e', 'workflow_dispatch', '-L', '1', '--json', 'databaseId,url,headSha']),
+    const dispatchedId = extractDispatchedRunId(dispatchOutput)
+    if (dispatchedId !== null) {
+      const viewed = parseJson(
+        await gh(['run', 'view', String(dispatchedId), '--json', 'databaseId,url,headSha']),
         'dispatched release run',
       )
-      const candidate = latestRuns[0]
-      if (candidate && candidate.databaseId !== priorId) {
-        if (candidate.headSha !== mainSha) {
-          throw new Error(`dispatched release run ${candidate.databaseId} targets ${candidate.headSha}, expected main tip ${mainSha}`)
-        }
-        run = candidate
-        break
+      if (viewed.headSha !== mainSha) {
+        throw new Error(`dispatched release run ${viewed.databaseId} targets ${viewed.headSha}, expected main tip ${mainSha}`)
       }
-      if (attempt + 1 < pollAttempts) await sleep(pollIntervalMs)
+      run = viewed
+    } else {
+      for (let attempt = 0; attempt < pollAttempts; attempt += 1) {
+        const latestRuns = parseJson(
+          await gh(['run', 'list', '-w', WORKFLOW, '-e', 'workflow_dispatch', '-L', '10', '--json', 'databaseId,url,headSha']),
+          'dispatched release run',
+        )
+        const newRuns = latestRuns.filter((candidate) => priorId === null || candidate.databaseId > priorId)
+        if (newRuns.length > 1) {
+          const ids = newRuns.map((candidate) => candidate.databaseId).join(', ')
+          throw new Error(`ambiguous release dispatch: multiple new workflow_dispatch runs appeared (${ids})`)
+        }
+        const candidate = newRuns[0]
+        if (candidate) {
+          if (candidate.headSha !== mainSha) {
+            throw new Error(`dispatched release run ${candidate.databaseId} targets ${candidate.headSha}, expected main tip ${mainSha}`)
+          }
+          run = candidate
+          break
+        }
+        if (attempt + 1 < pollAttempts) await sleep(pollIntervalMs)
+      }
     }
 
     if (!run) {
@@ -131,7 +166,11 @@ export async function runRelease({
 }
 
 async function execGh(args) {
-  const { stdout } = await execFileAsync('gh', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+  const { stdout } = await execFileAsync('gh', args, {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  })
   return stdout
 }
 

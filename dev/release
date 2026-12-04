@@ -7,4 +7,5 @@ if [[ ! -f "$SCRIPT" ]]; then
   echo "release requires deploy/scripts/trigger-release.mjs, which this checkout does not include" >&2
   exit 1
 fi
+cd "$ROOT"
 exec node "$SCRIPT" "$@"
