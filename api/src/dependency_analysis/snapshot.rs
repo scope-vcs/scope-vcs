@@ -86,17 +86,56 @@ pub(super) fn scratch_root(state: &AppState) -> PathBuf {
     state.data_dir.join("dependency-checks")
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum GitRestoreBudget {
+    RepositoryPacks,
+    VisibleFiles,
+}
+
 pub(super) async fn materialize(
     state: &AppState,
     claim: &DependencyAnalysisClaim,
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
+    materialize_files(
+        state,
+        claim,
+        &claim.files,
+        GitRestoreBudget::RepositoryPacks,
+        cancellation,
+    )
+    .await
+}
+
+pub(super) async fn materialize_view(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    visible: &[DependencySnapshotFile],
+    cancellation: ProcessCancellation,
+) -> anyhow::Result<Snapshot> {
+    materialize_files(
+        state,
+        claim,
+        visible,
+        GitRestoreBudget::VisibleFiles,
+        cancellation,
+    )
+    .await
+}
+
+async fn materialize_files(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    files: &[DependencySnapshotFile],
+    budget: GitRestoreBudget,
+    cancellation: ProcessCancellation,
+) -> anyhow::Result<Snapshot> {
     check_cancellation(&cancellation)?;
-    let files = files_without_symlinks(&claim.files);
+    let files = files_without_symlinks(files);
     validate_files(&files)?;
     let snapshot = Snapshot::create(&scratch_root(state))?;
     let bare = snapshot.directory.path().join("git");
-    if validate_git_restore(&files, &claim.main_packs)? {
+    if validate_git_restore(&files, &claim.main_packs, budget)? {
         let deadline = Instant::now() + GIT_TIMEOUT;
         let init_bare = bare.clone();
         let init_cancellation = cancellation.clone();
@@ -188,13 +227,14 @@ fn check_cancellation(cancellation: &ProcessCancellation) -> anyhow::Result<()> 
 fn validate_git_restore(
     files: &[DependencySnapshotFile],
     packs: &[GitPoolPack],
+    budget: GitRestoreBudget,
 ) -> anyhow::Result<bool> {
     let required = files.iter().any(|file| {
         is_snapshot_materialized_input(file.path.as_str())
             && matches!(&file.blob.content_ref, ContentRef::GitBlob { .. })
     });
-    if !required {
-        return Ok(false);
+    if !required || budget == GitRestoreBudget::VisibleFiles {
+        return Ok(required);
     }
     if packs.len() > MAX_GIT_MAIN_PACKS {
         anyhow::bail!("dependency snapshot exceeds {MAX_GIT_MAIN_PACKS} Git main packs");

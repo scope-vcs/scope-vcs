@@ -6,10 +6,10 @@ use crate::{
 };
 use scope_domain::dependency_graph::{
     DependencyGraphDiff, DependencyGraphEdgeInput, DependencyRoot,
-    DependencyRootKind as DomainDependencyRootKind, FileReachabilityEntry,
+    DependencyRootKind as DomainDependencyRootKind, DivergentResolution, FileReachabilityEntry,
     FileReachabilityStatus as DomainFileReachabilityStatus,
-    ReachabilityProfile as DomainReachabilityProfile, RepositoryReachability, VisibilityMove,
-    VisibilityWhatIfResult,
+    ReachabilityProfile as DomainReachabilityProfile, RepositoryReachability,
+    ViewProjectionSummary, VisibilityMove, VisibilityWhatIfResult,
 };
 use serde::{Deserialize, Serialize};
 
@@ -246,5 +246,72 @@ impl From<DependencyGraphDiff> for RepositoryRequestDependencyDiffDetailResponse
 pub struct RepositoryRequestDependencyDiffResponse {
     pub status: RepositoryDependencyCheckStatus,
     pub diff: Option<RepositoryRequestDependencyDiffDetailResponse>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct RepositoryDivergentResolutionResponse {
+    pub view_id: ViewId,
+    pub source_path: String,
+    pub full_target: Option<String>,
+    pub projected_target: Option<String>,
+    pub edge_kind: RepositoryDependencyEdgeKind,
+}
+
+impl From<DivergentResolution> for RepositoryDivergentResolutionResponse {
+    fn from(resolution: DivergentResolution) -> Self {
+        Self {
+            view_id: resolution.view_id.into(),
+            source_path: resolution.source_path,
+            full_target: resolution.full_target,
+            projected_target: resolution.projected_target,
+            edge_kind: resolution.edge_kind.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct RepositoryViewProjectionSummaryResponse {
+    pub view_id: ViewId,
+    pub view_name: String,
+    pub status: RepositoryDependencyCheckStatus,
+    pub view_manifest_hash: Option<String>,
+    pub node_count: usize,
+    pub edge_count: usize,
+    pub gap_count: usize,
+    pub comparison_available: bool,
+    pub divergent_resolutions: Vec<RepositoryDivergentResolutionResponse>,
+    pub error: Option<String>,
+}
+
+impl From<ViewProjectionSummary> for RepositoryViewProjectionSummaryResponse {
+    fn from(summary: ViewProjectionSummary) -> Self {
+        Self {
+            view_id: summary.view_id.into(),
+            view_name: summary.view_name,
+            status: summary.status.into(),
+            view_manifest_hash: summary.view_manifest_hash,
+            node_count: summary.node_count,
+            edge_count: summary.edge_count,
+            gap_count: summary.gap_count,
+            comparison_available: summary.comparison_available,
+            divergent_resolutions: summary
+                .divergent_resolutions
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+            error: summary.error,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct RepositoryDependencyProjectionsResponse {
+    pub status: RepositoryDependencyCheckStatus,
+    pub commit_oid: Option<String>,
+    pub projections: Vec<RepositoryViewProjectionSummaryResponse>,
     pub error: Option<String>,
 }

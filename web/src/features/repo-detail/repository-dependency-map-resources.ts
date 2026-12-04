@@ -1,4 +1,5 @@
 import type {
+  RepositoryDependencyProjectionsResponse,
   RepositoryDependencyReachabilityResponse,
   RepositoryFileDependencyMapResponse,
   RepositoryReachabilityProfile,
@@ -10,11 +11,26 @@ import type {
 import { repoResourceKey } from './repo-resource'
 import {
   createRepositoryDependencyResource,
+  isUnfinishedDependencyStatus,
+  type PollScheduler,
   repositoryDependencyIdentity,
 } from './repository-dependency-resource'
 
 export const repositoryDependencyClosureResource =
   createRepositoryDependencyResource<RepositoryViewClosureMatrixResponse>()
+
+export function createRepositoryDependencyProjectionsResource(
+  options: { schedulePoll?: PollScheduler } = {},
+) {
+  return createRepositoryDependencyResource<RepositoryDependencyProjectionsResponse>({
+    ...options,
+    shouldPoll: (value) =>
+      isUnfinishedDependencyStatus(value.status)
+      || value.projections.some((projection) => isUnfinishedDependencyStatus(projection.status)),
+  })
+}
+
+export const repositoryDependencyProjectionsResource = createRepositoryDependencyProjectionsResource()
 
 export const repositoryDependencyFileResource =
   createRepositoryDependencyResource<RepositoryFileDependencyMapResponse>({ maxEntries: 64 })
@@ -29,6 +45,10 @@ export const repositoryDependencyWhatIfResource =
   createRepositoryDependencyResource<RepositoryVisibilityWhatIfResponse>({ maxEntries: 16 })
 
 export function repositoryDependencyClosureIdentity(repo: RepoSummaryResponse, viewerId: string | null) {
+  return repositoryDependencyIdentity(repo, viewerId)
+}
+
+export function repositoryDependencyProjectionsIdentity(repo: RepoSummaryResponse, viewerId: string | null) {
   return repositoryDependencyIdentity(repo, viewerId)
 }
 

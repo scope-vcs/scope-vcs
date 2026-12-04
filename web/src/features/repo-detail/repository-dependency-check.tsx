@@ -5,6 +5,7 @@ import { useCachedResource } from '@/lib/use-cached-resource'
 import {
   loadRepositoryDependencies,
   loadRepositoryDependencyClosure,
+  loadRepositoryDependencyProjections,
 } from '@/routes/-repo-dependency-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useNavigate } from '@tanstack/react-router'
@@ -17,7 +18,11 @@ import { closurePresentation, type ClosurePresentation } from './repository-depe
 import {
   repositoryDependencyClosureIdentity,
   repositoryDependencyClosureResource,
+  repositoryDependencyProjectionsIdentity,
+  repositoryDependencyProjectionsResource,
 } from './repository-dependency-map-resources'
+import { RepositoryDependencyProjections } from './repository-dependency-projections'
+import { projectionsPresentation, type ProjectionsPresentation } from './repository-dependency-projections-model'
 import { RepositoryDependencyWhatIf } from './repository-dependency-what-if'
 import { dependencyCheckPresentation, type DependencyCheckPresentation } from './repository-dependency-model'
 import {
@@ -30,11 +35,13 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
   const presentation = useRepositoryDependencyCheck({ params, repo })
   const closure = useRepositoryDependencyClosure({ params, repo })
   const reader = useDependencyReaderIdentity(repo)
+  const projections = useRepositoryDependencyProjections({ params, repo })
   const views = useRepoViews()
   const navigate = useNavigate()
   const fullView = views.full
   const showsCheck = presentation.kind !== 'hidden'
-  if (fullView === null || closure === null || (!showsCheck && closure.kind !== 'matrix')) return null
+  if (fullView === null || closure === null || projections === null) return null
+  if (!showsCheck && closure.kind !== 'matrix' && projections.kind !== 'views') return null
 
   const openFile = (path: string) => void navigate({
     params,
@@ -72,6 +79,7 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
             views={views}
           />
         )}
+        <RepositoryDependencyProjections onSelectFilePath={openFile} presentation={projections} />
       </SectionRow>
     </SectionRows>
   )
@@ -140,6 +148,36 @@ function useRepositoryDependencyClosure({
 
   if (!identity) return null
   return closurePresentation({
+    refreshError: resource.error,
+    refreshing: resource.refreshing,
+    response: resource.value,
+  })
+}
+
+function useRepositoryDependencyProjections({
+  params,
+  repo,
+}: {
+  params: RepoParams
+  repo: ReadableRepoSummary
+}): ProjectionsPresentation | null {
+  const reader = useDependencyReaderIdentity(repo)
+  const { owner, repo: repoName } = params
+  const identity = reader ? repositoryDependencyProjectionsIdentity(repo, reader.viewerId) : null
+  const load = useCallback((signal: AbortSignal) => loadRepositoryDependencyProjections({
+    data: { owner, repo: repoName },
+    signal,
+  }), [owner, repoName])
+  const resource = useCachedResource({
+    fallbackError: 'View import resolution unavailable.',
+    identity,
+    load,
+    resource: repositoryDependencyProjectionsResource,
+    version: String(repo.content_version),
+  })
+
+  if (!identity) return null
+  return projectionsPresentation({
     refreshError: resource.error,
     refreshing: resource.refreshing,
     response: resource.value,

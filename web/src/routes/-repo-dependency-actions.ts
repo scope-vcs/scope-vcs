@@ -2,6 +2,7 @@ import {
   loadRepoDependenciesForRequest,
   loadRepoDependencyClosureForRequest,
   loadRepoDependencyFileForRequest,
+  loadRepoDependencyProjectionsForRequest,
   loadRepoDependencyReachabilityForRequest,
   loadRepoRequestDependenciesForRequest,
   loadRepoDependencyWhatIfForRequest,
@@ -27,6 +28,10 @@ export const loadRepositoryDependencyFile = createServerFn({ method: 'GET' })
 export const loadRepositoryDependencyClosure = createServerFn({ method: 'GET' })
   .validator(parseRepoParams)
   .handler(({ data }) => loadRepoDependencyClosureForRequest(data, getRequest().signal))
+
+export const loadRepositoryDependencyProjections = createServerFn({ method: 'GET' })
+  .validator(parseRepoParams)
+  .handler(({ data }) => loadRepoDependencyProjectionsForRequest(data, getRequest().signal))
 
 export const loadRepositoryDependencyReachability = createServerFn({ method: 'GET' })
   .validator(parseRepoDependencyReachabilityInput)

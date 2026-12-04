@@ -1,5 +1,6 @@
 mod analyzer;
 mod cache;
+mod projections;
 mod request_diff;
 mod snapshot;
 
@@ -116,7 +117,7 @@ async fn process_next(
             .await?;
         backfill.record(started, enqueued, BACKFILL_BATCH_SIZE);
     }
-    let Some(claim) = metadata
+    if let Some(claim) = metadata
         .jobs()
         .claim_dependency_analysis(
             state.repo_events.origin_id(),
@@ -125,18 +126,35 @@ async fn process_next(
             LEASE_SECONDS,
         )
         .await?
+    {
+        let span = tracing::info_span!(
+            parent: None,
+            "job.dependency_analysis",
+            otel.kind = "consumer",
+            scope.job.kind = "dependency_analysis",
+            scope.job.id = %claim.lease_generation,
+        );
+        claim.queued_trace.link(&span);
+        return analyze_claimed(state, claim, stop.clone())
+            .instrument(span)
+            .await;
+    }
+    let Some(claim) = metadata
+        .jobs()
+        .claim_terminal_view_projections(DEPENDENCY_ANALYZER_VERSION, now)
+        .await?
     else {
         return Ok(PollOutcome::Idle);
     };
     let span = tracing::info_span!(
         parent: None,
-        "job.dependency_analysis",
+        "job.dependency_view_projections",
         otel.kind = "consumer",
-        scope.job.kind = "dependency_analysis",
-        scope.job.id = %claim.lease_generation,
+        scope.job.kind = "dependency_view_projections",
     );
     claim.queued_trace.link(&span);
-    analyze_claimed(state, claim, stop.clone())
+    let mut stop = stop.clone();
+    project_views(state, &claim, &mut stop)
         .instrument(span)
         .await
 }
@@ -154,6 +172,7 @@ async fn analyze_claimed(
             .await?;
         if completed == DependencyCompletion::Completed {
             publish_change(state, &claim);
+            return project_views(state, &claim, &mut stop).await;
         }
         return Ok(PollOutcome::Worked);
     }
@@ -214,8 +233,42 @@ async fn analyze_claimed(
                 .await?
         }
     };
-    if changed {
-        publish_change(state, &claim);
+    if !changed {
+        return Ok(PollOutcome::Worked);
+    }
+    publish_change(state, &claim);
+    project_views(state, &claim, &mut stop).await
+}
+
+async fn project_views(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    stop: &mut StopSignal,
+) -> anyhow::Result<PollOutcome> {
+    let Some(config) = projections::projection_config(state, claim).await? else {
+        return Ok(PollOutcome::Worked);
+    };
+    let cancellation = ProcessCancellation::new();
+    let run = projections::run_view_projections(state, claim, &config, &cancellation, unix_now()?);
+    let result = tokio::select! {
+        result = tokio::time::timeout(ANALYSIS_TIMEOUT, run) => result,
+        () = stop.set() => {
+            cancellation.cancel();
+            return Ok(PollOutcome::Shutdown);
+        }
+    };
+    cancellation.cancel();
+    match result {
+        Ok(Ok(())) => publish_change(state, claim),
+        Ok(Err(error)) => {
+            tracing::warn!(repo_id = claim.incarnation.repository_id(), %error, "dependency view projections failed");
+        }
+        Err(_) => {
+            tracing::warn!(
+                repo_id = claim.incarnation.repository_id(),
+                "dependency view projections exceeded their total deadline"
+            );
+        }
     }
     Ok(PollOutcome::Worked)
 }
@@ -250,6 +303,34 @@ async fn analyze(
 ) -> anyhow::Result<AnalyzerOutput> {
     let snapshot = snapshot::materialize(state, claim, cancellation.clone()).await?;
     tokio::task::spawn_blocking(move || analyzer::run_analyzer(&snapshot, &cancellation)).await?
+}
+
+#[cfg(test)]
+pub(crate) async fn analyze_claim_for_tests(
+    state: &AppState,
+    claim: DependencyAnalysisClaim,
+) -> anyhow::Result<()> {
+    let (_running, stop) = StopSignal::channel();
+    analyze_claimed(state, claim, stop).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn project_views_for_tests(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+) -> anyhow::Result<()> {
+    let config = projections::projection_config(state, claim)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("dependency analysis claim is stale"))?;
+    projections::run_view_projections(
+        state,
+        claim,
+        &config,
+        &ProcessCancellation::new(),
+        unix_now()?,
+    )
+    .await
 }
 
 fn publish_change(state: &AppState, claim: &DependencyAnalysisClaim) {

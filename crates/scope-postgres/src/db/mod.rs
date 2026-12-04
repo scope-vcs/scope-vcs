@@ -118,7 +118,8 @@ use connection::{connect_postgres_store, connect_writer_database};
 pub use content_fences::ContentRefFence;
 pub use dependency_analysis::{
     DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind, DependencyGraphCacheKey,
-    DependencySnapshotFile, MaintainerDependencyGraphState,
+    DependencySnapshotFile, MaintainerDependencyGraphState, ProjectedViewGraphState,
+    ViewDependencyProjectionRecord, ViewProjectionWriteInput,
 };
 pub use fast_push::ApplyContentOnlyPushCommand;
 use generated_ids::GeneratedIdKind;

@@ -38,11 +38,31 @@ pub struct MaintainerDependencyGraphState {
     pub graph_key: Option<DependencyGraphCacheKey>,
 }
 
-struct CurrentRepository {
-    incarnation_id: String,
-    content_version: u64,
-    head_oid: Option<String>,
+pub(super) struct CurrentRepository {
+    pub(super) incarnation_id: String,
+    pub(super) content_version: u64,
+    pub(super) head_oid: Option<String>,
     row: QueryResult,
+}
+
+impl CurrentRepository {
+    pub(super) fn repo_config(&self) -> Result<RepoConfig, PostgresError> {
+        decode_json(database_value::<serde_json::Value>(
+            &self.row,
+            "repo_config",
+        )?)
+    }
+
+    pub(super) fn is_current(
+        &self,
+        incarnation_id: &str,
+        repo_version: u64,
+        head_oid: &str,
+    ) -> bool {
+        self.incarnation_id == incarnation_id
+            && self.content_version == repo_version
+            && self.head_oid.as_deref() == Some(head_oid)
+    }
 }
 
 struct DependencyJob {
@@ -137,59 +157,7 @@ impl RepositoryStore {
             tx.commit().await?;
             return Ok(None);
         };
-        let repo_config: RepoConfig = decode_json(database_value::<serde_json::Value>(
-            &current.row,
-            "repo_config",
-        )?)?;
-        let view_id = repo_config.views().full().as_str().to_string();
-        let extractor_versions_key = ExtractorVersions::js_ts_default().canonical_key();
-        let graph_row = tx
-            .query_one_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "SELECT view_manifest_hash, repo_version, head_oid
-                 FROM scope_dependency_graphs
-                 WHERE repo_id = $1 AND view_id = $2 AND extractor_versions_key = $3
-                   AND incarnation_id = $4
-                 ORDER BY updated_at_unix DESC LIMIT 1",
-                [
-                    repo_id.clone().into(),
-                    view_id.clone().into(),
-                    extractor_versions_key.clone().into(),
-                    current.incarnation_id.clone().into(),
-                ],
-            ))
-            .await?;
-        let mut graph_is_current = false;
-        let graph_key = match &graph_row {
-            Some(row) => {
-                let head_oid = database_value::<String>(row, "head_oid")?;
-                graph_is_current =
-                    database_u64(row, "repo_version", "dependency graph repository version")?
-                        == current.content_version
-                        && current.head_oid.as_deref() == Some(head_oid.as_str());
-                Some(DependencyGraphCacheKey {
-                    repo_id: repo_id.clone(),
-                    incarnation_id: current.incarnation_id.clone(),
-                    view_id,
-                    view_manifest_hash: database_value::<String>(row, "view_manifest_hash")?,
-                    extractor_versions_key,
-                    head_oid,
-                })
-            }
-            None => None,
-        };
-        let job = dependency_job(&tx, &repo_id).await?;
-        let unsupported = if job.error.is_none() && !job.exists && graph_is_current {
-            current_report_is_unsupported(&tx, &repo_id, &current).await?
-        } else {
-            false
-        };
-        let state = MaintainerDependencyGraphState {
-            status: job.status(graph_is_current, graph_key.is_some(), || unsupported),
-            error: job.error,
-            repo_config,
-            graph_key,
-        };
+        let state = full_view_graph_state(&tx, &repo_id, current).await?;
         tx.commit().await?;
         Ok(Some(state))
     }
@@ -228,7 +196,64 @@ impl RepositoryStore {
     }
 }
 
-async fn maintainer_repository<C: ConnectionTrait>(
+pub(super) async fn full_view_graph_state<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    current: CurrentRepository,
+) -> Result<MaintainerDependencyGraphState, PostgresError> {
+    let repo_config = current.repo_config()?;
+    let view_id = repo_config.views().full().as_str().to_string();
+    let extractor_versions_key = ExtractorVersions::js_ts_default().canonical_key();
+    let graph_row = conn
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT view_manifest_hash, repo_version, head_oid
+                 FROM scope_dependency_graphs
+                 WHERE repo_id = $1 AND view_id = $2 AND extractor_versions_key = $3
+                   AND incarnation_id = $4
+                 ORDER BY updated_at_unix DESC LIMIT 1",
+            [
+                repo_id.into(),
+                view_id.clone().into(),
+                extractor_versions_key.clone().into(),
+                current.incarnation_id.clone().into(),
+            ],
+        ))
+        .await?;
+    let mut graph_is_current = false;
+    let graph_key = match &graph_row {
+        Some(row) => {
+            let head_oid = database_value::<String>(row, "head_oid")?;
+            graph_is_current =
+                database_u64(row, "repo_version", "dependency graph repository version")?
+                    == current.content_version
+                    && current.head_oid.as_deref() == Some(head_oid.as_str());
+            Some(DependencyGraphCacheKey {
+                repo_id: repo_id.to_string(),
+                incarnation_id: current.incarnation_id.clone(),
+                view_id,
+                view_manifest_hash: database_value::<String>(row, "view_manifest_hash")?,
+                extractor_versions_key,
+                head_oid,
+            })
+        }
+        None => None,
+    };
+    let job = dependency_job(conn, repo_id).await?;
+    let unsupported = if job.error.is_none() && !job.exists && graph_is_current {
+        current_report_is_unsupported(conn, repo_id, &current).await?
+    } else {
+        false
+    };
+    Ok(MaintainerDependencyGraphState {
+        status: job.status(graph_is_current, graph_key.is_some(), || unsupported),
+        error: job.error,
+        repo_config,
+        graph_key,
+    })
+}
+
+pub(super) async fn maintainer_repository<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
     user_id: &str,
@@ -239,6 +264,13 @@ async fn maintainer_repository<C: ConnectionTrait>(
     if !access.access.is_maintainer() || access.ensure_run_reader().is_err() {
         return Ok(None);
     }
+    current_repository(conn, repo_id).await
+}
+
+pub(super) async fn current_repository<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+) -> Result<Option<CurrentRepository>, PostgresError> {
     let Some(row) = conn
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,

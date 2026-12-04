@@ -86,6 +86,9 @@ routes! {
         REPO_DEPENDENCY_WHAT_IF = "/v1/repos/{owner}/{repo}/dependencies/what-if"
             => "repoDependencyWhatIf",
             repo_dependency_what_if(owner: &str, repo: &str);
+        REPO_DEPENDENCY_PROJECTIONS = "/v1/repos/{owner}/{repo}/dependencies/projections"
+            => "repoDependencyProjections",
+            repo_dependency_projections(owner: &str, repo: &str);
         REPO_PUSH_INTENTS = "/v1/repos/{owner}/{repo}/push-intents"
             => "repoPushIntents",
             repo_push_intents(owner: &str, repo: &str);

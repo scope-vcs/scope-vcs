@@ -68,6 +68,14 @@ impl StopSignal {
     }
 }
 
+#[cfg(test)]
+impl StopSignal {
+    pub(crate) fn channel() -> (watch::Sender<bool>, Self) {
+        let (sender, receiver) = watch::channel(false);
+        (sender, Self(receiver))
+    }
+}
+
 pub struct BackgroundWork {
     state: AppState,
     stop: watch::Sender<bool>,

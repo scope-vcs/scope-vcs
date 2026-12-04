@@ -133,6 +133,10 @@ pub fn router(state: AppState) -> Router {
             post(http::dependencies::simulate_visibility_what_if),
         )
         .route(
+            routes::REPO_DEPENDENCY_PROJECTIONS,
+            get(http::dependencies::get_repository_dependency_projections),
+        )
+        .route(
             routes::REPO_REQUEST_DEPENDENCIES,
             get(http::dependencies::get_request_dependency_diff),
         )

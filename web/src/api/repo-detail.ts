@@ -12,6 +12,7 @@ import type {
   RepoLanguageResponse,
   RepoSummaryResponse,
   RepositoryDependencyCheckResponse,
+  RepositoryDependencyProjectionsResponse,
   RepositoryDependencyReachabilityResponse,
   RepositoryFileDependencyMapResponse,
   RepositoryReachabilityProfile,
@@ -28,6 +29,7 @@ import {
   RepoLanguageResponseValidator,
   RepoSummaryResponseValidator,
   RepositoryDependencyCheckResponseValidator,
+  RepositoryDependencyProjectionsResponseValidator,
   RepositoryDependencyReachabilityResponseValidator,
   RepositoryFileDependencyMapResponseValidator,
   RepositoryRequestDependencyDiffResponseValidator,
@@ -128,6 +130,17 @@ export async function loadRepoDependencyClosureForRequest(
   return createApiClient().get(
     repoRoute(ApiRouteTemplates.repoDependencyClosure, data),
     RepositoryViewClosureMatrixResponseValidator,
+    { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
+  )
+}
+
+export async function loadRepoDependencyProjectionsForRequest(
+  data: RepoParams,
+  signal?: AbortSignal,
+): Promise<RepositoryDependencyProjectionsResponse> {
+  return createApiClient().get(
+    repoRoute(ApiRouteTemplates.repoDependencyProjections, data),
+    RepositoryDependencyProjectionsResponseValidator,
     { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
   )
 }
