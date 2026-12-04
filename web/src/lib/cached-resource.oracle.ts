@@ -219,6 +219,7 @@ const outcomesOf = (kinds: ReadonlyArray<CallKind>) => (final: FinalView) => fin
 
 const a = {
   subscribe: (id: Id, listener: ListenerKind): ResourceAction => ({ flush: true, kind: 'subscribe', id, listener }),
+  unsubscribe: (id: Id): ResourceAction => ({ flush: true, kind: 'unsubscribe', id }),
   ensure: (id: Id, version: '1' | '2', flushAfter = true): ResourceAction => ({ flush: flushAfter, kind: 'ensure', id, version }),
   load: (id: Id, version: '1' | '2'): ResourceAction => ({ flush: true, kind: 'load', id, version }),
   settle: (pick: number, outcome: SettleOutcome, weight = 1): ResourceAction => ({ flush: true, kind: 'settle', pick, outcome, weight }),
@@ -263,6 +264,11 @@ const histories = {
   runs: 60,
   fixedSeeds: [1],
   constructed,
+  fixed: [{
+    name: 'reentrant load error stays reached after a later unmounted failure',
+    history: { options: roomy, actions: [a.subscribe('x', 'invalidator'), a.load('x', '1'), a.settle(0, 'transient'), a.unsubscribe('x'), a.ensure('x', '1'), a.settle(0, 'transient')] },
+    enters: ['load error after reentrant reaction'],
+  }],
 }
 const common = {
   histories,

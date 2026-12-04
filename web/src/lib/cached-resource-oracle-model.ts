@@ -230,6 +230,7 @@ export function resourceModel(history: ResourceHistory): ResourceExpected {
       reached.add('error with reacting subscriber')
     }
     publish(attempt.id, { ...snap, value: dropped ? null : snap.value, error: text, version: attempt.version, stale: attempt.stale, pending: false })
+    if (calls.some((call) => call.kind === 'load' && call.attempt === attempt) && snapshotOf(attempt.id).error === null) reached.add('load error after reentrant reaction')
   }
 
   function flush() {
@@ -356,10 +357,7 @@ export function resourceModel(history: ResourceHistory): ResourceExpected {
     if (!attempt) return call.cached === null ? call.kind === 'load' ? `error:${unavailable}` : null : `value:${call.cached}`
     if (attempt.status === 'resolved') return `value:${attempt.value ?? ''}`
     if (call.kind !== 'load') return null
-    if (attempt.status === 'rejected') {
-      if (attempt.id === call.id && snapshotOf(call.id).error === null) reached.add('load error after reentrant reaction')
-      return `error:${attempt.error ?? ''}`
-    }
+    if (attempt.status === 'rejected') return `error:${attempt.error ?? ''}`
     reached.add('load cancelled')
     return `error:${unavailable}`
   }
