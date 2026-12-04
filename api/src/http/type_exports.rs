@@ -77,9 +77,9 @@ use scope_api_contract::{
     RepositoryRequestDependencyDiffResponse, RepositoryViewClosureCellResponse,
     RepositoryViewClosureColumnResponse, RepositoryViewClosureMatrixDetailResponse,
     RepositoryViewClosureMatrixResponse, RepositoryViewFileDependencyMapResponse,
-    RepositoryViewProjectionSummaryResponse, RepositoryVisibilityMoveRequest,
-    RepositoryVisibilityWhatIfDetailResponse, RepositoryVisibilityWhatIfRequest,
-    RepositoryVisibilityWhatIfResponse,
+    RepositoryViewProjectionSummaryResponse, RepositoryViewSafeFlowResponse,
+    RepositoryVisibilityMoveRequest, RepositoryVisibilityWhatIfDetailResponse,
+    RepositoryVisibilityWhatIfRequest, RepositoryVisibilityWhatIfResponse,
 };
 use std::{collections::BTreeMap, fs, path::Path};
 use ts_rs::TS;
@@ -133,6 +133,7 @@ pub(crate) fn export_api_contract(output_path: &Path, schema_output_path: &Path)
         RepositoryFileDependencyDetailResponse,
         RepositoryFileDependencyMapResponse,
         RepositoryViewFileDependencyMapResponse,
+        RepositoryViewSafeFlowResponse,
         RepositoryViewClosureColumnResponse,
         RepositoryViewClosureCellResponse,
         RepositoryViewClosureMatrixDetailResponse,

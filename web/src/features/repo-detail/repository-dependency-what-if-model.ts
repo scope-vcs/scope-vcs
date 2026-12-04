@@ -6,8 +6,8 @@ import type {
 } from '../../api/types.generated'
 import {
   closurePresentation,
-  type ClosureMatrix,
   type ClosurePresentation,
+  type DependencyClosureSummary,
 } from './repository-dependency-closure-model'
 
 export type WhatIfCount = { before: number; after: number; delta: string; tone: 'better' | 'worse' | 'same' }
@@ -22,23 +22,14 @@ export type WhatIfPresentation =
     introducedCount: number
     resolved: RepositoryDependencyFindingResponse[]
     resolvedCount: number
-    afterMatrix: ClosurePresentation
+    afterSummary: ClosurePresentation
     summary: string
   }
 
 export type WhatIfDraft = { path: string; targetView: ViewId | null }
 
-export function whatIfCandidatePaths(matrix: ClosureMatrix) {
-  const paths = new Set<string>()
-  for (const row of matrix.rows) {
-    for (const cell of row.cells) {
-      for (const edge of cell.samples) {
-        paths.add(edge.source_path)
-        paths.add(edge.target_path)
-      }
-    }
-  }
-  return [...paths].sort((left, right) => left.localeCompare(right))
+export function whatIfCandidatePaths(summary: DependencyClosureSummary) {
+  return summary.candidatePaths
 }
 
 export function whatIfTargetViews(definitions: readonly ViewDefinition[]) {
@@ -53,7 +44,7 @@ export function whatIfDraftMove({ path, targetView }: WhatIfDraft) {
 
 export function whatIfPresentation(response: RepositoryVisibilityWhatIfResponse): WhatIfPresentation {
   if (response.status === 'Unsupported') {
-    return { kind: 'status', label: 'This repository has no JS/TS files to simulate.', tone: 'muted' }
+    return { kind: 'status', label: 'This repository has no analyzed files to simulate.', tone: 'muted' }
   }
   const detail = response.what_if
   if (!detail) {
@@ -62,7 +53,7 @@ export function whatIfPresentation(response: RepositoryVisibilityWhatIfResponse)
   }
   const crossings = whatIfCount(detail.before_crossing_count, detail.after_crossing_count)
   return {
-    afterMatrix: closurePresentation({
+    afterSummary: closurePresentation({
       refreshError: null,
       refreshing: false,
       response: { error: null, matrix: detail.after_matrix, status: 'Ready' },

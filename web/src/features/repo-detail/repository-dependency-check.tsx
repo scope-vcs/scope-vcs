@@ -1,47 +1,59 @@
 import type { ReadableRepoSummary, RepoParams } from '@/api/types'
+import type { ViewId } from '@/api/types.generated'
 import { SectionRow, SectionRows } from '@/components/section-rows'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog'
+import { TextSkeleton } from '@/components/ui/text-skeleton'
 import { displayRouteFilePath } from '@/lib/route-file'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import {
-  loadRepositoryDependencies,
   loadRepositoryDependencyClosure,
   loadRepositoryDependencyProjections,
+  loadRepositoryDependencyWhatIf,
 } from '@/routes/-repo-dependency-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useNavigate } from '@tanstack/react-router'
 import { Network } from 'lucide-react'
-import { useCallback } from 'react'
+import { useCallback, useState } from 'react'
+import { CiLedgerNote, CiLedgerRow, CiPill, CiStrip } from './repo-ci-ledger'
 import { useRepoViews } from './repo-layout-context'
-import { DependencyCheckDetailsBody } from './repository-dependency-check-view'
-import { RepositoryDependencyClosureMatrix } from './repository-dependency-closure-matrix'
-import { closurePresentation, type ClosurePresentation } from './repository-dependency-closure-model'
+import {
+  CoverageGapsDialogBody,
+  ViewBoundariesDialogBody,
+  type ActiveDependencySimulation,
+} from './repository-dependency-boundaries-dialog'
+import {
+  closurePresentation,
+  type ClosurePresentation,
+  type DependencyClosureSummary,
+} from './repository-dependency-closure-model'
 import {
   repositoryDependencyClosureIdentity,
   repositoryDependencyClosureResource,
   repositoryDependencyProjectionsIdentity,
   repositoryDependencyProjectionsResource,
+  repositoryDependencyWhatIfIdentity,
+  repositoryDependencyWhatIfResource,
 } from './repository-dependency-map-resources'
-import { RepositoryDependencyProjections } from './repository-dependency-projections'
 import { projectionsPresentation, type ProjectionsPresentation } from './repository-dependency-projections-model'
-import { RepositoryDependencyWhatIf } from './repository-dependency-what-if'
-import { dependencyCheckPresentation, type DependencyCheckPresentation } from './repository-dependency-model'
-import {
-  repositoryDependencyIdentity,
-  repositoryDependencyResource,
-} from './repository-dependency-resource'
+import { RuleSimulatorDialogBody } from './repository-dependency-what-if'
+import { whatIfPresentation } from './repository-dependency-what-if-model'
 import { viewingAsSearch } from './viewing-as'
 
+type SubmittedMove = { path: string; targetView: ViewId }
+
 export function RepositoryDependencySection({ params, repo }: { params: RepoParams; repo: ReadableRepoSummary }) {
-  const presentation = useRepositoryDependencyCheck({ params, repo })
-  const closure = useRepositoryDependencyClosure({ params, repo })
   const reader = useDependencyReaderIdentity(repo)
-  const projections = useRepositoryDependencyProjections({ params, repo })
+  const closure = useRepositoryDependencyClosure({ params, reader, repo })
+  const projections = useRepositoryDependencyProjections({ params, reader, repo })
+  const [submittedMove, setSubmittedMove] = useState<SubmittedMove | null>(null)
+  const whatIf = useRepositoryDependencyWhatIf({ move: submittedMove, params, reader, repo })
   const views = useRepoViews()
   const navigate = useNavigate()
   const fullView = views.full
-  const showsCheck = presentation.kind !== 'hidden'
-  if (fullView === null || closure === null || projections === null) return null
-  if (!showsCheck && closure.kind !== 'matrix' && projections.kind !== 'views') return null
+
+  if (fullView === null || reader === null || closure.presentation === null) return null
+  if (closure.presentation.kind === 'unsupported' || closure.presentation.kind === 'empty') return null
 
   const openFile = (path: string) => void navigate({
     params,
@@ -49,39 +61,306 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
     to: '/$owner/$repo/code',
   })
 
+  const baseSummary = closure.presentation.kind === 'ready' ? closure.presentation.summary : null
+  const simulationAfterSummary = whatIf.result?.kind === 'result' && whatIf.result.afterSummary.kind === 'ready'
+    ? whatIf.result.afterSummary.summary
+    : null
+  const simulationMatchesBase = baseSummary !== null
+    && simulationAfterSummary !== null
+    && simulationAfterSummary.commitOid === baseSummary.commitOid
+  const simulationStale = submittedMove !== null
+    && simulationAfterSummary !== null
+    && !simulationMatchesBase
+  const simulationError = whatIf.error
+    ?? (whatIf.result?.kind === 'status' && whatIf.result.tone === 'error' ? whatIf.result.label : null)
+
+  const activeSummary = baseSummary
+    ? (simulationMatchesBase && !whatIf.refreshing && simulationError === null
+      ? simulationAfterSummary
+      : baseSummary)
+    : null
+
+  const activeSimulation: ActiveDependencySimulation | null = submittedMove
+    ? {
+      afterCrossings: simulationMatchesBase && whatIf.result?.kind === 'result' ? whatIf.result.crossings.after : null,
+      beforeCrossings: simulationMatchesBase && whatIf.result?.kind === 'result' ? whatIf.result.crossings.before : null,
+      error: simulationError,
+      path: submittedMove.path,
+      pending: whatIf.pending,
+      refreshing: whatIf.refreshing,
+      stale: simulationStale,
+      targetView: submittedMove.targetView,
+    }
+    : null
+
+  const simulateMove = (path: string, targetView: ViewId) => setSubmittedMove({ path, targetView })
+  const resetSimulation = () => setSubmittedMove(null)
+
   return (
     <SectionRows>
       <SectionRow
-        description="Finds JS/TS files that import files some of their readers can't see."
+        description="Checks whether every view has all the internal files its code imports."
         icon={<Network className="size-4" />}
         id="dependency-check"
-        title="Dependency check"
+        title="Dependencies"
       >
-        {showsCheck && (
-          <p className="flex flex-wrap items-baseline gap-x-3 text-sm text-warning-strong">
-            <span>{presentation.label}</span>
-            {presentation.kind === 'leak' && <span className="text-xs text-muted-foreground">{presentation.meta}</span>}
-          </p>
-        )}
-        {showsCheck && presentation.details && (
-          <div className="mt-3 text-xs">
-            <DependencyCheckDetailsBody details={presentation.details} onSelectFilePath={openFile} views={views} />
-          </div>
-        )}
-        <RepositoryDependencyClosureMatrix onSelectFilePath={openFile} presentation={closure} views={views} />
-        {closure.kind === 'matrix' && (
-          <RepositoryDependencyWhatIf
-            matrix={closure.matrix}
+        <div className="space-y-3 text-sm">
+          <ViewBoundariesLedgerRow
+            activeSimulation={activeSimulation}
+            onResetSimulation={resetSimulation}
+            onRetry={closure.retry}
             onSelectFilePath={openFile}
-            params={params}
-            repo={repo}
-            viewerId={reader?.viewerId ?? null}
+            onSimulateMove={simulateMove}
+            presentation={closure.presentation}
+            projections={projections}
+            summary={activeSummary}
             views={views}
           />
-        )}
-        <RepositoryDependencyProjections onSelectFilePath={openFile} presentation={projections} />
+          {activeSummary && baseSummary && (
+            <>
+              <RuleSimulatorLedgerRow
+                activeSimulation={activeSimulation}
+                onReset={resetSimulation}
+                onSelectFilePath={openFile}
+                onSimulate={simulateMove}
+                pending={whatIf.pending || whatIf.refreshing}
+                result={simulationStale ? null : whatIf.result}
+                submittedMove={submittedMove}
+                summary={baseSummary}
+                views={views}
+              />
+              <CoverageGapsLedgerRow
+                onSelectFilePath={openFile}
+                summary={activeSummary}
+              />
+              <CiStrip className="text-xs text-muted-foreground">
+                <span>{activeSummary.meta}</span>
+                {activeSummary.languages.length > 0 && (
+                  <span>{activeSummary.languages.join(', ')}</span>
+                )}
+              </CiStrip>
+            </>
+          )}
+        </div>
       </SectionRow>
     </SectionRows>
+  )
+}
+
+function ViewBoundariesLedgerRow({
+  activeSimulation,
+  onResetSimulation,
+  onRetry,
+  onSelectFilePath,
+  onSimulateMove,
+  presentation,
+  projections,
+  summary,
+  views,
+}: {
+  activeSimulation: ActiveDependencySimulation | null
+  onResetSimulation: () => void
+  onRetry: () => void
+  onSelectFilePath: (path: string) => void
+  onSimulateMove: (path: string, targetView: ViewId) => void
+  presentation: ClosurePresentation
+  projections: ProjectionsPresentation | null
+  summary: DependencyClosureSummary | null
+  views: ReturnType<typeof useRepoViews>
+}) {
+  const brokenTone = summary && summary.anyoneCrossingCount > 0 ? 'danger' : 'warning'
+  const divergentViews = projections?.kind === 'views'
+    ? projections.rows.filter((row) => row.divergences.length > 0)
+    : []
+  const failedProjectionViews = projections?.kind === 'views'
+    ? projections.rows.filter((row) => row.error !== null)
+    : []
+  const projectionFailed = projections?.kind === 'failed' || failedProjectionViews.length > 0
+
+  return (
+    <CiLedgerRow
+      action={(
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button disabled={summary === null} size="sm" type="button" variant="secondary">Inspect</Button>
+          </DialogTrigger>
+          {summary && (
+            <DialogContent className="max-w-[660px]">
+              <ViewBoundariesDialogBody
+                activeSimulation={activeSimulation}
+                onResetSimulation={onResetSimulation}
+                onSelectFilePath={onSelectFilePath}
+                onSimulateMove={onSimulateMove}
+                projections={projections}
+                summary={summary}
+                views={views}
+              />
+            </DialogContent>
+          )}
+        </Dialog>
+      )}
+      label="View boundaries"
+      value={presentation.kind === 'failed' ? (
+        <>
+          <span className="text-danger-strong" role="alert">{presentation.label}</span>
+          <Button className="h-6 px-2" onClick={onRetry} size="sm" type="button" variant="ghost">Try again</Button>
+        </>
+      ) : presentation.kind === 'pending' ? (
+        <span>Mapping imports between views…</span>
+      ) : summary ? (
+        <>
+          <CiPill variant={summary.crossingCount === 0 ? 'success' : 'neutral'}>
+            {summary.healthyViewCount} / {summary.views.length} self-contained
+          </CiPill>
+          {summary.crossingCount > 0 ? (
+            <CiPill variant={brokenTone}>{summary.crossingCount.toLocaleString()} broken</CiPill>
+          ) : (
+            <span>{summary.edgeCount.toLocaleString()} {summary.edgeCount === 1 ? 'import' : 'imports'} checked</span>
+          )}
+          {divergentViews.length > 0 && (
+            <CiPill variant="warning">
+              {divergentViews.length} {divergentViews.length === 1 ? 'view' : 'views'} diverge
+            </CiPill>
+          )}
+          {projectionFailed && <CiPill variant="danger">Resolution failed</CiPill>}
+        </>
+      ) : <TextSkeleton length="short" />}
+    >
+      {summary && summary.brokenViews.length > 0 && (
+        <CiLedgerNote tone={summary.anyoneCrossingCount > 0 ? 'danger' : 'muted'}>
+          Broken in {summary.brokenViews.map((view) => `${view.viewName} (${view.brokenCount})`).join(', ')}
+        </CiLedgerNote>
+      )}
+    </CiLedgerRow>
+  )
+}
+
+function RuleSimulatorLedgerRow({
+  activeSimulation,
+  onReset,
+  onSelectFilePath,
+  onSimulate,
+  pending,
+  result,
+  submittedMove,
+  summary,
+  views,
+}: {
+  activeSimulation: ActiveDependencySimulation | null
+  onReset: () => void
+  onSelectFilePath: (path: string) => void
+  onSimulate: (path: string, targetView: ViewId) => void
+  pending: boolean
+  result: ReturnType<typeof whatIfPresentation> | null
+  submittedMove: SubmittedMove | null
+  summary: DependencyClosureSummary
+  views: ReturnType<typeof useRepoViews>
+}) {
+  const deltaVariant = result?.kind === 'result'
+    ? (result.crossings.tone === 'better' ? 'success' : result.crossings.tone === 'worse' ? 'danger' : 'neutral')
+    : 'neutral'
+
+  return (
+    <CiLedgerRow
+      action={(
+        <div className="flex items-center gap-1.5">
+          {submittedMove && (
+            <Button className="h-7 px-2" onClick={onReset} size="sm" type="button" variant="ghost">Reset</Button>
+          )}
+          <Dialog>
+            <DialogTrigger asChild>
+              <Button size="sm" type="button" variant="secondary">Simulate</Button>
+            </DialogTrigger>
+            <DialogContent className="max-w-[660px]">
+              <RuleSimulatorDialogBody
+                error={activeSimulation?.error ?? null}
+                initialMove={submittedMove}
+                onReset={onReset}
+                onSelectFilePath={onSelectFilePath}
+                onSimulate={onSimulate}
+                pending={pending}
+                result={result}
+                summary={summary}
+                views={views}
+              />
+            </DialogContent>
+          </Dialog>
+        </div>
+      )}
+      label="Rule simulator"
+      value={submittedMove ? (
+        <>
+          {pending ? (
+            <span>{activeSimulation?.refreshing ? 'Refreshing simulation…' : 'Simulating move…'}</span>
+          ) : activeSimulation?.error ? (
+            <span className="text-danger-strong" role="alert">{activeSimulation.error}</span>
+          ) : activeSimulation?.stale ? (
+            <CiPill variant="warning">Preview out of date</CiPill>
+          ) : result?.kind === 'result' ? (
+            <CiPill variant={deltaVariant}>
+              {result.crossings.before} → {result.crossings.after} broken
+            </CiPill>
+          ) : null}
+          <span
+            className="inline-block max-w-full truncate rounded border border-border bg-card px-1.5 font-mono text-xs leading-5 text-secondary-foreground sm:max-w-60"
+            title={submittedMove.path}
+          >
+            {submittedMove.path}
+          </span>
+          <span>→ {views.name(submittedMove.targetView)}</span>
+        </>
+      ) : (
+        <span>Test moving files across views without saving</span>
+      )}
+    />
+  )
+}
+
+function CoverageGapsLedgerRow({
+  onSelectFilePath,
+  summary,
+}: {
+  onSelectFilePath: (path: string) => void
+  summary: DependencyClosureSummary
+}) {
+  const gapCount = summary.gaps.length
+  const unsupportedCount = summary.unsupportedFileCount
+  const complete = gapCount === 0 && unsupportedCount === 0
+  const fileSummary = unsupportedCount > 0
+    ? `${summary.analyzedFileCount.toLocaleString()} analyzed, ${unsupportedCount.toLocaleString()} not checked`
+    : `${summary.analyzedFileCount.toLocaleString()} ${summary.analyzedFileCount === 1 ? 'file' : 'files'} analyzed`
+
+  return (
+    <CiLedgerRow
+      action={gapCount > 0 ? (
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button size="sm" type="button" variant="secondary">Inspect</Button>
+          </DialogTrigger>
+          <DialogContent className="max-w-[660px]">
+            <CoverageGapsDialogBody
+              analyzedFileCount={summary.analyzedFileCount}
+              gaps={summary.gaps}
+              onSelectFilePath={onSelectFilePath}
+              unsupportedFileCount={unsupportedCount}
+            />
+          </DialogContent>
+        </Dialog>
+      ) : null}
+      label="Coverage gaps"
+      value={(
+        <>
+          <CiPill variant={complete ? 'success' : 'neutral'}>
+            {complete
+              ? 'Complete'
+              : gapCount > 0
+                ? `${gapCount} ${gapCount === 1 ? 'gap' : 'gaps'}`
+                : 'Partial'}
+          </CiPill>
+          <span>{fileSummary}</span>
+        </>
+      )}
+    />
   )
 }
 
@@ -94,44 +373,15 @@ function useDependencyReaderIdentity(repo: ReadableRepoSummary) {
     : null
 }
 
-function useRepositoryDependencyCheck({
-  params,
-  repo,
-}: {
-  params: RepoParams
-  repo: ReadableRepoSummary
-}): DependencyCheckPresentation {
-  const reader = useDependencyReaderIdentity(repo)
-  const { owner, repo: repoName } = params
-  const identity = reader ? repositoryDependencyIdentity(repo, reader.viewerId) : null
-  const load = useCallback((signal: AbortSignal) => loadRepositoryDependencies({
-    data: { owner, repo: repoName },
-    signal,
-  }), [owner, repoName])
-  const resource = useCachedResource({
-    fallbackError: 'Dependency check unavailable.',
-    identity,
-    load,
-    resource: repositoryDependencyResource,
-    version: String(repo.content_version),
-  })
-
-  if (!identity) return { kind: 'hidden' }
-  return dependencyCheckPresentation({
-    refreshError: resource.error,
-    refreshing: resource.refreshing,
-    response: resource.value,
-  })
-}
-
 function useRepositoryDependencyClosure({
   params,
+  reader,
   repo,
 }: {
   params: RepoParams
+  reader: { viewerId: string | null } | null
   repo: ReadableRepoSummary
-}): ClosurePresentation | null {
-  const reader = useDependencyReaderIdentity(repo)
+}) {
   const { owner, repo: repoName } = params
   const identity = reader ? repositoryDependencyClosureIdentity(repo, reader.viewerId) : null
   const load = useCallback((signal: AbortSignal) => loadRepositoryDependencyClosure({
@@ -146,22 +396,27 @@ function useRepositoryDependencyClosure({
     version: String(repo.content_version),
   })
 
-  if (!identity) return null
-  return closurePresentation({
-    refreshError: resource.error,
-    refreshing: resource.refreshing,
-    response: resource.value,
-  })
+  return {
+    presentation: identity
+      ? closurePresentation({
+        refreshError: resource.error,
+        refreshing: resource.refreshing,
+        response: resource.value,
+      })
+      : null,
+    retry: resource.retry,
+  }
 }
 
 function useRepositoryDependencyProjections({
   params,
+  reader,
   repo,
 }: {
   params: RepoParams
+  reader: { viewerId: string | null } | null
   repo: ReadableRepoSummary
 }): ProjectionsPresentation | null {
-  const reader = useDependencyReaderIdentity(repo)
   const { owner, repo: repoName } = params
   const identity = reader ? repositoryDependencyProjectionsIdentity(repo, reader.viewerId) : null
   const load = useCallback((signal: AbortSignal) => loadRepositoryDependencyProjections({
@@ -182,4 +437,46 @@ function useRepositoryDependencyProjections({
     refreshing: resource.refreshing,
     response: resource.value,
   })
+}
+
+function useRepositoryDependencyWhatIf({
+  move,
+  params,
+  reader,
+  repo,
+}: {
+  move: SubmittedMove | null
+  params: RepoParams
+  reader: { viewerId: string | null } | null
+  repo: ReadableRepoSummary
+}) {
+  const { owner, repo: repoName } = params
+  const identity = reader && move
+    ? repositoryDependencyWhatIfIdentity(repo, reader.viewerId, move.path, move.targetView)
+    : null
+  const load = useCallback((signal: AbortSignal) => {
+    if (move === null) throw new Error('No visibility change was submitted.')
+    return loadRepositoryDependencyWhatIf({
+      data: {
+        moves: [{ path: move.path, target_view: move.targetView }],
+        owner,
+        repo: repoName,
+      },
+      signal,
+    })
+  }, [move, owner, repoName])
+  const resource = useCachedResource({
+    fallbackError: 'Simulation failed.',
+    identity,
+    load,
+    resource: repositoryDependencyWhatIfResource,
+    version: String(repo.content_version),
+  })
+
+  return {
+    error: resource.error,
+    pending: resource.status === 'loading',
+    refreshing: resource.refreshing,
+    result: resource.value ? whatIfPresentation(resource.value) : null,
+  }
 }

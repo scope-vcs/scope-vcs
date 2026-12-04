@@ -11,7 +11,6 @@ import type { ReadableRepoSummary, RepoContent, RepoLiveState, RepoParams, Reque
 import type {
   RepoLanguageResponse,
   RepoSummaryResponse,
-  RepositoryDependencyCheckResponse,
   RepositoryDependencyProjectionsResponse,
   RepositoryDependencyReachabilityResponse,
   RepositoryFileDependencyMapResponse,
@@ -29,7 +28,6 @@ import {
   RepoFileResponseValidator,
   RepoLanguageResponseValidator,
   RepoSummaryResponseValidator,
-  RepositoryDependencyCheckResponseValidator,
   RepositoryDependencyProjectionsResponseValidator,
   RepositoryDependencyReachabilityResponseValidator,
   RepositoryFileDependencyMapResponseValidator,
@@ -98,17 +96,6 @@ export async function loadRepoFileForRequest(
     { auth: 'optional', signal },
   )
   return highlightRepoFile(file, signal)
-}
-
-export async function loadRepoDependenciesForRequest(
-  data: RepoParams,
-  signal?: AbortSignal,
-): Promise<RepositoryDependencyCheckResponse> {
-  return createApiClient().get(
-    repoRoute(ApiRouteTemplates.repoDependencies, data),
-    RepositoryDependencyCheckResponseValidator,
-    { auth: 'required', maxResponseBytes: 8 * 1024 * 1024, signal },
-  )
 }
 
 export async function loadRepoDependencyFileForRequest(

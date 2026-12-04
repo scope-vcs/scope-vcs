@@ -242,10 +242,20 @@ pub struct RepositoryViewFileDependencyMapResponse {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct RepositoryViewSafeFlowResponse {
+    pub target_label: ViewId,
+    pub edge_count: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RepositoryViewClosureColumnResponse {
     pub id: ViewId,
     pub name: String,
     pub anyone: bool,
+    pub file_count: usize,
+    pub broken_edge_count: usize,
+    pub safe_flows: Vec<RepositoryViewSafeFlowResponse>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -268,6 +278,10 @@ pub struct RepositoryViewClosureMatrixDetailResponse {
     pub cells: Vec<RepositoryViewClosureCellResponse>,
     pub total_confirmed_edges: usize,
     pub total_crossings: usize,
+    pub analyzed_file_count: usize,
+    pub unsupported_file_count: usize,
+    pub languages: Vec<String>,
+    pub gaps: Vec<RepositoryDependencyGapResponse>,
 }
 
 impl From<ViewClosureMatrix> for RepositoryViewClosureMatrixDetailResponse {
@@ -281,6 +295,16 @@ impl From<ViewClosureMatrix> for RepositoryViewClosureMatrixDetailResponse {
                     id: column.id.into(),
                     name: column.name,
                     anyone: column.anyone,
+                    file_count: column.file_count,
+                    broken_edge_count: column.broken_edge_count,
+                    safe_flows: column
+                        .safe_flows
+                        .into_iter()
+                        .map(|flow| RepositoryViewSafeFlowResponse {
+                            target_label: flow.target_label.into(),
+                            edge_count: flow.edge_count,
+                        })
+                        .collect(),
                 })
                 .collect(),
             cells: matrix
@@ -298,6 +322,17 @@ impl From<ViewClosureMatrix> for RepositoryViewClosureMatrixDetailResponse {
                 .collect(),
             total_confirmed_edges: matrix.total_confirmed_edges,
             total_crossings: matrix.total_crossings,
+            analyzed_file_count: matrix.analyzed_file_count,
+            unsupported_file_count: matrix.unsupported_file_count,
+            languages: matrix.languages,
+            gaps: matrix
+                .gaps
+                .into_iter()
+                .map(|gap| RepositoryDependencyGapResponse {
+                    path: gap.path,
+                    reason: gap.reason,
+                })
+                .collect(),
         }
     }
 }

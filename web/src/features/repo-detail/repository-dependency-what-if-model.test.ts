@@ -25,6 +25,7 @@ function finding(source_path: string, target_path: string): RepositoryDependency
 }
 
 const matrix: RepositoryViewClosureMatrixDetailResponse = {
+  analyzed_file_count: 4,
   cells: [
     {
       crossing: true,
@@ -46,11 +47,14 @@ const matrix: RepositoryViewClosureMatrixDetailResponse = {
     },
   ],
   commit_oid: 'b81e09c4ad1f',
+  gaps: [],
+  languages: ['typescript'],
   total_confirmed_edges: 5,
   total_crossings: 2,
+  unsupported_file_count: 0,
   views: [
-    { anyone: true, id: 'public', name: 'Public' },
-    { anyone: false, id: 'internal', name: 'Internal' },
+    { anyone: true, broken_edge_count: 2, file_count: 3, id: 'public', name: 'Public', safe_flows: [] },
+    { anyone: false, broken_edge_count: 0, file_count: 4, id: 'internal', name: 'Internal', safe_flows: [] },
   ],
 }
 
@@ -74,14 +78,14 @@ function response(partial: Partial<RepositoryVisibilityWhatIfResponse>): Reposit
   }
 }
 
-test('candidate paths come from sampled crossings without duplicates', () => {
+test('candidate paths list broken targets first without duplicates', () => {
   const presentation = closurePresentation({
     refreshError: null,
     refreshing: false,
     response: { error: null, matrix, status: 'Ready' },
   })
-  assert.equal(presentation.kind, 'matrix')
-  assert.deepEqual(whatIfCandidatePaths(presentation.matrix), ['core/secret.ts', 'web/app.ts', 'web/page.ts'])
+  assert.equal(presentation.kind, 'ready')
+  assert.deepEqual(whatIfCandidatePaths(presentation.summary), ['core/secret.ts', 'web/app.ts', 'web/page.ts'])
 })
 
 test('a draft becomes a move only with a path and a target view', () => {
@@ -97,7 +101,7 @@ test('a draft becomes a move only with a path and a target view', () => {
   )
 })
 
-test('a simulation result compares crossings before and after and previews the matrix', () => {
+test('a simulation result compares crossings before and after and previews the updated boundaries', () => {
   const presentation = whatIfPresentation(response({}))
   assert.equal(presentation.kind, 'result')
   assert.deepEqual(presentation.crossings, { after: 1, before: 4, delta: '−3', tone: 'better' })
@@ -106,7 +110,7 @@ test('a simulation result compares crossings before and after and previews the m
   assert.equal(presentation.introduced.length, 1)
   assert.equal(presentation.resolved.length, 1)
   assert.equal(presentation.resolvedCount, 4)
-  assert.equal(presentation.afterMatrix.kind, 'matrix')
+  assert.equal(presentation.afterSummary.kind, 'ready')
 
   const worse = whatIfPresentation(response({
     what_if: { ...response({}).what_if!, after_crossing_count: 5, before_crossing_count: 4 },

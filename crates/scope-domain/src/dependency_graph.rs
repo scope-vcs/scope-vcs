@@ -28,7 +28,7 @@ mod tests_projection;
 mod tests_projection_jobs;
 mod what_if;
 
-pub use closure::{ViewClosureCell, ViewClosureColumn, ViewClosureMatrix};
+pub use closure::{ViewClosureCell, ViewClosureColumn, ViewClosureMatrix, ViewSafeFlow};
 pub use crossings::{DependencyCrossings, MAX_DEPENDENCY_FINDINGS};
 pub use diff::{DependencyGraphDiff, MAX_DEPENDENCY_DIFF_EDGES, diff_dependency_graphs};
 pub use projection::{

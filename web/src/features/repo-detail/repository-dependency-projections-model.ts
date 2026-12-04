@@ -35,7 +35,7 @@ export type ProjectionsPresentation =
   | { kind: 'pending' }
   | { kind: 'empty' }
   | { kind: 'failed'; label: string }
-  | { kind: 'views'; rows: ProjectionViewRow[]; meta: string }
+  | { kind: 'views'; rows: ProjectionViewRow[]; meta: string; refreshFailed: boolean }
 
 const UNAVAILABLE = 'View import resolution unavailable'
 
@@ -69,6 +69,7 @@ export function projectionsPresentation({
   return {
     kind: 'views',
     meta: `${failed ? 'Update failed; showing' : updating ? 'Updating; showing' : 'Checked'}${commit}`,
+    refreshFailed: failed,
     rows: response.projections.map(projectionViewRow),
   }
 }
