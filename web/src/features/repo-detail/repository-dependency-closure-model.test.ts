@@ -59,10 +59,10 @@ const detail: Detail = {
   total_crossings: 4,
   unsupported_file_count: 3,
   views: [
-    { anyone: false, broken_edge_count: 0, file_count: 14, id: 'internal', name: 'Internal' },
-    { anyone: false, broken_edge_count: 4, file_count: 10, id: 'partners', name: 'Partners' },
-    { anyone: false, broken_edge_count: 3, file_count: 8, id: 'contractors', name: 'Contractors' },
-    { anyone: true, broken_edge_count: 3, file_count: 6, id: 'public', name: 'Public' },
+    { anyone: false, broken_edge_count: 0, file_count: 14, id: 'internal', name: 'Internal', safe_flows: [{ edge_count: 7, target_label: 'public' }] },
+    { anyone: false, broken_edge_count: 4, file_count: 10, id: 'partners', name: 'Partners', safe_flows: [{ edge_count: 2, target_label: 'public' }] },
+    { anyone: false, broken_edge_count: 3, file_count: 8, id: 'contractors', name: 'Contractors', safe_flows: [] },
+    { anyone: true, broken_edge_count: 3, file_count: 6, id: 'public', name: 'Public', safe_flows: [] },
   ],
 }
 
@@ -194,4 +194,26 @@ test('a stale map stays visible while it refreshes or after a refresh fails', ()
   assert.equal(summaryOf(present({ status: 'Updating' })).meta, 'Updating; showing main at b81e09c')
   assert.equal(summaryOf(present({}, { refreshing: true })).meta, 'Updating; showing main at b81e09c')
   assert.equal(summaryOf(present({}, { refreshError: 'Network down' })).meta, 'Update failed; showing main at b81e09c')
+})
+
+test('renders domain-computed inherited safe flows on views that include both sides of an import', () => {
+  const summary = summaryOf(present({
+    matrix: {
+      ...detail,
+      cells: [cell('public', 'partners', 2, 'Anyone', ['public'])],
+      total_confirmed_edges: 2,
+      total_crossings: 2,
+      views: [
+        { anyone: true, broken_edge_count: 2, file_count: 2, id: 'public', name: 'Public', safe_flows: [] },
+        { anyone: false, broken_edge_count: 0, file_count: 1, id: 'partners', name: 'Partners', safe_flows: [] },
+        { anyone: false, broken_edge_count: 0, file_count: 3, id: 'contractors', name: 'Contractors', safe_flows: [{ edge_count: 2, target_label: 'partners' }] },
+      ],
+    },
+  }))
+  const contractors = summary.views.find((view) => view.viewId === 'contractors')
+  assert.ok(contractors)
+  assert.equal(contractors.brokenCount, 0)
+  assert.deepEqual(contractors.dependsOn, [
+    { broken: false, edgeCount: 2, tone: 'safe', viewId: 'partners', viewName: 'Partners' },
+  ])
 })

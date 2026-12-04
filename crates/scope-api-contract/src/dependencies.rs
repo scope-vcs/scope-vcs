@@ -242,12 +242,20 @@ pub struct RepositoryViewFileDependencyMapResponse {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+pub struct RepositoryViewSafeFlowResponse {
+    pub target_label: ViewId,
+    pub edge_count: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RepositoryViewClosureColumnResponse {
     pub id: ViewId,
     pub name: String,
     pub anyone: bool,
     pub file_count: usize,
     pub broken_edge_count: usize,
+    pub safe_flows: Vec<RepositoryViewSafeFlowResponse>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -289,6 +297,14 @@ impl From<ViewClosureMatrix> for RepositoryViewClosureMatrixDetailResponse {
                     anyone: column.anyone,
                     file_count: column.file_count,
                     broken_edge_count: column.broken_edge_count,
+                    safe_flows: column
+                        .safe_flows
+                        .into_iter()
+                        .map(|flow| RepositoryViewSafeFlowResponse {
+                            target_label: flow.target_label.into(),
+                            edge_count: flow.edge_count,
+                        })
+                        .collect(),
                 })
                 .collect(),
             cells: matrix

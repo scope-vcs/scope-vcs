@@ -592,6 +592,55 @@ fn view_closure_matrix_agrees_with_the_dependency_report_for_confirmed_file_edge
 }
 
 #[test]
+fn view_closure_matrix_includes_inherited_safe_flows_for_views_reading_both_sides() {
+    let config = RepoConfig::parse_json(
+        br#"{
+            "kind": "scope.repo-config",
+            "version": 4,
+            "views": [
+                {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
+                {"id":"public","name":"Public","includes":[],"readers":"anyone"},
+                {"id":"partners","name":"Partners","includes":[],"readers":"assigned"},
+                {"id":"contractors","name":"Contractors","includes":["public","partners"],"readers":"assigned"}
+            ],
+            "files": {
+                "default": "public",
+                "rules": [
+                    {"path":"/partners/**","view":"partners"},
+                    {"path":"/contractors/**","view":"contractors"}
+                ]
+            }
+        }"#,
+    )
+    .unwrap();
+    let graph = DependencyGraph::from_analysis(&analysis(&[(
+        "public/a.ts",
+        "partners/b.ts",
+        DependencyEdgeKind::Import,
+    )]));
+
+    let matrix = graph.view_closure_matrix(&config, 4).unwrap();
+    let column = |id: &str| {
+        matrix
+            .views
+            .iter()
+            .find(|column| column.id == view(id))
+            .unwrap()
+    };
+
+    assert_eq!(column("public").broken_edge_count, 1);
+    assert!(column("public").safe_flows.is_empty());
+    assert_eq!(column("contractors").broken_edge_count, 0);
+    assert_eq!(
+        column("contractors").safe_flows,
+        vec![ViewSafeFlow {
+            target_label: view("partners"),
+            edge_count: 1,
+        }]
+    );
+}
+
+#[test]
 fn extractor_and_view_manifest_keys_are_canonical() {
     assert_eq!(
         ExtractorVersions::from(BTreeMap::from([

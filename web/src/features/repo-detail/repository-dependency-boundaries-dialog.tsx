@@ -352,13 +352,7 @@ function ViewBoundaryDetail({
   )
 }
 
-function ImportResolutionSection({
-  isFullView,
-  onSelectFilePath,
-  projection,
-  projections,
-  viewName,
-}: {
+function ImportResolutionSection({ isFullView, onSelectFilePath, projection, projections, viewName }: {
   isFullView: boolean
   onSelectFilePath: (path: string) => void
   projection: ProjectionViewRow | null
@@ -380,6 +374,11 @@ function ImportResolutionSection({
         <h3 className="font-semibold text-foreground">Import resolution</h3>
         {projection && <Badge variant={projection.status.variant}>{projection.status.label}</Badge>}
       </div>
+      {projections?.kind === 'views' && (
+        <p className={projections.refreshFailed ? 'text-danger-strong' : 'text-muted-foreground'} role={projections.refreshFailed ? 'alert' : undefined}>
+          {projections.meta}
+        </p>
+      )}
       {projections === null || projections.kind === 'loading' || projections.kind === 'pending' ? (
         <p className="text-muted-foreground">Analyzing view import resolution…</p>
       ) : projections.kind === 'failed' ? (

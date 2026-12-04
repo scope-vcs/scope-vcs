@@ -14,12 +14,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ViewSafeFlow {
+    pub target_label: ViewId,
+    pub edge_count: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ViewClosureColumn {
     pub id: ViewId,
     pub name: String,
     pub anyone: bool,
     pub file_count: usize,
     pub broken_edge_count: usize,
+    pub safe_flows: Vec<ViewSafeFlow>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -68,6 +75,7 @@ impl DependencyGraph {
                 anyone: views.is_anyone(&definition.id),
                 file_count: 0,
                 broken_edge_count: 0,
+                safe_flows: Vec::new(),
             })
             .collect::<Vec<_>>();
         let view_masks = columns
@@ -118,12 +126,17 @@ impl DependencyGraph {
         let mut total_confirmed_edges = 0;
         let mut total_crossings = 0;
         let mut broken_counts = vec![0usize; columns.len()];
+        let mut safe_flow_counts = vec![vec![0usize; columns.len()]; columns.len()];
         pairs.for_each_source(|source, targets| {
             let source = pairs.class(source);
+            let Some(&source_col) = position.get(&labels[source].label) else {
+                return;
+            };
             for target in targets {
-                let Some(index) = cell(source, target.class) else {
+                let Some(&target_col) = position.get(&labels[target.class].label) else {
                     continue;
                 };
+                let index = source_col * columns.len() + target_col;
                 total_confirmed_edges += target.count;
                 tallies[index].edge_count += target.count;
                 let exposed = exposed(&labels[source], &labels[target.class]);
@@ -133,6 +146,17 @@ impl DependencyGraph {
                     for (count, mask) in broken_counts.iter_mut().zip(&view_masks) {
                         if exposed & mask != 0 {
                             *count += target.count;
+                        }
+                    }
+                }
+                let safe_readers = labels[source].readers & labels[target.class].readers;
+                if safe_readers != 0 {
+                    for (col_idx, mask) in view_masks.iter().enumerate() {
+                        if safe_readers & mask != 0
+                            && target_col != col_idx
+                            && (source_col == col_idx || source_col != target_col)
+                        {
+                            safe_flow_counts[col_idx][target_col] += target.count;
                         }
                     }
                 }
@@ -179,8 +203,23 @@ impl DependencyGraph {
             })
             .collect();
         drop(position);
-        for (column, broken_edge_count) in columns.iter_mut().zip(broken_counts) {
+        let column_ids = columns
+            .iter()
+            .map(|column| column.id.clone())
+            .collect::<Vec<_>>();
+        for ((column, broken_edge_count), target_counts) in
+            columns.iter_mut().zip(broken_counts).zip(safe_flow_counts)
+        {
             column.broken_edge_count = broken_edge_count;
+            column.safe_flows = column_ids
+                .iter()
+                .zip(target_counts)
+                .filter(|(_, edge_count)| *edge_count > 0)
+                .map(|(target_label, edge_count)| ViewSafeFlow {
+                    target_label: target_label.clone(),
+                    edge_count,
+                })
+                .collect();
         }
         Ok(ViewClosureMatrix {
             commit_oid: self.commit_oid.clone(),

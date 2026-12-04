@@ -52,7 +52,9 @@ export type RepositoryFileDependencyMapResponse = { status: RepositoryDependency
 
 export type RepositoryViewFileDependencyMapResponse = { view: ViewId, status: RepositoryDependencyCheckStatus, file: RepositoryFileDependencyDetailResponse | null, error: string | null, };
 
-export type RepositoryViewClosureColumnResponse = { id: ViewId, name: string, anyone: boolean, file_count: number, broken_edge_count: number, };
+export type RepositoryViewSafeFlowResponse = { target_label: ViewId, edge_count: number, };
+
+export type RepositoryViewClosureColumnResponse = { id: ViewId, name: string, anyone: boolean, file_count: number, broken_edge_count: number, safe_flows: Array<RepositoryViewSafeFlowResponse>, };
 
 export type RepositoryViewClosureCellResponse = { source_label: ViewId, target_label: ViewId, edge_count: number, crossing: boolean, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity | null, sample_edges: Array<RepositoryDependencyFindingResponse>, };
 

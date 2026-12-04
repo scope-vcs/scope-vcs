@@ -187,15 +187,16 @@ export function closurePresentation({
     for (const cell of outgoing) {
       if (cell.target_label === column.id && !cell.crossing) {
         selfEdgeCount += cell.edge_count
-        continue
       }
-      if (cell.crossing) continue
-      const targetName = namesById.get(cell.target_label) ?? cell.target_label
+    }
+
+    for (const flow of column.safe_flows) {
+      const targetName = namesById.get(flow.target_label) ?? flow.target_label
       mergeFlow(dependsOnByKey, {
         broken: false,
-        edgeCount: cell.edge_count,
+        edgeCount: flow.edge_count,
         tone: 'safe',
-        viewId: cell.target_label,
+        viewId: flow.target_label,
         viewName: targetName,
       })
     }
