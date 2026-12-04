@@ -474,6 +474,42 @@ async fn a_delivery_requeues_only_the_carrier_in_that_github_repository() {
 }
 
 #[tokio::test]
+async fn a_head_read_from_github_before_scope_pushes_again_is_not_kept() {
+    let store = postgres_store();
+    opened_carrier(&store).await;
+    let requests = store.requests();
+    assert!(
+        requests
+            .requeue_github_pull_request(42, "req_1", 20)
+            .await
+            .unwrap()
+    );
+    let mut reading = claim(&store, "claim_2", 20).await.remove(0);
+    reading.observe(GitHubPullRequestObservation {
+        number: 5,
+        url: "https://github.com/octo/checks-42/pull/5".into(),
+        base: "main".into(),
+        head_oid: oid('a'),
+        state: GitHubPullRequestObservedState::Open,
+    });
+
+    queue_branch_push(&store, &GitHubBranch::Request("req_1".into()), 'b', 21).await;
+    requests
+        .finish_github_pull_request(
+            &reading,
+            "claim_2",
+            GitHubJobOutcome::Succeeded(()),
+            None,
+            22,
+        )
+        .await
+        .unwrap();
+    let finished = carrier(&store, "req_1").await.unwrap();
+    assert_eq!(finished.pull_request.unwrap().head_oid, None);
+    assert_eq!(finished.job_state, GitHubPullRequestJobState::Queued);
+}
+
+#[tokio::test]
 async fn a_delivery_during_a_running_claim_runs_the_job_again_after_it() {
     let store = postgres_store();
     opened_carrier(&store).await;

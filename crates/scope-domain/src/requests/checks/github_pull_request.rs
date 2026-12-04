@@ -344,15 +344,16 @@ impl GitHubPullRequest {
         request: &Request,
         connection: Option<&GitHubConnection>,
     ) -> bool {
-        let github_holds_merged_head = self.pull_request.as_ref().is_some_and(|opened| {
+        let github_may_hold_merged_head = self.pull_request.as_ref().is_some_and(|opened| {
             opened.state == GitHubPullRequestState::Open
-                && request
-                    .head_oid()
-                    .is_some_and(|head| opened.head_oid.as_deref() == Some(head))
+                && opened
+                    .head_oid
+                    .as_deref()
+                    .is_none_or(|observed| request.head_oid() == Some(observed))
         });
         request.state() == RequestState::Merged
             && !closes_carrier_pull_request(request, connection)
-            && github_holds_merged_head
+            && github_may_hold_merged_head
     }
 
     pub fn retarget_for_github_merge(

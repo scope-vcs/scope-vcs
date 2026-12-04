@@ -91,6 +91,54 @@ async fn revise(request: &OwnerRequest, contents: &str) {
     push_pass(&request.state, unix_now()).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revision_merged_before_the_carrier_reads_github_again_keeps_its_branch() {
+    let request = owner_request("carrier-revised-then-merged", &[]).await;
+    let (state, fake) = (&request.state, &request.fake);
+    state
+        .metadata
+        .repositories()
+        .set_github_review_bot_pull_requests(TEST_REPO_ID, &test_owner_id(), true, unix_now())
+        .await
+        .unwrap();
+    expect_json(
+        crate::workflow_tests::git_request_refs::github_main_publication::set_publication(
+            state, true,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    while push_pass(state, unix_now()).await > 0 {}
+    assert_eq!(pull_request_pass(state).await, 1);
+
+    revise(&request, "revised work\n").await;
+    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+    let merged = api_request(
+        router(state.clone()),
+        "POST",
+        &repo_request_merge(TEST_REPO_OWNER, TEST_REPO_NAME, &request.request_id),
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    expect_json(merged, StatusCode::OK).await;
+    while push_pass(state, unix_now()).await > 0 {}
+    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+    assert_eq!(fake.pulls.pull(1)["state"], "open");
+
+    let main_oid = fake.branch_head("main").unwrap();
+    fake.pulls
+        .merge_as(1, "octocat", &request.head(), &main_oid);
+    while run_due_github_pull_requests(state, FAR_FUTURE_UNIX)
+        .await
+        .unwrap()
+        > 0
+    {}
+    while push_pass(state, FAR_FUTURE_UNIX).await > 0 {}
+    assert_eq!(fake.branch_head(&request.branch()), None);
+}
+
 fn pull_request_delivery(request: &OwnerRequest, action: &str, state: &str) -> serde_json::Value {
     serde_json::json!({
         "action": action,

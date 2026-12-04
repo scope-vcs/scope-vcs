@@ -220,7 +220,8 @@ impl RequestStore {
                 format!(
                     "UPDATE scope_github_pull_requests pull_request SET {RECORDED},
                         written_text_sha256 = $16, merge_commit_oid = $17,
-                        merged_head_oid = $18, head_oid = $21,
+                        merged_head_oid = $18,
+                        head_oid = CASE WHEN intent_sequence <> $9 THEN NULL ELSE $21 END,
                         job_state = CASE WHEN intent_sequence <> $9 OR $19 THEN 'queued'
                             ELSE $10 END,
                         attempts = CASE WHEN intent_sequence <> $9 OR $19 OR $20 THEN 0
@@ -402,6 +403,21 @@ pub(in crate::db) async fn github_pull_request<C: ConnectionTrait>(
     .await?
     .map(PullRequestRow::into_domain)
     .transpose()
+}
+
+pub(in crate::db) async fn forget_carrier_head<C: ConnectionTrait>(
+    conn: &C,
+    request_id: &str,
+) -> Result<(), PostgresError> {
+    conn.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "UPDATE scope_github_pull_requests
+            SET head_oid = NULL, intent_sequence = intent_sequence + 1
+          WHERE request_id = $1",
+        [request_id.into()],
+    ))
+    .await?;
+    Ok(())
 }
 
 pub(in crate::db) async fn requeue_carrier<C: ConnectionTrait>(

@@ -265,6 +265,7 @@ impl RequestStore {
         if let (GitHubBranch::Request(request_id), Some(target_oid), GitHubPushState::Succeeded) =
             (&push.branch, &push.target_oid, push.state)
         {
+            super::pull_requests::forget_carrier_head(&tx, request_id).await?;
             super::pull_requests::queue_carrier_for_pushed_head(
                 &tx, request_id, target_oid, now_unix,
             )
@@ -316,6 +317,9 @@ pub(in crate::db) async fn queue_github_push(
         [repo_id.into(), git_ref.clone().into(), now.into()],
     ))
     .await?;
+    if let (Some(request_id), Some(_)) = (&request_id, target_oid) {
+        super::pull_requests::forget_carrier_head(conn, request_id).await?;
+    }
     conn.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "INSERT INTO scope_github_pushes (id, repo_id, request_id, ref, sequence,

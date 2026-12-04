@@ -288,11 +288,17 @@ fn a_published_merge_awaits_github_only_while_github_holds_the_merged_head_open(
     };
     let on_parent = "scope/requests/request_parent";
 
-    for base in ["main", on_parent] {
+    let mut pushed_since_read = observed("main", "older-head");
+    pushed_since_read.pull_request.as_mut().unwrap().head_oid = None;
+    for carrier in [
+        observed("main", HEAD),
+        observed(on_parent, HEAD),
+        pushed_since_read,
+    ] {
         assert_eq!(
-            effect(Some(&publishing), &observed(base, HEAD)),
+            effect(Some(&publishing), &carrier),
             PublishedMergeEffect::AwaitCarrierMerge,
-            "{base}"
+            "{carrier:?}"
         );
     }
     for (connection, carrier) in [
