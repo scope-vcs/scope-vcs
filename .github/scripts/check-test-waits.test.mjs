@@ -28,12 +28,12 @@ test('rejects long real-clock sleeps in Rust tests', () => {
     '#[tokio::test]',
     'async fn waits() {',
     '    tokio::time::sleep(std::time::Duration::from_secs(61)).await;',
-    '    tokio::time::sleep(Duration::from_millis(5_000)).await;',
-    '    std::thread::sleep(Duration::from_millis(4_999));',
+    '    tokio::time::sleep(Duration::from_millis(1_000)).await;',
+    '    std::thread::sleep(Duration::from_millis(999));',
     '    sleep(Duration::from_secs_f64(0.5)).await;',
-    '    sleep(Duration::from_micros(5_000_000)).await;',
-    '    sleep(Duration::from_nanos(5_000_000_000)).await;',
-    '    sleep(Duration::new(5, 0)).await;',
+    '    sleep(Duration::from_micros(1_000_000)).await;',
+    '    sleep(Duration::from_nanos(1_000_000_000)).await;',
+    '    sleep(Duration::new(1, 0)).await;',
     '    sleep(Duration::from_mins(1)).await;',
     '}',
   ].join('\n')
@@ -99,14 +99,14 @@ const call = (callee, args) => `await ${callee}(${args})`
 
 test('rejects long fixed waits in script tests but not timeout guards', () => {
   const source = [
-    call('page.waitForTimeout', '5_000'),
-    call('new Promise((resolve) => setTimeout', 'resolve, 6000)'),
+    call('page.waitForTimeout', '1_000'),
+    call('new Promise((resolve) => setTimeout', 'resolve, 1500)'),
     call('delay', '10_000'),
-    call('setTimeout', '5000'),
+    call('setTimeout', '1000'),
     call('setTimeout', '() => reject(new Error("stuck")), 30_000'),
     call('page.waitForTimeout', '700'),
-    call('new Promise((finish) => setTimeout', '() => finish(), 10_000)'),
-    call('page.waitForTimeout', '\n  5_000\n'),
+    call('new Promise((finish) => setTimeout', '() => finish(), 2_000)'),
+    call('page.waitForTimeout', '\n  1_000\n'),
     call('setTimeout', '() => controller.abort(), 30_000'),
   ].join('\n')
   assert.deepEqual(lines(findLongWaits('web/smoke/layout.spec.mjs', source)), [1, 2, 3, 4, 7, 8])
@@ -114,8 +114,8 @@ test('rejects long fixed waits in script tests but not timeout guards', () => {
 })
 
 test('rejects long sleeps in Python and shell test harnesses', () => {
-  const python = 'time.sleep(5)\ntime.sleep(0.5)\nawait asyncio.sleep(\n    6\n)'
+  const python = 'time.sleep(1)\ntime.sleep(0.5)\nawait asyncio.sleep(\n    2\n)'
   assert.deepEqual(lines(findLongWaits('dev/test_stack.py', python)), [1, 3])
-  const shell = 'sleep 0.05\nretry || sleep 5\n/bin/sleep 12\nsleep 5s\nsleep 0.1m\nsleep 2s\n'
+  const shell = 'sleep 0.05\nretry || sleep 1\n/bin/sleep 12\nsleep 1s\nsleep 0.1m\nsleep 0.5s\n'
   assert.deepEqual(lines(findLongWaits('.github/scripts/test-deploy.sh', shell)), [2, 3, 4, 5])
 })

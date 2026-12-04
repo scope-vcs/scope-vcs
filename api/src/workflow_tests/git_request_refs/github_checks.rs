@@ -907,14 +907,14 @@ async fn an_approval_of_a_head_the_maintainer_did_not_review_is_refused() {
 async fn a_pushed_head_without_any_run_says_no_workflow_started_after_ten_minutes() {
     let request = owner_request("github-checks-no-runs", &[REQUIRED_CHECK]).await;
     let (state, fake, head) = (&request.state, &request.fake, request.head());
-    let now = unix_now();
+    let claim_now = unix_now();
+    let now = claim_now.saturating_sub(2);
     let requests = state.metadata.requests();
     let push = requests
-        .claim_due_github_pushes("claim", now, now + 600, 1)
+        .claim_due_github_pushes("claim", claim_now, claim_now + 600, 1)
         .await
         .unwrap()
         .remove(0);
-    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     github::pushes::run_claimed_push(state, &push, "claim", now).await;
     assert_eq!(fake.branch_head(&request.branch()), Some(head.clone()));
     let sent = requests

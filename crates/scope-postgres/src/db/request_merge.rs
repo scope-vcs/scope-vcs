@@ -68,7 +68,7 @@ impl RequestStore {
         turn: &RepositoryMergeTurn,
         commands: Vec<MergeRequestContentCommand>,
     ) -> Result<MergeRequestContentsOutcome, PostgresError> {
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         self.merge_request_contents_with_clock(
             turn,
             commands,

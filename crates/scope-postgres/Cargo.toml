@@ -33,6 +33,7 @@ url = "2.5.8"
 
 [dev-dependencies]
 sea-orm = { version = "2.0.3", default-features = false, features = ["mock", "tracing-spans"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

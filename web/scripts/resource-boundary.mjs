@@ -7,8 +7,12 @@ const isCacheFactoryModule = (module) => /(?:^|\/)cached-resource$/.test(module)
 const CACHE_FACTORY = 'createCachedResource'
 const LOADER = /^load[A-Z]/
 const RESOURCE_WRITE = /^(write|seed|writeIfUnchanged)$/
-const REPO_FEATURE = /^src\/features\/(history|repo-detail|repo-search|requests|runs)\//
-const REPO_RESOURCE_OWNER = 'src/features/repo-detail/repo-resource.ts'
+const RESOURCE_BOUNDARY_DIR = /^src\/(features|routes|components)\//
+const CACHE_FACTORY_OWNERS = new Set([
+  'src/features/repo-detail/repo-resource.ts',
+  'src/features/account/account-session-resource.ts',
+  'src/features/account/cli-sessions-resource.ts',
+])
 
 export function walk(node, visit) {
   if (!node || typeof node !== 'object') return
@@ -69,7 +73,8 @@ function loadsCacheFactory(node) {
 export function resourceBoundaryViolations(path, source) {
   const filename = path.replaceAll('\\', '/')
   const file = parse(source, { sourceType: 'unambiguous', plugins: ['typescript', 'jsx'] })
-  const declaresRepoResources = REPO_FEATURE.test(filename) && filename !== REPO_RESOURCE_OWNER
+  const declaresRepoResources = RESOURCE_BOUNDARY_DIR.test(filename) && !CACHE_FACTORY_OWNERS.has(filename)
+  const isComponentFile = filename.endsWith('.tsx')
   const bypass = (node) => `${filename}:${node.loc.start.line}: repository resource bypasses createRepoResource; declare what invalidates it`
   const effectNames = new Set()
   const readNames = new Set(['fetch'])
@@ -139,6 +144,12 @@ export function resourceBoundaryViolations(path, source) {
   walk(file.program, (node) => {
     if (declaresRepoResources && loadsCacheFactory(node)) violations.push(bypass(node))
     if (node.type !== 'CallExpression') return
+    if (isComponentFile && (
+      (node.callee.type === 'Identifier' && node.callee.name === 'fetch')
+      || (calledMember(node.callee) === 'fetch' && node.callee.object.type === 'Identifier' && /^(window|globalThis)$/.test(node.callee.object.name))
+    )) {
+      violations.push(`${filename}:${node.loc.start.line}: component calls fetch directly; move server data through src/api and createRepoResource`)
+    }
     const member = memberName(node.callee)
     if (filename.startsWith('src/routes/') && RESOURCE_WRITE.test(member ?? '')) {
       let target = node.callee.object

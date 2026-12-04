@@ -92,6 +92,7 @@ fn request_preflight_rejects_protected_add_edit_delete_and_rename_outside_the_fu
     fs::remove_file(dir.path().join(".scope/deleted.md")).unwrap();
     fs::create_dir_all(dir.path().join("docs")).unwrap();
     dir.run_git(["mv", ".scope/renamed.md", "docs/renamed.md"]);
+    fs::write(dir.path().join("AGENTS.md"), "agent\n").unwrap();
     let head_oid = commit_all(dir.path(), "change protected paths");
     let repo = GitRepo {
         root: dir.path().to_path_buf(),
@@ -115,6 +116,7 @@ fn request_preflight_rejects_protected_add_edit_delete_and_rename_outside_the_fu
                 ".scope/deleted.md",
                 ".scope/edited.md",
                 ".scope/renamed.md",
+                "AGENTS.md",
             ]
         );
         assert!(
