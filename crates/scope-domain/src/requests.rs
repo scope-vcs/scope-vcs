@@ -26,10 +26,10 @@ pub use view_paths::{PathHistory, RequestViewPathError, RequestViewPaths};
 
 mod bot_reviews;
 pub use bot_reviews::{
-    CodexReviewState, ENDED_PULL_REQUEST_BOT_WATCH_SECS, GitHubBotReaction, GitHubReviewBotSignal,
+    ENDED_PULL_REQUEST_BOT_WATCH_SECS, GitHubBotReaction, GitHubReviewBotSignal,
     GitHubReviewBotState, GitHubReviewBotStatus, ImportedReviews, REVIEW_BOT_START_DEADLINE_SECS,
     RequestBotReviews, RequestReviewsOutcome, github_review_bot_statuses,
-    github_reviews_awaiting_import, request_reviews_outcome,
+    github_reviews_awaiting_import, is_codex_review_comment, request_reviews_outcome,
 };
 pub mod merge_gate;
 pub use merge_gate::{

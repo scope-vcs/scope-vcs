@@ -133,7 +133,7 @@ impl FakePulls {
             .push((number, reaction(login, content, created_at)));
     }
 
-    pub(in crate::workflow_tests) fn request_review_as(
+    pub(in crate::workflow_tests) fn post_comment_as(
         &self,
         number: u64,
         login: &str,

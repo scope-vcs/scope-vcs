@@ -6,8 +6,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 mod codex_state;
-use codex_state::CODEX_REVIEW_BOT_LOGIN;
-pub use codex_state::CodexReviewState;
+pub use codex_state::is_codex_review_comment;
+use codex_state::{CODEX_REVIEW_BOT_LOGIN, CodexReviewState, receipt_reviewed};
 
 #[cfg(test)]
 mod tests;
@@ -201,6 +201,10 @@ fn bot_state(
             GitHubReviewBotSignal::Reviewed { .. } | GitHubReviewBotSignal::Reacted { .. } => None,
         })
         .collect::<Vec<_>>();
+    let receipted_without_review = signals.iter().any(|signal| {
+        matches!(signal, GitHubReviewBotSignal::Commented { body, .. }
+            if receipt_reviewed(body, head_oid))
+    });
     let head_reviews = signals
         .iter()
         .filter_map(|signal| match signal {
@@ -232,6 +236,7 @@ fn bot_state(
             .iter()
             .any(|state| state.reports_unresolved_findings_for(head_oid))
             && head_reviews.is_empty()
+            && !receipted_without_review
             && !holds_open_findings;
         return if state.is_done() && (unimported_review || findings_unseen) {
             GitHubReviewBotState::Working

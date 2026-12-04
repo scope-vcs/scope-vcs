@@ -74,6 +74,19 @@ fn codex_state_on(code: (&str, &str), security: (&str, &str), findings: &str) ->
 
 async fn codex_comments(request: &OwnerRequest, action: &str, body: &str) {
     request.fake.pulls.comment_as(1, CODEX, body);
+    deliver_codex_comment(request, action, body).await;
+}
+
+async fn codex_posts_clean_receipt(request: &OwnerRequest, head: &str) {
+    let body = format!(
+        "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. :tada:\n\n**Reviewed commit:** `{}`",
+        &head[..10]
+    );
+    request.fake.pulls.post_comment_as(1, CODEX, &body);
+    deliver_codex_comment(request, "created", &body).await;
+}
+
+async fn deliver_codex_comment(request: &OwnerRequest, action: &str, body: &str) {
     let delivered = webhook(
         &request.state,
         "issue_comment",
@@ -553,10 +566,10 @@ async fn a_thumbs_up_on_the_comment_that_asked_for_the_review_clears_the_bot() {
     let request = gated_request("review-bot-comment-reaction").await;
     let pulls = &request.fake.pulls;
     for _ in 0..12 {
-        let earlier = pulls.request_review_as(1, "octocat", "@greptileai review");
+        let earlier = pulls.post_comment_as(1, "octocat", "@greptileai review");
         pulls.react_to_comment_as(earlier, "octocat", "+1", AFTER_PUSH);
     }
-    let asked = pulls.request_review_as(1, "octocat", "@greptileai review");
+    let asked = pulls.post_comment_as(1, "octocat", "@greptileai review");
     pulls.react_to_comment_as(asked, "octocat", "+1", AFTER_PUSH);
     pulls.react_to_comment_as(asked, GREPTILE, "+1", BEFORE_PUSH);
     reconcile_now(&request).await;
@@ -618,6 +631,81 @@ async fn codex_findings_hold_the_merge_until_their_review_is_imported() {
             states("commented", "not_started"),
             "ReviewFindingsOpen".into()
         )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_findings_resolved_in_scope_stop_holding_once_codex_reviews_a_later_head_clean() {
+    let request = gated_request("review-bot-resolved-in-scope").await;
+    let first_head = request.head();
+    request.fake.report_pull_review(
+        serde_json::json!({
+            "id": 311,
+            "user": { "id": 88, "login": CODEX, "type": "Bot", "avatar_url": null },
+            "body": "Guard the empty list.",
+            "html_url": format!("https://github.com/{GITHUB_FULL_NAME}/pull/1#pullrequestreview-311"),
+            "commit_id": first_head,
+            "submitted_at": "2026-10-20T12:00:00Z",
+        }),
+        Vec::new(),
+    );
+    request.fake.pulls.review_as(1, 311, CODEX, &first_head);
+    codex_comments(
+        &request,
+        "edited",
+        &codex_state(&first_head, "completed", "completed", "true"),
+    )
+    .await;
+    reconcile_now(&request).await;
+    import_due_github_reviews(&request.state, unix_now())
+        .await
+        .unwrap();
+    reconcile_now(&request).await;
+    assert_eq!(bot_states(&request).await.1, "ReviewFindingsOpen");
+
+    let resolved = api_request(
+        router(request.state.clone()),
+        "POST",
+        &format!(
+            "/v1/repos/{TEST_REPO_ID}/requests/{}/threads/{}/resolve",
+            request.request_id,
+            discussion_ids(&request).await.remove(0)
+        ),
+        Some(&bearer_header()),
+        None,
+    )
+    .await;
+    assert_eq!(resolved.status(), StatusCode::OK);
+    assert_eq!(bot_states(&request).await.1, "Ready");
+
+    push_change(
+        &request.source,
+        &request.remote,
+        "refs/heads/checks",
+        "request.txt",
+        "revised work\n",
+        "revise request",
+    )
+    .unwrap();
+    push_pass(&request.state, unix_now()).await;
+    let head = request.head();
+    codex_comments(
+        &request,
+        "edited",
+        &codex_state(&head, "completed", "completed", "true"),
+    )
+    .await;
+    reconcile_now(&request).await;
+    assert_eq!(
+        bot_states(&request).await,
+        (states("working", "not_started"), "ReviewsPending".into())
+    );
+
+    codex_posts_clean_receipt(&request, &head).await;
+    assert_eq!(reconcile(&request, unix_now()).await, 1);
+    assert_eq!(
+        bot_states(&request).await,
+        (states("commented", "not_started"), "Ready".into())
     );
 }
 

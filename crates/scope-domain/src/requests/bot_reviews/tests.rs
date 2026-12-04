@@ -81,6 +81,15 @@ fn reacted(login: &str, reaction: GitHubBotReaction, at_unix: u64) -> GitHubRevi
     }
 }
 
+fn codex_receipt(reviewed_commit: &str) -> String {
+    format!(
+        "<!-- codex-review-receipt:v1 -->\n\n\
+         Codex Review: Didn't find any major issues. :tada:\n\n\
+         **Reviewed commit:** `{reviewed_commit}`\n\n\
+         <details> <summary>About Codex in GitHub</summary></details>"
+    )
+}
+
 fn commented(body: String) -> GitHubReviewBotSignal {
     GitHubReviewBotSignal::Commented {
         login: CODEX.to_string(),
@@ -173,8 +182,9 @@ fn codex_state_comment_is_done_when_the_code_review_and_every_review_naming_the_
 
 #[test]
 fn malformed_codex_state_comments_report_nothing() {
-    assert!(CodexReviewState::appears_in(&codex_comment("{}", "{}")));
-    assert!(!CodexReviewState::appears_in(
+    assert!(is_codex_review_comment(&codex_comment("{}", "{}")));
+    assert!(is_codex_review_comment(&codex_receipt("1196d9ca5d")));
+    assert!(!is_codex_review_comment(
         "<!-- codex-pull-request-review-summary -->"
     ));
     for body in [
@@ -658,6 +668,50 @@ fn codex_unresolved_findings_scope_already_holds_open_need_no_head_review() {
     );
     assert_eq!(
         state_holding(&signals, CODEX, &[41], &[]),
+        GitHubReviewBotState::Working
+    );
+}
+
+#[test]
+fn codex_unresolved_findings_resolved_in_scope_stop_holding_once_codex_reviewed_the_head_clean() {
+    let finished_head_with_earlier_findings_unresolved_on_github = commented(codex_comment(
+        &part(HEAD, "completed", "true"),
+        &part(OLD, "completed", "null"),
+    ));
+    let earlier_review = reviewed(CODEX, 41, OLD);
+    let signals = |receipt: &str| {
+        [
+            finished_head_with_earlier_findings_unresolved_on_github.clone(),
+            earlier_review.clone(),
+            commented(codex_receipt(receipt)),
+        ]
+    };
+    for receipt in [&HEAD[..10], HEAD] {
+        assert_eq!(
+            state_holding(&signals(receipt), CODEX, &[41], &[]),
+            GitHubReviewBotState::Commented,
+            "{receipt}"
+        );
+    }
+    for receipt in [&OLD[..10], &HEAD[..6], "1196D9CA5D", ""] {
+        assert_eq!(
+            state_holding(&signals(receipt), CODEX, &[41], &[]),
+            GitHubReviewBotState::Working,
+            "{receipt}"
+        );
+    }
+    let receipt_without_commit = commented("<!-- codex-review-receipt:v1 -->".to_string());
+    assert_eq!(
+        state_holding(
+            &[
+                finished_head_with_earlier_findings_unresolved_on_github,
+                earlier_review,
+                receipt_without_commit,
+            ],
+            CODEX,
+            &[41],
+            &[],
+        ),
         GitHubReviewBotState::Working
     );
 }

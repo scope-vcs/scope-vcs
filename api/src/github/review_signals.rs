@@ -1,6 +1,6 @@
 use super::{GitHubApp, client::parse_time, pull_requests::PullRequestCallError};
 use reqwest::{Method, header::HeaderMap};
-use scope_domain::requests::{CodexReviewState, GitHubBotReaction, GitHubReviewBotSignal};
+use scope_domain::requests::{GitHubBotReaction, GitHubReviewBotSignal, is_codex_review_comment};
 use serde::{Deserialize, de::DeserializeOwned};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -139,9 +139,7 @@ impl GitHubApp {
             );
         }
         let comments = comments.into_iter().filter_map(|comment| {
-            let body = comment
-                .body
-                .filter(|body| CodexReviewState::appears_in(body))?;
+            let body = comment.body.filter(|body| is_codex_review_comment(body))?;
             Some(GitHubReviewBotSignal::Commented {
                 login: comment.user?.login,
                 body,
