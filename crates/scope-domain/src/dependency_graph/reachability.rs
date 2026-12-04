@@ -15,6 +15,14 @@ const GENERATED_OR_VENDORED_SEGMENTS: &[&str] = &[
 const GENERATED_OR_VENDORED_SUFFIXES: &[&str] = &[".min.js", ".min.mjs", ".d.ts"];
 const GENERATED_OR_VENDORED_MARKERS: &[&str] = &[".generated.", ".gen."];
 pub const MAX_WITNESS_NODES: usize = 6;
+const MAX_GAP_SUMMARY_DETAIL_CHARS: usize = 140;
+
+fn bounded_text(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_string(),
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -289,9 +297,10 @@ impl DependencyGraph {
         } else {
             format!(" and {more} more")
         };
-        Some(format!(
-            "analysis has coverage gaps: {}: {}{suffix}",
-            first.path, first.reason
-        ))
+        let detail = bounded_text(
+            &format!("{}: {}", first.path, first.reason),
+            MAX_GAP_SUMMARY_DETAIL_CHARS,
+        );
+        Some(format!("analysis has coverage gaps: {detail}{suffix}"))
     }
 }

@@ -1,10 +1,16 @@
 use super::*;
 use crate::{
-    db::{ProjectedViewGraphState, ViewDependencyProjectionRecord, ViewProjectionWriteInput},
+    db::{
+        ProjectedViewGraphState, ViewDependencyProjectionRecord, ViewProjectionIdentity,
+        ViewProjectionWriteInput,
+    },
     error::PostgresErrorKind,
 };
 use scope_domain::{
-    dependency_analysis::{ExtractorVersions, view_manifest_hash},
+    dependency_analysis::{
+        ExtractorVersions, ViewManifestEntry, ViewManifestFile, view_manifest_entries,
+        view_manifest_hash,
+    },
     dependency_graph::DependencyGraph,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
@@ -23,7 +29,14 @@ fn head() -> String {
 }
 
 fn manifest(salt: &str) -> String {
-    view_manifest_hash(&public(), &[("public.ts", salt)])
+    view_manifest_hash(
+        &public(),
+        &[ViewManifestEntry {
+            path: "public.ts",
+            git_oid: salt,
+            git_file_mode: "100644",
+        }],
+    )
 }
 
 fn public_graph() -> DependencyGraph {
@@ -78,7 +91,7 @@ async fn projected(
 ) -> Result<Option<ProjectedViewGraphState>, crate::error::PostgresError> {
     store
         .repositories()
-        .projected_view_dependency_graph_state("dependency-owner", "repo", viewer, view)
+        .projected_view_dependency_graph_state("dependency-owner", "repo", viewer, view, None)
         .await
 }
 
@@ -249,6 +262,60 @@ async fn failed_view_projections_keep_their_graph_and_record_terminal_failures()
     );
 }
 
+async fn reusable(
+    store: &MetadataStore,
+    view_manifest_hash: &str,
+    extractors: ExtractorVersions,
+) -> Option<DependencyGraph> {
+    store
+        .jobs()
+        .reusable_view_projection(ViewProjectionIdentity {
+            repo_id: REPO_ID,
+            incarnation_id: INCARNATION,
+            view_id: &public(),
+            view_manifest_hash,
+            extractor_versions_key: &extractors.canonical_key(),
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn only_a_settled_projection_with_the_same_manifest_and_extractors_is_reusable() {
+    let store = seeded_store().await;
+    let js_ts = ExtractorVersions::js_ts_default;
+    assert_eq!(reusable(&store, &manifest("1"), js_ts()).await, None);
+
+    save(
+        &store,
+        input(
+            DependencyCheckStatus::Ready,
+            Some(public_graph()),
+            manifest("1"),
+        ),
+    )
+    .await;
+    assert_eq!(
+        reusable(&store, &manifest("1"), js_ts()).await,
+        Some(public_graph())
+    );
+    assert_eq!(reusable(&store, &manifest("2"), js_ts()).await, None);
+    assert_eq!(
+        reusable(
+            &store,
+            &manifest("1"),
+            ExtractorVersions::polyglot_default()
+        )
+        .await,
+        None
+    );
+
+    let mut failed = input(DependencyCheckStatus::Failed, None, manifest("1"));
+    failed.error = Some("resolver crashed".into());
+    save(&store, failed).await;
+    assert_eq!(reusable(&store, &manifest("1"), js_ts()).await, None);
+}
+
 #[tokio::test]
 async fn inconsistent_view_projection_writes_are_rejected() {
     let store = seeded_store().await;
@@ -385,21 +452,20 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     let mut repository = repository();
+    let commit =
+        crate::db::test_support::fixtures::canonical_commit(OWNER_ID, 0, "/public.ts", public());
+    let change = &commit.changes[0];
     repository
-        .graph
-        .commits
-        .push(crate::db::test_support::fixtures::canonical_commit(
-            OWNER_ID,
-            0,
-            "/public.ts",
-            public(),
-        ));
+        .live_files
+        .insert(change.path.clone(), change.new_content.clone().unwrap());
+    repository.graph.commits.push(commit);
     store
         .repositories()
         .replace_repository_for_tests(repository)
         .await
         .unwrap();
     let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    assert_eq!(claim.files.len(), 1);
     store
         .jobs()
         .complete_dependency_analysis_claim(&claim, output(), None, NOW + 1)
@@ -432,6 +498,37 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
         ),
     )
     .await;
+    assert_eq!(
+        projected(&store, None, None).await.unwrap(),
+        Some(ProjectedViewGraphState {
+            view_id: public(),
+            status: DependencyCheckStatus::Pending,
+            error: None,
+            graph_key: None,
+        })
+    );
+
+    let current_manifest = view_manifest_hash(
+        &public(),
+        &view_manifest_entries(
+            &super::repository().repo_config,
+            &public(),
+            claim.files.iter().map(|file| ViewManifestFile {
+                path: &file.path,
+                git_oid: &file.blob.git_oid,
+                git_file_mode: &file.blob.git_file_mode,
+            }),
+        ),
+    );
+    save(
+        &store,
+        input(
+            DependencyCheckStatus::Ready,
+            Some(public_graph()),
+            current_manifest,
+        ),
+    )
+    .await;
     let anonymous = projected(&store, None, None).await.unwrap().unwrap();
     assert_eq!(anonymous.status, DependencyCheckStatus::Ready);
     let key = anonymous.graph_key.unwrap();
@@ -444,6 +541,25 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
             .unwrap(),
         Some(public_graph())
     );
+    for (path, readable) in [("/public.ts", true), ("/missing.ts", false)] {
+        let path = ScopePath::parse(path).unwrap();
+        assert_eq!(
+            store
+                .repositories()
+                .projected_view_dependency_graph_state(
+                    "dependency-owner",
+                    "repo",
+                    None,
+                    None,
+                    Some(&path)
+                )
+                .await
+                .unwrap()
+                .is_some(),
+            readable,
+            "{path:?}"
+        );
+    }
 
     let owner_full = projected(&store, Some(OWNER_ID), Some(&private))
         .await

@@ -244,6 +244,47 @@ pub fn resolve_view_projection_status(
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExposedViewProjection {
+    pub status: DependencyCheckStatus,
+    pub error: Option<String>,
+    pub exposes_retained_graph: bool,
+}
+
+pub fn resolve_exposed_view_projection(
+    job: Option<ViewProjectionJob<'_>>,
+    retained: Option<RetainedViewGraph<'_>>,
+    current_view_manifest_hash: &str,
+) -> ExposedViewProjection {
+    let retained = retained.filter(|graph| graph.view_manifest_hash == current_view_manifest_hash);
+    let job = job.map(|job| ViewProjectionJob {
+        revision_is_current: job.view_manifest_hash == current_view_manifest_hash,
+        ..job
+    });
+    let resolved = resolve_view_projection_status(job, retained);
+    ExposedViewProjection {
+        status: resolved.status,
+        error: resolved.error,
+        exposes_retained_graph: retained.is_some(),
+    }
+}
+
+pub fn resolve_loaded_view_projection_status(
+    status: DependencyCheckStatus,
+    graph_loaded: bool,
+) -> DependencyCheckStatus {
+    if !graph_loaded
+        && matches!(
+            status,
+            DependencyCheckStatus::Ready | DependencyCheckStatus::Updating
+        )
+    {
+        DependencyCheckStatus::Pending
+    } else {
+        status
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct DivergentResolution {
     pub view_id: ViewId,
@@ -311,7 +352,10 @@ pub fn compare_matching_view_projection(
     view_id: &ViewId,
 ) -> Result<Option<Vec<DivergentResolution>>, DependencyAnalysisError> {
     match (full_graph, view_graph) {
-        (Some(full), Some(view)) if full.commit_oid == view.commit_oid => {
+        (Some(full), Some(view))
+            if full.commit_oid == view.commit_oid
+                && full.extractor_versions == view.extractor_versions =>
+        {
             compare_view_projection(full, view, config, view_id).map(Some)
         }
         _ => Ok(None),

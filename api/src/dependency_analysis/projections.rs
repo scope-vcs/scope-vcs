@@ -6,7 +6,8 @@ use crate::state::AppState;
 use scope_domain::{
     dependency_analysis::{
         DEPENDENCY_ANALYZER_VERSION, DependencyAnalysisError, DependencyCheckStatus,
-        is_analyzer_input, view_manifest_hash,
+        ViewManifestEntry, ViewManifestFile, is_analyzer_input, view_manifest_entries,
+        view_manifest_hash,
     },
     dependency_graph::DependencyGraph,
     repo_config::RepoConfig,
@@ -14,7 +15,10 @@ use scope_domain::{
 };
 use scope_git_process::ProcessCancellation;
 use scope_postgres::{
-    db::{DependencyAnalysisClaim, DependencySnapshotFile, ViewProjectionWriteInput},
+    db::{
+        DependencyAnalysisClaim, DependencySnapshotFile, ViewProjectionIdentity,
+        ViewProjectionWriteInput,
+    },
     error::{PostgresError, PostgresErrorKind},
 };
 use serde::Serialize;
@@ -34,6 +38,20 @@ struct ViewAnalysis {
     graph: DependencyGraph,
     analyzed_files: BTreeSet<String>,
     unsupported: bool,
+}
+
+impl ViewAnalysis {
+    fn new(graph: DependencyGraph) -> Self {
+        let analyzed_files = graph
+            .analyzed_files()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        Self {
+            unsupported: analyzed_files.is_empty() && graph.gaps.is_empty(),
+            analyzed_files,
+            graph,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -91,9 +109,29 @@ pub(crate) async fn run_view_projections(
             anyhow::bail!("dependency view projection was canceled");
         }
         let visible = visible_files(config, &view.id, &claim.files);
-        let entries = manifest_entries(&visible);
+        let entries = view_manifest_entries(
+            config,
+            &view.id,
+            visible.iter().map(|file| ViewManifestFile {
+                path: &file.path,
+                git_oid: &file.blob.git_oid,
+                git_file_mode: &file.blob.git_file_mode,
+            }),
+        );
         let manifest_hash = view_manifest_hash(&view.id, &entries);
         if settled.get(&view.id) == Some(&manifest_hash) {
+            continue;
+        }
+        if let Some(analysis) = reusable_analysis(state, claim, &view.id, &manifest_hash).await? {
+            save_view(
+                state,
+                claim,
+                &view.id,
+                manifest_hash,
+                ViewOutcome::Analyzed(Arc::new(analysis)),
+                now_unix,
+            )
+            .await?;
             continue;
         }
         let signature = content_signature(&entries);
@@ -125,10 +163,9 @@ fn visible_files(
     view: &ViewId,
     files: &[DependencySnapshotFile],
 ) -> Vec<DependencySnapshotFile> {
-    let views = config.views();
     files
         .iter()
-        .filter(|file| views.shows(view, &file.path, &config.label_for_path(&file.path)))
+        .filter(|file| config.view_shows_path(view, &file.path))
         .cloned()
         .collect()
 }
@@ -137,25 +174,35 @@ fn relative_path(file: &DependencySnapshotFile) -> &str {
     file.path.as_str().trim_start_matches('/')
 }
 
-fn manifest_entries(files: &[DependencySnapshotFile]) -> Vec<(&str, &str)> {
-    let mut entries = files
-        .iter()
-        .map(|file| (relative_path(file), file.blob.git_oid.as_str()))
-        .collect::<Vec<_>>();
-    entries.sort_unstable();
-    entries.dedup();
-    entries
-}
-
-fn content_signature(entries: &[(&str, &str)]) -> String {
+fn content_signature(entries: &[ViewManifestEntry<'_>]) -> String {
     let mut digest = Sha256::new();
-    for (path, oid) in entries {
-        for value in [path, oid] {
+    for entry in entries {
+        for value in [entry.path, entry.git_oid, entry.git_file_mode] {
             digest.update((value.len() as u64).to_le_bytes());
             digest.update(value.as_bytes());
         }
     }
     hex::encode(digest.finalize())
+}
+
+async fn reusable_analysis(
+    state: &AppState,
+    claim: &DependencyAnalysisClaim,
+    view_id: &ViewId,
+    view_manifest_hash: &str,
+) -> anyhow::Result<Option<ViewAnalysis>> {
+    let graph = state
+        .metadata
+        .jobs()
+        .reusable_view_projection(ViewProjectionIdentity {
+            repo_id: claim.incarnation.repository_id(),
+            incarnation_id: claim.incarnation.incarnation_id(),
+            view_id,
+            view_manifest_hash,
+            extractor_versions_key: &extractor_versions_key(),
+        })
+        .await?;
+    Ok(graph.map(|graph| ViewAnalysis::new(graph.at_commit(&claim.git_head.head_oid))))
 }
 
 async fn analyze_view(
@@ -192,15 +239,7 @@ async fn analyzed_graph(
     })
     .await??
     .graph;
-    let analyzed_files = graph
-        .analyzed_files()
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
-    Ok(ViewAnalysis {
-        unsupported: analyzed_files.is_empty() && graph.gaps.is_empty(),
-        analyzed_files,
-        graph,
-    })
+    Ok(ViewAnalysis::new(graph))
 }
 
 fn is_terminal(error: &anyhow::Error) -> bool {

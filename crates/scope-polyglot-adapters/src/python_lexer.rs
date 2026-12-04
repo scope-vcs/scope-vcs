@@ -46,10 +46,50 @@ impl<'a> Token<'a> {
 
 const STRING_PREFIXES: &[&str] = &["b", "br", "f", "fr", "r", "rb", "rf", "rt", "t", "tr", "u"];
 
+const MAX_FORMATTED_NESTING: usize = 64;
+
+pub(crate) const FORMATTED_NESTING_EXCEEDED: &str =
+    "Python f-string nesting exceeds 64 levels; the rest of the file was not analyzed";
+
 pub(crate) fn tokenize(source: &str) -> Vec<Token<'_>> {
+    tokenize_checked(source).unwrap_or_else(|tokens| tokens)
+}
+
+pub(crate) fn tokenize_checked(source: &str) -> Result<Vec<Token<'_>>, Vec<Token<'_>>> {
     let mut tokens = Vec::new();
-    tokenize_into(without_bom(source), Layout::Lines, &mut tokens);
-    tokens
+    let mut nesting = Nesting::default();
+    tokenize_into(
+        without_bom(source),
+        Layout::Lines,
+        &mut tokens,
+        &mut nesting,
+    );
+    if nesting.exceeded {
+        Err(tokens)
+    } else {
+        Ok(tokens)
+    }
+}
+
+#[derive(Default)]
+struct Nesting {
+    depth: usize,
+    exceeded: bool,
+}
+
+impl Nesting {
+    fn enter(&mut self) -> bool {
+        if self.exceeded || self.depth >= MAX_FORMATTED_NESTING {
+            self.exceeded = true;
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
+    fn leave(&mut self) {
+        self.depth -= 1;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -58,7 +98,12 @@ enum Layout {
     Inline,
 }
 
-fn tokenize_into<'a>(source: &'a str, layout: Layout, tokens: &mut Vec<Token<'a>>) {
+fn tokenize_into<'a>(
+    source: &'a str,
+    layout: Layout,
+    tokens: &mut Vec<Token<'a>>,
+    nesting: &mut Nesting,
+) {
     let bytes = source.as_bytes();
     let mut depth = 0_usize;
     let mut index = 0;
@@ -118,7 +163,7 @@ fn tokenize_into<'a>(source: &'a str, layout: Layout, tokens: &mut Vec<Token<'a>
                 let quoted = matches!(bytes.get(index), Some(b'"' | b'\''));
                 if quoted && STRING_PREFIXES.contains(&word.to_ascii_lowercase().as_str()) {
                     index = if word.contains(['f', 'F', 't', 'T']) {
-                        formatted_string(source, index, is_raw(word), tokens)
+                        formatted_string(source, index, is_raw(word), tokens, nesting)
                     } else {
                         let (end, body) = read_string(source, index);
                         tokens.push(Token::Str(Literal {
@@ -233,14 +278,19 @@ fn formatted_string<'a>(
     start: usize,
     raw: bool,
     tokens: &mut Vec<Token<'a>>,
+    nesting: &mut Nesting,
 ) -> usize {
     let mut fields = Vec::new();
-    let end = scan_formatted(source, start, raw, &mut fields);
+    let end = scan_formatted(source, start, raw, &mut fields, nesting);
     tokens.push(Token::Other);
+    if nesting.exceeded || !nesting.enter() {
+        return source.len();
+    }
     for (from, to) in fields {
-        tokenize_into(&source[from..to], Layout::Inline, tokens);
+        tokenize_into(&source[from..to], Layout::Inline, tokens, nesting);
         tokens.push(Token::Other);
     }
+    nesting.leave();
     end
 }
 
@@ -263,6 +313,7 @@ fn scan_formatted(
     start: usize,
     raw: bool,
     fields: &mut Vec<(usize, usize)>,
+    nesting: &mut Nesting,
 ) -> usize {
     let bytes = source.as_bytes();
     let quote = bytes[start];
@@ -272,7 +323,7 @@ fn scan_formatted(
         match byte {
             b'\\' => index += formatted_escape_length(bytes, index, raw),
             b'{' | b'}' if bytes.get(index + 1) == Some(&byte) => index += 2,
-            b'{' => index = replacement_field(source, index + 1, fields),
+            b'{' => index = replacement_field(source, index + 1, fields, nesting),
             _ if triple && bytes[index..].starts_with(&[quote, quote, quote]) => return index + 3,
             _ if !triple && byte == quote => return index + 1,
             b'\n' if !triple => return index,
@@ -295,7 +346,26 @@ fn formatted_escape_length(bytes: &[u8], index: usize, raw: bool) -> usize {
     }
 }
 
-fn replacement_field(source: &str, start: usize, fields: &mut Vec<(usize, usize)>) -> usize {
+fn replacement_field(
+    source: &str,
+    start: usize,
+    fields: &mut Vec<(usize, usize)>,
+    nesting: &mut Nesting,
+) -> usize {
+    if !nesting.enter() {
+        return source.len();
+    }
+    let end = replacement_field_body(source, start, fields, nesting);
+    nesting.leave();
+    end
+}
+
+fn replacement_field_body(
+    source: &str,
+    start: usize,
+    fields: &mut Vec<(usize, usize)>,
+    nesting: &mut Nesting,
+) -> usize {
     let bytes = source.as_bytes();
     let mut depth = 0_usize;
     let mut index = start;
@@ -307,7 +377,7 @@ fn replacement_field(source: &str, start: usize, fields: &mut Vec<(usize, usize)
                 let formatted =
                     STRING_PREFIXES.contains(&prefix.as_str()) && prefix.contains(['f', 't']);
                 index = if formatted {
-                    scan_formatted(source, index, is_raw(&prefix), &mut Vec::new())
+                    scan_formatted(source, index, is_raw(&prefix), &mut Vec::new(), nesting)
                 } else {
                     read_string(source, index).0
                 };
@@ -326,11 +396,11 @@ fn replacement_field(source: &str, start: usize, fields: &mut Vec<(usize, usize)
             }
             b'!' if depth == 0 && bytes.get(index + 1) != Some(&b'=') => {
                 fields.push((start, expression_end(bytes, start, index)));
-                return format_spec(source, index + 1, fields);
+                return format_spec(source, index + 1, fields, nesting);
             }
             b':' if depth == 0 => {
                 fields.push((start, expression_end(bytes, start, index)));
-                return format_spec(source, index + 1, fields);
+                return format_spec(source, index + 1, fields, nesting);
             }
             _ => {}
         }
@@ -343,12 +413,17 @@ fn replacement_field(source: &str, start: usize, fields: &mut Vec<(usize, usize)
     bytes.len()
 }
 
-fn format_spec(source: &str, start: usize, fields: &mut Vec<(usize, usize)>) -> usize {
+fn format_spec(
+    source: &str,
+    start: usize,
+    fields: &mut Vec<(usize, usize)>,
+    nesting: &mut Nesting,
+) -> usize {
     let bytes = source.as_bytes();
     let mut index = start;
     while let Some(&byte) = bytes.get(index) {
         match byte {
-            b'{' => index = replacement_field(source, index + 1, fields),
+            b'{' => index = replacement_field(source, index + 1, fields, nesting),
             b'}' => return index + 1,
             b'"' | b'\'' | b'\n' => return index,
             _ => index += 1,

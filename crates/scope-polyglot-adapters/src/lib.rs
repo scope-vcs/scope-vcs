@@ -46,6 +46,8 @@ mod go_version_replacement_tests;
 #[cfg(test)]
 mod go_workspace_tests;
 #[cfg(test)]
+mod python_bounds_tests;
+#[cfg(test)]
 mod python_builtin_tests;
 #[cfg(test)]
 mod python_deferred_loader_tests;

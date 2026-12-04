@@ -26,7 +26,7 @@ use tempfile::TempDir;
 
 const MAX_FILES: usize = 20_000;
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
-const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_FILE_BYTES: usize = scope_domain::dependency_analysis::MAX_ANALYZER_FILE_BYTES as usize;
 const MAX_GIT_MAIN_PACKS: usize = 128;
 const MAX_GIT_PACK_BYTES: u64 = 256 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -86,25 +86,12 @@ pub(super) fn scratch_root(state: &AppState) -> PathBuf {
     state.data_dir.join("dependency-checks")
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum GitRestoreBudget {
-    RepositoryPacks,
-    VisibleFiles,
-}
-
 pub(super) async fn materialize(
     state: &AppState,
     claim: &DependencyAnalysisClaim,
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
-    materialize_files(
-        state,
-        claim,
-        &claim.files,
-        GitRestoreBudget::RepositoryPacks,
-        cancellation,
-    )
-    .await
+    materialize_files(state, claim, &claim.files, cancellation).await
 }
 
 pub(super) async fn materialize_view(
@@ -113,21 +100,13 @@ pub(super) async fn materialize_view(
     visible: &[DependencySnapshotFile],
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
-    materialize_files(
-        state,
-        claim,
-        visible,
-        GitRestoreBudget::VisibleFiles,
-        cancellation,
-    )
-    .await
+    materialize_files(state, claim, visible, cancellation).await
 }
 
 async fn materialize_files(
     state: &AppState,
     claim: &DependencyAnalysisClaim,
     files: &[DependencySnapshotFile],
-    budget: GitRestoreBudget,
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
     check_cancellation(&cancellation)?;
@@ -135,7 +114,7 @@ async fn materialize_files(
     validate_files(&files)?;
     let snapshot = Snapshot::create(&scratch_root(state))?;
     let bare = snapshot.directory.path().join("git");
-    if validate_git_restore(&files, &claim.main_packs, budget)? {
+    if validate_git_restore(&files, &claim.main_packs)? {
         let deadline = Instant::now() + GIT_TIMEOUT;
         let init_bare = bare.clone();
         let init_cancellation = cancellation.clone();
@@ -227,14 +206,13 @@ fn check_cancellation(cancellation: &ProcessCancellation) -> anyhow::Result<()> 
 fn validate_git_restore(
     files: &[DependencySnapshotFile],
     packs: &[GitPoolPack],
-    budget: GitRestoreBudget,
 ) -> anyhow::Result<bool> {
     let required = files.iter().any(|file| {
         is_snapshot_materialized_input(file.path.as_str(), file.blob.size_bytes)
             && matches!(&file.blob.content_ref, ContentRef::GitBlob { .. })
     });
-    if !required || budget == GitRestoreBudget::VisibleFiles {
-        return Ok(required);
+    if !required {
+        return Ok(false);
     }
     if packs.len() > MAX_GIT_MAIN_PACKS {
         anyhow::bail!("dependency snapshot exceeds {MAX_GIT_MAIN_PACKS} Git main packs");

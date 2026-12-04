@@ -569,9 +569,9 @@ async fn completion_stores_a_graph_that_maintainers_can_load_by_key() {
             repo_id: REPO_ID.into(),
             incarnation_id: "repoi_dependency_test".into(),
             view_id: repository().repo_config.views().full().as_str().into(),
-            view_manifest_hash: scope_domain::dependency_analysis::view_manifest_hash(
+            view_manifest_hash: scope_domain::dependency_analysis::full_view_manifest_hash(
                 repository().repo_config.views().full(),
-                &[("head", &"a".repeat(40))],
+                &"a".repeat(40),
             ),
             extractor_versions_key:
                 scope_domain::dependency_analysis::ExtractorVersions::js_ts_default()

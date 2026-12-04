@@ -89,6 +89,9 @@ routes! {
         REPO_DEPENDENCY_PROJECTIONS = "/v1/repos/{owner}/{repo}/dependencies/projections"
             => "repoDependencyProjections",
             repo_dependency_projections(owner: &str, repo: &str);
+        REPO_VIEW_DEPENDENCY_FILE = "/v1/repos/{owner}/{repo}/views/{view}/dependencies/file"
+            => "repoViewDependencyFile",
+            repo_view_dependency_file(owner: &str, repo: &str, view: &str);
         REPO_PUSH_INTENTS = "/v1/repos/{owner}/{repo}/push-intents"
             => "repoPushIntents",
             repo_push_intents(owner: &str, repo: &str);

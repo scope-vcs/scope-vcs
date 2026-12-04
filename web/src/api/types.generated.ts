@@ -50,6 +50,8 @@ export type RepositoryFileDependencyDetailResponse = { path: string, coverage: R
 
 export type RepositoryFileDependencyMapResponse = { status: RepositoryDependencyCheckStatus, commit_oid: string | null, file: RepositoryFileDependencyDetailResponse | null, error: string | null, };
 
+export type RepositoryViewFileDependencyMapResponse = { view: ViewId, status: RepositoryDependencyCheckStatus, file: RepositoryFileDependencyDetailResponse | null, error: string | null, };
+
 export type RepositoryViewClosureColumnResponse = { id: ViewId, name: string, anyone: boolean, };
 
 export type RepositoryViewClosureCellResponse = { source_label: ViewId, target_label: ViewId, edge_count: number, crossing: boolean, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity | null, sample_edges: Array<RepositoryDependencyFindingResponse>, };
@@ -662,6 +664,7 @@ export const ApiRouteTemplates = {
   repoDependencyReachability: "/v1/repos/{owner}/{repo}/dependencies/reachability",
   repoDependencyWhatIf: "/v1/repos/{owner}/{repo}/dependencies/what-if",
   repoDependencyProjections: "/v1/repos/{owner}/{repo}/dependencies/projections",
+  repoViewDependencyFile: "/v1/repos/{owner}/{repo}/views/{view}/dependencies/file",
   repoPushIntents: "/v1/repos/{owner}/{repo}/push-intents",
   repoRequests: "/v1/repos/{owner}/{repo}/requests",
   repoRequestQueue: "/v1/repos/{owner}/{repo}/requests/queue",

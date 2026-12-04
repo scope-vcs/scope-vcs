@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+const MAX_GAP_REASON_CHARS: usize = 1_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AdapterNodeKind {
     File,
@@ -146,9 +148,14 @@ impl AdapterResult {
     }
 
     pub(crate) fn gap(&mut self, path: &str, reason: impl Into<String>) {
+        let mut reason = reason.into();
+        if let Some((end, _)) = reason.char_indices().nth(MAX_GAP_REASON_CHARS) {
+            reason.truncate(end);
+            reason.push_str("...");
+        }
         self.gaps.insert(AdapterGap {
             path: path.to_owned(),
-            reason: reason.into(),
+            reason,
         });
     }
 

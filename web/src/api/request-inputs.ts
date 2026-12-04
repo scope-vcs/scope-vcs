@@ -90,6 +90,11 @@ export function parseRepoDependencyFileInput(input: unknown) {
   }
 }
 
+export function parseRepoViewDependencyFileInput(input: unknown) {
+  const data = object(input)
+  return { ...parseRepoDependencyFileInput(data), view: parseViewId(data.view) }
+}
+
 export function parseRepoDependencyReachabilityInput(input: unknown) {
   const data = object(input)
   return { ...parseRepoParams(data), profile: parseReachabilityProfile(data.profile) }

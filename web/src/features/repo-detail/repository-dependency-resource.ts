@@ -24,16 +24,20 @@ export function createRepositoryDependencyResource<
   T extends DependencyStatusResponse = RepositoryDependencyCheckResponse,
 >({
   maxEntries = 16,
+  retainsAcrossChanges = true,
   schedulePoll = browserPollScheduler,
   shouldPoll = (value: T) => isUnfinishedDependencyStatus(value.status),
 }: {
   maxEntries?: number
+  retainsAcrossChanges?: boolean
   schedulePoll?: PollScheduler
   shouldPoll?: (value: T) => boolean
 } = {}) {
   const polls = new Map<string, () => void>()
   const cache = createRepoResource<T>({
     invalidatedBy: ['content', 'dependencies'],
+    forgetsOnChange: !retainsAcrossChanges,
+    dropsValueOn: () => !retainsAcrossChanges,
     onInvalidate: stopPoll,
     maxEntries,
     maxWeight: 16 * 1024 * 1024,

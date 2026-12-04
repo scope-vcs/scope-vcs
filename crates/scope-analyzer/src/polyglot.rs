@@ -10,6 +10,8 @@ use scope_polyglot_adapters::{
 };
 use std::collections::BTreeSet;
 
+const MAX_POLYGLOT_SOURCE_BYTES: usize = 64 * 1024 * 1024;
+
 #[derive(Clone, Copy)]
 enum Adapter {
     Python,
@@ -77,28 +79,63 @@ pub(crate) fn analyze(snapshot: &Snapshot, languages: &[Language], graph: &mut G
         .paths()
         .map(ToOwned::to_owned)
         .collect::<BTreeSet<_>>();
-    let files = tracked_paths
-        .iter()
-        .filter(|path| adapters.iter().any(|adapter| adapter.accepts(path)))
-        .filter_map(|path| match snapshot.read(path) {
-            Ok(content) => Some(AdapterInputFile {
-                path: path.clone(),
-                content: Some(content),
-            }),
-            Err(_) if is_go_size_limited_input(path) => Some(AdapterInputFile {
-                path: path.clone(),
-                content: None,
-            }),
-            Err(reason) => {
-                graph.gap(path.as_str(), reason);
-                None
-            }
-        })
-        .collect::<Vec<_>>();
+    let files = input_files(
+        snapshot,
+        &adapters,
+        &tracked_paths,
+        graph,
+        MAX_POLYGLOT_SOURCE_BYTES,
+    );
     for adapter in adapters {
         let result = adapter.run(&files, &tracked_paths, graph.remaining_edges());
         record(graph, adapter, result);
     }
+}
+
+fn input_files(
+    snapshot: &Snapshot,
+    adapters: &[Adapter],
+    tracked_paths: &BTreeSet<String>,
+    graph: &mut GraphBuilder,
+    source_budget: usize,
+) -> Vec<AdapterInputFile> {
+    let mut retained = 0_usize;
+    let mut exhausted = false;
+    let mut files = Vec::new();
+    for path in tracked_paths
+        .iter()
+        .filter(|path| adapters.iter().any(|adapter| adapter.accepts(path)))
+    {
+        if exhausted {
+            break;
+        }
+        match snapshot.read(path) {
+            Ok(content) if retained.saturating_add(content.len()) > source_budget => {
+                exhausted = true;
+            }
+            Ok(content) => {
+                retained += content.len();
+                files.push(AdapterInputFile {
+                    path: path.clone(),
+                    content: Some(content),
+                });
+            }
+            Err(_) if is_go_size_limited_input(path) => files.push(AdapterInputFile {
+                path: path.clone(),
+                content: None,
+            }),
+            Err(reason) => graph.gap(path.as_str(), reason),
+        }
+    }
+    if exhausted {
+        graph.gap(
+            "",
+            format!(
+                "Python, Go, and path-reference analysis stopped reading sources after {source_budget} bytes; later files were not analyzed."
+            ),
+        );
+    }
+    files
 }
 
 fn record(graph: &mut GraphBuilder, adapter: Adapter, result: AdapterResult) {

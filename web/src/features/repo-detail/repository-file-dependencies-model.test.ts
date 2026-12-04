@@ -5,12 +5,14 @@ import type {
   RepositoryDependencyReachabilityResponse,
   RepositoryFileDependencyMapResponse,
   RepositoryFileReachabilityEntryResponse,
+  RepositoryViewFileDependencyMapResponse,
 } from '../../api/types.generated'
 import {
   conciseWitness,
   fileDependencyCounts,
   fileDependencyPresentation,
   fileReachabilityPresentation,
+  viewFileDependencyPresentation,
 } from './repository-file-dependencies-model'
 
 type Detail = NonNullable<RepositoryFileDependencyMapResponse['file']>
@@ -116,6 +118,74 @@ test('a stale map stays visible while it refreshes or after a refresh fails', ()
   assert.equal(mapOf(present({ status: 'Updating' })).meta, 'Updating…')
   assert.equal(mapOf(present({}, { refreshError: 'Network down' })).meta, 'Update failed; showing an earlier map')
   assert.deepEqual(mapOf(present({ file: { ...detail, coverage: 'Unsupported' } })).coverage, { analyzed: false, label: 'Not analyzed' })
+})
+
+function presentInView(
+  response: Partial<RepositoryViewFileDependencyMapResponse>,
+  { refreshError = null, refreshing = false }: { refreshError?: string | null; refreshing?: boolean } = {},
+) {
+  const full: RepositoryViewFileDependencyMapResponse = {
+    error: null,
+    file: detail,
+    status: 'Ready',
+    view: 'partners',
+    ...response,
+  }
+  return viewFileDependencyPresentation({
+    refreshError,
+    refreshing,
+    result: { kind: 'map', response: full, status: full.status },
+  })
+}
+
+function viewMapOf(presentation: ReturnType<typeof presentInView>) {
+  assert.equal(presentation.kind, 'map')
+  return presentation.map
+}
+
+test('a view map lists visible imports and a bounded blast radius', () => {
+  const map = viewMapOf(presentInView({}))
+  assert.deepEqual(map.imports.map(({ key }) => key), ['src/db.ts', 'src/types.ts', 'react', 'https://cdn.example.com/x.js'])
+  assert.deepEqual(map.importedBy.map(({ key }) => key), ['src/routes.ts', 'src/server.ts'])
+  assert.deepEqual(
+    map.blastRadius.groups.map(({ depth, files }) => [depth, files.map(({ key }) => key)]),
+    [[1, ['src/routes.ts', 'src/server.ts']], [2, ['src/app.ts']]],
+  )
+  assert.equal(map.blastRadius.note, 'Showing 3 of 5 affected files within 3 hops.')
+})
+
+test('an isolated file in a view never claims it is unused', () => {
+  const map = viewMapOf(presentInView({
+    file: {
+      ...detail,
+      blast_radius: { entries: [], max_depth: 3, total_visited: 0, truncated: false },
+      direct_dependencies: [],
+      direct_dependents: [],
+    },
+  }))
+  assert.equal(map.emptyImportedBy, 'No known dependents in this view.')
+  assert.equal(map.emptyImports, 'No imports in this view.')
+  assert.equal(map.blastRadius.note, 'No affected files in this view.')
+  assert.doesNotMatch(JSON.stringify(map), /unused|dead|reachab|no known references|no files/i)
+})
+
+test('a file absent from the view map reads as unmapped and pending views wait quietly', () => {
+  assert.deepEqual(
+    viewFileDependencyPresentation({ refreshError: null, refreshing: false, result: { kind: 'absent', status: 'Ready' } }),
+    { kind: 'status', label: 'This file is not in the dependency map.', tone: 'muted' },
+  )
+  assert.deepEqual(
+    viewFileDependencyPresentation({ refreshError: null, refreshing: false, result: null }),
+    { kind: 'loading' },
+  )
+  assert.deepEqual(presentInView({ file: null, status: 'Pending' }), { kind: 'status', label: 'Mapping dependencies on main…', tone: 'muted' })
+  assert.deepEqual(presentInView({ file: null, status: 'Unsupported' }), { kind: 'status', label: 'This view has no files to map.', tone: 'muted' })
+})
+
+test('the full repository map keeps its repository-wide empty wording', () => {
+  const map = mapOf(present({ file: { ...detail, direct_dependencies: [], direct_dependents: [] } }))
+  assert.equal(map.emptyImportedBy, 'No files import this file.')
+  assert.equal(map.emptyImports, 'Imports nothing.')
 })
 
 function reachabilityEntry(entry: Partial<RepositoryFileReachabilityEntryResponse>): RepositoryFileReachabilityEntryResponse {

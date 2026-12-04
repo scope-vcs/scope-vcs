@@ -4,7 +4,10 @@ import { Button } from '@/components/ui/button'
 import { displayRouteFilePath } from '@/lib/route-file'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
-import { loadRepositoryDependencyFile } from '@/routes/-repo-dependency-actions'
+import {
+  loadRepositoryDependencyFile,
+  loadRepositoryViewDependencyFile,
+} from '@/routes/-repo-dependency-actions'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { Network } from 'lucide-react'
 import { useCallback, useId, useState } from 'react'
@@ -12,10 +15,13 @@ import { useRepoViews } from './repo-layout-context'
 import {
   repositoryDependencyFileIdentity,
   repositoryDependencyFileResource,
+  repositoryViewDependencyFileIdentity,
+  repositoryViewDependencyFileResource,
 } from './repository-dependency-map-resources'
 import {
   fileDependencyCounts,
   fileDependencyPresentation,
+  viewFileDependencyPresentation,
   type FileDependencyMap,
   type FileDependencyNeighbor,
   type FileDependencyPresentation,
@@ -35,7 +41,7 @@ export type RepositoryFileDependencies = {
   panelId: string
   path: string
   presentation: FileDependencyPresentation
-  reachability: RepositoryFileReachability
+  reachability: RepositoryFileReachability | null
   retry: () => void
   toggle: () => void
 }
@@ -57,45 +63,73 @@ export function useRepositoryFileDependencies({
   const views = useRepoViews()
   const { view } = useViewingAs()
   const path = selectedPath === null ? null : displayRouteFilePath(selectedPath)
-  const maintainerOnMain = views.full !== null && view === views.full
-    && views.mayRead(repo.access.view, views.full)
-    && version.kind === 'main' && repo.lifecycle_state === 'Ready'
-  const identity = isLoaded && maintainerOnMain && path
-    ? repositoryDependencyFileIdentity(repo, userId ?? null, path)
-    : null
+  const viewerId = userId ?? null
+  const onMain = isLoaded && path !== null && version.kind === 'main' && repo.lifecycle_state === 'Ready'
+  const fullView = views.full !== null && view === views.full && views.mayRead(repo.access.view, views.full)
+  const fullIdentity = onMain && fullView ? repositoryDependencyFileIdentity(repo, viewerId, path) : null
+  const viewIdentity = onMain && !fullView ? repositoryViewDependencyFileIdentity(repo, viewerId, view, path) : null
   const { owner, repo: repoName } = params
-  const load = useCallback((signal: AbortSignal) => {
+  const loadFull = useCallback((signal: AbortSignal) => {
     if (!path) throw new Error('No file selected.')
     return loadRepositoryDependencyFile({ data: { owner, path, repo: repoName }, signal })
   }, [owner, path, repoName])
-  const resource = useCachedResource({
+  const loadView = useCallback((signal: AbortSignal) => {
+    if (!path) throw new Error('No file selected.')
+    return loadRepositoryViewDependencyFile({ data: { owner, path, repo: repoName, view }, signal })
+  }, [owner, path, repoName, view])
+  const full = useCachedResource({
+    enabled: open,
     fallbackError: 'Dependencies unavailable.',
-    identity,
-    load,
+    identity: fullIdentity,
+    load: loadFull,
     resource: repositoryDependencyFileResource,
     version: String(repo.content_version),
   })
+  const scoped = useCachedResource({
+    enabled: open,
+    fallbackError: 'Dependencies unavailable.',
+    identity: viewIdentity,
+    load: loadView,
+    resource: repositoryViewDependencyFileResource,
+    version: String(repo.content_version),
+  })
   const reachability = useRepositoryFileReachability({
-    enabled: open && identity !== null,
+    enabled: open && fullIdentity !== null,
     params,
     path,
     repo,
-    viewerId: userId ?? null,
+    viewerId,
   })
   const toggle = useCallback(() => setOpen((current) => !current), [])
 
-  if (!identity || !path) return null
+  if (!path) return null
+  if (fullIdentity) {
+    return {
+      open,
+      panelId,
+      path,
+      presentation: fileDependencyPresentation({
+        refreshError: full.error,
+        refreshing: full.refreshing,
+        response: full.value,
+      }),
+      reachability,
+      retry: full.retry,
+      toggle,
+    }
+  }
+  if (!viewIdentity) return null
   return {
     open,
     panelId,
     path,
-    presentation: fileDependencyPresentation({
-      refreshError: resource.error,
-      refreshing: resource.refreshing,
-      response: resource.value,
+    presentation: viewFileDependencyPresentation({
+      refreshError: scoped.error,
+      refreshing: scoped.refreshing,
+      result: scoped.value,
     }),
-    reachability,
-    retry: resource.retry,
+    reachability: null,
+    retry: scoped.retry,
     toggle,
   }
 }
@@ -168,25 +202,25 @@ function DependencyMap({
 }: {
   map: FileDependencyMap
   onSelectFilePath: (path: string) => void
-  reachability: RepositoryFileReachability
+  reachability: RepositoryFileReachability | null
 }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant={map.coverage.analyzed ? 'neutral' : 'warning'}>{map.coverage.label}</Badge>
         {map.meta && <span className="text-muted-foreground">{map.meta}</span>}
-        <FileReachabilityHeader reachability={reachability} />
+        {reachability && <FileReachabilityHeader reachability={reachability} />}
       </div>
-      <FileReachabilityDetail onSelectFilePath={onSelectFilePath} reachability={reachability} />
+      {reachability && <FileReachabilityDetail onSelectFilePath={onSelectFilePath} reachability={reachability} />}
       <div className="mt-3 grid gap-x-8 gap-y-5 md:grid-cols-3">
         <NeighborList
-          empty="Imports nothing."
+          empty={map.emptyImports}
           neighbors={map.imports}
           onSelectFilePath={onSelectFilePath}
           title="Imports"
         />
         <NeighborList
-          empty="No files import this file."
+          empty={map.emptyImportedBy}
           neighbors={map.importedBy}
           onSelectFilePath={onSelectFilePath}
           title="Imported by"

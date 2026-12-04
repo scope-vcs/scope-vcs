@@ -11,9 +11,11 @@ use scope_domain::{
     repo_config::RepoConfig,
 };
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 const MAX_ROOT_SOURCE_BYTES: u64 = 1024 * 1024;
+const MAX_EXPORT_PATTERNS: usize = 256;
+const MAX_EXPORT_PATTERN_MATCHES: usize = 4_096;
 const PACKAGE_MANIFEST: &str = "package.json";
 const PACKAGE_ENTRY_FIELDS: &[&str] = &["main", "module", "browser"];
 const SCRIPT_EXTENSIONS: &[&str] = &["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
@@ -56,7 +58,7 @@ pub(crate) fn inventory_roots(inventory: &Inventory, config: Option<&RepoConfig>
     let mut gaps = Vec::new();
     for path in &paths {
         let discovered = if is_package_manifest(path) {
-            package_roots(inventory, path)
+            package_roots(inventory, path, &mut gaps)
         } else if is_workflow_root_file(path) {
             workflow_roots(inventory, path)
         } else {
@@ -99,6 +101,7 @@ fn read_text(inventory: &Inventory, path: &str) -> Result<String, String> {
 fn package_roots(
     inventory: &Inventory,
     manifest_path: &str,
+    gaps: &mut Vec<DependencyGap>,
 ) -> Result<Vec<DependencyRoot>, String> {
     let manifest = serde_json::from_str::<Value>(&read_text(inventory, manifest_path)?)
         .map_err(|error| format!("package manifest is not valid JSON: {error}"))?;
@@ -137,17 +140,36 @@ fn package_roots(
         }
         Some(Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_)) | None => {}
     }
-    let mut exports = Vec::new();
+    let mut exports = BTreeSet::new();
     if let Some(value) = manifest.get("exports") {
         collect_strings(value, &mut exports);
     }
+    let mut wildcard_specifiers = Vec::new();
     for specifier in exports {
-        add(
-            specifier,
-            DependencyRootKind::PackageEntry,
-            "exports".into(),
-        );
+        match specifier.matches('*').count() {
+            0 => add(
+                specifier,
+                DependencyRootKind::PackageEntry,
+                "exports".into(),
+            ),
+            1 => wildcard_specifiers.push(specifier),
+            _ => gaps.push(DependencyGap {
+                path: manifest_path.to_string(),
+                reason: format!(
+                    "package export pattern {specifier:?} has more than one wildcard and was not expanded"
+                ),
+            }),
+        }
     }
+    let pattern_roots = expand_export_patterns(
+        inventory,
+        directory,
+        manifest_path,
+        &wildcard_specifiers,
+        MAX_EXPORT_PATTERNS,
+        MAX_EXPORT_PATTERN_MATCHES,
+        gaps,
+    );
     if let Some(Value::Object(scripts)) = manifest.get("scripts") {
         for (name, command) in scripts {
             for token in command.as_str().map(script_tokens).unwrap_or_default() {
@@ -155,6 +177,7 @@ fn package_roots(
             }
         }
     }
+    roots.extend(pattern_roots);
     Ok(roots)
 }
 
@@ -190,9 +213,11 @@ fn workflow_roots(
     Ok(roots)
 }
 
-fn collect_strings<'a>(value: &'a Value, strings: &mut Vec<&'a str>) {
+fn collect_strings<'a>(value: &'a Value, strings: &mut BTreeSet<&'a str>) {
     match value {
-        Value::String(string) => strings.push(string),
+        Value::String(string) => {
+            strings.insert(string);
+        }
         Value::Array(values) => values
             .iter()
             .for_each(|value| collect_strings(value, strings)),
@@ -235,6 +260,72 @@ fn resolve(inventory: &Inventory, directory: &str, specifier: &str) -> Option<St
                 .map(|extension| format!("{joined}/index.{extension}")),
         );
     candidates.find(|candidate| inventory.all_files.contains(candidate))
+}
+
+fn expand_export_patterns(
+    inventory: &Inventory,
+    directory: &str,
+    manifest_path: &str,
+    specifiers: &[&str],
+    max_patterns: usize,
+    max_matches: usize,
+    gaps: &mut Vec<DependencyGap>,
+) -> Vec<DependencyRoot> {
+    let mut normalized = BTreeSet::new();
+    for specifier in specifiers {
+        if specifier.starts_with('/')
+            || specifier.contains(['\\', '$'])
+            || specifier.contains("://")
+        {
+            continue;
+        }
+        if let Some(pattern) = normalize(&format!("{directory}{specifier}")) {
+            normalized.insert(pattern);
+        }
+    }
+    if normalized.len() > max_patterns {
+        gaps.push(DependencyGap {
+            path: manifest_path.to_string(),
+            reason: format!(
+                "package export wildcard pattern limit exceeded ({max_patterns}); remaining patterns were not expanded"
+            ),
+        });
+    }
+    let mut matched = BTreeSet::new();
+    let mut truncated = false;
+    for pattern in normalized.into_iter().take(max_patterns) {
+        let Some((prefix, suffix)) = pattern.split_once('*') else {
+            continue;
+        };
+        for path in inventory.all_files.iter() {
+            if path.len() > prefix.len() + suffix.len()
+                && path.starts_with(prefix)
+                && path.ends_with(suffix)
+            {
+                if matched.len() >= max_matches && !matched.contains(path) {
+                    truncated = true;
+                    break;
+                }
+                matched.insert(path.clone());
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    if truncated {
+        gaps.push(DependencyGap {
+            path: manifest_path.to_string(),
+            reason: format!(
+                "package export wildcard expansion exceeded {max_matches} matched files"
+            ),
+        });
+    }
+    let source = format!("{manifest_path}#exports");
+    matched
+        .into_iter()
+        .map(|path| DependencyRoot::new(path, DependencyRootKind::PackageEntry, source.clone()))
+        .collect()
 }
 
 fn normalize(path: &str) -> Option<String> {

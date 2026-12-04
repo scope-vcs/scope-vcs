@@ -311,7 +311,7 @@ fn aggregated_crossings_match_every_expanded_file_pair() {
                     for member in edges.iter().filter(|member| {
                         member.source_key == edge.target_key
                             && member.source_kind == Package
-                            && member.kind == PackageMember
+                            && matches!(member.kind, PackageMember | PackageRoot)
                             && member.target_key != edge.source_key
                     }) {
                         pairs.insert((edge.source_key.clone(), member.target_key.clone()));
@@ -431,4 +431,75 @@ fn package_crossings_are_not_resolved_when_the_head_member_loses_coverage() {
         [("main.go", DIRECT)]
     );
     assert_eq!(diff.new_crossing_count, 0);
+}
+
+#[test]
+fn a_confirmed_crate_reference_to_a_hidden_library_root_is_a_crossing() {
+    use DependencyEdgeKind::{CrateReference, PackageRoot};
+    use DependencyEdgePrecision::Confirmed;
+    use DependencyNodeKind::{File, Package};
+    const CRATE: &str = "rust:secret";
+    const LIBRARY: &str = "partners/secret/src/lib.rs";
+    let config = config();
+    let graph = |commit: &str, linked: bool| {
+        let mut edges = vec![link(
+            (Package, CRATE),
+            (File, LIBRARY),
+            PackageRoot,
+            Confirmed,
+        )];
+        if linked {
+            edges.push(link(
+                (File, "src/main.rs"),
+                (Package, CRATE),
+                CrateReference,
+                Confirmed,
+            ));
+        }
+        DependencyGraph::from_parts(
+            commit,
+            ExtractorVersions::polyglot_default(),
+            vec![
+                node(File, "src/main.rs"),
+                node(File, LIBRARY),
+                node(Package, CRATE),
+            ],
+            edges,
+            Vec::new(),
+        )
+    };
+    let (base, head) = (graph("base", false), graph("head", true));
+    let pair = |findings: &[DependencyFinding]| {
+        findings
+            .iter()
+            .map(|finding| (finding.source_path.clone(), finding.target_path.clone()))
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![("src/main.rs".to_string(), LIBRARY.to_string())];
+
+    let crossings = head.crossings(&config, 10).unwrap();
+    assert_eq!(pair(&crossings.findings), expected);
+    assert_eq!(crossings.crossing_count, 1);
+    let matrix = head.view_closure_matrix(&config, 10).unwrap();
+    assert_eq!(matrix.total_crossings, 1);
+    let diff = diff_dependency_graphs(&base, &head, &config, &[], &[]).unwrap();
+    assert_eq!(pair(&diff.new_crossings), expected);
+    let what_if = head
+        .simulate_visibility_what_if(
+            &config,
+            &[VisibilityMove {
+                path: LIBRARY.into(),
+                target_view: ViewId::parse("public").unwrap(),
+            }],
+            10,
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            what_if.before_crossing_count,
+            what_if.after_crossing_count,
+            what_if.resolved_crossing_count,
+        ),
+        (1, 0, 1)
+    );
 }

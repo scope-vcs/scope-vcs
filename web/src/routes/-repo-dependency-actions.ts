@@ -6,14 +6,18 @@ import {
   loadRepoDependencyReachabilityForRequest,
   loadRepoRequestDependenciesForRequest,
   loadRepoDependencyWhatIfForRequest,
+  loadRepoViewDependencyFileForRequest,
 } from '@/api/repo-detail'
+import { isNotFoundError } from '@/api/http'
 import { parseRepoParams } from '@/api/repo-params'
 import {
   parseRepoDependencyFileInput,
   parseRepoDependencyReachabilityInput,
   parseRepoDependencyWhatIfInput,
   parseRepoRequestDependencyDiffInput,
+  parseRepoViewDependencyFileInput,
 } from '@/api/request-inputs'
+import type { ViewFileDependencyResult } from '@/features/repo-detail/repository-file-dependencies-model'
 import { createServerFn } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 
@@ -44,3 +48,15 @@ export const loadRepositoryDependencyWhatIf = createServerFn({ method: 'POST' })
 export const loadRepositoryRequestDependencies = createServerFn({ method: 'GET' })
   .validator(parseRepoRequestDependencyDiffInput)
   .handler(({ data }) => loadRepoRequestDependenciesForRequest(data, getRequest().signal))
+
+export const loadRepositoryViewDependencyFile = createServerFn({ method: 'GET' })
+  .validator(parseRepoViewDependencyFileInput)
+  .handler(async ({ data }): Promise<ViewFileDependencyResult> => {
+    try {
+      const response = await loadRepoViewDependencyFileForRequest(data, getRequest().signal)
+      return { kind: 'map', response, status: response.status }
+    } catch (error) {
+      if (isNotFoundError(error)) return { kind: 'absent', status: 'Ready' }
+      throw error
+    }
+  })

@@ -106,9 +106,7 @@ fn snapshot_validation_rejects_unsupported_modes_and_each_resource_limit() {
 
 #[test]
 fn git_restore_is_bounded_only_when_an_analyzer_input_needs_a_git_blob() {
-    let restore = |files: &[DependencySnapshotFile], packs: &[GitPoolPack]| {
-        validate_git_restore(files, packs, GitRestoreBudget::RepositoryPacks)
-    };
+    let restore = validate_git_restore;
     let exact_count = vec![main_pack(1); MAX_GIT_MAIN_PACKS];
     assert!(restore(&[git_snapshot_file("src/main.ts")], &exact_count).unwrap());
     let over_count = vec![main_pack(1); MAX_GIT_MAIN_PACKS + 1];
@@ -142,19 +140,15 @@ fn git_restore_is_bounded_only_when_an_analyzer_input_needs_a_git_blob() {
 }
 
 #[test]
-fn a_view_projection_restores_git_regardless_of_hidden_pack_volume() {
-    let restore = |files: &[DependencySnapshotFile], packs: &[GitPoolPack]| {
-        validate_git_restore(files, packs, GitRestoreBudget::VisibleFiles)
-    };
+fn a_small_view_projection_cannot_restore_more_packs_than_the_repository_budget() {
     let hidden_volume = vec![main_pack(MAX_GIT_PACK_BYTES); MAX_GIT_MAIN_PACKS + 1];
     let visible = [git_snapshot_file("src/main.ts")];
     assert!(validate_files(&visible).is_ok());
-    assert!(restore(&visible, &hidden_volume).unwrap());
+    assert!(validate_git_restore(&visible, &hidden_volume).is_err());
+    assert!(validate_git_restore(&visible, &[main_pack(MAX_GIT_PACK_BYTES + 1)]).is_err());
     assert!(
-        validate_git_restore(&visible, &hidden_volume, GitRestoreBudget::RepositoryPacks).is_err()
+        !validate_git_restore(&[git_snapshot_file("assets/logo.png")], &hidden_volume).unwrap()
     );
-    assert!(!restore(&[git_snapshot_file("assets/logo.png")], &hidden_volume).unwrap());
-    assert!(!restore(&[snapshot_file("src/main.ts", 1, "100644")], &hidden_volume).unwrap());
 }
 
 #[tokio::test]

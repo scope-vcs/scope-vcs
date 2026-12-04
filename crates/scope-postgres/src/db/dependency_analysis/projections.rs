@@ -14,13 +14,17 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{
-    dependency_analysis::DependencyCheckStatus,
+    dependency_analysis::{
+        DependencyCheckStatus, ViewManifestFile, view_manifest_entries, view_manifest_hash,
+    },
     dependency_graph::{
-        DependencyGraph, ResolvedViewProjectionStatus, RetainedViewGraph,
+        DependencyGraph, ExposedViewProjection, ResolvedViewProjectionStatus, RetainedViewGraph,
         ValidatedViewProjectionWrite, ViewProjectionGraphIdentity, ViewProjectionJob,
         ViewProjectionJobState, ViewProjectionOutcome, ViewProjectionTarget,
-        resolve_view_projection_status, view_projection_target,
+        resolve_exposed_view_projection, resolve_view_projection_status, view_projection_target,
     },
+    policy::ScopePath,
+    repo_config::RepoConfig,
     repository::repo_id,
     views::ViewId,
 };
@@ -97,28 +101,94 @@ fn view_graph_key(
     })
 }
 
+fn view_job<'a>(job: &'a ViewJobRow, current: &CurrentRepository) -> ViewProjectionJob<'a> {
+    ViewProjectionJob {
+        state: job.state,
+        revision_is_current: current.is_current(
+            &job.incarnation_id,
+            job.repo_version,
+            &job.head_oid,
+        ),
+        view_manifest_hash: &job.view_manifest_hash,
+        head_oid: &job.head_oid,
+        last_error: job.last_error.as_deref(),
+    }
+}
+
+fn retained_graph(key: &DependencyGraphCacheKey) -> RetainedViewGraph<'_> {
+    RetainedViewGraph {
+        view_manifest_hash: &key.view_manifest_hash,
+        head_oid: &key.head_oid,
+    }
+}
+
 fn view_status(
     job: Option<&ViewJobRow>,
     graph_key: Option<&DependencyGraphCacheKey>,
     current: &CurrentRepository,
 ) -> ResolvedViewProjectionStatus {
     resolve_view_projection_status(
-        job.map(|job| ViewProjectionJob {
-            state: job.state,
-            revision_is_current: current.is_current(
-                &job.incarnation_id,
-                job.repo_version,
-                &job.head_oid,
-            ),
-            view_manifest_hash: &job.view_manifest_hash,
-            head_oid: &job.head_oid,
-            last_error: job.last_error.as_deref(),
-        }),
-        graph_key.map(|key| RetainedViewGraph {
-            view_manifest_hash: &key.view_manifest_hash,
-            head_oid: &key.head_oid,
-        }),
+        job.map(|job| view_job(job, current)),
+        graph_key.map(retained_graph),
     )
+}
+
+struct LiveManifestFile {
+    path: ScopePath,
+    git_oid: String,
+    git_file_mode: String,
+}
+
+async fn current_view_manifest_hash<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    config: &RepoConfig,
+    view_id: &ViewId,
+) -> Result<String, PostgresError> {
+    let files = conn
+        .query_all_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT path, content->>'git_oid' AS git_oid,
+                    content->>'git_file_mode' AS git_file_mode
+             FROM scope_live_files WHERE repo_id = $1",
+            [repo_id.into()],
+        ))
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(LiveManifestFile {
+                path: ScopePath::parse(database_value::<String>(row, "path")?)
+                    .map_err(PostgresError::internal)?,
+                git_oid: database_value(row, "git_oid")?,
+                git_file_mode: database_value(row, "git_file_mode")?,
+            })
+        })
+        .collect::<Result<Vec<_>, PostgresError>>()?;
+    let entries = view_manifest_entries(
+        config,
+        view_id,
+        files.iter().map(|file| ViewManifestFile {
+            path: &file.path,
+            git_oid: &file.git_oid,
+            git_file_mode: &file.git_file_mode,
+        }),
+    );
+    Ok(view_manifest_hash(view_id, &entries))
+}
+
+async fn live_file_exists<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    path: &ScopePath,
+) -> Result<bool, PostgresError> {
+    Ok(conn
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT 1 FROM scope_live_files WHERE repo_id = $1 AND path = $2",
+            [repo_id.into(), path.as_str().into()],
+        ))
+        .await?
+        .is_some())
 }
 
 const VIEW_JOB_COLUMNS: &str = "view_id, incarnation_id, repo_version, head_oid, \
@@ -466,6 +536,7 @@ impl RepositoryStore {
         name: &str,
         viewer_user_id: Option<&str>,
         requested_view: Option<&ViewId>,
+        requested_path: Option<&ScopePath>,
     ) -> Result<Option<ProjectedViewGraphState>, PostgresError> {
         let repo_id = repo_id(owner, name);
         let Some((tx, context)) = self
@@ -485,6 +556,14 @@ impl RepositoryStore {
             tx.commit().await?;
             return Ok(None);
         };
+        let config = current.repo_config()?;
+        if let Some(path) = requested_path
+            && !(config.view_shows_path(&view_id, path)
+                && live_file_exists(&tx, &repo_id, path).await?)
+        {
+            tx.commit().await?;
+            return Ok(None);
+        }
         let state = if context.views.is_full(&view_id) {
             let full = full_view_graph_state(&tx, &repo_id, current).await?;
             ProjectedViewGraphState {
@@ -525,12 +604,22 @@ impl RepositoryStore {
                 .as_ref()
                 .map(|row| view_graph_key(row, &repo_id, &current))
                 .transpose()?;
-            let resolved = view_status(job.as_ref(), graph_key.as_ref(), &current);
+            let manifest_hash =
+                current_view_manifest_hash(&tx, &repo_id, &config, &view_id).await?;
+            let ExposedViewProjection {
+                status,
+                error,
+                exposes_retained_graph,
+            } = resolve_exposed_view_projection(
+                job.as_ref().map(|job| view_job(job, &current)),
+                graph_key.as_ref().map(retained_graph),
+                &manifest_hash,
+            );
             ProjectedViewGraphState {
                 view_id,
-                status: resolved.status,
-                error: resolved.error,
-                graph_key,
+                status,
+                error,
+                graph_key: graph_key.filter(|_| exposes_retained_graph),
             }
         };
         tx.commit().await?;
