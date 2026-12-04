@@ -7,7 +7,7 @@ const execFileAsync = promisify(execFile)
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const VALID_SCOPES = new Set(['changed', 'all'])
 const WORKFLOW = 'release.yml'
-const RELEASE_JOB_NAMES = new Set(['CLI release', 'Deploy production'])
+const RELEASE_JOB_NAMES = new Set(['CLI release / Publish CLI release', 'Deploy production'])
 
 function extractDispatchedRunId(output) {
   if (typeof output !== 'string') return null

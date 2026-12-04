@@ -76,7 +76,7 @@ test('dispatches release.yml on main, verifies headSha against main tip, and wat
           conclusion: 'success',
           jobs: [
             { name: 'Plan selected components', conclusion: 'success' },
-            { name: 'CLI release', conclusion: 'success' },
+            { name: 'CLI release / Publish CLI release', conclusion: 'success' },
             { name: 'Deploy production', conclusion: 'success' },
           ],
         })
@@ -89,7 +89,7 @@ test('dispatches release.yml on main, verifies headSha against main tip, and wat
   assert.equal(result.scope, 'all')
   assert.equal(result.headSha, 'deadbeef')
   assert.equal(result.conclusion, 'success')
-  assert.deepEqual(result.deployedJobs, ['CLI release', 'Deploy production'])
+  assert.deepEqual(result.deployedJobs, ['CLI release / Publish CLI release', 'Deploy production'])
   assert.equal(result.noChanges, false)
   assert.deepEqual(
     calls.find((args) => args[0] === 'workflow'),
@@ -167,7 +167,7 @@ test('follows the exact run ID returned by workflow dispatch even when a newer r
           conclusion: 'success',
           jobs: [
             { name: 'Plan selected components', conclusion: 'success' },
-            { name: 'CLI release', conclusion: 'skipped' },
+            { name: 'CLI release / Publish CLI release', conclusion: 'skipped' },
             { name: 'Deploy production', conclusion: 'skipped' },
           ],
         })
