@@ -5,7 +5,7 @@ use crate::{
     },
     error::PostgresError,
 };
-use scope_domain::requests::github_branch_deletion_recheck_at;
+use scope_domain::requests::github_recheck_at;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 
 impl RequestStore {
@@ -34,7 +34,7 @@ impl RequestStore {
             claimed.try_get("", "created_at_unix")?,
             "GitHub push queue time",
         )?;
-        let recheck_at_unix = github_branch_deletion_recheck_at(queued_at_unix, now_unix);
+        let recheck_at_unix = github_recheck_at(queued_at_unix, now_unix);
         tx.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "UPDATE scope_github_pushes

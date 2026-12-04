@@ -1,4 +1,4 @@
-use super::{GitHubBranch, GitHubCheckTarget, GitHubPushDestination};
+use super::{GitHubBranch, GitHubCheckTarget, GitHubPushDestination, github_recheck_at};
 use crate::{
     github::connection::{GitHubConnection, GitHubReviewBotSettings},
     requests::{Request, RequestState},
@@ -351,6 +351,20 @@ impl GitHubPullRequest {
         request.state() == RequestState::Merged
             && carries_merged_head
             && retains_request_branch_for_carrier(request, connection, Some(self))
+    }
+
+    pub fn github_merge_recheck_at(
+        &self,
+        request: &Request,
+        connection: Option<&GitHubConnection>,
+        now_unix: u64,
+    ) -> Option<u64> {
+        self.awaits_github_merge(request, connection).then(|| {
+            github_recheck_at(
+                request.lifecycle.merged_at_unix.unwrap_or(now_unix),
+                now_unix,
+            )
+        })
     }
 
     pub fn merge_of(&self, request: &Request) -> Option<&GitHubPullRequestMerge> {

@@ -148,6 +148,10 @@ impl GitHubImportQueue {
             GitHubJobOutcome::RateLimited {
                 error,
                 reset_at_unix,
+            }
+            | GitHubJobOutcome::AwaitingGitHub {
+                error,
+                recheck_at_unix: reset_at_unix,
             } => (
                 "queued",
                 Some(github_import_error(error)),

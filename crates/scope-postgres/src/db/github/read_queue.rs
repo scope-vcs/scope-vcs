@@ -22,6 +22,10 @@ pub enum GitHubJobOutcome<T = ()> {
         error: String,
         reset_at_unix: u64,
     },
+    AwaitingGitHub {
+        error: String,
+        recheck_at_unix: u64,
+    },
 }
 
 pub(in crate::db) fn prefixed_columns(columns: &str, prefix: &str) -> String {

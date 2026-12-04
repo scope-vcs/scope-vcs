@@ -248,7 +248,7 @@ async fn a_pushed_head_queues_one_carrier_and_the_newest_intent_wins_over_a_runn
 }
 
 #[tokio::test]
-async fn a_failed_attempt_waits_for_its_retry_and_a_final_failure_keeps_the_error() {
+async fn retries_and_github_waits_run_at_their_time_and_a_final_failure_keeps_the_error() {
     let store = postgres_store();
     connect(&store, true).await;
     submitted_full_view_request(&store, "req_1").await;
@@ -272,23 +272,45 @@ async fn a_failed_attempt_waits_for_its_retry_and_a_final_failure_keeps_the_erro
     assert!(claim(&store, "claim_2", 39).await.is_empty());
     let retried = claim(&store, "claim_3", 40).await.remove(0);
     assert_eq!(retried.last_error.as_deref(), Some("GitHub was down"));
+    assert_eq!(retried.attempts, 2);
 
     requests
         .finish_github_pull_request(
             &retried,
             "claim_3",
-            GitHubJobOutcome::Failed {
-                error: "The Scope GitHub App cannot open pull requests here.".into(),
-                retry_at_unix: None,
+            GitHubJobOutcome::AwaitingGitHub {
+                error: "GitHub has not merged it yet".into(),
+                recheck_at_unix: 70,
             },
             None,
             41,
         )
         .await
         .unwrap();
+    assert!(claim(&store, "claim_4", 69).await.is_empty());
+    let rechecked = claim(&store, "claim_5", 70).await.remove(0);
+    assert_eq!(
+        rechecked.last_error.as_deref(),
+        Some("GitHub has not merged it yet")
+    );
+    assert_eq!(rechecked.attempts, 1);
+
+    requests
+        .finish_github_pull_request(
+            &rechecked,
+            "claim_5",
+            GitHubJobOutcome::Failed {
+                error: "The Scope GitHub App cannot open pull requests here.".into(),
+                retry_at_unix: None,
+            },
+            None,
+            71,
+        )
+        .await
+        .unwrap();
     let failed = carrier(&store, "req_1").await.unwrap();
     assert_eq!(failed.job_state, GitHubPullRequestJobState::Failed);
-    assert!(claim(&store, "claim_4", 10_000).await.is_empty());
+    assert!(claim(&store, "claim_6", 10_000).await.is_empty());
 }
 
 #[tokio::test]

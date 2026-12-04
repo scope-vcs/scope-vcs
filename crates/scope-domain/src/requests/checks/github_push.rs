@@ -174,9 +174,9 @@ pub fn github_retry_at(attempts: u32, now_unix: u64) -> Option<u64> {
         .map(|delay| now_unix.saturating_add(*delay))
 }
 
-pub fn github_branch_deletion_recheck_at(queued_at_unix: u64, now_unix: u64) -> u64 {
+pub fn github_recheck_at(waiting_since_unix: u64, now_unix: u64) -> u64 {
     let (shortest, longest) = (RETRY_DELAYS_SECS[0], RETRY_DELAYS_SECS[3]);
-    let waited = now_unix.saturating_sub(queued_at_unix);
+    let waited = now_unix.saturating_sub(waiting_since_unix);
     now_unix.saturating_add(waited.clamp(shortest, longest))
 }
 

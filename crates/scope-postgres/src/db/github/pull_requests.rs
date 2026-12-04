@@ -124,6 +124,7 @@ impl RequestStore {
         now_unix: u64,
     ) -> Result<GitHubPullRequestFinish, PostgresError> {
         let now = u64_to_i64(now_unix, "GitHub pull request time")?;
+        let awaiting_github = matches!(outcome, GitHubJobOutcome::AwaitingGitHub { .. });
         let (job_state, retry_at, error) = match outcome {
             GitHubJobOutcome::Succeeded(()) => ("done", None, None),
             GitHubJobOutcome::Failed {
@@ -133,6 +134,10 @@ impl RequestStore {
             | GitHubJobOutcome::RateLimited {
                 error,
                 reset_at_unix: retry_at,
+            }
+            | GitHubJobOutcome::AwaitingGitHub {
+                error,
+                recheck_at_unix: retry_at,
             } => (
                 "queued",
                 Some(u64_to_i64(retry_at, "GitHub pull request retry time")?),
@@ -195,6 +200,7 @@ impl RequestStore {
             None => (None, GitHubMergeLandingStep::AwaitMain),
         };
         values.push(landing_step.requeues_job(retry_at.is_some()).into());
+        values.push(awaiting_github.into());
         let child_carriers =
             lock_carrier_and_child_carriers(&tx, &progress.repo_id, &progress.request_id).await?;
         let had_ended_on_github = github_pull_request(&tx, &progress.request_id)
@@ -209,7 +215,7 @@ impl RequestStore {
                         merged_head_oid = $18,
                         job_state = CASE WHEN intent_sequence <> $9 OR $19 THEN 'queued'
                             ELSE $10 END,
-                        attempts = CASE WHEN intent_sequence <> $9 OR $19 THEN 0
+                        attempts = CASE WHEN intent_sequence <> $9 OR $19 OR $20 THEN 0
                             ELSE attempts END,
                         next_attempt_at_unix = CASE WHEN intent_sequence <> $9 OR $19 THEN $13
                             ELSE coalesce($11, next_attempt_at_unix) END,

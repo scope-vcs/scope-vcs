@@ -354,15 +354,26 @@ async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merg
     assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
     assert_eq!(fake.pulls.pull(1)["state"], "open");
 
+    for day in 1..=5 {
+        assert_eq!(
+            run_due_github_pull_requests(state, unix_now() + day * LATER)
+                .await
+                .unwrap(),
+            1,
+            "{day}"
+        );
+    }
+    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+
     fake.pulls
         .merge_as(1, "octocat", &request.head(), &main_oid);
     assert_eq!(
-        run_due_github_pull_requests(state, unix_now() + LATER)
+        run_due_github_pull_requests(state, unix_now() + 6 * LATER)
             .await
             .unwrap(),
         1
     );
-    push_pass(state, unix_now() + LATER).await;
+    push_pass(state, unix_now() + 6 * LATER).await;
     assert_eq!(fake.branch_head(&request.branch()), None);
 }
 

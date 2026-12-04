@@ -73,7 +73,7 @@ async fn run_claimed(
     claim_token: &str,
     now_unix: u64,
 ) {
-    let advanced = advance(state, &mut carrier, claim_token).await;
+    let advanced = advance(state, &mut carrier, claim_token, now_unix).await;
     let (result, merge_checked_against_main) = match check_merge_against_main(state, &carrier).await
     {
         Ok(check) => (advanced, check),
@@ -115,7 +115,9 @@ async fn run_claimed(
                 "could not land a request whose pull request merged on GitHub"
             );
             let outcome = match outcome {
-                GitHubJobOutcome::Failed { .. } | GitHubJobOutcome::RateLimited { .. } => outcome,
+                GitHubJobOutcome::Failed { .. }
+                | GitHubJobOutcome::RateLimited { .. }
+                | GitHubJobOutcome::AwaitingGitHub { .. } => outcome,
                 GitHubJobOutcome::Succeeded(()) => GitHubJobOutcome::Failed {
                     error: error.into_public_message(),
                     retry_at_unix,
@@ -221,6 +223,7 @@ async fn advance(
     state: &AppState,
     carrier: &mut GitHubPullRequest,
     claim_token: &str,
+    now_unix: u64,
 ) -> Result<(), JobFailure> {
     let claim = Claim {
         state,
@@ -247,9 +250,13 @@ async fn advance(
         .requests()
         .request_by_id(&carrier.request_id)
         .await?
-        && carrier.awaits_github_merge(&request, connection.as_ref())
+        && let Some(recheck_at_unix) =
+            carrier.github_merge_recheck_at(&request, connection.as_ref(), now_unix)
     {
-        return Err(JobFailure::Retry(GITHUB_MERGE_PENDING_MESSAGE.to_string()));
+        return Err(JobFailure::AwaitingGitHub {
+            error: GITHUB_MERGE_PENDING_MESSAGE.to_string(),
+            recheck_at_unix,
+        });
     }
     let text = match &carrier.intent {
         GitHubPullRequestIntent::Open { .. } if review_bots.open_pull_requests => {

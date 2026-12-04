@@ -526,12 +526,12 @@ fn failed_pushes_back_off_and_give_up_unless_github_is_rate_limiting() {
 }
 
 #[test]
-fn a_deletion_waiting_for_pull_requests_rechecks_after_as_long_as_it_has_waited() {
+fn a_github_wait_rechecks_after_as_long_as_it_has_waited() {
     let queued_at = 100;
     for (waited, recheck_in) in [(0, 30), (30, 30), (90, 90), (1_800, 1_800), (90_000, 1_800)] {
         let now = queued_at + waited;
         assert_eq!(
-            github_branch_deletion_recheck_at(queued_at, now),
+            github_recheck_at(queued_at, now),
             now + recheck_in,
             "{waited}"
         );
