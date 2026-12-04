@@ -306,8 +306,9 @@ fn walk(
             }
 
             check_file_limit(files.len() + 1)?;
-            let size_bytes = if is_snapshot_materialized_input(&path) {
-                entry.metadata().map_err(inventory_error)?.len()
+            let size = entry.metadata().map_err(inventory_error)?.len();
+            let size_bytes = if is_snapshot_materialized_input(&path, size) {
+                size
             } else {
                 0
             };

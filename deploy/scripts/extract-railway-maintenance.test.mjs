@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -94,6 +94,7 @@ function prepareApi(f, extra = {}) {
   const context = join(f.root, 'api-context');
   mkdirSync(join(context, 'bin'), { recursive: true });
   writeFileSync(join(context, 'bin/scope-vcs'), 'api binary', { mode: 0o755 });
+  writeFileSync(join(context, 'bin/scope-analyzer'), 'analyzer binary', { mode: 0o755 });
   writeFileSync(join(context, 'bin/scope-maintenance'), readFileSync(f.imageBinary));
   return spawnSync('bash', [preparer, 'api', context, f.manifest], {
     cwd: repository, encoding: 'utf8', env: { ...f.env, GITHUB_REPOSITORY: 'example/release', SCOPE_MAINTENANCE_BINARY: f.imageBinary, ...credentials, ...extra },
@@ -189,6 +190,7 @@ test('API preparation embeds and binds the original maintenance binary before pu
   const context = join(f.root, 'api-context');
   mkdirSync(join(context, 'bin'), { recursive: true });
   writeFileSync(join(context, 'bin/scope-vcs'), 'api binary', { mode: 0o755 });
+  writeFileSync(join(context, 'bin/scope-analyzer'), 'analyzer binary', { mode: 0o755 });
   writeFileSync(join(context, 'bin/scope-maintenance'), readFileSync(f.imageBinary));
   const original = join(f.root, 'build-artifact-maintenance');
   writeFileSync(original, readFileSync(f.imageBinary));
@@ -211,12 +213,31 @@ test('API preparation rejects a different embedded maintenance binary before pub
   const context = join(f.root, 'api-context');
   mkdirSync(join(context, 'bin'), { recursive: true });
   writeFileSync(join(context, 'bin/scope-vcs'), 'api binary', { mode: 0o755 });
+  writeFileSync(join(context, 'bin/scope-analyzer'), 'analyzer binary', { mode: 0o755 });
   writeFileSync(join(context, 'bin/scope-maintenance'), 'wrong binary');
   const result = spawnSync('bash', [preparer, 'api', context, f.manifest], {
     cwd: repository, encoding: 'utf8', env: { ...f.env, GITHUB_REPOSITORY: 'example/release', SCOPE_MAINTENANCE_BINARY: f.imageBinary, SCOPE_RAILWAY_REGISTRY_USERNAME: 'pull-user', SCOPE_RAILWAY_REGISTRY_PASSWORD: 'durable-read-token' },
   });
   assert.notEqual(result.status, 0);
   assert.equal(commands(f).length, 0);
+});
+
+test('API preparation rejects a context without its executable analyzer companion before publishing', (t) => {
+  for (const companion of ['missing', 'not-executable', 'symlink']) {
+    const f = fixture(t);
+    const context = join(f.root, 'api-context');
+    mkdirSync(join(context, 'bin'), { recursive: true });
+    writeFileSync(join(context, 'bin/scope-vcs'), 'api binary', { mode: 0o755 });
+    writeFileSync(join(context, 'bin/scope-maintenance'), readFileSync(f.imageBinary));
+    if (companion === 'not-executable') writeFileSync(join(context, 'bin/scope-analyzer'), 'analyzer binary', { mode: 0o644 });
+    if (companion === 'symlink') symlinkSync(join(context, 'bin/scope-vcs'), join(context, 'bin/scope-analyzer'));
+    const result = spawnSync('bash', [preparer, 'api', context, f.manifest], {
+      cwd: repository, encoding: 'utf8', env: { ...f.env, GITHUB_REPOSITORY: 'example/release', SCOPE_MAINTENANCE_BINARY: f.imageBinary, ...credentials },
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Release component api is missing its scope-analyzer binary/);
+    assert.equal(commands(f).length, 0);
+  }
 });
 
 

@@ -75,7 +75,7 @@ pub(super) fn materialize(
     }
     let expected: BTreeMap<_, _> = files
         .iter()
-        .filter(|file| is_snapshot_materialized_input(&file.path))
+        .filter(|file| is_snapshot_materialized_input(&file.path, file.size))
         .map(|file| (file.oid.clone(), file.size))
         .collect();
     let blobs = if expected.is_empty() {
@@ -102,7 +102,7 @@ pub(super) fn materialize(
     };
     for file in files {
         cancellation.check()?;
-        let materialized = is_snapshot_materialized_input(&file.path);
+        let materialized = is_snapshot_materialized_input(&file.path, file.size);
         if materialized {
             let path = source.join(&file.path);
             fs::create_dir_all(path.parent().context("Snapshot path has no parent")?)?;
@@ -154,7 +154,7 @@ fn parse_tree(bytes: &[u8]) -> anyhow::Result<Vec<File>> {
             .context("Dependency snapshot contains a non-UTF-8 path")?;
         validate_path(path)?;
         let size: u64 = header[3].parse().context("Invalid Git blob size")?;
-        if is_snapshot_materialized_input(path) {
+        if is_snapshot_materialized_input(path, size) {
             ensure!(
                 size <= MAX_FILE_BYTES as u64,
                 "Dependency source exceeds {MAX_FILE_BYTES} bytes"

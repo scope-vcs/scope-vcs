@@ -11,7 +11,10 @@ const script = fileURLToPath(new URL('./check-backend-binary-sizes.mjs', import.
 const binary = (name, maxBytes, extra = {}) => ({ kind: 'binary', binary: name, maxBytes, ...extra });
 const manifest = {
   services: {
-    api: { deployment: { backend: true, artifact: binary('scope-api', 100, { maintenance: { binary: 'scope-maintenance', maxBytes: 50 } }) } },
+    api: { deployment: { backend: true, artifact: binary('scope-api', 100, {
+      maintenance: { binary: 'scope-maintenance', maxBytes: 50 },
+      companions: [{ binary: 'scope-analyzer', manifestPath: 'crates/scope-analyzer/Cargo.toml', maxBytes: 40 }],
+    }) } },
     worker: { deployment: { backend: true, artifact: binary('scope-worker', 200) } },
     'media-worker': { deployment: { backend: true, artifact: { kind: 'external-image', binary: 'scope-media-worker' } } },
     'cli-downloads': { deployment: { backend: false, artifact: binary('scope-cli-service') } },
@@ -36,16 +39,18 @@ function check(t, sizes, args = []) {
 }
 
 test('binaries below or exactly at their caps pass and are summarized', t => {
-  const result = check(t, { 'scope-api': 99, 'scope-maintenance': 50, 'scope-worker': 200 });
+  const result = check(t, { 'scope-api': 99, 'scope-maintenance': 50, 'scope-analyzer': 40, 'scope-worker': 200 });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.summary, /\| `scope-maintenance` \| 50 \| 0\.0 \| 50 \| 0 \|/);
+  assert.match(result.summary, /\| `scope-analyzer` \| 40 \| 0\.0 \| 40 \| 0 \|/);
   assert.match(result.summary, /\| `scope-worker` \| 200 \| 0\.0 \| 200 \| 0 \|/);
 });
 
 test('every oversized binary is reported with its bytes, cap and excess', t => {
-  const result = check(t, { 'scope-api': 100, 'scope-maintenance': 51, 'scope-worker': 260 });
+  const result = check(t, { 'scope-api': 100, 'scope-maintenance': 51, 'scope-analyzer': 42, 'scope-worker': 260 });
   assert.equal(result.status, 1);
   assert.deepEqual(result.stderr.trim().split('\n'), [
+    'scope-analyzer is 42 bytes, over the 40 byte cap by 2 bytes',
     'scope-maintenance is 51 bytes, over the 50 byte cap by 1 bytes',
     'scope-worker is 260 bytes, over the 200 byte cap by 60 bytes',
   ]);
@@ -57,17 +62,18 @@ test('built and capped binaries must match', t => {
   assert.equal(result.status, 1);
   assert.deepEqual(result.stderr.trim().split('\n'), [
     'scope-extra has no size cap in the deployment manifest',
+    'scope-analyzer was not built',
     'scope-worker was not built',
   ]);
 });
 
 test('a component check covers only that component binaries', t => {
-  const passed = check(t, { 'scope-api': 100, 'scope-maintenance': 50 }, ['--component', 'api']);
+  const passed = check(t, { 'scope-api': 100, 'scope-maintenance': 50, 'scope-analyzer': 40 }, ['--component', 'api']);
   assert.equal(passed.status, 0, passed.stderr);
   assert.doesNotMatch(passed.summary, /scope-worker/);
   const missing = check(t, { 'scope-api': 100 }, ['--component', 'api']);
   assert.equal(missing.status, 1);
-  assert.deepEqual(missing.stderr.trim().split('\n'), ['scope-maintenance was not built']);
+  assert.deepEqual(missing.stderr.trim().split('\n'), ['scope-maintenance was not built', 'scope-analyzer was not built']);
   const foreign = check(t, { 'scope-worker': 1 }, ['--component', 'api']);
   assert.equal(foreign.status, 1);
   assert.match(foreign.stderr, /scope-worker has no size cap for component api/);
@@ -90,9 +96,11 @@ test('each backend component builds in its own cargo selection so shared crates 
   assert.deepEqual(builds.map(args => args.filter(arg => arg !== '--bin').slice(4)), [
     ['media-service/Cargo.toml', 'scope-media-service'],
     ['api/Cargo.toml', 'api', 'scope-maintenance'],
+    ['crates/scope-analyzer/Cargo.toml', 'scope-analyzer'],
   ]);
   assert.ok(builds.every(args => !args.includes('-p') && !args.includes('--workspace')));
   assert.equal(readFileSync(join(root, 'bin/scope-vcs'), 'utf8'), 'api');
+  assert.equal(readFileSync(join(root, 'bin/scope-analyzer'), 'utf8'), 'scope-analyzer');
   assert.equal(statSync(join(root, 'bin/scope-vcs')).mode & 0o777, 0o755);
   assert.deepEqual(readdirSync(join(root, 'bin')).sort(), backendBinaryCaps().map(({ binary }) => binary).sort());
 });

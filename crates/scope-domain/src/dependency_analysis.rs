@@ -1,5 +1,5 @@
 use crate::{
-    dependency_graph::{DependencyRoot, is_workflow_root_file, sorted_roots},
+    dependency_graph::{DependencyGraph, DependencyRoot, is_workflow_root_file, sorted_roots},
     policy::ScopePath,
     repo_config::RepoConfig,
     repo_control::is_repo_rules_path,
@@ -8,13 +8,17 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     path::Path,
 };
 use thiserror::Error;
 
-pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-7";
+pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-8";
 pub const JS_TS_EXTRACTOR: &str = "js-ts";
+pub const RUST_EXTRACTOR: &str = "rust";
+pub const RUST_EXTRACTOR_VERSION: &str = "syn@2.0.119+cargo-1";
+pub const MAX_RUST_INCLUDE_CANDIDATE_BYTES: u64 = 2 * 1024 * 1024;
+const RUST_INCLUDE_CANDIDATE_EXTENSIONS: &[&str] = &["inc", "in"];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -85,6 +89,92 @@ pub enum DependencyEdgeKind {
     DynamicImport,
     Require,
     SideEffectImport,
+    PackageRoot,
+    Dependency,
+    DevDependency,
+    BuildDependency,
+    Module,
+    Include,
+    CrateReference,
+    ExternCrate,
+    TestModule,
+    TestInclude,
+    TestCrateReference,
+    TestExternCrate,
+}
+
+impl DependencyEdgeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Import => "import",
+            Self::TypeImport => "type-import",
+            Self::ReExport => "re-export",
+            Self::TypeReExport => "type-re-export",
+            Self::DynamicImport => "dynamic-import",
+            Self::Require => "require",
+            Self::SideEffectImport => "side-effect-import",
+            Self::PackageRoot => "package-root",
+            Self::Dependency => "dependency",
+            Self::DevDependency => "dev-dependency",
+            Self::BuildDependency => "build-dependency",
+            Self::Module => "module",
+            Self::Include => "include",
+            Self::CrateReference => "crate-reference",
+            Self::ExternCrate => "extern-crate",
+            Self::TestModule => "test-module",
+            Self::TestInclude => "test-include",
+            Self::TestCrateReference => "test-crate-reference",
+            Self::TestExternCrate => "test-extern-crate",
+        }
+    }
+
+    pub fn in_test_code(self) -> Self {
+        match self {
+            Self::Module => Self::TestModule,
+            Self::Include => Self::TestInclude,
+            Self::CrateReference => Self::TestCrateReference,
+            Self::ExternCrate => Self::TestExternCrate,
+            Self::Import
+            | Self::TypeImport
+            | Self::ReExport
+            | Self::TypeReExport
+            | Self::DynamicImport
+            | Self::Require
+            | Self::SideEffectImport
+            | Self::PackageRoot
+            | Self::Dependency
+            | Self::DevDependency
+            | Self::BuildDependency
+            | Self::TestModule
+            | Self::TestInclude
+            | Self::TestCrateReference
+            | Self::TestExternCrate => self,
+        }
+    }
+
+    pub fn is_test_only(self) -> bool {
+        match self {
+            Self::DevDependency
+            | Self::TestModule
+            | Self::TestInclude
+            | Self::TestCrateReference
+            | Self::TestExternCrate => true,
+            Self::Import
+            | Self::TypeImport
+            | Self::ReExport
+            | Self::TypeReExport
+            | Self::DynamicImport
+            | Self::Require
+            | Self::SideEffectImport
+            | Self::PackageRoot
+            | Self::Dependency
+            | Self::BuildDependency
+            | Self::Module
+            | Self::Include
+            | Self::CrateReference
+            | Self::ExternCrate => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -233,27 +323,41 @@ impl StoredDependencyAnalysis {
 }
 
 pub fn is_analyzer_input(path: &str) -> bool {
+    analyzer_language(path).is_some()
+}
+
+pub fn is_snapshot_materialized_input(path: &str, size_bytes: u64) -> bool {
+    is_analyzer_input(path)
+        || is_workflow_root_file(path)
+        || (is_rust_include_candidate(path) && size_bytes <= MAX_RUST_INCLUDE_CANDIDATE_BYTES)
+}
+
+fn is_rust_include_candidate(path: &str) -> bool {
     Path::new(path)
         .extension()
-        .and_then(|value| value.to_str())
+        .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "json" | "jsonc"
-            )
+            RUST_INCLUDE_CANDIDATE_EXTENSIONS
+                .iter()
+                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
         })
 }
 
-pub fn is_snapshot_materialized_input(path: &str) -> bool {
-    is_analyzer_input(path) || is_workflow_root_file(path)
-}
-
 pub fn analyzer_language(path: &str) -> Option<&'static str> {
-    let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
+    let path = Path::new(path);
+    if path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("Cargo.toml"))
+    {
+        return Some("toml");
+    }
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
         "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
         "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
         "json" | "jsonc" => Some("json"),
+        "rs" => Some("rust"),
         _ => None,
     }
 }
@@ -262,69 +366,7 @@ pub fn evaluate_dependency_analysis(
     analysis: &StoredDependencyAnalysis,
     config: &RepoConfig,
 ) -> Result<DependencyReport, DependencyAnalysisError> {
-    let views = config.views();
-    let anyone = anyone_mask(views);
-    let mut labels = HashMap::<&str, LabeledPath>::new();
-    for path in analysis
-        .edges
-        .iter()
-        .flat_map(|edge| [edge.source_path.as_str(), edge.target_path.as_str()])
-    {
-        if !labels.contains_key(path) {
-            labels.insert(path, LabeledPath::new(config, path)?);
-        }
-    }
-    let mut findings = Vec::new();
-    for edge in &analysis.edges {
-        let (Some(source), Some(target)) = (
-            labels.get(edge.source_path.as_str()),
-            labels.get(edge.target_path.as_str()),
-        ) else {
-            continue;
-        };
-        let exposed = source.readers & !target.readers;
-        if exposed == 0 {
-            continue;
-        }
-        findings.push(DependencyFinding {
-            source_path: edge.source_path.clone(),
-            target_path: edge.target_path.clone(),
-            source_label: source.label.clone(),
-            target_label: target.label.clone(),
-            exposed_views: views.views_in_mask(exposed).into_iter().cloned().collect(),
-            severity: crossing_severity(exposed, anyone),
-        });
-    }
-    findings.sort_by(|left, right| {
-        (left.severity, &left.source_path, &left.target_path).cmp(&(
-            right.severity,
-            &right.source_path,
-            &right.target_path,
-        ))
-    });
-    findings.dedup_by(|left, right| {
-        left.source_path == right.source_path && left.target_path == right.target_path
-    });
-    let affected_source_count = findings
-        .iter()
-        .map(|finding| finding.source_path.as_str())
-        .collect::<BTreeSet<_>>()
-        .len();
-    let anyone_crossing_count = findings
-        .iter()
-        .filter(|finding| finding.severity == DependencyCrossingSeverity::Anyone)
-        .count();
-
-    Ok(DependencyReport {
-        commit_oid: analysis.commit_oid.clone(),
-        analyzer_version: analysis.analyzer_version.clone(),
-        analyzed_file_count: analysis.analyzed_files.len(),
-        unsupported_files: analysis.unsupported_files.clone(),
-        gaps: analysis.gaps.clone(),
-        findings,
-        affected_source_count,
-        anyone_crossing_count,
-    })
+    DependencyGraph::from_analysis(analysis).dependency_report(&analysis.analyzer_version, config)
 }
 
 pub(crate) struct LabeledPath {
@@ -385,245 +427,4 @@ pub(crate) fn dependency_scope_path(path: &str) -> Result<ScopePath, DependencyA
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{dependency_graph::DependencyRootKind, repo_config::RepoConfigFileRule};
-
-    fn config() -> RepoConfig {
-        let mut config = RepoConfig::with_default_view(ViewId::public());
-        config.files.rules.push(RepoConfigFileRule {
-            path: "/private/**".into(),
-            view: ViewId::private(),
-        });
-        config
-    }
-
-    fn analysis(edges: Vec<DependencyEdge>) -> StoredDependencyAnalysis {
-        StoredDependencyAnalysis::from_output(
-            "a".repeat(40),
-            AnalyzerOutput {
-                analyzer_version: DEPENDENCY_ANALYZER_VERSION.into(),
-                analyzed_files: vec![
-                    "public/a.ts".into(),
-                    "public/b.ts".into(),
-                    "private/c.ts".into(),
-                    "private/d.ts".into(),
-                ],
-                unsupported_files: vec!["src/main.rs".into()],
-                edges,
-                gaps: vec![DependencyGap {
-                    path: ".".into(),
-                    reason: "snapshot inventory incomplete".into(),
-                }],
-                discovered_roots: Vec::new(),
-            },
-        )
-        .unwrap()
-    }
-
-    fn edge(source: &str, target: &str, kind: DependencyEdgeKind) -> DependencyEdge {
-        DependencyEdge {
-            source_path: source.into(),
-            target_path: target.into(),
-            kind,
-        }
-    }
-
-    fn view(id: &str) -> ViewId {
-        ViewId::parse(id).unwrap()
-    }
-
-    #[test]
-    fn reports_only_direct_edges_that_expose_a_target_to_anyone() {
-        let report = evaluate_dependency_analysis(
-            &analysis(vec![
-                edge("public/a.ts", "public/b.ts", DependencyEdgeKind::Import),
-                edge("public/b.ts", "private/c.ts", DependencyEdgeKind::Import),
-                edge("private/c.ts", "private/d.ts", DependencyEdgeKind::Import),
-                edge("private/d.ts", "public/a.ts", DependencyEdgeKind::Import),
-            ]),
-            &config(),
-        )
-        .unwrap();
-
-        assert_eq!(
-            report.findings,
-            vec![DependencyFinding {
-                source_path: "public/b.ts".into(),
-                target_path: "private/c.ts".into(),
-                source_label: ViewId::public(),
-                target_label: ViewId::private(),
-                exposed_views: vec![ViewId::public()],
-                severity: DependencyCrossingSeverity::Anyone,
-            }]
-        );
-        assert_eq!(report.affected_source_count, 1);
-        assert_eq!(report.anyone_crossing_count, 1);
-        assert_eq!(report.gaps[0].path, ".");
-    }
-
-    #[test]
-    fn custom_views_report_sibling_crossings_after_anyone_crossings() {
-        let config = RepoConfig::parse_json(
-            br#"{
-                "kind": "scope.repo-config",
-                "version": 4,
-                "views": [
-                    {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
-                    {"id":"public","name":"Public","includes":[],"readers":"anyone"},
-                    {"id":"partners","name":"Partners","includes":["public"],"readers":"assigned"},
-                    {"id":"contractors","name":"Contractors","includes":["public"],"readers":"assigned"},
-                    {"id":"auditors","name":"Auditors","includes":[],"readers":"assigned"}
-                ],
-                "files": {
-                    "default": "public",
-                    "rules": [
-                        {"path":"/partners/**","view":"partners"},
-                        {"path":"/contractors/**","view":"contractors"}
-                    ]
-                }
-            }"#,
-        )
-        .unwrap();
-        let analysis = analysis(vec![
-            edge(
-                "partners/b.ts",
-                "contractors/c.ts",
-                DependencyEdgeKind::Import,
-            ),
-            edge(
-                "contractors/c.ts",
-                "public/a.ts",
-                DependencyEdgeKind::Import,
-            ),
-            edge(".scope/RULES.md", "public/a.ts", DependencyEdgeKind::Import),
-            edge("public/a.ts", "partners/b.ts", DependencyEdgeKind::Import),
-        ]);
-
-        let report = evaluate_dependency_analysis(&analysis, &config).unwrap();
-
-        assert_eq!(
-            report.findings,
-            vec![
-                DependencyFinding {
-                    source_path: "public/a.ts".into(),
-                    target_path: "partners/b.ts".into(),
-                    source_label: view("public"),
-                    target_label: view("partners"),
-                    exposed_views: vec![view("public"), view("contractors")],
-                    severity: DependencyCrossingSeverity::Anyone,
-                },
-                DependencyFinding {
-                    source_path: ".scope/RULES.md".into(),
-                    target_path: "public/a.ts".into(),
-                    source_label: view("public"),
-                    target_label: view("public"),
-                    exposed_views: vec![view("auditors")],
-                    severity: DependencyCrossingSeverity::Assigned,
-                },
-                DependencyFinding {
-                    source_path: "partners/b.ts".into(),
-                    target_path: "contractors/c.ts".into(),
-                    source_label: view("partners"),
-                    target_label: view("contractors"),
-                    exposed_views: vec![view("partners")],
-                    severity: DependencyCrossingSeverity::Assigned,
-                },
-            ]
-        );
-        assert_eq!(report.affected_source_count, 3);
-        assert_eq!(report.anyone_crossing_count, 1);
-    }
-
-    #[test]
-    fn retains_edge_kinds_but_deduplicates_report_pairs_and_source_count() {
-        let analysis = analysis(vec![
-            edge("public/a.ts", "private/c.ts", DependencyEdgeKind::Import),
-            edge(
-                "public/a.ts",
-                "private/c.ts",
-                DependencyEdgeKind::TypeImport,
-            ),
-            edge("public/a.ts", "private/d.ts", DependencyEdgeKind::ReExport),
-        ]);
-        assert_eq!(analysis.edges.len(), 3);
-
-        let report = evaluate_dependency_analysis(&analysis, &config()).unwrap();
-        assert_eq!(report.findings.len(), 2);
-        assert_eq!(report.affected_source_count, 1);
-        assert_eq!(report.anyone_crossing_count, 2);
-    }
-
-    #[test]
-    fn unsupported_means_nothing_was_analyzed_and_nothing_was_reported() {
-        let output = |analyzed: Vec<String>, gaps: Vec<DependencyGap>| AnalyzerOutput {
-            analyzer_version: DEPENDENCY_ANALYZER_VERSION.into(),
-            analyzed_files: analyzed,
-            unsupported_files: vec!["src/main.rs".into()],
-            edges: Vec::new(),
-            gaps,
-            discovered_roots: Vec::new(),
-        };
-        let report = |output| {
-            let analysis = StoredDependencyAnalysis::from_output("a".repeat(40), output).unwrap();
-            evaluate_dependency_analysis(&analysis, &config()).unwrap()
-        };
-
-        assert!(report(output(Vec::new(), Vec::new())).is_unsupported());
-        assert!(!report(output(vec!["public/a.ts".into()], Vec::new())).is_unsupported());
-        let gap = DependencyGap {
-            path: ".".into(),
-            reason: "project configuration unreadable".into(),
-        };
-        assert!(!report(output(Vec::new(), vec![gap])).is_unsupported());
-    }
-
-    #[test]
-    fn edge_kinds_round_trip_the_analyzer_vocabulary() {
-        for (kind, wire) in [
-            (DependencyEdgeKind::Import, "import"),
-            (DependencyEdgeKind::TypeImport, "type-import"),
-            (DependencyEdgeKind::ReExport, "re-export"),
-            (DependencyEdgeKind::TypeReExport, "type-re-export"),
-            (DependencyEdgeKind::DynamicImport, "dynamic-import"),
-            (DependencyEdgeKind::Require, "require"),
-            (DependencyEdgeKind::SideEffectImport, "side-effect-import"),
-        ] {
-            let json = serde_json::to_string(&kind).unwrap();
-            assert_eq!(json, format!("\"{wire}\""));
-            assert_eq!(
-                serde_json::from_str::<DependencyEdgeKind>(&json).unwrap(),
-                kind
-            );
-        }
-        assert!(serde_json::from_str::<DependencyEdgeKind>("\"weak-import\"").is_err());
-    }
-
-    #[test]
-    fn rejects_non_normalized_or_absolute_analyzer_paths() {
-        let base = AnalyzerOutput {
-            analyzer_version: "reader".into(),
-            analyzed_files: Vec::new(),
-            unsupported_files: Vec::new(),
-            edges: Vec::new(),
-            gaps: Vec::new(),
-            discovered_roots: Vec::new(),
-        };
-        for path in ["/src/a.ts", "src//a.ts", "src/../a.ts", "src\\a.ts", ""] {
-            let root = DependencyRoot::new(path, DependencyRootKind::PackageEntry, "package.json");
-            for output in [
-                AnalyzerOutput {
-                    analyzed_files: vec![path.into()],
-                    ..base.clone()
-                },
-                AnalyzerOutput {
-                    discovered_roots: vec![root],
-                    ..base.clone()
-                },
-            ] {
-                let error = StoredDependencyAnalysis::from_output("head", output).unwrap_err();
-                assert_eq!(error, DependencyAnalysisError::InvalidPath(path.into()));
-            }
-        }
-    }
-}
+mod tests;

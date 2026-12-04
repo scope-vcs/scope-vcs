@@ -6,11 +6,8 @@ use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use scope_domain::{
     content::SourceBlob,
-    dependency_analysis::{
-        AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, StoredDependencyAnalysis,
-        evaluate_dependency_analysis,
-    },
-    dependency_graph::bounded_dependency_error,
+    dependency_analysis::{AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, StoredDependencyAnalysis},
+    dependency_graph::{DependencyGraph, bounded_dependency_error},
     policy::ScopePath,
     repo_config::RepoConfig,
     repository::{Repository, RepositoryIncarnation, git::GitHead, git::GitPoolPack},
@@ -29,6 +26,7 @@ mod reads;
 #[cfg(test)]
 mod tests;
 
+use graph_store::DependencyGraphUpdate;
 pub use projections::{
     ProjectedViewGraphState, ViewDependencyProjectionRecord, ViewProjectionWriteInput,
 };
@@ -261,6 +259,7 @@ impl JobStore {
         &self,
         claim: &DependencyAnalysisClaim,
         output: AnalyzerOutput,
+        graph: Option<DependencyGraph>,
         now_unix: u64,
     ) -> Result<DependencyCompletion, PostgresError> {
         if output.analyzer_version != claim.analyzer_version {
@@ -270,8 +269,14 @@ impl JobStore {
         }
         let analysis = StoredDependencyAnalysis::from_output(&claim.git_head.head_oid, output)
             .map_err(PostgresError::internal)?;
-        self.persist_dependency_analysis_claim(claim, analysis, now_unix)
-            .await
+        let graph = graph.unwrap_or_else(|| DependencyGraph::from_analysis(&analysis));
+        self.persist_dependency_analysis_claim(
+            claim,
+            analysis,
+            DependencyGraphUpdate::Replace(Box::new(graph)),
+            now_unix,
+        )
+        .await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "complete_reused_dependency_analysis_claim"))]
@@ -283,14 +288,20 @@ impl JobStore {
         let analysis = claim.reusable_analysis.clone().ok_or_else(|| {
             PostgresError::internal_message("dependency claim has no reusable analysis")
         })?;
-        self.persist_dependency_analysis_claim(claim, analysis, now_unix)
-            .await
+        self.persist_dependency_analysis_claim(
+            claim,
+            analysis,
+            DependencyGraphUpdate::KeepCurrentHead,
+            now_unix,
+        )
+        .await
     }
 
     async fn persist_dependency_analysis_claim(
         &self,
         claim: &DependencyAnalysisClaim,
         analysis: StoredDependencyAnalysis,
+        graph: DependencyGraphUpdate,
         now_unix: u64,
     ) -> Result<DependencyCompletion, PostgresError> {
         if analysis.commit_oid != claim.git_head.head_oid
@@ -301,7 +312,7 @@ impl JobStore {
             ));
         }
         let now = dependency_time(now_unix)?;
-        let graph = graph_store::EncodedDependencyGraph::encode(&analysis)?;
+        let graph = graph_store::EncodedDependencyGraph::encode(&analysis, graph)?;
         let tx = self.db.begin().await?;
         lock_repository(
             &tx,
@@ -317,8 +328,10 @@ impl JobStore {
             &repository,
             "repo_config",
         )?)?;
-        let report =
-            evaluate_dependency_analysis(&analysis, &config).map_err(PostgresError::internal)?;
+        let graph = graph_store::store_dependency_graph(&tx, claim, &config, graph, now).await?;
+        let report = graph
+            .dependency_report(&analysis.analyzer_version, &config)
+            .map_err(PostgresError::internal)?;
         tx.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             r#"
@@ -367,7 +380,6 @@ impl JobStore {
             ],
         ))
         .await?;
-        graph_store::store_dependency_graph(&tx, claim, &config, graph, now).await?;
         let deleted = tx
             .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,

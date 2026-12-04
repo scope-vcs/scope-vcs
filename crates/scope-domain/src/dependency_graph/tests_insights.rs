@@ -526,3 +526,55 @@ fn path_conventions_and_configured_roots_become_dependency_roots() {
     );
     assert_eq!(roots[4].source, "repo config dependencies.roots /tools/**");
 }
+
+#[test]
+fn production_reachability_skips_test_only_edges_that_the_all_profile_follows() {
+    use DependencyNodeCoverage::Analyzed;
+    let edge = |source: &str, target: &str, kind| DependencyGraphEdgeInput {
+        kind,
+        ..self::edge(source, target, DependencyEdgePrecision::Confirmed)
+    };
+    let graph = DependencyGraph::from_parts(
+        "a".repeat(40),
+        ExtractorVersions::js_ts_default(),
+        ["src/lib.rs", "src/tests.rs", "partners/helper.rs"]
+            .map(|path| file(path, Analyzed))
+            .to_vec(),
+        vec![
+            edge("src/lib.rs", "src/tests.rs", DependencyEdgeKind::TestModule),
+            edge(
+                "src/tests.rs",
+                "partners/helper.rs",
+                DependencyEdgeKind::TestModule,
+            ),
+        ],
+        Vec::new(),
+    );
+    let roots = [root("src/lib.rs", DependencyRootKind::PackageEntry)];
+    use FileReachabilityStatus::{NoKnownReferences, Reachable};
+
+    assert_eq!(
+        statuses(&graph.compute_reachability(&roots, ReachabilityProfile::Production)),
+        [
+            ("partners/helper.rs", NoKnownReferences),
+            ("src/lib.rs", Reachable),
+            ("src/tests.rs", NoKnownReferences),
+        ]
+    );
+    assert_eq!(
+        statuses(&graph.compute_reachability(&roots, ReachabilityProfile::All)),
+        [
+            ("partners/helper.rs", Reachable),
+            ("src/lib.rs", Reachable),
+            ("src/tests.rs", Reachable),
+        ]
+    );
+    let crossings = graph.crossing_findings(&config("[]")).unwrap();
+    assert_eq!(
+        crossings
+            .iter()
+            .map(|finding| (finding.source_path.as_str(), finding.target_path.as_str()))
+            .collect::<Vec<_>>(),
+        [("src/tests.rs", "partners/helper.rs")]
+    );
+}

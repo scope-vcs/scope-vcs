@@ -5,10 +5,7 @@ use super::{
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{db::JobStore, error::PostgresError};
-use scope_domain::{
-    dependency_analysis::ExtractorVersions, repo_config::RepoConfig,
-    repository::RepositoryIncarnation,
-};
+use scope_domain::{repo_config::RepoConfig, repository::RepositoryIncarnation};
 use sea_orm::{ConnectionTrait, DatabaseBackend, IsolationLevel, Statement, TransactionTrait};
 
 pub(super) const VIEW_PROJECTION_RETRY_SECONDS: u64 = 60;
@@ -24,17 +21,16 @@ const VIEW_PROJECTIONS_UNSETTLED: &str = r#"(
           AND (
               view_job.repo_id IS NULL
               OR ROW(
-                  view_job.incarnation_id, view_job.repo_version,
-                  view_job.head_oid, view_job.extractor_versions_key
+                  view_job.incarnation_id, view_job.repo_version, view_job.head_oid
               ) IS DISTINCT FROM ROW(
-                  repository.incarnation_id, repository.content_version, head.head_oid, $3
+                  repository.incarnation_id, repository.content_version, head.head_oid
               )
               OR view_job.status IN ('pending', 'failed')
           )
     )
     AND NOT EXISTS (
         SELECT 1 FROM scope_dependency_view_jobs attempted
-        WHERE attempted.repo_id = repository.id AND attempted.updated_at_unix > $4
+        WHERE attempted.repo_id = repository.id AND attempted.updated_at_unix > $3
     )
 )"#;
 
@@ -49,18 +45,17 @@ const VIEW_PROJECTIONS_DUE: &str = r#"(
           AND (
               view_job.repo_id IS NULL
               OR ROW(
-                  view_job.incarnation_id, view_job.repo_version,
-                  view_job.head_oid, view_job.extractor_versions_key
+                  view_job.incarnation_id, view_job.repo_version, view_job.head_oid
               ) IS DISTINCT FROM ROW(
-                  repository.incarnation_id, repository.content_version, head.head_oid, $3
+                  repository.incarnation_id, repository.content_version, head.head_oid
               )
               OR view_job.status IN ('pending', 'failed')
           )
     )
-    AND report.completed_at_unix <= $4
+    AND report.completed_at_unix <= $3
     AND NOT EXISTS (
         SELECT 1 FROM scope_dependency_view_jobs attempted
-        WHERE attempted.repo_id = repository.id AND attempted.updated_at_unix > $4
+        WHERE attempted.repo_id = repository.id AND attempted.updated_at_unix > $3
     )
 )"#;
 
@@ -79,7 +74,6 @@ impl JobStore {
         let limit = i64::try_from(limit).map_err(|_| {
             PostgresError::internal_message("dependency backfill limit exceeds database bigint")
         })?;
-        let extractor_versions_key = ExtractorVersions::js_ts_default().canonical_key();
         let projection_retry_cutoff =
             dependency_time(now_unix.saturating_sub(VIEW_PROJECTION_RETRY_SECONDS))?;
         let candidates = self
@@ -106,7 +100,6 @@ impl JobStore {
                               AND graph.view_id = jsonb_path_query_first(
                                   repository.repo_config, '$.views[*] ? (@.includes == "all").id'
                               ) #>> '{{}}'
-                              AND graph.extractor_versions_key = $3
                               AND graph.incarnation_id = repository.incarnation_id
                               AND graph.repo_version = repository.content_version
                               AND graph.head_oid = head.head_oid
@@ -127,7 +120,6 @@ impl JobStore {
                 [
                     analyzer_version.into(),
                     limit.into(),
-                    extractor_versions_key.clone().into(),
                     projection_retry_cutoff.into(),
                 ],
             ))
@@ -169,7 +161,6 @@ impl JobStore {
                     [
                         repo_id.clone().into(),
                         analyzer_version.into(),
-                        extractor_versions_key.clone().into(),
                         projection_retry_cutoff.into(),
                     ],
                 ))
@@ -198,7 +189,6 @@ impl JobStore {
                     &decode_json::<RepoConfig>(database_value(&current, "repo_config")?)?,
                     content_version,
                     &head_oid,
-                    &extractor_versions_key,
                 )
                 .await?
             {
@@ -228,7 +218,6 @@ impl JobStore {
     ) -> Result<Option<DependencyAnalysisClaim>, PostgresError> {
         validate_analyzer_version(analyzer_version)?;
         let now = dependency_time(now_unix)?;
-        let extractor_versions_key = ExtractorVersions::js_ts_default().canonical_key();
         let retry_cutoff = dependency_time(now_unix.saturating_sub(VIEW_PROJECTION_RETRY_SECONDS))?;
         let tx = self
             .db
@@ -253,7 +242,7 @@ impl JobStore {
                           ) IS NOT DISTINCT FROM ROW(
                               repository.incarnation_id, repository.content_version, head.head_oid
                           )
-                          AND candidate.updated_at_unix <= $4
+                          AND candidate.updated_at_unix <= $3
                           AND {VIEW_PROJECTIONS_UNSETTLED}
                         ORDER BY candidate.updated_at_unix, candidate.repo_id
                         FOR UPDATE OF candidate SKIP LOCKED
@@ -263,12 +252,7 @@ impl JobStore {
                     RETURNING job.*
                 "#
                 ),
-                [
-                    now.into(),
-                    analyzer_version.into(),
-                    extractor_versions_key.into(),
-                    retry_cutoff.into(),
-                ],
+                [now.into(), analyzer_version.into(), retry_cutoff.into()],
             ))
             .await?
         else {
@@ -287,18 +271,16 @@ async fn current_graph_exists<C: ConnectionTrait>(
     config: &RepoConfig,
     content_version: u64,
     head_oid: &str,
-    extractor_versions_key: &str,
 ) -> Result<bool, PostgresError> {
     Ok(conn
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "SELECT 1 AS present FROM scope_dependency_graphs
-             WHERE repo_id = $1 AND view_id = $2 AND extractor_versions_key = $3
-               AND incarnation_id = $4 AND repo_version = $5 AND head_oid = $6",
+             WHERE repo_id = $1 AND view_id = $2
+               AND incarnation_id = $3 AND repo_version = $4 AND head_oid = $5",
             [
                 incarnation.repository_id().into(),
                 config.views().full().as_str().into(),
-                extractor_versions_key.into(),
                 incarnation.incarnation_id().into(),
                 dependency_version(content_version)?.into(),
                 head_oid.into(),

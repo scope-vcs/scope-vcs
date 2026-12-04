@@ -32,6 +32,14 @@ elif [[ -z "$binary" ]]; then
   exit 2
 else
   test -x "$context_root/bin/$binary"
+  companion_names="$(node deploy/scripts/deployment-components.mjs companions "$component")"
+  mapfile -t companions < <(printf '%s' "$companion_names")
+  for companion in "${companions[@]}"; do
+    test -x "$context_root/bin/$companion" && test ! -L "$context_root/bin/$companion" || {
+      echo "Release component $component is missing its $companion binary." >&2
+      exit 1
+    }
+  done
 fi
 if [[ "$component" == api ]]; then
   : "${SCOPE_MAINTENANCE_BINARY:?API preparation requires the original maintenance binary}"

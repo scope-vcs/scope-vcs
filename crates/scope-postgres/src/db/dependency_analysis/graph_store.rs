@@ -38,17 +38,40 @@ pub(super) fn decode_graph_bytes(bytes: &[u8]) -> Result<DependencyGraph, Postgr
     DependencyGraph::from_bytes(&raw).map_err(PostgresError::internal)
 }
 
+pub(super) enum DependencyGraphUpdate {
+    Replace(Box<DependencyGraph>),
+    KeepCurrentHead,
+}
+
 pub(super) struct EncodedDependencyGraph {
+    keep_current_head: bool,
     extractor_versions_key: String,
     bytes: Vec<u8>,
+    graph: DependencyGraph,
 }
 
 impl EncodedDependencyGraph {
-    pub(super) fn encode(analysis: &StoredDependencyAnalysis) -> Result<Self, PostgresError> {
-        let graph = DependencyGraph::from_analysis(analysis);
+    pub(super) fn encode(
+        analysis: &StoredDependencyAnalysis,
+        update: DependencyGraphUpdate,
+    ) -> Result<Self, PostgresError> {
+        let (graph, keep_current_head) = match update {
+            DependencyGraphUpdate::Replace(graph) => (*graph, false),
+            DependencyGraphUpdate::KeepCurrentHead => {
+                (DependencyGraph::from_analysis(analysis), true)
+            }
+        };
+        if graph.commit_oid != analysis.commit_oid {
+            return Err(PostgresError::internal_message(
+                "dependency graph commit does not match its analysis",
+            ));
+        }
+        graph.validate().map_err(PostgresError::internal)?;
         Ok(Self {
+            keep_current_head,
             extractor_versions_key: graph.extractor_versions.canonical_key(),
             bytes: encode_graph_bytes(&graph)?,
+            graph,
         })
     }
 }
@@ -59,10 +82,18 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
     config: &RepoConfig,
     graph: EncodedDependencyGraph,
     now: i64,
-) -> Result<(), PostgresError> {
+) -> Result<DependencyGraph, PostgresError> {
     let view_id = config.views().full();
     let manifest_hash = view_manifest_hash(view_id, &[("head", &claim.git_head.head_oid)]);
-    let extractor_key = graph.extractor_versions_key;
+    let kept = if graph.keep_current_head {
+        refresh_current_head_graph(conn, claim, view_id.as_str(), &manifest_hash, now).await?
+    } else {
+        None
+    };
+    let extractor_key = kept.as_ref().map_or_else(
+        || graph.extractor_versions_key.clone(),
+        |(key, _)| key.clone(),
+    );
     conn.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         "DELETE FROM scope_dependency_graphs
@@ -76,6 +107,9 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
         ],
     ))
     .await?;
+    if let Some((_, bytes)) = kept {
+        return decode_graph_bytes(&bytes);
+    }
     conn.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
         r#"
@@ -103,7 +137,47 @@ pub(super) async fn store_dependency_graph<C: ConnectionTrait>(
         ],
     ))
     .await?;
-    Ok(())
+    Ok(graph.graph)
+}
+
+async fn refresh_current_head_graph<C: ConnectionTrait>(
+    conn: &C,
+    claim: &DependencyAnalysisClaim,
+    view_id: &str,
+    manifest_hash: &str,
+    now: i64,
+) -> Result<Option<(String, Vec<u8>)>, PostgresError> {
+    conn.query_one_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "UPDATE scope_dependency_graphs
+         SET repo_version = $5, updated_at_unix = $6
+         WHERE (repo_id, view_id, view_manifest_hash, extractor_versions_key) = (
+             SELECT repo_id, view_id, view_manifest_hash, extractor_versions_key
+             FROM scope_dependency_graphs
+             WHERE repo_id = $1 AND view_id = $2 AND view_manifest_hash = $3
+               AND incarnation_id = $4 AND head_oid = $7 AND codec_version = $8
+             ORDER BY updated_at_unix DESC LIMIT 1
+         )
+         RETURNING extractor_versions_key, graph_bytes",
+        [
+            claim.incarnation.repository_id().into(),
+            view_id.into(),
+            manifest_hash.into(),
+            claim.incarnation.incarnation_id().into(),
+            dependency_version(claim.content_version)?.into(),
+            now.into(),
+            claim.git_head.head_oid.clone().into(),
+            GRAPH_CODEC_VERSION.into(),
+        ],
+    ))
+    .await?
+    .map(|row| {
+        Ok((
+            super::database_value::<String>(&row, "extractor_versions_key")?,
+            super::database_value::<Vec<u8>>(&row, "graph_bytes")?,
+        ))
+    })
+    .transpose()
 }
 
 fn oversized_graph() -> PostgresError {

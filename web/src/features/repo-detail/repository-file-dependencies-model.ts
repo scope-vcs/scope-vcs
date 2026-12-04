@@ -77,11 +77,23 @@ const WITNESS_HEAD = 1
 const WITNESS_TAIL = 2
 
 const edgeLabels: Record<RepositoryDependencyEdgeKind, string> = {
+  BuildDependency: 'build dependency',
+  CrateReference: 'crate reference',
+  Dependency: 'dependency',
+  DevDependency: 'dev dependency',
   DynamicImport: 'dynamic import',
+  ExternCrate: 'extern crate',
   Import: 'import',
+  Include: 'include',
+  Module: 'module',
+  PackageRoot: 'package root',
   ReExport: 're-export',
   Require: 'require',
   SideEffectImport: 'side-effect import',
+  TestCrateReference: 'test crate reference',
+  TestExternCrate: 'test extern crate',
+  TestInclude: 'test include',
+  TestModule: 'test module',
   TypeImport: 'type import',
   TypeReExport: 'type re-export',
 }

@@ -44,7 +44,7 @@ pub(in crate::dependency_analysis) fn materialize_tree(
     };
     for file in files {
         check_cancellation(cancellation)?;
-        let materialized = is_snapshot_materialized_input(&file.path);
+        let materialized = is_snapshot_materialized_input(&file.path, file.size_bytes);
         if materialized {
             let path = snapshot.source.join(&file.path);
             let parent = path

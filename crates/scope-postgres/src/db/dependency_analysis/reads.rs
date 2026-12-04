@@ -12,7 +12,6 @@ use crate::{
 use scope_domain::{
     dependency_analysis::{
         DEPENDENCY_ANALYZER_VERSION, DependencyCheck, DependencyCheckStatus, DependencyReport,
-        ExtractorVersions,
     },
     dependency_graph::DependencyGraph,
     repo_config::RepoConfig,
@@ -203,19 +202,16 @@ pub(super) async fn full_view_graph_state<C: ConnectionTrait>(
 ) -> Result<MaintainerDependencyGraphState, PostgresError> {
     let repo_config = current.repo_config()?;
     let view_id = repo_config.views().full().as_str().to_string();
-    let extractor_versions_key = ExtractorVersions::js_ts_default().canonical_key();
     let graph_row = conn
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "SELECT view_manifest_hash, repo_version, head_oid
+            "SELECT view_manifest_hash, extractor_versions_key, repo_version, head_oid
                  FROM scope_dependency_graphs
-                 WHERE repo_id = $1 AND view_id = $2 AND extractor_versions_key = $3
-                   AND incarnation_id = $4
+                 WHERE repo_id = $1 AND view_id = $2 AND incarnation_id = $3
                  ORDER BY updated_at_unix DESC LIMIT 1",
             [
                 repo_id.into(),
                 view_id.clone().into(),
-                extractor_versions_key.clone().into(),
                 current.incarnation_id.clone().into(),
             ],
         ))
@@ -233,7 +229,7 @@ pub(super) async fn full_view_graph_state<C: ConnectionTrait>(
                 incarnation_id: current.incarnation_id.clone(),
                 view_id,
                 view_manifest_hash: database_value::<String>(row, "view_manifest_hash")?,
-                extractor_versions_key,
+                extractor_versions_key: database_value::<String>(row, "extractor_versions_key")?,
                 head_oid,
             })
         }

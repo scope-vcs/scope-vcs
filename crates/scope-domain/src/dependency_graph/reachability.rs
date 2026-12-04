@@ -1,4 +1,5 @@
 use super::{DependencyGraph, DependencyNodeCoverage, DependencyNodeKind};
+use crate::dependency_analysis::DependencyEdgeKind;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -55,6 +56,13 @@ pub enum ReachabilityProfile {
 }
 
 impl ReachabilityProfile {
+    fn follows(self, edge: DependencyEdgeKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Production => !edge.is_test_only(),
+        }
+    }
+
     pub fn includes(self, kind: DependencyRootKind) -> bool {
         match self {
             Self::All => true,
@@ -149,7 +157,7 @@ impl DependencyGraph {
             .collect::<Vec<_>>();
         selected.sort();
         selected.dedup();
-        let traversal = self.traverse_from(&selected);
+        let traversal = self.traverse_from(&selected, profile);
         let gap_reason = self.gap_summary();
         let mut entries = Vec::new();
         let (mut reachable_count, mut no_known_references_count, mut unknown_count) = (0, 0, 0);
@@ -221,7 +229,7 @@ impl DependencyGraph {
         }
     }
 
-    fn traverse_from(&self, roots: &[DependencyRoot]) -> Traversal {
+    fn traverse_from(&self, roots: &[DependencyRoot], profile: ReachabilityProfile) -> Traversal {
         let mut traversal = Traversal {
             parent: vec![None; self.nodes.len()],
             origin: vec![None; self.nodes.len()],
@@ -239,6 +247,9 @@ impl DependencyGraph {
         }
         while let Some(node) = queue.pop_front() {
             for edge in self.forward_range(node) {
+                if !profile.follows(self.forward_kinds[edge]) {
+                    continue;
+                }
                 let target = self.forward_targets[edge] as usize;
                 if traversal.origin[target].is_none() {
                     traversal.origin[target] = traversal.origin[node];

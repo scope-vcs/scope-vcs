@@ -91,6 +91,18 @@ wire_enum!(RepositoryDependencyEdgeKind => DomainDependencyEdgeKind {
     DynamicImport,
     Require,
     SideEffectImport,
+    PackageRoot,
+    Dependency,
+    DevDependency,
+    BuildDependency,
+    Module,
+    Include,
+    CrateReference,
+    ExternCrate,
+    TestModule,
+    TestInclude,
+    TestCrateReference,
+    TestExternCrate,
 });
 
 impl From<DependencyGap> for RepositoryDependencyGapResponse {
