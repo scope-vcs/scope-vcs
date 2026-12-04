@@ -129,8 +129,9 @@ impl DependencyGraph {
     }
 
     fn blast_radius_from(&self, start: usize, max_depth: usize, max_nodes: usize) -> BlastRadius {
-        let mut visited = vec![false; self.nodes.len()];
-        visited[start] = true;
+        let mut visited_files = vec![false; self.nodes.len()];
+        let mut package_precision = vec![None::<DependencyEdgePrecision>; self.nodes.len()];
+        visited_files[start] = true;
         let mut frontier = vec![(start, DependencyEdgePrecision::Confirmed)];
         let mut entries = Vec::new();
         let mut total_visited = 0;
@@ -142,19 +143,22 @@ impl DependencyGraph {
             while let Some((node, path_precision)) = pending.pop() {
                 for edge in self.reverse_range(node) {
                     let dependent = self.reverse_targets[edge] as usize;
-                    if visited[dependent] {
-                        continue;
-                    }
                     let precision = path_precision.max(self.reverse_precisions[edge]);
                     match self.nodes[dependent].kind {
                         DependencyNodeKind::File => {
+                            if visited_files[dependent] {
+                                continue;
+                            }
                             reached
                                 .entry(dependent)
                                 .and_modify(|best| *best = (*best).min(precision))
                                 .or_insert(precision);
                         }
                         DependencyNodeKind::Package => {
-                            visited[dependent] = true;
+                            if package_precision[dependent].is_some_and(|best| best <= precision) {
+                                continue;
+                            }
+                            package_precision[dependent] = Some(precision);
                             pending.push((dependent, precision));
                         }
                         DependencyNodeKind::External => {}
@@ -162,7 +166,7 @@ impl DependencyGraph {
                 }
             }
             for (&node, &via_precision) in &reached {
-                visited[node] = true;
+                visited_files[node] = true;
                 total_visited += 1;
                 if entries.len() < max_nodes {
                     let dependent = &self.nodes[node];

@@ -344,6 +344,71 @@ fn blast_radius_walks_through_packages_but_counts_only_files() {
 }
 
 #[test]
+fn blast_radius_keeps_confirmed_precision_when_package_is_first_reached_heuristically() {
+    use DependencyEdgeKind::{ConfigReference, Import, PackageMember};
+    use DependencyEdgePrecision::{Confirmed, Heuristic};
+    use DependencyNodeKind::{File, Package};
+    let link = |source: (DependencyNodeKind, &str),
+                target: (DependencyNodeKind, &str),
+                kind,
+                precision| DependencyGraphEdgeInput {
+        source_kind: source.0,
+        source_key: source.1.into(),
+        target_kind: target.0,
+        target_key: target.1.into(),
+        kind,
+        precision,
+    };
+    let graph = DependencyGraph::from_parts(
+        "head",
+        ExtractorVersions::polyglot_default(),
+        Vec::new(),
+        vec![
+            link(
+                (File, "pkg/a_confirmed.go"),
+                (File, "pkg/target.go"),
+                Import,
+                Confirmed,
+            ),
+            link(
+                (File, "pkg/z_heuristic.go"),
+                (File, "pkg/target.go"),
+                ConfigReference,
+                Heuristic,
+            ),
+            link(
+                (Package, "go:shared"),
+                (File, "pkg/a_confirmed.go"),
+                PackageMember,
+                Confirmed,
+            ),
+            link(
+                (Package, "go:shared"),
+                (File, "pkg/z_heuristic.go"),
+                PackageMember,
+                Confirmed,
+            ),
+            link(
+                (File, "cmd/main.go"),
+                (Package, "go:shared"),
+                Import,
+                Confirmed,
+            ),
+        ],
+        Vec::new(),
+    );
+
+    let radius = graph.blast_radius("pkg/target.go", 4, 20).unwrap();
+    let main = radius
+        .entries
+        .iter()
+        .find(|entry| entry.key == "cmd/main.go")
+        .unwrap();
+    assert_eq!(main.depth, 2);
+    assert_eq!(main.via_precision, Confirmed);
+}
+
+#[test]
 fn file_map_reports_coverage_language_and_relevant_gaps() {
     let graph = DependencyGraph::from_analysis(&analysis(&[
         ("public/a.ts", "public/b.js", DependencyEdgeKind::Import),
