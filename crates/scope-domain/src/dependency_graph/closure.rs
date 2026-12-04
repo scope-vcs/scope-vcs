@@ -1,9 +1,9 @@
-use super::{DependencyEdgePrecision, DependencyGraph, DependencyNodeKind};
+use super::{
+    DependencyGraph,
+    crossings::{CrossingRule, exposed, severity_rank},
+};
 use crate::{
-    dependency_analysis::{
-        DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding, LabeledPath,
-        anyone_mask, crossing_severity,
-    },
+    dependency_analysis::{DependencyAnalysisError, DependencyCrossingSeverity, DependencyFinding},
     repo_config::RepoConfig,
     views::ViewId,
 };
@@ -41,7 +41,6 @@ pub struct ViewClosureMatrix {
 struct CellTally {
     edge_count: usize,
     exposed: u16,
-    findings: Vec<DependencyFinding>,
 }
 
 impl DependencyGraph {
@@ -51,7 +50,7 @@ impl DependencyGraph {
         max_samples_per_cell: usize,
     ) -> Result<ViewClosureMatrix, DependencyAnalysisError> {
         let views = config.views();
-        let anyone = anyone_mask(views);
+        let crossing = CrossingRule::new(views);
         let columns = views
             .iter()
             .map(|definition| ViewClosureColumn {
@@ -65,73 +64,70 @@ impl DependencyGraph {
             .enumerate()
             .map(|(index, column)| (&column.id, index))
             .collect::<HashMap<_, _>>();
-        let pairs = self.confirmed_file_pairs();
-        let mut labels = (0..self.nodes.len()).map(|_| None).collect::<Vec<_>>();
-        for &(source, target) in &pairs {
-            for node in [source, target] {
-                if labels[node].is_none() {
-                    labels[node] = Some(LabeledPath::new(config, &self.nodes[node].key)?);
-                }
-            }
-        }
+        let (pairs, labels) = self.labeled_pairs(config)?;
+        let cell = |source: usize, target: usize| {
+            Some(
+                position.get(&labels[source].label)? * columns.len()
+                    + position.get(&labels[target].label)?,
+            )
+        };
         let mut tallies = (0..columns.len() * columns.len())
             .map(|_| CellTally::default())
             .collect::<Vec<_>>();
         let mut total_confirmed_edges = 0;
         let mut total_crossings = 0;
-        for (source, target) in pairs {
-            let (Some(source_path), Some(target_path)) = (&labels[source], &labels[target]) else {
-                continue;
-            };
-            let (Some(&row), Some(&column)) = (
-                position.get(&source_path.label),
-                position.get(&target_path.label),
-            ) else {
-                continue;
-            };
-            total_confirmed_edges += 1;
-            let tally = &mut tallies[row * columns.len() + column];
-            tally.edge_count += 1;
-            let exposed = source_path.readers & !target_path.readers;
-            if exposed == 0 {
-                continue;
+        pairs.for_each_source(|source, targets| {
+            let source = pairs.class(source);
+            for target in targets {
+                let Some(index) = cell(source, target.class) else {
+                    continue;
+                };
+                total_confirmed_edges += target.count;
+                tallies[index].edge_count += target.count;
+                let exposed = exposed(&labels[source], &labels[target.class]);
+                if exposed != 0 {
+                    total_crossings += target.count;
+                    tallies[index].exposed |= exposed;
+                }
             }
-            total_crossings += 1;
-            tally.exposed |= exposed;
-            tally.findings.push(DependencyFinding {
-                source_path: self.nodes[source].key.clone(),
-                target_path: self.nodes[target].key.clone(),
-                source_label: source_path.label.clone(),
-                target_label: target_path.label.clone(),
-                exposed_views: views.views_in_mask(exposed).into_iter().cloned().collect(),
-                severity: crossing_severity(exposed, anyone),
-            });
-        }
+        });
+        let mut samples = pairs.sampled(
+            tallies.len() * 2,
+            max_samples_per_cell,
+            |source, target, _| {
+                let severity = crossing.severity(&labels[source], &labels[target])?;
+                Some(cell(source, target)? * 2 + severity_rank(severity))
+            },
+        );
         let cells = tallies
             .into_iter()
             .enumerate()
-            .map(|(index, mut tally)| {
-                tally.findings.sort_by(|left, right| {
-                    (left.severity, &left.source_path, &left.target_path).cmp(&(
-                        right.severity,
-                        &right.source_path,
-                        &right.target_path,
-                    ))
-                });
-                tally.findings.truncate(max_samples_per_cell);
-                let crossing = tally.exposed != 0;
+            .map(|(index, tally)| {
+                let mut sampled = std::mem::take(&mut samples[index * 2]);
+                sampled.append(&mut samples[index * 2 + 1]);
+                sampled.truncate(max_samples_per_cell);
+                let crossing_cell = tally.exposed != 0;
                 ViewClosureCell {
                     source_label: columns[index / columns.len()].id.clone(),
                     target_label: columns[index % columns.len()].id.clone(),
                     edge_count: tally.edge_count,
-                    crossing,
+                    crossing: crossing_cell,
                     exposed_views: views
                         .views_in_mask(tally.exposed)
                         .into_iter()
                         .cloned()
                         .collect(),
-                    severity: crossing.then(|| crossing_severity(tally.exposed, anyone)),
-                    sample_edges: tally.findings,
+                    severity: crossing_cell.then(|| crossing.severity_of_mask(tally.exposed)),
+                    sample_edges: sampled
+                        .into_iter()
+                        .map(|(source, target)| {
+                            crossing.finding(
+                                &pairs,
+                                (source, &labels[pairs.class(source)]),
+                                (target, &labels[pairs.class(target)]),
+                            )
+                        })
+                        .collect(),
                 }
             })
             .collect();
@@ -142,24 +138,5 @@ impl DependencyGraph {
             total_confirmed_edges,
             total_crossings,
         })
-    }
-
-    pub(super) fn confirmed_file_pairs(&self) -> Vec<(usize, usize)> {
-        let mut pairs = Vec::new();
-        for (source, node) in self.nodes.iter().enumerate() {
-            if node.kind != DependencyNodeKind::File {
-                continue;
-            }
-            for edge in self.forward_range(source) {
-                let target = self.forward_targets[edge] as usize;
-                if self.forward_precisions[edge] == DependencyEdgePrecision::Confirmed
-                    && self.nodes[target].kind == DependencyNodeKind::File
-                    && pairs.last() != Some(&(source, target))
-                {
-                    pairs.push((source, target));
-                }
-            }
-        }
-        pairs
     }
 }

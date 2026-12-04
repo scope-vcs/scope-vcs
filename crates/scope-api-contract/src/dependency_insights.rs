@@ -147,6 +147,8 @@ pub struct RepositoryVisibilityWhatIfDetailResponse {
     pub after_crossing_count: usize,
     pub before_anyone_count: usize,
     pub after_anyone_count: usize,
+    pub introduced_crossing_count: usize,
+    pub resolved_crossing_count: usize,
     pub introduced_crossings: Vec<RepositoryDependencyFindingResponse>,
     pub resolved_crossings: Vec<RepositoryDependencyFindingResponse>,
     pub after_matrix: RepositoryViewClosureMatrixDetailResponse,
@@ -160,6 +162,8 @@ impl From<VisibilityWhatIfResult> for RepositoryVisibilityWhatIfDetailResponse {
             after_crossing_count: result.after_crossing_count,
             before_anyone_count: result.before_anyone_count,
             after_anyone_count: result.after_anyone_count,
+            introduced_crossing_count: result.introduced_crossing_count,
+            resolved_crossing_count: result.resolved_crossing_count,
             introduced_crossings: result
                 .introduced_crossings
                 .into_iter()
@@ -216,6 +220,8 @@ pub struct RepositoryRequestDependencyDiffDetailResponse {
     pub removed_edges: Vec<RepositoryDependencyDiffEdgeResponse>,
     pub added_edge_count: usize,
     pub removed_edge_count: usize,
+    pub new_crossing_count: usize,
+    pub resolved_crossing_count: usize,
     pub new_crossings: Vec<RepositoryDependencyFindingResponse>,
     pub resolved_crossings: Vec<RepositoryDependencyFindingResponse>,
     pub newly_unreferenced_files: Vec<String>,
@@ -230,6 +236,8 @@ impl From<DependencyGraphDiff> for RepositoryRequestDependencyDiffDetailResponse
             removed_edges: diff.removed_edges.into_iter().map(Into::into).collect(),
             added_edge_count: diff.added_edge_count,
             removed_edge_count: diff.removed_edge_count,
+            new_crossing_count: diff.new_crossing_count,
+            resolved_crossing_count: diff.resolved_crossing_count,
             new_crossings: diff.new_crossings.into_iter().map(Into::into).collect(),
             resolved_crossings: diff
                 .resolved_crossings

@@ -162,7 +162,7 @@ function WhatIfResult({
       </dl>
       {result.introduced.length > 0 && (
         <div className="mt-4">
-          <p className="font-medium text-danger-strong">Introduced {result.introduced.length}</p>
+          <p className="font-medium text-danger-strong">Introduced {result.introducedCount}</p>
           <DependencyFindingList
             findings={result.introduced}
             label="Imports this move would hide from some readers"
@@ -173,7 +173,7 @@ function WhatIfResult({
       )}
       {result.resolved.length > 0 && (
         <div className="mt-4">
-          <p className="font-medium text-success-strong">Resolved {result.resolved.length}</p>
+          <p className="font-medium text-success-strong">Resolved {result.resolvedCount}</p>
           <DependencyFindingList
             findings={result.resolved}
             label="Imports this move would make visible"

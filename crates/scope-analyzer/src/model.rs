@@ -1,7 +1,9 @@
 pub use scope_domain::dependency_analysis::DependencyEdgeKind as EdgeKind;
 use scope_domain::{
     dependency_analysis::{
-        DEPENDENCY_ANALYZER_VERSION, JS_TS_EXTRACTOR, RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
+        DEPENDENCY_ANALYZER_VERSION, GO_EXTRACTOR, GO_EXTRACTOR_VERSION, JS_TS_EXTRACTOR,
+        PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION, PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION,
+        RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
     },
     dependency_graph::{DependencyRoot, sorted_roots},
 };
@@ -21,15 +23,27 @@ pub const MAX_GAPS: usize = 20_000;
 pub enum Language {
     Rust,
     JsTs,
+    Python,
+    Go,
+    PathRefs,
 }
 
 impl Language {
-    pub const ALL: [Self; 2] = [Self::Rust, Self::JsTs];
+    pub const ALL: [Self; 5] = [
+        Self::Rust,
+        Self::JsTs,
+        Self::Python,
+        Self::Go,
+        Self::PathRefs,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Rust => "rust",
             Self::JsTs => "js-ts",
+            Self::Python => "python",
+            Self::Go => "go",
+            Self::PathRefs => "path-refs",
         }
     }
 
@@ -37,6 +51,9 @@ impl Language {
         match self {
             Self::Rust => RUST_EXTRACTOR,
             Self::JsTs => JS_TS_EXTRACTOR,
+            Self::Python => PYTHON_EXTRACTOR,
+            Self::Go => GO_EXTRACTOR,
+            Self::PathRefs => PATH_REF_EXTRACTOR,
         }
     }
 
@@ -44,7 +61,14 @@ impl Language {
         match self {
             Self::Rust => RUST_EXTRACTOR_VERSION,
             Self::JsTs => DEPENDENCY_ANALYZER_VERSION,
+            Self::Python => PYTHON_EXTRACTOR_VERSION,
+            Self::Go => GO_EXTRACTOR_VERSION,
+            Self::PathRefs => PATH_REF_EXTRACTOR_VERSION,
         }
+    }
+
+    pub(crate) fn reads_snapshot(self) -> bool {
+        self != Self::JsTs
     }
 }
 
@@ -86,6 +110,7 @@ pub struct GraphNode {
     pub kind: NodeKind,
     pub label: String,
     pub path: Option<String>,
+    pub language: Option<Language>,
 }
 
 impl GraphNode {
@@ -95,6 +120,7 @@ impl GraphNode {
             kind: NodeKind::File,
             label: path.rsplit('/').next().unwrap_or(path).to_owned(),
             path: Some(path.to_owned()),
+            language: None,
         }
     }
 
@@ -104,6 +130,7 @@ impl GraphNode {
             kind: NodeKind::Package,
             label: name.to_owned(),
             path: Some(manifest_path.to_owned()),
+            language: Some(Language::Rust),
         }
     }
 
@@ -113,6 +140,27 @@ impl GraphNode {
             kind: NodeKind::External,
             label: name.to_owned(),
             path: None,
+            language: Some(Language::Rust),
+        }
+    }
+
+    pub fn package(id: String, label: &str, language: Language) -> Self {
+        Self {
+            id,
+            kind: NodeKind::Package,
+            label: label.to_owned(),
+            path: None,
+            language: Some(language),
+        }
+    }
+
+    pub fn external(id: String, label: &str, language: Language) -> Self {
+        Self {
+            id,
+            kind: NodeKind::External,
+            label: label.to_owned(),
+            path: None,
+            language: Some(language),
         }
     }
 }
@@ -193,6 +241,10 @@ impl GraphBuilder {
             .entry((source.to_owned(), target.to_owned(), kind))
             .or_insert(precision);
         *entry = (*entry).max(precision);
+    }
+
+    pub(crate) fn remaining_edges(&self) -> usize {
+        MAX_EDGES.saturating_sub(self.edges.len())
     }
 
     pub(crate) fn gap(&mut self, path: impl Into<String>, reason: impl Into<String>) {

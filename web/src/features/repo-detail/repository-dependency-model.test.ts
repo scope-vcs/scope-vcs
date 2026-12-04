@@ -25,11 +25,12 @@ const leakingReport: Report = {
     anyoneFinding('internal/billing.ts'),
   ],
   gaps: [],
+  crossing_count: 2,
   affected_source_count: 1,
   anyone_crossing_count: 2,
   unsupported_files: ['src/main.rs'],
 }
-const clearReport: Report = { ...leakingReport, findings: [], affected_source_count: 0, anyone_crossing_count: 0 }
+const clearReport: Report = { ...leakingReport, findings: [], crossing_count: 0, affected_source_count: 0, anyone_crossing_count: 0 }
 const incompleteReport: Report = {
   ...clearReport,
   gaps: [{ path: 'src/loader.ts', reason: 'variable import target' }],

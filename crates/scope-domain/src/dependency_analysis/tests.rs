@@ -215,6 +215,8 @@ fn edge_kinds_round_trip_the_analyzer_vocabulary() {
         (DependencyEdgeKind::TestExternCrate, "test-extern-crate"),
         (DependencyEdgeKind::Require, "require"),
         (DependencyEdgeKind::SideEffectImport, "side-effect-import"),
+        (DependencyEdgeKind::PackageMember, "package-member"),
+        (DependencyEdgeKind::ConfigReference, "config-reference"),
     ] {
         assert_eq!(kind.as_str(), wire);
         let json = serde_json::to_string(&kind).unwrap();
@@ -256,16 +258,44 @@ fn rejects_non_normalized_or_absolute_analyzer_paths() {
 }
 
 #[test]
-fn rust_sources_and_cargo_manifests_are_analyzer_inputs() {
+fn polyglot_sources_manifests_and_path_reference_configs_are_analyzer_inputs() {
     for (path, language) in [
         ("src/main.rs", Some("rust")),
         ("src/LIB.RS", Some("rust")),
         ("Cargo.toml", Some("toml")),
         ("crates/core/cargo.TOML", Some("toml")),
         ("web/index.tsx", Some("typescript")),
-        ("rustfmt.toml", None),
+        ("rustfmt.toml", Some("toml")),
+        ("src/main.py", Some("python")),
+        ("src/types.pyi", Some("python")),
+        ("pyproject.toml", Some("toml")),
+        ("lib/setup.cfg", Some("ini")),
+        ("cmd/main.go", Some("go")),
+        ("go.mod", Some("go-mod")),
+        ("go.work", Some("go-work")),
+        ("Dockerfile", Some("dockerfile")),
+        ("deploy/Dockerfile.prod", Some("dockerfile")),
+        ("Containerfile", Some("dockerfile")),
+        ("images/api.dockerfile", Some("dockerfile")),
+        ("Makefile", Some("make")),
+        ("build/rules.mk", Some("make")),
+        ("scripts/deploy.sh", Some("shell")),
+        ("scripts/setup.bash", Some("shell")),
+        ("scripts/env.zsh", Some("shell")),
+        ("web/site.css", Some("css")),
+        ("web/theme.scss", Some("scss")),
+        ("web/index.html", Some("html")),
+        ("web/legacy.htm", Some("html")),
+        (".github/workflows/ci.yml", Some("yaml")),
+        ("compose.yaml", Some("yaml")),
+        ("package.json", Some("json")),
         ("Cargo.lock", None),
-        ("src/main.py", None),
+        ("pnpm-lock.yaml", None),
+        ("web/package-lock.json", None),
+        ("npm-shrinkwrap.json", None),
+        ("go.sum", None),
+        ("README.md", None),
+        ("assets/logo.png", None),
     ] {
         assert_eq!(analyzer_language(path), language, "{path}");
         assert_eq!(is_analyzer_input(path), language.is_some(), "{path}");
@@ -273,18 +303,25 @@ fn rust_sources_and_cargo_manifests_are_analyzer_inputs() {
 }
 
 #[test]
-fn rust_include_candidates_are_materialized_within_the_source_limit() {
+fn include_candidates_are_materialized_within_the_source_limit() {
     for (path, size_bytes, materialized) in [
         ("src/implementation.inc", 64, true),
         ("src/generated.rs.in", 64, true),
-        ("src/TABLE.INC", MAX_RUST_INCLUDE_CANDIDATE_BYTES, true),
+        ("src/TABLE.INC", MAX_INCLUDE_CANDIDATE_BYTES, true),
+        ("vendor/huge.inc", MAX_INCLUDE_CANDIDATE_BYTES + 1, false),
+        ("src/main.rs", MAX_INCLUDE_CANDIDATE_BYTES + 1, true),
+        ("pkg/value_amd64.s", 64, true),
+        ("pkg/value_amd64.s", MAX_INCLUDE_CANDIDATE_BYTES, true),
+        ("pkg/huge_amd64.s", MAX_INCLUDE_CANDIDATE_BYTES + 1, false),
+        ("pkg/constants/value.h", 64, true),
+        ("pkg/constants/value.h", MAX_INCLUDE_CANDIDATE_BYTES, true),
         (
-            "vendor/huge.inc",
-            MAX_RUST_INCLUDE_CANDIDATE_BYTES + 1,
+            "pkg/constants/huge.h",
+            MAX_INCLUDE_CANDIDATE_BYTES + 1,
             false,
         ),
-        ("src/main.rs", MAX_RUST_INCLUDE_CANDIDATE_BYTES + 1, true),
         (".github/workflows/ci.yml", 64, true),
+        ("services/go.work", 64, true),
         ("src/message.txt", 64, false),
         ("assets/logo.png", 64, false),
     ] {
@@ -295,6 +332,7 @@ fn rust_include_candidates_are_materialized_within_the_source_limit() {
         );
     }
     assert!(!is_analyzer_input("src/implementation.inc"));
+    assert!(!is_analyzer_input("pkg/value_amd64.s"));
 }
 
 #[test]
@@ -366,4 +404,37 @@ fn a_polyglot_graph_report_includes_every_language_and_its_coverage() {
     assert_eq!(report.gaps, [gap]);
     assert_eq!(report.affected_source_count, 1);
     assert_eq!(report.anyone_crossing_count, 1);
+}
+
+#[test]
+fn polyglot_extractor_versions_accept_any_registered_combination() {
+    let versions = |entries: &[(&str, &str)]| {
+        ExtractorVersions::from(
+            entries
+                .iter()
+                .map(|(name, version)| ((*name).to_owned(), (*version).to_owned()))
+                .collect::<BTreeMap<_, _>>(),
+        )
+    };
+    for accepted in [
+        ExtractorVersions::polyglot_default(),
+        versions(&[(RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION)]),
+        versions(&[
+            (JS_TS_EXTRACTOR, DEPENDENCY_ANALYZER_VERSION),
+            (PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION),
+        ]),
+        versions(&[
+            (GO_EXTRACTOR, GO_EXTRACTOR_VERSION),
+            (PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION),
+        ]),
+    ] {
+        assert!(accepted.includes_polyglot_extractor(), "{accepted:?}");
+    }
+    for rejected in [
+        ExtractorVersions::default(),
+        ExtractorVersions::js_ts_default(),
+        versions(&[(RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION), ("cobol", "1")]),
+    ] {
+        assert!(!rejected.includes_polyglot_extractor(), "{rejected:?}");
+    }
 }

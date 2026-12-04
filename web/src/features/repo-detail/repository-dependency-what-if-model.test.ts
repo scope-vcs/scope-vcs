@@ -65,7 +65,9 @@ function response(partial: Partial<RepositoryVisibilityWhatIfResponse>): Reposit
       before_anyone_count: 3,
       before_crossing_count: 4,
       commit_oid: 'b81e09c4ad1f',
+      introduced_crossing_count: 1,
       introduced_crossings: [finding('web/new.ts', 'core/secret.ts')],
+      resolved_crossing_count: 4,
       resolved_crossings: [finding('web/app.ts', 'core/secret.ts')],
     },
     ...partial,
@@ -103,6 +105,7 @@ test('a simulation result compares crossings before and after and previews the m
   assert.equal(presentation.summary, "3 fewer imports would reach files some readers can't see")
   assert.equal(presentation.introduced.length, 1)
   assert.equal(presentation.resolved.length, 1)
+  assert.equal(presentation.resolvedCount, 4)
   assert.equal(presentation.afterMatrix.kind, 'matrix')
 
   const worse = whatIfPresentation(response({

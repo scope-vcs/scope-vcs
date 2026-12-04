@@ -6,6 +6,7 @@ const TEST_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
 const VITE_CONFIG_EXTENSIONS: &[&str] = &["ts", "js", "mjs"];
 const APP_ROUTER_FILES: &[&str] = &["page", "layout", "route", "loading", "error"];
 const WORKFLOW_DIRECTORY: &str = ".github/workflows/";
+const MAKEFILE_NAMES: &[&str] = &["Makefile", "makefile", "GNUmakefile"];
 
 struct PathParts<'a> {
     directories: Vec<&'a str>,
@@ -43,6 +44,12 @@ impl<'a> PathParts<'a> {
 
     fn parent_is(&self, name: &str) -> bool {
         self.directories.last() == Some(&name)
+    }
+
+    fn is_go_ignored(&self) -> bool {
+        self.directories.iter().chain([&self.name]).any(|segment| {
+            *segment == "testdata" || segment.starts_with('.') || segment.starts_with('_')
+        })
     }
 
     fn is_test_named(&self) -> bool {
@@ -92,6 +99,10 @@ fn convention_root(path: &str) -> Option<DependencyRoot> {
     let parts = PathParts::new(path);
     let (kind, source) = if is_test(&parts) {
         (DependencyRootKind::Test, "test file convention")
+    } else if let Some(source) = polyglot_test_source(&parts) {
+        (DependencyRootKind::Test, source)
+    } else if let Some(convention) = build_entry(path, &parts) {
+        convention
     } else {
         (
             DependencyRootKind::FrameworkRoute,
@@ -104,6 +115,46 @@ fn convention_root(path: &str) -> Option<DependencyRoot> {
 fn is_test(parts: &PathParts<'_>) -> bool {
     (parts.is_test_named() && parts.has_extension(TEST_EXTENSIONS))
         || (parts.has_directory("__tests__") && parts.has_extension(ROUTE_EXTENSIONS))
+}
+
+fn polyglot_test_source(parts: &PathParts<'_>) -> Option<&'static str> {
+    match parts.extension {
+        "go" if parts.stem.ends_with("_test") && !parts.is_go_ignored() => {
+            Some("go test file convention")
+        }
+        "py" if parts.stem.starts_with("test_")
+            || parts.stem.ends_with("_test")
+            || parts.stem == "conftest" =>
+        {
+            Some("python test file convention")
+        }
+        _ => None,
+    }
+}
+
+fn build_entry(path: &str, parts: &PathParts<'_>) -> Option<(DependencyRootKind, &'static str)> {
+    if parts.name.starts_with("Dockerfile")
+        || parts.name.starts_with("Containerfile")
+        || parts.extension == "dockerfile"
+    {
+        return Some((
+            DependencyRootKind::PackageEntry,
+            "container build file convention",
+        ));
+    }
+    if MAKEFILE_NAMES.contains(&parts.name) || parts.extension == "mk" {
+        return Some((DependencyRootKind::Script, "makefile convention"));
+    }
+    if is_workflow_root_file(path) {
+        return Some((DependencyRootKind::Workflow, "workflow file convention"));
+    }
+    if parts.name == "__main__.py" {
+        return Some((
+            DependencyRootKind::PackageEntry,
+            "python __main__ convention",
+        ));
+    }
+    None
 }
 
 fn framework_source(parts: &PathParts<'_>) -> Option<&'static str> {

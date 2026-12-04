@@ -21,10 +21,12 @@ const emptyDiff: RepositoryRequestDependencyDiffDetailResponse = {
   added_edges: [],
   base_commit_oid: 'a71c9f2',
   head_commit_oid: 'b81e09c',
+  new_crossing_count: 0,
   new_crossings: [],
   newly_unreferenced_files: [],
   removed_edge_count: 0,
   removed_edges: [],
+  resolved_crossing_count: 0,
   resolved_crossings: [],
 }
 
@@ -43,15 +45,17 @@ function present(
 test('a diff with new crossings summarizes edges, crossings, and unreferenced files', () => {
   const presentation = present({}, {
     added_edge_count: 3,
+    new_crossing_count: 1200,
     new_crossings: [crossing],
     newly_unreferenced_files: ['core/old.ts'],
     removed_edge_count: 1,
+    resolved_crossing_count: 1,
     resolved_crossings: [{ ...crossing, source_path: 'web/page.ts' }],
   })
   assert.equal(presentation.kind, 'diff')
   assert.equal(presentation.edges, '+3 / −1 edges')
   assert.deepEqual(presentation.highlights, [
-    { label: '1 new crossing', tone: 'danger' },
+    { label: '1200 new crossings', tone: 'danger' },
     { label: '1 resolved', tone: 'success' },
     { label: '1 file with no known references', tone: 'muted' },
   ])

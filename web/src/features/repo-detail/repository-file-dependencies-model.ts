@@ -78,6 +78,7 @@ const WITNESS_TAIL = 2
 
 const edgeLabels: Record<RepositoryDependencyEdgeKind, string> = {
   BuildDependency: 'build dependency',
+  ConfigReference: 'config reference',
   CrateReference: 'crate reference',
   Dependency: 'dependency',
   DevDependency: 'dev dependency',
@@ -86,6 +87,7 @@ const edgeLabels: Record<RepositoryDependencyEdgeKind, string> = {
   Import: 'import',
   Include: 'include',
   Module: 'module',
+  PackageMember: 'package member',
   PackageRoot: 'package root',
   ReExport: 're-export',
   Require: 'require',

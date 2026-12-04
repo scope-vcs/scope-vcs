@@ -182,16 +182,17 @@ mod tests {
         .unwrap();
 
         assert!(snapshot.source.join(".github/workflows/ci.yml").is_file());
-        assert!(
-            !snapshot
-                .source
-                .join(".github/workflows/nested/skip.yml")
-                .exists()
-        );
         let roots = discover_js_ts_roots(&snapshot.source, Some(&snapshot.manifest), None).roots;
         assert!(roots.iter().any(|root| root.path == "tools/check.mjs"
             && root.kind == DependencyRootKind::Workflow
             && root.source == ".github/workflows/ci.yml"));
+        let nested = ".github/workflows/nested/skip.yml";
+        assert!(snapshot.source.join(nested).is_file());
+        assert!(
+            !roots
+                .iter()
+                .any(|root| root.path == nested || root.source == nested)
+        );
     }
 
     #[test]

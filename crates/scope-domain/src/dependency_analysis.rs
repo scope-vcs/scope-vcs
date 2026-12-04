@@ -13,12 +13,26 @@ use std::{
 };
 use thiserror::Error;
 
-pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-8";
+pub const DEPENDENCY_ANALYZER_VERSION: &str = "oxc_parser@0.155.0+oxc_resolver@11.24.3+scope-9";
 pub const JS_TS_EXTRACTOR: &str = "js-ts";
 pub const RUST_EXTRACTOR: &str = "rust";
 pub const RUST_EXTRACTOR_VERSION: &str = "syn@2.0.119+cargo-1";
-pub const MAX_RUST_INCLUDE_CANDIDATE_BYTES: u64 = 2 * 1024 * 1024;
-const RUST_INCLUDE_CANDIDATE_EXTENSIONS: &[&str] = &["inc", "in"];
+pub const MAX_INCLUDE_CANDIDATE_BYTES: u64 = 2 * 1024 * 1024;
+const INCLUDE_CANDIDATE_EXTENSIONS: &[&str] = &["h", "inc", "in", "s"];
+pub const PYTHON_EXTRACTOR: &str = "python";
+pub const PYTHON_EXTRACTOR_VERSION: &str = "scope-python-1";
+pub const GO_EXTRACTOR: &str = "go";
+pub const GO_EXTRACTOR_VERSION: &str = "scope-go-1";
+pub const PATH_REF_EXTRACTOR: &str = "path-refs";
+pub const PATH_REF_EXTRACTOR_VERSION: &str = "scope-path-refs-1";
+const POLYGLOT_EXTRACTOR_VERSIONS: [(&str, &str); 4] = [
+    (RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION),
+    (PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION),
+    (GO_EXTRACTOR, GO_EXTRACTOR_VERSION),
+    (PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION),
+];
+
+const LOCKFILE_NAMES: &[&str] = &["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml"];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -32,8 +46,33 @@ impl ExtractorVersions {
         )]))
     }
 
+    pub fn polyglot_default() -> Self {
+        let mut versions = Self::js_ts_default();
+        versions.0.extend(
+            POLYGLOT_EXTRACTOR_VERSIONS
+                .iter()
+                .map(|(extractor, version)| ((*extractor).to_owned(), (*version).to_owned())),
+        );
+        versions
+    }
+
+    pub fn extractors(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
     pub fn get(&self, extractor: &str) -> Option<&str> {
         self.0.get(extractor).map(String::as_str)
+    }
+
+    pub fn includes_polyglot_extractor(&self) -> bool {
+        let polyglot = |extractor: &str| {
+            POLYGLOT_EXTRACTOR_VERSIONS
+                .iter()
+                .any(|(registered, _)| *registered == extractor)
+        };
+        self.extractors()
+            .all(|extractor| extractor == JS_TS_EXTRACTOR || polyglot(extractor))
+            && self.extractors().any(polyglot)
     }
 
     pub fn canonical_key(&self) -> String {
@@ -101,6 +140,8 @@ pub enum DependencyEdgeKind {
     TestInclude,
     TestCrateReference,
     TestExternCrate,
+    PackageMember,
+    ConfigReference,
 }
 
 impl DependencyEdgeKind {
@@ -125,6 +166,8 @@ impl DependencyEdgeKind {
             Self::TestInclude => "test-include",
             Self::TestCrateReference => "test-crate-reference",
             Self::TestExternCrate => "test-extern-crate",
+            Self::PackageMember => "package-member",
+            Self::ConfigReference => "config-reference",
         }
     }
 
@@ -148,7 +191,9 @@ impl DependencyEdgeKind {
             | Self::TestModule
             | Self::TestInclude
             | Self::TestCrateReference
-            | Self::TestExternCrate => self,
+            | Self::TestExternCrate
+            | Self::PackageMember
+            | Self::ConfigReference => self,
         }
     }
 
@@ -172,7 +217,9 @@ impl DependencyEdgeKind {
             | Self::Module
             | Self::Include
             | Self::CrateReference
-            | Self::ExternCrate => false,
+            | Self::ExternCrate
+            | Self::PackageMember
+            | Self::ConfigReference => false,
         }
     }
 }
@@ -227,6 +274,7 @@ pub struct DependencyReport {
     pub unsupported_files: Vec<String>,
     pub gaps: Vec<DependencyGap>,
     pub findings: Vec<DependencyFinding>,
+    pub crossing_count: usize,
     pub affected_source_count: usize,
     pub anyone_crossing_count: usize,
 }
@@ -235,7 +283,7 @@ impl DependencyReport {
     pub fn is_unsupported(&self) -> bool {
         self.analyzed_file_count == 0
             && !self.unsupported_files.is_empty()
-            && self.findings.is_empty()
+            && self.crossing_count == 0
             && self.gaps.is_empty()
     }
 }
@@ -329,35 +377,56 @@ pub fn is_analyzer_input(path: &str) -> bool {
 pub fn is_snapshot_materialized_input(path: &str, size_bytes: u64) -> bool {
     is_analyzer_input(path)
         || is_workflow_root_file(path)
-        || (is_rust_include_candidate(path) && size_bytes <= MAX_RUST_INCLUDE_CANDIDATE_BYTES)
+        || (is_include_candidate(path) && size_bytes <= MAX_INCLUDE_CANDIDATE_BYTES)
 }
 
-fn is_rust_include_candidate(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            RUST_INCLUDE_CANDIDATE_EXTENSIONS
-                .iter()
-                .any(|candidate| extension.eq_ignore_ascii_case(candidate))
-        })
+fn is_include_candidate(path: &str) -> bool {
+    path == "vendor/modules.txt"
+        || path.ends_with("/vendor/modules.txt")
+        || Path::new(path)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                INCLUDE_CANDIDATE_EXTENSIONS
+                    .iter()
+                    .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+            })
 }
 
 pub fn analyzer_language(path: &str) -> Option<&'static str> {
-    let path = Path::new(path);
-    if path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("Cargo.toml"))
-    {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if LOCKFILE_NAMES.contains(&name) {
+        return None;
+    }
+    if name.eq_ignore_ascii_case("Cargo.toml") || name == "pyproject.toml" {
         return Some("toml");
     }
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match name {
+        "setup.cfg" => return Some("ini"),
+        "go.mod" => return Some("go-mod"),
+        "go.work" => return Some("go-work"),
+        "Makefile" | "makefile" | "GNUmakefile" => return Some("make"),
+        _ => {}
+    }
+    if name.starts_with("Dockerfile") || name.starts_with("Containerfile") {
+        return Some("dockerfile");
+    }
+    let extension = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
         "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
         "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
         "json" | "jsonc" => Some("json"),
         "rs" => Some("rust"),
+        "py" | "pyi" => Some("python"),
+        "go" => Some("go"),
+        "dockerfile" => Some("dockerfile"),
+        "mk" => Some("make"),
+        "sh" | "bash" | "zsh" => Some("shell"),
+        "css" => Some("css"),
+        "scss" => Some("scss"),
+        "html" | "htm" => Some("html"),
+        "toml" => Some("toml"),
+        "yaml" | "yml" => Some("yaml"),
         _ => None,
     }
 }
@@ -369,6 +438,7 @@ pub fn evaluate_dependency_analysis(
     DependencyGraph::from_analysis(analysis).dependency_report(&analysis.analyzer_version, config)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct LabeledPath {
     pub(crate) label: ViewId,
     pub(crate) readers: u16,

@@ -28,7 +28,7 @@ export type RepositoryDependencyGapResponse = { path: string, reason: string, };
 
 export type RepositoryDependencyFindingResponse = { source_path: string, target_path: string, source_label: ViewId, target_label: ViewId, exposed_views: Array<ViewId>, severity: RepositoryDependencyCrossingSeverity, };
 
-export type RepositoryDependencyReportResponse = { commit_oid: string, analyzer_version: string, analyzed_file_count: number, unsupported_files: Array<string>, gaps: Array<RepositoryDependencyGapResponse>, findings: Array<RepositoryDependencyFindingResponse>, affected_source_count: number, anyone_crossing_count: number, };
+export type RepositoryDependencyReportResponse = { commit_oid: string, analyzer_version: string, analyzed_file_count: number, unsupported_files: Array<string>, gaps: Array<RepositoryDependencyGapResponse>, findings: Array<RepositoryDependencyFindingResponse>, crossing_count: number, affected_source_count: number, anyone_crossing_count: number, };
 
 export type RepositoryDependencyCheckResponse = { status: RepositoryDependencyCheckStatus, report: RepositoryDependencyReportResponse | null, error: string | null, };
 
@@ -38,7 +38,7 @@ export type RepositoryDependencyEdgePrecision = "Confirmed" | "Heuristic";
 
 export type RepositoryDependencyNodeCoverage = "Analyzed" | "Unsupported" | "Package" | "External";
 
-export type RepositoryDependencyEdgeKind = "Import" | "TypeImport" | "ReExport" | "TypeReExport" | "DynamicImport" | "Require" | "SideEffectImport" | "PackageRoot" | "Dependency" | "DevDependency" | "BuildDependency" | "Module" | "Include" | "CrateReference" | "ExternCrate" | "TestModule" | "TestInclude" | "TestCrateReference" | "TestExternCrate";
+export type RepositoryDependencyEdgeKind = "Import" | "TypeImport" | "ReExport" | "TypeReExport" | "DynamicImport" | "Require" | "SideEffectImport" | "PackageRoot" | "Dependency" | "DevDependency" | "BuildDependency" | "Module" | "Include" | "CrateReference" | "ExternCrate" | "TestModule" | "TestInclude" | "TestCrateReference" | "TestExternCrate" | "PackageMember" | "ConfigReference";
 
 export type RepositoryDependencyNeighborResponse = { key: string, node_kind: RepositoryDependencyNodeKind, edge_kind: RepositoryDependencyEdgeKind, precision: RepositoryDependencyEdgePrecision, coverage: RepositoryDependencyNodeCoverage, language: string | null, };
 
@@ -76,13 +76,13 @@ export type RepositoryVisibilityMoveRequest = { path: string, target_view: ViewI
 
 export type RepositoryVisibilityWhatIfRequest = { moves: Array<RepositoryVisibilityMoveRequest>, };
 
-export type RepositoryVisibilityWhatIfDetailResponse = { commit_oid: string, before_crossing_count: number, after_crossing_count: number, before_anyone_count: number, after_anyone_count: number, introduced_crossings: Array<RepositoryDependencyFindingResponse>, resolved_crossings: Array<RepositoryDependencyFindingResponse>, after_matrix: RepositoryViewClosureMatrixDetailResponse, };
+export type RepositoryVisibilityWhatIfDetailResponse = { commit_oid: string, before_crossing_count: number, after_crossing_count: number, before_anyone_count: number, after_anyone_count: number, introduced_crossing_count: number, resolved_crossing_count: number, introduced_crossings: Array<RepositoryDependencyFindingResponse>, resolved_crossings: Array<RepositoryDependencyFindingResponse>, after_matrix: RepositoryViewClosureMatrixDetailResponse, };
 
 export type RepositoryVisibilityWhatIfResponse = { status: RepositoryDependencyCheckStatus, what_if: RepositoryVisibilityWhatIfDetailResponse | null, error: string | null, };
 
 export type RepositoryDependencyDiffEdgeResponse = { source_kind: RepositoryDependencyNodeKind, source_key: string, target_kind: RepositoryDependencyNodeKind, target_key: string, kind: RepositoryDependencyEdgeKind, precision: RepositoryDependencyEdgePrecision, };
 
-export type RepositoryRequestDependencyDiffDetailResponse = { base_commit_oid: string, head_commit_oid: string, added_edges: Array<RepositoryDependencyDiffEdgeResponse>, removed_edges: Array<RepositoryDependencyDiffEdgeResponse>, added_edge_count: number, removed_edge_count: number, new_crossings: Array<RepositoryDependencyFindingResponse>, resolved_crossings: Array<RepositoryDependencyFindingResponse>, newly_unreferenced_files: Array<string>, };
+export type RepositoryRequestDependencyDiffDetailResponse = { base_commit_oid: string, head_commit_oid: string, added_edges: Array<RepositoryDependencyDiffEdgeResponse>, removed_edges: Array<RepositoryDependencyDiffEdgeResponse>, added_edge_count: number, removed_edge_count: number, new_crossing_count: number, resolved_crossing_count: number, new_crossings: Array<RepositoryDependencyFindingResponse>, resolved_crossings: Array<RepositoryDependencyFindingResponse>, newly_unreferenced_files: Array<string>, };
 
 export type RepositoryRequestDependencyDiffResponse = { status: RepositoryDependencyCheckStatus, diff: RepositoryRequestDependencyDiffDetailResponse | null, error: string | null, };
 

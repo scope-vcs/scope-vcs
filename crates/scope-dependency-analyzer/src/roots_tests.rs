@@ -86,6 +86,7 @@ fn package_fields_scripts_workflows_conventions_and_config_become_roots() {
     assert_eq!(
         found(&roots),
         [
+            (workflow, Workflow, "workflow file convention"),
             ("bin/tool.js", PackageEntry, "package.json#bin.tool"),
             (
                 "packages/lib/src/index.js",
@@ -285,6 +286,11 @@ fn snapshot_analysis_reports_content_discovered_roots_without_repo_config() {
     assert_eq!(
         found(&output.discovered_roots),
         [
+            (
+                ".github/workflows/ci.yml",
+                DependencyRootKind::Workflow,
+                "workflow file convention"
+            ),
             (
                 "src/custom-entry.ts",
                 DependencyRootKind::PackageEntry,

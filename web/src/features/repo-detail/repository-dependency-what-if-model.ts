@@ -19,7 +19,9 @@ export type WhatIfPresentation =
     crossings: WhatIfCount
     anyone: WhatIfCount
     introduced: RepositoryDependencyFindingResponse[]
+    introducedCount: number
     resolved: RepositoryDependencyFindingResponse[]
+    resolvedCount: number
     afterMatrix: ClosurePresentation
     summary: string
   }
@@ -68,8 +70,10 @@ export function whatIfPresentation(response: RepositoryVisibilityWhatIfResponse)
     anyone: whatIfCount(detail.before_anyone_count, detail.after_anyone_count),
     crossings,
     introduced: detail.introduced_crossings,
+    introducedCount: detail.introduced_crossing_count,
     kind: 'result',
     resolved: detail.resolved_crossings,
+    resolvedCount: detail.resolved_crossing_count,
     summary: whatIfSummary(crossings),
   }
 }

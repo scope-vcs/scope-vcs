@@ -177,8 +177,8 @@ async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_file
         ("CONFIG.JSON", r#"{"upper":true}"#, true),
         ("Settings.JsonC", r#"{"mixed":true}"#, true),
         (".github/workflows/ci.yml", "jobs: {}\n", true),
-        (".github/workflows/nested/skip.yml", "jobs: {}\n", false),
-        (".github/ci.yml", "jobs: {}\n", false),
+        (".github/workflows/nested/skip.yml", "jobs: {}\n", true),
+        (".github/ci.yml", "jobs: {}\n", true),
         ("assets/LOGO.PNG", "not really a png", false),
         (
             "internal/private.rs",
@@ -197,7 +197,9 @@ async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_file
         ),
         ("internal/generated.rs.in", "[1, 2, 3]\n", true),
         ("internal/message.txt", "hello\n", false),
-        ("internal/private.py", "PRIVATE = True\n", false),
+        ("internal/private.py", "PRIVATE = True\n", true),
+        ("Dockerfile", "COPY ./scripts/run.sh /run.sh\n", true),
+        ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n", false),
         ("assets/logo.png", "not really a png", false),
     ];
     let mut files = Vec::new();

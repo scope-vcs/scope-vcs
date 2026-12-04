@@ -36,7 +36,7 @@ export function dependencyCheckPresentation({
   const updating = refreshing || response.status === 'Updating' || response.status === 'Pending'
   const details = { coverage: dependencyCoverage(report, failed || updating), report }
 
-  if (report.findings.length > 0) {
+  if (report.crossing_count > 0) {
     return {
       details,
       kind: 'leak',
