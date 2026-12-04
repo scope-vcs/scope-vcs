@@ -19,7 +19,7 @@ async fn state_reads_preserve_viewer_visibility_and_bound_round_trips() {
         "user_owner",
         0,
         "/public.txt",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
     ));
     for (user_id, view) in [
         ("member", ViewId::parse("private").unwrap()),

@@ -1,7 +1,7 @@
 use super::main_pool::{forget_main_pool_packs, main_pool_packs};
 use super::*;
 use scope_domain::landing_file::{RepositoryLandingFile, RepositoryLandingFileMutation};
-use scope_domain::views::ViewId;
+use scope_domain::views::ZoneId;
 
 #[tokio::test]
 async fn readme_html_uses_postgres_when_git_cache_and_pack_objects_are_absent() {
@@ -20,7 +20,7 @@ async fn readme_html_uses_postgres_when_git_cache_and_pack_objects_are_absent() 
     apply_first_push_from_staging_repo(
         &state,
         &bare,
-        repo_config(ViewId::parse("public").unwrap()),
+        repo_config(ZoneId::parse("public").unwrap()),
     )
     .await;
 
@@ -68,7 +68,7 @@ async fn missing_landing_snapshot_does_not_fall_back_to_git() {
     let readme = source_blob(&state, "<h1>legacy row without snapshot</h1>");
     let path = ScopePath::parse("/README.html").unwrap();
     repo.graph.commits[0].changes.push(FileChange {
-        label: ViewId::parse("public").unwrap(),
+        label: ZoneId::parse("public").unwrap(),
         path: path.clone(),
         old_content: None,
         new_content: Some(readme.clone()),

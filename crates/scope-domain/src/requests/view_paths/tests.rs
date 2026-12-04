@@ -1,24 +1,25 @@
 use super::*;
 use crate::{
     repo_config::RepoConfigFileRule,
-    requests::fixtures::{agent, views_with_agent},
+    requests::fixtures::{agent, agent_zone, views_with_agent},
+    views::ZoneId,
 };
 
-fn config(default_view: ViewId) -> RepoConfig {
-    RepoConfig::with_default_view(default_view)
+fn config(default_zone: ZoneId) -> RepoConfig {
+    RepoConfig::with_default_zone(default_zone)
 }
 
 fn agent_config() -> RepoConfig {
-    let mut config = config(ViewId::public());
+    let mut config = config(ZoneId::public());
     config.views = views_with_agent();
     config.files.rules = vec![
         RepoConfigFileRule {
             path: "/src/**".into(),
-            view: agent(),
+            zone: agent_zone(),
         },
         RepoConfigFileRule {
             path: "/ops/**".into(),
-            view: ViewId::private(),
+            zone: ZoneId::private(),
         },
     ];
     config.validate().unwrap();
@@ -31,9 +32,9 @@ fn path(value: &str) -> ScopePath {
 
 #[test]
 fn current_view_paths_override_hidden_history_but_never_protected_paths() {
-    let config = config(ViewId::private());
+    let config = config(ZoneId::private());
     let history = PathHistory {
-        visibility_changes: vec![(path("/visible.txt"), ViewId::private(), ViewId::public())],
+        visibility_changes: vec![(path("/visible.txt"), ZoneId::private(), ZoneId::public())],
         ..PathHistory::default()
     };
     let views = config.views.clone();
@@ -53,10 +54,10 @@ fn current_view_paths_override_hidden_history_but_never_protected_paths() {
 
 #[test]
 fn deleted_or_relabelled_hidden_paths_cannot_be_recreated_under_view_defaults() {
-    let config = config(ViewId::public());
+    let config = config(ZoneId::public());
     let history = PathHistory {
-        file_change_labels: vec![(path("/old-private.txt"), ViewId::private())],
-        visibility_changes: vec![(path("/hidden.txt"), ViewId::public(), ViewId::private())],
+        file_change_labels: vec![(path("/old-private.txt"), ZoneId::private())],
+        visibility_changes: vec![(path("/hidden.txt"), ZoneId::public(), ZoneId::private())],
         ..PathHistory::default()
     };
     let views = config.views.clone();
@@ -74,10 +75,10 @@ fn deleted_or_relabelled_hidden_paths_cannot_be_recreated_under_view_defaults() 
 
 #[test]
 fn live_files_hidden_from_the_view_stay_hidden() {
-    let config = config(ViewId::public());
+    let config = config(ZoneId::public());
     let history = PathHistory {
         live_paths: BTreeSet::from([path("/live-private.txt")]),
-        file_change_labels: vec![(path("/always-public.txt"), ViewId::public())],
+        file_change_labels: vec![(path("/always-public.txt"), ZoneId::public())],
         ..PathHistory::default()
     };
     let views = config.views.clone();
@@ -95,7 +96,7 @@ fn live_files_hidden_from_the_view_stay_hidden() {
 fn a_public_request_cannot_recreate_a_path_that_once_carried_a_custom_label() {
     let config = agent_config();
     let history = PathHistory {
-        file_change_labels: vec![(path("/notes.txt"), agent())],
+        file_change_labels: vec![(path("/notes.txt"), agent_zone())],
         ..PathHistory::default()
     };
     let views = config.views.clone();
@@ -116,14 +117,14 @@ fn an_agent_request_edits_and_inspects_only_paths_the_agent_view_shows_or_may_cr
         live_paths: BTreeSet::from([path("/src/lib.rs"), path("/src/live-private.rs")]),
         visibility_changes: vec![(
             path("/src/relabeled-removed.rs"),
-            ViewId::private(),
-            agent(),
+            ZoneId::private(),
+            agent_zone(),
         )],
         file_change_labels: vec![
-            (path("/old-public.txt"), ViewId::public()),
-            (path("/src/old-agent.rs"), agent()),
-            (path("/src/once-private.rs"), ViewId::private()),
-            (path("/src/live-private.rs"), ViewId::private()),
+            (path("/old-public.txt"), ZoneId::public()),
+            (path("/src/old-agent.rs"), agent_zone()),
+            (path("/src/once-private.rs"), ZoneId::private()),
+            (path("/src/live-private.rs"), ZoneId::private()),
         ],
     };
     let views = config.views.clone();
@@ -151,12 +152,12 @@ fn an_agent_request_edits_and_inspects_only_paths_the_agent_view_shows_or_may_cr
             "{hidden}"
         );
     }
-    let mut policy = crate::policy::Policy::new(ViewId::private());
+    let mut policy = crate::policy::Policy::new(ZoneId::private());
     policy
         .add_rule(
             crate::policy::LabelRule {
                 path: path("/src/lib.rs"),
-                view: agent(),
+                zone: agent_zone(),
             },
             &crate::views::Views::builtin(),
         )
@@ -178,10 +179,13 @@ fn an_agent_request_edits_and_inspects_only_paths_the_agent_view_shows_or_may_cr
     {
         assert_eq!(inspection.can_read(path, &view, &views), expected, "{path}");
     }
-    assert_eq!(inspection.label(&path("/src/new.rs"), &views), agent());
+    assert_eq!(inspection.label(&path("/src/new.rs"), &views), agent_zone());
     assert!(!inspection.can_read(&path("/src/new.rs"), &ViewId::public(), &views));
     let removed = path("/src/removed-visible.rs");
-    for labels in [[ViewId::public(), agent()], [agent(), ViewId::public()]] {
+    for labels in [
+        [ZoneId::public(), agent_zone()],
+        [agent_zone(), ZoneId::public()],
+    ] {
         let mut reordered = history.clone();
         reordered
             .file_change_labels
@@ -189,7 +193,7 @@ fn an_agent_request_edits_and_inspects_only_paths_the_agent_view_shows_or_may_cr
         let inspected =
             policy.for_request_paths(&config, &reordered, &view, std::slice::from_ref(&removed));
         assert!(inspected.can_read(&removed, &view, &views));
-        assert_eq!(inspected.label(&removed, &views), agent());
+        assert_eq!(inspected.label(&removed, &views), agent_zone());
     }
     for protected in ["/.scope/RULES.md", "/AGENTS.md", "/.claude/settings.json"] {
         assert_eq!(

@@ -13,7 +13,7 @@ use scope_domain::{
         RepoLifecycleState, Repository,
         collaboration::{RepositoryMember, RepositoryMemberPermissions},
     },
-    views::{ViewDefinition, ViewIncludes, ViewReaders, ViewsTransition},
+    views::{ViewDefinition, ViewReaders, ViewZones, ViewsTransition, ZoneId},
     visibility_changes::{VisibilityChange, VisibilityChangeSet},
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
@@ -22,17 +22,29 @@ fn view(id: &str) -> ViewId {
     ViewId::parse(id).unwrap()
 }
 
+fn zone(id: &str) -> ZoneId {
+    ZoneId::parse(id).unwrap()
+}
+
 fn views_with(custom: &[(&str, &[&str])]) -> Views {
-    let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
-    for (id, includes) in custom {
-        definitions.push(ViewDefinition {
+    let builtin = Views::builtin();
+    let zones = builtin
+        .zones()
+        .iter()
+        .cloned()
+        .chain(custom.iter().map(|(id, _)| zone(id)))
+        .collect();
+    let definitions = builtin
+        .iter()
+        .cloned()
+        .chain(custom.iter().map(|(id, reads)| ViewDefinition {
             id: view(id),
             name: id.to_uppercase(),
-            includes: ViewIncludes::Some(includes.iter().map(|id| view(id)).collect()),
+            zones: ViewZones::Some(reads.iter().chain([id]).map(|id| zone(id)).collect()),
             readers: ViewReaders::Assigned,
-        });
-    }
-    Views::new(definitions).unwrap()
+        }))
+        .collect();
+    Views::new(zones, definitions).unwrap()
 }
 
 fn blob(seed: u64) -> SourceBlob {
@@ -60,7 +72,7 @@ fn commit(id: &str, files: &[(&str, &str, Option<u64>, u64)]) -> LogicalCommit {
                 path: ScopePath::parse(*path).unwrap(),
                 old_content: old.map(blob),
                 new_content: Some(blob(*new)),
-                label: view(label),
+                label: zone(label),
             })
             .collect(),
     }
@@ -93,7 +105,7 @@ fn store_and_repo(member_view: &str) -> (MetadataStore, Repository) {
         email: "views@example.com".into(),
         email_verified: true,
     };
-    let mut repo = Repository::new(&owner, "views", view("private"), "repoi_views").unwrap();
+    let mut repo = Repository::new(&owner, "views", zone("private"), "repoi_views").unwrap();
     repo.record.lifecycle_state = RepoLifecycleState::Ready;
     repo.collaboration.members.push(RepositoryMember {
         repo_id: repo.record.id.clone(),
@@ -190,8 +202,8 @@ async fn an_include_change_folds_into_one_boundary_commit_on_top_of_the_resumed_
             agent_alone.clone(),
             vec![VisibilityChange {
                 path: ScopePath::parse("/src/main.rs").unwrap(),
-                old_label: view("private"),
-                new_label: view("agent"),
+                old_label: zone("private"),
+                new_label: zone("agent"),
                 current_content: Some(blob(2)),
             }],
         )],
@@ -365,7 +377,7 @@ async fn an_open_requests_view_keeps_its_main_through_a_history_rebuild() {
         })
         .await
         .unwrap();
-    repo.graph.commits[0].changes[1].label = view("private");
+    repo.graph.commits[0].changes[1].label = zone("private");
     record(
         &mut repo,
         vec![commit("c1", &[("/README.md", "public", Some(1), 3)])],
@@ -609,7 +621,7 @@ fn edit(id: &str, changes: &[Edit<'_>]) -> LogicalCommit {
                     git_file_mode: mode.into(),
                     ..blob(seed)
                 }),
-                label: view(label),
+                label: zone(label),
             })
             .collect(),
         ..commit(id, &[("/unused", "public", None, 0)])
@@ -631,8 +643,8 @@ fn relabel(
         "views_owner".into(),
         vec![VisibilityChange {
             path: ScopePath::parse(path).unwrap(),
-            old_label: view(from),
-            new_label: view(to),
+            old_label: zone(from),
+            new_label: zone(to),
             current_content: Some(blob(seed)),
         }],
         None,

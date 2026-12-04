@@ -110,7 +110,7 @@ impl DependencyGraph {
 
 pub(super) struct CrossingRule<'a> {
     views: &'a Views,
-    anyone: u16,
+    anyone: u64,
 }
 
 impl<'a> CrossingRule<'a> {
@@ -130,7 +130,7 @@ impl<'a> CrossingRule<'a> {
         (exposed != 0).then(|| crossing_severity(exposed, self.anyone))
     }
 
-    pub(super) fn severity_of_mask(&self, exposed: u16) -> DependencyCrossingSeverity {
+    pub(super) fn severity_of_mask(&self, exposed: u64) -> DependencyCrossingSeverity {
         crossing_severity(exposed, self.anyone)
     }
 
@@ -192,6 +192,6 @@ pub(super) fn intern<T: PartialEq>(values: &mut Vec<T>, value: T) -> usize {
     }
 }
 
-pub(super) fn exposed(source: &LabeledPath, target: &LabeledPath) -> u16 {
+pub(super) fn exposed(source: &LabeledPath, target: &LabeledPath) -> u64 {
     source.readers & !target.readers
 }

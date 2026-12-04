@@ -110,7 +110,7 @@ function CrossingList({
   crossings: RepositoryDependencyFindingResponse[]
   title: string
   tone: 'danger' | 'success'
-  views: Pick<RepoViews, 'name'>
+  views: Pick<RepoViews, 'name' | 'zoneName'>
 }) {
   if (crossings.length === 0) return null
   return (
@@ -128,7 +128,7 @@ function CrossingList({
             </p>
             <p className="mt-0.5 flex flex-wrap items-center gap-2 text-muted-foreground">
               <span>
-                {views.name(crossing.source_label)} imports {views.name(crossing.target_label)}; hidden from{' '}
+                {views.zoneName(crossing.source_label)} imports {views.zoneName(crossing.target_label)}; hidden from{' '}
                 {crossing.exposed_views.map((view) => views.name(view)).join(', ')}
               </span>
               <Badge variant={crossing.severity === 'Anyone' ? 'danger' : 'warning'}>

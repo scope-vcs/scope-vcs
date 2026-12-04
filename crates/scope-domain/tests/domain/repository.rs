@@ -9,7 +9,7 @@ use scope_domain::{
         collaboration::{CollaborationState, RepositoryMember, RepositoryMemberPermissions},
         credentials::{FirstPushToken, FirstPushTokenStatus},
     },
-    views::{ViewId, Views},
+    views::{Views, ZoneId},
 };
 
 const TEST_OWNER_ID: &str = "user_owner";
@@ -23,7 +23,7 @@ fn test_owner() -> UserAccount {
     }
 }
 
-fn test_repo(visibility: ViewId) -> Repository {
+fn test_repo(visibility: ZoneId) -> Repository {
     let mut repo = Repository::new(&test_owner(), "repo", visibility, "repoi_test").unwrap();
     repo.record.lifecycle_state = Ready;
     repo
@@ -48,7 +48,7 @@ fn create_repository_makes_private_owner_repo_pending_first_push() {
     let repo = Repository::new(
         &owner,
         "Draft.Repo",
-        crate::support::private(),
+        crate::support::private_zone(),
         "repoi_test",
     )
     .unwrap();
@@ -60,19 +60,22 @@ fn create_repository_makes_private_owner_repo_pending_first_push() {
     );
     assert_eq!(repo.record.lifecycle_state, AwaitingFirstPush);
     assert_eq!(
-        repo.repo_config.files.default_view(),
-        crate::support::private()
+        repo.repo_config.files.default,
+        crate::support::private_zone()
     );
     assert!(repo.graph.commits.is_empty());
     let root = ScopePath::root();
     assert_eq!(
         repo.policy.label(&root, &Views::builtin()),
-        crate::support::private()
+        crate::support::private_zone()
     );
 
-    let root_view = repo.policy.label(&root, repo.repo_config.views());
-    assert!(repo.can_read_view(&repo.access_for_user_id(TEST_OWNER_ID), &root_view));
-    assert!(!repo.can_read_view(&RepositoryAccess::anonymous(&Views::builtin()), &root_view));
+    let views = repo.repo_config.views();
+    let root_zone = repo.policy.label(&root, views);
+    let owner = repo.access_for_user_id(TEST_OWNER_ID);
+    assert!(views.reads_zone(owner.reader_view().unwrap(), &root_zone));
+    let anonymous = RepositoryAccess::anonymous(&Views::builtin());
+    assert!(!views.reads_zone(anonymous.reader_view().unwrap(), &root_zone));
 }
 
 #[test]
@@ -83,7 +86,7 @@ fn repository_incarnation_requires_both_durable_identity_parts() {
 
 #[test]
 fn published_push_policy_uses_repository_member_permissions() {
-    let mut repo = test_repo(crate::support::public());
+    let mut repo = test_repo(crate::support::public_zone());
     add_pushing_member(&mut repo, "user_member");
 
     assert_eq!(
@@ -116,7 +119,7 @@ fn first_push_token_reports_active_expired_and_used_shape() {
 
 #[test]
 fn pending_invite_does_not_grant_private_access() {
-    let mut repo = test_repo(crate::support::private());
+    let mut repo = test_repo(crate::support::private_zone());
     let mut collaboration = CollaborationState {
         record: repo.record.clone(),
         views: repo.repo_config.views.clone(),

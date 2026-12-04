@@ -14,9 +14,8 @@ use scope_domain::{
         default_github_issue_import_view, start_github_issue_import,
     },
     repository::access::RepositoryAccess,
-    views::{ViewDefinition, ViewId, ViewIncludes, ViewReaders, Views},
+    views::{ViewId, Views},
 };
-use std::collections::BTreeSet;
 
 const NOW: u64 = 1_000;
 
@@ -41,14 +40,14 @@ fn connected(github_repository_id: u64) -> GitHubConnection {
 }
 
 fn views_with_partners() -> Views {
-    let mut definitions = Views::builtin().iter().cloned().collect::<Vec<_>>();
-    definitions.push(ViewDefinition {
-        id: ViewId::parse("partners").unwrap(),
-        name: "Partners".into(),
-        includes: ViewIncludes::Some(BTreeSet::from([crate::support::public()])),
-        readers: ViewReaders::Assigned,
-    });
-    Views::new(definitions).unwrap()
+    crate::support::builtin_views_with(
+        &["public", "private"],
+        vec![crate::support::assigned_view(
+            "partners",
+            "Partners",
+            &["public"],
+        )],
+    )
 }
 
 fn start(

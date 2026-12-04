@@ -13,7 +13,7 @@ use scope_domain::{
     },
     repo_config::RepoConfigFileRule,
     repository::{RepoLifecycleState, Repository, git::GitHead},
-    views::ViewId,
+    views::{ViewId, ZoneId},
 };
 
 mod polyglot;
@@ -47,7 +47,7 @@ fn repository() -> Repository {
     let mut repository = Repository::new(
         &owner,
         "repo",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
         "repoi_dependency_test",
     )
     .unwrap();
@@ -55,7 +55,7 @@ fn repository() -> Repository {
     repository.git_head = Some(GitHead::new("a".repeat(40), 1, 1));
     repository.repo_config.files.rules.push(RepoConfigFileRule {
         path: "/private.ts".into(),
-        view: ViewId::parse("private").unwrap(),
+        zone: ZoneId::parse("private").unwrap(),
     });
     repository
 }
@@ -141,8 +141,8 @@ async fn retained_edges_are_reevaluated_and_stale_policy_completion_is_rejected(
         vec![DependencyFinding {
             source_path: "public.ts".into(),
             target_path: "private.ts".into(),
-            source_label: ViewId::parse("public").unwrap(),
-            target_label: ViewId::parse("private").unwrap(),
+            source_label: ZoneId::parse("public").unwrap(),
+            target_label: ZoneId::parse("private").unwrap(),
             exposed_views: vec![ViewId::parse("public").unwrap()],
             severity: DependencyCrossingSeverity::Anyone,
         }]
@@ -787,4 +787,47 @@ async fn backfill_rebuilds_a_deleted_graph_without_marking_it_reusable() {
     assert_eq!(state.status, DependencyCheckStatus::Ready);
     assert_eq!(graph_heads(&store).await, vec!["a".repeat(40)]);
     assert_eq!(backfill().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn backfill_skips_healthy_repositories_before_later_candidates() {
+    let store = seeded_store().await;
+    let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
+    store
+        .jobs()
+        .complete_dependency_analysis_claim(
+            &first,
+            expected_graph(&first.git_head.head_oid),
+            NOW + 1,
+        )
+        .await
+        .unwrap();
+
+    let owner = UserAccount {
+        id: "dependency-owner-id".into(),
+        handle: "dependency-owner".into(),
+        email: "dependency-owner@scope.test".into(),
+        email_verified: true,
+    };
+    let mut pending_repo = Repository::new(
+        &owner,
+        "repo-pending",
+        ZoneId::parse("public").unwrap(),
+        "repoi_dependency_pending",
+    )
+    .unwrap();
+    pending_repo.record.lifecycle_state = RepoLifecycleState::Ready;
+    pending_repo.git_head = Some(GitHead::new("b".repeat(40), 1, 1));
+    store
+        .repositories()
+        .replace_repository_for_tests(pending_repo)
+        .await
+        .unwrap();
+
+    let enqueued = store
+        .jobs()
+        .enqueue_dependency_analysis_backfill(DEPENDENCY_ANALYZER_VERSION, NOW + 2, 1)
+        .await
+        .unwrap();
+    assert_eq!(enqueued, 1);
 }

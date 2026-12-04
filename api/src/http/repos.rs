@@ -60,10 +60,11 @@ pub(crate) async fn create_repo(
     Json(input): Json<CreateRepoRequest>,
 ) -> Result<Json<CreateRepoResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
-    let default_view = input
-        .file_default_view
-        .map(Into::into)
-        .unwrap_or_else(|| scope_domain::views::Views::builtin().full().clone());
+    let default_zone = input.file_default_zone.map(Into::into).unwrap_or_else(|| {
+        scope_domain::views::Views::builtin()
+            .full_only_zone()
+            .clone()
+    });
     let git_origin: &str = &state.git_public_url;
     let cleanup_state = state.clone();
     let (secret, token) = generate_first_push_token(&user.id)?;
@@ -77,7 +78,7 @@ pub(crate) async fn create_repo(
             scope_postgres::db::CreateRepositoryCommand {
                 owner_user_id: user.id.clone(),
                 name: input.name.clone(),
-                default_view,
+                default_zone,
                 init_tokens: (token, push_token),
                 now_unix: now,
             },
@@ -424,6 +425,10 @@ pub(super) fn repo_summary_response(
     state: &AppState,
     summary: RepoSummaryRead,
 ) -> RepoSummaryResponse {
+    let scope_api_contract::Views {
+        zones,
+        views: definitions,
+    } = (&summary.views).into();
     RepoSummaryResponse {
         id: summary.id,
         git_remote_url: repository_git_remote_url(
@@ -443,7 +448,8 @@ pub(super) fn repo_summary_response(
         change_version: summary.change_version,
         content_version: summary.content_version,
         access: repository_access_response(summary.access),
-        views: scope_api_contract::view_definitions(&summary.views),
+        zones,
+        views: definitions,
         open_request_count: summary.open_request_count,
     }
 }

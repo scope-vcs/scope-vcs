@@ -438,11 +438,14 @@ mod tests {
 
     #[test]
     fn main_pushes_go_through_the_full_view_or_the_pushers_own_view() {
-        let views: Views = serde_json::from_value(json!([
-            {"id": "public", "name": "Public", "includes": [], "readers": "anyone"},
-            {"id": "private", "name": "Private", "includes": "all", "readers": "assigned"},
-            {"id": "agent", "name": "Agent", "includes": ["public"], "readers": "assigned"},
-        ]))
+        let views: Views = serde_json::from_value(json!({
+            "zones": ["public", "private", "agent"],
+            "views": [
+                {"id": "public", "name": "Public", "zones": ["public"], "readers": "anyone"},
+                {"id": "private", "name": "Private", "zones": "all", "readers": "assigned"},
+                {"id": "agent", "name": "Agent", "zones": ["agent", "public"], "readers": "assigned"},
+            ],
+        }))
         .unwrap();
         let access = |view: &str, can_push| RepositoryAccessResponse {
             actor: crate::api::RepositoryActor::Member,

@@ -18,7 +18,7 @@ use scope_domain::{
             RepositoryMemberPermissions,
         },
     },
-    views::{ViewDefinition, ViewId, ViewIncludes, ViewReaders, Views},
+    views::{ViewId, Views, ZoneId},
 };
 
 const OWNER_ID: &str = "user_owner";
@@ -64,8 +64,13 @@ fn invite(repo: &mut CollaborationState, link_hash: &str, now_unix: u64) -> Resu
 }
 
 fn repo_with_invite() -> CollaborationState {
-    let created =
-        Repository::new(&owner(), "repo", crate::support::private(), "repoi_test").unwrap();
+    let created = Repository::new(
+        &owner(),
+        "repo",
+        crate::support::private_zone(),
+        "repoi_test",
+    )
+    .unwrap();
     let mut repo = CollaborationState {
         record: created.record,
         views: created.repo_config.views,
@@ -322,7 +327,7 @@ fn invites_name_an_existing_view_and_relabellers_need_the_full_view() {
         Repository::new(
             &owner(),
             "other",
-            ViewId::parse("agent").unwrap(),
+            ZoneId::parse("agent").unwrap(),
             "repoi_other"
         )
         .is_err()
@@ -332,15 +337,10 @@ fn invites_name_an_existing_view_and_relabellers_need_the_full_view() {
 #[test]
 fn invites_to_a_custom_view_accept_only_while_the_view_exists() {
     let mut repo = repo_with_invite();
-    let agent = ViewDefinition {
-        id: ViewId::parse("agent").unwrap(),
-        name: "Agent".into(),
-        includes: ViewIncludes::Some([crate::support::public()].into()),
-        readers: ViewReaders::Assigned,
-    };
-    let mut definitions: Vec<ViewDefinition> = Views::builtin().into();
-    definitions.push(agent.clone());
-    repo.views = Views::new(definitions).unwrap();
+    let agent = crate::support::assigned_view("agent", "Agent", &["public"]);
+    let with_agent =
+        crate::support::builtin_views_with(&["public", "private"], vec![agent.clone()]);
+    repo.views = with_agent.clone();
     let id = invite_id();
     create_repository_invite(
         &mut repo,
@@ -373,9 +373,7 @@ fn invites_to_a_custom_view_accept_only_while_the_view_exists() {
     assert_eq!(refused.kind, DomainErrorKind::Conflict);
     assert!(repo.member_for_user(&agent_user.id).is_none());
 
-    let mut definitions: Vec<ViewDefinition> = Views::builtin().into();
-    definitions.push(agent.clone());
-    repo.views = Views::new(definitions).unwrap();
+    repo.views = with_agent;
     match accept_repository_invite(&mut repo, &agent_user, "sha256:agent", CREATED_AT + 2).unwrap()
     {
         AcceptRepositoryInviteOutcome::Accepted(member) => {

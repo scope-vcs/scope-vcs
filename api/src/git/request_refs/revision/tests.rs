@@ -1,7 +1,7 @@
 use super::*;
 use crate::git::command::run_git_output;
 use scope_domain::requests::RequestActorRole;
-use scope_domain::views::ViewId;
+use scope_domain::views::{ViewId, ZoneId};
 use std::sync::Arc;
 
 fn fixture() -> (crate::git::test_repo::TestRepo, RequestRevision) {
@@ -76,7 +76,7 @@ fn seed_repository(
     let repo = scope_domain::repository::Repository::new(
         &owner,
         "repo",
-        ViewId::parse("private").unwrap(),
+        ZoneId::parse("private").unwrap(),
         "repoi_revision",
     )
     .unwrap();

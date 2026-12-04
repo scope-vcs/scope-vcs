@@ -4,7 +4,7 @@ use crate::error::PostgresError;
 use scope_domain::{
     content::SourceBlob,
     policy::{LabelRule, Policy, ScopePath},
-    views::ViewId,
+    views::ZoneId,
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder,
@@ -21,10 +21,10 @@ pub(crate) struct LiveFiles {
 impl LiveFiles {
     pub(crate) fn insert(&mut self, row: live_file::Model) -> Result<(), PostgresError> {
         let path = ScopePath::parse(row.path).map_err(PostgresError::internal)?;
-        if let Some(view) = row.view {
+        if let Some(zone) = row.view {
             self.rules.push(LabelRule {
                 path: path.clone(),
-                view: ViewId::parse(&view).map_err(PostgresError::internal)?,
+                zone: ZoneId::parse(&zone).map_err(PostgresError::internal)?,
             });
         }
         self.files.insert(
@@ -38,11 +38,11 @@ impl LiveFiles {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LiveFileRow<'a> {
     pub content: &'a SourceBlob,
-    pub view: Option<&'a ViewId>,
+    pub zone: Option<&'a ZoneId>,
 }
 
-pub(crate) fn file_rules(rules: &[LabelRule]) -> BTreeMap<&ScopePath, &ViewId> {
-    rules.iter().map(|rule| (&rule.path, &rule.view)).collect()
+pub(crate) fn file_rules(rules: &[LabelRule]) -> BTreeMap<&ScopePath, &ZoneId> {
+    rules.iter().map(|rule| (&rule.path, &rule.zone)).collect()
 }
 
 pub(crate) fn policy_without_file_rules(
@@ -117,10 +117,10 @@ where
         .all(conn)
         .await?
         .into_iter()
-        .map(|(path, view)| {
+        .map(|(path, zone)| {
             Ok(LabelRule {
                 path: ScopePath::parse(path).map_err(PostgresError::internal)?,
-                view: ViewId::parse(&view).map_err(PostgresError::internal)?,
+                zone: ZoneId::parse(&zone).map_err(PostgresError::internal)?,
             })
         })
         .collect()
@@ -144,7 +144,7 @@ where
                 path,
                 Some(LiveFileRow {
                     content,
-                    view: rules.get(path).copied(),
+                    zone: rules.get(path).copied(),
                 }),
             )
         }),
@@ -186,7 +186,7 @@ where
                 repo_id: repo_id.to_string(),
                 path: path.as_str().to_string(),
                 content: serde_json::to_value(row.content).map_err(PostgresError::internal)?,
-                view: row.view.map(|view| view.as_str().to_string()),
+                view: row.zone.map(|zone| zone.as_str().to_string()),
             }
             .into_active_model())
         })

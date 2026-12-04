@@ -2,7 +2,7 @@ use crate::support::*;
 use scope_cli::repo_config::{repo_config_path, write_worktree_scope_repo_config_with_base};
 use scope_domain::{
     repo_config::{RepoConfig, RepoConfigFileRule},
-    views::ViewId,
+    views::ZoneId,
 };
 use serde_json::Value;
 use std::{fs, path::Path};
@@ -15,15 +15,15 @@ fn fixture() -> (TempDir, RepoConfig) {
     fs::write(dir.path().join("docs/guide.md"), "guide").unwrap();
     fs::write(dir.path().join("docs/private/key"), "private").unwrap();
     fs::write(dir.path().join(".scope/runs/check.yml"), "workflow").unwrap();
-    let mut config = RepoConfig::with_default_view(ViewId::parse("private").unwrap());
+    let mut config = RepoConfig::with_default_zone(ZoneId::parse("private").unwrap());
     config.files.rules = vec![
         RepoConfigFileRule {
             path: "/docs/**".to_string(),
-            view: ViewId::parse("public").unwrap(),
+            zone: ZoneId::parse("public").unwrap(),
         },
         RepoConfigFileRule {
             path: "/docs/private/**".to_string(),
-            view: ViewId::parse("private").unwrap(),
+            zone: ZoneId::parse("private").unwrap(),
         },
     ];
     write_worktree_scope_repo_config_with_base(dir.path(), &config).unwrap();
@@ -53,21 +53,21 @@ fn show_explain_and_validate_agree_with_domain_and_preserve_local_state() {
     let before_state = fs::read(&state_path).unwrap();
     let show = json(dir.path(), &["visibility", "show"]);
     let paths = show["paths"].as_array().unwrap();
-    for (path, view, rule) in [
+    for (path, zone, rule) in [
         ("/README.md", "private", "inherited default"),
         ("/docs/guide.md", "public", "inherited /docs/**"),
         ("/docs/private/key", "private", "inherited /docs/private/**"),
         ("/.scope/runs/check.yml", "private", "forced private"),
     ] {
         let shown = paths.iter().find(|entry| entry["path"] == path).unwrap();
-        assert_eq!(shown["view"], view);
+        assert_eq!(shown["zone"], zone);
         assert_eq!(shown["rule"], rule);
         let explained = json(dir.path(), &["visibility", "explain", path]);
         assert_eq!(explained["path"], *shown);
     }
     let directory = json(dir.path(), &["visibility", "explain", "docs"]);
     assert_eq!(directory["path"]["mixed"], true);
-    assert!(directory["path"].get("view").is_none());
+    assert!(directory["path"].get("zone").is_none());
     let validated = json(dir.path(), &["visibility", "validate"]);
     assert_eq!(validated["valid"], true);
     assert_eq!(fs::read(config_path).unwrap(), before_config);
@@ -102,20 +102,14 @@ fn inspection_and_noninteractive_edit_do_not_initialize_missing_state() {
 }
 
 #[test]
-fn views_appear_by_name_and_removed_view_labels_are_refused() {
+fn zones_appear_by_id_and_removed_zone_labels_are_refused() {
     let (dir, mut config) = fixture();
-    let agent = ViewId::parse("agent").unwrap();
-    let mut definitions = Vec::from(config.views.clone());
-    definitions.push(scope_domain::views::ViewDefinition {
-        id: agent.clone(),
-        name: "Agent".into(),
-        includes: scope_domain::views::ViewIncludes::Some(
-            [ViewId::parse("public").unwrap()].into(),
-        ),
-        readers: scope_domain::views::ViewReaders::Assigned,
-    });
-    config.views = scope_domain::views::Views::new(definitions).unwrap();
-    config.files.rules[0].view = agent;
+    let agent = ZoneId::parse("agent").unwrap();
+    let mut zones = config.views.zones().to_vec();
+    zones.push(agent.clone());
+    config.views =
+        scope_domain::views::Views::new(zones, config.views.iter().cloned().collect()).unwrap();
+    config.files.rules[0].zone = agent;
     write_worktree_scope_repo_config_with_base(dir.path(), &config).unwrap();
 
     let shown = scope_command(dir.path())
@@ -126,11 +120,11 @@ fn views_appear_by_name_and_removed_view_labels_are_refused() {
     assert!(
         String::from_utf8(shown.stdout)
             .unwrap()
-            .starts_with("Agent /docs/guide.md")
+            .starts_with("agent /docs/guide.md")
     );
 
     let mut removed = serde_json::to_value(&config).unwrap();
-    removed["views"].as_array_mut().unwrap().pop();
+    removed["zones"].as_array_mut().unwrap().pop();
     let candidate = dir.path().join("removed-agent.json");
     fs::write(&candidate, removed.to_string()).unwrap();
     let refused = scope_command(dir.path())
@@ -140,7 +134,7 @@ fn views_appear_by_name_and_removed_view_labels_are_refused() {
         .unwrap();
     assert_eq!(refused.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("unknown view agent"),
+        String::from_utf8_lossy(&refused.stderr).contains("unknown zone agent"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
@@ -149,7 +143,7 @@ fn views_appear_by_name_and_removed_view_labels_are_refused() {
 #[test]
 fn preview_compares_proposed_policy_without_saving_or_changing_managed_paths() {
     let (dir, mut candidate) = fixture();
-    candidate.files.default = ViewId::parse("public").unwrap();
+    candidate.files.default = ZoneId::parse("public").unwrap();
     let candidate_dir = TempDir::new("visibility-proposal");
     let candidate_path = candidate_dir.path().join("repo.json");
     fs::write(&candidate_path, serde_json::to_vec(&candidate).unwrap()).unwrap();
@@ -174,8 +168,8 @@ fn preview_compares_proposed_policy_without_saving_or_changing_managed_paths() {
     let changes = result["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0]["path"], "/README.md");
-    assert_eq!(changes[0]["before_view"], "private");
-    assert_eq!(changes[0]["after_view"], "public");
+    assert_eq!(changes[0]["before_zone"], "private");
+    assert_eq!(changes[0]["after_zone"], "public");
     assert_eq!(fs::read(config_path).unwrap(), original);
 }
 
@@ -201,7 +195,7 @@ fn show_and_explain_preserve_filename_identity_and_escape_terminal_control_chara
     fs::write(dir.path().join(name), "private").unwrap();
     let result = json(dir.path(), &["visibility", "explain", name]);
     assert_eq!(result["path"]["path"], format!("/{name}"));
-    assert_eq!(result["path"]["view"], "private");
+    assert_eq!(result["path"]["zone"], "private");
     assert_eq!(result["present_in_worktree"], true);
     let output = scope_command(dir.path())
         .args(["visibility", "explain", name])

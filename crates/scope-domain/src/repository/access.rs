@@ -150,7 +150,7 @@ impl RepositoryAccess {
         views.get(view).is_some()
             && self
                 .reader_view()
-                .is_some_and(|reader| views.may_read(reader, view))
+                .is_some_and(|reader| views.may_read_view(reader, view))
     }
 
     pub fn reads_full_view(&self, views: &Views) -> bool {
@@ -315,9 +315,10 @@ mod tests {
         let public = RepositoryAccess::anonymous(&crate::views::Views::builtin());
         assert!(public.can_read_view(&views, &ViewId::public()));
         assert!(!public.can_read_view(&views, &ViewId::private()));
-        let private_only = Views::new(vec![
-            Vec::<crate::views::ViewDefinition>::from(Views::builtin())[1].clone(),
-        ])
+        let private_only = Views::new(
+            vec![crate::views::ZoneId::private()],
+            vec![views.get(&ViewId::private()).unwrap().clone()],
+        )
         .unwrap();
         assert!(!public.can_read_view(&private_only, &ViewId::public()));
         let owner = repository_access_for_user_id(

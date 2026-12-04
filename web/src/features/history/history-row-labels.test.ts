@@ -62,11 +62,11 @@ test('labels repository history entries by their actual update kind', () => {
     views: null,
   }
 
-  const views = repoViews([
-    { id: 'public', name: 'Public', includes: [], readers: 'anyone' },
-    { id: 'private', name: 'Private', includes: 'all', readers: 'assigned' },
-    { id: 'agent', name: 'Agent', includes: ['public'], readers: 'assigned' },
-  ])
+  const views = repoViews({ zones: ['public', 'private', 'agent'], views: [
+    { id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' },
+    { id: 'private', name: 'Private', zones: 'all', readers: 'assigned' },
+    { id: 'agent', name: 'Agent', zones: ['agent', 'public'], readers: 'assigned' },
+  ] })
 
   assert.equal(historyEntryLabels({ ...base, kind: 'push' }, 'public', views).kind, null)
   assert.equal(historyEntryLabels({ ...base, kind: 'merged_request' }, 'public', views).kind, 'Merged')

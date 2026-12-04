@@ -11,7 +11,7 @@ use scope_domain::{
         DependencyRoot, DependencyRootKind, FileReachabilityStatus, ReachabilityProfile,
     },
     repo_config::{RepoConfig, RepoConfigFileRule},
-    views::ViewId,
+    views::ZoneId,
 };
 use std::{fs, io, path::Path, process::Command};
 
@@ -197,12 +197,12 @@ fn write_polyglot_repository(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn private_config(public: ViewId, private: &ViewId) -> RepoConfig {
-    let mut config = RepoConfig::with_default_view(public);
+fn private_config(public: ZoneId, private: &ZoneId) -> RepoConfig {
+    let mut config = RepoConfig::with_default_zone(public);
     for path in ["/private/**", "/src/secret.rs"] {
         config.files.rules.push(RepoConfigFileRule {
             path: path.into(),
-            view: private.clone(),
+            zone: private.clone(),
         });
     }
     config
@@ -212,8 +212,8 @@ fn private_config(public: ViewId, private: &ViewId) -> RepoConfig {
 fn binary_writes_a_validated_dependency_graph_for_a_polyglot_snapshot() {
     let root = tempfile::tempdir().expect("snapshot");
     write_polyglot_repository(root.path()).expect("fixture");
-    let public = ViewId::parse("public").expect("public view");
-    let private = ViewId::parse("private").expect("private view");
+    let public = ZoneId::parse("public").expect("public zone");
+    let private = ZoneId::parse("private").expect("private zone");
 
     let output = Command::new(env!("CARGO_BIN_EXE_scope-analyzer"))
         .arg(root.path())
@@ -391,8 +391,8 @@ fn write_repository(
         .collect()
 }
 
-fn mixed_config(public: ViewId, private: &ViewId) -> RepoConfig {
-    let mut config = RepoConfig::with_default_view(public);
+fn mixed_config(public: ZoneId, private: &ZoneId) -> RepoConfig {
+    let mut config = RepoConfig::with_default_zone(public);
     for path in [
         "/scripts/**",
         "/go/internal/**",
@@ -405,7 +405,7 @@ fn mixed_config(public: ViewId, private: &ViewId) -> RepoConfig {
     ] {
         config.files.rules.push(RepoConfigFileRule {
             path: path.into(),
-            view: private.clone(),
+            zone: private.clone(),
         });
     }
     config
@@ -515,8 +515,8 @@ fn binary_graphs_a_mixed_repository_with_heuristic_keep_alive_references() {
                 && neighbor.precision == DependencyEdgePrecision::Heuristic)
     );
 
-    let public = ViewId::parse("public").expect("public view");
-    let private = ViewId::parse("private").expect("private view");
+    let public = ZoneId::parse("public").expect("public zone");
+    let private = ZoneId::parse("private").expect("private zone");
     let matrix = graph
         .view_closure_matrix(&mixed_config(public.clone(), &private), 20)
         .expect("closure matrix");
@@ -752,13 +752,13 @@ fn binary_graph_reaches_go_embedded_assets_and_skips_build_ignored_generators() 
         );
     }
 
-    let public = ViewId::parse("public").expect("public view");
-    let private = ViewId::parse("private").expect("private view");
-    let mut config = RepoConfig::with_default_view(public.clone());
+    let public = ZoneId::parse("public").expect("public zone");
+    let private = ZoneId::parse("private").expect("private zone");
+    let mut config = RepoConfig::with_default_zone(public.clone());
     for path in ["/assets/**", "/tools/**"] {
         config.files.rules.push(RepoConfigFileRule {
             path: path.into(),
-            view: private.clone(),
+            zone: private.clone(),
         });
     }
     let matrix = graph

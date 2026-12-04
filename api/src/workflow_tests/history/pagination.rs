@@ -1,5 +1,5 @@
 use super::*;
-use scope_domain::views::ViewId;
+use scope_domain::views::ZoneId;
 
 #[tokio::test]
 async fn history_cursor_rejects_appended_history_and_restarts_from_the_new_generation() {
@@ -104,8 +104,8 @@ async fn history_cursor_restarts_after_reprojection_while_entry_urls_remain_stab
             author_id: test_owner_id(),
             changes: vec![scope_domain::visibility_changes::VisibilityChange {
                 path: ScopePath::parse("/README.md").unwrap(),
-                old_label: ViewId::parse("public").unwrap(),
-                new_label: ViewId::parse("private").unwrap(),
+                old_label: ZoneId::parse("public").unwrap(),
+                new_label: ZoneId::parse("private").unwrap(),
                 current_content: Some(source_blob(&state, "version 1")),
             }],
         });

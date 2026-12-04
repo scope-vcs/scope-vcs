@@ -25,9 +25,10 @@ fn gap_paths(discovery: &RootDiscovery) -> Vec<&str> {
 
 fn config(roots: &str) -> RepoConfig {
     let views = serde_json::to_string(&scope_domain::views::Views::builtin()).unwrap();
+    let views = &views[1..views.len() - 1];
     RepoConfig::parse_json(
         format!(
-            r#"{{"kind":"scope.repo-config","version":4,"views":{views},"files":{{"default":"public"}},"dependencies":{{"roots":{roots}}}}}"#
+            r#"{{"kind":"scope.repo-config","version":5,{views},"files":{{"default":"public"}},"dependencies":{{"roots":{roots}}}}}"#
         )
         .as_bytes(),
     )

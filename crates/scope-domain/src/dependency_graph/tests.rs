@@ -7,7 +7,7 @@ use crate::{
     },
     policy::ScopePath,
     repo_config::RepoConfig,
-    views::ViewId,
+    views::{ViewId, ZoneId},
 };
 use std::collections::BTreeMap;
 
@@ -15,6 +15,10 @@ type Corruption = (fn(&mut DependencyGraph), DependencyGraphError);
 
 fn view(id: &str) -> ViewId {
     ViewId::parse(id).unwrap()
+}
+
+fn zone(id: &str) -> ZoneId {
+    ZoneId::parse(id).unwrap()
 }
 
 fn analysis(edges: &[(&str, &str, DependencyEdgeKind)]) -> StoredDependencyAnalysis {
@@ -439,18 +443,19 @@ fn view_closure_matrix_agrees_with_the_dependency_report_for_confirmed_file_edge
     let config = RepoConfig::parse_json(
         br#"{
             "kind": "scope.repo-config",
-            "version": 4,
+            "version": 5,
+            "zones": ["public","partners","contractors","private"],
             "views": [
-                {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
-                {"id":"public","name":"Public","includes":[],"readers":"anyone"},
-                {"id":"partners","name":"Partners","includes":["public"],"readers":"assigned"},
-                {"id":"contractors","name":"Contractors","includes":["public"],"readers":"assigned"}
+                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
+                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
+                {"id":"partners","name":"Partners","zones":["public","partners"],"readers":"assigned"},
+                {"id":"contractors","name":"Contractors","zones":["public","contractors"],"readers":"assigned"}
             ],
             "files": {
                 "default": "public",
                 "rules": [
-                    {"path":"/partners/**","view":"partners"},
-                    {"path":"/contractors/**","view":"contractors"}
+                    {"path":"/partners/**","zone":"partners"},
+                    {"path":"/contractors/**","zone":"contractors"}
                 ]
             }
         }"#,
@@ -554,7 +559,7 @@ fn view_closure_matrix_agrees_with_the_dependency_report_for_confirmed_file_edge
         matrix
             .cells
             .iter()
-            .find(|cell| cell.source_label == view(source) && cell.target_label == view(target))
+            .find(|cell| cell.source_label == zone(source) && cell.target_label == zone(target))
             .unwrap()
     };
     let public_to_partners = cell("public", "partners");
@@ -596,18 +601,19 @@ fn view_closure_matrix_includes_inherited_safe_flows_for_views_reading_both_side
     let config = RepoConfig::parse_json(
         br#"{
             "kind": "scope.repo-config",
-            "version": 4,
+            "version": 5,
+            "zones": ["public","partners","contractors","private"],
             "views": [
-                {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
-                {"id":"public","name":"Public","includes":[],"readers":"anyone"},
-                {"id":"partners","name":"Partners","includes":[],"readers":"assigned"},
-                {"id":"contractors","name":"Contractors","includes":["public","partners"],"readers":"assigned"}
+                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
+                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
+                {"id":"partners","name":"Partners","zones":["partners"],"readers":"assigned"},
+                {"id":"contractors","name":"Contractors","zones":["public","partners","contractors"],"readers":"assigned"}
             ],
             "files": {
                 "default": "public",
                 "rules": [
-                    {"path":"/partners/**","view":"partners"},
-                    {"path":"/contractors/**","view":"contractors"}
+                    {"path":"/partners/**","zone":"partners"},
+                    {"path":"/contractors/**","zone":"contractors"}
                 ]
             }
         }"#,
@@ -634,10 +640,172 @@ fn view_closure_matrix_includes_inherited_safe_flows_for_views_reading_both_side
     assert_eq!(
         column("contractors").safe_flows,
         vec![ViewSafeFlow {
-            target_label: view("partners"),
+            target_label: zone("partners"),
             edge_count: 1,
         }]
     );
+}
+
+#[test]
+fn view_closure_matrix_cells_cover_every_zone_and_shared_zones_flow_without_self_loops() {
+    let config = RepoConfig::parse_json(
+        br#"{
+            "kind": "scope.repo-config",
+            "version": 5,
+            "zones": ["public","shared","partner-only","private"],
+            "views": [
+                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
+                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
+                {"id":"partners","name":"Partners","zones":["public","shared","partner-only"],"readers":"assigned"},
+                {"id":"contractors","name":"Contractors","zones":["public","shared"],"readers":"assigned"}
+            ],
+            "files": {
+                "default": "public",
+                "rules": [
+                    {"path":"/shared/**","zone":"shared"},
+                    {"path":"/partner/**","zone":"partner-only"},
+                    {"path":"/private/**","zone":"private"}
+                ]
+            }
+        }"#,
+    )
+    .unwrap();
+    let analysis = analysis(&[
+        ("public/a.ts", "shared/x.ts", DependencyEdgeKind::Import),
+        ("shared/x.ts", "shared/w.ts", DependencyEdgeKind::Import),
+        ("partner/y.ts", "shared/x.ts", DependencyEdgeKind::Import),
+        ("shared/x.ts", "partner/y.ts", DependencyEdgeKind::Import),
+        ("shared/w.ts", "private/z.ts", DependencyEdgeKind::Import),
+    ]);
+    let graph = DependencyGraph::from_analysis(&analysis);
+
+    let matrix = graph.view_closure_matrix(&config, 2).unwrap();
+    let report = evaluate_dependency_analysis(&analysis, &config).unwrap();
+
+    assert_eq!(
+        matrix
+            .views
+            .iter()
+            .map(|column| (
+                column.id.as_str(),
+                column.anyone,
+                column.file_count,
+                column.broken_edge_count,
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("public", true, 5, 1),
+            ("maintainer", false, 9, 0),
+            ("partners", false, 8, 1),
+            ("contractors", false, 7, 2)
+        ]
+    );
+    let safe_flows = |id: &str| {
+        matrix
+            .views
+            .iter()
+            .find(|column| column.id == view(id))
+            .unwrap()
+            .safe_flows
+            .iter()
+            .map(|flow| (flow.target_label.as_str(), flow.edge_count))
+            .collect::<Vec<_>>()
+    };
+    assert!(safe_flows("public").is_empty());
+    assert!(safe_flows("contractors").is_empty());
+    assert_eq!(safe_flows("partners"), vec![("shared", 2)]);
+    assert_eq!(
+        safe_flows("maintainer"),
+        vec![("shared", 2), ("partner-only", 1)]
+    );
+    assert_eq!(matrix.cells.len(), 16);
+    assert_eq!(matrix.total_confirmed_edges, 5);
+    assert_eq!(matrix.total_crossings, 3);
+    assert_eq!(matrix.total_crossings, report.findings.len());
+    let cell = |source: &str, target: &str| {
+        matrix
+            .cells
+            .iter()
+            .find(|cell| cell.source_label == zone(source) && cell.target_label == zone(target))
+            .unwrap()
+    };
+    let public_to_shared = cell("public", "shared");
+    assert_eq!(public_to_shared.exposed_views, vec![view("public")]);
+    assert_eq!(
+        public_to_shared.severity,
+        Some(DependencyCrossingSeverity::Anyone)
+    );
+    let shared_to_partner_only = cell("shared", "partner-only");
+    assert_eq!(
+        shared_to_partner_only.exposed_views,
+        vec![view("contractors")]
+    );
+    assert_eq!(
+        shared_to_partner_only.severity,
+        Some(DependencyCrossingSeverity::Assigned)
+    );
+    let shared_to_private = cell("shared", "private");
+    assert_eq!(
+        shared_to_private.exposed_views,
+        vec![view("partners"), view("contractors")]
+    );
+    assert_eq!(shared_to_private.sample_edges.len(), 1);
+    let shared_to_shared = cell("shared", "shared");
+    assert_eq!(shared_to_shared.edge_count, 1);
+    assert!(!shared_to_shared.crossing);
+    let partner_only_to_shared = cell("partner-only", "shared");
+    assert_eq!(partner_only_to_shared.edge_count, 1);
+    assert!(partner_only_to_shared.exposed_views.is_empty());
+}
+
+#[test]
+fn views_with_identical_zone_sets_report_identical_safe_flows_regardless_of_view_id() {
+    let config = RepoConfig::parse_json(
+        br#"{
+            "kind": "scope.repo-config",
+            "version": 5,
+            "zones": ["public","frontend","shared","private"],
+            "views": [
+                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
+                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
+                {"id":"frontend","name":"Frontend","zones":["public","frontend","shared"],"readers":"assigned"},
+                {"id":"frontend-agent","name":"Frontend agent","zones":["public","frontend","shared"],"readers":"assigned"}
+            ],
+            "files": {
+                "default": "private",
+                "rules": [
+                    {"path":"/public/**","zone":"public"},
+                    {"path":"/frontend/**","zone":"frontend"},
+                    {"path":"/shared/**","zone":"shared"}
+                ]
+            }
+        }"#,
+    )
+    .unwrap();
+    let graph = DependencyGraph::from_analysis(&analysis(&[
+        ("shared/x.ts", "frontend/a.ts", DependencyEdgeKind::Import),
+        ("frontend/a.ts", "public/p.ts", DependencyEdgeKind::Import),
+    ]));
+
+    let matrix = graph.view_closure_matrix(&config, 2).unwrap();
+    let safe_flows = |id: &str| {
+        matrix
+            .views
+            .iter()
+            .find(|column| column.id == view(id))
+            .unwrap()
+            .safe_flows
+            .clone()
+    };
+
+    assert_eq!(
+        safe_flows("frontend"),
+        vec![ViewSafeFlow {
+            target_label: zone("public"),
+            edge_count: 1,
+        }]
+    );
+    assert_eq!(safe_flows("frontend-agent"), safe_flows("frontend"));
 }
 
 #[test]
@@ -703,14 +871,15 @@ fn view_manifest_entries_list_only_paths_the_view_shows() {
     let config = RepoConfig::parse_json(
         br#"{
             "kind": "scope.repo-config",
-            "version": 4,
+            "version": 5,
+            "zones": ["public","private"],
             "views": [
-                {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
-                {"id":"public","name":"Public","includes":[],"readers":"anyone"}
+                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
+                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"}
             ],
             "files": {
-                "default": "maintainer",
-                "rules": [{"path":"/public/**","view":"public"}]
+                "default": "private",
+                "rules": [{"path":"/public/**","zone":"public"}]
             }
         }"#,
     )

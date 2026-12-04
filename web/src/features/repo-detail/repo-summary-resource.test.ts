@@ -36,7 +36,8 @@ const summary = (change_version: number, actor: 'Owner' | 'Public' = 'Owner'): R
       actor, view: 'public', can_push: false,
       can_change_file_visibility: false, can_manage_members: false, can_delete_repo: false,
     },
-    views: [{ id: 'public', name: 'Public', includes: [], readers: 'anyone' }],
+    zones: ['public'],
+    views: [{ id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' }],
   },
 })
 const event = (version: number, kind: RepoChangeEvent['kind'] = { RepositoryChanged: { reason: 'changed' } }): RepoChangeEvent =>

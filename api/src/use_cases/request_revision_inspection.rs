@@ -10,7 +10,7 @@ use scope_domain::{
         FileLineChanges, RenameVisibility, RequestCommitMembershipFacts, RequestCommitRange,
         RequestComparison, RequestRevision,
     },
-    views::{ViewId, Views},
+    views::{Views, ZoneId},
 };
 use std::{collections::BTreeSet, path::Path as FsPath};
 
@@ -33,7 +33,7 @@ pub(crate) struct RequestChange {
     pub(crate) new_mode: Option<String>,
     pub(crate) old_oid: Option<String>,
     pub(crate) new_oid: Option<String>,
-    pub(crate) label: ViewId,
+    pub(crate) label: ZoneId,
 }
 
 #[derive(Debug)]

@@ -57,15 +57,15 @@ test('a public contributor asks for review and a member of any view marks ready'
 })
 
 test('invitees show only on requests in the anonymous view', () => {
-  const views = repoViews([
-    { id: 'public', name: 'Public', includes: [], readers: 'anyone' },
-    { id: 'private', name: 'Private', includes: 'all', readers: 'assigned' },
-    { id: 'agent', name: 'Agent', includes: ['public'], readers: 'assigned' },
-  ])
+  const views = repoViews({ zones: ['public', 'private', 'agent'], views: [
+    { id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' },
+    { id: 'private', name: 'Private', zones: 'all', readers: 'assigned' },
+    { id: 'agent', name: 'Agent', zones: ['agent', 'public'], readers: 'assigned' },
+  ] })
   const inView = (view: string) => ({ view, invitees: [] })
   assert.equal(requestShowsInvitees(inView('public'), views), true)
   assert.equal(requestShowsInvitees(inView('agent'), views), false)
   assert.equal(requestShowsInvitees(inView('private'), views), false)
-  const noAnyone = repoViews([{ id: 'private', name: 'Private', includes: 'all', readers: 'assigned' }])
+  const noAnyone = repoViews({ zones: ['private'], views: [{ id: 'private', name: 'Private', zones: 'all', readers: 'assigned' }] })
   assert.equal(requestShowsInvitees(inView('private'), noAnyone), false)
 })

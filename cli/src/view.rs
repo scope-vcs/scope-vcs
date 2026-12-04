@@ -11,7 +11,7 @@ use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use scope_domain::{
     repo_config::{RepoConfig, RepoConfigError},
-    views::{ViewDefinition, ViewId, ViewIncludes, ViewReaders, Views},
+    views::{ViewDefinition, ViewId, ViewReaders, ViewZones, Views, ZoneId},
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -27,7 +27,7 @@ pub struct ViewArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ViewCommand {
-    #[command(about = "List the views in the local repository configuration")]
+    #[command(about = "List the zones and views in the local repository configuration")]
     List,
     #[command(flatten)]
     Edit(ViewEdit),
@@ -42,49 +42,63 @@ pub enum ViewEdit {
         #[arg(long, help = "Display name shown wherever the view appears")]
         name: String,
         #[arg(
-            long = "include",
-            value_name = "VIEW",
-            value_parser = parse_view_id,
-            help = "View whose files this view also shows; repeat for several"
+            long = "zone",
+            value_name = "ZONE",
+            value_parser = parse_zone_id,
+            help = "Zone whose files this view shows; repeat for several"
         )]
-        includes: Vec<ViewId>,
+        zones: Vec<ZoneId>,
         #[arg(
             long,
             help = "Let anyone, including signed-out readers, read this view"
         )]
         anyone: bool,
     },
-    #[command(about = "Rename a view; its id and every label stay the same")]
+    #[command(about = "Rename a view; its id stays the same")]
     Rename {
         #[arg(value_parser = parse_view_id)]
         id: ViewId,
         name: String,
     },
-    #[command(about = "Remove a view that no file, rule, or other view uses")]
+    #[command(about = "Remove a view")]
     Remove {
         #[arg(value_parser = parse_view_id)]
         id: ViewId,
     },
-    #[command(about = "Add or remove a view that this view includes")]
-    Include {
+    #[command(about = "Add or remove a zone that this view shows")]
+    Zones {
         #[arg(value_parser = parse_view_id)]
         id: ViewId,
         #[command(flatten)]
-        change: IncludeChange,
+        change: ZoneChange,
+    },
+    #[command(about = "Add a zone that files can be labelled with")]
+    AddZone {
+        #[arg(value_parser = parse_zone_id)]
+        zone: ZoneId,
+    },
+    #[command(about = "Remove a zone that no file, rule, or view uses")]
+    RemoveZone {
+        #[arg(value_parser = parse_zone_id)]
+        zone: ZoneId,
     },
 }
 
 #[derive(Args, Clone, Debug)]
 #[group(required = true, multiple = false)]
-pub struct IncludeChange {
-    #[arg(long, value_name = "VIEW", value_parser = parse_view_id)]
-    pub add: Option<ViewId>,
-    #[arg(long, value_name = "VIEW", value_parser = parse_view_id)]
-    pub remove: Option<ViewId>,
+pub struct ZoneChange {
+    #[arg(long, value_name = "ZONE", value_parser = parse_zone_id)]
+    pub add: Option<ZoneId>,
+    #[arg(long, value_name = "ZONE", value_parser = parse_zone_id)]
+    pub remove: Option<ZoneId>,
 }
 
 pub fn parse_view_id(value: &str) -> Result<ViewId, String> {
     ViewId::parse(value).map_err(|error| error.message)
+}
+
+pub fn parse_zone_id(value: &str) -> Result<ZoneId, String> {
+    ZoneId::parse(value).map_err(|error| error.message)
 }
 
 pub fn run(args: ViewArgs) -> Result<()> {
@@ -98,7 +112,7 @@ pub fn run(args: ViewArgs) -> Result<()> {
     match args.command {
         ViewCommand::List => execution::emit(
             "view.list",
-            &json!({"config_path": config_path, "views": config.views()}),
+            &json!({"config_path": config_path, "zones": config.views().zones(), "views": view_definitions(config.views())}),
             view_table(config.views()),
         ),
         ViewCommand::Edit(edit) => {
@@ -109,25 +123,30 @@ pub fn run(args: ViewArgs) -> Result<()> {
             }
             execution::emit(
                 "view.edit",
-                &json!({"config_path": config_path, "changed": changed, "views": edited.views()}),
+                &json!({"config_path": config_path, "changed": changed, "zones": edited.views().zones(), "views": view_definitions(edited.views())}),
                 vec![edit_summary(&edit, changed, edited.views())],
             )
         }
     }
 }
 
+fn view_definitions(views: &Views) -> Vec<&ViewDefinition> {
+    views.iter().collect()
+}
+
 pub fn apply_view_command(mut config: RepoConfig, edit: &ViewEdit) -> Result<RepoConfig> {
-    let mut definitions = Vec::from(config.views().clone());
+    let mut zones = config.views().zones().to_vec();
+    let mut definitions = config.views().iter().cloned().collect::<Vec<_>>();
     match edit {
         ViewEdit::Add {
             id,
             name,
-            includes,
+            zones,
             anyone,
         } => definitions.push(ViewDefinition {
             id: id.clone(),
             name: name.trim().to_string(),
-            includes: ViewIncludes::Some(includes.iter().cloned().collect()),
+            zones: ViewZones::Some(zones.iter().cloned().collect()),
             readers: if *anyone {
                 ViewReaders::Anyone
             } else {
@@ -141,24 +160,41 @@ pub fn apply_view_command(mut config: RepoConfig, edit: &ViewEdit) -> Result<Rep
             definition_mut(&mut definitions, id)?;
             definitions.retain(|definition| &definition.id != id);
         }
-        ViewEdit::Include { id, change } => {
+        ViewEdit::Zones { id, change } => {
             let definition = definition_mut(&mut definitions, id)?;
-            let ViewIncludes::Some(included) = &mut definition.includes else {
-                return Err(
-                    CliError::usage(format!("view {id} already includes every view")).into(),
-                );
+            let ViewZones::Some(shown) = &mut definition.zones else {
+                return Err(CliError::usage(format!("view {id} already shows every zone")).into());
             };
-            edit_includes(id, included, change)?;
+            edit_zones(id, shown, change)?;
+        }
+        ViewEdit::AddZone { zone } => {
+            if zones.contains(zone) {
+                return Err(CliError::usage(format!("zone {zone} already exists")).into());
+            }
+            zones.push(zone.clone());
+        }
+        ViewEdit::RemoveZone { zone } => {
+            if !zones.contains(zone) {
+                return Err(CliError::usage(format!("Unknown zone {zone}")).into());
+            }
+            zones.retain(|known| known != zone);
         }
     }
-    config.views = Views::new(definitions)
+    config.views = Views::new(zones, definitions)
         .map_err(|error| CliError::usage(format!("Cannot {}: {}", action(edit), error.message)))?;
     config.validate().map_err(|error| match error {
-        RepoConfigError::UnknownView(view) => CliError::usage(format!(
-            "Cannot {}: the file default or a file rule still labels paths with {view}; relabel them with scope visibility edit first",
+        RepoConfigError::UnknownZone(zone) => CliError::usage(format!(
+            "Cannot {}: the file default or a file rule still labels paths with {zone}; relabel them with scope visibility edit first",
             action(edit)
         )),
-        other @ RepoConfigError::InvalidJson(_) | other @ RepoConfigError::InvalidKind | other @ RepoConfigError::InvalidVersion | other @ RepoConfigError::RelativePath | other @ RepoConfigError::InvalidSegment | other @ RepoConfigError::ReservedControlPath(_) | other @ RepoConfigError::InvalidViews(_) => CliError::usage(format!("Cannot {}: {other}", action(edit))),
+        other @ (RepoConfigError::InvalidJson(_)
+        | RepoConfigError::InvalidKind
+        | RepoConfigError::InvalidVersion
+        | RepoConfigError::RelativePath
+        | RepoConfigError::InvalidSegment
+        | RepoConfigError::ReservedControlPath(_)) => {
+            CliError::usage(format!("Cannot {}: {other}", action(edit)))
+        }
     })?;
     Ok(config)
 }
@@ -173,18 +209,14 @@ fn definition_mut<'a>(
         .ok_or_else(|| CliError::usage(format!("Unknown view {id}")).into())
 }
 
-fn edit_includes(
-    id: &ViewId,
-    included: &mut BTreeSet<ViewId>,
-    change: &IncludeChange,
-) -> Result<()> {
+fn edit_zones(id: &ViewId, shown: &mut BTreeSet<ZoneId>, change: &ZoneChange) -> Result<()> {
     if let Some(added) = &change.add {
-        included.insert(added.clone());
+        shown.insert(added.clone());
     }
     if let Some(removed) = &change.remove
-        && !included.remove(removed)
+        && !shown.remove(removed)
     {
-        return Err(CliError::usage(format!("view {id} does not include {removed}")).into());
+        return Err(CliError::usage(format!("view {id} does not show zone {removed}")).into());
     }
     Ok(())
 }
@@ -194,7 +226,9 @@ fn action(edit: &ViewEdit) -> String {
         ViewEdit::Add { id, .. } => format!("add view {id}"),
         ViewEdit::Rename { id, .. } => format!("rename view {id}"),
         ViewEdit::Remove { id } => format!("remove view {id}"),
-        ViewEdit::Include { id, .. } => format!("change what view {id} includes"),
+        ViewEdit::Zones { id, .. } => format!("change the zones view {id} shows"),
+        ViewEdit::AddZone { zone } => format!("add zone {zone}"),
+        ViewEdit::RemoveZone { zone } => format!("remove zone {zone}"),
     }
 }
 
@@ -207,22 +241,24 @@ fn edit_summary(edit: &ViewEdit, changed: bool, views: &Views) -> String {
         ViewEdit::Add { id, .. } => format!("Added view {id} ({}).", name(id)),
         ViewEdit::Rename { id, .. } => format!("Renamed view {id} to {}.", name(id)),
         ViewEdit::Remove { id } => format!("Removed view {id}."),
-        ViewEdit::Include { id, change } => match (&change.add, &change.remove) {
-            (Some(added), _) => format!("View {} now includes {}.", name(id), name(added)),
-            (_, Some(removed)) => format!("View {} no longer includes {removed}.", name(id)),
+        ViewEdit::Zones { id, change } => match (&change.add, &change.remove) {
+            (Some(added), _) => format!("View {} now shows zone {added}.", name(id)),
+            (_, Some(removed)) => format!("View {} no longer shows zone {removed}.", name(id)),
             (None, None) => unreachable!("clap requires --add or --remove"),
         },
+        ViewEdit::AddZone { zone } => format!("Added zone {zone}."),
+        ViewEdit::RemoveZone { zone } => format!("Removed zone {zone}."),
     };
     format!("{summary} {PUBLISH_HINT}")
 }
 
 fn view_table(views: &Views) -> Vec<String> {
-    let rows = std::iter::once(["ID", "NAME", "INCLUDES", "READERS"].map(String::from))
+    let rows = std::iter::once(["ID", "NAME", "ZONES", "READERS"].map(String::from))
         .chain(views.iter().map(|definition| {
             [
                 definition.id.to_string(),
                 terminal_text(&definition.name),
-                includes_label(views, &definition.includes),
+                zones_label(&definition.zones),
                 match definition.readers {
                     ViewReaders::Anyone => "anyone",
                     ViewReaders::Assigned => "assigned members",
@@ -252,14 +288,13 @@ fn view_table(views: &Views) -> Vec<String> {
         .collect()
 }
 
-fn includes_label(views: &Views, includes: &ViewIncludes) -> String {
-    match includes {
-        ViewIncludes::All => "every view".to_string(),
-        ViewIncludes::Some(included) if included.is_empty() => "-".to_string(),
-        ViewIncludes::Some(included) => views
+fn zones_label(zones: &ViewZones) -> String {
+    match zones {
+        ViewZones::All => "every zone".to_string(),
+        ViewZones::Some(shown) if shown.is_empty() => "-".to_string(),
+        ViewZones::Some(shown) => shown
             .iter()
-            .filter(|definition| included.contains(&definition.id))
-            .map(|definition| terminal_text(&definition.name))
+            .map(ZoneId::as_str)
             .collect::<Vec<_>>()
             .join(", "),
     }

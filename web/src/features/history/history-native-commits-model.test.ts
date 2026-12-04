@@ -4,11 +4,11 @@ import { repoViews } from '../../api/repo-views'
 import type { HistoryEntryDetailResponse, NativeHistoryCommitResponse } from '../../api/types.generated'
 import { historyNativeCommitRows, historyNativeCommitsHeading } from './history-native-commits-model'
 
-const views = repoViews([
-  { id: 'public', name: 'Public', includes: [], readers: 'anyone' },
-  { id: 'private', name: 'Private', includes: 'all', readers: 'assigned' },
-  { id: 'agent', name: 'Agent', includes: ['public'], readers: 'assigned' },
-])
+const views = repoViews({ zones: ['public', 'private', 'agent'], views: [
+  { id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' },
+  { id: 'private', name: 'Private', zones: 'all', readers: 'assigned' },
+  { id: 'agent', name: 'Agent', zones: ['agent', 'public'], readers: 'assigned' },
+] })
 
 test('the heading names the view that preserved the request commits', () => {
   assert.equal(historyNativeCommitsHeading({ native_commits: { view: 'agent', commits: [] } }, views), 'Original request commits from the Agent view')

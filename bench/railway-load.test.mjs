@@ -214,7 +214,7 @@ test('aggregate benchmark pushes toggle an equivalent visibility rule', () => {
   const original = { files: { default: 'public', rules: [] } };
   const added = toggleBenchmarkVisibilityRule(original);
   assert.deepEqual(original.files.rules, []);
-  assert.deepEqual(added.files.rules, [{ path: '/load-files/**', view: 'public' }]);
+  assert.deepEqual(added.files.rules, [{ path: '/load-files/**', zone: 'public' }]);
   assert.deepEqual(toggleBenchmarkVisibilityRule(added).files.rules, []);
 });
 

@@ -1,5 +1,5 @@
 import { parseRepoParams, parseRepoVersionViewInput } from './repo-params'
-import { parseViewId } from './repo-views'
+import { parseViewId, parseZoneId } from './repo-views'
 import { parseFilePath } from './file-path-input'
 import { parseReviewDiffRenderBudget } from './review-diff-budget-input'
 import type { ApproveRequestChecksInput, RequestParams } from './types'
@@ -108,7 +108,7 @@ export function parseRepoDependencyWhatIfInput(input: unknown) {
   const body = validated('visibility simulation', RepositoryVisibilityWhatIfRequestValidator, {
     moves: data.moves.map((move: unknown) => {
       const entry = object(move)
-      return { path: parseFilePath(entry.path), target_view: parseViewId(entry.target_view) }
+      return { path: parseFilePath(entry.path), target_zone: parseZoneId(entry.target_zone) }
     }),
   })
   return { ...parseRepoParams(data), ...body }

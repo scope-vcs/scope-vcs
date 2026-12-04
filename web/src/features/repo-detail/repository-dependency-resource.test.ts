@@ -38,6 +38,7 @@ function repo(actor: RepositoryActor): RepoSummaryResponse {
     open_request_count: 0,
     owner_handle: 'acme',
     views: [],
+    zones: [],
     website_url: null,
   }
 }

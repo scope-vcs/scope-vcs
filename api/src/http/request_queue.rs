@@ -204,9 +204,13 @@ pub(super) fn requested_request_views(
     view: Option<scope_api_contract::ViewId>,
 ) -> Result<Option<Vec<scope_domain::views::ViewId>>, ApiError> {
     match view.map(scope_domain::views::ViewId::from) {
-        Some(view) if repo.can_read_view(&view) => {
-            Ok(Some(repo.views.labels(&view).into_iter().collect()))
-        }
+        Some(view) if repo.can_read_view(&view) => Ok(Some(
+            repo.views
+                .readable_views(Some(&view))
+                .into_iter()
+                .cloned()
+                .collect(),
+        )),
         Some(_) => Err(ApiError::forbidden("view access required")),
         None => Ok(None),
     }

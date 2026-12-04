@@ -56,7 +56,7 @@ async fn push_main_update(state: &AppState, source: &FsPath, label: &str, conten
         TEST_REPO_NAME,
         &bare,
         &test_owner_id(),
-        repo_config(ViewId::parse("public").unwrap()),
+        repo_config(ZoneId::parse("public").unwrap()),
         ReviewedUpdateMode::ReadyPush,
     )
     .await
@@ -288,7 +288,7 @@ async fn a_prepared_main_push_does_not_block_another_push_and_then_fails_as_stal
         TEST_REPO_NAME,
         &held_staging,
         &test_owner_id(),
-        repo_config(ViewId::parse("public").unwrap()),
+        repo_config(ZoneId::parse("public").unwrap()),
         ReviewedUpdateMode::ReadyPush,
     )
     .await

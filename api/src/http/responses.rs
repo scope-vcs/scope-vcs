@@ -12,7 +12,7 @@ pub(crate) use scope_api_contract::CommitFileResponse;
 use scope_api_contract::{
     DeviceLoginStatus, FileChangeKind, FirstPushTokenResponse, GitOid, GitPushTokenResponse,
     RepoInitResponse, RepoSummaryResponse, RepositoryAccessResponse, RequestActorSummaryResponse,
-    UserResponse, ViewId, view_definitions,
+    UserResponse, ViewId, ZoneId,
 };
 pub(crate) use scope_api_contract::{HistoryEntryKind, ViewsTransition};
 use scope_git::DEFAULT_GIT_BRANCH;
@@ -295,8 +295,8 @@ pub(crate) struct HistoryVisibilityChangeResponse {
     pub(crate) id: String,
     pub(crate) file: Option<HistoryEntryFileResponse>,
     pub(crate) path: String,
-    pub(crate) old_label: ViewId,
-    pub(crate) new_label: ViewId,
+    pub(crate) old_label: ZoneId,
+    pub(crate) new_label: ZoneId,
 }
 
 #[derive(Debug, Serialize)]
@@ -308,7 +308,7 @@ pub(crate) struct HistoryEntryFileResponse {
     pub(crate) new_mode: Option<String>,
     pub(crate) old_oid: Option<String>,
     pub(crate) new_oid: Option<String>,
-    pub(crate) label: ViewId,
+    pub(crate) label: ZoneId,
 }
 
 pub(crate) fn repo_summary_for_access(
@@ -322,6 +322,10 @@ pub(crate) fn repo_summary_for_access(
         return None;
     }
 
+    let scope_api_contract::Views {
+        zones,
+        views: definitions,
+    } = views.into();
     Some(RepoSummaryResponse {
         id: record.id.clone(),
         owner_handle: record.owner_handle.clone(),
@@ -338,7 +342,8 @@ pub(crate) fn repo_summary_for_access(
         change_version: access.visible_version(record.change_version),
         content_version: access.visible_version(record.content_version),
         access: repository_access_response(access),
-        views: view_definitions(views),
+        zones,
+        views: definitions,
         open_request_count,
     })
 }

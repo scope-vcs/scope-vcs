@@ -126,7 +126,7 @@ pub fn request_readable_in_git(
 ) -> bool {
     request.branch_name().is_some()
         && request_policy(request, viewer, views).change_visible
-        && views.may_read(view, &request.view)
+        && views.may_read_view(view, &request.view)
 }
 
 pub fn retain_git_fetch_heads(

@@ -1,13 +1,13 @@
 use super::*;
 use crate::db::entities;
 use scope_domain::{
-    repo_config::{HistoryRewriteAction, RepoConfig, RepoConfigError},
-    views::{ViewId, Views},
+    repo_config::{HistoryRewriteAction, RepoConfig},
+    views::ZoneId,
 };
 use sea_orm::EntityTrait;
 
 #[tokio::test]
-async fn v3_configs_move_to_v4_with_open_audience_indexes_and_legacy_cycles_still_load() {
+async fn v3_configs_move_to_v4_with_open_audience_indexes() {
     let (_target, db, _lease) = isolated_database().await;
     let previous_count = migrations::Migrator::migrations()
         .iter()
@@ -36,25 +36,7 @@ async fn v3_configs_move_to_v4_with_open_audience_indexes_and_legacy_cycles_stil
                   "views":[{"id":"vault","name":"Vault","includes":"all","readers":"assigned"},
                            {"id":"public","name":"Partners","includes":[],"readers":"assigned"}],
                   "files":{"default":"vault","rules":[]}}',
-                '{}', 'repoi_vault'),
-            ('views-owner/loop', 'views-owner', 'loop', 'views-owner', 'Ready', 1, 1,
-                '{"kind":"scope.repo-config","version":3,
-                  "views":[{"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
-                           {"id":"community","name":"Community","includes":[],"readers":"anyone"},
-                           {"id":"agent","name":"Agent","includes":["review"],"readers":"assigned"},
-                           {"id":"review","name":"Review","includes":["agent","community"],"readers":"assigned"}],
-                  "files":{"rules":[]}}',
-                '{"default":"maintainer","rules":[]}', 'repoi_loop');
-        INSERT INTO scope_visibility_change_sets (
-            repo_id, id, ordinal, author_id, views_before, views_after
-        )
-        SELECT id, 'vchg_loop', 0, 'views-owner',
-            '[{"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
-              {"id":"community","name":"Community","includes":[],"readers":"anyone"},
-              {"id":"agent","name":"Agent","includes":["community"],"readers":"assigned"},
-              {"id":"review","name":"Review","includes":[],"readers":"assigned"}]'::jsonb,
-            (repo_config -> 'views')::jsonb
-        FROM scope_repositories WHERE id = 'views-owner/loop';
+                '{}', 'repoi_vault');
         INSERT INTO scope_requests (
             id, repo_id, name, author_user_id, author_role, audience, base_kind,
             review_base_oid, base_version, main_ancestor_oid, head_oid, stack_status,
@@ -125,7 +107,7 @@ async fn v3_configs_move_to_v4_with_open_audience_indexes_and_legacy_cycles_stil
             .rewrites[0]
             .action,
         HistoryRewriteAction::RedactHistory {
-            to: ViewId::parse("maintainer").unwrap()
+            to: ZoneId::parse("maintainer").unwrap()
         }
     );
     assert!(
@@ -133,47 +115,5 @@ async fn v3_configs_move_to_v4_with_open_audience_indexes_and_legacy_cycles_stil
             .history
             .rewrites
             .is_empty()
-    );
-
-    let loop_row = repository("views-owner/loop").await;
-    let loop_config = config(&loop_row);
-    assert_eq!(loop_config.version, 4);
-    assert!(matches!(
-        loop_config.validate(),
-        Err(RepoConfigError::InvalidViews(error)) if error.message.ends_with("includes itself")
-    ));
-    let agent_labels = |views: &Views| {
-        views
-            .labels(&ViewId::parse("agent").unwrap())
-            .into_iter()
-            .map(String::from)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        agent_labels(&loop_config.views),
-        ["agent", "community", "review"]
-    );
-    let set = entities::visibility_change_set::Entity::find_by_id((
-        "views-owner/loop".to_string(),
-        "vchg_loop".to_string(),
-    ))
-    .one(db.as_ref())
-    .await
-    .unwrap()
-    .unwrap();
-    let before: Views = crate::db::decode_json(set.views_before.unwrap()).unwrap();
-    let after: Views = crate::db::decode_json(set.views_after.unwrap()).unwrap();
-    assert!(before.validate_acyclic().is_ok());
-    assert_eq!(after, loop_config.views);
-    let repo = crate::db::repository_rows::repository_from_model(db.as_ref(), loop_row)
-        .await
-        .unwrap();
-    assert_eq!(repo.repo_config.views(), &loop_config.views);
-    assert_eq!(
-        repo.visibility_change_sets[0]
-            .views
-            .as_ref()
-            .map(|transition| agent_labels(&transition.after)),
-        Some(vec!["agent".into(), "community".into(), "review".into()])
     );
 }

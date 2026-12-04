@@ -92,7 +92,8 @@ mod tests {
     }
 
     fn repo(owner: &UserAccount, name: &str, members: &[&str]) -> Repository {
-        let mut repo = Repository::new(owner, name, ViewId::private(), "repoi_test").unwrap();
+        let mut repo =
+            Repository::new(owner, name, crate::views::ZoneId::private(), "repoi_test").unwrap();
         repo.collaboration.members = members
             .iter()
             .map(|id| RepositoryMember {

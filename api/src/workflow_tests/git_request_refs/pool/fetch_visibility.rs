@@ -13,7 +13,7 @@ async fn hiding_a_file_invalidates_an_advertised_request_after_rewrite() {
     apply_first_push_from_staging_repo(
         &state,
         &bare,
-        repo_config(ViewId::parse("public").unwrap()),
+        repo_config(ZoneId::parse("public").unwrap()),
     )
     .await;
     state
@@ -61,7 +61,7 @@ async fn hiding_a_file_invalidates_an_advertised_request_after_rewrite() {
         .rules
         .push(scope_domain::repo_config::RepoConfigFileRule {
             path: "/README.md".to_string(),
-            view: ViewId::parse("private").unwrap(),
+            zone: ZoneId::parse("private").unwrap(),
         });
     let response = api_request(
         router(state.clone()),

@@ -8,9 +8,10 @@ import '../shared/styles.css'
 const live = {
   repo: {
     id: 'repo', owner_handle: 'dev', name: 'demo',
+    zones: ['public', 'private'],
     views: [
-      { id: 'public', name: 'Public', includes: [], readers: 'anyone' as const },
-      { id: 'private', name: 'Private', includes: 'all' as const, readers: 'assigned' as const },
+      { id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' as const },
+      { id: 'private', name: 'Private', zones: 'all' as const, readers: 'assigned' as const },
     ],
     access: { actor: 'Owner', view: 'private' },
   },

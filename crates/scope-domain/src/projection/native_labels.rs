@@ -1,19 +1,19 @@
 use crate::{
     policy::{Policy, ScopePath},
-    views::{ViewId, Views},
+    views::{Views, ZoneId},
 };
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
 pub struct NativeCommitLabels {
-    recorded: BTreeMap<ScopePath, ViewId>,
+    recorded: BTreeMap<ScopePath, ZoneId>,
     policy: Policy,
     views: Views,
 }
 
 impl NativeCommitLabels {
     pub fn new(
-        recorded: impl IntoIterator<Item = (ScopePath, ViewId)>,
+        recorded: impl IntoIterator<Item = (ScopePath, ZoneId)>,
         policy: Policy,
         views: Views,
     ) -> Self {
@@ -24,7 +24,7 @@ impl NativeCommitLabels {
         }
     }
 
-    pub fn label(&self, path: &ScopePath) -> ViewId {
+    pub fn label(&self, path: &ScopePath) -> ZoneId {
         self.recorded
             .get(path)
             .cloned()
@@ -43,24 +43,24 @@ mod tests {
 
     #[test]
     fn native_files_keep_their_merge_label_and_fall_back_to_the_policy() {
-        let agent = ViewId::parse("agent").unwrap();
-        let mut policy = Policy::new(ViewId::public());
+        let agent = ZoneId::parse("agent").unwrap();
+        let mut policy = Policy::new(ZoneId::public());
         policy
             .add_rule(
                 LabelRule {
                     path: path("/src/main.rs"),
-                    view: agent.clone(),
+                    zone: agent.clone(),
                 },
                 &Views::builtin(),
             )
             .unwrap();
         let labels = NativeCommitLabels::new(
-            [(path("/src/lib.rs"), ViewId::public())],
+            [(path("/src/lib.rs"), ZoneId::public())],
             policy,
             Views::builtin(),
         );
-        assert_eq!(labels.label(&path("/src/lib.rs")), ViewId::public());
+        assert_eq!(labels.label(&path("/src/lib.rs")), ZoneId::public());
         assert_eq!(labels.label(&path("/src/main.rs")), agent);
-        assert_eq!(labels.label(&path("/README.md")), ViewId::public());
+        assert_eq!(labels.label(&path("/README.md")), ZoneId::public());
     }
 }

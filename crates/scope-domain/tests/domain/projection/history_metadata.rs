@@ -26,7 +26,7 @@ fn native_history_refs_follow_the_origin_view_and_round_trip() {
     let mut logical = commit(
         "merge",
         "Merge request",
-        added("/README.md", public(), "public"),
+        added("/README.md", public_zone(), "public"),
     );
     logical.origin = LogicalCommitOrigin::RequestMerge {
         request_id: "request".into(),
@@ -52,7 +52,7 @@ fn native_history_refs_follow_the_origin_view_and_round_trip() {
     assert_eq!(persisted, public_history);
     source.commits[0]
         .changes
-        .push(added("/secret.md", private(), "secret"));
+        .push(added("/secret.md", private_zone(), "secret"));
     let mixed = history_view(&source, &[], public());
     assert!(
         mixed

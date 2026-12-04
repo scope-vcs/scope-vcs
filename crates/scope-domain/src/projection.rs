@@ -2,7 +2,7 @@ use super::{
     content::SourceBlob,
     policy::ScopePath,
     repo_control::is_repo_control_path,
-    views::{ViewId, Views},
+    views::{ViewId, Views, ZoneId},
     visibility_changes::VisibilityChangeSet,
 };
 use serde::{Deserialize, Serialize};
@@ -57,7 +57,7 @@ pub struct FileChange {
     pub path: ScopePath,
     pub old_content: Option<SourceBlob>,
     pub new_content: Option<SourceBlob>,
-    pub label: ViewId,
+    pub label: ZoneId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +80,7 @@ pub struct SourceGraph {
 pub struct ProjectedChange {
     pub path: ScopePath,
     pub new_content: Option<SourceBlob>,
-    pub label: ViewId,
+    pub label: ZoneId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

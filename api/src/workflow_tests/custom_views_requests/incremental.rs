@@ -421,7 +421,7 @@ async fn a_missing_or_damaged_projection_cache_rebuilds_the_same_projection() {
     let labels = repo
         .repo_config
         .views()
-        .labels(&public)
+        .view_zones(&public)
         .into_iter()
         .collect::<Vec<_>>();
     let evicted = state.repository_engine.cache_root().join(format!(

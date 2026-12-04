@@ -23,9 +23,10 @@ import type {
   RepositoryMemberPermissions,
   ReviewFileDiffResponse,
   UpdateRepoMetadataRequest,
+  ZoneId,
 } from './types.generated'
 
-export type VisibilityState = ViewId
+export type VisibilityState = ZoneId
 
 export type CommitSummary = {
   projected_id: string

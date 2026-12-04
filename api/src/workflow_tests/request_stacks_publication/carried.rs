@@ -100,7 +100,7 @@ async fn main_push_retargets_public_and_custom_children_against_the_accepted_pro
                 .rules
                 .push(scope_domain::repo_config::RepoConfigFileRule {
                     path: "/secret.md".to_string(),
-                    view: scope_domain::views::ViewId::parse("public").unwrap(),
+                    zone: scope_domain::views::ZoneId::parse("public").unwrap(),
                 });
         }
         let intent = state

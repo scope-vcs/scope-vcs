@@ -5,6 +5,10 @@ fn id(value: &str) -> ViewId {
     ViewId::parse(value).unwrap()
 }
 
+fn zone(value: &str) -> ZoneId {
+    ZoneId::parse(value).unwrap()
+}
+
 fn edit(args: &[&str]) -> ViewEdit {
     match ViewArgs::try_parse_from(std::iter::once("view").chain(args.iter().copied()))
         .unwrap()
@@ -26,9 +30,15 @@ fn error(config: RepoConfig, args: &[&str]) -> String {
 }
 
 fn with_agent() -> RepoConfig {
+    let config = add(
+        RepoConfig::with_default_zone(zone("private")),
+        &["add-zone", "src"],
+    );
     add(
-        RepoConfig::with_default_view(ViewId::parse("private").unwrap()),
-        &["add", "agent", "--name", "Agent", "--include", "public"],
+        config,
+        &[
+            "add", "agent", "--name", "Agent", "--zone", "public", "--zone", "src",
+        ],
     )
 }
 
@@ -39,8 +49,12 @@ fn add_appends_an_assigned_view_after_the_builtins() {
     assert_eq!(agent.name, "Agent");
     assert_eq!(agent.readers, ViewReaders::Assigned);
     assert_eq!(
-        agent.includes,
-        ViewIncludes::Some([ViewId::parse("public").unwrap()].into())
+        agent.zones,
+        ViewZones::Some([zone("public"), zone("src")].into())
+    );
+    assert_eq!(
+        config.views().zones(),
+        [zone("public"), zone("private"), zone("src")]
     );
     assert_eq!(
         config
@@ -56,36 +70,36 @@ fn add_appends_an_assigned_view_after_the_builtins() {
 fn rename_changes_only_the_name() {
     let before = with_agent();
     let after = add(before.clone(), &["rename", "agent", "  Agents "]);
-    let mut expected = Vec::from(before.views().clone());
+    let mut expected = before.views().iter().cloned().collect::<Vec<_>>();
     expected[2].name = "Agents".into();
-    assert_eq!(Vec::from(after.views().clone()), expected);
+    assert_eq!(after.views().iter().cloned().collect::<Vec<_>>(), expected);
     assert_eq!(after.files, before.files);
 }
 
 #[test]
-fn include_adds_and_removes_included_views() {
-    let config = add(with_agent(), &["add", "docs", "--name", "Docs"]);
-    let config = add(config, &["include", "agent", "--add", "docs"]);
-    assert!(config.views().labels(&id("agent")).contains(&id("docs")));
-    let config = add(config, &["include", "agent", "--remove", "public"]);
+fn zones_adds_and_removes_shown_zones() {
+    let config = add(with_agent(), &["add-zone", "docs"]);
+    let config = add(config, &["zones", "agent", "--add", "docs"]);
+    assert!(config.views().reads_zone(&id("agent"), &zone("docs")));
+    let config = add(config, &["zones", "agent", "--remove", "public"]);
     assert_eq!(
-        config.views().get(&id("agent")).unwrap().includes,
-        ViewIncludes::Some([id("docs")].into())
+        config.views().get(&id("agent")).unwrap().zones,
+        ViewZones::Some([zone("docs"), zone("src")].into())
     );
     assert!(
-        error(config.clone(), &["include", "agent", "--remove", "public"])
-            .contains("does not include public")
+        error(config.clone(), &["zones", "agent", "--remove", "public"])
+            .contains("does not show zone public")
     );
     assert!(
-        error(config, &["include", "private", "--add", "agent"])
-            .contains("already includes every view")
+        error(config, &["zones", "private", "--add", "docs"]).contains("already shows every zone")
     );
 }
 
 #[test]
-fn remove_drops_an_unused_view() {
+fn remove_drops_a_view() {
     let config = add(with_agent(), &["remove", "agent"]);
     assert!(config.views().get(&id("agent")).is_none());
+    assert!(config.views().has_zone(&zone("src")));
 }
 
 #[test]
@@ -100,47 +114,40 @@ fn domain_validation_refuses_invalid_edits() {
     );
     assert!(error(config.clone(), &["remove", "missing"]).contains("Unknown view missing"));
     assert!(error(config.clone(), &["remove", "private"]).contains("private"));
-    let referenced = add(
-        config,
-        &["add", "docs", "--name", "Docs", "--include", "agent"],
-    );
-    assert!(error(referenced, &["remove", "agent"]).contains("includes unknown view agent"));
+    assert!(error(config.clone(), &["add-zone", "src"]).contains("already exists"));
+    assert!(error(config, &["remove-zone", "src"]).contains("includes unknown zone src"));
 }
 
 #[test]
-fn removing_a_view_that_labels_files_is_refused() {
-    let mut config = with_agent();
+fn removing_a_zone_that_labels_files_is_refused() {
+    let mut config = add(
+        RepoConfig::with_default_zone(zone("private")),
+        &["add-zone", "src"],
+    );
     config.files.rules.push(RepoConfigFileRule {
         path: "/src/**".into(),
-        view: id("agent"),
+        zone: zone("src"),
     });
-    assert!(error(config.clone(), &["remove", "agent"]).contains("relabel"));
+    assert!(error(config.clone(), &["remove-zone", "src"]).contains("relabel"));
     config.files.rules.clear();
-    config.files.default = id("agent");
-    assert!(error(config, &["remove", "agent"]).contains("relabel"));
+    config.files.default = zone("src");
+    assert!(error(config, &["remove-zone", "src"]).contains("relabel"));
 }
 
 #[test]
 fn list_shows_names_and_neutralizes_control_characters() {
     let config = add(
         with_agent(),
-        &[
-            "add",
-            "docs",
-            "--name",
-            "Do\u{1b}[31mcs",
-            "--include",
-            "agent",
-        ],
+        &["add", "docs", "--name", "Do\u{1b}[31mcs", "--zone", "src"],
     );
     assert_eq!(
         view_table(config.views()),
         [
-            "ID       NAME       INCLUDES    READERS",
-            "public   Public     -           anyone",
-            "private  Private    every view  assigned members",
-            "agent    Agent      Public      assigned members",
-            "docs     Do [31mcs  Agent       assigned members",
+            "ID       NAME       ZONES        READERS",
+            "public   Public     public       anyone",
+            "private  Private    every zone   assigned members",
+            "agent    Agent      public, src  assigned members",
+            "docs     Do [31mcs  src          assigned members",
         ]
     );
 }

@@ -90,8 +90,8 @@ async fn live_file_rules_move_from_the_repository_policy_onto_their_files() {
             serde_json::json!({
                 "default": "private",
                 "rules": [
-                    { "path": "/docs", "view": "public" },
-                    { "path": "/gone.md", "view": "public" }
+                    { "path": "/docs", "zone": "public" },
+                    { "path": "/gone.md", "zone": "public" }
                 ]
             }),
             serde_json::json!({ "default": "public", "rules": [] }),

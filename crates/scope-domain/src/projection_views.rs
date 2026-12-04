@@ -6,7 +6,7 @@ use super::{
         project_graph,
     },
     repository::{Repository, repo_relative_scope_path},
-    views::{ViewId, Views},
+    views::{ViewId, Views, ZoneId},
     visibility_changes::VisibilityChangeSet,
 };
 use crate::error::DomainError;
@@ -26,7 +26,7 @@ pub struct ProjectionPreviewView {
 pub struct ProjectionPreviewFile {
     pub path: ScopePath,
     pub oid: String,
-    pub label: ViewId,
+    pub label: ZoneId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +60,7 @@ pub struct ProjectionViewFile {
     pub path: ScopePath,
     pub oid: String,
     pub tracked: bool,
-    pub label: ViewId,
+    pub label: ZoneId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

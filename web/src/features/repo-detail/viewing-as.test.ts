@@ -13,11 +13,11 @@ import {
 import { ViewingAsPicker } from './viewing-as-picker'
 
 const definitions: ViewDefinition[] = [
-  { id: 'public', name: 'Public', includes: [], readers: 'anyone' },
-  { id: 'private', name: 'Private', includes: 'all', readers: 'assigned' },
-  { id: 'agent', name: 'Agent', includes: ['public'], readers: 'assigned' },
+  { id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' },
+  { id: 'private', name: 'Private', zones: 'all', readers: 'assigned' },
+  { id: 'agent', name: 'Agent', zones: ['agent', 'public'], readers: 'assigned' },
 ]
-const views = repoViews(definitions)
+const views = repoViews({ zones: ['public', 'private', 'agent'], views: definitions })
 
 test('the requested view applies only when the reader may read it', () => {
   assert.equal(resolveViewingAs(views, 'private', 'agent'), 'agent')

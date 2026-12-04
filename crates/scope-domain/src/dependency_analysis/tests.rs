@@ -2,10 +2,10 @@ use super::*;
 use crate::{dependency_graph::DependencyRootKind, repo_config::RepoConfigFileRule};
 
 fn config() -> RepoConfig {
-    let mut config = RepoConfig::with_default_view(ViewId::public());
+    let mut config = RepoConfig::with_default_zone(ZoneId::public());
     config.files.rules.push(RepoConfigFileRule {
         path: "/private/**".into(),
-        view: ViewId::private(),
+        zone: ZoneId::private(),
     });
     config
 }
@@ -45,6 +45,10 @@ fn view(id: &str) -> ViewId {
     ViewId::parse(id).unwrap()
 }
 
+fn zone(id: &str) -> ZoneId {
+    ZoneId::parse(id).unwrap()
+}
+
 #[test]
 fn reports_only_direct_edges_that_expose_a_target_to_anyone() {
     let report = evaluate_dependency_analysis(
@@ -63,8 +67,8 @@ fn reports_only_direct_edges_that_expose_a_target_to_anyone() {
         vec![DependencyFinding {
             source_path: "public/b.ts".into(),
             target_path: "private/c.ts".into(),
-            source_label: ViewId::public(),
-            target_label: ViewId::private(),
+            source_label: ZoneId::public(),
+            target_label: ZoneId::private(),
             exposed_views: vec![ViewId::public()],
             severity: DependencyCrossingSeverity::Anyone,
         }]
@@ -79,19 +83,20 @@ fn custom_views_report_sibling_crossings_after_anyone_crossings() {
     let config = RepoConfig::parse_json(
         br#"{
             "kind": "scope.repo-config",
-            "version": 4,
+            "version": 5,
+            "zones": ["public","partners","contractors","private"],
             "views": [
-                {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
-                {"id":"public","name":"Public","includes":[],"readers":"anyone"},
-                {"id":"partners","name":"Partners","includes":["public"],"readers":"assigned"},
-                {"id":"contractors","name":"Contractors","includes":["public"],"readers":"assigned"},
-                {"id":"auditors","name":"Auditors","includes":[],"readers":"assigned"}
+                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
+                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
+                {"id":"partners","name":"Partners","zones":["public","partners"],"readers":"assigned"},
+                {"id":"contractors","name":"Contractors","zones":["public","contractors"],"readers":"assigned"},
+                {"id":"auditors","name":"Auditors","zones":[],"readers":"assigned"}
             ],
             "files": {
                 "default": "public",
                 "rules": [
-                    {"path":"/partners/**","view":"partners"},
-                    {"path":"/contractors/**","view":"contractors"}
+                    {"path":"/partners/**","zone":"partners"},
+                    {"path":"/contractors/**","zone":"contractors"}
                 ]
             }
         }"#,
@@ -120,30 +125,97 @@ fn custom_views_report_sibling_crossings_after_anyone_crossings() {
             DependencyFinding {
                 source_path: "public/a.ts".into(),
                 target_path: "partners/b.ts".into(),
-                source_label: view("public"),
-                target_label: view("partners"),
+                source_label: zone("public"),
+                target_label: zone("partners"),
                 exposed_views: vec![view("public"), view("contractors")],
                 severity: DependencyCrossingSeverity::Anyone,
             },
             DependencyFinding {
                 source_path: ".scope/RULES.md".into(),
                 target_path: "public/a.ts".into(),
-                source_label: view("public"),
-                target_label: view("public"),
+                source_label: zone("public"),
+                target_label: zone("public"),
                 exposed_views: vec![view("auditors")],
                 severity: DependencyCrossingSeverity::Assigned,
             },
             DependencyFinding {
                 source_path: "partners/b.ts".into(),
                 target_path: "contractors/c.ts".into(),
-                source_label: view("partners"),
-                target_label: view("contractors"),
+                source_label: zone("partners"),
+                target_label: zone("contractors"),
                 exposed_views: vec![view("partners")],
                 severity: DependencyCrossingSeverity::Assigned,
             },
         ]
     );
     assert_eq!(report.affected_source_count, 3);
+    assert_eq!(report.anyone_crossing_count, 1);
+}
+
+#[test]
+fn views_sharing_a_zone_only_report_crossings_into_zones_some_reader_lacks() {
+    let config = RepoConfig::parse_json(
+        br#"{
+            "kind": "scope.repo-config",
+            "version": 5,
+            "zones": ["public","shared","partner-only","private"],
+            "views": [
+                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
+                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
+                {"id":"partners","name":"Partners","zones":["public","shared","partner-only"],"readers":"assigned"},
+                {"id":"contractors","name":"Contractors","zones":["public","shared"],"readers":"assigned"}
+            ],
+            "files": {
+                "default": "public",
+                "rules": [
+                    {"path":"/shared/**","zone":"shared"},
+                    {"path":"/partner/**","zone":"partner-only"},
+                    {"path":"/private/**","zone":"private"}
+                ]
+            }
+        }"#,
+    )
+    .unwrap();
+    let analysis = analysis(vec![
+        edge("shared/x.ts", "shared/w.ts", DependencyEdgeKind::Import),
+        edge("partner/y.ts", "shared/x.ts", DependencyEdgeKind::Import),
+        edge("shared/x.ts", "partner/y.ts", DependencyEdgeKind::Import),
+        edge("shared/x.ts", "private/z.ts", DependencyEdgeKind::Import),
+        edge("public/a.ts", "shared/x.ts", DependencyEdgeKind::Import),
+    ]);
+
+    let report = evaluate_dependency_analysis(&analysis, &config).unwrap();
+
+    assert_eq!(
+        report.findings,
+        vec![
+            DependencyFinding {
+                source_path: "public/a.ts".into(),
+                target_path: "shared/x.ts".into(),
+                source_label: zone("public"),
+                target_label: zone("shared"),
+                exposed_views: vec![view("public")],
+                severity: DependencyCrossingSeverity::Anyone,
+            },
+            DependencyFinding {
+                source_path: "shared/x.ts".into(),
+                target_path: "partner/y.ts".into(),
+                source_label: zone("shared"),
+                target_label: zone("partner-only"),
+                exposed_views: vec![view("contractors")],
+                severity: DependencyCrossingSeverity::Assigned,
+            },
+            DependencyFinding {
+                source_path: "shared/x.ts".into(),
+                target_path: "private/z.ts".into(),
+                source_label: zone("shared"),
+                target_label: zone("private"),
+                exposed_views: vec![view("partners"), view("contractors")],
+                severity: DependencyCrossingSeverity::Assigned,
+            },
+        ]
+    );
+    assert_eq!(report.affected_source_count, 2);
     assert_eq!(report.anyone_crossing_count, 1);
 }
 
@@ -392,8 +464,8 @@ fn a_polyglot_graph_report_includes_every_language_and_its_coverage() {
         [DependencyFinding {
             source_path: "public/lib.rs".into(),
             target_path: "private/secret.rs".into(),
-            source_label: ViewId::public(),
-            target_label: ViewId::private(),
+            source_label: ZoneId::public(),
+            target_label: ZoneId::private(),
             exposed_views: vec![ViewId::public()],
             severity: DependencyCrossingSeverity::Anyone,
         }]

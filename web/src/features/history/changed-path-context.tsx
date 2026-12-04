@@ -78,7 +78,7 @@ export function VisibilityTransitions({
             </>
           )}
           <span className="text-foreground">{transitionLabel(change, views, view)}</span>
-          {change.old_label !== change.new_label && <span>· was {views.name(change.old_label)}</span>}
+          {change.old_label !== change.new_label && <span>· was {views.zoneName(change.old_label)}</span>}
         </div>
       ))}
     </div>
@@ -86,5 +86,5 @@ export function VisibilityTransitions({
 }
 
 function transitionLabel(change: HistoryVisibilityChange, views: RepoViews, view: ViewId) {
-  return transitionPathLabel(change, views.name(view)) ?? `Moved to ${views.name(change.new_label)}`
+  return transitionPathLabel(change, views.name(view)) ?? `Moved to ${views.zoneName(change.new_label)}`
 }

@@ -4,7 +4,7 @@ use super::{
     SubmitRequestInput, open_request_from_ask, start_request, submit_request,
 };
 use crate::repository::access::{RepositoryAccess, RepositoryActor};
-use crate::views::{ViewDefinition, ViewId, ViewIncludes, ViewReaders, Views};
+use crate::views::{ViewDefinition, ViewId, ViewReaders, ViewZones, Views, ZoneId};
 
 pub(crate) fn access(actor: RepositoryActor, view: ViewId, can_push: bool) -> RepositoryAccess {
     RepositoryAccess {
@@ -62,15 +62,22 @@ pub(crate) fn agent() -> ViewId {
     ViewId::parse("agent").unwrap()
 }
 
+pub(crate) fn agent_zone() -> ZoneId {
+    ZoneId::parse("agent").unwrap()
+}
+
 pub(crate) fn views_with_agent() -> Views {
-    let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
+    let builtin = Views::builtin();
+    let mut zones = builtin.zones().to_vec();
+    zones.push(agent_zone());
+    let mut definitions = builtin.iter().cloned().collect::<Vec<_>>();
     definitions.push(ViewDefinition {
         id: agent(),
         name: "Agent".into(),
-        includes: ViewIncludes::Some([ViewId::public()].into()),
+        zones: ViewZones::Some([ZoneId::public(), agent_zone()].into()),
         readers: ViewReaders::Assigned,
     });
-    Views::new(definitions).unwrap()
+    Views::new(zones, definitions).unwrap()
 }
 
 pub(crate) fn start_input(author_role: RequestActorRole) -> StartRequestInput {

@@ -2,7 +2,7 @@ use super::*;
 use scope_domain::{
     repo_config::RepoConfigFileRule,
     requests::{RequestActorRole, StartRequestInput},
-    views::{ViewDefinition, ViewIncludes, ViewReaders, Views},
+    views::{ViewDefinition, ViewReaders, ViewZones, Views, ZoneId},
 };
 
 pub(super) const MEMBER_SUBJECT: &str = "user_agent_member";
@@ -27,28 +27,58 @@ pub(super) fn view(id: &str) -> ViewId {
     ViewId::parse(id).unwrap()
 }
 
-pub(super) fn custom_view(id: &str, name: &str, includes: &[&str]) -> ViewDefinition {
+pub(super) fn zone(id: &str) -> ZoneId {
+    ZoneId::parse(id).unwrap()
+}
+
+fn view_reading(id: &str, name: &str, zones: &[&str]) -> ViewDefinition {
     ViewDefinition {
         id: view(id),
         name: name.to_string(),
-        includes: ViewIncludes::Some(includes.iter().map(|id| view(id)).collect()),
+        zones: ViewZones::Some(zones.iter().map(|id| zone(id)).collect()),
         readers: ViewReaders::Assigned,
     }
 }
 
-pub(super) fn config_with(custom: Vec<ViewDefinition>, rules: &[(&str, &str)]) -> RepoConfig {
-    let mut config = repo_config(view("private"));
-    let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
-    definitions.extend(custom);
-    config.views = Views::new(definitions).unwrap();
+pub(super) fn custom_view(id: &str, name: &str, reads: &[&str]) -> ViewDefinition {
+    let mut zones = reads.to_vec();
+    zones.push(id);
+    view_reading(id, name, &zones)
+}
+
+fn zoned_config(zones: &[&str], custom: Vec<ViewDefinition>, rules: &[(&str, &str)]) -> RepoConfig {
+    let mut config = repo_config(zone("private"));
+    let builtin = Views::builtin();
+    config.views = Views::new(
+        builtin
+            .zones()
+            .iter()
+            .cloned()
+            .chain(zones.iter().map(|id| zone(id)))
+            .collect(),
+        builtin.iter().cloned().chain(custom).collect(),
+    )
+    .unwrap();
     config.files.rules = std::iter::once(("/README.md", "public"))
         .chain(rules.iter().copied())
         .map(|(path, label)| RepoConfigFileRule {
             path: path.to_string(),
-            view: view(label),
+            zone: zone(label),
         })
         .collect();
     config
+}
+
+pub(super) fn config_with(custom: Vec<ViewDefinition>, rules: &[(&str, &str)]) -> RepoConfig {
+    let zones = custom
+        .iter()
+        .map(|definition| definition.id.as_str().to_string())
+        .collect::<Vec<_>>();
+    zoned_config(
+        &zones.iter().map(String::as_str).collect::<Vec<_>>(),
+        custom,
+        rules,
+    )
 }
 
 fn agent_config(name: &str, includes: &[&str]) -> RepoConfig {
@@ -103,8 +133,17 @@ async fn member_request(state: &AppState, method: &str, uri: &str) -> StatusCode
 }
 
 async fn publish_files(state: &AppState, label: &str, config: RepoConfig) -> (String, TempGitRepo) {
+    publish(state, label, FILES, config).await
+}
+
+async fn publish(
+    state: &AppState,
+    label: &str,
+    files: &[(&str, &str)],
+    config: RepoConfig,
+) -> (String, TempGitRepo) {
     let source = temp_git_repo(label);
-    for (path, content) in FILES {
+    for (path, content) in files {
         let path = source.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
@@ -163,10 +202,17 @@ pub(super) fn git_with_member(
     args: &[&str],
     action: &str,
 ) -> String {
-    let header = format!(
-        "http.{remote}.extraHeader=Authorization: {}",
-        member_bearer()
-    );
+    git_as(&member_bearer(), repo, remote, args, action)
+}
+
+fn git_as(
+    bearer: &str,
+    repo: Option<&FsPath>,
+    remote: &str,
+    args: &[&str],
+    action: &str,
+) -> String {
+    let header = format!("http.{remote}.extraHeader=Authorization: {bearer}");
     let mut command = vec!["-c", header.as_str()];
     command.extend_from_slice(args);
     let output = run_git_output(repo, &command, action).unwrap();
@@ -291,10 +337,10 @@ async fn custom_views_define_label_assign_and_read_through_git() {
     let defined = crowded["views"].as_array().unwrap().len();
     for index in defined..=Views::MAX_VIEWS {
         crowded["views"].as_array_mut().unwrap().push(
-            serde_json::to_value(custom_view(
+            serde_json::to_value(view_reading(
                 &format!("team{index}"),
                 &format!("Team {index}"),
-                &[],
+                &["public"],
             ))
             .unwrap(),
         );
@@ -588,14 +634,18 @@ async fn the_full_and_open_views_work_under_any_ids() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
     let mut maintainer = custom_view("maintainer", "Maintainers", &[]);
-    maintainer.includes = ViewIncludes::All;
+    maintainer.zones = ViewZones::All;
     let mut community = custom_view("community", "Community", &[]);
     community.readers = ViewReaders::Anyone;
-    let mut config = repo_config(view("maintainer"));
-    config.views = Views::new(vec![maintainer, community]).unwrap();
+    let mut config = repo_config(zone("maintainer"));
+    config.views = Views::new(
+        vec![zone("maintainer"), zone("community")],
+        vec![maintainer, community],
+    )
+    .unwrap();
     config.files.rules = vec![RepoConfigFileRule {
         path: "/README.md".to_string(),
-        view: view("community"),
+        zone: zone("community"),
     }];
     let seeded = config.clone();
     state
@@ -603,7 +653,7 @@ async fn the_full_and_open_views_work_under_any_ids() {
         .repositories()
         .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
             repo.repo_config = seeded;
-            repo.policy = scope_domain::policy::Policy::new(view("maintainer"));
+            repo.policy = scope_domain::policy::Policy::new(zone("maintainer"));
             repo.bump_content_version();
         })
         .await
@@ -721,4 +771,199 @@ async fn the_full_and_open_views_work_under_any_ids() {
         );
     }
     assert_eq!(anonymous, ["req_community"]);
+}
+
+struct ZoneAgent {
+    subject: &'static str,
+    email: &'static str,
+    view: &'static str,
+}
+
+impl ZoneAgent {
+    fn id(&self) -> String {
+        scope_postgres::db::scope_user_id_for_auth_identity("clerk", self.subject)
+    }
+
+    fn bearer(&self) -> String {
+        bearer_header_for(self.subject, self.email)
+    }
+
+    fn git(&self, origin: &str, repo: Option<&FsPath>, args: &[&str], action: &str) -> String {
+        let remote = format!("{origin}/git/{}/{TEST_REPO_ID}", self.view);
+        let args = args
+            .iter()
+            .map(|arg| {
+                if *arg == "REMOTE" {
+                    remote.as_str()
+                } else {
+                    arg
+                }
+            })
+            .collect::<Vec<_>>();
+        git_as(&self.bearer(), repo, &remote, &args, action)
+    }
+
+    fn clone(&self, origin: &str, label: &str) -> TempGitRepo {
+        let checkout = TempGitRepo(unique_test_path(label));
+        self.git(
+            origin,
+            None,
+            &["clone", "REMOTE", checkout.to_str().unwrap()],
+            "clone through the agent view",
+        );
+        checkout
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overlapping_agent_views_share_zones_without_sharing_requests() {
+    let state = test_state_with_repo();
+    cache_test_jwks(&state);
+    let frontend = ZoneAgent {
+        subject: "user_frontend_agent",
+        email: "frontend-agent@example.com",
+        view: "frontend-agent",
+    };
+    let backend = ZoneAgent {
+        subject: "user_backend_agent",
+        email: "backend-agent@example.com",
+        view: "backend-agent",
+    };
+    let config = zoned_config(
+        &["web", "shared", "ui-kit", "api"],
+        vec![
+            view_reading("frontend-agent", "Frontend", &["web", "shared", "ui-kit"]),
+            view_reading("backend-agent", "Backend", &["api", "shared"]),
+        ],
+        &[
+            ("/web/**", "web"),
+            ("/shared/**", "shared"),
+            ("/ui-kit/**", "ui-kit"),
+            ("/api/**", "api"),
+        ],
+    );
+    publish(
+        &state,
+        "zones-monorepo",
+        &[
+            ("README.md", "readme\n"),
+            ("web/app.ts", "app\n"),
+            ("shared/types.ts", "export type Id = string\n"),
+            ("ui-kit/button.tsx", "button\n"),
+            ("api/server.rs", "fn main() {}\n"),
+            ("secret.md", "owner only\n"),
+        ],
+        config,
+    )
+    .await;
+    for agent in [&frontend, &backend] {
+        state
+            .metadata
+            .auth()
+            .insert_user_for_tests(test_user(agent.id(), agent.view, agent.email))
+            .await
+            .unwrap();
+    }
+    state
+        .metadata
+        .repositories()
+        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
+            for agent in [&frontend, &backend] {
+                let mut permissions = member_permissions(false, false);
+                permissions.view = view(agent.view);
+                repo.collaboration.members.push(test_repository_member(
+                    TEST_REPO_ID,
+                    agent.id(),
+                    permissions,
+                ));
+            }
+        })
+        .await
+        .unwrap();
+
+    let (origin, _server) = spawn_test_server(&state).await;
+    let frontend_checkout = frontend.clone(&origin, "zones-frontend-clone");
+    let backend_checkout = backend.clone(&origin, "zones-backend-clone");
+    assert_eq!(
+        tracked_files(&frontend_checkout),
+        ["shared/types.ts", "ui-kit/button.tsx", "web/app.ts"]
+    );
+    assert_eq!(
+        tracked_files(&backend_checkout),
+        ["api/server.rs", "shared/types.ts"]
+    );
+
+    let started = expect_json(
+        api_request(
+            router(state.clone()),
+            "POST",
+            &format!("/v1/repos/{TEST_REPO_ID}/requests"),
+            Some(&frontend.bearer()),
+            Some(&serde_json::json!({ "name": "shared-id", "view": frontend.view }).to_string()),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let request_id = started["request"]["id"].as_str().unwrap().to_string();
+    fs::write(
+        frontend_checkout.join("shared/types.ts"),
+        "export type Id = number\n",
+    )
+    .unwrap();
+    run_git(
+        Some(&frontend_checkout),
+        &["add", "-A"],
+        "stage the shared change",
+    )
+    .unwrap();
+    commit_all(&frontend_checkout, "share numeric ids");
+    frontend.git(
+        &origin,
+        Some(&frontend_checkout),
+        &["push", "REMOTE", "HEAD:refs/heads/shared-id"],
+        "push the shared change",
+    );
+    submit_request(router(state.clone()), &request_id, &frontend.bearer()).await;
+
+    let request_uri = format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}");
+    let read_as = |bearer: String| {
+        let state = state.clone();
+        let uri = request_uri.clone();
+        async move {
+            api_request(router(state), "GET", &uri, Some(&bearer), None)
+                .await
+                .status()
+        }
+    };
+    assert_eq!(read_as(backend.bearer()).await, StatusCode::NOT_FOUND);
+    assert_eq!(read_as(bearer_header()).await, StatusCode::OK);
+
+    let merged = expect_json(
+        api_request(
+            router(state.clone()),
+            "POST",
+            &format!("{request_uri}/merge"),
+            Some(&bearer_header()),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(merged["request"]["state"], "Merged");
+    backend.git(
+        &origin,
+        Some(&backend_checkout),
+        &["pull", "--ff-only", "REMOTE", "main"],
+        "pull the merged shared change",
+    );
+    assert_eq!(
+        fs::read_to_string(backend_checkout.join("shared/types.ts")).unwrap(),
+        "export type Id = number\n"
+    );
+    assert_eq!(
+        tracked_files(&backend_checkout),
+        ["api/server.rs", "shared/types.ts"]
+    );
 }

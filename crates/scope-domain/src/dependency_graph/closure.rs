@@ -8,14 +8,14 @@ use crate::{
         LabeledPath,
     },
     repo_config::RepoConfig,
-    views::ViewId,
+    views::{ViewId, ZoneId},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ViewSafeFlow {
-    pub target_label: ViewId,
+    pub target_label: ZoneId,
     pub edge_count: usize,
 }
 
@@ -31,8 +31,8 @@ pub struct ViewClosureColumn {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ViewClosureCell {
-    pub source_label: ViewId,
-    pub target_label: ViewId,
+    pub source_label: ZoneId,
+    pub target_label: ZoneId,
     pub edge_count: usize,
     pub crossing: bool,
     pub exposed_views: Vec<ViewId>,
@@ -56,7 +56,7 @@ pub struct ViewClosureMatrix {
 #[derive(Default)]
 struct CellTally {
     edge_count: usize,
-    exposed: u16,
+    exposed: u64,
 }
 
 impl DependencyGraph {
@@ -108,35 +108,51 @@ impl DependencyGraph {
                 }
             }
         }
-        let position = columns
+        let zones = views.zones();
+        let position = zones
             .iter()
             .enumerate()
-            .map(|(index, column)| (&column.id, index))
+            .map(|(index, zone)| (zone, index))
             .collect::<HashMap<_, _>>();
+        let direct_zone_masks = columns
+            .iter()
+            .map(|column| {
+                let readable = readable_zone_mask(views, zones, &column.id);
+                let inherited = views
+                    .iter()
+                    .filter(|other| {
+                        other.id != column.id && views.may_read_view(&column.id, &other.id)
+                    })
+                    .fold(0u64, |mask, other| {
+                        mask | readable_zone_mask(views, zones, &other.id)
+                    });
+                readable & !inherited
+            })
+            .collect::<Vec<_>>();
         let (pairs, labels) = self.labeled_pairs(config)?;
         let cell = |source: usize, target: usize| {
             Some(
-                position.get(&labels[source].label)? * columns.len()
+                position.get(&labels[source].label)? * zones.len()
                     + position.get(&labels[target].label)?,
             )
         };
-        let mut tallies = (0..columns.len() * columns.len())
+        let mut tallies = (0..zones.len() * zones.len())
             .map(|_| CellTally::default())
             .collect::<Vec<_>>();
         let mut total_confirmed_edges = 0;
         let mut total_crossings = 0;
         let mut broken_counts = vec![0usize; columns.len()];
-        let mut safe_flow_counts = vec![vec![0usize; columns.len()]; columns.len()];
+        let mut safe_flow_counts = vec![vec![0usize; zones.len()]; columns.len()];
         pairs.for_each_source(|source, targets| {
             let source = pairs.class(source);
-            let Some(&source_col) = position.get(&labels[source].label) else {
+            let Some(&source_zone) = position.get(&labels[source].label) else {
                 return;
             };
             for target in targets {
-                let Some(&target_col) = position.get(&labels[target.class].label) else {
+                let Some(&target_zone) = position.get(&labels[target.class].label) else {
                     continue;
                 };
-                let index = source_col * columns.len() + target_col;
+                let index = source_zone * zones.len() + target_zone;
                 total_confirmed_edges += target.count;
                 tallies[index].edge_count += target.count;
                 let exposed = exposed(&labels[source], &labels[target.class]);
@@ -150,14 +166,17 @@ impl DependencyGraph {
                     }
                 }
                 let safe_readers = labels[source].readers & labels[target.class].readers;
-                if safe_readers != 0 {
-                    for (col_idx, mask) in view_masks.iter().enumerate() {
-                        if safe_readers & mask != 0
-                            && target_col != col_idx
-                            && (source_col == col_idx || source_col != target_col)
-                        {
-                            safe_flow_counts[col_idx][target_col] += target.count;
-                        }
+                let target_bit = 1u64 << target_zone;
+                for ((counts, mask), direct_zones) in safe_flow_counts
+                    .iter_mut()
+                    .zip(&view_masks)
+                    .zip(&direct_zone_masks)
+                {
+                    if safe_readers & mask != 0
+                        && source_zone != target_zone
+                        && direct_zones & target_bit == 0
+                    {
+                        counts[target_zone] += target.count;
                     }
                 }
             }
@@ -179,8 +198,8 @@ impl DependencyGraph {
                 sampled.truncate(max_samples_per_cell);
                 let crossing_cell = tally.exposed != 0;
                 ViewClosureCell {
-                    source_label: columns[index / columns.len()].id.clone(),
-                    target_label: columns[index % columns.len()].id.clone(),
+                    source_label: zones[index / zones.len()].clone(),
+                    target_label: zones[index % zones.len()].clone(),
                     edge_count: tally.edge_count,
                     crossing: crossing_cell,
                     exposed_views: views
@@ -202,16 +221,11 @@ impl DependencyGraph {
                 }
             })
             .collect();
-        drop(position);
-        let column_ids = columns
-            .iter()
-            .map(|column| column.id.clone())
-            .collect::<Vec<_>>();
         for ((column, broken_edge_count), target_counts) in
             columns.iter_mut().zip(broken_counts).zip(safe_flow_counts)
         {
             column.broken_edge_count = broken_edge_count;
-            column.safe_flows = column_ids
+            column.safe_flows = zones
                 .iter()
                 .zip(target_counts)
                 .filter(|(_, edge_count)| *edge_count > 0)
@@ -233,4 +247,14 @@ impl DependencyGraph {
             gaps: self.gaps.clone(),
         })
     }
+}
+
+fn readable_zone_mask(views: &crate::views::Views, zones: &[ZoneId], view: &ViewId) -> u64 {
+    zones.iter().enumerate().fold(0u64, |mask, (index, zone)| {
+        if views.reads_zone(view, zone) {
+            mask | (1u64 << index)
+        } else {
+            mask
+        }
+    })
 }

@@ -30,7 +30,7 @@ fn changes_preserve_kinds_modes_oids_raw_paths_and_sorting() {
         2\t1\t\0from.txt\0zz.txt\0";
     let mut files = inspect_request_changes(
         changes,
-        &Policy::new(ViewId::parse("public").unwrap()),
+        &Policy::new(ZoneId::parse("public").unwrap()),
         RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
     )
     .unwrap()
@@ -79,7 +79,7 @@ fn changes_preserve_kinds_modes_oids_raw_paths_and_sorting() {
     assert!(
         files
             .iter()
-            .all(|file| file.file.label == ViewId::parse("public").unwrap())
+            .all(|file| file.file.label == ZoneId::parse("public").unwrap())
     );
     assert_eq!(
         files.iter().map(|file| file.lines).collect::<Vec<_>>(),
@@ -103,12 +103,12 @@ fn changes_preserve_kinds_modes_oids_raw_paths_and_sorting() {
 
 #[test]
 fn counted_changes_with_any_unreadable_path_are_withheld() {
-    let mut policy = Policy::new(ViewId::parse("private").unwrap());
+    let mut policy = Policy::new(ZoneId::parse("private").unwrap());
     policy
         .add_rule(
             LabelRule {
                 path: ScopePath::parse("/public").unwrap(),
-                view: scope_domain::views::ViewId::parse("public").unwrap(),
+                zone: scope_domain::views::ZoneId::parse("public").unwrap(),
             },
             &scope_domain::views::Views::builtin(),
         )
@@ -142,8 +142,8 @@ fn counted_changes_with_any_unreadable_path_are_withheld() {
                 .map(|file| (file.file.path.as_str(), file.file.label.clone()))
                 .collect::<Vec<_>>(),
             [
-                ("private.txt", ViewId::parse("private").unwrap()),
-                ("public//file.txt", ViewId::parse("public").unwrap())
+                ("private.txt", ZoneId::parse("private").unwrap()),
+                ("public//file.txt", ZoneId::parse("public").unwrap())
             ]
         );
     }
@@ -195,7 +195,7 @@ fn malformed_records_keep_their_error_categories_and_diagnostics() {
     ] {
         let error = inspect_request_changes(
             bytes,
-            &Policy::new(ViewId::parse("public").unwrap()),
+            &Policy::new(ZoneId::parse("public").unwrap()),
             RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
         )
         .unwrap_err();
@@ -205,7 +205,7 @@ fn malformed_records_keep_their_error_categories_and_diagnostics() {
     }
     let error = inspect_request_changes(
         b":100644 100644 old new A\0private.txt\0malformed\0",
-        &Policy::new(ViewId::parse("private").unwrap()),
+        &Policy::new(ZoneId::parse("private").unwrap()),
         RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
     )
     .unwrap_err();
@@ -221,7 +221,7 @@ fn malformed_records_keep_their_error_categories_and_diagnostics() {
     ] {
         let error = inspect_request_changes(
             bytes,
-            &Policy::new(ViewId::parse("private").unwrap()),
+            &Policy::new(ZoneId::parse("private").unwrap()),
             RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
         )
         .unwrap_err();
@@ -233,7 +233,7 @@ fn malformed_records_keep_their_error_categories_and_diagnostics() {
 fn reader_keeps_existing_permissive_framing_and_status_interpretation() {
     let result = inspect_request_changes(
         b"\0\0:100644 100644 old new M100\0file\x000\t0\tfile",
-        &Policy::new(ViewId::parse("public").unwrap()),
+        &Policy::new(ZoneId::parse("public").unwrap()),
         RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
     )
     .unwrap()
@@ -243,7 +243,7 @@ fn reader_keeps_existing_permissive_framing_and_status_interpretation() {
     assert_eq!(result[0].file.path, "file");
     let empty = inspect_request_changes(
         b"\0",
-        &Policy::new(ViewId::parse("public").unwrap()),
+        &Policy::new(ZoneId::parse("public").unwrap()),
         RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
     )
     .unwrap();
@@ -252,12 +252,12 @@ fn reader_keeps_existing_permissive_framing_and_status_interpretation() {
 
 #[test]
 fn uncounted_changes_need_no_line_counts_and_still_hide_unreadable_paths() {
-    let mut policy = Policy::new(ViewId::parse("private").unwrap());
+    let mut policy = Policy::new(ZoneId::parse("private").unwrap());
     policy
         .add_rule(
             LabelRule {
                 path: ScopePath::parse("/public").unwrap(),
-                view: scope_domain::views::ViewId::parse("public").unwrap(),
+                zone: scope_domain::views::ZoneId::parse("public").unwrap(),
             },
             &scope_domain::views::Views::builtin(),
         )

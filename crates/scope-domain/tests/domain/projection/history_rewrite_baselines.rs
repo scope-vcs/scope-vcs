@@ -1,23 +1,18 @@
 use super::*;
-use scope_domain::{
-    policy::LabelRule,
-    projection::Projection,
-    views::{ViewDefinition, ViewIncludes, ViewReaders},
-};
+use scope_domain::{policy::LabelRule, projection::Projection};
 
 fn view(value: &str) -> ViewId {
     ViewId::parse(value).unwrap()
 }
 
-fn views_with(custom: &[(&str, &[&str])]) -> Views {
-    let mut definitions = Vec::<ViewDefinition>::from(Views::builtin());
-    definitions.extend(custom.iter().map(|(id, includes)| ViewDefinition {
-        id: view(id),
-        name: id.to_string(),
-        includes: ViewIncludes::Some(includes.iter().map(|id| view(id)).collect()),
-        readers: ViewReaders::Assigned,
-    }));
-    Views::new(definitions).unwrap()
+fn views_with(zones: &[&str], custom: &[(&str, &[&str])]) -> Views {
+    builtin_views_with(
+        zones,
+        custom
+            .iter()
+            .map(|(id, zones)| assigned_view(id, id, zones))
+            .collect(),
+    )
 }
 
 fn config_with(
@@ -26,20 +21,20 @@ fn config_with(
     rules: &[(&str, &str)],
     redact: Option<(&str, &str)>,
 ) -> RepoConfig {
-    let mut config = RepoConfig::with_default_view(view(default));
+    let mut config = RepoConfig::with_default_zone(zone(default));
     config.views = views.clone();
     config.files.rules = rules
         .iter()
         .map(|(path, label)| RepoConfigFileRule {
             path: path.to_string(),
-            view: view(label),
+            zone: zone(label),
         })
         .collect();
     config.history.rewrites = redact
         .into_iter()
         .map(|(path, to)| HistoryRewriteRequest {
             path: path.to_string(),
-            action: HistoryRewriteAction::RedactHistory { to: view(to) },
+            action: HistoryRewriteAction::RedactHistory { to: zone(to) },
         })
         .collect();
     config.validate().unwrap();
@@ -47,14 +42,14 @@ fn config_with(
 }
 
 fn repo_under(views: &Views, rules: &[(&str, &str)]) -> Repository {
-    let mut repo = published_test_repo(private());
+    let mut repo = published_test_repo(private_zone());
     repo.repo_config = config_with("private", views, rules, None);
     for (rule_path, label) in rules {
         repo.policy
             .add_rule(
                 LabelRule {
                     path: path(rule_path),
-                    view: view(label),
+                    zone: zone(label),
                 },
                 views,
             )
@@ -91,7 +86,7 @@ fn config_only_rewrite_coalesces_its_visibility_baseline() {
     repo.policy
         .add_rule(private_rule(path("/README.md")), &Views::builtin())
         .unwrap();
-    repo.repo_config = config(public(), Some(("/README.md", private())), None);
+    repo.repo_config = config(public_zone(), Some(("/README.md", private_zone())), None);
 
     apply_reviewed_config_to_repo(
         &mut repo,
@@ -99,7 +94,7 @@ fn config_only_rewrite_coalesces_its_visibility_baseline() {
             occurred_at_unix: 1_788_700_000,
             author_id: "owner".to_string(),
             open_requests_by_view: Default::default(),
-            config: config(public(), None, Some("/README.md")),
+            config: config(public_zone(), None, Some("/README.md")),
         },
     )
     .unwrap();
@@ -112,18 +107,18 @@ fn config_only_rewrite_coalesces_its_visibility_baseline() {
     );
     assert_eq!(
         repo.visibility_change_sets[0].changes[0].old_label,
-        private()
+        private_zone()
     );
     assert_eq!(
         repo.visibility_change_sets[0].changes[0].new_label,
-        public()
+        public_zone()
     );
 }
 
 #[test]
 fn push_rewrite_coalesces_its_visibility_baseline() {
     let mut repo = published_repo_with_public_file("initial", "/README.md", "hello");
-    let previous_config = config(public(), Some(("/README.md", private())), None);
+    let previous_config = config(public_zone(), Some(("/README.md", private_zone())), None);
     repo.policy
         .add_rule(private_rule(path("/README.md")), &Views::builtin())
         .unwrap();
@@ -134,7 +129,7 @@ fn push_rewrite_coalesces_its_visibility_baseline() {
         "redact and reveal",
         vec![reviewed_change("/.scope/runs/test.yml", Some("name: Test"))],
         Some(previous_config),
-        config(public(), None, Some("/README.md")),
+        config(public_zone(), None, Some("/README.md")),
     );
     update.occurred_at_unix = Some(1_788_700_000);
     apply_reviewed_update_to_repo(&mut repo, update).unwrap();
@@ -182,8 +177,8 @@ fn destructive_rewrite_rebuilds_each_public_boundary_safely() {
             changes,
             None,
             config(
-                private(),
-                stays_public.then_some((path, public())),
+                private_zone(),
+                stays_public.then_some((path, public_zone())),
                 Some(path),
             ),
         );
@@ -212,7 +207,10 @@ fn destructive_rewrite_rebuilds_each_public_boundary_safely() {
 
 #[test]
 fn partial_history_redaction_keeps_narrowing_visibility_transition_for_intermediate_views() {
-    let views = views_with(&[("agent", &["public"])]);
+    let views = views_with(
+        &["public", "agent", "private"],
+        &[("agent", &["public", "agent"])],
+    );
     let initial = config_with("public", &views, &[], None);
     let next = config_with(
         "public",
@@ -249,7 +247,7 @@ fn partial_history_redaction_keeps_narrowing_visibility_transition_for_intermedi
         let change = &repo.visibility_change_sets[0].changes[0];
         assert_eq!(
             (&change.old_label, &change.new_label),
-            (&view("agent"), &view("private")),
+            (&zone("agent"), &zone("private")),
             "is_push={is_push}"
         );
     }
@@ -257,21 +255,28 @@ fn partial_history_redaction_keeps_narrowing_visibility_transition_for_intermedi
 
 #[test]
 fn redaction_hides_a_file_from_a_view_that_read_its_target_only_before_a_transition() {
-    let historical = views_with(&[
-        ("partners", &["shared"]),
-        ("shared", &[]),
-        ("open", &["partners", "shared"]),
-    ]);
-    let current = views_with(&[
-        ("partners", &["shared"]),
-        ("shared", &[]),
-        ("open", &["shared"]),
-    ]);
+    let zones = ["public", "partners", "shared", "open", "private"];
+    let historical = views_with(
+        &zones,
+        &[
+            ("partners", &["partners", "shared"]),
+            ("shared", &["shared"]),
+            ("open", &["open", "partners", "shared"]),
+        ],
+    );
+    let current = views_with(
+        &zones,
+        &[
+            ("partners", &["partners", "shared"]),
+            ("shared", &["shared"]),
+            ("open", &["open", "shared"]),
+        ],
+    );
     let mut repo = repo_under(&historical, &[("/notes.md", "shared")]);
     repo.graph.commits.push(commit(
         "rv1",
         "shared notes",
-        added("/notes.md", view("shared"), "shared notes"),
+        added("/notes.md", zone("shared"), "shared notes"),
     ));
     repo.live_files
         .insert(path("/notes.md"), blob("shared notes"));
@@ -290,7 +295,7 @@ fn redaction_hides_a_file_from_a_view_that_read_its_target_only_before_a_transit
         ),
     );
 
-    assert_eq!(repo.graph.commits[0].changes[0].label, private());
+    assert_eq!(repo.graph.commits[0].changes[0].label, private_zone());
     let open = project(&repo, "open");
     assert!(
         open.commits
@@ -304,14 +309,15 @@ fn redaction_hides_a_file_from_a_view_that_read_its_target_only_before_a_transit
 
 #[test]
 fn redaction_before_a_transition_stops_preserving_later_merges_in_the_view_that_lost_history() {
-    let historical = views_with(&[("ops", &[]), ("agent", &["ops"])]);
-    let current = views_with(&[("ops", &[]), ("agent", &[])]);
+    let zones = ["public", "ops", "agent", "private"];
+    let historical = views_with(&zones, &[("ops", &["ops"]), ("agent", &["agent", "ops"])]);
+    let current = views_with(&zones, &[("ops", &["ops"]), ("agent", &["agent"])]);
     let rules = [("/ops.md", "ops"), ("/agent.md", "agent")];
     let mut repo = repo_under(&historical, &rules);
     repo.graph.commits.push(commit(
         "rv1",
         "ops notes",
-        added("/ops.md", view("ops"), "ops notes"),
+        added("/ops.md", zone("ops"), "ops notes"),
     ));
     repo.live_files.insert(path("/ops.md"), blob("ops notes"));
     update(&mut repo, config_with("private", &current, &rules, None));
@@ -324,7 +330,7 @@ fn redaction_before_a_transition_stops_preserving_later_merges_in_the_view_that_
     let mut merge = commit(
         "rv2",
         "agent request",
-        added("/agent.md", view("agent"), "agent notes"),
+        added("/agent.md", zone("agent"), "agent notes"),
     );
     merge.origin = LogicalCommitOrigin::RequestMerge {
         request_id: "request-1".to_string(),
@@ -373,5 +379,125 @@ fn redaction_before_a_transition_stops_preserving_later_merges_in_the_view_that_
             "{agent:#?}"
         );
     }
+    assert_eq!(agent.visible_paths(), ["/agent.md"]);
+}
+
+fn repo_where_agent_gains_vault_with_notes_in(notes_zone: &str) -> (Repository, Views) {
+    let historical = views_with(
+        &["public", "vault", "agent", "private"],
+        &[("agent", &["public", "agent"])],
+    );
+    let current = views_with(
+        &["public", "vault", "secret", "agent", "private"],
+        &[("agent", &["public", "agent", "vault"])],
+    );
+    let rules = [("/notes.md", notes_zone), ("/agent.md", "agent")];
+    let mut repo = repo_under(&historical, &rules);
+    repo.graph.commits.push(commit(
+        "rv1",
+        "old notes",
+        added("/notes.md", zone(notes_zone), "OLD"),
+    ));
+    repo.live_files.insert(path("/notes.md"), blob("OLD"));
+    update(&mut repo, config_with("private", &current, &rules, None));
+    (repo, current)
+}
+
+fn redact_notes_to_secret(repo: &mut Repository, current: &Views) {
+    update(
+        repo,
+        config_with(
+            "private",
+            current,
+            &[("/notes.md", "secret"), ("/agent.md", "agent")],
+            Some(("/notes.md", "secret")),
+        ),
+    );
+}
+
+fn assert_agent_never_sees_notes(repo: &Repository) {
+    let agent = project(repo, "agent");
+    assert!(
+        agent
+            .commits
+            .iter()
+            .flat_map(|commit| &commit.changes)
+            .all(|change| change.path != path("/notes.md")),
+        "{agent:#?}"
+    );
+}
+
+#[test]
+fn redaction_hides_history_relabelled_to_a_full_only_zone_that_a_view_gains_later() {
+    let (mut repo, current) = repo_where_agent_gains_vault_with_notes_in("public");
+    repo.graph.commits.push(commit(
+        "rv2",
+        "new notes",
+        change(
+            "/notes.md",
+            zone("public"),
+            Some(blob("OLD")),
+            Some(blob("NEW")),
+        ),
+    ));
+    repo.live_files.insert(path("/notes.md"), blob("NEW"));
+
+    redact_notes_to_secret(&mut repo, &current);
+
+    assert_eq!(repo.graph.commits[0].changes[0].label, zone("vault"));
+    assert_agent_never_sees_notes(&repo);
+}
+
+#[test]
+fn redaction_hides_a_zone_a_view_gained_and_stops_preserving_its_later_merges() {
+    let (mut repo, current) = repo_where_agent_gains_vault_with_notes_in("vault");
+    let agent_head = project(&repo, "agent")
+        .commits
+        .last()
+        .map(|commit| commit.projected_id.clone())
+        .unwrap();
+    let mut merge = commit(
+        "rv2",
+        "agent request",
+        added("/agent.md", zone("agent"), "agent notes"),
+    );
+    merge.origin = LogicalCommitOrigin::RequestMerge {
+        request_id: "request-1".to_string(),
+        view: view("agent"),
+        base_oid: agent_head.clone(),
+        parent_oids: vec![agent_head.clone()],
+        request_head_oid: "native-head".to_string(),
+        preserve_commits: true,
+        commits: vec![NativeRequestCommit {
+            oid: "native-head".to_string(),
+            parent_oids: vec![agent_head],
+            tree_oid: "native-tree".to_string(),
+            changed_paths: vec![path("/agent.md")],
+        }],
+    };
+    repo.graph.commits.push(merge);
+    repo.live_files
+        .insert(path("/agent.md"), blob("agent notes"));
+    let agent = project(&repo, "agent");
+    assert!(agent.preserves_git_commits());
+    assert_eq!(agent.visible_paths(), ["/agent.md", "/notes.md"]);
+
+    redact_notes_to_secret(&mut repo, &current);
+
+    assert!(matches!(
+        &repo.graph.commits[1].origin,
+        LogicalCommitOrigin::RequestMerge {
+            preserve_commits: false,
+            ..
+        }
+    ));
+    assert_agent_never_sees_notes(&repo);
+    let agent = project(&repo, "agent");
+    assert!(
+        agent
+            .commits
+            .iter()
+            .all(|commit| matches!(commit.materialization, ProjectionMaterialization::Generate))
+    );
     assert_eq!(agent.visible_paths(), ["/agent.md"]);
 }

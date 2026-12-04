@@ -1,6 +1,5 @@
 use super::{public_repositories::make_github_repository_public, *};
 use crate::use_cases::view_check_commits::view_tested_commit;
-use scope_domain::views::ViewId;
 use scope_domain::{
     repo_config::RepoConfigFileRule,
     requests::{GitHubTestedCommit, PRIVATE_CODE_CONFLICT_MESSAGE},
@@ -24,10 +23,10 @@ pub(super) async fn private_file_repository(
     run_git(Some(&source), &["add", "."], "add files").unwrap();
     commit_all(&source, "initial");
     let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
-    let mut config = repo_config(ViewId::parse("public").unwrap());
+    let mut config = repo_config(ZoneId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
         path: format!("/{PRIVATE_FILE}"),
-        view: ViewId::parse("private").unwrap(),
+        zone: ZoneId::parse("private").unwrap(),
     });
     apply_first_push_from_staging_repo(&state, &bare, config).await;
     state

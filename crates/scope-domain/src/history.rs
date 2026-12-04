@@ -5,7 +5,7 @@ use crate::{
         LogicalCommit, LogicalCommitOrigin, NativeRequestCommit, Projection, SourceGraph,
         project_graph,
     },
-    views::{ViewId, Views, ViewsTransition},
+    views::{ViewId, Views, ViewsTransition, ZoneId},
     visibility_changes::VisibilityChangeSet,
 };
 use serde::{Deserialize, Serialize};
@@ -93,15 +93,15 @@ pub struct HistoryEntryFile {
     pub kind: FileChangeKind,
     pub old_content: Option<SourceBlob>,
     pub new_content: Option<SourceBlob>,
-    pub label: ViewId,
+    pub label: ZoneId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntryVisibilityChange {
     pub id: String,
     pub path: ScopePath,
-    pub old_label: ViewId,
-    pub new_label: ViewId,
+    pub old_label: ZoneId,
+    pub new_label: ZoneId,
     pub file: Option<HistoryEntryFile>,
 }
 
@@ -453,8 +453,8 @@ fn visibility_change_message(
     reference: Option<&ViewId>,
     reference_name: &str,
 ) -> String {
-    let labels = reference.map(|reference| views.labels(reference));
-    let shown = |label: &ViewId| labels.as_ref().is_some_and(|labels| labels.contains(label));
+    let shown =
+        |label: &ZoneId| reference.is_some_and(|reference| views.reads_zone(reference, label));
     let entered = changes
         .iter()
         .filter(|change| shown(&change.new_label) && !shown(&change.old_label))

@@ -59,7 +59,7 @@ const discussions = [
 const createCalls: CreateDiscussionInput[] = []
 Object.assign(window, { createCalls })
 
-const live = { repo: { id: 'repo', owner_handle: 'adam', name: 'demo', views: [{ id: 'private', name: 'Private', includes: 'all', readers: 'assigned' }], access: { actor: 'Owner', view: 'private' } } } as RepoLiveState
+const live = { repo: { id: 'repo', owner_handle: 'adam', name: 'demo', zones: ['private'], views: [{ id: 'private', name: 'Private', zones: 'all', readers: 'assigned' }], access: { actor: 'Owner', view: 'private' } } } as RepoLiveState
 const attachmentActions = {
   list: async () => ({ attachments: [] }),
   limits: async () => ({ accepted_photo_media_types: [], accepted_video_media_types: [], max_attachments_per_content: 10 }),

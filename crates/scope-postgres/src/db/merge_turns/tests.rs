@@ -4,7 +4,7 @@ use crate::db::{
     MetadataStore, RepositoryMergeTurn, RepositoryStore,
     test_support::fixtures::{repository, store_with_repositories, user},
 };
-use scope_domain::views::ViewId;
+use scope_domain::views::ZoneId;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ fn store_with_named_repositories(names: &[String]) -> MetadataStore {
     store_with_repositories(
         names
             .iter()
-            .map(|name| repository(&owner, name, ViewId::parse("private").unwrap())),
+            .map(|name| repository(&owner, name, ZoneId::parse("private").unwrap())),
     )
 }
 

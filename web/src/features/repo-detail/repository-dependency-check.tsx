@@ -1,5 +1,5 @@
 import type { ReadableRepoSummary, RepoParams } from '@/api/types'
-import type { ViewId } from '@/api/types.generated'
+import type { ZoneId } from '@/api/types.generated'
 import { SectionRow, SectionRows } from '@/components/section-rows'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTrigger } from '@/components/ui/dialog'
@@ -40,7 +40,7 @@ import { RuleSimulatorDialogBody } from './repository-dependency-what-if'
 import { whatIfPresentation } from './repository-dependency-what-if-model'
 import { viewingAsSearch } from './viewing-as'
 
-type SubmittedMove = { path: string; targetView: ViewId }
+type SubmittedMove = { path: string; targetZone: ZoneId }
 
 export function RepositoryDependencySection({ params, repo }: { params: RepoParams; repo: ReadableRepoSummary }) {
   const reader = useDependencyReaderIdentity(repo)
@@ -89,11 +89,11 @@ export function RepositoryDependencySection({ params, repo }: { params: RepoPara
       pending: whatIf.pending,
       refreshing: whatIf.refreshing,
       stale: simulationStale,
-      targetView: submittedMove.targetView,
+      targetZone: submittedMove.targetZone,
     }
     : null
 
-  const simulateMove = (path: string, targetView: ViewId) => setSubmittedMove({ path, targetView })
+  const simulateMove = (path: string, targetZone: ZoneId) => setSubmittedMove({ path, targetZone })
   const resetSimulation = () => setSubmittedMove(null)
 
   return (
@@ -162,7 +162,7 @@ function ViewBoundariesLedgerRow({
   onResetSimulation: () => void
   onRetry: () => void
   onSelectFilePath: (path: string) => void
-  onSimulateMove: (path: string, targetView: ViewId) => void
+  onSimulateMove: (path: string, targetZone: ZoneId) => void
   presentation: ClosurePresentation
   projections: ProjectionsPresentation | null
   summary: DependencyClosureSummary | null
@@ -249,7 +249,7 @@ function RuleSimulatorLedgerRow({
   activeSimulation: ActiveDependencySimulation | null
   onReset: () => void
   onSelectFilePath: (path: string) => void
-  onSimulate: (path: string, targetView: ViewId) => void
+  onSimulate: (path: string, targetZone: ZoneId) => void
   pending: boolean
   result: ReturnType<typeof whatIfPresentation> | null
   submittedMove: SubmittedMove | null
@@ -307,10 +307,10 @@ function RuleSimulatorLedgerRow({
           >
             {submittedMove.path}
           </span>
-          <span>→ {views.name(submittedMove.targetView)}</span>
+          <span>→ {views.zoneName(submittedMove.targetZone)}</span>
         </>
       ) : (
-        <span>Test moving files across views without saving</span>
+        <span>Test moving files across zones without saving</span>
       )}
     />
   )
@@ -382,6 +382,7 @@ function useRepositoryDependencyClosure({
   reader: { viewerId: string | null } | null
   repo: ReadableRepoSummary
 }) {
+  const views = useRepoViews()
   const { owner, repo: repoName } = params
   const identity = reader ? repositoryDependencyClosureIdentity(repo, reader.viewerId) : null
   const load = useCallback((signal: AbortSignal) => loadRepositoryDependencyClosure({
@@ -402,6 +403,7 @@ function useRepositoryDependencyClosure({
         refreshError: resource.error,
         refreshing: resource.refreshing,
         response: resource.value,
+        views,
       })
       : null,
     retry: resource.retry,
@@ -450,15 +452,16 @@ function useRepositoryDependencyWhatIf({
   reader: { viewerId: string | null } | null
   repo: ReadableRepoSummary
 }) {
+  const views = useRepoViews()
   const { owner, repo: repoName } = params
   const identity = reader && move
-    ? repositoryDependencyWhatIfIdentity(repo, reader.viewerId, move.path, move.targetView)
+    ? repositoryDependencyWhatIfIdentity(repo, reader.viewerId, move.path, move.targetZone)
     : null
   const load = useCallback((signal: AbortSignal) => {
     if (move === null) throw new Error('No visibility change was submitted.')
     return loadRepositoryDependencyWhatIf({
       data: {
-        moves: [{ path: move.path, target_view: move.targetView }],
+        moves: [{ path: move.path, target_zone: move.targetZone }],
         owner,
         repo: repoName,
       },
@@ -477,6 +480,6 @@ function useRepositoryDependencyWhatIf({
     error: resource.error,
     pending: resource.status === 'loading',
     refreshing: resource.refreshing,
-    result: resource.value ? whatIfPresentation(resource.value) : null,
+    result: resource.value ? whatIfPresentation(resource.value, views) : null,
   }
 }

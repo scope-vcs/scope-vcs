@@ -1,5 +1,5 @@
 import type { RepoViews } from '../../api/repo-views'
-import type { RepositoryDependencyGapResponse, ViewId } from '../../api/types.generated'
+import type { RepositoryDependencyGapResponse, ViewId, ZoneId } from '../../api/types.generated'
 import { NavigationSearch } from '../../components/navigation-search'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
@@ -10,6 +10,7 @@ import { cn } from '../../lib/utils'
 import { ArrowLeft, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { CiPill } from './repo-ci-ledger'
+import { FlowColumn } from './repository-dependency-flow-column'
 import {
   filterCoverageGaps,
   filterViewBoundaries,
@@ -17,7 +18,6 @@ import {
   type ViewBoundaryFilter,
   type ViewBoundaryGroup,
   type ViewBoundaryRow,
-  type ViewFlowItem,
 } from './repository-dependency-closure-model'
 import type {
   ProjectionDivergence,
@@ -27,7 +27,7 @@ import type {
 
 export type ActiveDependencySimulation = {
   path: string
-  targetView: ViewId
+  targetZone: ZoneId
   pending: boolean
   refreshing: boolean
   stale: boolean
@@ -36,13 +36,13 @@ export type ActiveDependencySimulation = {
   afterCrossings: number | null
 }
 
-export function viewAudienceLabel(viewId: ViewId, views: Pick<RepoViews, 'get' | 'includedNames'>) {
+export function viewAudienceLabel(viewId: ViewId, views: Pick<RepoViews, 'get' | 'zoneName' | 'zonesOf'>) {
   const definition = views.get(viewId)
   if (definition?.readers === 'anyone') return 'Anyone'
-  const includes = views.includedNames(viewId)
-  if (includes === 'all') return 'Full repo'
-  if (includes.length === 0) return 'Assigned'
-  return `Assigned, includes ${includes.join(', ')}`
+  const zones = views.zonesOf(viewId)
+  if (zones === 'all') return 'Full repo'
+  if (zones.length === 0) return 'Assigned, no zones'
+  return `Assigned, shows ${zones.map(views.zoneName).join(', ')}`
 }
 
 export function ViewBoundariesDialogBody({
@@ -57,10 +57,10 @@ export function ViewBoundariesDialogBody({
   activeSimulation: ActiveDependencySimulation | null
   onResetSimulation: () => void
   onSelectFilePath: (path: string) => void
-  onSimulateMove: (path: string, targetView: ViewId) => void
+  onSimulateMove: (path: string, targetZone: ZoneId) => void
   projections: ProjectionsPresentation | null
   summary: DependencyClosureSummary
-  views: Pick<RepoViews, 'full' | 'get' | 'includedNames' | 'name'>
+  views: Pick<RepoViews, 'full' | 'get' | 'name' | 'zoneName' | 'zonesOf'>
 }) {
   const [selectedViewId, setSelectedViewId] = useState<ViewId | null>(null)
   const [query, setQuery] = useState('')
@@ -176,11 +176,11 @@ function ViewBoundaryOverviewRow({
   onSelect: () => void
   projection: ProjectionViewRow | null
   view: ViewBoundaryRow
-  views: Pick<RepoViews, 'get' | 'includedNames'>
+  views: Pick<RepoViews, 'get' | 'zoneName' | 'zonesOf'>
 }) {
-  const brokenTargets = [...new Set(view.brokenGroups.map((group) => group.targetViewName))]
+  const brokenTargets = [...new Set(view.brokenGroups.map((group) => group.targetZoneName))]
   const inheritedOnly = view.brokenGroups.length > 0 && view.brokenGroups.every((group) => group.inherited)
-  const inheritedSources = [...new Set(view.brokenGroups.filter((group) => group.inherited).map((group) => group.sourceViewName))]
+  const inheritedSources = [...new Set(view.brokenGroups.filter((group) => group.inherited).map((group) => group.sourceZoneName))]
   const allowedTargets = view.dependsOn.filter((flow) => !flow.broken)
   const accentClass = view.brokenTone === 'anyone'
     ? 'border-l-2 border-l-danger pl-2.5'
@@ -218,7 +218,7 @@ function ViewBoundaryOverviewRow({
             <span className="truncate">
               {allowedTargets.length === 0
                 ? 'internal only'
-                : `uses ${allowedTargets.slice(0, 2).map((flow) => flow.viewName).join(', ')}${allowedTargets.length > 2 ? ` +${allowedTargets.length - 2}` : ''}`}
+                : `uses ${allowedTargets.slice(0, 2).map((flow) => flow.zoneName).join(', ')}${allowedTargets.length > 2 ? ` +${allowedTargets.length - 2}` : ''}`}
             </span>
           </>
         )}
@@ -251,14 +251,15 @@ function ViewBoundaryDetail({
   onResetSimulation: () => void
   onSelectFilePath: (path: string) => void
   onSelectView: (viewId: ViewId) => void
-  onSimulateMove: (path: string, targetView: ViewId) => void
+  onSimulateMove: (path: string, targetZone: ZoneId) => void
   projection: ProjectionViewRow | null
   projections: ProjectionsPresentation | null
   view: ViewBoundaryRow
-  views: Pick<RepoViews, 'full' | 'get' | 'includedNames' | 'name'>
+  views: Pick<RepoViews, 'full' | 'get' | 'name' | 'zoneName' | 'zonesOf'>
 }) {
   const maxOut = Math.max(1, ...view.dependsOn.map((flow) => flow.edgeCount))
   const maxIn = Math.max(1, ...view.usedBy.map((flow) => flow.edgeCount))
+  const viewIds = new Set<string>(allViews.map((candidate) => candidate.viewId))
   const edgeMeta = projection && projection.counts !== null
     ? `, ${projection.edgeCount.toLocaleString()} projected ${projection.edgeCount === 1 ? 'import' : 'imports'}`
     : ''
@@ -320,23 +321,25 @@ function ViewBoundaryDetail({
       <div className="space-y-2 border-t border-border pt-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 className="text-xs font-semibold text-foreground">Boundary flows</h3>
-          <span className="text-xs text-muted-foreground">Click a view to inspect it</span>
+          <span className="text-xs text-muted-foreground">Click a zone to inspect its view</span>
         </div>
         <div className="grid gap-5 sm:grid-cols-2">
           <FlowColumn
             emptyText="Imports only its own files."
             flows={view.dependsOn}
-            hint={`Views ${view.viewName} imports from`}
+            hint={`Zones ${view.viewName} imports from`}
             maxCount={maxOut}
             onSelectView={onSelectView}
+            viewIds={viewIds}
             title="Depends on"
           />
           <FlowColumn
-            emptyText={`No other view imports from ${view.viewName}.`}
+            emptyText={`No other zone imports from ${view.viewName}.`}
             flows={view.usedBy}
-            hint={`Views importing files in ${view.viewName}`}
+            hint={`Zones importing files in ${view.viewName}`}
             maxCount={maxIn}
             onSelectView={onSelectView}
+            viewIds={viewIds}
             title="Used by"
           />
         </div>
@@ -418,7 +421,7 @@ function BrokenBoundaryGroup({
 }: {
   group: ViewBoundaryGroup
   onSelectFilePath: (path: string) => void
-  onSimulateMove: (path: string, targetView: ViewId) => void
+  onSimulateMove: (path: string, targetZone: ZoneId) => void
   views: Pick<RepoViews, 'name'>
 }) {
   const accent = group.tone === 'anyone' ? 'border-l-danger' : 'border-l-warning'
@@ -427,9 +430,9 @@ function BrokenBoundaryGroup({
     <div className="space-y-1">
       <div className={cn('flex flex-wrap items-center justify-between gap-2 border-b border-border border-l-2 py-1.5 pl-2.5 text-xs', accent)}>
         <span className="font-medium text-foreground">
-          {group.sourceViewName} → {group.targetViewName}
+          {group.sourceZoneName} → {group.targetZoneName}
           {group.inherited && (
-            <span className="ml-1.5 font-normal text-muted-foreground">(inherited from {group.sourceViewName})</span>
+            <span className="ml-1.5 font-normal text-muted-foreground">(inherited from {group.sourceZoneName})</span>
           )}
           <span className="ml-2 font-normal text-muted-foreground">
             Hidden from {group.exposedViews.map((id) => views.name(id)).join(', ')}
@@ -437,7 +440,7 @@ function BrokenBoundaryGroup({
         </span>
         <CiPill variant={group.tone === 'anyone' ? 'danger' : 'warning'}>{group.edgeCount} broken</CiPill>
       </div>
-      <ul aria-label={`${group.sourceViewName} imports from ${group.targetViewName}`} className="divide-y divide-border">
+      <ul aria-label={`${group.sourceZoneName} imports from ${group.targetZoneName}`} className="divide-y divide-border">
         {group.samples.map((edge) => (
           <li
             className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 py-2 pl-2.5 text-xs"
@@ -460,16 +463,16 @@ function BrokenBoundaryGroup({
                 >
                   {edge.target_path}
                 </button>
-                <span>in {group.targetViewName}</span>
+                <span>in {group.targetZoneName}</span>
               </div>
             </div>
             <Button
-              onClick={() => onSimulateMove(edge.target_path, group.sourceViewId)}
+              onClick={() => onSimulateMove(edge.target_path, group.sourceZoneId)}
               size="sm"
               type="button"
               variant="secondary"
             >
-              Simulate moving to {group.sourceViewName}
+              Simulate moving to {group.sourceZoneName}
             </Button>
           </li>
         ))}
@@ -478,67 +481,6 @@ function BrokenBoundaryGroup({
         <p className="pl-2.5 text-xs text-muted-foreground">
           {group.hiddenSampleCount} more {group.hiddenSampleCount === 1 ? 'import' : 'imports'} not shown
         </p>
-      )}
-    </div>
-  )
-}
-
-function FlowColumn({
-  emptyText,
-  flows,
-  hint,
-  maxCount,
-  onSelectView,
-  title,
-}: {
-  emptyText: string
-  flows: readonly ViewFlowItem[]
-  hint: string
-  maxCount: number
-  onSelectView: (viewId: ViewId) => void
-  title: string
-}) {
-  return (
-    <div className="min-w-0">
-      <p className="text-xs font-semibold text-foreground">{title}</p>
-      <p className="mb-2 text-xs text-muted-foreground">{hint}</p>
-      {flows.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{emptyText}</p>
-      ) : (
-        <ul className="space-y-1">
-          {flows.map((flow) => {
-            const width = Math.max(8, Math.round((flow.edgeCount / maxCount) * 100))
-            const barTone = flow.tone === 'anyone'
-              ? 'bg-danger'
-              : flow.tone === 'assigned'
-                ? 'bg-warning'
-                : 'bg-success'
-            const valueTone = flow.tone === 'anyone'
-              ? 'font-semibold text-danger-strong'
-              : flow.tone === 'assigned'
-                ? 'font-semibold text-warning-strong'
-                : 'text-muted-foreground'
-            return (
-              <li key={`${flow.viewId}:${flow.broken ? 'broken' : 'safe'}`}>
-                <button
-                  className="-mx-1.5 flex w-[calc(100%+0.75rem)] flex-col gap-1 rounded px-1.5 py-1 text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => onSelectView(flow.viewId)}
-                  type="button"
-                >
-                  <span className="flex items-baseline justify-between gap-2 text-xs">
-                    <span className="truncate text-foreground">{flow.viewName}</span>
-                    <span className={cn('font-mono tabular-nums whitespace-nowrap', valueTone)}>
-                      {flow.edgeCount.toLocaleString()}{flow.broken ? ' broken' : ''}
-                    </span>
-                  </span>
-                  <span className="h-1 w-full overflow-hidden rounded-full bg-muted">
-                    <span className={cn('block h-full rounded-full', barTone)} style={{ width: `${width}%` }} />
-                  </span>
-                </button>
-              </li>
-            )
-          })}
-        </ul>
       )}
     </div>
   )
@@ -585,9 +527,9 @@ function SimulationNotice({
 }: {
   activeSimulation: ActiveDependencySimulation
   onReset: () => void
-  views: Pick<RepoViews, 'name'>
+  views: Pick<RepoViews, 'zoneName'>
 }) {
-  const targetName = views.name(activeSimulation.targetView)
+  const targetName = views.zoneName(activeSimulation.targetZone)
   const borderClass = activeSimulation.error
     ? 'border-l-danger'
     : activeSimulation.stale

@@ -33,10 +33,10 @@ async fn request_fixture(label: &str) -> (AppState, TempGitRepo) {
     .unwrap();
     commit_all(&source, "add dependency diff fixture");
     let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
-    let mut config = repo_config(ViewId::parse("public").unwrap());
+    let mut config = repo_config(ZoneId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
         path: "/internal/**".to_string(),
-        view: ViewId::parse("private").unwrap(),
+        zone: ZoneId::parse("private").unwrap(),
     });
     apply_first_push_from_staging_repo(&state, &bare, config).await;
     (state, source)

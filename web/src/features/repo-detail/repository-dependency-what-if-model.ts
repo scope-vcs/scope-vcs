@@ -1,12 +1,13 @@
 import type {
   RepositoryDependencyFindingResponse,
   RepositoryVisibilityWhatIfResponse,
-  ViewDefinition,
-  ViewId,
+  ZoneId,
 } from '../../api/types.generated'
+import type { RepoViews } from '../../api/repo-views'
 import {
   closurePresentation,
   type ClosurePresentation,
+  type ClosureViews,
   type DependencyClosureSummary,
 } from './repository-dependency-closure-model'
 
@@ -26,23 +27,26 @@ export type WhatIfPresentation =
     summary: string
   }
 
-export type WhatIfDraft = { path: string; targetView: ViewId | null }
+export type WhatIfDraft = { path: string; targetZone: ZoneId | null }
 
 export function whatIfCandidatePaths(summary: DependencyClosureSummary) {
   return summary.candidatePaths
 }
 
-export function whatIfTargetViews(definitions: readonly ViewDefinition[]) {
-  return definitions.map((definition) => ({ id: definition.id, name: definition.name }))
+export function whatIfTargetZones(views: Pick<RepoViews, 'zones' | 'zoneName'>) {
+  return views.zones.map((id) => ({ id, name: views.zoneName(id) }))
 }
 
-export function whatIfDraftMove({ path, targetView }: WhatIfDraft) {
+export function whatIfDraftMove({ path, targetZone }: WhatIfDraft) {
   const trimmed = path.trim()
-  if (trimmed === '' || targetView === null) return null
-  return { path: trimmed, target_view: targetView }
+  if (trimmed === '' || targetZone === null) return null
+  return { path: trimmed, target_zone: targetZone }
 }
 
-export function whatIfPresentation(response: RepositoryVisibilityWhatIfResponse): WhatIfPresentation {
+export function whatIfPresentation(
+  response: RepositoryVisibilityWhatIfResponse,
+  views: ClosureViews,
+): WhatIfPresentation {
   if (response.status === 'Unsupported') {
     return { kind: 'status', label: 'This repository has no analyzed files to simulate.', tone: 'muted' }
   }
@@ -57,6 +61,7 @@ export function whatIfPresentation(response: RepositoryVisibilityWhatIfResponse)
       refreshError: null,
       refreshing: false,
       response: { error: null, matrix: detail.after_matrix, status: 'Ready' },
+      views,
     }),
     anyone: whatIfCount(detail.before_anyone_count, detail.after_anyone_count),
     crossings,

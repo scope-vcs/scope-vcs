@@ -1,6 +1,5 @@
 use super::*;
 use scope_domain::content::SYMLINK_GIT_FILE_MODE;
-use scope_domain::views::ViewId;
 
 #[tokio::test]
 async fn no_op_receive_pack_does_not_record_push_success() {
@@ -85,7 +84,7 @@ async fn request_push_intent(state: AppState, authorization: &str, head_oid: &st
         Some(authorization),
         Some(&push_intent_request_json(
             head_oid,
-            repo_config(ViewId::parse("public").unwrap()),
+            repo_config(ZoneId::parse("public").unwrap()),
         )),
     )
     .await
@@ -260,7 +259,7 @@ async fn real_git_first_push_over_http_applies_immediately() {
     let live_tree = &repo.live_files;
     assert_eq!(
         repo.repo_config,
-        repo_config(ViewId::parse("public").unwrap())
+        repo_config(ZoneId::parse("public").unwrap())
     );
     assert_eq!(
         live_tree

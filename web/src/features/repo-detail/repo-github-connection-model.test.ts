@@ -89,8 +89,8 @@ test('a public GitHub repository is shown, and one that became public waits for 
 })
 
 test('a public GitHub repository withholds the requests outside the anonymous view by name', () => {
-  const full: ViewDefinition = { id: 'private', name: 'Private', includes: 'all', readers: 'assigned' }
-  const open: ViewDefinition = { id: 'public', name: 'Open', includes: [], readers: 'anyone' }
-  assert.equal(githubWithheldRequestsText(repoViews([open, full])), 'requests outside the Open view')
-  assert.equal(githubWithheldRequestsText(repoViews([full])), 'requests')
+  const full: ViewDefinition = { id: 'private', name: 'Private', zones: 'all', readers: 'assigned' }
+  const open: ViewDefinition = { id: 'public', name: 'Open', zones: ['public'], readers: 'anyone' }
+  assert.equal(githubWithheldRequestsText(repoViews({ zones: ['public', 'private'], views: [open, full] })), 'requests outside the Open view')
+  assert.equal(githubWithheldRequestsText(repoViews({ zones: ['private'], views: [full] })), 'requests')
 })

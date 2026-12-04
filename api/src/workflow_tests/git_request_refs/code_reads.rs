@@ -35,7 +35,7 @@ async fn request_code_reads_stay_inside_the_readers_view() {
                 .rules
                 .push(scope_domain::repo_config::RepoConfigFileRule {
                     path: "/secret/**".to_string(),
-                    view: ViewId::parse("private").unwrap(),
+                    zone: ZoneId::parse("private").unwrap(),
                 });
             repo.repo_config.validate().unwrap();
             repo.bump_content_version();

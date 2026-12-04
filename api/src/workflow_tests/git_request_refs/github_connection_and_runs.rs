@@ -101,7 +101,7 @@ async fn the_check_list_reads_workflows_from_scope_main_and_requirements_from_gi
     apply_first_push_from_staging_repo(
         &state,
         &bare,
-        repo_config(ViewId::parse("public").unwrap()),
+        repo_config(ZoneId::parse("public").unwrap()),
     )
     .await;
     let fake = connect_github(&mut state, &[]).await;

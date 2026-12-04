@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use scope_domain::{
     dependency_analysis::{DependencyCrossingSeverity, DependencyFinding},
     repo_visibility::ReviewLabel,
-    views::ViewId,
+    views::{ViewId, ZoneId},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -42,8 +42,8 @@ fn tree_rows_use_web_visibility_icons_and_stay_within_terminal_width() {
     };
 
     let public_line = row_line(
-        &row(ReviewLabel::View(
-            scope_domain::views::ViewId::parse("public").unwrap(),
+        &row(ReviewLabel::Zone(
+            scope_domain::views::ZoneId::parse("public").unwrap(),
         )),
         false,
         80,
@@ -51,41 +51,42 @@ fn tree_rows_use_web_visibility_icons_and_stay_within_terminal_width() {
     )
     .to_string();
     let private_line = row_line(
-        &row(ReviewLabel::View(
-            scope_domain::views::ViewId::parse("private").unwrap(),
+        &row(ReviewLabel::Zone(
+            scope_domain::views::ZoneId::parse("private").unwrap(),
         )),
         false,
         80,
         &crate::repo_config::default_scope_repo_config(),
     )
     .to_string();
-    assert!(public_line.contains("🌐 Public"), "{public_line}");
-    assert!(private_line.contains("🔒 Private"), "{private_line}");
+    assert!(public_line.contains("🌐 public"), "{public_line}");
+    assert!(private_line.contains("🔒 private"), "{private_line}");
     assert!(!public_line.ends_with("  A"), "{public_line}");
     assert_eq!(UnicodeWidthStr::width(public_line.as_str()), 80);
     assert_eq!(UnicodeWidthStr::width(private_line.as_str()), 80);
 }
 
 #[test]
-fn custom_view_rows_show_their_escaped_names() {
+fn custom_zone_rows_show_the_shared_icon() {
     let mut config = crate::repo_config::default_scope_repo_config();
-    let mut definitions = Vec::from(config.views().clone());
+    let agent = scope_domain::views::ZoneId::parse("agent").unwrap();
+    let mut zones = config.views().zones().to_vec();
+    zones.push(agent.clone());
+    let mut definitions = config.views().iter().cloned().collect::<Vec<_>>();
     definitions.push(scope_domain::views::ViewDefinition {
         id: scope_domain::views::ViewId::parse("agent").unwrap(),
-        name: "Ag\u{1b}[31ment".into(),
-        includes: scope_domain::views::ViewIncludes::Some(
-            [scope_domain::views::ViewId::parse("public").unwrap()].into(),
-        ),
+        name: "Agent".into(),
+        zones: scope_domain::views::ViewZones::Some([agent.clone()].into()),
         readers: scope_domain::views::ViewReaders::Assigned,
     });
-    config.views = scope_domain::views::Views::new(definitions).unwrap();
+    config.views = scope_domain::views::Views::new(zones, definitions).unwrap();
     let row = ReviewRow::TreeNode {
         depth: 1,
         name: "main.rs".to_string(),
         path: "/src/main.rs".to_string(),
         kind: crate::review::tree::ReviewNodeKind::File,
         expanded: false,
-        visibility: ReviewLabel::View(scope_domain::views::ViewId::parse("agent").unwrap()),
+        visibility: ReviewLabel::Zone(agent),
         rule: "explicit /src/**".to_string(),
         reserved: false,
         change_status: None,
@@ -93,8 +94,7 @@ fn custom_view_rows_show_their_escaped_names() {
 
     let line = row_line(&row, false, 80, &config).to_string();
 
-    assert!(line.contains("👥 Ag\\u{1b}"), "{line}");
-    assert!(!line.contains('\u{1b}'), "{line}");
+    assert!(line.contains("👥 agent"), "{line}");
 }
 
 #[test]
@@ -179,8 +179,8 @@ fn dependency_summary_and_pair_fit_narrow_terminals_with_text_labels() {
             finding: DependencyFinding {
                 source_path: "src/public/long-name.ts".into(),
                 target_path: "src/private/secret.ts".into(),
-                source_label: ViewId::parse("public").unwrap(),
-                target_label: ViewId::parse("private").unwrap(),
+                source_label: ZoneId::parse("public").unwrap(),
+                target_label: ZoneId::parse("private").unwrap(),
                 exposed_views: vec![ViewId::parse("public").unwrap()],
                 severity: DependencyCrossingSeverity::Anyone,
             },
@@ -193,8 +193,8 @@ fn dependency_summary_and_pair_fit_narrow_terminals_with_text_labels() {
     .to_string();
 
     assert!(summary.starts_with("[v] 2 files import"), "{summary}");
-    assert!(pair.starts_with("Public src/"), "{pair}");
-    assert!(pair.contains("Private src/"), "{pair}");
+    assert!(pair.starts_with("public src/"), "{pair}");
+    assert!(pair.contains("private src/"), "{pair}");
     assert!(pair.contains("hidden fro"), "{pair}");
     assert_eq!(UnicodeWidthStr::width(summary.as_str()), 42);
     assert_eq!(UnicodeWidthStr::width(pair.as_str()), 42);

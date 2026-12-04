@@ -1,5 +1,8 @@
-use crate::support::{private, private_rule, public};
-use scope_domain::views::{ViewId, Views};
+use crate::support::{
+    assigned_view, builtin_views_with, private, private_rule, private_zone, public, public_zone,
+    zone,
+};
+use scope_domain::views::{ViewId, Views, ZoneId};
 use scope_domain::{
     account::UserAccount,
     content::SourceBlob,
@@ -47,7 +50,7 @@ fn path(value: &str) -> ScopePath {
 
 fn change(
     path_value: &str,
-    visibility: ViewId,
+    visibility: ZoneId,
     old_content: Option<SourceBlob>,
     new_content: Option<SourceBlob>,
 ) -> FileChange {
@@ -59,7 +62,7 @@ fn change(
     }
 }
 
-fn added(path_value: &str, visibility: ViewId, content: &str) -> FileChange {
+fn added(path_value: &str, visibility: ZoneId, content: &str) -> FileChange {
     change(path_value, visibility, None, Some(blob(content)))
 }
 
@@ -88,7 +91,7 @@ fn visibility_event(
     after_commit_id: Option<&str>,
     source_commit_id: Option<&str>,
     path_value: &str,
-    new_label: ViewId,
+    new_label: ZoneId,
     current_content: SourceBlob,
 ) -> VisibilityChangeSet {
     VisibilityChangeSet {
@@ -99,10 +102,10 @@ fn visibility_event(
         author_id: "owner".to_string(),
         changes: vec![VisibilityChange {
             path: path(path_value),
-            old_label: if new_label == public() {
-                private()
+            old_label: if new_label == public_zone() {
+                private_zone()
             } else {
-                public()
+                public_zone()
             },
             new_label,
             current_content: Some(current_content),
@@ -111,11 +114,11 @@ fn visibility_event(
     }
 }
 
-type EventSpec<'a> = (&'a str, Option<&'a str>, Option<&'a str>, ViewId, &'a str);
+type EventSpec<'a> = (&'a str, Option<&'a str>, Option<&'a str>, ZoneId, &'a str);
 
 fn project_timeline(
     path_value: &str,
-    versions: &[(&str, ViewId, &str)],
+    versions: &[(&str, ZoneId, &str)],
     event_specs: &[EventSpec<'_>],
 ) -> scope_domain::projection::Projection {
     let commits = versions
@@ -152,7 +155,7 @@ fn project_timeline(
     project_graph(&graph, &events, &Views::builtin(), &public())
 }
 
-fn published_test_repo(default_visibility: ViewId) -> Repository {
+fn published_test_repo(default_visibility: ZoneId) -> Repository {
     let owner = UserAccount {
         id: "owner".to_string(),
         handle: "owner".to_string(),
@@ -165,31 +168,31 @@ fn published_test_repo(default_visibility: ViewId) -> Repository {
 }
 
 fn published_repo_with_public_file(message: &str, path: &str, content: &str) -> Repository {
-    let mut repo = published_test_repo(public());
+    let mut repo = published_test_repo(public_zone());
     let content = blob(content);
     repo.graph.commits.push(commit(
         "rv1",
         message,
-        change(path, public(), None, Some(content.clone())),
+        change(path, public_zone(), None, Some(content.clone())),
     ));
     repo.live_files.insert(self::path(path), content);
     repo
 }
 
-fn config(default: ViewId, rule: Option<(&str, ViewId)>, rewrite_path: Option<&str>) -> RepoConfig {
-    let mut config = RepoConfig::with_default_view(default);
+fn config(default: ZoneId, rule: Option<(&str, ZoneId)>, rewrite_path: Option<&str>) -> RepoConfig {
+    let mut config = RepoConfig::with_default_zone(default);
     config.files.rules = rule
         .into_iter()
-        .map(|(path, visibility)| RepoConfigFileRule {
+        .map(|(path, zone)| RepoConfigFileRule {
             path: path.to_string(),
-            view: visibility,
+            zone,
         })
         .collect();
     config.history.rewrites = rewrite_path
         .into_iter()
         .map(|path| HistoryRewriteRequest {
             path: path.to_string(),
-            action: HistoryRewriteAction::RedactHistory { to: private() },
+            action: HistoryRewriteAction::RedactHistory { to: private_zone() },
         })
         .collect();
     config.validate().unwrap();
@@ -210,7 +213,7 @@ fn built_in_view_ids_keep_existing_projected_commit_ids() {
     let source = graph(vec![commit(
         "rv1",
         "Initial update",
-        added("/README.md", public(), "readme"),
+        added("/README.md", public_zone(), "readme"),
     )]);
     for (view, expected) in [
         (public(), "pv_public_rv1_1"),
@@ -223,13 +226,15 @@ fn built_in_view_ids_keep_existing_projected_commit_ids() {
 
 #[test]
 fn preview_commit_labels_are_relative_to_the_requested_view() {
-    let mut repo = published_test_repo(private());
+    let mut repo = published_test_repo(private_zone());
     let mut mixed = commit(
         "rv1",
         "Mixed update",
-        added("/README.md", public(), "readme"),
+        added("/README.md", public_zone(), "readme"),
     );
-    mixed.changes.push(added("/secret.md", private(), "secret"));
+    mixed
+        .changes
+        .push(added("/secret.md", private_zone(), "secret"));
     repo.graph.commits.push(mixed);
     let views = Views::builtin();
     let native = std::collections::BTreeMap::new();
@@ -364,7 +369,7 @@ fn reviewed_push_rejects_a_main_pack_that_does_not_advance_the_current_head() {
 #[test]
 fn content_push_command_returns_normalized_effects_without_previous_config() {
     let repo = published_repo_with_public_file("initial", "/README.md", "hello");
-    let config = config(public(), Some(("/secret.txt", private())), None);
+    let config = config(public_zone(), Some(("/secret.txt", private_zone())), None);
     let accepted = accept_content_push(
         ContentPushState {
             change_version: repo.record.change_version,
@@ -397,7 +402,7 @@ fn content_push_command_returns_normalized_effects_without_previous_config() {
         accepted
             .policy
             .label(&path("/secret.txt"), &Views::builtin()),
-        private()
+        private_zone()
     );
     assert_eq!(repo.record.change_version, 1);
     assert_eq!(repo.graph.commits.len(), 1);
@@ -516,7 +521,7 @@ fn request_merge_requires_an_ordered_native_range_inside_its_view() {
 #[test]
 fn content_only_updates_keep_policy_and_commit_identity_in_sync() {
     let mut repo = published_repo_with_public_file("initial", "/README.md", "hello");
-    let config = config(public(), Some(("/secret.txt", private())), None);
+    let config = config(public_zone(), Some(("/secret.txt", private_zone())), None);
     repo.repo_config = config.clone();
 
     apply_update_with_head(
@@ -538,7 +543,7 @@ fn content_only_updates_keep_policy_and_commit_identity_in_sync() {
 
     assert_eq!(
         repo.policy.label(&path("/secret.txt"), &Views::builtin()),
-        private()
+        private_zone()
     );
     assert_eq!(
         repo.graph.commits[repo.graph.commits.len() - 2].id,
@@ -553,7 +558,7 @@ fn content_only_updates_keep_policy_and_commit_identity_in_sync() {
 #[test]
 fn content_only_update_preserves_matching_visibility_rule_without_change_set() {
     let mut repo = published_repo_with_public_file("initial", "/README.md", "hello");
-    repo.repo_config = config(public(), Some(("/README.md", private())), None);
+    repo.repo_config = config(public_zone(), Some(("/README.md", private_zone())), None);
     repo.policy
         .add_rule(private_rule(path("/README.md")), &Views::builtin())
         .unwrap();
@@ -569,22 +574,22 @@ fn content_only_update_preserves_matching_visibility_rule_without_change_set() {
 
     assert_eq!(
         repo.policy.label(&path("/README.md"), &Views::builtin()),
-        private()
+        private_zone()
     );
     assert_eq!(
         repo.graph.commits.last().unwrap().changes[0].label,
-        private()
+        private_zone()
     );
     assert!(repo.visibility_change_sets.is_empty());
 }
 
 #[test]
 fn config_only_update_changes_policy_without_content_commit() {
-    let mut repo = published_test_repo(private());
+    let mut repo = published_test_repo(private_zone());
     repo.graph.commits.push(commit(
         "rv1",
         "initial",
-        added("/README.md", private(), "hello"),
+        added("/README.md", private_zone(), "hello"),
     ));
     repo.live_files.insert(path("/README.md"), blob("hello"));
 
@@ -594,7 +599,7 @@ fn config_only_update_changes_policy_without_content_commit() {
             occurred_at_unix: 1_788_700_000,
             author_id: "owner".to_string(),
             open_requests_by_view: Default::default(),
-            config: config(private(), Some(("/README.md", public())), None),
+            config: config(private_zone(), Some(("/README.md", public_zone())), None),
         },
     )
     .unwrap();
@@ -603,7 +608,7 @@ fn config_only_update_changes_policy_without_content_commit() {
     assert_eq!(repo.graph.commits.len(), 1);
     assert_eq!(
         repo.policy.label(&path("/README.md"), &Views::builtin()),
-        public()
+        public_zone()
     );
     assert_eq!(repo.visibility_change_sets.len(), 1);
     assert_eq!(repo.visibility_change_sets[0].source_update_id, None);
@@ -613,16 +618,16 @@ fn config_only_update_changes_policy_without_content_commit() {
     );
     assert_eq!(
         repo.repo_config.label_for_path(&path("/README.md")),
-        public()
+        public_zone()
     );
 }
 
 #[test]
 fn public_projection_contains_only_visible_paths_from_mixed_commit() {
-    let mut mixed = commit("rv1", "mixed", added("/README.md", public(), "hello"));
+    let mut mixed = commit("rv1", "mixed", added("/README.md", public_zone(), "hello"));
     mixed
         .changes
-        .push(added("/internal/model.rs", private(), "secret"));
+        .push(added("/internal/model.rs", private_zone(), "secret"));
     let graph = graph(vec![mixed]);
 
     let projection = project_graph(&graph, &[], &Views::builtin(), &public());
@@ -638,7 +643,7 @@ fn public_request_origin_expands_to_exact_native_commits_only_in_public_view() {
     let mut request_merge = commit(
         "rv_merge_canonical",
         "merge public request",
-        added("/README.md", public(), "contributor version"),
+        added("/README.md", public_zone(), "contributor version"),
     );
     request_merge.origin = LogicalCommitOrigin::RequestMerge {
         request_id: "request-1".to_string(),
@@ -690,14 +695,10 @@ fn public_request_origin_expands_to_exact_native_commits_only_in_public_view() {
         ProjectionMaterialization::Generate
     );
 
-    let mut definitions = Vec::<scope_domain::views::ViewDefinition>::from(Views::builtin());
-    definitions.push(scope_domain::views::ViewDefinition {
-        id: ViewId::parse("agent").unwrap(),
-        name: "Agent".into(),
-        includes: scope_domain::views::ViewIncludes::Some([public()].into()),
-        readers: scope_domain::views::ViewReaders::Assigned,
-    });
-    let with_agent = Views::new(definitions).unwrap();
+    let with_agent = builtin_views_with(
+        &["public", "private"],
+        vec![assigned_view("agent", "Agent", &["public"])],
+    );
     let agent = project_graph(&graph, &[], &with_agent, &ViewId::parse("agent").unwrap());
     assert_eq!(agent.commits.len(), 1);
     assert_eq!(
@@ -713,14 +714,14 @@ fn public_projection_keeps_public_history_when_a_later_edit_is_private() {
         commit(
             "rv1",
             "public readme",
-            added("/README.md", public(), "public readme"),
+            added("/README.md", public_zone(), "public readme"),
         ),
         commit(
             "rv2",
             "private readme",
             change(
                 "/README.md",
-                private(),
+                private_zone(),
                 Some(blob("public readme")),
                 Some(blob("private readme")),
             ),
@@ -739,7 +740,7 @@ fn public_projection_never_contains_tracked_workflow_definitions() {
     let graph = graph(vec![commit(
         "rv1",
         "add workflow",
-        added("/.scope/runs/test.yml", public(), "name: Test"),
+        added("/.scope/runs/test.yml", public_zone(), "name: Test"),
     )]);
 
     let projection = project_graph(&graph, &[], &Views::builtin(), &public());
@@ -753,7 +754,7 @@ fn redacting_intermediate_native_path_invalidates_descendant_commit_preservation
     let mut request_merge = commit(
         "rv_request_merge",
         "merge public request",
-        added("/kept.txt", public(), "kept"),
+        added("/kept.txt", public_zone(), "kept"),
     );
     request_merge.origin = LogicalCommitOrigin::RequestMerge {
         request_id: "request-1".to_string(),
@@ -777,7 +778,7 @@ fn redacting_intermediate_native_path_invalidates_descendant_commit_preservation
     let mut later_request_merge = commit(
         "rv_later_request_merge",
         "merge later public request",
-        added("/later.txt", public(), "later"),
+        added("/later.txt", public_zone(), "later"),
     );
     later_request_merge.origin = LogicalCommitOrigin::RequestMerge {
         request_id: "request-2".to_string(),
@@ -801,7 +802,7 @@ fn redacting_intermediate_native_path_invalidates_descendant_commit_preservation
         "redact transient path",
         vec![reviewed_change("/.scope/runs/test.yml", Some("name: Test"))],
         None,
-        config(public(), None, Some("/transient-leak.txt")),
+        config(public_zone(), None, Some("/transient-leak.txt")),
     );
 
     let projection = project_repo(&repo, public());
@@ -833,7 +834,7 @@ fn redacting_intermediate_native_path_invalidates_descendant_commit_preservation
 
 #[test]
 fn unchanged_history_rewrite_is_not_reapplied_on_later_push() {
-    let config = config(public(), None, Some("/leaked.txt"));
+    let config = config(public_zone(), None, Some("/leaked.txt"));
     let mut repo = published_repo_with_public_file(
         "existing public history",
         "/leaked.txt",
@@ -859,32 +860,35 @@ fn unchanged_history_rewrite_is_not_reapplied_on_later_push() {
 fn public_projection_handles_reveal_and_private_gap_timelines() {
     let cases = [
         (
-            vec![("rv1", private(), "draft"), ("rv2", public(), "release")],
+            vec![
+                ("rv1", private_zone(), "draft"),
+                ("rv2", public_zone(), "release"),
+            ],
             vec![],
             vec!["rv2"],
         ),
         (
-            vec![("rv1", private(), "draft")],
-            vec![("vis_1", Some("rv1"), None, public(), "draft")],
+            vec![("rv1", private_zone(), "draft")],
+            vec![("vis_1", Some("rv1"), None, public_zone(), "draft")],
             vec!["vis_1"],
         ),
         (
             vec![
-                ("rv1", public(), "v1"),
-                ("rv2", private(), "v2"),
-                ("rv3", public(), "v3"),
+                ("rv1", public_zone(), "v1"),
+                ("rv2", private_zone(), "v2"),
+                ("rv3", public_zone(), "v3"),
             ],
             vec![
-                ("vis_1", Some("rv1"), Some("rv2"), private(), "v2"),
-                ("vis_2", None, Some("rv3"), public(), "v3"),
+                ("vis_1", Some("rv1"), Some("rv2"), private_zone(), "v2"),
+                ("vis_2", None, Some("rv3"), public_zone(), "v3"),
             ],
             vec!["rv1", "rv2", "rv3"],
         ),
         (
-            vec![("rv1", public(), "readme")],
+            vec![("rv1", public_zone(), "readme")],
             vec![
-                ("vis_1", Some("rv1"), None, private(), "readme"),
-                ("vis_2", Some("rv1"), None, public(), "readme"),
+                ("vis_1", Some("rv1"), None, private_zone(), "readme"),
+                ("vis_2", Some("rv1"), None, public_zone(), "readme"),
             ],
             vec!["rv1", "vis_1", "vis_2"],
         ),

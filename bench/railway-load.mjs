@@ -394,7 +394,7 @@ function printStage(stage) {
 }
 
 export async function seedRepository(config, cleanup, runRoot, label, bytes, historyDepth, writeDeltaBytes = 0, landingFileBytes = 0, changedFileCount = 0, attempt = 1) {
-  const created = await apiJson(config, '/v1/repos', { method: 'POST', body: { name: `loadtest-${label}-${Date.now()}-${randomBytes(3).toString('hex')}`, file_default_view: 'public' } });
+  const created = await apiJson(config, '/v1/repos', { method: 'POST', body: { name: `loadtest-${label}-${Date.now()}-${randomBytes(3).toString('hex')}`, file_default_zone: 'public' } });
   const fixture = cleanup.repository({ owner: created.repo.owner_handle, repo: created.repo.name });
   const issuedPushToken = created.init.token ?? created.init.push_token;
   Object.assign(fixture, {
@@ -720,7 +720,7 @@ export function toggleBenchmarkVisibilityRule(repoConfig) {
   const config = structuredClone(repoConfig);
   const path = '/load-files/**';
   const index = config.files.rules.findIndex((rule) => rule.path === path);
-  if (index === -1) config.files.rules.push({ path, view: config.files.default });
+  if (index === -1) config.files.rules.push({ path, zone: config.files.default });
   else config.files.rules.splice(index, 1);
   return config;
 }

@@ -1,6 +1,6 @@
 use crate::{
     repo_control::{is_private_control_path, is_repo_rules_path},
-    views::{ViewId, Views},
+    views::{ViewId, Views, ZoneId},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -103,12 +103,12 @@ impl fmt::Display for ScopePath {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LabelRule {
     pub path: ScopePath,
-    pub view: ViewId,
+    pub zone: ZoneId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
-    default: ViewId,
+    default: ZoneId,
     #[serde(deserialize_with = "deserialize_rules")]
     rules: Vec<LabelRule>,
 }
@@ -122,15 +122,15 @@ fn deserialize_rules<'de, D: serde::Deserializer<'de>>(
 fn rules_by_path(rules: impl IntoIterator<Item = LabelRule>) -> Vec<LabelRule> {
     rules
         .into_iter()
-        .map(|rule| (rule.path, rule.view))
+        .map(|rule| (rule.path, rule.zone))
         .collect::<BTreeMap<_, _>>()
         .into_iter()
-        .map(|(path, view)| LabelRule { path, view })
+        .map(|(path, zone)| LabelRule { path, zone })
         .collect()
 }
 
 impl Policy {
-    pub fn new(default: ViewId) -> Self {
+    pub fn new(default: ZoneId) -> Self {
         Self {
             default,
             rules: Vec::new(),
@@ -155,10 +155,10 @@ impl Policy {
             .iter()
             .cloned()
             .chain(additions)
-            .map(|rule| (rule.path, rule.view))
+            .map(|rule| (rule.path, rule.zone))
             .collect::<BTreeMap<_, _>>();
-        for (path, view) in &rules {
-            let readers = views.reader_mask(view);
+        for (path, zone) in &rules {
+            let readers = views.zone_reader_mask(zone);
             for (separator, _) in path.as_str().match_indices('/') {
                 let ancestor = if separator == 0 {
                     "/"
@@ -168,7 +168,7 @@ impl Policy {
                 if ancestor != path.as_str()
                     && rules
                         .get(ancestor)
-                        .is_some_and(|parent| readers & !views.reader_mask(parent) != 0)
+                        .is_some_and(|parent| readers & !views.zone_reader_mask(parent) != 0)
                 {
                     return Err(PolicyError::VisibilityIsland {
                         child: path.clone(),
@@ -179,7 +179,7 @@ impl Policy {
         }
         self.rules = rules
             .into_iter()
-            .map(|(path, view)| LabelRule { path, view })
+            .map(|(path, zone)| LabelRule { path, zone })
             .collect();
         Ok(())
     }
@@ -196,15 +196,15 @@ impl Policy {
             .find_map(|ancestor| self.rule_at(ancestor))
     }
 
-    pub fn label(&self, path: &ScopePath, views: &Views) -> ViewId {
+    pub fn label(&self, path: &ScopePath, views: &Views) -> ZoneId {
         if is_repo_rules_path(path) {
-            return views.anyone().unwrap_or_else(|| views.full()).clone();
+            return views.rules_zone().clone();
         }
         if is_private_control_path(path) {
-            return views.full().clone();
+            return views.full_only_zone().clone();
         }
         self.effective_rule(path)
-            .map(|rule| rule.view.clone())
+            .map(|rule| rule.zone.clone())
             .unwrap_or_else(|| self.default.clone())
     }
 
@@ -215,7 +215,7 @@ impl Policy {
         reader: &ViewId,
         paths: &[ScopePath],
     ) -> Self {
-        let mut historical_labels = BTreeMap::<&ScopePath, BTreeSet<&ViewId>>::new();
+        let mut historical_labels = BTreeMap::<&ScopePath, BTreeSet<&ZoneId>>::new();
         for (path, label) in &history.file_change_labels {
             historical_labels.entry(path).or_default().insert(label);
         }
@@ -227,7 +227,7 @@ impl Policy {
         }
         let rules = paths.iter().map(|path| {
             #[expect(clippy::expect_used)]
-            let view = if history.live_paths.contains(path) || self.rule_at(path.as_str()).is_some()
+            let zone = if history.live_paths.contains(path) || self.rule_at(path.as_str()).is_some()
             {
                 self.label(path, config.views())
             } else if let Some(labels) = historical_labels.get(path) {
@@ -242,11 +242,11 @@ impl Policy {
             };
             LabelRule {
                 path: path.clone(),
-                view,
+                zone,
             }
         });
         Self {
-            default: config.views().full().clone(),
+            default: config.views().full_only_zone().clone(),
             rules: rules_by_path(rules),
         }
     }

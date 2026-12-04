@@ -34,6 +34,7 @@ mod request_review_bases;
 mod request_stacks;
 mod runtime_role_cluster;
 mod stack_auto_merge;
+mod zones_and_views;
 
 pub(super) async fn isolated_database() -> (
     TestDatabaseTarget,

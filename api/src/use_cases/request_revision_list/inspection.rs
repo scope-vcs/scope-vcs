@@ -559,12 +559,12 @@ mod tests {
             ],
             None,
         );
-        let mut policy = Policy::new(ViewId::parse("public").unwrap());
+        let mut policy = Policy::new(scope_domain::views::ZoneId::parse("public").unwrap());
         policy
             .add_rule(
                 LabelRule {
                     path: ScopePath::parse("/hidden.txt").unwrap(),
-                    view: scope_domain::views::ViewId::parse("private").unwrap(),
+                    zone: scope_domain::views::ZoneId::parse("private").unwrap(),
                 },
                 &scope_domain::views::Views::builtin(),
             )

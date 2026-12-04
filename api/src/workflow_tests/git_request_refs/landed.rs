@@ -1,5 +1,5 @@
 use super::*;
-use scope_domain::views::ViewId;
+use scope_domain::views::{ViewId, ZoneId};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn main_push_carrying_an_open_request_head_merges_only_that_request() {
@@ -132,8 +132,8 @@ async fn main_push_carrying_an_open_request_head_merges_only_that_request() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn landed_request_is_complete_when_main_push_persistence_returns() {
     for visibility in [
-        ViewId::parse("public").unwrap(),
-        ViewId::parse("private").unwrap(),
+        ZoneId::parse("public").unwrap(),
+        ZoneId::parse("private").unwrap(),
     ] {
         let (state, source, base_head) =
             super::super::push_intent_completion::published_git_fixture("atomic-landed").await;

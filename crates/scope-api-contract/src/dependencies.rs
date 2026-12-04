@@ -1,4 +1,4 @@
-use crate::{ViewId, wire::wire_enum};
+use crate::{ViewId, ZoneId, wire::wire_enum};
 use scope_domain::{
     dependency_analysis::{
         DependencyCheckStatus as DomainDependencyCheckStatus,
@@ -38,8 +38,8 @@ pub struct RepositoryDependencyGapResponse {
 pub struct RepositoryDependencyFindingResponse {
     pub source_path: String,
     pub target_path: String,
-    pub source_label: ViewId,
-    pub target_label: ViewId,
+    pub source_label: ZoneId,
+    pub target_label: ZoneId,
     pub exposed_views: Vec<ViewId>,
     pub severity: RepositoryDependencyCrossingSeverity,
 }
@@ -221,7 +221,7 @@ pub struct RepositoryViewFileDependencyMapResponse {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RepositoryViewSafeFlowResponse {
-    pub target_label: ViewId,
+    pub target_label: ZoneId,
     pub edge_count: usize,
 }
 
@@ -239,8 +239,8 @@ pub struct RepositoryViewClosureColumnResponse {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RepositoryViewClosureCellResponse {
-    pub source_label: ViewId,
-    pub target_label: ViewId,
+    pub source_label: ZoneId,
+    pub target_label: ZoneId,
     pub edge_count: usize,
     pub crossing: bool,
     pub exposed_views: Vec<ViewId>,

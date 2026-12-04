@@ -215,7 +215,7 @@ async fn restricted_revisions_use_isolated_view_shelves_across_replicas_and_gene
         .find(|definition| definition.id == ViewId::parse("public").unwrap())
         .unwrap()
         .name = "Outside".to_string();
-    next.views = scope_domain::views::Views::new(definitions).unwrap();
+    next.views = scope_domain::views::Views::new(next.views.zones().to_vec(), definitions).unwrap();
     let body = push_intent_request_json_with_base(
         &repo.git_head.as_ref().unwrap().head_oid,
         repo_config_fingerprint(&repo.repo_config).unwrap(),
@@ -243,19 +243,23 @@ async fn restricted_revisions_use_isolated_view_shelves_across_replicas_and_gene
         .unwrap();
     let mut widened = repo.repo_config.clone();
     let mut definitions = widened.views.iter().cloned().collect::<Vec<_>>();
+    let partner = scope_domain::views::ZoneId::parse("partner").unwrap();
     definitions.push(scope_domain::views::ViewDefinition {
         id: ViewId::parse("partner").unwrap(),
         name: "Partner".to_string(),
-        includes: scope_domain::views::ViewIncludes::Some(Default::default()),
+        zones: scope_domain::views::ViewZones::Some([partner.clone()].into()),
         readers: scope_domain::views::ViewReaders::Assigned,
     });
-    definitions
+    let public = definitions
         .iter_mut()
         .find(|definition| definition.id == ViewId::parse("public").unwrap())
-        .unwrap()
-        .includes =
-        scope_domain::views::ViewIncludes::Some([ViewId::parse("partner").unwrap()].into());
-    widened.views = scope_domain::views::Views::new(definitions).unwrap();
+        .unwrap();
+    if let scope_domain::views::ViewZones::Some(zones) = &mut public.zones {
+        zones.insert(partner.clone());
+    }
+    let mut zones = widened.views.zones().to_vec();
+    zones.push(partner);
+    widened.views = scope_domain::views::Views::new(zones, definitions).unwrap();
     let changed = api_request(
         router(state.clone()),
         "POST",

@@ -3,7 +3,7 @@ use crate::{
     policy::ScopePath,
     repo_config::RepoConfig,
     repo_control::is_repo_rules_path,
-    views::{ViewId, Views},
+    views::{ViewId, Views, ZoneId},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -316,8 +316,8 @@ pub enum DependencyCrossingSeverity {
 pub struct DependencyFinding {
     pub source_path: String,
     pub target_path: String,
-    pub source_label: ViewId,
-    pub target_label: ViewId,
+    pub source_label: ZoneId,
+    pub target_label: ZoneId,
     pub exposed_views: Vec<ViewId>,
     pub severity: DependencyCrossingSeverity,
 }
@@ -364,7 +364,9 @@ pub enum DependencyAnalysisError {
     InvalidPath(String),
     #[error("dependency coverage gap reason is required")]
     MissingGapReason,
-    #[error("dependency what-if target view is not configured: {0}")]
+    #[error("dependency what-if target zone is not configured: {0}")]
+    UnknownZone(ZoneId),
+    #[error("dependency view is not configured: {0}")]
     UnknownView(ViewId),
 }
 
@@ -489,8 +491,8 @@ pub fn evaluate_dependency_analysis(
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct LabeledPath {
-    pub(crate) label: ViewId,
-    pub(crate) readers: u16,
+    pub(crate) label: ZoneId,
+    pub(crate) readers: u64,
 }
 
 impl LabeledPath {
@@ -501,17 +503,17 @@ impl LabeledPath {
         let readers = if is_repo_rules_path(&scope_path) {
             all_views_mask(views)
         } else {
-            views.reader_mask(&label)
+            views.zone_reader_mask(&label)
         };
         Ok(Self { label, readers })
     }
 }
 
-pub(crate) fn anyone_mask(views: &Views) -> u16 {
+pub(crate) fn anyone_mask(views: &Views) -> u64 {
     views.anyone().map_or(0, |anyone| views.view_mask(anyone))
 }
 
-pub(crate) fn crossing_severity(exposed: u16, anyone: u16) -> DependencyCrossingSeverity {
+pub(crate) fn crossing_severity(exposed: u64, anyone: u64) -> DependencyCrossingSeverity {
     if exposed & anyone != 0 {
         DependencyCrossingSeverity::Anyone
     } else {
@@ -519,7 +521,7 @@ pub(crate) fn crossing_severity(exposed: u16, anyone: u16) -> DependencyCrossing
     }
 }
 
-fn all_views_mask(views: &Views) -> u16 {
+fn all_views_mask(views: &Views) -> u64 {
     views
         .iter()
         .fold(0, |mask, definition| mask | views.view_mask(&definition.id))

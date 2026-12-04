@@ -1,5 +1,5 @@
 import type { RepoViews } from '@/api/repo-views'
-import type { RepositoryDependencyFindingResponse, ViewId } from '@/api/types.generated'
+import type { RepositoryDependencyFindingResponse, ZoneId } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
 import { DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -10,7 +10,7 @@ import type { DependencyClosureSummary } from './repository-dependency-closure-m
 import {
   whatIfCandidatePaths,
   whatIfDraftMove,
-  whatIfTargetViews,
+  whatIfTargetZones,
   type WhatIfCount,
   type WhatIfDraft,
   type WhatIfPresentation,
@@ -34,20 +34,20 @@ export function RuleSimulatorDialogBody({
   views,
 }: {
   error: string | null
-  initialMove: { path: string; targetView: ViewId } | null
+  initialMove: { path: string; targetZone: ZoneId } | null
   onReset: () => void
   onSelectFilePath: (path: string) => void
-  onSimulate: (path: string, targetView: ViewId) => void
+  onSimulate: (path: string, targetZone: ZoneId) => void
   pending: boolean
   result: WhatIfPresentation | null
   summary: DependencyClosureSummary
-  views: Pick<RepoViews, 'definitions' | 'name'>
+  views: Pick<RepoViews, 'zoneName' | 'zones'>
 }) {
   const candidates = whatIfCandidatePaths(summary)
-  const targetOptions = whatIfTargetViews(views.definitions)
+  const targetOptions = whatIfTargetZones(views)
   const [draft, setDraft] = useState<WhatIfDraft>(() => ({
     path: initialMove?.path ?? candidates[0] ?? '',
-    targetView: initialMove?.targetView ?? targetOptions[0]?.id ?? null,
+    targetZone: initialMove?.targetZone ?? targetOptions[0]?.id ?? null,
   }))
   const pathsId = useId()
   const move = whatIfDraftMove(draft)
@@ -56,11 +56,11 @@ export function RuleSimulatorDialogBody({
   function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!move) return
-    onSimulate(move.path, move.target_view)
+    onSimulate(move.path, move.target_zone)
   }
 
   function clear() {
-    setDraft({ path: '', targetView: targetOptions[0]?.id ?? null })
+    setDraft({ path: '', targetZone: targetOptions[0]?.id ?? null })
     onReset()
   }
 
@@ -69,7 +69,7 @@ export function RuleSimulatorDialogBody({
       <DialogHeader>
         <DialogTitle>Rule simulator</DialogTitle>
         <DialogDescription>
-          Preview how moving a file to another view affects broken imports across all {summary.views.length} views. Nothing is saved.
+          Preview how moving a file to another zone affects broken imports across all {summary.views.length} views. Nothing is saved.
         </DialogDescription>
       </DialogHeader>
       {quickPicks.length > 0 && (
@@ -104,14 +104,14 @@ export function RuleSimulatorDialogBody({
           {candidates.map((path) => <option key={path} value={path} />)}
         </datalist>
         <Select
-          aria-label="Move to view"
+          aria-label="Move to zone"
           className="min-w-36"
-          onChange={(event) => setDraft({ ...draft, targetView: event.target.value === '' ? null : event.target.value })}
-          value={draft.targetView ?? ''}
+          onChange={(event) => setDraft({ ...draft, targetZone: event.target.value === '' ? null : event.target.value })}
+          value={draft.targetZone ?? ''}
         >
-          <option value="">Choose a view</option>
-          {targetOptions.map((view) => (
-            <option key={view.id} value={view.id}>Move to {view.name}</option>
+          <option value="">Choose a zone</option>
+          {targetOptions.map((zone) => (
+            <option key={zone.id} value={zone.id}>Move to {zone.name}</option>
           ))}
         </Select>
         <Button disabled={!move || pending} size="sm" type="submit">
@@ -140,7 +140,7 @@ function WhatIfResult({
 }: {
   onSelectFilePath: (path: string) => void
   result: WhatIfPresentation
-  views: Pick<RepoViews, 'name'>
+  views: Pick<RepoViews, 'zoneName'>
 }) {
   if (result.kind === 'status') {
     return (
@@ -194,7 +194,7 @@ function SimulatorFindingList({
   findings: readonly RepositoryDependencyFindingResponse[]
   label: string
   onSelectFilePath: (path: string) => void
-  views: Pick<RepoViews, 'name'>
+  views: Pick<RepoViews, 'zoneName'>
 }) {
   return (
     <ul aria-label={label} className="divide-y divide-border border-t border-border">
@@ -218,7 +218,7 @@ function SimulatorFindingList({
               >
                 {finding.target_path}
               </button>
-              <span>({views.name(finding.source_label)} → {views.name(finding.target_label)})</span>
+              <span>({views.zoneName(finding.source_label)} → {views.zoneName(finding.target_label)})</span>
             </div>
           </li>
         )

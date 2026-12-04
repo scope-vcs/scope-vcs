@@ -452,8 +452,12 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
     let mut repository = repository();
-    let commit =
-        crate::db::test_support::fixtures::canonical_commit(OWNER_ID, 0, "/public.ts", public());
+    let commit = crate::db::test_support::fixtures::canonical_commit(
+        OWNER_ID,
+        0,
+        "/public.ts",
+        ZoneId::parse("public").unwrap(),
+    );
     let change = &commit.changes[0];
     repository
         .live_files

@@ -69,7 +69,7 @@ async function openRepository(context, cleanup, root, report) {
   } else {
     const created = await api(config, '/v1/repos', {
       method: 'POST',
-      body: { name: `loadtest-agents-${slug(config.runLabel, 24)}-${randomBytes(3).toString('hex')}`, file_default_view: 'public' },
+      body: { name: `loadtest-agents-${slug(config.runLabel, 24)}-${randomBytes(3).toString('hex')}`, file_default_zone: 'public' },
     });
     repository = describeRepository(config, created.repo.owner_handle, created.repo.name, new URL(created.init.git_remote_url).pathname);
     cleanup.repository({ owner: repository.owner, repo: repository.name });

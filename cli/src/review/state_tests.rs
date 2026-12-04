@@ -7,7 +7,7 @@ use scope_domain::{
         DependencyGap, StoredDependencyAnalysis,
     },
     repo_config::{HistoryRewriteAction, HistoryRewriteRequest, RepoConfigFileRule},
-    views::ViewId,
+    views::ZoneId,
 };
 
 fn state_with_mode(mode: ReviewMode) -> ReviewState {
@@ -155,7 +155,7 @@ fn initial_message_surfaces_read_only_history_rewrites() {
     config.history.rewrites.push(HistoryRewriteRequest {
         path: "/secret.txt".into(),
         action: HistoryRewriteAction::RedactHistory {
-            to: config.views.full().clone(),
+            to: config.views.full_only_zone().clone(),
         },
     });
 
@@ -165,7 +165,7 @@ fn initial_message_surfaces_read_only_history_rewrites() {
     assert_eq!(state.history_rewrite_count(), 1);
     assert_eq!(
         state.history_rewrite_summaries(),
-        vec!["History rewrite: /secret.txt -> redact history to Private".to_string()]
+        vec!["History rewrite: /secret.txt -> redact history to private".to_string()]
     );
 }
 
@@ -389,15 +389,12 @@ fn empty_tree_summary_uses_config_default() {
 }
 
 #[test]
-fn toggling_cycles_through_custom_views_by_name() {
-    let agent = ViewId::parse("agent").unwrap();
+fn toggling_cycles_through_custom_zones() {
+    let agent = ZoneId::parse("agent").unwrap();
     let config = crate::view::apply_view_command(
         default_scope_repo_config(),
-        &crate::view::ViewEdit::Add {
-            id: agent.clone(),
-            name: "Agent".into(),
-            includes: vec![ViewId::parse("public").unwrap()],
-            anyone: false,
+        &crate::view::ViewEdit::AddZone {
+            zone: agent.clone(),
         },
     )
     .unwrap();
@@ -417,22 +414,22 @@ fn toggling_cycles_through_custom_views_by_name() {
         defaults,
         [
             agent,
-            ViewId::parse("public").unwrap(),
-            ViewId::parse("private").unwrap()
+            ZoneId::parse("public").unwrap(),
+            ZoneId::parse("private").unwrap()
         ]
     );
     assert!(
-        state.message().ends_with("set to Private"),
+        state.message().ends_with("set to private"),
         "{}",
         state.message()
     );
 }
 
 fn dependency_config() -> RepoConfig {
-    let mut config = RepoConfig::with_default_view(ViewId::parse("public").unwrap());
+    let mut config = RepoConfig::with_default_zone(ZoneId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
         path: "/private/**".into(),
-        view: ViewId::parse("private").unwrap(),
+        zone: ZoneId::parse("private").unwrap(),
     });
     config
 }

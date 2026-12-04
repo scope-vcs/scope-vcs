@@ -78,49 +78,57 @@ impl From<DomainSessionIdentity> for SessionIdentity {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(try_from = "String", into = "String")]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(type = "string"))]
-pub struct ViewId(
-    #[cfg_attr(feature = "ts", schemars(with = "String"))] scope_domain::views::ViewId,
-);
+macro_rules! wire_identifier {
+    ($name:ident) => {
+        #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+        #[serde(try_from = "String", into = "String")]
+        #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
+        #[cfg_attr(feature = "ts", ts(type = "string"))]
+        pub struct $name(
+            #[cfg_attr(feature = "ts", schemars(with = "String"))] scope_domain::views::$name,
+        );
 
-impl ViewId {
-    pub fn parse(value: &str) -> Result<Self, scope_domain::error::DomainError> {
-        scope_domain::views::ViewId::parse(value).map(Self)
-    }
+        impl $name {
+            pub fn parse(value: &str) -> Result<Self, scope_domain::error::DomainError> {
+                scope_domain::views::$name::parse(value).map(Self)
+            }
 
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
+            pub fn as_str(&self) -> &str {
+                self.0.as_str()
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = scope_domain::error::DomainError;
+
+            fn try_from(value: String) -> Result<Self, Self::Error> {
+                Self::parse(&value)
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> Self {
+                value.0.into()
+            }
+        }
+
+        impl From<scope_domain::views::$name> for $name {
+            fn from(value: scope_domain::views::$name) -> Self {
+                Self(value)
+            }
+        }
+
+        impl From<$name> for scope_domain::views::$name {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+    };
 }
 
-impl TryFrom<String> for ViewId {
-    type Error = scope_domain::error::DomainError;
+wire_identifier!(ViewId);
+wire_identifier!(ZoneId);
 
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
-    }
-}
-
-impl From<ViewId> for String {
-    fn from(value: ViewId) -> Self {
-        value.0.into()
-    }
-}
-
-impl From<scope_domain::views::ViewId> for ViewId {
-    fn from(value: scope_domain::views::ViewId) -> Self {
-        Self(value)
-    }
-}
-
-impl From<ViewId> for scope_domain::views::ViewId {
-    fn from(value: ViewId) -> Self {
-        value.0
-    }
-}
 wire_enum!(RepositoryActor => DomainRepositoryActor { Public, Member, Owner });
 wire_enum!(RepositoryInviteState => DomainRepositoryInviteState {
     Pending,

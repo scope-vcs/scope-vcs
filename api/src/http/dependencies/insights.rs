@@ -123,18 +123,19 @@ fn what_if_moves(
                 .strip_prefix('/')
                 .map(str::to_owned)
                 .unwrap_or(visibility_move.path),
-            target_view: visibility_move.target_view,
+            target_zone: visibility_move.target_zone,
         })
         .collect())
 }
 
 fn what_if_error(error: DependencyAnalysisError) -> ApiError {
     match error {
-        DependencyAnalysisError::UnknownView(_) | DependencyAnalysisError::InvalidPath(_) => {
+        DependencyAnalysisError::UnknownZone(_) | DependencyAnalysisError::InvalidPath(_) => {
             ApiError::bad_request(error.to_string())
         }
         DependencyAnalysisError::MissingCommit
         | DependencyAnalysisError::MissingAnalyzerVersion
-        | DependencyAnalysisError::MissingGapReason => ApiError::internal(error),
+        | DependencyAnalysisError::MissingGapReason
+        | DependencyAnalysisError::UnknownView(_) => ApiError::internal(error),
     }
 }

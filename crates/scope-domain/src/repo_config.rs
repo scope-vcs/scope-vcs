@@ -1,7 +1,7 @@
 use super::{
     policy::{ScopePath, ScopePathError},
     repo_control::{is_private_control_path, is_repo_control_pattern, is_repo_rules_path},
-    views::{ViewId, Views},
+    views::{ViewId, Views, ZoneId},
 };
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use thiserror::Error;
 use unicase::UniCase;
 
 pub const REPO_CONFIG_KIND: &str = "scope.repo-config";
-pub const REPO_CONFIG_VERSION: u64 = 4;
+pub const REPO_CONFIG_VERSION: u64 = 5;
 
 #[derive(Debug, Error)]
 pub enum RepoConfigError {
@@ -27,16 +27,15 @@ pub enum RepoConfigError {
     InvalidSegment,
     #[error("repo config cannot configure reserved Scope control path {0}")]
     ReservedControlPath(String),
-    #[error("repo config contains an unknown view {0}")]
-    UnknownView(ViewId),
-    #[error("repo config views are invalid: {0}")]
-    InvalidViews(crate::error::DomainError),
+    #[error("repo config contains an unknown zone {0}")]
+    UnknownZone(ZoneId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoConfig {
     pub kind: String,
     pub version: u64,
+    #[serde(flatten)]
     pub views: Views,
     pub files: RepoConfigFiles,
     #[serde(default)]
@@ -48,11 +47,20 @@ pub struct RepoConfig {
 impl RepoConfig {
     pub fn object_generation_for_view(&self, view: &ViewId) -> String {
         let mut digest = Sha256::new();
-        for label in self.views.labels(view) {
-            digest.update(label.as_str());
+        digest.update([u8::from(self.views.is_full(view))]);
+        for zone in self.views.view_zones(view) {
+            digest.update(zone.as_str());
             digest.update([0]);
         }
         digest.update([1]);
+        let mut readable = self.views.readable_views(Some(view));
+        readable.retain(|readable| *readable != view);
+        readable.sort();
+        for readable in readable {
+            digest.update(readable.as_str());
+            digest.update([0]);
+        }
+        digest.update([2]);
         if !self.views.is_full(view) {
             for rewrite in &self.history.rewrites {
                 let HistoryRewriteAction::RedactHistory { to } = &rewrite.action;
@@ -65,7 +73,7 @@ impl RepoConfig {
         hex::encode(&digest.finalize()[..16])
     }
 
-    pub fn with_default_view(default: ViewId) -> Self {
+    pub fn with_default_zone(default: ZoneId) -> Self {
         Self {
             kind: REPO_CONFIG_KIND.to_string(),
             version: REPO_CONFIG_VERSION,
@@ -92,15 +100,12 @@ impl RepoConfig {
         if self.version != REPO_CONFIG_VERSION {
             return Err(RepoConfigError::InvalidVersion);
         }
-        self.views
-            .validate_acyclic()
-            .map_err(RepoConfigError::InvalidViews)?;
-        if self.views.get(&self.files.default).is_none() {
-            return Err(RepoConfigError::UnknownView(self.files.default.clone()));
+        if !self.views.has_zone(&self.files.default) {
+            return Err(RepoConfigError::UnknownZone(self.files.default.clone()));
         }
         for rule in &self.files.rules {
-            if self.views.get(&rule.view).is_none() {
-                return Err(RepoConfigError::UnknownView(rule.view.clone()));
+            if !self.views.has_zone(&rule.zone) {
+                return Err(RepoConfigError::UnknownZone(rule.zone.clone()));
             }
             validate_config_pattern(&rule.path)?;
             if is_repo_control_pattern(&rule.path) {
@@ -109,8 +114,8 @@ impl RepoConfig {
         }
         for rewrite in &self.history.rewrites {
             let HistoryRewriteAction::RedactHistory { to } = &rewrite.action;
-            if self.views.get(to).is_none() {
-                return Err(RepoConfigError::UnknownView(to.clone()));
+            if !self.views.has_zone(to) {
+                return Err(RepoConfigError::UnknownZone(to.clone()));
             }
             validate_config_pattern(&rewrite.path)?;
             if is_repo_control_pattern(&rewrite.path) {
@@ -151,7 +156,7 @@ impl RepoConfig {
         !self.files.rules.is_empty()
     }
 
-    pub fn label_for_path(&self, path: &ScopePath) -> ViewId {
+    pub fn label_for_path(&self, path: &ScopePath) -> ZoneId {
         self.label_for_path_skipping_rule(path, None)
     }
 
@@ -163,7 +168,7 @@ impl RepoConfig {
         &self,
         path: &ScopePath,
         skipped_rule: Option<usize>,
-    ) -> ViewId {
+    ) -> ZoneId {
         self.resolve_path_label(path, skipped_rule).0
     }
 
@@ -171,18 +176,12 @@ impl RepoConfig {
         &'a self,
         path: &ScopePath,
         skipped_rule: Option<usize>,
-    ) -> (ViewId, Option<&'a RepoConfigFileRule>) {
+    ) -> (ZoneId, Option<&'a RepoConfigFileRule>) {
         if is_repo_rules_path(path) {
-            return (
-                self.views
-                    .anyone()
-                    .unwrap_or_else(|| self.views.full())
-                    .clone(),
-                None,
-            );
+            return (self.views.rules_zone().clone(), None);
         }
         if is_private_control_path(path) {
-            return (self.views.full().clone(), None);
+            return (self.views.full_only_zone().clone(), None);
         }
 
         let active_rules = self.active_rules_skipping(skipped_rule);
@@ -197,14 +196,14 @@ impl RepoConfig {
         }
 
         let exact_specificity = exact_match.map_or(0, |(specificity, _)| specificity);
-        let exact_view =
-            exact_match.map_or_else(|| self.files.default_view(), |(_, rule)| rule.view.clone());
+        let exact_zone =
+            exact_match.map_or_else(|| self.files.default.clone(), |(_, rule)| rule.zone.clone());
 
         let caseless_path = caseless_normalized(path.as_str());
         let mut cross_spelling_matches = Vec::new();
-        let mut selected_view = exact_view.clone();
+        let mut selected_zone = exact_zone.clone();
         for rule in &active_rules {
-            if self.views.narrows(&exact_view, &rule.view)
+            if self.views.narrows_zone(&exact_zone, &rule.zone)
                 || exact_pattern_matches_path(&rule.path, path.as_str())
             {
                 continue;
@@ -217,20 +216,20 @@ impl RepoConfig {
             if specificity <= exact_specificity {
                 continue;
             }
-            selected_view = self.views.narrow_view(&selected_view, &rule.view);
+            selected_zone = self.views.narrow_zone(&selected_zone, &rule.zone);
             cross_spelling_matches.push((specificity, *rule));
         }
 
-        let selected_rule = if selected_view == exact_view {
+        let selected_rule = if selected_zone == exact_zone {
             exact_match.map(|(_, rule)| rule)
         } else {
             cross_spelling_matches
                 .into_iter()
-                .filter(|(_, rule)| rule.view == selected_view)
+                .filter(|(_, rule)| rule.zone == selected_zone)
                 .max_by_key(|(specificity, _)| *specificity)
                 .map(|(_, rule)| rule)
         };
-        (selected_view, selected_rule)
+        (selected_zone, selected_rule)
     }
 
     fn active_rules_skipping(&self, skipped_rule: Option<usize>) -> Vec<&RepoConfigFileRule> {
@@ -263,21 +262,15 @@ impl RepoConfig {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoConfigFiles {
-    pub default: ViewId,
+    pub default: ZoneId,
     #[serde(default)]
     pub rules: Vec<RepoConfigFileRule>,
-}
-
-impl RepoConfigFiles {
-    pub fn default_view(&self) -> ViewId {
-        self.default.clone()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoConfigFileRule {
     pub path: String,
-    pub view: ViewId,
+    pub zone: ZoneId,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,30 +306,30 @@ impl HistoryRewriteRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum HistoryRewriteAction {
-    RedactHistory { to: ViewId },
+    RedactHistory { to: ZoneId },
 }
 
 impl HistoryRewriteAction {
-    pub fn redacted_label(&self, historical: &Views, current: &Views, label: &ViewId) -> ViewId {
+    pub fn redacted_zone(&self, historical: &Views, current: &Views, zone: &ZoneId) -> ZoneId {
         let Self::RedactHistory { to } = self;
-        let readers = |target: &ViewId| {
+        let readers = |target: &ZoneId| {
             historical
                 .iter()
                 .map(|definition| &definition.id)
-                .filter(|view| historical.may_read(view, target))
+                .filter(|view| historical.reads_zone(view, target))
                 .collect::<Vec<_>>()
         };
-        let permitted = |view: &ViewId| current.may_read(view, to);
-        if readers(label).into_iter().all(permitted) {
-            label.clone()
-        } else if historical.get(to).is_some()
+        let permitted = |view: &ViewId| current.reads_zone(view, to);
+        if readers(zone).into_iter().all(permitted) {
+            zone.clone()
+        } else if historical.has_zone(to)
             && readers(to)
                 .into_iter()
-                .all(|view| historical.may_read(view, label) && permitted(view))
+                .all(|view| historical.reads_zone(view, zone) && permitted(view))
         {
             to.clone()
         } else {
-            historical.full().clone()
+            historical.full_only_zone().clone()
         }
     }
 }

@@ -62,8 +62,8 @@ fn push_validates_config_before_login() {
     let config_path = repo_config_path(dir.path()).unwrap();
     fs::create_dir_all(config_path.parent().unwrap()).unwrap();
     let mut invalid =
-        serde_json::to_value(scope_domain::repo_config::RepoConfig::with_default_view(
-            scope_domain::views::ViewId::parse("private").unwrap(),
+        serde_json::to_value(scope_domain::repo_config::RepoConfig::with_default_zone(
+            scope_domain::views::ZoneId::parse("private").unwrap(),
         ))
         .unwrap();
     invalid["kind"] = "wrong".into();
@@ -134,8 +134,8 @@ fn configured_repo(label: &str) -> TempDir {
     fs::create_dir_all(config_path.parent().unwrap()).unwrap();
     fs::write(
         config_path,
-        serde_json::to_vec(&scope_domain::repo_config::RepoConfig::with_default_view(
-            scope_domain::views::ViewId::parse("private").unwrap(),
+        serde_json::to_vec(&scope_domain::repo_config::RepoConfig::with_default_zone(
+            scope_domain::views::ZoneId::parse("private").unwrap(),
         ))
         .unwrap(),
     )

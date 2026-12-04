@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     dependency_analysis::{DependencyCrossingSeverity, DependencyFinding, DependencyGap},
     repo_config::RepoConfig,
-    views::ViewId,
+    views::ZoneId,
 };
 use std::collections::BTreeSet;
 
@@ -12,15 +12,16 @@ fn config() -> RepoConfig {
     RepoConfig::parse_json(
         br#"{
             "kind": "scope.repo-config",
-            "version": 4,
+            "version": 5,
+            "zones": ["public","partners","private"],
             "views": [
-                {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
-                {"id":"public","name":"Public","includes":[],"readers":"anyone"},
-                {"id":"partners","name":"Partners","includes":["public"],"readers":"assigned"}
+                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
+                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
+                {"id":"partners","name":"Partners","zones":["public","partners"],"readers":"assigned"}
             ],
             "files": {
                 "default": "public",
-                "rules": [{"path":"/partners/**","view":"partners"}]
+                "rules": [{"path":"/partners/**","zone":"partners"}]
             }
         }"#,
     )
@@ -174,7 +175,7 @@ fn package_membership_crossings_are_counted_exactly_without_expanding_every_file
             &config,
             &[VisibilityMove {
                 path: "lib/a00001.go".into(),
-                target_view: ViewId::parse("partners").unwrap(),
+                target_zone: ZoneId::parse("partners").unwrap(),
             }],
             3,
         )
@@ -489,7 +490,7 @@ fn a_confirmed_crate_reference_to_a_hidden_library_root_is_a_crossing() {
             &config,
             &[VisibilityMove {
                 path: LIBRARY.into(),
-                target_view: ViewId::parse("public").unwrap(),
+                target_zone: ZoneId::parse("public").unwrap(),
             }],
             10,
         )

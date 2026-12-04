@@ -184,9 +184,10 @@ fn members_list_every_view_they_read_and_the_anyone_view_by_its_participation_ru
             RequestListPredicate::Any(expected)
         );
     }
-    let private_only = Views::new(vec![
-        Vec::<crate::views::ViewDefinition>::from(Views::builtin())[1].clone(),
-    ])
+    let private_only = Views::new(
+        vec![crate::views::ZoneId::private()],
+        vec![Views::builtin().get(&ViewId::private()).unwrap().clone()],
+    )
     .unwrap();
     assert_eq!(
         request_list_predicate(
@@ -196,6 +197,40 @@ fn members_list_every_view_they_read_and_the_anyone_view_by_its_participation_ru
         ),
         RequestListPredicate::Any(vec![RequestListPredicate::View(ViewId::private())])
     );
+}
+
+#[test]
+fn overlapping_and_equal_zone_peers_never_see_each_others_requests() {
+    let views = crate::views::fixtures::monorepo();
+    let view = crate::views::fixtures::view;
+    for (reader, request_view, visible) in [
+        ("frontend-agent", "backend-agent", false),
+        ("backend-agent", "frontend-agent", false),
+        ("partner-a", "partner-b", false),
+        ("frontend-agent", "partner-a", false),
+        ("lead", "frontend-agent", true),
+        ("frontend-agent", "lead", false),
+        ("frontend-agent", "frontend-agent", true),
+        ("partner-b", "public", true),
+        ("private", "partner-a", true),
+        ("lead", "private", false),
+    ] {
+        let viewer = RequestViewer::new(
+            access(RepositoryActor::Member, view(reader), false),
+            Some("reader"),
+            false,
+        );
+        let subject = RequestChangeSubject {
+            view: &view(request_view),
+            author_user_id: Some("author"),
+            submitted: true,
+        };
+        assert_eq!(
+            request_change_visible(subject, &viewer, &views),
+            visible,
+            "{reader} reads {request_view}"
+        );
+    }
 }
 
 #[test]

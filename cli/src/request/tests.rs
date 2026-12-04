@@ -239,11 +239,14 @@ fn git_oid(dir: &TempDir) -> String {
 }
 
 fn agent_views() -> Views {
-    serde_json::from_value(serde_json::json!([
-        {"id": "public", "name": "Public", "includes": [], "readers": "anyone"},
-        {"id": "private", "name": "Private", "includes": "all", "readers": "assigned"},
-        {"id": "agent", "name": "Agent", "includes": ["public"], "readers": "assigned"},
-    ]))
+    serde_json::from_value(serde_json::json!({
+        "zones": ["public", "private", "agent"],
+        "views": [
+            {"id": "public", "name": "Public", "zones": ["public"], "readers": "anyone"},
+            {"id": "private", "name": "Private", "zones": "all", "readers": "assigned"},
+            {"id": "agent", "name": "Agent", "zones": ["agent", "public"], "readers": "assigned"},
+        ],
+    }))
     .unwrap()
 }
 

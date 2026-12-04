@@ -1,15 +1,15 @@
 use super::*;
-use scope_domain::views::ViewId;
+use scope_domain::views::ZoneId;
 
 const PUSH_ONLY_MEMBER_ID: &str = "user_push_only";
-fn config_with_rules(default: ViewId, rules: &[(&str, ViewId)]) -> RepoConfig {
+fn config_with_rules(default: ZoneId, rules: &[(&str, ZoneId)]) -> RepoConfig {
     let mut config = repo_config(default);
     config.files.rules = rules
         .iter()
         .map(
             |(path, visibility)| scope_domain::repo_config::RepoConfigFileRule {
                 path: (*path).to_string(),
-                view: visibility.clone(),
+                zone: visibility.clone(),
             },
         )
         .collect();
@@ -62,17 +62,17 @@ async fn rejected_config_push(
 async fn push_only_member_cannot_publish_private_path_via_config() {
     let state = test_state_with_repo();
     let existing_config = config_with_rules(
-        ViewId::parse("private").unwrap(),
-        &[("/README.md", ViewId::parse("public").unwrap())],
+        ZoneId::parse("private").unwrap(),
+        &[("/README.md", ZoneId::parse("public").unwrap())],
     );
     let mut repo = repo_with_readme(&state);
     repo.repo_config = existing_config;
-    repo.policy = Policy::new(ViewId::parse("private").unwrap());
+    repo.policy = Policy::new(ZoneId::parse("private").unwrap());
     repo.policy
         .add_rule(
             LabelRule {
                 path: ScopePath::parse("/README.md").unwrap(),
-                view: scope_domain::views::ViewId::parse("public").unwrap(),
+                zone: scope_domain::views::ZoneId::parse("public").unwrap(),
             },
             &scope_domain::views::Views::builtin(),
         )
@@ -80,10 +80,10 @@ async fn push_only_member_cannot_publish_private_path_via_config() {
     install_push_only_repo(&state, repo).await;
 
     let config = config_with_rules(
-        ViewId::parse("private").unwrap(),
+        ZoneId::parse("private").unwrap(),
         &[
-            ("/README.md", ViewId::parse("public").unwrap()),
-            ("/secret.txt", ViewId::parse("public").unwrap()),
+            ("/README.md", ZoneId::parse("public").unwrap()),
+            ("/secret.txt", ZoneId::parse("public").unwrap()),
         ],
     );
 
@@ -106,8 +106,8 @@ async fn push_only_member_cannot_restore_stale_public_config_after_visibility_ch
             author_id: test_owner_id(),
             occurred_at_unix: 10,
             config: config_with_rules(
-                ViewId::parse("public").unwrap(),
-                &[("/README.md", ViewId::parse("private").unwrap())],
+                ZoneId::parse("public").unwrap(),
+                &[("/README.md", ZoneId::parse("private").unwrap())],
             ),
             open_requests_by_view: Default::default(),
         },
@@ -115,23 +115,23 @@ async fn push_only_member_cannot_restore_stale_public_config_after_visibility_ch
     .unwrap();
     assert_eq!(
         repo.repo_config.label_for_path(&readme_path),
-        ViewId::parse("private").unwrap()
+        ZoneId::parse("private").unwrap()
     );
     install_push_only_repo(&state, repo).await;
 
     let repo = rejected_config_push(
         &state,
         vec![("/README.md", Some("member update"))],
-        repo_config(ViewId::parse("public").unwrap()),
+        repo_config(ZoneId::parse("public").unwrap()),
     )
     .await;
     assert_eq!(
         repo.policy.label(&readme_path, repo.repo_config.views()),
-        ViewId::parse("private").unwrap()
+        ZoneId::parse("private").unwrap()
     );
     assert_eq!(
         repo.repo_config.label_for_path(&readme_path),
-        ViewId::parse("private").unwrap()
+        ZoneId::parse("private").unwrap()
     );
 }
 
@@ -146,7 +146,7 @@ async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_la
         .add_rule(
             LabelRule {
                 path: secret_path.clone(),
-                view: scope_domain::views::ViewId::parse("public").unwrap(),
+                zone: scope_domain::views::ZoneId::parse("public").unwrap(),
             },
             &scope_domain::views::Views::builtin(),
         )
@@ -160,11 +160,11 @@ async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_la
             path: secret_path.clone(),
             old_content: None,
             new_content: Some(blob),
-            label: ViewId::parse("public").unwrap(),
+            label: ZoneId::parse("public").unwrap(),
         });
     repo.repo_config = config_with_rules(
-        ViewId::parse("public").unwrap(),
-        &[("/secrets/**", ViewId::parse("private").unwrap())],
+        ZoneId::parse("public").unwrap(),
+        &[("/secrets/**", ZoneId::parse("private").unwrap())],
     );
     replace_test_repo(&state, repo).await;
 
@@ -196,7 +196,7 @@ async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_la
         updated
             .policy
             .label(&secret_path, updated.repo_config.views()),
-        ViewId::parse("private").unwrap()
+        ZoneId::parse("private").unwrap()
     );
     assert_eq!(
         updated
@@ -209,7 +209,7 @@ async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_la
             .find(|change| change.path == secret_path)
             .unwrap()
             .label,
-        ViewId::parse("private").unwrap()
+        ZoneId::parse("private").unwrap()
     );
     assert_eq!(
         updated.visibility_change_sets.last().unwrap().changes[0].path,
@@ -217,7 +217,7 @@ async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_la
     );
     assert_eq!(
         updated.visibility_change_sets.last().unwrap().changes[0].new_label,
-        ViewId::parse("private").unwrap()
+        ZoneId::parse("private").unwrap()
     );
     assert!(
         !state

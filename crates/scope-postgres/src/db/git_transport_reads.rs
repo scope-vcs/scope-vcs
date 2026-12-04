@@ -13,7 +13,7 @@ use scope_domain::{
         RepoRecord, RepositoryIncarnation, access::RepositoryAccessContext, git::GitHead, repo_id,
     },
     requests::PathHistory,
-    views::{ViewId, Views},
+    views::{ViewId, Views, ZoneId},
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, FromQueryResult, QueryFilter,
@@ -212,7 +212,7 @@ impl RepositoryStore {
             {
                 history
                     .file_change_labels
-                    .push((scope_path(path)?, view_label(&label)?));
+                    .push((scope_path(path)?, zone_label(&label)?));
             }
             for (path, old_label, new_label) in visibility_change::Entity::find()
                 .select_only()
@@ -229,8 +229,8 @@ impl RepositoryStore {
             {
                 history.visibility_changes.push((
                     scope_path(path)?,
-                    view_label(&old_label)?,
-                    view_label(&new_label)?,
+                    zone_label(&old_label)?,
+                    zone_label(&new_label)?,
                 ));
             }
         }
@@ -241,8 +241,8 @@ impl RepositoryStore {
 
 const PATH_BATCH_SIZE: usize = 1000;
 
-fn view_label(value: &str) -> Result<ViewId, PostgresError> {
-    ViewId::parse(value).map_err(PostgresError::internal)
+fn zone_label(value: &str) -> Result<ZoneId, PostgresError> {
+    ZoneId::parse(value).map_err(PostgresError::internal)
 }
 
 async fn load_record_at_version<C: ConnectionTrait>(

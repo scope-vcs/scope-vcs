@@ -11,13 +11,13 @@ async fn public_request_reads_and_start_use_current_head_before_projection_rebui
     fs::write(source.join("internal/notes.md"), "private\n").unwrap();
     run_git(Some(&source), &["add", "."], "stage publication fixture").unwrap();
     commit_all(&source, "initial public and private content");
-    let mut config = repo_config(ViewId::parse("public").unwrap());
+    let mut config = repo_config(ZoneId::parse("public").unwrap());
     config
         .files
         .rules
         .push(scope_domain::repo_config::RepoConfigFileRule {
             path: "/internal".into(),
-            view: ViewId::parse("private").unwrap(),
+            zone: ZoneId::parse("private").unwrap(),
         });
     let first = clone_test_repo(&source, "request-publication-first", true);
     apply_first_push_from_staging_repo(&state, &first, config.clone()).await;

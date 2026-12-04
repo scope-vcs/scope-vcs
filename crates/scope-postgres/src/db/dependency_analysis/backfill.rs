@@ -16,7 +16,7 @@ const FULL_VIEW_GRAPH_JOIN: &str = r#"
         FROM scope_dependency_graphs
         WHERE repo_id = repository.id
           AND view_id = jsonb_path_query_first(
-              repository.repo_config, '$.views[*] ? (@.includes == "all").id'
+              repository.repo_config, '$.views[*] ? (@.zones == "all").id'
           ) #>> '{}'
           AND codec_version = $4
         ORDER BY updated_at_unix DESC
@@ -31,7 +31,7 @@ const VIEW_PROJECTIONS_UNSETTLED: &str = r#"(
         LEFT JOIN scope_dependency_view_jobs view_job
             ON view_job.repo_id = repository.id
            AND view_job.view_id = configured_view ->> 'id'
-        WHERE configured_view ->> 'includes' IS DISTINCT FROM 'all'
+        WHERE configured_view ->> 'zones' IS DISTINCT FROM 'all'
           AND (
               view_job.repo_id IS NULL
               OR ROW(
@@ -55,7 +55,7 @@ const VIEW_PROJECTIONS_DUE: &str = r#"(
         LEFT JOIN scope_dependency_view_jobs view_job
             ON view_job.repo_id = repository.id
            AND view_job.view_id = configured_view ->> 'id'
-        WHERE configured_view ->> 'includes' IS DISTINCT FROM 'all'
+        WHERE configured_view ->> 'zones' IS DISTINCT FROM 'all'
           AND (
               view_job.repo_id IS NULL
               OR ROW(

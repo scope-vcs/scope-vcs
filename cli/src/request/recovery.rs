@@ -90,8 +90,9 @@ mod tests {
                 "git_remote_url":"https://scope.example/git/public/owner/repo",
                 "lifecycle_state":"Ready", "change_version":1, "content_version":1,
                 "open_request_count":1,
-                "views":[{"id":"public", "name":"Public", "includes":[], "readers":"anyone"},
-                    {"id":"private", "name":"Private", "includes":"all", "readers":"assigned"}],
+                "zones":["public", "private"],
+                "views":[{"id":"public", "name":"Public", "zones":["public"], "readers":"anyone"},
+                    {"id":"private", "name":"Private", "zones":"all", "readers":"assigned"}],
                 "access":{"actor":"Public", "view":"public",
                     "can_push":false, "can_change_file_visibility":false,
                     "can_manage_members":false, "can_delete_repo":false}

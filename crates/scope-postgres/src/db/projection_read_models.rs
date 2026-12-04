@@ -70,9 +70,9 @@ fn view_condition(views: &Views, view: &ViewId) -> Condition {
         return Condition::all();
     }
     let labels = views
-        .labels(view)
-        .iter()
-        .map(|label| label.as_str().to_string())
+        .view_zones(view)
+        .into_iter()
+        .map(String::from)
         .collect::<Vec<_>>();
     Condition::any()
         .add(entities::projection_file::Column::Path.eq(LEGACY_REPO_RULES_PATH))

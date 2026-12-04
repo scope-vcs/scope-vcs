@@ -61,7 +61,7 @@ fn moves(moves: &[(&str, &str)]) -> serde_json::Value {
     serde_json::json!({
         "moves": moves
             .iter()
-            .map(|(path, target_view)| serde_json::json!({ "path": path, "target_view": target_view }))
+            .map(|(path, target_zone)| serde_json::json!({ "path": path, "target_zone": target_zone }))
             .collect::<Vec<_>>(),
     })
 }

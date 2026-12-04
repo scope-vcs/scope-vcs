@@ -5,12 +5,13 @@ import type {
   RepositoryViewClosureMatrixDetailResponse,
   RepositoryVisibilityWhatIfResponse,
 } from '../../api/types.generated'
+import { repoViews } from '../../api/repo-views'
 import { closurePresentation } from './repository-dependency-closure-model'
 import {
   whatIfCandidatePaths,
   whatIfDraftMove,
   whatIfPresentation,
-  whatIfTargetViews,
+  whatIfTargetZones,
 } from './repository-dependency-what-if-model'
 
 function finding(source_path: string, target_path: string): RepositoryDependencyFindingResponse {
@@ -58,6 +59,14 @@ const matrix: RepositoryViewClosureMatrixDetailResponse = {
   ],
 }
 
+const views = repoViews({
+  views: [
+    { id: 'public', name: 'Public', readers: 'anyone', zones: ['public'] },
+    { id: 'internal', name: 'Internal', readers: 'assigned', zones: 'all' },
+  ],
+  zones: ['public', 'internal'],
+})
+
 function response(partial: Partial<RepositoryVisibilityWhatIfResponse>): RepositoryVisibilityWhatIfResponse {
   return {
     error: null,
@@ -83,26 +92,28 @@ test('candidate paths list broken targets first without duplicates', () => {
     refreshError: null,
     refreshing: false,
     response: { error: null, matrix, status: 'Ready' },
+    views,
   })
   assert.equal(presentation.kind, 'ready')
   assert.deepEqual(whatIfCandidatePaths(presentation.summary), ['core/secret.ts', 'web/app.ts', 'web/page.ts'])
 })
 
-test('a draft becomes a move only with a path and a target view', () => {
-  assert.equal(whatIfDraftMove({ path: '  ', targetView: 'internal' }), null)
-  assert.equal(whatIfDraftMove({ path: 'core/secret.ts', targetView: null }), null)
+test('a draft becomes a move only with a path and a target zone', () => {
+  assert.equal(whatIfDraftMove({ path: '  ', targetZone: 'internal' }), null)
+  assert.equal(whatIfDraftMove({ path: 'core/secret.ts', targetZone: null }), null)
   assert.deepEqual(
-    whatIfDraftMove({ path: ' core/secret.ts ', targetView: 'public' }),
-    { path: 'core/secret.ts', target_view: 'public' },
+    whatIfDraftMove({ path: ' core/secret.ts ', targetZone: 'public' }),
+    { path: 'core/secret.ts', target_zone: 'public' },
   )
+  const zoneNames: Record<string, string> = { public: 'Public' }
   assert.deepEqual(
-    whatIfTargetViews([{ id: 'public', includes: [], name: 'Public', readers: 'anyone' }]),
-    [{ id: 'public', name: 'Public' }],
+    whatIfTargetZones({ zoneName: (zone) => zoneNames[zone] ?? zone, zones: ['public', 'private'] }),
+    [{ id: 'public', name: 'Public' }, { id: 'private', name: 'private' }],
   )
 })
 
 test('a simulation result compares crossings before and after and previews the updated boundaries', () => {
-  const presentation = whatIfPresentation(response({}))
+  const presentation = whatIfPresentation(response({}), views)
   assert.equal(presentation.kind, 'result')
   assert.deepEqual(presentation.crossings, { after: 1, before: 4, delta: '−3', tone: 'better' })
   assert.deepEqual(presentation.anyone, { after: 3, before: 3, delta: 'no change', tone: 'same' })
@@ -114,19 +125,19 @@ test('a simulation result compares crossings before and after and previews the u
 
   const worse = whatIfPresentation(response({
     what_if: { ...response({}).what_if!, after_crossing_count: 5, before_crossing_count: 4 },
-  }))
+  }), views)
   assert.equal(worse.kind === 'result' && worse.crossings.delta, '+1')
   assert.equal(worse.kind === 'result' && worse.summary, "1 more import would reach files some readers can't see")
 })
 
 test('simulations without a result explain why', () => {
   assert.deepEqual(
-    whatIfPresentation(response({ status: 'Pending', what_if: null })),
+    whatIfPresentation(response({ status: 'Pending', what_if: null }), views),
     { kind: 'status', label: 'The dependency map is still being built. Try again shortly.', tone: 'muted' },
   )
   assert.deepEqual(
-    whatIfPresentation(response({ error: 'unknown view', status: 'Failed', what_if: null })),
-    { kind: 'status', label: 'unknown view', tone: 'error' },
+    whatIfPresentation(response({ error: 'unknown zone', status: 'Failed', what_if: null }), views),
+    { kind: 'status', label: 'unknown zone', tone: 'error' },
   )
-  assert.equal(whatIfPresentation(response({ status: 'Unsupported', what_if: null })).kind, 'status')
+  assert.equal(whatIfPresentation(response({ status: 'Unsupported', what_if: null }), views).kind, 'status')
 })

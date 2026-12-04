@@ -21,7 +21,8 @@ export function resolveViewingAs(
 }
 
 export function viewHasMixedVisibility(views: RepoViews, view: ViewId): boolean {
-  return views.readableBy(view).length > 1
+  const zones = views.zonesOf(view)
+  return (zones === 'all' ? views.zones : zones).length > 1
 }
 
 export function viewingAsSearch(view: ViewId, reader: ViewId): { view: ViewId | undefined } {

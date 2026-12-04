@@ -5,7 +5,7 @@ use scope_domain::{
     policy::ScopePath,
     projection::{SourceGraph, project_graph},
     repository::Repository,
-    views::{ViewId, Views},
+    views::{ViewId, Views, ZoneId},
     visibility_changes::VisibilityChangeSet,
 };
 use std::{collections::BTreeSet, time::Duration};
@@ -27,12 +27,12 @@ fn history_view(
 
 fn fixture(commits: usize) -> (MetadataStore, Repository) {
     let owner = fixtures::user("history_owner", "owner");
-    let mut repo = fixtures::repository(&owner, "history", ViewId::parse("public").unwrap());
+    let mut repo = fixtures::repository(&owner, "history", ZoneId::parse("public").unwrap());
     for index in 0..commits {
         let label = if index % 2 == 0 {
-            ViewId::parse("public").unwrap()
+            ZoneId::parse("public").unwrap()
         } else {
-            ViewId::parse("private").unwrap()
+            ZoneId::parse("private").unwrap()
         };
         repo.graph.commits.push(fixtures::canonical_commit(
             &owner.id,
@@ -175,8 +175,8 @@ async fn actions_group_repeated_projection_sources_and_page_by_exact_position() 
             "history_owner".into(),
             vec![VisibilityChange {
                 path: repo.graph.commits[0].changes[0].path.clone(),
-                old_label: ViewId::parse("public").unwrap(),
-                new_label: ViewId::parse("private").unwrap(),
+                old_label: ZoneId::parse("public").unwrap(),
+                new_label: ZoneId::parse("private").unwrap(),
                 current_content: repo.graph.commits[0].changes[0].new_content.clone(),
             }],
             None,
@@ -423,12 +423,12 @@ async fn narrow_access_preserves_membership_lifecycle_and_public_root_capabiliti
     };
     let (store, mut repo) = fixture(4);
     repo.bump_content_version();
-    repo.policy = Policy::new(ViewId::parse("private").unwrap());
+    repo.policy = Policy::new(ZoneId::parse("private").unwrap());
     repo.policy
         .add_rule(
             LabelRule {
                 path: ScopePath::parse("/file-0.txt").unwrap(),
-                view: scope_domain::views::ViewId::parse("public").unwrap(),
+                zone: ZoneId::parse("public").unwrap(),
             },
             repo.repo_config.views(),
         )
@@ -632,13 +632,13 @@ async fn feed_filters_before_limit_and_binds_boundaries() {
     for index in 0..60 {
         let (old_visibility, new_visibility) = if index % 2 == 0 {
             (
-                ViewId::parse("public").unwrap(),
-                ViewId::parse("private").unwrap(),
+                ZoneId::parse("public").unwrap(),
+                ZoneId::parse("private").unwrap(),
             )
         } else {
             (
-                ViewId::parse("private").unwrap(),
-                ViewId::parse("public").unwrap(),
+                ZoneId::parse("private").unwrap(),
+                ZoneId::parse("public").unwrap(),
             )
         };
         repo.visibility_change_sets.push(
@@ -754,7 +754,7 @@ async fn a_push_folds_only_its_own_commits_onto_the_read_models() {
         "history_owner",
         300,
         "/file-0.txt",
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
     );
     pushed.occurred_at_unix = Some(1_700_000_001);
     pushed.changes[0].old_content = repo.graph.commits[288].changes[0].new_content.clone();

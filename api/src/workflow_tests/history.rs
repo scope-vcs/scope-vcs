@@ -1,19 +1,19 @@
 use super::*;
-use scope_domain::views::ViewId;
+use scope_domain::views::{ViewId, ZoneId};
 
 mod authors;
 mod pagination;
 
 fn history_repo(commits: Vec<LogicalCommit>, public_path: Option<&str>) -> Repository {
     let mut repo = test_repo(&test_owner_id());
-    repo.repo_config = repo_config(ViewId::parse("private").unwrap());
-    repo.policy = Policy::new(ViewId::parse("private").unwrap());
+    repo.repo_config = repo_config(ZoneId::parse("private").unwrap());
+    repo.policy = Policy::new(ZoneId::parse("private").unwrap());
     if let Some(path) = public_path {
         repo.policy
             .add_rule(
                 LabelRule {
                     path: ScopePath::parse(path).unwrap(),
-                    view: scope_domain::views::ViewId::parse("public").unwrap(),
+                    zone: scope_domain::views::ZoneId::parse("public").unwrap(),
                 },
                 &scope_domain::views::Views::builtin(),
             )
@@ -63,7 +63,7 @@ async fn latest_history_metadata_and_revision_ignore_private_only_activity() {
         "Secret change",
         vec![history_change(
             "/secret.txt",
-            ViewId::parse("private").unwrap(),
+            ZoneId::parse("private").unwrap(),
             None,
             Some(source_blob(&state, "secret")),
         )],
@@ -155,13 +155,13 @@ async fn mixed_visibility_set_is_one_update_with_exact_transitions() {
             vec![
                 history_change(
                     "/one.md",
-                    ViewId::parse("public").unwrap(),
+                    ZoneId::parse("public").unwrap(),
                     None,
                     Some(one.clone()),
                 ),
                 history_change(
                     "/two.md",
-                    ViewId::parse("private").unwrap(),
+                    ZoneId::parse("private").unwrap(),
                     None,
                     Some(two.clone()),
                 ),
@@ -178,14 +178,14 @@ async fn mixed_visibility_set_is_one_update_with_exact_transitions() {
             vec![
                 scope_domain::visibility_changes::VisibilityChange {
                     path: ScopePath::parse("/one.md").unwrap(),
-                    old_label: ViewId::parse("public").unwrap(),
-                    new_label: ViewId::parse("private").unwrap(),
+                    old_label: ZoneId::parse("public").unwrap(),
+                    new_label: ZoneId::parse("private").unwrap(),
                     current_content: Some(one),
                 },
                 scope_domain::visibility_changes::VisibilityChange {
                     path: ScopePath::parse("/two.md").unwrap(),
-                    old_label: ViewId::parse("private").unwrap(),
-                    new_label: ViewId::parse("public").unwrap(),
+                    old_label: ZoneId::parse("private").unwrap(),
+                    new_label: ZoneId::parse("public").unwrap(),
                     current_content: Some(two),
                 },
             ],
@@ -268,13 +268,13 @@ async fn push_visibility_changes_attach_to_the_push_for_changed_and_unchanged_pa
                 vec![
                     history_change(
                         "/one.md",
-                        ViewId::parse("private").unwrap(),
+                        ZoneId::parse("private").unwrap(),
                         None,
                         Some(one.clone()),
                     ),
                     history_change(
                         "/two.md",
-                        ViewId::parse("public").unwrap(),
+                        ZoneId::parse("public").unwrap(),
                         None,
                         Some(two_old.clone()),
                     ),
@@ -285,7 +285,7 @@ async fn push_visibility_changes_attach_to_the_push_for_changed_and_unchanged_pa
                 "mixed policy push",
                 vec![history_change(
                     "/two.md",
-                    ViewId::parse("private").unwrap(),
+                    ZoneId::parse("private").unwrap(),
                     Some(two_old),
                     Some(two_new.clone()),
                 )],
@@ -302,14 +302,14 @@ async fn push_visibility_changes_attach_to_the_push_for_changed_and_unchanged_pa
             vec![
                 scope_domain::visibility_changes::VisibilityChange {
                     path: ScopePath::parse("/one.md").unwrap(),
-                    old_label: ViewId::parse("private").unwrap(),
-                    new_label: ViewId::parse("public").unwrap(),
+                    old_label: ZoneId::parse("private").unwrap(),
+                    new_label: ZoneId::parse("public").unwrap(),
                     current_content: Some(one),
                 },
                 scope_domain::visibility_changes::VisibilityChange {
                     path: ScopePath::parse("/two.md").unwrap(),
-                    old_label: ViewId::parse("public").unwrap(),
-                    new_label: ViewId::parse("private").unwrap(),
+                    old_label: ZoneId::parse("public").unwrap(),
+                    new_label: ZoneId::parse("private").unwrap(),
                     current_content: Some(two_new),
                 },
             ],
@@ -392,7 +392,7 @@ async fn public_commit_diff_does_not_leak_private_old_content() {
                     "private draft",
                     vec![history_change(
                         "/notes.md",
-                        ViewId::parse("private").unwrap(),
+                        ZoneId::parse("private").unwrap(),
                         None,
                         Some(private.clone()),
                     )],
@@ -402,7 +402,7 @@ async fn public_commit_diff_does_not_leak_private_old_content() {
                     "public release",
                     vec![history_change(
                         "/notes.md",
-                        ViewId::parse("public").unwrap(),
+                        ZoneId::parse("public").unwrap(),
                         Some(private),
                         Some(source_blob(&state, "public release")),
                     )],
@@ -521,7 +521,7 @@ fn paged_history_repo(state: &AppState, count: usize) -> Repository {
                 &format!("push {index}"),
                 vec![history_change(
                     "/README.md",
-                    ViewId::parse("public").unwrap(),
+                    ZoneId::parse("public").unwrap(),
                     previous.take(),
                     Some(next.clone()),
                 )],
@@ -545,7 +545,7 @@ async fn history_entries_report_their_update_kind() {
                 "push",
                 vec![history_change(
                     "/README.md",
-                    ViewId::parse("public").unwrap(),
+                    ZoneId::parse("public").unwrap(),
                     None,
                     Some(first.clone()),
                 )],
@@ -561,7 +561,7 @@ async fn history_entries_report_their_update_kind() {
                 message: "merged request".into(),
                 changes: vec![history_change(
                     "/README.md",
-                    ViewId::parse("public").unwrap(),
+                    ZoneId::parse("public").unwrap(),
                     Some(first),
                     Some(second.clone()),
                 )],
@@ -579,8 +579,8 @@ async fn history_entries_report_their_update_kind() {
             author_id: test_owner_id(),
             changes: vec![scope_domain::visibility_changes::VisibilityChange {
                 path: ScopePath::parse("/README.md").unwrap(),
-                old_label: ViewId::parse("public").unwrap(),
-                new_label: ViewId::parse("private").unwrap(),
+                old_label: ZoneId::parse("public").unwrap(),
+                new_label: ZoneId::parse("private").unwrap(),
                 current_content: Some(second),
             }],
         });

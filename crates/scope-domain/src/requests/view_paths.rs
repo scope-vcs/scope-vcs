@@ -2,7 +2,7 @@ use crate::{
     policy::ScopePath,
     repo_config::RepoConfig,
     repo_control::is_request_protected_path,
-    views::{ViewId, Views},
+    views::{ViewId, Views, ZoneId},
 };
 use std::collections::BTreeSet;
 
@@ -15,15 +15,14 @@ pub enum RequestViewPathError {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PathHistory {
     pub live_paths: BTreeSet<ScopePath>,
-    pub file_change_labels: Vec<(ScopePath, ViewId)>,
-    pub visibility_changes: Vec<(ScopePath, ViewId, ViewId)>,
+    pub file_change_labels: Vec<(ScopePath, ZoneId)>,
+    pub visibility_changes: Vec<(ScopePath, ZoneId, ZoneId)>,
 }
 
 pub struct RequestViewPaths<'a> {
     repo_config: &'a RepoConfig,
     views: &'a Views,
     view: &'a ViewId,
-    labels: BTreeSet<ViewId>,
     visible_paths: &'a BTreeSet<String>,
     live_paths: &'a BTreeSet<ScopePath>,
     hidden_history_paths: BTreeSet<&'a ScopePath>,
@@ -37,18 +36,17 @@ impl<'a> RequestViewPaths<'a> {
         visible_paths: &'a BTreeSet<String>,
         history: &'a PathHistory,
     ) -> Self {
-        let labels = views.labels(view);
         let hidden_history_paths = history
             .file_change_labels
             .iter()
-            .filter(|(_, label)| !labels.contains(label))
+            .filter(|(_, label)| !views.reads_zone(view, label))
             .map(|(path, _)| path)
             .chain(
                 history
                     .visibility_changes
                     .iter()
                     .filter(|(_, old_label, new_label)| {
-                        !labels.contains(old_label) || !labels.contains(new_label)
+                        !views.reads_zone(view, old_label) || !views.reads_zone(view, new_label)
                     })
                     .map(|(path, _, _)| path),
             )
@@ -57,7 +55,6 @@ impl<'a> RequestViewPaths<'a> {
             repo_config,
             views,
             view,
-            labels,
             visible_paths,
             live_paths: &history.live_paths,
             hidden_history_paths,
@@ -74,7 +71,10 @@ impl<'a> RequestViewPaths<'a> {
         if self.live_paths.contains(path) || self.hidden_history_paths.contains(path) {
             return Err(RequestViewPathError::HiddenPath);
         }
-        if self.labels.contains(&self.repo_config.label_for_path(path)) {
+        if self
+            .views
+            .reads_zone(self.view, &self.repo_config.label_for_path(path))
+        {
             Ok(())
         } else {
             Err(RequestViewPathError::HiddenPath)

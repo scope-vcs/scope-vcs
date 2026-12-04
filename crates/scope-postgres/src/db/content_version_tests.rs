@@ -7,7 +7,7 @@ use scope_domain::{
     account::UserAccount,
     policy::Policy,
     repository::{Repository, collaboration::RepositoryMemberPermissions},
-    views::ViewId,
+    views::{ViewId, ZoneId},
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
@@ -19,9 +19,9 @@ fn owner() -> UserAccount {
 
 fn fixture() -> (MetadataStore, Repository) {
     let owner = owner();
-    let mut repo = fixtures::repository(&owner, "repo", ViewId::parse("public").unwrap());
+    let mut repo = fixtures::repository(&owner, "repo", ZoneId::parse("public").unwrap());
     let commit =
-        fixtures::canonical_commit(&owner.id, 0, "/README.md", ViewId::parse("public").unwrap());
+        fixtures::canonical_commit(&owner.id, 0, "/README.md", ZoneId::parse("public").unwrap());
     let change = &commit.changes[0];
     repo.live_files
         .insert(change.path.clone(), change.new_content.clone().unwrap());
@@ -127,7 +127,7 @@ async fn content_changes_must_advance_the_content_version() {
     let error = store
         .repositories()
         .mutate_repository_for_tests(&repo.record.id, |repo| {
-            repo.policy = Policy::new(ViewId::parse("private").unwrap());
+            repo.policy = Policy::new(ZoneId::parse("private").unwrap());
             repo.bump_change_version();
         })
         .await
@@ -141,7 +141,7 @@ async fn content_changes_must_advance_the_content_version() {
     store
         .repositories()
         .mutate_repository_for_tests(&repo.record.id, |repo| {
-            repo.policy = Policy::new(ViewId::parse("private").unwrap());
+            repo.policy = Policy::new(ZoneId::parse("private").unwrap());
             repo.bump_content_version();
         })
         .await

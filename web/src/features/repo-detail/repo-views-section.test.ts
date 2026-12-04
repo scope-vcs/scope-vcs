@@ -11,7 +11,7 @@ test('view descriptions distinguish public readers from assigned members', () =>
     ['assigned', 'Readable by assigned members', 'Readable by anyone'],
   ] as const) {
     const html = renderToStaticMarkup(createElement(RepositoryViewsSection, {
-      views: repoViews([{ id: 'review', name: 'Review', includes: [], readers }]),
+      views: repoViews({ zones: ['review'], views: [{ id: 'review', name: 'Review', zones: ['review'], readers }] }),
     }))
     assert.ok(html.includes(expected), readers)
     assert.ok(!html.includes(unexpected), readers)

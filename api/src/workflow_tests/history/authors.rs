@@ -1,5 +1,4 @@
 use super::*;
-use scope_domain::views::ViewId;
 
 #[tokio::test]
 async fn history_resolves_handles_in_pages_and_details_without_changing_stored_authors() {
@@ -65,13 +64,13 @@ async fn public_history_keeps_partial_update_authors_hidden() {
                 vec![
                     history_change(
                         "/README.md",
-                        ViewId::parse("public").unwrap(),
+                        ZoneId::parse("public").unwrap(),
                         None,
                         Some(source_blob(&state, "public")),
                     ),
                     history_change(
                         "/secret.txt",
-                        ViewId::parse("private").unwrap(),
+                        ZoneId::parse("private").unwrap(),
                         None,
                         Some(source_blob(&state, "secret")),
                     ),

@@ -3,7 +3,7 @@ use super::{
 };
 use crate::git::test_repo::pinned_identity_git as git;
 use axum::http::StatusCode;
-use scope_domain::views::{ViewId, Views};
+use scope_domain::views::{Views, ZoneId};
 use scope_domain::{
     policy::{LabelRule, Policy, ScopePath},
     repository::access::RepositoryAccess,
@@ -38,7 +38,7 @@ fn commit_paths_use_the_first_parent_of_a_wide_merge() {
 
     let (paths, hidden) = request_commit_visible_paths(
         fixture.directory.path(),
-        &Policy::new(ViewId::parse("public").unwrap()),
+        &Policy::new(ZoneId::parse("public").unwrap()),
         RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
         &fixture.commit,
     )
@@ -72,7 +72,7 @@ fn visible_commit_paths_requires_revision_membership_and_full_visibility() {
         rewrote_history: false,
         created_at_unix: 1,
     };
-    let public_policy = Policy::new(ViewId::parse("public").unwrap());
+    let public_policy = Policy::new(ZoneId::parse("public").unwrap());
 
     let paths = visible_commit_paths(
         fixture.directory.path(),
@@ -104,12 +104,12 @@ fn visible_commit_paths_requires_revision_membership_and_full_visibility() {
         .unwrap(),
     );
 
-    let mut private_policy = Policy::new(ViewId::parse("public").unwrap());
+    let mut private_policy = Policy::new(ZoneId::parse("public").unwrap());
     private_policy
         .add_rule(
             LabelRule {
                 path: ScopePath::parse("/public.txt").unwrap(),
-                view: scope_domain::views::ViewId::parse("private").unwrap(),
+                zone: scope_domain::views::ZoneId::parse("private").unwrap(),
             },
             &scope_domain::views::Views::builtin(),
         )

@@ -1,6 +1,6 @@
 use super::*;
 use crate::error::ApiError;
-use scope_domain::views::ViewId;
+use scope_domain::views::{ViewId, ZoneId};
 use scope_domain::{
     projection::Projection,
     requests::{RequestActorRole, StartRequestInput},
@@ -33,13 +33,13 @@ async fn repo_with_secret(state: &AppState, path: &str) {
         .add_rule(
             LabelRule {
                 path: ScopePath::parse(path).unwrap(),
-                view: scope_domain::views::ViewId::parse("private").unwrap(),
+                zone: scope_domain::views::ZoneId::parse("private").unwrap(),
             },
             &scope_domain::views::Views::builtin(),
         )
         .unwrap();
     repo.graph.commits[0].changes.push(FileChange {
-        label: ViewId::parse("private").unwrap(),
+        label: ZoneId::parse("private").unwrap(),
         path: ScopePath::parse(path).unwrap(),
         old_content: None,
         new_content: Some(source_blob(state, "owner only")),

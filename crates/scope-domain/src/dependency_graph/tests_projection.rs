@@ -11,17 +11,18 @@ pub(super) fn config() -> RepoConfig {
     RepoConfig::parse_json(
         br#"{
             "kind": "scope.repo-config",
-            "version": 4,
+            "version": 5,
+            "zones": ["public","partner-sdk","internal"],
             "views": [
-                {"id":"maintainer","name":"Maintainers","includes":"all","readers":"assigned"},
-                {"id":"public","name":"Public","includes":[],"readers":"anyone"},
-                {"id":"partners","name":"Partners","includes":["public"],"readers":"assigned"}
+                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
+                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
+                {"id":"partners","name":"Partners","zones":["public","partner-sdk"],"readers":"assigned"}
             ],
             "files": {
                 "default": "public",
                 "rules": [
-                    {"path":"/internal/**","view":"maintainer"},
-                    {"path":"/partners/**","view":"partners"}
+                    {"path":"/internal/**","zone":"internal"},
+                    {"path":"/partners/**","zone":"partner-sdk"}
                 ]
             }
         }"#,

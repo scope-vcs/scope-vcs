@@ -1,4 +1,5 @@
 use super::*;
+use scope_domain::views::ZoneId;
 
 async fn state_with_docs() -> AppState {
     let state = test_state_with_repo();
@@ -7,7 +8,7 @@ async fn state_with_docs() -> AppState {
     let path = ScopePath::parse("/docs.txt").unwrap();
     let content = source_blob(&state, "docs");
     repo.graph.commits[0].changes.push(FileChange {
-        label: ViewId::parse("public").unwrap(),
+        label: ZoneId::parse("public").unwrap(),
         path: path.clone(),
         old_content: None,
         new_content: Some(content.clone()),

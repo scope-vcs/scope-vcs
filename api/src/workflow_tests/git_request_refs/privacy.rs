@@ -3,7 +3,7 @@ use crate::use_cases::git_receive::{
     RequestRefSeeding,
     request_ref::{RequestPusher, RequestStagingKind, prepare_request_staging_repo},
 };
-use scope_domain::views::ViewId;
+use scope_domain::views::{ViewId, ZoneId};
 
 #[derive(Clone, Copy)]
 enum PrivacyHistory {
@@ -74,7 +74,7 @@ async fn forbidden_intermediate_trees_cannot_enter_public_request_history() {
                     repo.repo_config.files.rules.push(
                         scope_domain::repo_config::RepoConfigFileRule {
                             path: rule.to_string(),
-                            view: ViewId::parse("private").unwrap(),
+                            zone: ZoneId::parse("private").unwrap(),
                         },
                     );
                     repo.repo_config.validate().unwrap();
@@ -226,14 +226,14 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
             vec![
                 history_change(
                     state,
-                    ViewId::parse("public").unwrap(),
+                    ZoneId::parse("public").unwrap(),
                     "/README.md",
                     None,
                     Some("hello"),
                 ),
                 history_change(
                     state,
-                    ViewId::parse("private").unwrap(),
+                    ZoneId::parse("private").unwrap(),
                     "/SECRET.md",
                     None,
                     Some("private\n"),
@@ -241,12 +241,12 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
             ],
         )],
         PrivacyHistory::Revealed => {
-            repo.policy = Policy::new(ViewId::parse("private").unwrap());
+            repo.policy = Policy::new(ZoneId::parse("private").unwrap());
             repo.policy
                 .add_rule(
                     LabelRule {
                         path: ScopePath::parse("/README.md").unwrap(),
-                        view: scope_domain::views::ViewId::parse("public").unwrap(),
+                        zone: scope_domain::views::ZoneId::parse("public").unwrap(),
                     },
                     &scope_domain::views::Views::builtin(),
                 )
@@ -257,7 +257,7 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
                     "rv1",
                     vec![history_change(
                         state,
-                        ViewId::parse("private").unwrap(),
+                        ZoneId::parse("private").unwrap(),
                         "/README.md",
                         None,
                         Some("private draft"),
@@ -268,7 +268,7 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
                     "rv2",
                     vec![history_change(
                         state,
-                        ViewId::parse("public").unwrap(),
+                        ZoneId::parse("public").unwrap(),
                         "/README.md",
                         Some("private draft"),
                         Some("public release"),
@@ -283,14 +283,14 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
                 vec![
                     history_change(
                         state,
-                        ViewId::parse("public").unwrap(),
+                        ZoneId::parse("public").unwrap(),
                         "/README.md",
                         None,
                         Some("hello"),
                     ),
                     history_change(
                         state,
-                        ViewId::parse("private").unwrap(),
+                        ZoneId::parse("private").unwrap(),
                         "/OLD_SECRET.md",
                         None,
                         Some("deleted private\n"),
@@ -302,7 +302,7 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
                 "rv2",
                 vec![history_change(
                     state,
-                    ViewId::parse("private").unwrap(),
+                    ZoneId::parse("private").unwrap(),
                     "/OLD_SECRET.md",
                     Some("deleted private\n"),
                     None,
@@ -312,19 +312,19 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
     };
     repo.graph.commits[0].changes.push(history_change(
         state,
-        ViewId::parse("public").unwrap(),
+        ZoneId::parse("public").unwrap(),
         "/.scope/RULES.md",
         None,
         Some(""),
     ));
     let rules_path = ScopePath::parse("/.scope/RULES.md").unwrap();
-    if repo.policy.label(&rules_path, repo.repo_config.views()) != ViewId::parse("public").unwrap()
+    if repo.policy.label(&rules_path, repo.repo_config.views()) != ZoneId::parse("public").unwrap()
     {
         repo.policy
             .add_rule(
                 LabelRule {
                     path: rules_path,
-                    view: scope_domain::views::ViewId::parse("public").unwrap(),
+                    zone: scope_domain::views::ZoneId::parse("public").unwrap(),
                 },
                 &scope_domain::views::Views::builtin(),
             )
@@ -336,7 +336,7 @@ fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
 
 fn history_change(
     state: &AppState,
-    visibility: ViewId,
+    visibility: ZoneId,
     path: &str,
     old_content: Option<&str>,
     new_content: Option<&str>,

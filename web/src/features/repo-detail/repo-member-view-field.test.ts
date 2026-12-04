@@ -11,11 +11,11 @@ import {
 } from './repo-member-permission-model'
 import { MemberViewField } from './repo-member-view-field'
 
-const views = repoViews([
-  { id: 'public', name: 'Public', includes: [], readers: 'anyone' },
-  { id: 'private', name: 'Private', includes: 'all', readers: 'assigned' },
-  { id: 'agent', name: 'Agent', includes: ['public'], readers: 'assigned' },
-])
+const views = repoViews({ zones: ['public', 'private', 'agent'], views: [
+  { id: 'public', name: 'Public', zones: ['public'], readers: 'anyone' },
+  { id: 'private', name: 'Private', zones: 'all', readers: 'assigned' },
+  { id: 'agent', name: 'Agent', zones: ['agent', 'public'], readers: 'assigned' },
+] })
 
 function render(view: string) {
   return renderToStaticMarkup(createElement(MemberViewField, {

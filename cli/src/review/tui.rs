@@ -336,7 +336,7 @@ fn dependency_finding_line(
             fit_cell(
                 &format!(
                     "{} {}",
-                    view_name(&finding.source_label),
+                    tui_escaped(finding.source_label.as_str()),
                     tui_escaped(&finding.source_path)
                 ),
                 source_width,
@@ -348,7 +348,7 @@ fn dependency_finding_line(
             fit_cell(
                 &format!(
                     "{} {}",
-                    view_name(&finding.target_label),
+                    tui_escaped(finding.target_label.as_str()),
                     tui_escaped(&finding.target_path)
                 ),
                 target_width,
@@ -427,10 +427,14 @@ fn visibility_cell(
     use scope_domain::repo_visibility::ReviewLabel;
 
     match visibility {
-        ReviewLabel::View(view) => {
-            let (icon, color) = if config.views().anyone() == Some(view) {
+        ReviewLabel::Zone(zone) => {
+            let views = config.views();
+            let (icon, color) = if views
+                .anyone()
+                .is_some_and(|open| views.reads_zone(open, zone))
+            {
                 ("🌐", Color::Green)
-            } else if config.views().full() == view {
+            } else if views.zone_reader_mask(zone) == views.view_mask(views.full()) {
                 ("🔒", Color::Red)
             } else {
                 ("👥", Color::Cyan)
@@ -439,8 +443,7 @@ fn visibility_cell(
                 format!(
                     "{icon} {}",
                     tui_escaped(&scope_domain::repo_visibility::visibility_label(
-                        visibility.clone(),
-                        config
+                        visibility.clone()
                     ))
                 ),
                 Style::new().fg(color),

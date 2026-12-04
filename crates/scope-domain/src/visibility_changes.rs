@@ -1,5 +1,5 @@
 use super::{content::SourceBlob, policy::ScopePath};
-use crate::views::{ViewId, ViewsTransition};
+use crate::views::{ViewsTransition, ZoneId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -17,8 +17,8 @@ pub struct VisibilityChangeSet {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisibilityChange {
     pub path: ScopePath,
-    pub old_label: ViewId,
-    pub new_label: ViewId,
+    pub old_label: ZoneId,
+    pub new_label: ZoneId,
     pub current_content: Option<SourceBlob>,
 }
 
@@ -78,7 +78,7 @@ mod tests {
     use super::*;
     use crate::{requests::fixtures::views_with_agent, views::Views};
 
-    fn change(path: &str, old_label: ViewId, new_label: ViewId) -> VisibilityChange {
+    fn change(path: &str, old_label: ZoneId, new_label: ZoneId) -> VisibilityChange {
         VisibilityChange {
             path: ScopePath::parse(path).unwrap(),
             old_label,
@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn a_set_needs_distinct_label_changes_or_a_views_transition() {
-        let (public, private) = (ViewId::public(), ViewId::private());
+        let (public, private) = (ZoneId::public(), ZoneId::private());
         let transition = |after| {
             Some(ViewsTransition {
                 before: Views::builtin(),

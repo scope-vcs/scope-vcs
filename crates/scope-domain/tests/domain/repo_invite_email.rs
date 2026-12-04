@@ -23,7 +23,8 @@ fn repo_with_invite() -> CollaborationState {
         email: "owner@example.com".to_string(),
         email_verified: true,
     };
-    let created = Repository::new(&owner, "repo", crate::support::private(), "repoi_test").unwrap();
+    let created =
+        Repository::new(&owner, "repo", crate::support::private_zone(), "repoi_test").unwrap();
     let mut repo = CollaborationState {
         record: created.record,
         views: created.repo_config.views,

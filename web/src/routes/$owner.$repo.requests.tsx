@@ -31,7 +31,7 @@ async function warmRequestsPageQueue(params: RepoParams, requested: ViewId | und
   const viewerId = await whenViewerActive(SESSION_READY_BOUND_MS)
   if (viewerId === undefined) return
   const live = await loadRepoSummary(identity, summary)
-  const view = resolveViewingAs(repoViews(live.repo.views), live.repo.access.view, requested)
+  const view = resolveViewingAs(repoViews(live.repo), live.repo.access.view, requested)
   warmRequestQueue(
     requestQueueIdentity(repoResourceScope(live.repo, viewerId), view),
     String(live.repo.change_version),

@@ -1,5 +1,4 @@
 use super::*;
-use scope_domain::views::ViewId;
 use scope_domain::{
     dependency_analysis::{
         AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyEdge, DependencyEdgeKind,
@@ -30,10 +29,10 @@ async fn dependency_fixture(label: &str) -> AppState {
     run_git(Some(&source), &["add", "."], "stage dependency fixture").unwrap();
     commit_all(&source, "add dependency fixture");
     let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
-    let mut config = repo_config(ViewId::parse("public").unwrap());
+    let mut config = repo_config(ZoneId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
         path: "/internal/**".to_string(),
-        view: ViewId::parse("private").unwrap(),
+        zone: ZoneId::parse("private").unwrap(),
     });
     apply_first_push_from_staging_repo(&state, &bare, config).await;
     state

@@ -301,7 +301,7 @@ pub fn can_close_resolved_by_merge(resolved: &Request, merged: &Request, views: 
     resolved.state() == RequestState::Asked
         && resolved.change.is_none()
         && resolved.repo_id == merged.repo_id
-        && views.may_read(&resolved.view, &merged.view)
+        && views.may_read_view(&resolved.view, &merged.view)
 }
 
 #[derive(Clone, Debug)]
@@ -330,14 +330,14 @@ pub fn close_request_resolved_by_merge(
     };
     if resolved.state() != RequestState::Asked
         || resolved.change.is_some()
-        || !views.may_read(&resolved.view, &merged.view)
+        || !views.may_read_view(&resolved.view, &merged.view)
         || resolving
             .iter()
             .any(|request| request.repo_id != resolved.repo_id)
         || !RequestResolutionRollup::of(
             resolving
                 .iter()
-                .filter(|request| views.may_read(&resolved.view, &request.view))
+                .filter(|request| views.may_read_view(&resolved.view, &request.view))
                 .map(|request| request.state),
         )
         .is_fulfilled()
