@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -61,7 +62,16 @@ test('runtime roles enforce service boundaries on PostgreSQL', { skip: localClus
     query('GRANT SELECT (id) ON scope_cli_sessions TO scope_media_worker;');
     query(renderPolicy());
     query('SELECT id FROM scope_cli_sessions;', 'scope_media_worker', false);
-    query(renderPolicy({ mode: 'grants' }), 'scope_migrator');
+    const reader = spawn(join(pgBin, 'psql'), ['-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-h', dir, '-U', 'scope_api', '-d', 'postgres'], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const readerClosed = once(reader, 'close');
+    reader.stdin.write(`BEGIN; LOCK TABLE ${tables.join(', ')} IN ACCESS SHARE MODE; SELECT 'reading';\n`);
+    await once(reader.stdout, 'data');
+    try {
+      query(renderPolicy({ mode: 'grants' }), 'scope_migrator');
+    } finally {
+      reader.stdin.end('COMMIT;');
+    }
+    assert.deepEqual(await readerClosed, [0, null]);
     query(renderRuntimeRoleAudit(), 'scope_migrator');
     query('GRANT SELECT (id) ON scope_cli_sessions TO scope_media_worker;');
     query(renderRuntimeRoleAudit(), 'scope_migrator');
