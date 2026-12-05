@@ -482,13 +482,13 @@ test('scheduled and manual releases share one queue that never cancels a running
   assert.equal(release.match(/concurrency:/g).length, 1);
 });
 
-test('CI runs on pull requests and Scope request branches', () => {
+test('CI runs only on pull requests', () => {
   const ci = read('.github/workflows/ci.yml');
   const release = read('.github/workflows/release.yml');
   const ciTriggers = ci.split('\nconcurrency:')[0];
-  assert.match(ciTriggers, /  pull_request:\n  push:\n    branches: \['scope\/\*\*'\]\n/);
-  assert.doesNotMatch(ciTriggers, /schedule:|workflow_dispatch:/);
-  assert.match(ci, /group: scope-ci-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}/);
+  assert.match(ciTriggers, /\non:\n  pull_request:\n$/);
+  assert.doesNotMatch(ciTriggers, /push:|schedule:|workflow_dispatch:/);
+  assert.match(ci, /group: scope-ci-\$\{\{ github\.event\.pull_request\.number \}\}\n/);
   assert.match(ci, /base="\$\(git merge-base origin\/main HEAD\)"/);
   assert.match(ci, /BASE_SHA: \$\{\{ steps\.base\.outputs\.sha \}\}/);
   assert.doesNotMatch(ci, /github\.event\.before/);
@@ -519,7 +519,7 @@ test('required PR check runs after failures and rejects every unsuccessful prere
   const ci = read('.github/workflows/ci.yml');
   const job = ci.slice(ci.indexOf('\n  required-pr-checks:\n'));
   assert.match(job, /name: Required PR checks\n/);
-  assert.match(job, /needs: \[pull-request, plan, policy, ops, validation\]\n/);
+  assert.match(job, /needs: \[plan, policy, ops, validation\]\n/);
   assert.match(job, /if: \$\{\{ always\(\) \}\}\n/);
   assert.match(job, /PLAN_RESULT: \$\{\{ needs.plan.result \}\}/);
   assert.match(job, /VALIDATION_RESULT: \$\{\{ needs.validation.result \}\}/);
@@ -545,53 +545,6 @@ test('required PR gate rejects failed policy and operations even when validation
       assert.notEqual(result.status, 0, `${key}: ${failure}`);
     }
   }
-});
-
-test("a Scope request revision that an open pull request tests reports that pull request's result", () => {
-  const ci = read('.github/workflows/ci.yml');
-  const jobs = ci.slice(ci.indexOf('\njobs:\n'));
-  assert.match(jobs, /  pull-request:\n(?:    .*\n)*?    if: \$\{\{ github\.event_name == 'push' \}\}\n/);
-  for (const name of ['plan', 'policy', 'ops']) {
-    assert.match(jobs, new RegExp(`  ${name}:\\n(?:    .*\\n)*?    needs: pull-request\\n    if: \\$\\{\\{ !cancelled\\(\\) && needs\\.pull-request\\.outputs\\.number == '' \\}\\}\\n`));
-  }
-  assert.match(jobs, /  validation:\n(?:    .*\n)*?    if: \$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' \}\}\n/);
-  const gate = ci.slice(ci.indexOf('\n  required-pr-checks:\n'));
-  assert.match(gate, /- name: Report the pull request's result\n        if: \$\{\{ needs\.pull-request\.outputs\.number != '' \}\}\n/);
-  assert.match(gate, /- name: Require successful planning and validation\n        if: \$\{\{ needs\.pull-request\.outputs\.number == '' \}\}\n/);
-  assert.match(gate, /RUN_ID: \$\{\{ needs\.pull-request\.outputs\.run_id \}\}/);
-  assert.match(gate, /run: node \.github\/scripts\/report-pr-checks\.mjs/);
-  assert.match(gate, /contents: read\n      pull-requests: read/);
-  assert.ok(gate.indexOf('name: Checkout reporter') < gate.indexOf("name: Report the pull request's result"));
-});
-
-test('a Scope request revision reuses an open pull request run, waiting briefly for GitHub to start it', () => {
-  const ci = read('.github/workflows/ci.yml');
-  const script = stepScript(ci.slice(ci.indexOf('\n  pull-request:\n')), 'Find a pull request run that tests this commit');
-  const find = ({ pulls = ['7'], runs = ['123'] }) => {
-    const dir = mkdtempSync(resolve(tmpdir(), 'scope-ci-find-'));
-    try {
-      writeFileSync(resolve(dir, 'pulls'), pulls.join('\n') + '\n');
-      writeFileSync(resolve(dir, 'runs'), runs.join('\n') + '\n');
-      writeFileSync(resolve(dir, 'gh'), `#!/bin/bash\nanswer() { n=$(cat "${dir}/$1.count" 2>/dev/null || echo 0); echo $((n + 1)) > "${dir}/$1.count"; line=$((n + 1)); total=$(wc -l < "${dir}/$1"); reply=$(sed -n "$(( line < total ? line : total ))p" "${dir}/$1"); [[ "$reply" == error ]] && exit 1; echo "$reply"; }\ncase "$2" in\n  */pulls) answer pulls ;;\n  */runs*) answer runs ;;\n  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
-      writeFileSync(resolve(dir, 'sleep'), `#!/bin/sh\necho "$1" >> "${dir}/slept"\n`, { mode: 0o755 });
-      const output = resolve(dir, 'output');
-      const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
-        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, REPOSITORY: 'o/r', SHA: 'a'.repeat(40), GITHUB_OUTPUT: output },
-        encoding: 'utf8',
-      });
-      assert.equal(result.status, 0, result.stderr);
-      const slept = existsSync(resolve(dir, 'slept')) ? readFileSync(resolve(dir, 'slept'), 'utf8').trim().split('\n').length : 0;
-      return { output: readFileSync(output, 'utf8'), slept };
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  };
-  assert.deepEqual(find({}), { output: 'number=7\nrun_id=123\n', slept: 0 });
-  assert.deepEqual(find({ pulls: ['', '7'], runs: ['', '123'] }), { output: 'number=7\nrun_id=123\n', slept: 2 }, 'the pull request and its run can appear after the push');
-  assert.deepEqual(find({ pulls: [''] }), { output: 'number=\nrun_id=\n', slept: 7 });
-  assert.deepEqual(find({ runs: [''] }), { output: 'number=\nrun_id=\n', slept: 7 }, 'a pull request with conflicts never gets a run to wait for');
-  assert.deepEqual(find({ pulls: ['error', '7'] }), { output: 'number=7\nrun_id=123\n', slept: 1 }, 'a failed pull request lookup moves on to the next attempt');
-  assert.deepEqual(find({ runs: ['error', '123'] }), { output: 'number=7\nrun_id=123\n', slept: 1 }, 'a failed run lookup moves on to the next attempt');
 });
 
 test('validation gate allows unselected jobs but fails selected jobs and cancellation', () => {

@@ -2,60 +2,17 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: ['scope/**']
 
 concurrency:
-  group: scope-ci-${{ github.event.pull_request.number || github.ref }}
+  group: scope-ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  pull-request:
-    name: Find pull request at this commit
-    if: ${{ github.event_name == 'push' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-    outputs:
-      number: ${{ steps.find.outputs.number }}
-      run_id: ${{ steps.find.outputs.run_id }}
-    steps:
-      - name: Find a pull request run that tests this commit
-        id: find
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-        run: |
-          number=""
-          run_id=""
-          for attempt in {1..8}; do
-            (( attempt == 1 )) || sleep 30
-            candidate="$(gh api "repos/$REPOSITORY/commits/$SHA/pulls" --jq "[.[] | select(
-              .state == \"open\" and .head.sha == \"$SHA\" and
-              .head.repo.full_name == \"$REPOSITORY\" and .user.login != \"dependabot[bot]\")][0].number // empty")" || continue
-            [[ -n "$candidate" ]] || continue
-            run="$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$SHA" \
-              --jq "[.workflow_runs[] | select(any(.pull_requests[]; .number == $candidate))][0].id // empty")" || continue
-            if [[ -n "$run" ]]; then
-              number="$candidate"
-              run_id="$run"
-              break
-            fi
-          done
-          echo "number=$number" >> "$GITHUB_OUTPUT"
-          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-
   plan:
     name: Plan selected components
-    needs: pull-request
-    if: ${{ !cancelled() && needs.pull-request.outputs.number == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -73,7 +30,7 @@ jobs:
 
       - name: Fetch comparison history
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash .github/scripts/fetch-ci-history.sh
 
       - name: Find comparison base
@@ -88,7 +45,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REQUESTED_SCOPE: changed
         run: >-
           node deploy/scripts/plan-production-deployment.mjs
@@ -99,8 +56,6 @@ jobs:
 
   policy:
     name: Check repository policy
-    needs: pull-request
-    if: ${{ !cancelled() && needs.pull-request.outputs.number == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -116,8 +71,6 @@ jobs:
 
   ops:
     name: Check operations
-    needs: pull-request
-    if: ${{ !cancelled() && needs.pull-request.outputs.number == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -155,33 +108,12 @@ jobs:
 
   required-pr-checks:
     name: Required PR checks
-    needs: [pull-request, plan, policy, ops, validation]
+    needs: [plan, policy, ops, validation]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
+    timeout-minutes: 5
     steps:
-      - name: Checkout reporter
-        if: ${{ needs.pull-request.outputs.number != '' }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Report the pull request's result
-        if: ${{ needs.pull-request.outputs.number != '' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          PULL_REQUEST: ${{ needs.pull-request.outputs.number }}
-          RUN_ID: ${{ needs.pull-request.outputs.run_id }}
-        run: node .github/scripts/report-pr-checks.mjs
-
       - name: Require successful planning and validation
-        if: ${{ needs.pull-request.outputs.number == '' }}
         env:
           POLICY_RESULT: ${{ needs.policy.result }}
           OPS_RESULT: ${{ needs.ops.result }}
