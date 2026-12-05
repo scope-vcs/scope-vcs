@@ -56,7 +56,7 @@ jobs:
         (inputs.cli_distribution == 'true' &&
         github.event_name == 'pull_request' &&
         github.event.pull_request.head.repo.full_name == github.repository &&
-        github.actor != 'dependabot[bot]')) }}
+        github.actor != 'dependabot[bot]') }}
       distribution_mode: ${{ inputs.release && 'release' || 'pull-request' }}
     secrets: inherit
 
