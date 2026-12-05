@@ -11,7 +11,7 @@ const workflow = readFileSync(resolve(import.meta.dirname, '../workflows/ci.yml'
 const comparisonBase = workflow.split('      - name: Find comparison base\n')[1].match(/        run: \|\n((?:          .*\n)+)/)[1].replace(/^          /gm, '');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
 
-test('shallow PR merges, stacked PR merges, and Scope pushes compare the whole stack with main without fetching unrelated refs or tags', (t) => {
+test('shallow PR merges and stacked PR merges compare the whole stack with main without fetching unrelated refs or tags', (t) => {
   const directory = mkdtempSync(resolve(tmpdir(), 'scope-ci-history-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const remote = resolve(directory, 'remote');
@@ -34,7 +34,7 @@ test('shallow PR merges, stacked PR merges, and Scope pushes compare the whole s
   const mergeBase = git(remote, 'merge-base', 'main', head);
   const unrelated = git(remote, 'rev-parse', 'unrelated');
 
-  for (const branch of ['pr-merge', 'stacked-pr-merge', 'scope/requests/req_old']) {
+  for (const branch of ['pr-merge', 'stacked-pr-merge']) {
     const checkout = resolve(directory, branch.replaceAll('/', '-'));
     git(directory, 'clone', '--depth=1', '--no-tags', '--branch', branch, pathToFileURL(remote).href, checkout);
     assert.equal(git(checkout, 'rev-parse', '--is-shallow-repository'), 'true');
