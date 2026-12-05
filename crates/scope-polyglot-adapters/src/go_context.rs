@@ -24,15 +24,6 @@ pub(crate) struct GoRules<'i> {
     pub(crate) declared: GoReplacements<'i>,
 }
 
-impl<'i> GoRules<'i> {
-    fn effective(&self) -> GoEffectiveReplacements<'_, 'i> {
-        GoEffectiveReplacements {
-            overrides: &self.overrides,
-            declared: &self.declared,
-        }
-    }
-}
-
 pub(crate) struct GoBuilds<'i> {
     pub(crate) rules: BTreeMap<GoContext, GoRules<'i>>,
     pub(crate) contexts: Vec<Vec<GoContext>>,
@@ -52,24 +43,21 @@ impl<'i> GoBuilds<'i> {
         let own = (0..modules.len())
             .map(|module| own_contexts(modules, workspaces, module))
             .collect::<Vec<_>>();
+        let mut targets = BTreeMap::new();
         let rules = own
             .iter()
             .flatten()
             .copied()
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(|context| (context, rules(modules, workspaces, &directories, context)))
-            .collect::<BTreeMap<_, _>>();
-        let targets = rules
-            .iter()
-            .map(|(context, rules)| {
-                let targets = rules
-                    .effective()
-                    .local_targets()
-                    .filter_map(|directory| directories.get(directory).copied())
-                    .filter(|module| !own[*module].contains(context))
+            .map(|context| {
+                let (rules, reached) = rules(modules, workspaces, &directories, context);
+                let reached = reached
+                    .into_iter()
+                    .filter(|module| !own[*module].contains(&context))
                     .collect::<BTreeSet<_>>();
-                (*context, targets)
+                targets.insert(context, reached);
+                (context, rules)
             })
             .collect::<BTreeMap<_, _>>();
         let dependencies = targets.values().flatten().copied().collect::<BTreeSet<_>>();
@@ -133,7 +121,7 @@ fn rules<'i>(
     workspaces: &'i [GoWorkspace],
     directories: &HashMap<&str, usize>,
     context: GoContext,
-) -> GoRules<'i> {
+) -> (GoRules<'i>, BTreeSet<usize>) {
     let (members, overrides, declared) = match context {
         GoContext::Module(module) => (
             vec![&modules[module]],
@@ -155,7 +143,7 @@ fn rules<'i>(
             )
         }
     };
-    let required = requirements(
+    let (required, reached) = requirements(
         modules,
         directories,
         members,
@@ -164,11 +152,12 @@ fn rules<'i>(
             declared: &declared,
         },
     );
-    GoRules {
+    let rules = GoRules {
         required,
         overrides,
         declared,
-    }
+    };
+    (rules, reached)
 }
 
 fn requirements<'i>(
@@ -176,7 +165,7 @@ fn requirements<'i>(
     directories: &HashMap<&str, usize>,
     mut reached: Vec<&'i GoModule>,
     replacements: &GoEffectiveReplacements<'_, 'i>,
-) -> GoRequirements<'i> {
+) -> (GoRequirements<'i>, BTreeSet<usize>) {
     let exclusions = reached
         .iter()
         .flat_map(|module| &module.exclusions)
@@ -186,15 +175,17 @@ fn requirements<'i>(
         .iter()
         .map(|module| module.directory.as_str())
         .collect::<HashSet<_>>();
+    let mut targets = BTreeSet::new();
     let mut next = 0;
     while let Some(module) = reached.get(next).copied() {
         next += 1;
         for (path, version) in &module.requirements {
             for directory in replacements.local_targets_of(path, version) {
-                if let Some(target) = directories.get(directory)
-                    && seen.insert(directory)
-                {
-                    reached.push(&modules[*target]);
+                if let Some(&target) = directories.get(directory) {
+                    targets.insert(target);
+                    if seen.insert(directory) {
+                        reached.push(&modules[target]);
+                    }
                 }
             }
         }
@@ -215,5 +206,5 @@ fn requirements<'i>(
                 .next()
                 .is_none();
     }
-    required
+    (required, targets)
 }
