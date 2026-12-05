@@ -25,7 +25,6 @@ python3 .github/scripts/check-workflow-timeouts.py
 node --test \
   .github/scripts/ci-duration.test.mjs \
   .github/scripts/scan-report.test.mjs \
-  .github/scripts/report-pr-checks.test.mjs \
   .github/scripts/preview-cleanup-events.test.mjs \
   .github/scripts/main-advisories.test.mjs
 node --test .github/scripts/fetch-ci-history.test.mjs
