@@ -478,6 +478,7 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
             landing: scope_domain::requests::MergeRequestLanding::NativeMerge,
             merged_head_oid: parent.change().unwrap().head_oid.clone(),
             merged_main_oid: "landed_main".into(),
+            merged_onto_main_oid: None,
             merged_event_id: "merge".into(),
             now_unix: 14,
         },

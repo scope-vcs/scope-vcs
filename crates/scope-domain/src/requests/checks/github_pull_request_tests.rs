@@ -841,6 +841,7 @@ fn a_request_lands_only_when_main_holds_the_merge_commit_of_a_pull_request_merge
             landing: MergeRequestLanding::GitHubMerge(lands),
             merged_head_oid: request.change().unwrap().head_oid.clone(),
             merged_main_oid: "main-with-squash".into(),
+            merged_onto_main_oid: None,
             merged_event_id: "merged".into(),
             now_unix: request.updated_at_unix + 1,
         },

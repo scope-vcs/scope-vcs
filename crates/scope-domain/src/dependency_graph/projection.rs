@@ -348,12 +348,14 @@ struct SourceDivergence<'a> {
 pub fn compare_matching_view_projection(
     full_graph: Option<&DependencyGraph>,
     view_graph: Option<&DependencyGraph>,
+    projection_status: DependencyCheckStatus,
     config: &RepoConfig,
     view_id: &ViewId,
 ) -> Result<Option<Vec<DivergentResolution>>, DependencyAnalysisError> {
     match (full_graph, view_graph) {
         (Some(full), Some(view))
-            if full.commit_oid == view.commit_oid
+            if projection_status == DependencyCheckStatus::Ready
+                && full.commit_oid == view.commit_oid
                 && full.extractor_versions == view.extractor_versions =>
         {
             compare_view_projection(full, view, config, view_id).map(Some)

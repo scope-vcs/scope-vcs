@@ -11,6 +11,7 @@ fn candidate(id: &str) -> LandedRequestCandidate {
         request_id: id.into(),
         head_oid: REQUEST_HEAD.into(),
         main_contains: crate::db::MainContains::RequestHead,
+        onto_main_oid: None,
     }
 }
 
