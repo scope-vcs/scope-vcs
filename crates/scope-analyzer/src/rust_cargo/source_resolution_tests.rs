@@ -64,6 +64,25 @@ fn module_files_that_are_only_expressions_remain_syntax_gaps() {
 }
 
 #[test]
+fn inclusions_inside_unexpanded_macro_definitions_are_heuristic() {
+    let root = fixture(&[
+        ("Cargo.toml", PACKAGE_MANIFEST),
+        (
+            "src/lib.rs",
+            "macro_rules! assets {\n    () => { (include_str!(\"present.txt\"), include_str!(\"absent.txt\")) };\n}\n",
+        ),
+        ("src/present.txt", "hello\n"),
+    ]);
+    let output = analyze_rust(root.path());
+
+    assert_eq!(
+        edge(&output, "src/lib.rs", "src/present.txt", EdgeKind::Include),
+        Some(EdgePrecision::Heuristic)
+    );
+    assert!(output.gaps.is_empty(), "{:?}", output.gaps);
+}
+
+#[test]
 fn rust_inclusions_are_analyzed_regardless_of_file_extension() {
     let root = fixture(&[
         ("Cargo.toml", PACKAGE_MANIFEST),
