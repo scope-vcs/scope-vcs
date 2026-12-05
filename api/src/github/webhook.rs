@@ -4,7 +4,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use scope_domain::{
     github::connection::GitHubInstallationChange,
     github::connection_test::GitHubInstallationState,
-    requests::{CodexReviewState, GitHubBranch},
+    requests::{GitHubBranch, is_codex_review_comment},
 };
 use serde::Deserialize;
 use sha2::Sha256;
@@ -128,10 +128,7 @@ impl GitHubWebhookEvent {
             ) {
                 ("created" | "edited", Some(repository), Some(issue), Some(comment))
                     if issue.pull_request.is_some()
-                        && comment
-                            .body
-                            .as_deref()
-                            .is_some_and(CodexReviewState::appears_in) =>
+                        && comment.body.as_deref().is_some_and(is_codex_review_comment) =>
                 {
                     Self::ReviewStateCommented {
                         github_repository_id: repository.id,

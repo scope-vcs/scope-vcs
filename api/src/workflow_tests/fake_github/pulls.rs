@@ -36,7 +36,7 @@ type LookupHook = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> +
 pub(in crate::workflow_tests) struct FakePulls {
     pub(in crate::workflow_tests) pulls: Mutex<Vec<serde_json::Value>>,
     pub(in crate::workflow_tests) comments: Mutex<Vec<(u64, String)>>,
-    bot_comments: Mutex<HashMap<(u64, String), String>>,
+    bot_comments: Mutex<HashMap<(u64, String), (String, String)>>,
     reactions: Mutex<Vec<(u64, serde_json::Value)>>,
     person_comments: Mutex<Vec<(u64, serde_json::Value)>>,
     comment_reactions: Mutex<Vec<(u64, serde_json::Value)>>,
@@ -113,11 +113,17 @@ impl FakePulls {
             .push((number, body.to_string()));
     }
 
-    pub(in crate::workflow_tests) fn comment_as(&self, number: u64, login: &str, body: &str) {
-        self.bot_comments
-            .lock()
-            .unwrap()
-            .insert((number, login.to_string()), body.to_string());
+    pub(in crate::workflow_tests) fn comment_as(
+        &self,
+        number: u64,
+        login: &str,
+        body: &str,
+        written_at: &str,
+    ) {
+        self.bot_comments.lock().unwrap().insert(
+            (number, login.to_string()),
+            (body.to_string(), written_at.to_string()),
+        );
     }
 
     pub(in crate::workflow_tests) fn react_as(
@@ -133,17 +139,23 @@ impl FakePulls {
             .push((number, reaction(login, content, created_at)));
     }
 
-    pub(in crate::workflow_tests) fn request_review_as(
+    pub(in crate::workflow_tests) fn post_comment_as(
         &self,
         number: u64,
         login: &str,
         body: &str,
+        written_at: &str,
     ) -> u64 {
         let mut comments = self.person_comments.lock().unwrap();
         let id = PERSON_COMMENT_IDS + comments.len() as u64;
         comments.push((
             number,
-            serde_json::json!({ "id": id, "body": body, "user": { "login": login } }),
+            serde_json::json!({
+                "id": id,
+                "body": body,
+                "user": { "login": login },
+                "updated_at": written_at,
+            }),
         ));
         id
     }
@@ -556,11 +568,12 @@ pub(super) fn routes() -> Router<Arc<FakeGitHub>> {
                                     .iter()
                                     .enumerate()
                                     .filter(|(_, ((on, _), _))| *on == number)
-                                    .map(|(index, ((_, login), body))| {
+                                    .map(|(index, ((_, login), (body, written_at)))| {
                                         serde_json::json!({
                                             "id": BOT_COMMENT_IDS + index as u64,
                                             "body": body,
                                             "user": { "login": login },
+                                            "updated_at": written_at,
                                         })
                                     }),
                             )
