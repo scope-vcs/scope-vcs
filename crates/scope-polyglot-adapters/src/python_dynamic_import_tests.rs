@@ -75,6 +75,14 @@ fn python_dynamic_imports_through_bound_loaders_resolve_literal_modules() {
             "import importlib.util as u\nu.import_module('plugin')\n",
             vec![],
         ),
+        (
+            "from importlib import import_module as os\nimport os.path as p\nos('plugin')\n",
+            vec![PLUGIN],
+        ),
+        (
+            "importlib = object()\nimport importlib.util as u\nimportlib.import_module('plugin')\n",
+            vec![],
+        ),
         ("value = f\"{__import__('plugin')}\"\n", vec![PLUGIN]),
         (
             "from importlib import import_module as load\nvalue = f\"{load('plugin')}\"\n",

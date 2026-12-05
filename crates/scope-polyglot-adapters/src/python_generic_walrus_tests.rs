@@ -59,6 +59,13 @@ fn python_assignment_expressions_bind_in_execution_order() {
             "load = __import__\n((load := print), load('plugin'))\n",
             "load",
         ),
+        (
+            "load = __import__\nmodules = [(alias := f) for f in [load]]\nalias('plugin')\n",
+            "alias",
+        ),
     ]);
-    assert_unrelated(&["((load := print), (alias := load), alias('plugin'))\n"]);
+    assert_unrelated(&[
+        "((load := print), (alias := load), alias('plugin'))\n",
+        "f = __import__\nmodules = [(alias := f) for f in [print]]\nalias('plugin')\n",
+    ]);
 }

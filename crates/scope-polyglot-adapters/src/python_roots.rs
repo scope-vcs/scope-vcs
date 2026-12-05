@@ -36,6 +36,7 @@ impl PythonProject {
             || self
                 .pytest_roots
                 .iter()
+                .filter(|root| !self.roots.contains(root))
                 .any(|root| is_within(root, directory))
     }
 }
