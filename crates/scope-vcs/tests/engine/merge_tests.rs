@@ -75,8 +75,33 @@ fn concurrent_edits_to_separate_lines_merge_cleanly() {
     let merged = b"ONE\ntwo\nthree\nfour\nFIVE\n";
     assert_eq!(reads.get(), 3);
     assert_eq!(outcome.ops, [upsert("/doc.txt", merged)]);
-    assert_eq!(outcome.merged_blobs[0].bytes, merged);
-    assert_eq!(outcome.merged_blobs[0].object_id, blob_id(merged));
+    assert_eq!(
+        outcome.merged_blobs.into_iter().collect::<Vec<_>>(),
+        [(blob_id(merged), merged.to_vec())]
+    );
+}
+
+#[test]
+fn identical_three_way_merges_are_computed_once_and_deduplicated() {
+    let fixture = Fixture::new(
+        &[("/a.txt", BASE), ("/b.txt", BASE)],
+        &[("/a.txt", MAIN), ("/b.txt", MAIN)],
+        &["/a.txt", "/b.txt"],
+    );
+    let reads = Cell::new(0);
+    let outcome = fixture
+        .merge(
+            &[upsert("/a.txt", REQUEST), upsert("/b.txt", REQUEST)],
+            &reads,
+        )
+        .unwrap();
+    let merged = b"ONE\ntwo\nthree\nfour\nFIVE\n";
+    assert_eq!(reads.get(), 3);
+    assert_eq!(
+        outcome.ops,
+        [upsert("/a.txt", merged), upsert("/b.txt", merged)]
+    );
+    assert_eq!(outcome.merged_blobs.len(), 1);
 }
 
 #[test]

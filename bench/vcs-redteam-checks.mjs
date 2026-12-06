@@ -112,7 +112,15 @@ export async function wantListIsolation(checks, { owner, publicCaller, anonymous
     checks.record(invariant, `public POST /objects for a private-only ${label} blob id is byte-identical to a nonexistent id`, probe.ok && absent.ok
       && probe.body.equals(absent.body), { private: probe.body.toString('hex').slice(0, 120), absent: absent.body.toString('hex').slice(0, 120) });
   }
-  if (anonymous) checks.status(invariant, 'anonymous callers cannot fetch private blobs', await anonymous.objectsBatch(privateIds), [401, 404]);
+  if (!anonymous) return;
+  const anonymousProbe = await anonymous.objectsBatch(privateIds);
+  checks.record(invariant, 'anonymous callers never receive private blobs', [401, 404].includes(anonymousProbe.status)
+    || (anonymousProbe.ok && anonymousProbe.objects.length === 0), { status: anonymousProbe.status, ids: anonymousProbe.objects.map(({ id }) => id) });
+  const anonymousSync = await anonymous.sync({ includeObjects: true });
+  checks.record(invariant, 'anonymous public sync never returns private deltas, objects, or frontier', [401, 404].includes(anonymousSync.status)
+    || (anonymousSync.ok && !Object.keys(anonymousSync.json?.frontier || {}).includes('private')
+      && !Object.keys(anonymousSync.json?.deltas || {}).includes('private')
+      && (anonymousSync.json?.objects || []).every(({ zone }) => zone !== 'private')), anonymousSync.json?.frontier ?? anonymousSync.error);
 }
 
 export async function ruleRejection(checks, { publicCaller }) {

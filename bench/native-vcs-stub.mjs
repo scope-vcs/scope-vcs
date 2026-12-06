@@ -11,6 +11,8 @@ const USERS = {
   'owner-token': { id: 'owner', main: ['private', 'public'] },
   'member-token': { id: 'member', main: ['public'] },
 };
+const ANONYMOUS = { id: 'anonymous', main: [] };
+const ANONYMOUS_READS = new Set(['open', 'sync', 'objects', 'slabs']);
 
 export function stubZone(path) {
   return path.startsWith('/secret/') ? 'private' : 'public';
@@ -55,6 +57,7 @@ export class NativeVcsStub {
     this.tickets = new Map();
     this.changes = [];
     this.requests = [];
+    this.incarnationId = `inc_${randomBytes(8).toString('hex')}`;
   }
 
   async listen() {
@@ -75,13 +78,14 @@ export class NativeVcsStub {
     let body;
     try {
       if (!match || !VIEWS[match[1]]) throw new HttpError(404, 'not found');
-      const user = USERS[(request.headers.authorization || '').replace(/^Bearer /, '')];
-      if (!user) throw new HttpError(401, 'Scope credentials required');
-      if (user.id === 'member' && match[1] !== 'public') throw new HttpError(404, 'view not found');
-      const view = match[1];
-      const input = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
-      this.requests.push({ action: match[4].split('/')[0], view, user: user.id });
       const [action, zone, slabId] = match[4].split('/');
+      const view = match[1];
+      const user = USERS[(request.headers.authorization || '').replace(/^Bearer /, '')]
+        ?? (view === 'public' && ANONYMOUS_READS.has(action) ? ANONYMOUS : null);
+      if (!user) throw new HttpError(401, 'Scope credentials required');
+      if (user.id !== 'owner' && view !== 'public') throw new HttpError(404, 'view not found');
+      const input = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+      this.requests.push({ action, view, user: user.id });
       if (action === 'open') body = this.open(view, input);
       else if (action === 'sync') body = this.sync(view, input);
       else if (action === 'prepare') body = this.prepare(view, user, input);
@@ -115,7 +119,8 @@ export class NativeVcsStub {
     const zones = VIEWS[view].filter((zone) => this.zones[zone].seq > 0);
     const manifests = Object.fromEntries(zones.map((zone) => [zone, encodeManifest([...this.zones[zone].files.values()])]));
     return {
-      protocol_version: this.options.protocolVersion ?? NATIVE_PROTOCOL_VERSION, repo_id: 'stub', view, change_id: this.latestChange(view),
+      protocol_version: this.options.protocolVersion ?? NATIVE_PROTOCOL_VERSION, repo_id: 'stub', incarnation_id: this.incarnationId,
+      view, change_id: this.latestChange(view),
       zones: zones.map((zone) => ({ zone, head_seq: this.zones[zone].seq, manifest_id: manifestId(manifests[zone]) })),
       inline_manifests: Object.fromEntries(Object.entries(manifests).map(([zone, bytes]) => [zone, bytes.toString('base64')])),
       published_slabs: input.include_history ? this.#slabsIn(view) : [],
@@ -146,7 +151,10 @@ export class NativeVcsStub {
         }
       }
     }
-    return { change_id: this.latestChange(view), frontier: this.frontier(view), deltas, objects, published_slabs: this.#slabsIn(view, slabIds) };
+    return {
+      incarnation_id: this.incarnationId, change_id: this.latestChange(view), frontier: this.frontier(view), deltas, objects,
+      published_slabs: this.#slabsIn(view, slabIds),
+    };
   }
 
   slab(view, zone, slabId) {
@@ -230,6 +238,7 @@ export class NativeVcsStub {
 
   #commit(view, user, grouped, store, message) {
     const id = randomBytes(16).toString('hex');
+    const committedZones = {};
     const total = Object.values(store).flatMap((objects) => [...objects.values()]).reduce((sum, bytes) => sum + bytes.length, 0);
     for (const [zone, ops] of Object.entries(grouped)) {
       const state = this.zones[zone];
@@ -242,10 +251,13 @@ export class NativeVcsStub {
         else state.files.set(op.path, { path: op.path, mode: op.mode, objectId: op.object_id, sizeBytes: op.size_bytes });
       }
       state.deltas.push({ zone_seq: seq, change_id: id, parent_seq: state.seq, author_id: user.id, message, occurred_at_unix: 0, ops: [...ops].sort((left, right) => (left.path < right.path ? -1 : 1)) });
+      committedZones[zone] = { parent_seq: state.seq, zone_seq: seq };
       state.seq = seq;
     }
     this.changes.push({ id, zones: Object.keys(grouped) });
-    return { change_id: id, frontier: this.frontier(view), merged_paths: Object.values(grouped).flat().length };
+    return {
+      change_id: id, frontier: this.frontier(view), committed_zones: committedZones, merged_paths: Object.values(grouped).flat().length,
+    };
   }
 
   apply(view, user, input) {
@@ -263,6 +275,7 @@ export class NativeVcsStub {
     if (!user.main.includes(view)) throw new HttpError(403, 'cannot write through this view');
     const grouped = this.#zoneOps(view, input.request_ops);
     const store = this.#verifiedUploads(view, grouped, input.uploaded_objects);
-    return { ...this.#commit(view, user, grouped, store, input.message), conflicts: [] };
+    const { committed_zones: _committed, ...landed } = this.#commit(view, user, grouped, store, input.message);
+    return { ...landed, conflicts: [] };
   }
 }

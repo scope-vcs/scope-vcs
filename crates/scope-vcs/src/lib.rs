@@ -28,8 +28,7 @@ pub use id::{ChangeId, FileMode, HashDomain, ObjectId, blob_id};
 pub use keys::{MasterKey, ZoneKek, derive_zone_kek, slab_storage_key};
 pub use manifest::{ZoneEntry, ZoneManifest};
 pub use merge::{
-    MainHistory, MergeConflict, MergeConflictKind, MergedBlob, VersionSide, ZoneMergeOutcome,
-    merge_zone_deltas,
+    MainHistory, MergeConflict, MergeConflictKind, VersionSide, ZoneMergeOutcome, merge_zone_deltas,
 };
 pub use policy::policy_digest;
 pub use slab::{SealedSlab, SlabWriter};
@@ -37,8 +36,7 @@ pub use slab_reader::SlabReader;
 pub use union::{UnionEntry, union_view_manifests};
 pub use wire::{
     ApplyRequest, ApplyResponse, CommittedZone, INLINE_UPLOAD_LIMIT_BYTES, MAIN_REF, MergeRequest,
-    MergeResponse,
-    NATIVE_PROTOCOL_VERSION, ObjectsRequest, OpenRequest, OpenResponse, PrepareRequest,
-    PrepareResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, UploadedObject,
-    WireObject, ZoneFrontierSummary,
+    MergeResponse, NATIVE_PROTOCOL_VERSION, ObjectsRequest, OpenRequest, OpenResponse,
+    PrepareRequest, PrepareResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse,
+    UploadedObject, WireObject, ZoneFrontierSummary,
 };

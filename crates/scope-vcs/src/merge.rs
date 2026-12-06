@@ -7,6 +7,7 @@ use crate::{
 };
 use scope_domain::policy::ScopePath;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionSide {
@@ -80,17 +81,60 @@ pub struct MergeConflict {
     pub kind: MergeConflictKind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MergedBlob {
-    pub object_id: ObjectId,
-    pub bytes: Vec<u8>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ZoneMergeOutcome {
     pub ops: Vec<DeltaOp>,
     pub conflicts: Vec<MergeConflict>,
-    pub merged_blobs: Vec<MergedBlob>,
+    pub merged_blobs: BTreeMap<ObjectId, Vec<u8>>,
+}
+
+#[derive(Clone, Copy)]
+enum ContentMerge {
+    Clean {
+        object_id: ObjectId,
+        size_bytes: u64,
+    },
+    Binary,
+    Conflict,
+}
+
+struct ContentMerger<'a, L> {
+    load_blob: L,
+    memo: BTreeMap<[ObjectId; 3], ContentMerge>,
+    merged_blobs: &'a mut BTreeMap<ObjectId, Vec<u8>>,
+}
+
+impl<L: FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>> ContentMerger<'_, L> {
+    fn merge(&mut self, ids: [ObjectId; 3]) -> Result<ContentMerge, VcsError> {
+        if let Some(known) = self.memo.get(&ids) {
+            return Ok(*known);
+        }
+        let [base, ours, theirs] = ids;
+        let base = load_verified(&mut self.load_blob, &base)?;
+        let ours = load_verified(&mut self.load_blob, &ours)?;
+        let theirs = load_verified(&mut self.load_blob, &theirs)?;
+        let merged = if [&base, &ours, &theirs]
+            .iter()
+            .any(|bytes| looks_binary(bytes))
+        {
+            ContentMerge::Binary
+        } else {
+            match merge_lines(&base, &ours, &theirs) {
+                LineMerge::Clean(bytes) => {
+                    let object_id = blob_id(&bytes);
+                    let size_bytes = bytes.len() as u64;
+                    self.merged_blobs.entry(object_id).or_insert(bytes);
+                    ContentMerge::Clean {
+                        object_id,
+                        size_bytes,
+                    }
+                }
+                LineMerge::Conflict => ContentMerge::Conflict,
+            }
+        };
+        self.memo.insert(ids, merged);
+        Ok(merged)
+    }
 }
 
 pub trait MainHistory {
@@ -103,7 +147,7 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
     base_seq: u64,
     history: &H,
     req_ops: &[DeltaOp],
-    mut load_blob: impl FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>,
+    load_blob: impl FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>,
 ) -> Result<ZoneMergeOutcome, VcsError> {
     if req_ops
         .windows(2)
@@ -113,14 +157,21 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
             "request operations must be sorted with unique paths".into(),
         ));
     }
-    let mut outcome = ZoneMergeOutcome::default();
+    let mut ops = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut merged_blobs = BTreeMap::new();
+    let mut merger = ContentMerger {
+        load_blob,
+        memo: BTreeMap::new(),
+        merged_blobs: &mut merged_blobs,
+    };
     for op in req_ops {
         let path = op.path();
         if history
             .last_modified(path)
             .is_none_or(|modified| modified <= base_seq)
         {
-            outcome.ops.push(op.clone());
+            ops.push(op.clone());
             continue;
         }
         let sides = Sides {
@@ -129,23 +180,22 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
             ours: history.head_entry(path),
             theirs: VersionSide::of_op(op),
         };
-        match sides.resolve(&mut load_blob)? {
+        match sides.resolve(&mut merger)? {
             Resolution::Unchanged => {}
-            Resolution::Apply(op) => outcome.ops.push(op),
-            Resolution::Merged(op, blob) => {
-                outcome.ops.push(op);
-                outcome.merged_blobs.push(blob);
-            }
-            Resolution::Conflict(kind) => outcome.conflicts.push(sides.conflict(kind)),
+            Resolution::Apply(op) => ops.push(op),
+            Resolution::Conflict(kind) => conflicts.push(sides.conflict(kind)),
         }
     }
-    Ok(outcome)
+    Ok(ZoneMergeOutcome {
+        ops,
+        conflicts,
+        merged_blobs,
+    })
 }
 
 enum Resolution {
     Unchanged,
     Apply(DeltaOp),
-    Merged(DeltaOp, MergedBlob),
     Conflict(MergeConflictKind),
 }
 
@@ -167,9 +217,9 @@ impl Sides<'_> {
         }
     }
 
-    fn resolve(
+    fn resolve<L: FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>>(
         &self,
-        load_blob: &mut impl FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>,
+        merger: &mut ContentMerger<'_, L>,
     ) -> Result<Resolution, VcsError> {
         if same(self.ours, self.theirs) || same(self.base, self.theirs) {
             return Ok(Resolution::Unchanged);
@@ -204,32 +254,23 @@ impl Sides<'_> {
         if [base.mode, ours.mode, theirs.mode].contains(&FileMode::Symlink) {
             return Ok(Resolution::Conflict(MergeConflictKind::Content));
         }
-        let base_bytes = load_verified(load_blob, &base.object_id)?;
-        let ours_bytes = load_verified(load_blob, &ours.object_id)?;
-        let theirs_bytes = load_verified(load_blob, &theirs.object_id)?;
-        if [&base_bytes, &ours_bytes, &theirs_bytes]
-            .iter()
-            .any(|bytes| looks_binary(bytes))
-        {
-            return Ok(Resolution::Conflict(MergeConflictKind::Binary));
-        }
-        Ok(match merge_lines(&base_bytes, &ours_bytes, &theirs_bytes) {
-            LineMerge::Clean(bytes) => {
-                let merged = VersionSide {
-                    mode,
-                    object_id: blob_id(&bytes),
-                    size_bytes: bytes.len() as u64,
-                };
-                Resolution::Merged(
-                    merged.upsert(self.path),
-                    MergedBlob {
-                        object_id: merged.object_id,
-                        bytes,
-                    },
-                )
-            }
-            LineMerge::Conflict => Resolution::Conflict(MergeConflictKind::Content),
-        })
+        Ok(
+            match merger.merge([base.object_id, ours.object_id, theirs.object_id])? {
+                ContentMerge::Clean {
+                    object_id,
+                    size_bytes,
+                } => Resolution::Apply(
+                    VersionSide {
+                        mode,
+                        object_id,
+                        size_bytes,
+                    }
+                    .upsert(self.path),
+                ),
+                ContentMerge::Binary => Resolution::Conflict(MergeConflictKind::Binary),
+                ContentMerge::Conflict => Resolution::Conflict(MergeConflictKind::Content),
+            },
+        )
     }
 }
 

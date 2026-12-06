@@ -102,10 +102,8 @@ export class NativeVcsClient {
     return this.request('POST', 'sync', { ref_name: MAIN_REF, frontier, include_objects: includeObjects }, started);
   }
 
-  prepare({ ops, baseChangeId = null, expectedZoneSeqs = {} }, started) {
-    return this.request('POST', 'prepare', {
-      base_change_id: baseChangeId, expected_zone_seqs: expectedZoneSeqs, ops,
-    }, started);
+  prepare({ ops, expectedZoneSeqs = {} }, started) {
+    return this.request('POST', 'prepare', { expected_zone_seqs: expectedZoneSeqs, ops }, started);
   }
 
   apply({ ticketId, ops, message, uploads = [] }, started) {
@@ -152,31 +150,38 @@ export class NativeVcsClient {
       if (!fetched.ok) return { ...totals, delivered, error: fetched.error || `slab ${slab.slab_id} fetch failed` };
       for (const { id, bytes } of fetched.objects) delivered.set(id, bytes);
     }
-    const wanted = new Set(Object.values(json?.deltas || {}).flat().flatMap((delta) => delta.ops)
-      .filter((op) => op.op === 'upsert').map((op) => op.object_id));
-    const missing = [...wanted].filter((id) => !delivered.has(id));
+    const wanted = new Map(Object.values(json?.deltas || {}).flat().flatMap((delta) => delta.ops)
+      .filter((op) => op.op === 'upsert').map((op) => [op.object_id, op.size_bytes]));
+    const missing = [...wanted.keys()].filter((id) => !delivered.has(id));
     if (missing.length) {
-      const fetched = await this.getObjects(missing, started);
+      const fetched = await this.getObjects(missing, started, wanted);
       totals.bytes += fetched.bytes + fetched.requestBytes;
+      totals.objectBatches = fetched.batches;
       if (!fetched.ok) return { ...totals, delivered, error: fetched.error };
-      for (const { id, bytes } of fetched.objects) delivered.set(id, bytes);
+      for (const { id, bytes } of fetched.objects) {
+        if (wanted.has(id)) delivered.set(id, bytes);
+      }
       totals.fetchedObjects = fetched.objects.length;
+    }
+    const absent = [...wanted.keys()].filter((id) => !delivered.has(id));
+    if (absent.length) {
+      return { ...totals, delivered, error: `sync did not deliver object ${absent[0]} (${absent.length} missing)` };
     }
     return { ...totals, delivered, error: null };
   }
 
-  merge({ requestOps, message, baseChangeId = null, baseZoneSeqs = {}, uploads = [] }, started) {
+  merge({ requestOps, message, baseZoneSeqs = {}, uploads = [] }, started) {
     return this.request('POST', 'merge', {
-      base_change_id: baseChangeId, base_zone_seqs: baseZoneSeqs, request_ops: requestOps,
+      base_zone_seqs: baseZoneSeqs, request_ops: requestOps,
       uploaded_objects: uploads.map(({ objectId, bytes }) => uploadedObject(bytes, objectId)),
       message,
     }, started);
   }
 
-  async push({ changes, message, baseChangeId = null, expectedZoneSeqs = {} }, started = performance.now()) {
+  async push({ changes, message, expectedZoneSeqs = {} }, started = performance.now()) {
     const staged = stageChanges(changes);
     const ops = staged.map(({ op }) => op);
-    const prepared = await this.prepare({ ops, baseChangeId, expectedZoneSeqs }, started);
+    const prepared = await this.prepare({ ops, expectedZoneSeqs }, started);
     if (!prepared.ok) return { ...prepared, stage: 'prepare' };
     const missing = new Set(prepared.json?.missing_object_ids || []);
     const uploads = uniqueUploads(staged.filter(({ upload }) => upload && missing.has(upload.objectId)));
@@ -188,10 +193,10 @@ export class NativeVcsClient {
     };
   }
 
-  async mergeChanges({ changes, message, baseChangeId = null, baseZoneSeqs = {} }, started) {
+  async mergeChanges({ changes, message, baseZoneSeqs = {} }, started) {
     const staged = stageChanges(changes);
     return this.merge({
-      requestOps: staged.map(({ op }) => op), message, baseChangeId, baseZoneSeqs,
+      requestOps: staged.map(({ op }) => op), message, baseZoneSeqs,
       uploads: uniqueUploads(staged.filter(({ upload }) => upload)),
     }, started);
   }

@@ -13,14 +13,16 @@ use scope_postgres::{
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_vcs::{
-    ChangeId, DeltaOp, FileMode, MainHistory, MergeConflict, MergeRequest, MergeResponse, ObjectId,
-    VcsError, VersionSide, merge_zone_deltas,
+    ChangeId, CommittedZone, DeltaOp, FileMode, MainHistory, MergeConflict, MergeRequest,
+    MergeResponse, ObjectId, VcsError, VersionSide, merge_zone_deltas,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 const MERGE_ATTEMPTS: usize = 3;
 
 const MAX_MERGE_INPUT_BYTES: u64 = 128 * 1024 * 1024;
+
+const MAX_MERGE_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
 
 struct PathHistory {
     current: BTreeMap<ScopePath, NativePathState>,
@@ -73,6 +75,20 @@ fn merge_error(error: VcsError) -> ApiError {
     }
 }
 
+fn too_large(kind: &str, limit: u64) -> ApiError {
+    ApiError::payload_too_large(format!(
+        "a native merge can {kind} at most {limit} bytes of file contents; merge fewer files"
+    ))
+}
+
+struct ZonePlan {
+    zone: ZoneId,
+    head: u64,
+    base_seq: u64,
+    history: PathHistory,
+    ops: Vec<DeltaOp>,
+}
+
 struct ZoneMerge {
     head: u64,
     ops: Vec<DeltaOp>,
@@ -80,15 +96,14 @@ struct ZoneMerge {
     merged_blobs: BTreeMap<ObjectId, Vec<u8>>,
 }
 
-async fn merge_zone(
+async fn plan_zone(
     state: &AppState,
     repo: &NativeRepo,
     zone: &ZoneId,
-    base_seq: u64,
-    head: u64,
+    (base_seq, head): (u64, u64),
     ops: &[DeltaOp],
-    uploads: &Uploads,
-) -> Result<ZoneMerge, ApiError> {
+    wanted: &mut BTreeSet<ObjectId>,
+) -> Result<ZonePlan, ApiError> {
     let store = state.metadata.native_vcs();
     let paths = ops.iter().map(|op| op.path().clone()).collect::<Vec<_>>();
     let current = store
@@ -110,7 +125,6 @@ async fn merge_zone(
             .await?
     };
     let history = PathHistory { current, base };
-    let mut wanted = BTreeSet::new();
     for op in ops {
         let path = op.path();
         if history
@@ -128,42 +142,81 @@ async fn merge_zone(
             wanted.extend(ids);
         }
     }
+    Ok(ZonePlan {
+        zone: zone.clone(),
+        head,
+        base_seq,
+        history,
+        ops: ops.to_vec(),
+    })
+}
+
+async fn merge_inputs(
+    state: &AppState,
+    repo: &NativeRepo,
+    wanted: BTreeSet<ObjectId>,
+    uploads: &Uploads,
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let mut blobs = BTreeMap::new();
     let mut stored_ids = Vec::new();
+    let mut uploaded_bytes = 0_u64;
     for id in wanted {
         match uploads.get(&id) {
             Some(bytes) => {
+                uploaded_bytes = uploaded_bytes.saturating_add(bytes.len() as u64);
                 blobs.insert(id, bytes.clone());
             }
             None => stored_ids.push(id),
         }
     }
+    let Some(budget) = MAX_MERGE_INPUT_BYTES.checked_sub(uploaded_bytes) else {
+        return Err(too_large("read", MAX_MERGE_INPUT_BYTES));
+    };
     if !stored_ids.is_empty() {
-        blobs.extend(
-            storage::load_objects(
-                state,
-                &repo.repo_id,
-                std::slice::from_ref(zone),
-                &stored_ids,
-                MAX_MERGE_INPUT_BYTES,
-            )
-            .await?,
+        blobs.extend(storage::load_objects(state, repo, &stored_ids, budget).await?);
+    }
+    Ok(blobs)
+}
+
+fn merge_plans(
+    plans: Vec<ZonePlan>,
+    blobs: &BTreeMap<ObjectId, Vec<u8>>,
+) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
+    let mut merged_bytes = 0_u64;
+    let mut merges = BTreeMap::new();
+    for plan in plans {
+        let outcome = merge_zone_deltas(plan.base_seq, &plan.history, &plan.ops, |id| {
+            blobs.get(id).cloned().ok_or(VcsError::MissingObject(*id))
+        })
+        .map_err(merge_error)?;
+        merged_bytes = outcome
+            .merged_blobs
+            .values()
+            .map(|bytes| bytes.len() as u64)
+            .fold(merged_bytes, u64::saturating_add);
+        if merged_bytes > MAX_MERGE_OUTPUT_BYTES {
+            return Err(too_large("produce", MAX_MERGE_OUTPUT_BYTES));
+        }
+        merges.insert(
+            plan.zone,
+            ZoneMerge {
+                head: plan.head,
+                ops: outcome.ops,
+                conflicts: outcome.conflicts,
+                merged_blobs: outcome.merged_blobs,
+            },
         );
     }
-    let outcome = merge_zone_deltas(base_seq, &history, ops, |id| {
-        blobs.get(id).cloned().ok_or(VcsError::MissingObject(*id))
-    })
-    .map_err(merge_error)?;
-    Ok(ZoneMerge {
-        head,
-        ops: outcome.ops,
-        conflicts: outcome.conflicts,
-        merged_blobs: outcome
-            .merged_blobs
-            .into_iter()
-            .map(|blob| (blob.object_id, blob.bytes))
-            .collect(),
-    })
+    Ok(merges)
+}
+
+async fn run_merges(
+    plans: Vec<ZonePlan>,
+    blobs: BTreeMap<ObjectId, Vec<u8>>,
+) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
+    tokio::task::spawn_blocking(move || merge_plans(plans, &blobs))
+        .await
+        .map_err(|error| ApiError::internal_message(format!("merge task failed: {error}")))?
 }
 
 async fn merged_objects(
@@ -181,6 +234,8 @@ async fn merged_objects(
     let ids = merges
         .values()
         .flat_map(|merge| merge.merged_blobs.keys().copied())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect::<Vec<_>>();
     let published = state
         .metadata
@@ -190,13 +245,15 @@ async fn merged_objects(
     let mut needed = ZoneObjects::new();
     for (zone, merge) in merges {
         for (id, bytes) in &merge.merged_blobs {
-            let key = (zone.clone(), *id);
-            if !staged_ids.contains(&key) && !published.contains(&key) {
-                needed
-                    .entry(zone.clone())
-                    .or_default()
-                    .insert(*id, bytes.clone());
+            if staged_ids.contains(&(zone.clone(), *id))
+                || objects::is_stored(&published, zone, id, bytes.len() as u64)?
+            {
+                continue;
             }
+            needed
+                .entry(zone.clone())
+                .or_default()
+                .insert(*id, bytes.clone());
         }
     }
     Ok(needed)
@@ -205,6 +262,11 @@ async fn merged_objects(
 pub(super) enum MergeOutcome {
     Landed(MergeResponse),
     Conflicted(MergeResponse),
+}
+
+enum Landing {
+    Committed(MergeResponse),
+    NotCommitted(MergeOutcome),
 }
 
 enum Abort {
@@ -224,12 +286,43 @@ impl From<PostgresError> for Abort {
     }
 }
 
+#[derive(Debug)]
+enum SlabCleanup<'a> {
+    Keep,
+    Discard,
+    DiscardUnlessAmbiguous(&'a PostgresError),
+}
+
+fn slab_cleanup(result: &Result<Landing, Abort>) -> SlabCleanup<'_> {
+    match result {
+        Ok(Landing::Committed(_)) => SlabCleanup::Keep,
+        Ok(Landing::NotCommitted(_)) | Err(Abort::Api(_)) => SlabCleanup::Discard,
+        Err(Abort::Commit(error)) => SlabCleanup::DiscardUnlessAmbiguous(error),
+    }
+}
+
+fn committed_response(
+    mut frontier: BTreeMap<ZoneId, u64>,
+    committed_zones: &BTreeMap<ZoneId, CommittedZone>,
+    change_id: ChangeId,
+    merged_paths: usize,
+) -> MergeResponse {
+    for (zone, committed) in committed_zones {
+        frontier.insert(zone.clone(), committed.zone_seq);
+    }
+    MergeResponse {
+        change_id: Some(change_id),
+        frontier,
+        merged_paths,
+        conflicts: Vec::new(),
+    }
+}
+
 struct MergeInput<'a> {
     writer: &'a NativeWriter,
     zone_ops: &'a ZoneOps,
     uploads: &'a Uploads,
     staged: &'a StagedObjects,
-    base_change_id: Option<ChangeId>,
     base_zone_seqs: &'a BTreeMap<ZoneId, u64>,
     message: &'a str,
 }
@@ -244,57 +337,62 @@ pub(super) async fn merge(
     let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.request_ops)?;
     let uploads = Uploads::verify(request.uploaded_objects)?;
     let uploaded = objects::verify_possession(state, &repo.repo_id, &zone_ops, &uploads).await?;
-    let staged = storage::stage(state, &repo.repo_id, uploaded).await?;
+    let staged = storage::stage(state, repo.incarnation(), uploaded).await?;
     let input = MergeInput {
         writer: &writer,
         zone_ops: &zone_ops,
         uploads: &uploads,
         staged: &staged,
-        base_change_id: request.base_change_id,
         base_zone_seqs: &request.base_zone_seqs,
         message: &request.message,
     };
-    match land(state, &input).await {
-        Ok(MergeOutcome::Landed(response)) if response.change_id.is_some() => {
-            Ok(MergeOutcome::Landed(response))
+    let result = land(state, &input).await;
+    match slab_cleanup(&result) {
+        SlabCleanup::Keep => {}
+        SlabCleanup::Discard => storage::discard(state, &staged.slabs).await,
+        SlabCleanup::DiscardUnlessAmbiguous(error) => {
+            storage::discard_unless_ambiguous(state, &staged.slabs, error).await;
         }
-        Ok(outcome) => {
-            storage::discard(state, &staged.slabs).await;
-            Ok(outcome)
-        }
-        Err(Abort::Api(error)) => {
-            storage::discard(state, &staged.slabs).await;
-            Err(error)
-        }
-        Err(Abort::Commit(error)) => {
-            storage::discard_unless_ambiguous(state, &staged.slabs, &error).await;
-            Err(error.into())
-        }
+    }
+    match result {
+        Ok(Landing::Committed(response)) => Ok(MergeOutcome::Landed(response)),
+        Ok(Landing::NotCommitted(outcome)) => Ok(outcome),
+        Err(Abort::Api(error)) => Err(error),
+        Err(Abort::Commit(error)) => Err(error.into()),
     }
 }
 
-async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<MergeOutcome, Abort> {
+async fn merge_zones(
+    state: &AppState,
+    input: &MergeInput<'_>,
+) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
     let repo = &input.writer.repo;
     let touched = input.zone_ops.keys().cloned().collect::<Vec<_>>();
-    for attempt in 1..=MERGE_ATTEMPTS {
-        let heads = state
-            .metadata
-            .native_vcs()
-            .zone_heads(&repo.repo_id, &touched)
-            .await?;
-        let mut merges = BTreeMap::new();
-        for (zone, ops) in input.zone_ops {
-            let head = heads.get(zone).map_or(0, |head| head.head_seq);
-            let base_seq = input.base_zone_seqs.get(zone).copied().unwrap_or(0);
-            if base_seq > head {
-                return Err(ApiError::bad_request(format!(
-                    "base sequence {base_seq} for zone {zone} is ahead of main"
-                ))
-                .into());
-            }
-            let merged = merge_zone(state, repo, zone, base_seq, head, ops, input.uploads).await?;
-            merges.insert(zone.clone(), merged);
+    let heads = state
+        .metadata
+        .native_vcs()
+        .zone_heads(&repo.repo_id, &touched)
+        .await?;
+    let mut plans = Vec::with_capacity(input.zone_ops.len());
+    let mut wanted = BTreeSet::new();
+    for (zone, ops) in input.zone_ops {
+        let head = heads.get(zone).map_or(0, |head| head.head_seq);
+        let base_seq = input.base_zone_seqs.get(zone).copied().unwrap_or(0);
+        if base_seq > head {
+            return Err(ApiError::bad_request(format!(
+                "base sequence {base_seq} for zone {zone} is ahead of main"
+            )));
         }
+        plans.push(plan_zone(state, repo, zone, (base_seq, head), ops, &mut wanted).await?);
+    }
+    let blobs = merge_inputs(state, repo, wanted, input.uploads).await?;
+    run_merges(plans, blobs).await
+}
+
+async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<Landing, Abort> {
+    let repo = &input.writer.repo;
+    for attempt in 1..=MERGE_ATTEMPTS {
+        let merges = merge_zones(state, input).await?;
         let conflicts = merges
             .values()
             .flat_map(|merge| merge.conflicts.iter().cloned())
@@ -307,15 +405,17 @@ async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<MergeOutcome, 
                 merged_paths: 0,
                 conflicts,
             };
-            return Ok(if response.conflicts.is_empty() {
+            return Ok(Landing::NotCommitted(if response.conflicts.is_empty() {
                 MergeOutcome::Landed(response)
             } else {
                 MergeOutcome::Conflicted(response)
-            });
+            }));
         }
         let needed = merged_objects(state, &repo.repo_id, &merges, input.staged).await?;
-        let merged = storage::stage(state, &repo.repo_id, needed).await?;
         let change_id = random_change_id()?;
+        let occurred_at_unix = unix_now()?;
+        let frontier = current_frontier(state, repo).await?;
+        let merged = storage::stage(state, repo.incarnation(), needed).await?;
         let zones = merges
             .into_iter()
             .filter(|(_, merge)| !merge.ops.is_empty())
@@ -330,11 +430,12 @@ async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<MergeOutcome, 
             .native_vcs()
             .commit(NativeCommit {
                 repo_id: repo.repo_id.clone(),
+                incarnation_id: repo.incarnation_id.clone(),
+                repo_config: repo.repo_config.clone(),
                 change_id,
-                parent_change_id: input.base_change_id,
                 author_id: input.writer.author_id.clone(),
                 message: input.message.to_string(),
-                occurred_at_unix: unix_now()?,
+                occurred_at_unix,
                 policy_digest: repo.policy_digest.clone(),
                 zones,
                 slabs: [&input.staged.slabs[..], &merged.slabs[..]].concat(),
@@ -343,14 +444,14 @@ async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<MergeOutcome, 
             })
             .await;
         match committed {
-            Ok(heads) => {
-                compaction::schedule(state, &repo.repo_id, &heads);
-                return Ok(MergeOutcome::Landed(MergeResponse {
-                    change_id: Some(change_id),
-                    frontier: current_frontier(state, repo).await?,
+            Ok(committed_zones) => {
+                compaction::schedule(state, repo, &committed_zones);
+                return Ok(Landing::Committed(committed_response(
+                    frontier,
+                    &committed_zones,
+                    change_id,
                     merged_paths,
-                    conflicts: Vec::new(),
-                }));
+                )));
             }
             Err(error) => {
                 storage::discard_unless_ambiguous(state, &merged.slabs, &error).await;
@@ -362,4 +463,60 @@ async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<MergeOutcome, 
         }
     }
     Err(ApiError::conflict("main kept moving during the merge; retry").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zone(name: &str) -> ZoneId {
+        ZoneId::parse(name).unwrap()
+    }
+
+    fn postgres(kind: PostgresErrorKind) -> PostgresError {
+        PostgresError {
+            kind,
+            message: "commit failed".into(),
+        }
+    }
+
+    #[test]
+    fn committed_merges_keep_their_slabs() {
+        let change_id = ChangeId::random().unwrap();
+        let committed = BTreeMap::from([(
+            zone("public"),
+            CommittedZone {
+                parent_seq: 3,
+                zone_seq: 4,
+            },
+        )]);
+        let frontier = BTreeMap::from([(zone("public"), 3), (zone("private"), 9)]);
+        let response = committed_response(frontier, &committed, change_id, 2);
+        assert_eq!(
+            response.frontier,
+            BTreeMap::from([(zone("public"), 4), (zone("private"), 9)])
+        );
+        let landed = Ok(Landing::Committed(response));
+        assert!(matches!(slab_cleanup(&landed), SlabCleanup::Keep));
+    }
+
+    #[test]
+    fn uncommitted_merges_discard_slabs_unless_the_commit_is_ambiguous() {
+        let unchanged = Ok(Landing::NotCommitted(MergeOutcome::Landed(MergeResponse {
+            change_id: None,
+            frontier: BTreeMap::new(),
+            merged_paths: 0,
+            conflicts: Vec::new(),
+        })));
+        assert!(matches!(slab_cleanup(&unchanged), SlabCleanup::Discard));
+        let refused = Err(Abort::Api(ApiError::bad_request("bad merge")));
+        assert!(matches!(slab_cleanup(&refused), SlabCleanup::Discard));
+        for kind in [PostgresErrorKind::Internal, PostgresErrorKind::Conflict] {
+            let failed = Err(Abort::Commit(postgres(kind)));
+            assert!(matches!(
+                slab_cleanup(&failed),
+                SlabCleanup::DiscardUnlessAmbiguous(error) if error.kind == kind
+            ));
+        }
+    }
 }

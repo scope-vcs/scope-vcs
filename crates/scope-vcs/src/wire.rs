@@ -132,7 +132,6 @@ pub struct ApplyResponse {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeRequest {
-    pub base_change_id: Option<ChangeId>,
     #[serde(default)]
     pub base_zone_seqs: BTreeMap<ZoneId, u64>,
     pub request_ops: Vec<DeltaOp>,

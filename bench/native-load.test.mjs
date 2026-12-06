@@ -11,11 +11,11 @@ import {
 } from './agent-native.mjs';
 import { apiPermitLimits, DEFAULT_API_PERMIT_LIMITS } from './load-config.mjs';
 import {
-  createNativeFetchClients, fixtureFiles, nativeOperationFor, nativeProtocol, nativeUpdateChanges, seedBatches,
+  createNativeFetchClients, fixtureFiles, nativeOperationFor, nativeProtocol, nativeSync, nativeUpdateChanges, seedBatches,
   seedNativeFixture,
 } from './native-load.mjs';
 import { NativeVcsClient, objectBatches } from './native-vcs-client.mjs';
-import { blobId, encodeObjectFrames } from './native-vcs-objects.mjs';
+import { blobId, decodeObjectFrames, encodeObjectFrames } from './native-vcs-objects.mjs';
 import { NativeVcsStub } from './native-vcs-stub.mjs';
 import { apiReadPath } from './railway-load.mjs';
 
@@ -276,4 +276,34 @@ test('native open rejects an unexpected protocol version', async (context) => {
   assert.equal(cloned.ok, false);
   assert.equal(cloned.stage, 'open');
   assert.match(cloned.error, /unsupported native protocol version 2/);
+});
+
+test('native sync fails without advancing the frontier when the /objects fallback is incomplete', async (context) => {
+  const stub = new NativeVcsStub();
+  const apiUrl = await stub.listen();
+  context.after(() => stub.close());
+  const config = { token: 'owner-token', timeoutMs: 10_000 };
+  const fixture = { owner: 'acme', repo: 'demo', historyDepth: 1 };
+  const writer = new NativeVcsClient({ apiUrl, token: 'owner-token', owner: 'acme', repo: 'demo', view: 'public' });
+  const files = [{ path: '/a.txt', bytes: Buffer.from('alpha\n') }, { path: '/b.txt', bytes: Buffer.from('beta\n') }];
+  const pushed = await writer.push({ changes: files, message: 'Seed' });
+  assert.equal(pushed.ok, true, pushed.error);
+  const sync = stub.sync.bind(stub);
+  stub.sync = (view, input) => ({ ...sync(view, input), objects: [], published_slabs: [] });
+  const objects = stub.objects.bind(stub);
+  const requested = [];
+  stub.objects = (view, input) => {
+    requested.push(...input.object_ids);
+    return encodeObjectFrames(decodeObjectFrames(objects(view, input)).filter(({ id }) => id === blobId(files[0].bytes)));
+  };
+  const pair = { fixture, frontier: { public: 0 } };
+  const partial = await nativeSync(config, apiUrl, pair, performance.now(), true);
+  assert.equal(partial.ok, false);
+  assert.match(partial.error, new RegExp(`did not deliver object ${blobId(files[1].bytes)} \\(1 missing\\)`));
+  assert.deepEqual(pair.frontier, { public: 0 });
+  assert.deepEqual(new Set(requested), new Set(files.map(({ bytes }) => blobId(bytes))));
+  stub.objects = objects;
+  const complete = await nativeSync(config, apiUrl, pair, performance.now(), true);
+  assert.equal(complete.ok, true, complete.error);
+  assert.deepEqual(pair.frontier, { public: 1 });
 });

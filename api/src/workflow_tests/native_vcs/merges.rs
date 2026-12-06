@@ -21,7 +21,6 @@ impl Native {
 
 fn merge_request(base: u64, ops: Vec<DeltaOp>, uploads: Vec<UploadedObject>) -> MergeRequest {
     MergeRequest {
-        base_change_id: None,
         base_zone_seqs: BTreeMap::from([(zone("public"), base)]),
         request_ops: ops,
         uploaded_objects: uploads,
@@ -235,4 +234,61 @@ async fn native_vcs_concurrent_disjoint_merges_into_one_zone_all_land() {
             .object_id,
         blob_id(merged)
     );
+}
+
+fn numbered_lines(count: usize, first: &str, last: &str) -> Vec<u8> {
+    let mut lines = vec![first.to_string()];
+    lines.extend((1..count - 1).map(|index| format!("shared line {index}")));
+    lines.push(last.to_string());
+    lines
+        .iter()
+        .flat_map(|line| format!("{line}\n").into_bytes())
+        .collect()
+}
+
+#[tokio::test]
+async fn native_vcs_committed_merges_keep_their_merged_slabs() {
+    let native = native().await;
+    let base = numbered_lines(20_000, "first", "last");
+    let main = numbered_lines(20_000, "FIRST", "last");
+    let request = numbered_lines(20_000, "first", "LAST");
+    let merged = numbered_lines(20_000, "FIRST", "LAST");
+    assert!(merged.len() as u64 > scope_vcs::INLINE_UPLOAD_LIMIT_BYTES);
+    for contents in [&base, &main] {
+        native
+            .push(
+                "public",
+                &member(),
+                &[upsert("/docs/big.txt", contents)],
+                vec![upload(contents)],
+            )
+            .await;
+    }
+    let before = native.state.test_object_backend.object_count();
+
+    let (status, landed) = native
+        .merge(
+            "public",
+            &member(),
+            &merge_request(
+                1,
+                vec![upsert("/docs/big.txt", &request)],
+                vec![upload(&request)],
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(landed.change_id.is_some());
+    assert_eq!(landed.frontier, BTreeMap::from([(zone("public"), 3)]));
+    assert_eq!(native.state.test_object_backend.object_count(), before + 2);
+    let fetched = native
+        .objects(
+            "public",
+            &member(),
+            vec![blob_id(&merged), blob_id(&request)],
+        )
+        .await;
+    assert_eq!(fetched.len(), 2);
+    assert!(fetched.contains(&(blob_id(&merged), merged)));
+    assert!(fetched.contains(&(blob_id(&request), request)));
 }
