@@ -130,12 +130,24 @@ pub(super) async fn discard(state: &AppState, slabs: &[NativeSlabWrite]) {
     }
 }
 
+fn is_definitively_rolled_back(kind: PostgresErrorKind) -> bool {
+    matches!(
+        kind,
+        PostgresErrorKind::Conflict
+            | PostgresErrorKind::InvalidInput
+            | PostgresErrorKind::NotFound
+            | PostgresErrorKind::PermissionDenied
+            | PostgresErrorKind::Deadlock
+            | PostgresErrorKind::SerializationFailure
+    )
+}
+
 pub(super) async fn discard_unless_ambiguous(
     state: &AppState,
     slabs: &[NativeSlabWrite],
     error: &PostgresError,
 ) {
-    if error.kind == PostgresErrorKind::Unavailable {
+    if !is_definitively_rolled_back(error.kind) {
         tracing::warn!(
             %error,
             slabs = slabs.len(),
@@ -251,4 +263,17 @@ pub(super) async fn load_published(
         loaded.extend(open_slab(state, repo_id, zone, &object_key, Some(wanted)).await?);
     }
     Ok(loaded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambiguous_commit_errors_preserve_staged_slabs() {
+        assert!(!is_definitively_rolled_back(PostgresErrorKind::Internal));
+        assert!(!is_definitively_rolled_back(PostgresErrorKind::Unavailable));
+        assert!(is_definitively_rolled_back(PostgresErrorKind::Conflict));
+        assert!(is_definitively_rolled_back(PostgresErrorKind::InvalidInput));
+    }
 }

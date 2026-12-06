@@ -205,3 +205,33 @@ async fn native_vcs_restricted_upserts_over_hidden_descendants_fail_by_policy_al
         String::from_utf8_lossy(&absent.1)
     );
 }
+
+#[tokio::test]
+async fn native_vcs_reserves_workspace_marker_paths() {
+    let native = native().await;
+    for path in ["/.scope-workspace.json", "/.scope-workspace.json/file.txt"] {
+        let (status, body) = native
+            .post(
+                "prepare",
+                "private",
+                Some(&owner()),
+                &PrepareRequest {
+                    base_change_id: None,
+                    expected_zone_seqs: BTreeMap::new(),
+                    ops: vec![upsert(path, b"marker\n")],
+                    candidate_objects: Vec::new(),
+                },
+            )
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{path}: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+    assert_eq!(
+        native.frontier().await.get(&zone("public")).copied(),
+        Some(0)
+    );
+}

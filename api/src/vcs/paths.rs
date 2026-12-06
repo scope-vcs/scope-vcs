@@ -14,6 +14,13 @@ pub(super) const MAX_OPS: usize = 100_000;
 
 pub(super) type ZoneOps = BTreeMap<ZoneId, Vec<DeltaOp>>;
 
+const WORKSPACE_MARKER_PATH: &str = "/.scope-workspace.json";
+
+fn is_reserved_workspace_path(path: &ScopePath) -> bool {
+    let lower = path.as_str().to_ascii_lowercase();
+    lower == WORKSPACE_MARKER_PATH || lower.starts_with("/.scope-workspace.json/")
+}
+
 fn rejection(path: &ScopePath, reason: RequestRejectionReason) -> ApiError {
     ApiError::bad_request(RequestPathRejection {
         path: path.clone(),
@@ -43,7 +50,7 @@ fn authorized_zone(
             "{path} is not a canonical repository file path"
         )));
     }
-    if is_request_protected_path(path) {
+    if is_request_protected_path(path) || is_reserved_workspace_path(path) {
         return Err(rejection(path, RequestRejectionReason::ProtectedPath));
     }
     let zone = repo_config.label_for_path(path);

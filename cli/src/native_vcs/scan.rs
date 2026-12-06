@@ -39,7 +39,14 @@ pub(super) fn freshness(root: &Path, cached: &CachedFile) -> anyhow::Result<Fres
     let metadata = match fs::symlink_metadata(&file) {
         Ok(metadata) if metadata.is_dir() => return Ok(Freshness::Missing),
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Freshness::Missing),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(Freshness::Missing);
+        }
         Err(error) => return Err(error).with_context(|| format!("inspect {}", file.display())),
     };
     let mode = detect_mode(&metadata, Some(cached.mode));

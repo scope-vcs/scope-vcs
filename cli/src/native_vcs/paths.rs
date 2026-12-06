@@ -91,7 +91,10 @@ pub fn store_root(base: &Path, api_url: &str, repo_id: &str) -> anyhow::Result<P
 }
 
 pub(crate) fn workspace_file(root: &Path, path: &ScopePath) -> anyhow::Result<PathBuf> {
-    if !is_canonical_file_path(path) || path.as_str() == format!("/{MARKER_FILE}") {
+    let lower = path.as_str().to_ascii_lowercase();
+    let reserved_marker =
+        lower == format!("/{MARKER_FILE}") || lower.starts_with(&format!("/{MARKER_FILE}/"));
+    if !is_canonical_file_path(path) || reserved_marker {
         anyhow::bail!("{path} cannot be materialized in a native workspace");
     }
     let mut resolved = root.to_path_buf();

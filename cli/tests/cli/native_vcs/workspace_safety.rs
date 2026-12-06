@@ -351,3 +351,36 @@ fn servers_sharing_a_repository_name_keep_separate_native_stores() {
     assert!(paths(&synced["written"]).is_empty(), "{synced}");
     assert_eq!(read(private.join("README.md")), "hello\n");
 }
+
+#[test]
+fn local_directory_replaced_by_file_scans_and_pushes_cleanly() {
+    let harness = Harness::new();
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/docs/old.md", Some("old\n"))], false);
+    let private = harness.clone_private();
+    fs::remove_dir_all(private.join("docs")).unwrap();
+    fs::write(private.join("docs"), "now a file\n").unwrap();
+
+    let status = harness.run(&private, &["workspace", "status"]);
+    let changes = status["changes"].as_array().unwrap();
+    assert!(
+        changes
+            .iter()
+            .any(|change| change["path"] == "/docs/old.md" && change["status"] == "deleted"),
+        "{status}"
+    );
+    assert!(
+        changes
+            .iter()
+            .any(|change| change["path"] == "/docs" && change["status"] == "added"),
+        "{status}"
+    );
+
+    let pushed = harness.run(&private, &["workspace", "push", "-m", "replace dir"]);
+    assert_eq!(pushed["operations"], 2, "{pushed}");
+    let after = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(after["clean"], true, "{after}");
+}

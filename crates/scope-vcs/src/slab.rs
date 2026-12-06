@@ -31,6 +31,7 @@ pub struct SlabWriter {
     key: SlabKey,
     out: Vec<u8>,
     frame: Vec<u8>,
+    frame_objects: usize,
     frames: Vec<FrameEntry>,
     objects: BTreeMap<ObjectId, SlabObjectLocation>,
 }
@@ -52,6 +53,7 @@ impl SlabWriter {
             key,
             out: header.encode(),
             frame: Vec::with_capacity(TARGET_FRAME_BYTES),
+            frame_objects: 0,
             frames: Vec::new(),
             objects: BTreeMap::new(),
         })
@@ -93,6 +95,7 @@ impl SlabWriter {
         let frame_index = u32::try_from(self.frames.len())
             .map_err(|_| VcsError::Malformed("slab frame count"))?;
         self.frame.extend_from_slice(payload);
+        self.frame_objects += 1;
         self.objects.insert(
             id,
             SlabObjectLocation {
@@ -109,7 +112,7 @@ impl SlabWriter {
     }
 
     fn flush_frame(&mut self) -> Result<(), VcsError> {
-        if self.frame.is_empty() {
+        if self.frame.is_empty() && self.frame_objects == 0 {
             return Ok(());
         }
         let frame_index = u32::try_from(self.frames.len())
@@ -132,6 +135,7 @@ impl SlabWriter {
         });
         self.out.extend_from_slice(&ciphertext);
         self.frame.clear();
+        self.frame_objects = 0;
         Ok(())
     }
 

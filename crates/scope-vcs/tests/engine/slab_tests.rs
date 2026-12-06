@@ -228,3 +228,33 @@ fn slab_writer_reports_when_it_reaches_the_target_size() {
     assert!(writer.should_seal());
     assert_eq!(writer.object_count(), 17);
 }
+
+#[test]
+fn zero_length_objects_after_a_flushed_frame_or_alone_round_trip() {
+    let kek = derive_zone_kek(&master(), "repo-1", &zone("public"));
+    let empty_id = whole_blob_id(b"");
+
+    let mut only_empty = SlabWriter::new(&kek).unwrap();
+    only_empty
+        .append(SlabObjectKind::Blob, empty_id, b"")
+        .unwrap();
+    let sealed_empty = only_empty.seal().unwrap();
+    let reader = SlabReader::open(sealed_empty.bytes.as_slice(), &kek).unwrap();
+    assert_eq!(reader.frame_count(), 1);
+    assert_eq!(
+        reader.read_object(&empty_id).unwrap(),
+        Some((SlabObjectKind::Blob, Vec::new()))
+    );
+
+    let big = vec![0_u8; 270 * 1024];
+    let big_id = whole_blob_id(&big);
+    let mut mixed = SlabWriter::new(&kek).unwrap();
+    mixed.append(SlabObjectKind::Blob, big_id, &big).unwrap();
+    mixed.append(SlabObjectKind::Blob, empty_id, b"").unwrap();
+    let sealed_mixed = mixed.seal().unwrap();
+    let reader = SlabReader::open(sealed_mixed.bytes.as_slice(), &kek).unwrap();
+    assert_eq!(reader.frame_count(), 2);
+    let read = reader.read_objects(&[big_id, empty_id]).unwrap();
+    assert_eq!(read[&big_id], (SlabObjectKind::Blob, big));
+    assert_eq!(read[&empty_id], (SlabObjectKind::Blob, Vec::new()));
+}
