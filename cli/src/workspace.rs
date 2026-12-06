@@ -5,9 +5,9 @@ use crate::{
     execution::emit,
     local_dependency_analysis::analyze_snapshot_with,
     native_vcs::{
-        CheckoutReport, NativeRemote, ViewDefinitionsChanged, Workspace, add_workspace,
-        list_workspaces, native_http_client, push_workspace, status_lines, store_base,
-        sync_workspace, workspace_status,
+        CheckoutReport, NativeRemote, ViewDefinitionsChanged, Workspace, add_is_cached,
+        add_workspace, list_workspaces, native_http_client, push_workspace, status_lines,
+        store_base, sync_workspace, workspace_status,
     },
     progress::CancellationToken,
     repository_views::{reader_repo_config, reads_full_view},
@@ -98,9 +98,13 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
             emit("workspace.list", &listed, lines)
         }
         WorkspaceCommand::Add { directory, view } => {
-            let connected = Connected::sign_in(&workspace.marker.api_url)?;
-            let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
-            let report = add_workspace(&remote, &workspace, &directory, &view)?;
+            let report = if add_is_cached(&workspace, &view)? {
+                add_workspace(None, &workspace, &directory, &view)?
+            } else {
+                let connected = Connected::sign_in(&workspace.marker.api_url)?;
+                let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
+                add_workspace(Some(&remote), &workspace, &directory, &view)?
+            };
             emit("workspace.add", &report, checkout_lines("Added", &report))
         }
         WorkspaceCommand::Status => {

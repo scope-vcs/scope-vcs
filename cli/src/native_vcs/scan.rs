@@ -4,6 +4,7 @@ use super::{
     paths::{scope_path, workspace_file},
 };
 use anyhow::Context;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use scope_domain::{policy::ScopePath, repo_control::is_request_protected_path, views::ZoneId};
 use scope_vcs::{FileMode, MARKER_FILE, ObjectId, blob_id};
 use serde::Serialize;
@@ -119,7 +120,9 @@ pub(super) fn scan(
 ) -> anyhow::Result<ScanResult> {
     let mut result = ScanResult::default();
     let mut on_disk = BTreeSet::new();
-    walk(root, root, &mut on_disk)?;
+    let mut rules = Vec::new();
+    rules.extend(ignore_rules(root, &root.join(".git/info/exclude"))?);
+    walk(root, root, &mut rules, &mut on_disk)?;
     let index = cached
         .iter()
         .map(|file| (&file.path, file))
@@ -184,23 +187,71 @@ fn change(
     }
 }
 
-fn walk(root: &Path, dir: &Path, found: &mut BTreeSet<ScopePath>) -> anyhow::Result<()> {
+fn ignore_rules(dir: &Path, file: &Path) -> anyhow::Result<Option<Gitignore>> {
+    match fs::symlink_metadata(file) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error).with_context(|| format!("inspect {}", file.display())),
+    }
+    let bytes = fs::read(file).with_context(|| format!("read {}", file.display()))?;
+    let mut builder = GitignoreBuilder::new(dir);
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        builder.add_line(Some(file.to_path_buf()), line).ok();
+    }
+    let rules = builder
+        .build()
+        .with_context(|| format!("parse {}", file.display()))?;
+    Ok((!rules.is_empty()).then_some(rules))
+}
+
+fn ignored(rules: &[Gitignore], path: &Path, is_dir: bool) -> bool {
+    rules
+        .iter()
+        .rev()
+        .map(|rules| rules.matched(path, is_dir))
+        .find(|matched| !matched.is_none())
+        .is_some_and(|matched| matched.is_ignore())
+}
+
+fn walk(
+    root: &Path,
+    dir: &Path,
+    rules: &mut Vec<Gitignore>,
+    found: &mut BTreeSet<ScopePath>,
+) -> anyhow::Result<()> {
+    let local = ignore_rules(dir, &dir.join(".gitignore"))?;
+    let pushed = local.is_some();
+    rules.extend(local);
     let entries = fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))?;
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
         let file_type = entry.file_type()?;
         let name = entry.file_name();
-        if (dir == root && name == MARKER_FILE) || name == ".git" {
+        if (dir == root && name == MARKER_FILE)
+            || name == ".git"
+            || ignored(rules, &path, file_type.is_dir())
+        {
             continue;
         }
         if file_type.is_dir() {
-            walk(root, &path, found)?;
+            walk(root, &path, rules, found)?;
         } else if let Some(scope) = scope_path(root, &path) {
             found.insert(scope);
         } else {
             anyhow::bail!("{} is not a valid Scope path", path.display());
         }
+    }
+    if pushed {
+        rules.pop();
     }
     Ok(())
 }

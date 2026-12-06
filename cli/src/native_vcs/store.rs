@@ -1,19 +1,36 @@
 use super::{
-    fsio::{read_json, seal_read_only, temp_sibling, write_json},
+    fsio::{read_json, seal_read_only, set_mode, temp_sibling, write_json},
     paths::store_root,
 };
+use crate::error::CliError;
 use anyhow::Context;
 use scope_domain::{
     repo_config::RepoConfig,
     views::{ViewId, Views, ZoneId},
 };
-use scope_vcs::{ObjectId, ZoneDelta, ZoneEntry, ZoneManifest, blob_id};
+use scope_vcs::{FileMode, ObjectId, ZoneDelta, ZoneEntry, ZoneManifest, blob_id};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    set_mode(path, FileMode::Regular).ok();
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        Ok(()) | Err(_) => Ok(()),
+    }
+}
+
+fn verified_object(id: &ObjectId, path: &Path) -> anyhow::Result<bool> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(blob_id(&bytes) == *id),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("read object {id} from the native store")),
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneState {
@@ -67,6 +84,7 @@ struct RepoConfigLabels {
 
 pub struct NativeStore {
     root: PathBuf,
+    incarnation_id: Option<String>,
 }
 
 impl NativeStore {
@@ -80,14 +98,27 @@ impl NativeStore {
         fs::create_dir_all(root.join("objects"))
             .with_context(|| format!("create native store {}", root.display()))?;
         fs::create_dir_all(root.join("zones"))?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            incarnation_id: incarnation_id.map(str::to_string),
+        })
+    }
+
+    pub fn check_incarnation(&self, served: Option<&str>) -> anyhow::Result<()> {
+        match (self.incarnation_id.as_deref(), served) {
+            (Some(local), Some(served)) if local != served => Err(CliError::conflict(format!(
+                "repository was deleted and recreated on the server (incarnation {served}, this checkout has {local}); clone it again with scope clone --native"
+            ))
+            .into()),
+            _ => Ok(()),
+        }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    pub fn object_path(&self, id: &ObjectId) -> PathBuf {
+    fn object_path(&self, id: &ObjectId) -> PathBuf {
         let hex = id.to_hex();
         self.root.join("objects").join(&hex[..2]).join(hex)
     }
@@ -101,7 +132,7 @@ impl NativeStore {
             anyhow::bail!("object {id} does not match its BLAKE3 content hash");
         }
         let path = self.object_path(id);
-        if path.is_file() {
+        if verified_object(id, &path)? {
             return Ok(false);
         }
         let parent = path
@@ -111,6 +142,7 @@ impl NativeStore {
         let temp = temp_sibling(&path)?;
         let written = fs::write(&temp, bytes)
             .and_then(|()| seal_read_only(&temp))
+            .and_then(|()| remove_if_present(&path))
             .and_then(|()| fs::rename(&temp, &path));
         if written.is_err() {
             fs::remove_file(&temp).ok();
@@ -120,10 +152,23 @@ impl NativeStore {
     }
 
     pub fn read_object(&self, id: &ObjectId) -> anyhow::Result<Vec<u8>> {
-        let bytes = fs::read(self.object_path(id))
-            .with_context(|| format!("read object {id} from the native store"))?;
+        let path = self.object_path(id);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                anyhow::bail!("object {id} is missing from the native store")
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("read object {id} from the native store"));
+            }
+        };
         if blob_id(&bytes) != *id {
-            anyhow::bail!("stored object {id} is corrupt; delete it and run scope workspace sync");
+            remove_if_present(&path)
+                .with_context(|| format!("remove corrupt object {}", path.display()))?;
+            anyhow::bail!(
+                "stored object {id} was corrupt and has been removed from the native store; run the command again to fetch it from Scope"
+            );
         }
         Ok(bytes)
     }

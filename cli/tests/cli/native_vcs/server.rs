@@ -12,10 +12,10 @@ use scope_domain::{
     views::{ViewId, ZoneId},
 };
 use scope_vcs::{
-    ApplyRequest, ApplyResponse, ChangeId, DeltaOp, FileMode, HashDomain, NATIVE_PROTOCOL_VERSION,
-    ObjectId, ObjectsRequest, OpenRequest, OpenResponse, PrepareRequest, PrepareResponse,
-    PublishedSlabDescriptor, SyncRequest, SyncResponse, WireObject, ZoneDelta, ZoneFrontierSummary,
-    ZoneManifest, blob_id, encode_object_frames,
+    ApplyRequest, ApplyResponse, ChangeId, CommittedZone, DeltaOp, FileMode, HashDomain,
+    NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest, OpenResponse, PrepareRequest,
+    PrepareResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, WireObject, ZoneDelta,
+    ZoneFrontierSummary, ZoneManifest, blob_id, encode_object_frames,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -66,6 +66,7 @@ pub(crate) struct FakeRepo {
     pub(crate) withheld: BTreeSet<ObjectId>,
     pub(crate) protocol_version: Option<u16>,
     pub(crate) always_send_slabs: bool,
+    pub(crate) session_calls: usize,
 }
 
 pub(crate) type Shared = Arc<Mutex<FakeRepo>>;
@@ -124,10 +125,19 @@ impl FakeRepo {
     }
 
     fn commit_ops(&mut self, ops: Vec<DeltaOp>, message: &str) -> ChangeId {
+        self.commit_zones(ops, message).0
+    }
+
+    fn commit_zones(
+        &mut self,
+        ops: Vec<DeltaOp>,
+        message: &str,
+    ) -> (ChangeId, BTreeMap<ZoneId, CommittedZone>) {
         self.changes += 1;
         let change_id = ChangeId::from_bytes([self.changes; 16]);
         let config = self.config();
         let mut grouped = BTreeMap::<ZoneId, Vec<DeltaOp>>::new();
+        let mut committed = BTreeMap::new();
         for op in ops {
             grouped
                 .entry(config.label_for_path(op.path()))
@@ -143,8 +153,15 @@ impl FakeRepo {
                         .insert(zone.clone());
                 }
             }
-            let log = self.zones.entry(zone).or_default();
+            let log = self.zones.entry(zone.clone()).or_default();
             let parent_seq = log.deltas.len() as u64;
+            committed.insert(
+                zone,
+                CommittedZone {
+                    parent_seq,
+                    zone_seq: parent_seq + 1,
+                },
+            );
             let delta = ZoneDelta {
                 zone_seq: parent_seq + 1,
                 change_id,
@@ -158,7 +175,25 @@ impl FakeRepo {
             log.deltas.push(delta);
         }
         self.latest = Some(change_id);
-        change_id
+        (change_id, committed)
+    }
+
+    fn moved_since(&self, zone: &ZoneId, expected: u64, ops: &[DeltaOp]) -> bool {
+        let Some(log) = self.zones.get(zone) else {
+            return false;
+        };
+        let touched = |path: &ScopePath| {
+            ops.iter().any(|op| {
+                let (left, right) = (path.as_str(), op.path().as_str());
+                left == right
+                    || left.starts_with(&format!("{right}/"))
+                    || right.starts_with(&format!("{left}/"))
+            })
+        };
+        log.deltas[expected as usize..]
+            .iter()
+            .flat_map(|delta| &delta.ops)
+            .any(|op| touched(op.path()))
     }
 
     fn head(&self, zone: &ZoneId) -> u64 {
@@ -309,6 +344,11 @@ async fn sync(
     repo.sync_objects
         .extend(objects.iter().map(|object: &WireObject| object.id));
     Ok(Json(SyncResponse {
+        incarnation_id: Some(
+            repo.incarnation_id
+                .clone()
+                .unwrap_or_else(|| DEFAULT_INCARNATION.to_string()),
+        ),
         change_id: repo.latest,
         frontier,
         deltas,
@@ -398,14 +438,11 @@ async fn prepare(
         }
         let zone = config.label_for_path(op.path());
         let head = repo.head(&zone);
-        if request
-            .expected_zone_seqs
-            .get(&zone)
-            .is_some_and(|claimed| *claimed != head)
-        {
+        let claimed = request.expected_zone_seqs.get(&zone).copied();
+        if claimed.is_some_and(|claimed| claimed > head) {
             return Err((StatusCode::CONFLICT, format!("zone {zone} moved")));
         }
-        expected.insert(zone, head);
+        expected.insert(zone, claimed.unwrap_or(head));
         if let DeltaOp::Upsert { object_id, .. } = op
             && !repo.objects.contains_key(object_id)
         {
@@ -435,7 +472,7 @@ async fn apply(
         .remove(&request.ticket_id)
         .ok_or((StatusCode::NOT_FOUND, "ticket".to_string()))?;
     for (zone, head) in &expected {
-        if repo.head(zone) != *head {
+        if repo.head(zone) != *head && repo.moved_since(zone, *head, &request.ops) {
             return Err((StatusCode::CONFLICT, format!("zone {zone} moved")));
         }
     }
@@ -453,7 +490,7 @@ async fn apply(
             return Err((StatusCode::BAD_REQUEST, format!("missing {object_id}")));
         }
     }
-    let change_id = repo.commit_ops(request.ops, &request.message);
+    let (change_id, committed_zones) = repo.commit_zones(request.ops, &request.message);
     let frontier = zones
         .iter()
         .map(|zone| (zone.clone(), repo.head(zone)))
@@ -461,6 +498,7 @@ async fn apply(
     Ok(Json(ApplyResponse {
         change_id,
         frontier,
+        committed_zones,
         merged_paths: 0,
     }))
 }

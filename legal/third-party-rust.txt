@@ -754,6 +754,18 @@ LICENSE-APACHE: text 628e23a221a679e097ccc9d929bb6b658b69be1f3adfddde4befaa09805
 LICENSE-MIT: text 30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652
 
 ==============================================================================
+bstr 1.14.0
+Declared license: MIT OR Apache-2.0
+Selected license: MIT
+Source: https://static.crates.io/crates/bstr/bstr-1.14.0.crate
+
+Published author metadata: ["Andrew Gallant <jamslam@gmail.com>"]
+Repository: "https://github.com/BurntSushi/bstr"
+COPYING: text 8649bf6c5eca0205e3a95d64eba9ead0be2804c25c3fa335e04ce5e76c04b714
+LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
+LICENSE-MIT: text ffea24dba8d2d373dc52b6ba052eef30497720317d788da1f390c75aac96d9a4
+
+==============================================================================
 bumpalo 3.20.3
 Declared license: MIT OR Apache-2.0
 Selected license: MIT
@@ -1809,6 +1821,18 @@ LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be0057
 LICENSE-MIT: text 14435fbcd271e2783f721b57b7bf4f6502c1379249a4300e0e5bb774686c2d90
 
 ==============================================================================
+globset 0.4.22
+Declared license: Unlicense OR MIT
+Selected license: MIT
+Source: https://static.crates.io/crates/globset/globset-0.4.22.crate
+
+Published author metadata: ["Andrew Gallant <jamslam@gmail.com>"]
+Repository: "https://github.com/BurntSushi/ripgrep/tree/master/crates/globset"
+COPYING: text 65314a6c96683f76f7495709bb0ddecb4eaa6fa244b28f23c4812ef8e5524066
+LICENSE-MIT: text 154c1af2b38e25e5c18613dfe352eed29b0863cb39e494007822cdeb39150ac5
+UNLICENSE: text ca2abdf695884c77ea4b4a5b64ca7b732d9d9dbade4eebc1c2e76c53e9e3bc83
+
+==============================================================================
 h2 0.4.20
 Declared license: MIT
 Selected license: MIT
@@ -2204,6 +2228,18 @@ Published author metadata: ["The rust-url developers"]
 Repository: "https://github.com/hsivonen/idna_adapter"
 LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
 LICENSE-MIT: text 0d8a0aecbcbaf0573dea8de966d252874fa4b99f3e1650976dc8a0a2fc062c71
+
+==============================================================================
+ignore 0.4.35
+Declared license: Unlicense OR MIT
+Selected license: MIT
+Source: https://static.crates.io/crates/ignore/ignore-0.4.35.crate
+
+Published author metadata: ["Andrew Gallant <jamslam@gmail.com>"]
+Repository: "https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore"
+COPYING: text 65314a6c96683f76f7495709bb0ddecb4eaa6fa244b28f23c4812ef8e5524066
+LICENSE-MIT: text 154c1af2b38e25e5c18613dfe352eed29b0863cb39e494007822cdeb39150ac5
+UNLICENSE: text ca2abdf695884c77ea4b4a5b64ca7b732d9d9dbade4eebc1c2e76c53e9e3bc83
 
 ==============================================================================
 indexmap 2.14.2
@@ -3926,6 +3962,17 @@ LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be0057
 LICENSE-MIT: text 14435fbcd271e2783f721b57b7bf4f6502c1379249a4300e0e5bb774686c2d90
 
 ==============================================================================
+regex-automata 0.4.19
+Declared license: MIT OR Apache-2.0
+Selected license: MIT
+Source: https://static.crates.io/crates/regex-automata/regex-automata-0.4.19.crate
+
+Published author metadata: ["The Rust Project Developers", "Andrew Gallant <jamslam@gmail.com>"]
+Repository: "https://github.com/rust-lang/regex"
+LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
+LICENSE-MIT: text 14435fbcd271e2783f721b57b7bf4f6502c1379249a4300e0e5bb774686c2d90
+
+==============================================================================
 regex-lite 0.1.9
 Declared license: MIT OR Apache-2.0
 Selected license: MIT
@@ -3941,6 +3988,18 @@ regex-syntax 0.8.11
 Declared license: MIT OR Apache-2.0
 Selected license: MIT
 Source: https://static.crates.io/crates/regex-syntax/regex-syntax-0.8.11.crate
+
+Published author metadata: ["The Rust Project Developers", "Andrew Gallant <jamslam@gmail.com>"]
+Repository: "https://github.com/rust-lang/regex"
+LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
+LICENSE-MIT: text 14435fbcd271e2783f721b57b7bf4f6502c1379249a4300e0e5bb774686c2d90
+src/unicode_tables/LICENSE-UNICODE: text ea8df489e83b7674d5c9d50c320bec3b15d2e2eeb7a3a8879a666d91e5640c16
+
+==============================================================================
+regex-syntax 0.8.12
+Declared license: MIT OR Apache-2.0
+Selected license: MIT
+Source: https://static.crates.io/crates/regex-syntax/regex-syntax-0.8.12.crate
 
 Published author metadata: ["The Rust Project Developers", "Andrew Gallant <jamslam@gmail.com>"]
 Repository: "https://github.com/rust-lang/regex"
@@ -9218,6 +9277,16 @@ Copyright (c) 2015-2025 Sean McArthur
 --- text 85ad950cce8752f716dbf49be95b2639172cb49f291336d57f1fdc9989e38179 ---
 [Shared terms 59d8f0ba87ad9a2f1a431123c8d16646e5b89ba53653e818f16d136d77263c99]
 
+--- text 8649bf6c5eca0205e3a95d64eba9ead0be2804c25c3fa335e04ce5e76c04b714 ---
+This project is licensed under either of
+
+ * Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or
+   https://www.apache.org/licenses/LICENSE-2.0)
+ * MIT license ([LICENSE-MIT](LICENSE-MIT) or
+   https://opensource.org/licenses/MIT)
+
+at your option.
+
 --- text 8793aa4141de4b16b6fdd5f7eb3d30e78ccd6fcb13292202f11a9050c0da7f5d ---
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
@@ -12284,6 +12353,13 @@ MIT License
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
+
+--- text ffea24dba8d2d373dc52b6ba052eef30497720317d788da1f390c75aac96d9a4 ---
+The MIT License (MIT)
+
+Copyright (c) 2018-2019 Andrew Gallant
+
+[Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
 ==============================================================================
 Shared license terms

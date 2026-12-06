@@ -607,3 +607,189 @@ fn sync_refreshes_cached_view_definitions_when_server_adds_a_zone() {
     let status = harness.run(&partner, &["workspace", "status"]);
     assert_eq!(status["clean"], true, "{status}");
 }
+
+fn change_list(status: &Value) -> Vec<String> {
+    status["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| format!("{} {}", change["status"].as_str().unwrap(), change["path"]))
+        .collect()
+}
+
+#[test]
+fn auto_rebased_push_fetches_the_concurrent_commit_instead_of_faking_a_delta() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.run(
+        &private,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/docs/theirs.md", Some("theirs\n"))], false);
+    fs::write(private.join("README.md"), "ours\n").unwrap();
+    harness.take_log();
+
+    let pushed = harness.run(&private, &["workspace", "push", "-m", "ours"]);
+    assert_eq!(
+        harness.take_log(),
+        ["prepare private", "apply private", "sync private"]
+    );
+    assert_eq!(pushed["frontier"], json!({"private": 1, "public": 3}));
+    assert_eq!(read(private.join("README.md")), "ours\n");
+    assert_eq!(read(private.join("docs/theirs.md")), "theirs\n");
+    let zone: Value =
+        serde_json::from_str(&read(harness.store().join("zones/public.json"))).unwrap();
+    assert_eq!(zone["head_seq"], 3, "{zone}");
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert!(paths(&synced["written"]).is_empty(), "{synced}");
+    assert_eq!(read(private.join("docs/theirs.md")), "theirs\n");
+
+    let public = harness.dir("public");
+    let synced = harness.run(&public, &["workspace", "sync"]);
+    assert_eq!(paths(&synced["written"]), ["/README.md", "/docs/theirs.md"]);
+    assert_eq!(read(public.join("README.md")), "ours\n");
+    assert_eq!(read(public.join("docs/theirs.md")), "theirs\n");
+}
+
+#[test]
+fn gitignore_hides_untracked_files_but_keeps_tracked_files_tracked() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    fs::write(
+        private.join(".gitignore"),
+        ".env\ntarget/\n*.log\nREADME.md\n",
+    )
+    .unwrap();
+    fs::write(private.join(".env"), "SECRET=1\n").unwrap();
+    fs::create_dir_all(private.join("target/debug")).unwrap();
+    fs::write(private.join("target/debug/out.bin"), "bin\n").unwrap();
+    fs::write(private.join("src/trace.log"), "log\n").unwrap();
+    fs::write(private.join("docs/.gitignore"), "!keep.log\n").unwrap();
+    fs::write(private.join("docs/keep.log"), "kept\n").unwrap();
+    fs::write(private.join("README.md"), "tracked edit\n").unwrap();
+
+    let status = harness.run(&private, &["workspace", "status"]);
+    let expected = [
+        r#"added "/.gitignore""#,
+        r#"modified "/README.md""#,
+        r#"added "/docs/.gitignore""#,
+        r#"added "/docs/keep.log""#,
+    ];
+    assert_eq!(change_list(&status), expected, "{status}");
+
+    let pushed = harness.run(&private, &["workspace", "push", "-m", "ignore"]);
+    assert_eq!(pushed["operations"], 4, "{pushed}");
+    {
+        let repo = harness.repo.lock().unwrap();
+        assert_eq!(repo.content("/README.md").unwrap(), "tracked edit\n");
+        assert_eq!(repo.content("/docs/keep.log").unwrap(), "kept\n");
+        for ignored in ["/.env", "/target/debug/out.bin", "/src/trace.log"] {
+            assert!(repo.content(ignored).is_none(), "{ignored} was pushed");
+        }
+    }
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+
+    fs::remove_file(private.join("README.md")).unwrap();
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(change_list(&status), [r#"deleted "/README.md""#]);
+}
+
+#[test]
+fn sync_refuses_a_recreated_repository_without_touching_the_checkout() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let store = harness.store();
+    let marker = read(private.join(".scope-workspace.json"));
+    let zone = read(store.join("zones/public.json"));
+    {
+        let mut recreated = super::server::FakeRepo::default();
+        recreated.incarnation_id = Some("inc-2".into());
+        for round in 0..3 {
+            let content = format!("recreated {round}\n");
+            recreated.commit(&[("/README.md", Some(content.as_str()))], false);
+        }
+        recreated.commit(&[("/internal/secret.ts", Some("new secret\n"))], false);
+        *harness.repo.lock().unwrap() = recreated;
+    }
+
+    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(stderr.contains("recreated"), "{stderr}");
+    assert!(stderr.contains("scope clone --native"), "{stderr}");
+    assert_eq!(read(private.join("README.md")), "hello\n");
+    assert_eq!(read(private.join(".scope-workspace.json")), marker);
+    assert_eq!(read(store.join("zones/public.json")), zone);
+}
+
+#[test]
+fn cached_workspace_add_needs_no_session_or_network() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    fs::remove_dir_all(harness.server.config.path().join("scope/sessions")).unwrap();
+    harness.take_log();
+    harness.repo.lock().unwrap().session_calls = 0;
+
+    let added = harness.run(
+        &private,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+    assert_eq!(added["files"], 4, "{added}");
+    assert_eq!(added["round_trips"], 0, "{added}");
+    assert!(harness.take_log().is_empty());
+    assert_eq!(harness.repo.lock().unwrap().session_calls, 0);
+    assert_eq!(read(harness.dir("public").join("README.md")), "hello\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn corrupt_cached_objects_are_caught_and_refetched() {
+    use std::os::unix::fs::PermissionsExt;
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let hex = scope_vcs::blob_id(b"hello\n").to_hex();
+    let object = harness.store().join("objects").join(&hex[..2]).join(&hex);
+    let tamper = || {
+        fs::set_permissions(&object, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&object, "tampered\n").unwrap();
+    };
+    tamper();
+
+    let stderr = failure(
+        &harness,
+        &private,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+    assert!(stderr.contains("corrupt"), "{stderr}");
+    assert!(!harness.dir("public").join("README.md").exists());
+    assert!(!object.exists());
+    harness.take_log();
+
+    harness.run(
+        &private,
+        &["workspace", "add", "../public-again", "--view", "public"],
+    );
+    assert_eq!(harness.take_log(), ["objects public 1"]);
+    assert_eq!(
+        read(harness.dir("public-again").join("README.md")),
+        "hello\n"
+    );
+    assert_eq!(read(object.clone()), "hello\n");
+
+    tamper();
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/docs/copy.md", Some("hello\n"))], false);
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(paths(&synced["written"]), ["/docs/copy.md"], "{synced}");
+    assert_eq!(read(private.join("docs/copy.md")), "hello\n");
+    assert_eq!(read(object), "hello\n");
+}

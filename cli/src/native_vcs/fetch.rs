@@ -50,6 +50,8 @@ impl ViewContext<'_> {
 
     pub(super) fn open(&self, stats: &mut FetchStats) -> anyhow::Result<OpenResponse> {
         let response = self.remote.open(self.view, &head_open_request())?;
+        self.store
+            .check_incarnation(response.incarnation_id.as_deref())?;
         self.check_view_zones(response.zones.iter().map(|summary| &summary.zone))?;
         self.install_open(&response)?;
         self.fetch_slabs(&response.published_slabs, stats)?;
@@ -145,12 +147,7 @@ impl ViewContext<'_> {
     }
 
     pub(super) fn needs_open(&self) -> anyhow::Result<bool> {
-        let states = self.store.view_zone_states(self.views, self.view)?;
-        Ok(states.values().any(|state| {
-            state
-                .as_ref()
-                .is_none_or(|state| self.complete() && !state.complete)
-        }))
+        needs_open(self.store, self.views, self.view)
     }
 
     pub(super) fn sync(&self, stats: &mut FetchStats) -> anyhow::Result<Synced> {
@@ -163,6 +160,8 @@ impl ViewContext<'_> {
                 include_objects: true,
             },
         )?;
+        self.store
+            .check_incarnation(response.incarnation_id.as_deref())?;
         self.check_view_zones(response.frontier.keys())?;
         self.install_wire_objects(&response.objects, stats)?;
         self.fetch_slabs(&response.published_slabs, stats)?;
@@ -193,19 +192,8 @@ impl ViewContext<'_> {
         })
     }
 
-    pub(super) fn snapshot(&self) -> anyhow::Result<(BTreeMap<ZoneId, u64>, Vec<UnionEntry>)> {
-        let mut frontier = BTreeMap::new();
-        let mut manifests = BTreeMap::new();
-        for (zone, state) in self.store.view_zone_states(self.views, self.view)? {
-            let Some(state) = state else {
-                continue;
-            };
-            frontier.insert(zone.clone(), state.head_seq);
-            manifests.insert(zone, state.manifest()?);
-        }
-        let entries = union_view_manifests(self.views, self.view, &manifests)
-            .context("compute the view union")?;
-        Ok((frontier, entries))
+    pub(super) fn snapshot(&self) -> anyhow::Result<Snapshot> {
+        snapshot(self.store, self.views, self.view)
     }
 
     pub(super) fn ensure_objects(
@@ -242,6 +230,41 @@ impl ViewContext<'_> {
         }
         Ok(())
     }
+}
+
+pub(super) type Snapshot = (BTreeMap<ZoneId, u64>, Vec<UnionEntry>);
+
+pub(super) fn needs_open(
+    store: &NativeStore,
+    views: &Views,
+    view: &ViewId,
+) -> anyhow::Result<bool> {
+    let complete = views.is_full(view);
+    let states = store.view_zone_states(views, view)?;
+    Ok(states.values().any(|state| {
+        state
+            .as_ref()
+            .is_none_or(|state| complete && !state.complete)
+    }))
+}
+
+pub(super) fn snapshot(
+    store: &NativeStore,
+    views: &Views,
+    view: &ViewId,
+) -> anyhow::Result<Snapshot> {
+    let mut frontier = BTreeMap::new();
+    let mut manifests = BTreeMap::new();
+    for (zone, state) in store.view_zone_states(views, view)? {
+        let Some(state) = state else {
+            continue;
+        };
+        frontier.insert(zone.clone(), state.head_seq);
+        manifests.insert(zone, state.manifest()?);
+    }
+    let entries =
+        union_view_manifests(views, view, &manifests).context("compute the view union")?;
+    Ok((frontier, entries))
 }
 
 pub(super) fn head_open_request() -> OpenRequest {

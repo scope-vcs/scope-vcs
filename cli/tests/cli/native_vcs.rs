@@ -48,10 +48,14 @@ impl Harness {
         let summary_view = view_name.clone();
         let config_repo = repo.clone();
         let config_view = view_name;
+        let session_repo = repo.clone();
         let app = Router::new()
             .route(
                 "/v1/cli/session",
-                get(|| async { Json(session_response("usr_test", "owner", "o@example.test")) }),
+                get(move || {
+                    session_repo.lock().unwrap().session_calls += 1;
+                    async { Json(session_response("usr_test", "owner", "o@example.test")) }
+                }),
             )
             .route(
                 "/v1/repos/owner/repo",

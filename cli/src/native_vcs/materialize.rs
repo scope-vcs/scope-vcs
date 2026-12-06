@@ -241,16 +241,10 @@ fn write_entry(root: &Path, store: &NativeStore, entry: &UnionEntry) -> anyhow::
         }
         linked.with_context(|| format!("create symlink {}", destination.display()))?;
     } else {
-        let source = store.object_path(&entry.entry.object_id);
-        if !source.is_file() {
-            anyhow::bail!(
-                "object {} is missing from the native store",
-                entry.entry.object_id
-            );
-        }
+        let bytes = store.read_object(&entry.entry.object_id)?;
         let temp = temp_sibling(&destination)?;
-        let copied = fs::copy(&source, &temp)
-            .and_then(|_| set_mode(&temp, entry.entry.mode))
+        let copied = fs::write(&temp, &bytes)
+            .and_then(|()| set_mode(&temp, entry.entry.mode))
             .and_then(|()| fs::rename(&temp, &destination));
         if copied.is_err() {
             fs::remove_file(&temp).ok();

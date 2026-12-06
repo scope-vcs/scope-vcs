@@ -12,8 +12,8 @@ use super::{
 use crate::error::CliError;
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::{
-    ApplyRequest, ChangeId, DeltaOp, ObjectId, PathRejection, PathRejectionReason, PrepareRequest,
-    UploadedObject, ZoneDelta, authorize_path, blob_id,
+    ApplyRequest, ChangeId, CommittedZone, DeltaOp, ObjectId, PathRejection, PathRejectionReason,
+    PrepareRequest, UploadedObject, ZoneDelta, authorize_path, blob_id,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -131,8 +131,29 @@ fn labels_exact(workspace: &Workspace) -> bool {
             == 1
 }
 
+fn fast_forwarded(
+    workspace: &Workspace,
+    committed: &BTreeMap<ZoneId, CommittedZone>,
+) -> anyhow::Result<bool> {
+    for (zone, committed) in committed {
+        let cached = workspace.marker.frontier.get(zone).copied().unwrap_or(0);
+        let stored = workspace
+            .store
+            .zone_state(zone)?
+            .map_or(0, |state| state.head_seq);
+        if stored != cached
+            || committed.parent_seq != cached
+            || committed.zone_seq != cached.saturating_add(1)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 struct Settle<'a> {
     applied: &'a BTreeMap<ZoneId, u64>,
+    committed: &'a BTreeMap<ZoneId, CommittedZone>,
     pushed_added: bool,
     change_id: ChangeId,
     message: &'a str,
@@ -145,15 +166,16 @@ fn settle_with_server(
     files: &mut Vec<CachedFile>,
     settle: Settle<'_>,
 ) -> anyhow::Result<()> {
+    let rebased = !fast_forwarded(workspace, settle.committed)?;
     let exact = labels_exact(workspace);
-    if exact || !settle.pushed_added {
+    if !rebased && (exact || !settle.pushed_added) {
         advance_store(workspace, staged, settle.change_id, settle.message)?;
     }
     let behind = settle
         .applied
         .iter()
         .any(|(zone, head)| workspace.marker.frontier.get(zone).copied().unwrap_or(0) != *head);
-    if exact || (!settle.pushed_added && !behind) {
+    if !rebased && (exact || (!settle.pushed_added && !behind)) {
         return Ok(());
     }
     let view = workspace.marker.view.clone();
@@ -166,10 +188,11 @@ fn settle_with_server(
     let mut stats = FetchStats::default();
     let synced = context.sync(&mut stats)?;
     let (frontier, entries) = context.snapshot()?;
-    if synced
-        .delta_changes
-        .iter()
-        .any(|delta_change| *delta_change != settle.change_id)
+    if rebased
+        || synced
+            .delta_changes
+            .iter()
+            .any(|delta_change| *delta_change != settle.change_id)
     {
         context.ensure_objects(&entries, &mut stats)?;
         *files = materialize(&workspace.root, &workspace.store, files, &entries)?.files;
@@ -205,7 +228,6 @@ pub fn push_workspace(
     let prepared = remote.prepare(
         &view,
         &PrepareRequest {
-            base_change_id: workspace.marker.change_id,
             expected_zone_seqs: workspace.marker.frontier.clone(),
             ops: staged.ops.clone(),
         },
@@ -253,6 +275,7 @@ pub fn push_workspace(
         &mut files,
         Settle {
             applied: &applied.frontier,
+            committed: &applied.committed_zones,
             pushed_added,
             change_id: applied.change_id,
             message,

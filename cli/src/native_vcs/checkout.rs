@@ -1,6 +1,6 @@
 use super::{
     client::NativeRemote,
-    fetch::{FetchStats, ViewContext, head_open_request},
+    fetch::{FetchStats, ViewContext, head_open_request, missing, needs_open, snapshot},
     fsio::ensure_empty_dir,
     marker::{WorkspaceIdentity, WorkspaceMarker, find_workspace_root},
     materialize::materialize,
@@ -11,7 +11,7 @@ use crate::error::CliError;
 use scope_domain::{
     policy::ScopePath,
     repo_config::RepoConfig,
-    views::{ViewId, ZoneId},
+    views::{ViewId, Views, ZoneId},
 };
 use scope_vcs::ChangeId;
 use serde::Serialize;
@@ -137,7 +137,7 @@ pub fn clone_native(
     let mut stats = FetchStats::default();
     context.install_open(&response)?;
     context.fetch_slabs(&response.published_slabs, &mut stats)?;
-    let marker = WorkspaceMarker::new(WorkspaceIdentity {
+    let mut marker = WorkspaceMarker::new(WorkspaceIdentity {
         repo_id: response.repo_id.clone(),
         incarnation_id: response.incarnation_id.clone(),
         owner: target.owner.to_string(),
@@ -145,64 +145,96 @@ pub fn clone_native(
         api_url: target.api_url.to_string(),
         view: target.view.clone(),
     });
-    populate(&context, &destination, marker, response.change_id, stats)
+    marker.change_id = response.change_id;
+    let local = Local {
+        store: &store,
+        views: target.config.views(),
+        destination: &destination,
+    };
+    populate(&local, Some(&context), marker, stats)
+}
+
+pub fn add_is_cached(source: &Workspace, view: &ViewId) -> anyhow::Result<bool> {
+    require_view(&source.config, view)?;
+    let views = source.config.views();
+    if needs_open(&source.store, views, view)? {
+        return Ok(false);
+    }
+    let (_, entries) = snapshot(&source.store, views, view)?;
+    Ok(missing(&source.store, &entries).is_empty())
 }
 
 pub fn add_workspace(
-    remote: &NativeRemote<'_>,
+    remote: Option<&NativeRemote<'_>>,
     source: &Workspace,
     destination: &Path,
     view: &ViewId,
 ) -> anyhow::Result<CheckoutReport> {
     require_view(&source.config, view)?;
     let destination = prepare_destination(destination)?;
-    let context = ViewContext {
+    let mut stats = FetchStats::default();
+    let context = remote.map(|remote| ViewContext {
         remote,
         store: &source.store,
         views: source.config.views(),
         view,
-    };
-    let mut stats = FetchStats::default();
-    let change_id = if context.needs_open()? {
-        context.open(&mut stats)?.change_id
-    } else {
-        source.marker.change_id
-    };
-    let marker = WorkspaceMarker {
+    });
+    let mut marker = WorkspaceMarker {
         view: view.clone(),
-        change_id: None,
+        change_id: source.marker.change_id,
         frontier: BTreeMap::new(),
         files: Vec::new(),
         ..source.marker.clone()
     };
-    populate(&context, &destination, marker, change_id, stats)
+    if let Some(context) = &context
+        && context.needs_open()?
+    {
+        marker.change_id = context.open(&mut stats)?.change_id;
+    }
+    let local = Local {
+        store: &source.store,
+        views: source.config.views(),
+        destination: &destination,
+    };
+    populate(&local, context.as_ref(), marker, stats)
+}
+
+struct Local<'a> {
+    store: &'a NativeStore,
+    views: &'a Views,
+    destination: &'a Path,
 }
 
 fn populate(
-    context: &ViewContext<'_>,
-    destination: &Path,
+    local: &Local<'_>,
+    fetch: Option<&ViewContext<'_>>,
     mut marker: WorkspaceMarker,
-    change_id: Option<ChangeId>,
     mut stats: FetchStats,
 ) -> anyhow::Result<CheckoutReport> {
-    let (frontier, entries) = context.snapshot()?;
-    context.ensure_objects(&entries, &mut stats)?;
-    let report = materialize(destination, context.store, &[], &entries)?;
-    marker.change_id = change_id;
+    let Local {
+        store,
+        views,
+        destination,
+    } = *local;
+    let (frontier, entries) = snapshot(store, views, &marker.view)?;
+    if let Some(context) = fetch {
+        context.ensure_objects(&entries, &mut stats)?;
+    }
+    let report = materialize(destination, store, &[], &entries)?;
     marker.frontier = frontier;
     marker.set_files(report.files);
-    marker.save(destination, context.store)?;
+    marker.save(destination, store)?;
     Ok(CheckoutReport {
         repository: format!("{}/{}", marker.owner, marker.repo),
         directory: destination.to_path_buf(),
         view: marker.view.clone(),
         repo_id: marker.repo_id.clone(),
-        store: context.store.root().to_path_buf(),
-        change_id,
+        store: store.root().to_path_buf(),
+        change_id: marker.change_id,
         frontier: marker.frontier.clone(),
         files: marker.files.len(),
         objects_stored: stats.objects_stored,
         slabs_fetched: stats.slabs_fetched,
-        round_trips: context.remote.round_trips(),
+        round_trips: fetch.map_or(0, |context| context.remote.round_trips()),
     })
 }
