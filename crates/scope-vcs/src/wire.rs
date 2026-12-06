@@ -64,6 +64,10 @@ pub struct WireObject {
     pub bytes: Vec<u8>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,6 +77,8 @@ pub struct SyncResponse {
     pub deltas: BTreeMap<ZoneId, Vec<ZoneDelta>>,
     pub objects: Vec<WireObject>,
     pub published_slabs: Vec<PublishedSlabDescriptor>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_more: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -127,3 +127,92 @@ async fn native_vcs_rejects_declared_sizes_that_contradict_published_objects() {
         before
     );
 }
+
+#[tokio::test]
+async fn native_vcs_sync_pages_history_and_advances_frontier_only_for_delivered_deltas() {
+    use crate::vcs::{SyncLimits, sync_for_tests};
+
+    let native = native().await;
+    let a = b"public one\n".to_vec();
+    let b = b"public two\n".to_vec();
+    let s = b"private one\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/a.txt", &a)],
+            vec![upload(&a)],
+        )
+        .await;
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/b.txt", &b), upsert("/secret/s.txt", &s)],
+            vec![upload(&b), upload(&s)],
+        )
+        .await;
+
+    let limits = SyncLimits {
+        max_deltas: 1,
+        max_ops: 8,
+        max_bytes: 1024 * 1024,
+        max_inline_bytes: a.len() as u64,
+    };
+    let page1 = sync_for_tests(
+        &native.state,
+        &owner(),
+        "private",
+        TEST_REPO_OWNER,
+        TEST_REPO_NAME,
+        SyncRequest {
+            ref_name: "main".into(),
+            frontier: BTreeMap::new(),
+            include_objects: true,
+        },
+        limits,
+    )
+    .await
+    .unwrap();
+    assert!(page1.has_more);
+    assert_eq!(page1.deltas.values().map(Vec::len).sum::<usize>(), 1);
+    assert!(
+        page1.frontier.get(&zone("private")).copied().unwrap_or(0)
+            + page1.frontier.get(&zone("public")).copied().unwrap_or(0)
+            == 1
+    );
+
+    let mut frontier = page1.frontier;
+    let mut total_deltas = page1.deltas.values().map(Vec::len).sum::<usize>();
+    let mut pages = 1;
+    loop {
+        let page = sync_for_tests(
+            &native.state,
+            &owner(),
+            "private",
+            TEST_REPO_OWNER,
+            TEST_REPO_NAME,
+            SyncRequest {
+                ref_name: "main".into(),
+                frontier: frontier.clone(),
+                include_objects: true,
+            },
+            limits,
+        )
+        .await
+        .unwrap();
+        pages += 1;
+        total_deltas += page.deltas.values().map(Vec::len).sum::<usize>();
+        frontier = page.frontier;
+        if !page.has_more {
+            break;
+        }
+        assert!(pages <= 5, "sync pagination failed to terminate");
+    }
+    assert_eq!(pages, 3);
+    assert_eq!(total_deltas, 3);
+    assert_eq!(
+        frontier,
+        BTreeMap::from([(zone("private"), 1), (zone("public"), 2)])
+    );
+}

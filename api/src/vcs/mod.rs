@@ -35,6 +35,29 @@ pub(crate) fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(MAX_NATIVE_VCS_BODY_BYTES))
 }
 
+#[cfg(test)]
+pub(crate) use read::SyncLimits;
+
+#[cfg(test)]
+pub(crate) async fn sync_for_tests(
+    state: &AppState,
+    bearer: &str,
+    view: &str,
+    owner: &str,
+    repo: &str,
+    request: scope_vcs::SyncRequest,
+    limits: SyncLimits,
+) -> Result<scope_vcs::SyncResponse, ApiError> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::AUTHORIZATION,
+        HeaderValue::from_str(bearer).unwrap(),
+    );
+    let view = target_view(state, view)?;
+    let repo = read_access(state, &headers, owner, repo, &view).await?;
+    read::sync_with_limits(state, repo, request, limits).await
+}
+
 fn target_view(state: &AppState, view: &str) -> Result<ViewId, ApiError> {
     if !state.native_vcs_enabled {
         return Err(ApiError::not_found("not found"));

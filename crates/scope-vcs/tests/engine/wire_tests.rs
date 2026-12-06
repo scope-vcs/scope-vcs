@@ -1,8 +1,11 @@
 use crate::support::{upsert, view, zone};
-use scope_domain::repo_config::{RepoConfig, RepoConfigFileRule};
+use scope_domain::repo_config::{
+    HistoryRewriteAction, HistoryRewriteRequest, RepoConfig, RepoConfigFileRule,
+};
 use scope_vcs::{
     ApplyResponse, ChangeId, MasterKey, NATIVE_PROTOCOL_VERSION, OpenResponse, PrepareRequest,
-    WireObject, ZoneFrontierSummary, blob_id, derive_zone_kek, policy_digest, slab_storage_key,
+    SyncResponse, WireObject, ZoneFrontierSummary, blob_id, derive_zone_kek, policy_digest,
+    slab_storage_key,
 };
 use std::collections::BTreeMap;
 
@@ -106,18 +109,50 @@ fn incarnation_and_policy_fields_are_optional_on_the_wire() {
 }
 
 #[test]
-fn policy_digests_track_only_file_rules_and_views() {
+fn policy_digests_track_file_rules_views_and_history_rewrites() {
     let base = RepoConfig::with_default_zone(zone("public"));
     let digest = policy_digest(&base);
     assert_eq!(digest.len(), 64);
-    assert_eq!(
-        policy_digest(&RepoConfig::with_default_zone(zone("public"))),
-        digest
-    );
-    let mut ruled = base;
+    let mut with_deps = base.clone();
+    with_deps.dependencies.roots = vec!["/tools/**".into()];
+    assert_eq!(policy_digest(&with_deps), digest);
+
+    let mut ruled = base.clone();
     ruled.files.rules = vec![RepoConfigFileRule {
         path: "/secret/**".into(),
         zone: zone("private"),
     }];
     assert_ne!(policy_digest(&ruled), digest);
+
+    let mut redacted = base;
+    redacted.history.rewrites = vec![HistoryRewriteRequest {
+        path: "/leaked.txt".into(),
+        action: HistoryRewriteAction::RedactHistory {
+            to: zone("private"),
+        },
+    }];
+    assert_ne!(policy_digest(&redacted), digest);
+
+    let mut synced = SyncResponse {
+        incarnation_id: Some("repoi_1".into()),
+        change_id: None,
+        frontier: BTreeMap::new(),
+        deltas: BTreeMap::new(),
+        objects: Vec::new(),
+        published_slabs: Vec::new(),
+        has_more: false,
+    };
+    let json = serde_json::to_value(&synced).unwrap();
+    assert!(json.get("has_more").is_none());
+    assert_eq!(
+        serde_json::from_value::<SyncResponse>(json).unwrap(),
+        synced
+    );
+    synced.has_more = true;
+    let json = serde_json::to_value(&synced).unwrap();
+    assert_eq!(json["has_more"], true);
+    assert_eq!(
+        serde_json::from_value::<SyncResponse>(json).unwrap(),
+        synced
+    );
 }

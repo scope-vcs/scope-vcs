@@ -164,9 +164,10 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
     );
 
     let deltas = vcs
-        .zone_deltas_after(REPO, &zone("public"), 1, 2)
+        .zone_deltas_after(REPO, &zone("public"), 1, 2, NativeDeltaPageLimit::default())
         .await
-        .unwrap();
+        .unwrap()
+        .deltas;
     assert_eq!(deltas.len(), 1);
     assert_eq!(deltas[0].zone_seq, 2);
     assert_eq!(deltas[0].ops.len(), 2);
@@ -529,9 +530,10 @@ async fn native_vcs_zone_deltas_stop_at_the_advertised_frontier() {
         .unwrap();
     }
     let deltas = vcs
-        .zone_deltas_after(REPO, &zone("public"), 0, 2)
+        .zone_deltas_after(REPO, &zone("public"), 0, 2, NativeDeltaPageLimit::default())
         .await
-        .unwrap();
+        .unwrap()
+        .deltas;
     assert_eq!(
         deltas
             .iter()
@@ -540,9 +542,10 @@ async fn native_vcs_zone_deltas_stop_at_the_advertised_frontier() {
         [1, 2]
     );
     let deltas = vcs
-        .zone_deltas_after(REPO, &zone("public"), 1, 3)
+        .zone_deltas_after(REPO, &zone("public"), 1, 3, NativeDeltaPageLimit::default())
         .await
-        .unwrap();
+        .unwrap()
+        .deltas;
     assert_eq!(
         deltas
             .iter()
@@ -550,4 +553,126 @@ async fn native_vcs_zone_deltas_stop_at_the_advertised_frontier() {
             .collect::<Vec<_>>(),
         [2, 3]
     );
+}
+
+#[tokio::test]
+async fn native_vcs_zone_deltas_after_pages_by_delta_op_and_byte_limits() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    vcs.commit(commit(
+        vec![zone_commit(
+            "public",
+            0,
+            vec![upsert("/a.txt", b"a1"), upsert("/b.txt", b"b1")],
+        )],
+        vec![inline("public", b"a1"), inline("public", b"b1")],
+    ))
+    .await
+    .unwrap();
+    vcs.commit(commit(
+        vec![zone_commit(
+            "public",
+            1,
+            vec![upsert("/c.txt", b"c2"), upsert("/d.txt", b"d2")],
+        )],
+        vec![inline("public", b"c2"), inline("public", b"d2")],
+    ))
+    .await
+    .unwrap();
+    vcs.commit(commit(
+        vec![zone_commit("public", 2, vec![upsert("/e.txt", b"e3")])],
+        vec![inline("public", b"e3")],
+    ))
+    .await
+    .unwrap();
+
+    let by_ops = vcs
+        .zone_deltas_after(
+            REPO,
+            &zone("public"),
+            0,
+            3,
+            NativeDeltaPageLimit {
+                max_deltas: 10,
+                max_ops: 3,
+                max_bytes: usize::MAX,
+                allow_first_oversized: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        by_ops
+            .deltas
+            .iter()
+            .map(|delta| delta.zone_seq)
+            .collect::<Vec<_>>(),
+        [1]
+    );
+    assert_eq!(by_ops.ops, 2);
+
+    let oversized_first = vcs
+        .zone_deltas_after(
+            REPO,
+            &zone("public"),
+            0,
+            3,
+            NativeDeltaPageLimit {
+                max_deltas: 10,
+                max_ops: 1,
+                max_bytes: 1,
+                allow_first_oversized: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        oversized_first
+            .deltas
+            .iter()
+            .map(|delta| delta.zone_seq)
+            .collect::<Vec<_>>(),
+        [1]
+    );
+
+    let rejected_oversized = vcs
+        .zone_deltas_after(
+            REPO,
+            &zone("public"),
+            0,
+            3,
+            NativeDeltaPageLimit {
+                max_deltas: 10,
+                max_ops: 1,
+                max_bytes: 1,
+                allow_first_oversized: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(rejected_oversized.deltas.is_empty());
+
+    let rest = vcs
+        .zone_deltas_after(
+            REPO,
+            &zone("public"),
+            1,
+            3,
+            NativeDeltaPageLimit {
+                max_deltas: 10,
+                max_ops: 3,
+                max_bytes: usize::MAX,
+                allow_first_oversized: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rest.deltas
+            .iter()
+            .map(|delta| delta.zone_seq)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert_eq!(rest.ops, 3);
 }

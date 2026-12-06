@@ -1,7 +1,10 @@
 use super::{access::NativeRepo, storage};
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
-use scope_postgres::db::{NativePolicyRules, NativeSlabRecord, NativeZoneFrontier};
+use scope_postgres::db::{
+    NativeDeltaPageLimit, NativeObjectLocation, NativePolicyRules, NativeSlabRecord,
+    NativeZoneFrontier,
+};
 use scope_vcs::{
     DeltaOp, HashDomain, MAIN_REF, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
     OpenResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, WireObject, ZoneDelta,
@@ -11,6 +14,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_WANTED_OBJECTS: usize = 4096;
 const MAX_FETCH_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) struct SyncLimits {
+    pub(crate) max_deltas: usize,
+    pub(crate) max_ops: usize,
+    pub(crate) max_bytes: usize,
+    pub(crate) max_inline_bytes: u64,
+}
+
+const DEFAULT_SYNC_LIMITS: SyncLimits = SyncLimits {
+    max_deltas: 256,
+    max_ops: 8_192,
+    max_bytes: 8 * 1024 * 1024,
+    max_inline_bytes: 16 * 1024 * 1024,
+};
 
 pub(super) fn ensure_main(ref_name: &str) -> Result<(), ApiError> {
     if ref_name == MAIN_REF {
@@ -29,6 +47,7 @@ async fn ensure_current_policy(
 ) -> Result<(), ApiError> {
     let store = state.metadata.native_vcs();
     let files = &repo.repo_config.files;
+    let views = repo.repo_config.views();
     let heads = store.zone_heads(&repo.repo_id, zones).await?;
     for (zone, head) in heads {
         if head.head_seq == 0
@@ -48,14 +67,24 @@ async fn ensure_current_policy(
                 (false, _) => rules.foreign.push(base),
             }
         }
+        for rewrite in &repo.repo_config.history.rewrites {
+            if rewrite.action.redacted_zone(views, views, &zone) != zone {
+                let base = rewrite
+                    .path
+                    .strip_suffix("/**")
+                    .unwrap_or(&rewrite.path)
+                    .to_string();
+                rules.foreign.push(base);
+            }
+        }
         if files.default != zone || !rules.foreign.is_empty() {
             let candidates = store
                 .zone_policy_candidates(&repo.repo_id, &zone, &rules, files.default != zone)
                 .await?;
-            if candidates
-                .iter()
-                .any(|path| repo.repo_config.label_for_path(path) != zone)
-            {
+            if candidates.iter().any(|path| {
+                repo.repo_config.label_for_path(path) != zone
+                    || repo.repo_config.history_redacted_zone(path, &zone) != zone
+            }) {
                 return Err(ApiError::conflict(
                     "repository visibility policy changed; native zone rebuild required",
                 ));
@@ -163,6 +192,15 @@ pub(super) async fn sync(
     repo: NativeRepo,
     request: SyncRequest,
 ) -> Result<SyncResponse, ApiError> {
+    sync_with_limits(state, repo, request, DEFAULT_SYNC_LIMITS).await
+}
+
+pub(super) async fn sync_with_limits(
+    state: &AppState,
+    repo: NativeRepo,
+    request: SyncRequest,
+    limits: SyncLimits,
+) -> Result<SyncResponse, ApiError> {
     ensure_main(&request.ref_name)?;
     ensure_current_policy(state, &repo, &repo.zones).await?;
     let store = state.metadata.native_vcs();
@@ -172,6 +210,13 @@ pub(super) async fn sync(
     let mut frontier = BTreeMap::new();
     let mut objects = Vec::new();
     let mut slab_ids = BTreeMap::<ZoneId, BTreeSet<String>>::new();
+    let mut remaining_deltas = limits.max_deltas;
+    let mut remaining_ops = limits.max_ops;
+    let mut remaining_bytes = limits.max_bytes;
+    let mut remaining_inline_bytes = limits.max_inline_bytes;
+    let mut delivered_any = false;
+    let mut has_more = false;
+    let mut last_change_id = None;
     for (zone, current) in heads {
         let known = request.frontier.get(&zone).copied().unwrap_or(0);
         if known > current.head_seq {
@@ -179,13 +224,47 @@ pub(super) async fn sync(
                 "client frontier for zone {zone} is ahead of the server"
             )));
         }
-        frontier.insert(zone.clone(), current.head_seq);
         if known == current.head_seq {
+            frontier.insert(zone, current.head_seq);
             continue;
         }
-        let zone_deltas = store
-            .zone_deltas_after(&repo.repo_id, &zone, known, current.head_seq)
-            .await?
+        if remaining_deltas == 0 || (delivered_any && (remaining_ops == 0 || remaining_bytes == 0))
+        {
+            frontier.insert(zone, known);
+            has_more = true;
+            continue;
+        }
+        let page = store
+            .zone_deltas_after(
+                &repo.repo_id,
+                &zone,
+                known,
+                current.head_seq,
+                NativeDeltaPageLimit {
+                    max_deltas: remaining_deltas,
+                    max_ops: remaining_ops,
+                    max_bytes: remaining_bytes,
+                    allow_first_oversized: !delivered_any,
+                },
+            )
+            .await?;
+        let delivered_seq = page.deltas.last().map_or(known, |delta| delta.zone_seq);
+        frontier.insert(zone.clone(), delivered_seq);
+        if delivered_seq < current.head_seq {
+            has_more = true;
+        }
+        if page.deltas.is_empty() {
+            continue;
+        }
+        delivered_any = true;
+        remaining_deltas = remaining_deltas.saturating_sub(page.deltas.len());
+        remaining_ops = remaining_ops.saturating_sub(page.ops);
+        remaining_bytes = remaining_bytes.saturating_sub(page.bytes);
+        if let Some(last) = page.deltas.last() {
+            last_change_id = Some(last.change_id);
+        }
+        let zone_deltas = page
+            .deltas
             .into_iter()
             .map(|mut delta| {
                 delta
@@ -207,7 +286,19 @@ pub(super) async fn sync(
                 .collect::<Vec<_>>();
             let stored = store
                 .published_objects(&repo.repo_id, std::slice::from_ref(&zone), &ids)
-                .await?;
+                .await?
+                .into_iter()
+                .filter(|object| {
+                    if object.location != NativeObjectLocation::Inline {
+                        return true;
+                    }
+                    let Some(next) = remaining_inline_bytes.checked_sub(object.size_bytes) else {
+                        return false;
+                    };
+                    remaining_inline_bytes = next;
+                    true
+                })
+                .collect();
             let located = storage::locate(state, &repo.repo_id, stored).await?;
             objects.extend(located.inline.into_iter().map(|(id, bytes)| WireObject {
                 zone: zone.clone(),
@@ -239,13 +330,19 @@ pub(super) async fn sync(
                 .map(descriptor),
         );
     }
+    let change_id = if has_more {
+        last_change_id
+    } else {
+        store.latest_change(&repo.repo_id, &repo.zones).await?
+    };
     Ok(SyncResponse {
         incarnation_id: Some(repo.incarnation_id),
-        change_id: store.latest_change(&repo.repo_id, &repo.zones).await?,
+        change_id,
         frontier,
         deltas,
         objects,
         published_slabs,
+        has_more,
     })
 }
 

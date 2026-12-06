@@ -576,3 +576,61 @@ fn dependency_roots_are_optional_validated_and_matched_against_repository_paths(
         );
     }
 }
+
+#[test]
+fn view_hides_descendant_catches_hidden_recursive_rules_covering_a_visible_path() {
+    let mut config = RepoConfig::with_default_zone(zone("public"));
+    config.files.rules = vec![
+        RepoConfigFileRule {
+            path: "/docs/**".into(),
+            zone: zone("private"),
+        },
+        RepoConfigFileRule {
+            path: "/docs".into(),
+            zone: zone("public"),
+        },
+        RepoConfigFileRule {
+            path: "/parent/**".into(),
+            zone: zone("private"),
+        },
+        RepoConfigFileRule {
+            path: "/parent/exact".into(),
+            zone: zone("public"),
+        },
+        RepoConfigFileRule {
+            path: "/parent/open/**".into(),
+            zone: zone("public"),
+        },
+    ];
+    let public = view("public");
+    let docs = ScopePath::parse("/docs").unwrap();
+    let parent_exact = ScopePath::parse("/parent/exact").unwrap();
+    let parent_open = ScopePath::parse("/parent/open/file").unwrap();
+    assert_eq!(config.label_for_path(&docs), zone("public"));
+    assert!(config.view_hides_descendant(&public, &docs));
+    assert_eq!(config.label_for_path(&parent_exact), zone("public"));
+    assert!(config.view_hides_descendant(&public, &parent_exact));
+    assert_eq!(config.label_for_path(&parent_open), zone("public"));
+    assert!(!config.view_hides_descendant(&public, &parent_open));
+}
+
+#[test]
+fn history_redacted_zone_applies_matching_rewrites_with_caseless_unicode_matching() {
+    let mut config = RepoConfig::with_default_zone(zone("public"));
+    config.history.rewrites = vec![HistoryRewriteRequest {
+        path: "/Caf\u{00e9}/secret.txt".into(),
+        action: HistoryRewriteAction::RedactHistory {
+            to: zone("private"),
+        },
+    }];
+    let nfd = ScopePath::parse("/Cafe\u{0301}/secret.txt").unwrap();
+    let other = ScopePath::parse("/Caf\u{00e9}/public.txt").unwrap();
+    assert_eq!(
+        config.history_redacted_zone(&nfd, &zone("public")),
+        zone("private")
+    );
+    assert_eq!(
+        config.history_redacted_zone(&other, &zone("public")),
+        zone("public")
+    );
+}

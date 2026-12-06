@@ -164,7 +164,10 @@ pub(super) async fn fence_repository(
         return Ok(());
     };
     let stored: RepoConfig = decode_json(row.try_get("", "repo_config")?)?;
-    if stored.files != expected.files || stored.views() != expected.views() {
+    if stored.files != expected.files
+        || stored.views() != expected.views()
+        || stored.history != expected.history
+    {
         return Err(PostgresError::conflict(
             "repository visibility policy changed during the push; prepare again",
         ));

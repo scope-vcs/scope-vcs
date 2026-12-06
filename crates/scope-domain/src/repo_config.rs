@@ -168,21 +168,35 @@ impl RepoConfig {
         if self.views.is_full(view) {
             return false;
         }
+        let active_rules = self.active_rules_skipping(None);
+        let recursive_rules = active_rules
+            .iter()
+            .copied()
+            .filter(|rule| rule.path.ends_with("/**"))
+            .collect::<Vec<_>>();
+        let (inherited_zone, _) = self.resolve_rule_label(path.as_str(), &recursive_rules);
+        if !self.views.reads_zone(view, &inherited_zone) {
+            return true;
+        }
         let caseless_path = caseless_normalized(path.as_str());
         let prefix = format!("{caseless_path}/");
-        let default_hidden = !self.views.reads_zone(view, &self.files.default);
-        let covered_recursively = default_hidden
-            && self.files.rules.iter().any(|rule| {
-                rule.path.ends_with("/**")
-                    && self.views.reads_zone(view, &rule.zone)
-                    && exact_pattern_matches_path(&rule.path, path.as_str())
-            });
-        let explicit_hidden = self.files.rules.iter().any(|rule| {
+        active_rules.iter().any(|rule| {
             !self.views.reads_zone(view, &rule.zone)
                 && ScopePath::parse(pattern_base_path(&rule.path))
                     .is_ok_and(|parsed| caseless_normalized(parsed.as_str()).starts_with(&prefix))
-        });
-        explicit_hidden || (default_hidden && !covered_recursively)
+        })
+    }
+
+    pub fn history_redacted_zone(&self, path: &ScopePath, zone: &ZoneId) -> ZoneId {
+        self.history
+            .rewrites
+            .iter()
+            .filter(|rewrite| rewrite.matches_path(path))
+            .fold(zone.clone(), |current, rewrite| {
+                rewrite
+                    .action
+                    .redacted_zone(&self.views, &self.views, &current)
+            })
     }
 
     pub(crate) fn label_for_path_skipping_rule(
@@ -206,9 +220,17 @@ impl RepoConfig {
         }
 
         let active_rules = self.active_rules_skipping(skipped_rule);
+        self.resolve_rule_label(path.as_str(), &active_rules)
+    }
+
+    fn resolve_rule_label<'a>(
+        &'a self,
+        path: &str,
+        active_rules: &[&'a RepoConfigFileRule],
+    ) -> (ZoneId, Option<&'a RepoConfigFileRule>) {
         let mut exact_match: Option<(usize, &'a RepoConfigFileRule)> = None;
-        for rule in &active_rules {
-            if exact_pattern_matches_path(&rule.path, path.as_str()) {
+        for rule in active_rules {
+            if exact_pattern_matches_path(&rule.path, path) {
                 let specificity = caseless_normalized(pattern_base_path(&rule.path)).len();
                 if exact_match.is_none_or(|(best, _)| specificity >= best) {
                     exact_match = Some((specificity, *rule));
@@ -220,12 +242,12 @@ impl RepoConfig {
         let exact_zone =
             exact_match.map_or_else(|| self.files.default.clone(), |(_, rule)| rule.zone.clone());
 
-        let caseless_path = caseless_normalized(path.as_str());
+        let caseless_path = caseless_normalized(path);
         let mut cross_spelling_matches = Vec::new();
         let mut selected_zone = exact_zone.clone();
-        for rule in &active_rules {
+        for rule in active_rules {
             if self.views.narrows_zone(&exact_zone, &rule.zone)
-                || exact_pattern_matches_path(&rule.path, path.as_str())
+                || exact_pattern_matches_path(&rule.path, path)
             {
                 continue;
             }

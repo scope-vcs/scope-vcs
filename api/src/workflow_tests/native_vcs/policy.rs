@@ -432,3 +432,82 @@ async fn native_vcs_apply_rejects_a_ticket_prepared_under_an_older_policy() {
     assert!(text.contains("policy changed"), "{text}");
     assert_eq!(native.frontier().await.get(&zone("public")), Some(&0));
 }
+
+#[tokio::test]
+async fn native_vcs_hidden_recursive_rule_blocks_public_exact_parent_by_policy_alone() {
+    let native = native().await;
+    native
+        .set_rules(&[("/docs/**", "private"), ("/docs", "public")])
+        .await;
+    let payload = b"probe\n".to_vec();
+    let request = PrepareRequest {
+        expected_zone_seqs: BTreeMap::new(),
+        ops: vec![upsert("/docs", &payload)],
+        expected_incarnation_id: None,
+    };
+    let (status_empty, body_empty) = native
+        .post("prepare", "public", Some(&member()), &request)
+        .await;
+    assert_eq!(
+        status_empty,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&body_empty)
+    );
+    let secret = b"private doc\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/docs/secret.txt", &secret)],
+            vec![upload(&secret)],
+        )
+        .await;
+    let (status_present, body_present) = native
+        .post("prepare", "public", Some(&member()), &request)
+        .await;
+    assert_eq!(status_present, status_empty);
+    assert_eq!(body_present, body_empty);
+}
+
+#[tokio::test]
+async fn native_vcs_reads_fail_closed_for_configured_history_redactions() {
+    use scope_domain::repo_config::{HistoryRewriteAction, HistoryRewriteRequest};
+
+    let native = native().await;
+    let secret = b"redacted without changing file rules\n".to_vec();
+    let big = (0..300 * 1024)
+        .map(|index| (index as u8).wrapping_mul(19).wrapping_add(5))
+        .collect::<Vec<u8>>();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[
+                upsert("/docs/leaked.txt", &secret),
+                upsert("/assets/big.bin", &big),
+            ],
+            vec![upload(&secret), upload(&big)],
+        )
+        .await;
+    let synced = native.sync("public", &member(), true).await;
+    let slab_id = synced.published_slabs[0].slab_id.clone();
+
+    native
+        .state
+        .metadata
+        .repositories()
+        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
+            repo.repo_config.history.rewrites = vec![HistoryRewriteRequest {
+                path: "/docs/leaked.txt".into(),
+                action: HistoryRewriteAction::RedactHistory {
+                    to: zone("private"),
+                },
+            }];
+            repo.repo_config.validate().unwrap();
+            repo.bump_content_version();
+        })
+        .await
+        .unwrap();
+    assert_public_reads_fail_closed(&native, &secret, Some(&slab_id)).await;
+}

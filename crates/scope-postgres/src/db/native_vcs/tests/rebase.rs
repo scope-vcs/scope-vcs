@@ -63,9 +63,10 @@ async fn native_vcs_disjoint_stale_commits_rebase_onto_the_zone_head() {
         ["/docs/x.md", "/lib/a.txt", "/src/y.rs"]
     );
     let deltas = vcs
-        .zone_deltas_after(REPO, &zone("public"), 1, 3)
+        .zone_deltas_after(REPO, &zone("public"), 1, 3, NativeDeltaPageLimit::default())
         .await
-        .unwrap();
+        .unwrap()
+        .deltas;
     assert_eq!(
         deltas
             .iter()

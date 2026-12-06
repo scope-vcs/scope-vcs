@@ -10,8 +10,8 @@ pub use commit::{
     NativeCommit, NativeObjectPayload, NativeObjectWrite, NativeSlabWrite, NativeZoneCommit,
 };
 pub use reads::{
-    NativeObjectLocation, NativePathState, NativePolicyRules, NativeStoredObject,
-    NativeZoneFrontier, NativeZoneHead,
+    NativeDeltaPage, NativeDeltaPageLimit, NativeObjectLocation, NativePathState,
+    NativePolicyRules, NativeStoredObject, NativeZoneFrontier, NativeZoneHead,
 };
 pub use rows::NativeSlabRecord;
 pub use tickets::NativeUploadTicket;
