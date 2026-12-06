@@ -1635,6 +1635,16 @@ LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be0057
 LICENSE-MIT: text c48b7333c00b9776f5571ecaaabf73b9a5343b049bdad89ed05894b45cdc7cc5
 
 ==============================================================================
+foldhash 0.1.5
+Declared license: Zlib
+Selected license: Zlib
+Source: https://static.crates.io/crates/foldhash/foldhash-0.1.5.crate
+
+Published author metadata: ["Orson Peters <orsonpeters@gmail.com>"]
+Repository: "https://github.com/orlp/foldhash"
+LICENSE: text b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744
+
+==============================================================================
 foldhash 0.2.0
 Declared license: Zlib
 Selected license: Zlib
@@ -1869,6 +1879,17 @@ hashbrown 0.14.5
 Declared license: MIT OR Apache-2.0
 Selected license: MIT
 Source: https://static.crates.io/crates/hashbrown/hashbrown-0.14.5.crate
+
+Published author metadata: ["Amanieu d'Antras <amanieu@gmail.com>"]
+Repository: "https://github.com/rust-lang/hashbrown"
+LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
+LICENSE-MIT: text ae9791f02f2bbe0ce17b434753af97be6e5284b6f8e9f22db3c1f0f11b2e015a
+
+==============================================================================
+hashbrown 0.15.5
+Declared license: MIT OR Apache-2.0
+Selected license: MIT
+Source: https://static.crates.io/crates/hashbrown/hashbrown-0.15.5.crate
 
 Published author metadata: ["Amanieu d'Antras <amanieu@gmail.com>"]
 Repository: "https://github.com/rust-lang/hashbrown"
@@ -2240,6 +2261,16 @@ Repository: "https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore"
 COPYING: text 65314a6c96683f76f7495709bb0ddecb4eaa6fa244b28f23c4812ef8e5524066
 LICENSE-MIT: text 154c1af2b38e25e5c18613dfe352eed29b0863cb39e494007822cdeb39150ac5
 UNLICENSE: text ca2abdf695884c77ea4b4a5b64ca7b732d9d9dbade4eebc1c2e76c53e9e3bc83
+
+==============================================================================
+imara-diff 0.2.0
+Declared license: Apache-2.0
+Selected license: Apache-2.0
+Source: https://static.crates.io/crates/imara-diff/imara-diff-0.2.0.crate
+
+Published author metadata: ["pascalkuthe <pascalkuthe@pm.me>"]
+Repository: "https://github.com/pascalkuthe/imara-diff"
+LICENSE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
 
 ==============================================================================
 indexmap 2.14.2

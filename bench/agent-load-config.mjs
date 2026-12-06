@@ -5,6 +5,7 @@ import { parseStages } from './load-config.mjs';
 import { validateTargetKind } from './target-safety.mjs';
 
 const MODES = new Set(['push', 'merge']);
+const PROTOCOLS = new Set(['current', 'native']);
 const SINGLE_SEED_FILE_BYTES = 64 * 1024;
 const TREE_SEED_FILE_BYTES = 64;
 
@@ -36,6 +37,7 @@ export function configuration(env = process.env) {
     token: required('SCOPE_BENCH_AUTH_TOKEN', env),
     targetKind,
     mode,
+    protocol: enumValue('SCOPE_AGENT_PROTOCOL', env.SCOPE_LOAD_PROTOCOL_LABEL?.trim() === 'native' ? 'native' : 'current', PROTOCOLS, env),
     stages,
     stageSeconds: positiveNumber('SCOPE_AGENT_STAGE_SECONDS', 30, env),
     agents,

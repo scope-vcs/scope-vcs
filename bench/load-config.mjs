@@ -58,12 +58,7 @@ export function configuration() {
       : null,
     historyDepths,
     mixedWritePercent: boundedNumber('SCOPE_LOAD_MIXED_WRITE_PERCENT', 20, 0, 100),
-    apiPermitLimits: {
-      receivePack: positiveInteger('SCOPE_BENCH_RECEIVE_PACK_CONCURRENCY', 4),
-      uploadPack: positiveInteger('SCOPE_BENCH_UPLOAD_PACK_CONCURRENCY', 8),
-      gitMaterialization: positiveInteger('SCOPE_BENCH_GIT_MATERIALIZATION_CONCURRENCY', 2),
-      objectStore: positiveInteger('SCOPE_BENCH_OBJECT_STORE_CONCURRENCY', 16),
-    },
+    apiPermitLimits: apiPermitLimits(),
     nodeScaleLabel: nonEmpty('SCOPE_LOAD_NODE_SCALE_LABEL', 'unspecified'),
     readReplicaCount: positiveInteger('SCOPE_LOAD_READ_REPLICA_COUNT', 1),
     protocolLabel: nonEmpty('SCOPE_LOAD_PROTOCOL_LABEL', 'current'),
@@ -73,6 +68,27 @@ export function configuration() {
     consistencyTimeoutMs: positiveNumber('SCOPE_LOAD_CONSISTENCY_TIMEOUT_MS', 30_000),
     consistencyPollMs: positiveNumber('SCOPE_LOAD_CONSISTENCY_POLL_MS', 50),
     outputRoot: resolve(process.env.SCOPE_BENCH_OUTPUT_DIR || '.tmp/bench/railway-load'),
+  };
+}
+
+export const DEFAULT_API_PERMIT_LIMITS = Object.freeze({
+  receivePack: 8,
+  uploadPack: 16,
+  gitMaterialization: 4,
+  gitRead: 16,
+  gitSegmentIngest: 4,
+  objectStore: 32,
+});
+
+export function apiPermitLimits(env = process.env) {
+  const defaults = DEFAULT_API_PERMIT_LIMITS;
+  return {
+    receivePack: positiveInteger('SCOPE_BENCH_RECEIVE_PACK_CONCURRENCY', defaults.receivePack, env),
+    uploadPack: positiveInteger('SCOPE_BENCH_UPLOAD_PACK_CONCURRENCY', defaults.uploadPack, env),
+    gitMaterialization: positiveInteger('SCOPE_BENCH_GIT_MATERIALIZATION_CONCURRENCY', defaults.gitMaterialization, env),
+    gitRead: positiveInteger('SCOPE_BENCH_GIT_READ_CONCURRENCY', defaults.gitRead, env),
+    gitSegmentIngest: positiveInteger('SCOPE_BENCH_GIT_SEGMENT_INGEST_CONCURRENCY', defaults.gitSegmentIngest, env),
+    objectStore: positiveInteger('SCOPE_BENCH_OBJECT_STORE_CONCURRENCY', defaults.objectStore, env),
   };
 }
 

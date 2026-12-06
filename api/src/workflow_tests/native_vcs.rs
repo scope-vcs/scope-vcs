@@ -7,6 +7,7 @@ use scope_vcs::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
+mod merges;
 mod policy;
 mod public;
 mod slabs;
@@ -123,6 +124,7 @@ impl Native {
             "sync" => routes::vcs_sync(view, TEST_REPO_OWNER, TEST_REPO_NAME),
             "prepare" => routes::vcs_prepare(view, TEST_REPO_OWNER, TEST_REPO_NAME),
             "apply" => routes::vcs_apply(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+            "merge" => routes::vcs_merge(view, TEST_REPO_OWNER, TEST_REPO_NAME),
             _ => routes::vcs_objects(view, TEST_REPO_OWNER, TEST_REPO_NAME),
         };
         let body = serde_json::to_string(body).unwrap();
@@ -240,7 +242,7 @@ async fn native_vcs_routes_are_not_found_while_the_flag_is_off() {
         ref_name: "main".into(),
         include_history: false,
     };
-    for action in ["open", "sync", "prepare", "apply", "objects"] {
+    for action in ["open", "sync", "prepare", "apply", "merge", "objects"] {
         let (status, _) = native.post(action, "private", Some(&owner()), &open).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
     }

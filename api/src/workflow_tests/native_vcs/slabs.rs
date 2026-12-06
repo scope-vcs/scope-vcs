@@ -8,7 +8,7 @@ use scope_vcs::{ChangeId, ObjectId, ObjectsRequest, decode_object_frames, slab_s
 
 type Frames = Vec<(ObjectId, Vec<u8>)>;
 
-fn large(len: usize, seed: u8) -> Vec<u8> {
+pub(super) fn large(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
         .map(|index| (index as u8).wrapping_mul(31).wrapping_add(seed))
         .collect()

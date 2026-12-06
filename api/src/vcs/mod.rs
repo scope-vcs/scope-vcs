@@ -1,5 +1,6 @@
 mod access;
 pub(crate) mod compaction;
+mod merge;
 mod objects;
 mod paths;
 mod read;
@@ -13,7 +14,7 @@ use axum::{
     body::Body,
     extract::{Path, State},
     http::{
-        HeaderMap, HeaderValue,
+        HeaderMap, HeaderValue, StatusCode,
         header::{CONTENT_LENGTH, CONTENT_TYPE},
     },
     middleware,
@@ -38,6 +39,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(routes::VCS_APPLY, post(apply))
         .route(routes::VCS_SLAB, get(slab))
         .route(routes::VCS_OBJECTS, post(objects))
+        .route(routes::VCS_MERGE, post(merge))
         .layer(middleware::from_fn(request_limits::enforce_default_timeout))
 }
 
@@ -237,4 +239,25 @@ async fn apply(
         }
         .await,
     )
+}
+
+async fn merge(
+    State(state): State<AppState>,
+    Path(target): RepoPath,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let result = async {
+        let writer = writer(&state, &headers, target).await?;
+        let request = read_json_body(&headers, body, MAX_NATIVE_VCS_BODY_BYTES).await?;
+        merge::merge(&state, writer, request).await
+    }
+    .await;
+    match result {
+        Ok(merge::MergeOutcome::Landed(response)) => Json(response).into_response(),
+        Ok(merge::MergeOutcome::Conflicted(response)) => {
+            (StatusCode::CONFLICT, Json(response)).into_response()
+        }
+        Err(error) => error.into_response(),
+    }
 }
