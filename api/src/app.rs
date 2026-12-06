@@ -51,6 +51,7 @@ fn self_limited_routes() -> Router<AppState> {
         .route(routes::GIT_INFO_REFS, get(git::git_info_refs))
         .route(routes::GIT_RECEIVE_PACK, post(git::git_receive_pack))
         .route(routes::GIT_UPLOAD_PACK, post(git::git_upload_pack_rpc))
+        .merge(crate::vcs::routes())
 }
 
 pub fn worker_router(state: AppState) -> Router {

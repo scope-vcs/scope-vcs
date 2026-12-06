@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { configuration as agentConfiguration } from './agent-load-config.mjs';
+import {
+  nativeFetchAndVerify, nativePushNext, prepareNativeAgents, runNativeMergeStages, seedNativeMain,
+} from './agent-native.mjs';
+import { apiPermitLimits, DEFAULT_API_PERMIT_LIMITS } from './load-config.mjs';
+import {
+  createNativeFetchClients, fixtureFiles, nativeOperationFor, nativeProtocol, nativeUpdateChanges, seedBatches,
+  seedNativeFixture,
+} from './native-load.mjs';
+import { NativeVcsStub } from './native-vcs-stub.mjs';
+import { apiReadPath } from './railway-load.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('API read workloads use routes the API serves, including repository history', async () => {
+  const fixture = { owner: 'acme corp', repo: 'demo' };
+  assert.equal(apiReadPath('history-read', fixture), '/v1/repos/acme%20corp/demo/history?view=public');
+  assert.equal(apiReadPath('blob-read', fixture), '/v1/repos/acme%20corp/demo/files/content?path=load-update.txt');
+  assert.throws(() => apiReadPath('commit-read', fixture), /unsupported/);
+  const routes = await readFile(join(ROOT, 'crates/scope-api-contract/src/routes.rs'), 'utf8');
+  assert.match(routes, /REPO_HISTORY = "\/v1\/repos\/\{owner\}\/\{repo\}\/history"/);
+  assert.doesNotMatch(routes, /\/v1\/repos\/\{owner\}\/\{repo\}\/commits"/);
+});
+
+test('default API permit labels match the server runtime budget defaults', async () => {
+  const source = await readFile(join(ROOT, 'api/src/runtime_budgets.rs'), 'utf8');
+  const constant = (name) => Number(new RegExp(`const DEFAULT_${name}_CONCURRENCY: usize = (\\d+);`).exec(source)?.[1]);
+  assert.deepEqual(DEFAULT_API_PERMIT_LIMITS, {
+    receivePack: constant('RECEIVE_PACK'),
+    uploadPack: constant('UPLOAD_PACK'),
+    gitMaterialization: constant('GIT_MATERIALIZATION'),
+    gitRead: constant('GIT_READ'),
+    gitSegmentIngest: constant('GIT_SEGMENT_INGEST'),
+    objectStore: constant('OBJECT_STORE'),
+  });
+  assert.deepEqual(apiPermitLimits({}), { ...DEFAULT_API_PERMIT_LIMITS });
+  assert.equal(apiPermitLimits({ SCOPE_BENCH_GIT_READ_CONCURRENCY: '3' }).gitRead, 3);
+});
+
+test('native protocol selection follows the protocol label', () => {
+  assert.equal(nativeProtocol({ protocolLabel: 'native' }), true);
+  assert.equal(nativeProtocol({ protocolLabel: 'current' }), false);
+  const required = { SCOPE_BENCH_API_URL: 'http://localhost:1', SCOPE_BENCH_AUTH_TOKEN: 't' };
+  assert.equal(agentConfiguration(required).protocol, 'current');
+  assert.equal(agentConfiguration({ ...required, SCOPE_LOAD_PROTOCOL_LABEL: 'native' }).protocol, 'native');
+  assert.equal(agentConfiguration({ ...required, SCOPE_AGENT_PROTOCOL: 'native' }).protocol, 'native');
+  assert.throws(() => agentConfiguration({ ...required, SCOPE_AGENT_PROTOCOL: 'svn' }), /SCOPE_AGENT_PROTOCOL/);
+});
+
+test('native seed batches stay under the upload cap and mirror Git update shapes', () => {
+  const files = [10, 20, 30, 5].map((size, index) => ({ path: `/f${index}`, bytes: Buffer.alloc(size) }));
+  assert.deepEqual(seedBatches(files, 30).map((batch) => batch.map(({ path }) => path)), [['/f0', '/f1'], ['/f2'], ['/f3']]);
+  const fixture = { writeDeltaBytes: 5, changedFileCount: 3, landingFileBytes: 64, update: 7 };
+  const changes = nativeUpdateChanges(fixture, { changedFileBytes: 32 }, 'marker');
+  assert.deepEqual(changes.map(({ path }) => path), [
+    '/load-update.txt', '/load-delta/0000.bin', '/load-files/000000.txt', '/load-files/000001.txt', '/README.html',
+  ]);
+  assert.equal(changes[1].bytes.length, 5);
+  assert.match(changes[2].bytes.toString(), /^scope-load-update:7\n/);
+  assert.match(changes[4].bytes.toString(), /^<p>Scope load-test README update 7<\/p>/);
+});
+
+test('native railway workloads seed, push, sync, and clone with verified objects', async (context) => {
+  const stub = new NativeVcsStub();
+  const apiUrl = await stub.listen();
+  const dir = await mkdtemp(join(tmpdir(), 'scope-native-load-'));
+  context.after(async () => { await stub.close(); await rm(dir, { recursive: true, force: true }); });
+  await mkdir(join(dir, 'fixture'), { recursive: true });
+  await mkdir(join(dir, '.git'), { recursive: true });
+  await writeFile(join(dir, '.git', 'HEAD'), 'ignored');
+  await writeFile(join(dir, 'fixture', '0000.bin'), Buffer.alloc(300 * 1024, 7));
+  await writeFile(join(dir, 'load-update.txt'), 'seed\n');
+  assert.deepEqual((await fixtureFiles(dir)).map(({ path }) => path), ['/fixture/0000.bin', '/load-update.txt']);
+  const config = { token: 'owner-token', timeoutMs: 10_000, changedFileBytes: 16, protocolLabel: 'native' };
+  const fixture = {
+    owner: 'acme', repo: 'demo', dir, historyDepth: 3, logicalBytes: 300 * 1024,
+    writeDeltaBytes: 1024, landingFileBytes: 0, changedFileCount: 0, update: 0,
+  };
+  await seedNativeFixture(config, apiUrl, fixture, 'private');
+  assert.equal(stub.zones.public.seq, 3);
+  const fetchClients = await createNativeFetchClients(config, [fixture], 1, () => apiUrl);
+  assert.deepEqual(fetchClients[0].frontier, { public: 3 });
+  const pool = [...fetchClients];
+  const writes = [fixture];
+  const helpers = {
+    endpointFor: () => apiUrl,
+    routeKey: (worker, iteration) => `${worker}:${iteration}`,
+    withResource: async (items, operation) => operation(items === 'pairs' ? pool[0] : writes[0]),
+    pairs: 'pairs', writes: 'writes', read: () => fixture,
+  };
+  const workloadContext = { config, fetchClients };
+  const run = (name) => nativeOperationFor(name, workloadContext, helpers)(0, 1, performance.now());
+  const warm = await run('warm-fetch');
+  assert.equal(warm.ok, true, warm.error);
+  assert.equal(warm.logicalBytes, 0);
+  assert.equal(warm.json, undefined);
+  const incremental = await run('incremental-fetch');
+  assert.equal(incremental.ok, true, incremental.error);
+  assert.ok(incremental.logicalBytes >= 1024);
+  assert.deepEqual(fetchClients[0].frontier, { public: 4 });
+  const pushed = await run('push-persistence');
+  assert.equal(pushed.ok, true, pushed.error);
+  assert.match(pushed.marker, /^2:1:/);
+  const cloned = await run('full-clone');
+  assert.equal(cloned.ok, true, cloned.error);
+  assert.ok(cloned.objects >= 1);
+  assert.equal(nativeOperationFor('code-read', workloadContext, helpers), null);
+});
+
+test('native agent pushes are fetched by change id and merges land without conflicts', async (context) => {
+  const stub = new NativeVcsStub();
+  const apiUrl = await stub.listen();
+  context.after(() => stub.close());
+  const config = {
+    apiUrl, token: 'owner-token', seedFiles: 2, seedFileBytes: 64, agents: 2, commits: 2, deltaBytes: 32,
+    runLabel: 'native-test', stages: [1, 2], mergesPerStage: 1,
+  };
+  const repository = { owner: 'acme', name: 'demo', view: 'private' };
+  const seed = await seedNativeMain(config, repository);
+  assert.deepEqual(seed.frontier, { public: 1 });
+  const agents = prepareNativeAgents(config, repository);
+  const push = await nativePushNext(config, repository, agents[0]);
+  assert.equal(push.ok, true, push.error);
+  const fetched = await nativeFetchAndVerify(config, repository, push);
+  assert.equal(fetched.fetch.ok, true, fetched.fetch.error);
+  assert.equal(fetched.pushToFetch.ok, true);
+  const missing = await nativeFetchAndVerify(config, repository, { ...push, changeId: 'ffff' });
+  assert.match(missing.fetch.error, /stale sync/);
+  const rows = [];
+  const report = { preparation: {} };
+  const mapConcurrent = async (items, _concurrency, operation) => { for (const item of items) await operation(item); };
+  await runNativeMergeStages({ config, interrupted: false }, repository, agents, report, {
+    record: (_report, row) => rows.push(row), mapConcurrent, batchSize: (perStage, concurrency) => Math.max(perStage, concurrency),
+  });
+  assert.deepEqual(rows.map(({ mode, concurrency, ok, operations }) => [mode, concurrency, ok, operations]), [['merge', 1, 1, 1], ['merge', 2, 1, 1]]);
+});
+
+test('native agent pushes re-prepare after a zone moved under their ticket', async (context) => {
+  const stub = new NativeVcsStub();
+  const apiUrl = await stub.listen();
+  context.after(() => stub.close());
+  const config = { apiUrl, token: 'owner-token', agents: 1, commits: 1, deltaBytes: 8, runLabel: 'retry' };
+  const repository = { owner: 'acme', name: 'demo', view: 'private' };
+  const [agent] = prepareNativeAgents(config, repository);
+  const apply = stub.apply.bind(stub);
+  let raced = false;
+  stub.apply = (view, user, input) => {
+    if (!raced) {
+      raced = true;
+      stub.merge(view, user, { request_ops: [{ op: 'delete', path: '/elsewhere.txt' }], message: 'race' });
+    }
+    return apply(view, user, input);
+  };
+  const push = await nativePushNext(config, repository, agent);
+  assert.equal(push.ok, true, push.error);
+  assert.equal(push.conflictRetries, 1);
+  assert.equal(agent.next, 1);
+});

@@ -12,6 +12,7 @@ pub(crate) const SCOPE_DATA_DIR_ENV: &str = "SCOPE_DATA_DIR";
 pub(crate) const SCOPE_OBJECT_ENCRYPTION_KEY_ENV: &str = "SCOPE_OBJECT_ENCRYPTION_KEY";
 pub(crate) const SCOPE_OBJECT_STORE_MAX_BYTES_ENV: &str = "SCOPE_OBJECT_STORE_MAX_BYTES";
 pub(crate) const SCOPE_GIT_CACHE_MAX_BYTES_ENV: &str = "SCOPE_GIT_CACHE_MAX_BYTES";
+pub(crate) const SCOPE_NATIVE_VCS_ENV: &str = "SCOPE_NATIVE_VCS";
 pub(crate) const CLERK_ISSUER_ENV: &str = "CLERK_ISSUER";
 pub(crate) const CLERK_JWKS_URL_ENV: &str = "CLERK_JWKS_URL";
 pub(crate) const CLERK_AUTHORIZED_PARTIES_ENV: &str = "CLERK_AUTHORIZED_PARTIES";
@@ -51,6 +52,16 @@ fn git_public_url(
                 "{SCOPE_API_PUBLIC_URL_ENV} is required to create repository Git remote metadata"
             )
         })
+}
+
+pub(crate) fn native_vcs_enabled_from_env() -> bool {
+    native_vcs_enabled(std::env::var(SCOPE_NATIVE_VCS_ENV).ok().as_deref())
+}
+
+fn native_vcs_enabled(value: Option<&str>) -> bool {
+    value
+        .map(str::trim)
+        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
 pub(crate) fn non_empty_env(name: &str) -> Option<String> {
@@ -111,6 +122,22 @@ mod tests {
         for configured in [None, Some(String::new()), Some(" \t\n".to_string())] {
             let error = git_public_url(configured, None).unwrap_err();
             assert!(error.to_string().contains(SCOPE_API_PUBLIC_URL_ENV));
+        }
+    }
+
+    #[test]
+    fn native_vcs_is_off_unless_explicitly_enabled() {
+        for (value, enabled) in [
+            (None, false),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("false"), false),
+            (Some("yes"), false),
+            (Some("1"), true),
+            (Some("true"), true),
+            (Some(" TRUE "), true),
+        ] {
+            assert_eq!(native_vcs_enabled(value), enabled, "{value:?}");
         }
     }
 

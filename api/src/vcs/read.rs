@@ -1,0 +1,218 @@
+use super::{access::NativeRepo, storage};
+use crate::{error::ApiError, state::AppState};
+use scope_domain::views::ZoneId;
+use scope_postgres::db::{NativeObjectLocation, NativeSlabRecord, NativeZoneFrontier};
+use scope_vcs::{
+    DeltaOp, HashDomain, MAIN_REF, ObjectId, OpenRequest, OpenResponse, PublishedSlabDescriptor,
+    SlabObjectsResponse, SyncRequest, SyncResponse, WireObject, ZoneDelta, ZoneFrontierSummary,
+    ZoneManifest,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn ensure_main(ref_name: &str) -> Result<(), ApiError> {
+    if ref_name == MAIN_REF {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(format!(
+            "native VCS serves only the {MAIN_REF} ref"
+        )))
+    }
+}
+
+fn descriptor(slab: NativeSlabRecord) -> PublishedSlabDescriptor {
+    PublishedSlabDescriptor {
+        zone: slab.zone,
+        slab_id: slab.slab_id,
+        min_seq: slab.min_seq,
+        max_seq: slab.max_seq,
+        compressed_bytes: slab.compressed_bytes,
+    }
+}
+
+fn visible_manifest(
+    repo: &NativeRepo,
+    frontier: &NativeZoneFrontier,
+) -> Result<Option<(ObjectId, Vec<u8>)>, ApiError> {
+    let (Some(id), Some(bytes)) = (frontier.manifest_id, frontier.manifest.as_ref()) else {
+        return Ok(None);
+    };
+    let manifest = ZoneManifest::decode_canonical(bytes).map_err(|error| {
+        ApiError::internal_message(format!("stored zone manifest is unreadable: {error}"))
+    })?;
+    let views = repo.repo_config.views();
+    let entries = manifest.entries();
+    if entries
+        .iter()
+        .all(|entry| views.shows(&repo.view, &entry.path, &frontier.zone))
+    {
+        return Ok(Some((id, bytes.clone())));
+    }
+    let shown = entries
+        .iter()
+        .filter(|entry| views.shows(&repo.view, &entry.path, &frontier.zone))
+        .cloned()
+        .collect();
+    let filtered = ZoneManifest::from_entries(shown)
+        .map_err(|error| ApiError::internal_message(error.to_string()))?
+        .encode_canonical();
+    Ok(Some((
+        ObjectId::hash(HashDomain::Manifest, &filtered),
+        filtered,
+    )))
+}
+
+pub(super) async fn open(
+    state: &AppState,
+    repo: NativeRepo,
+    request: OpenRequest,
+) -> Result<OpenResponse, ApiError> {
+    ensure_main(&request.ref_name)?;
+    let store = state.metadata.native_vcs();
+    let frontiers = store.zone_frontiers(&repo.repo_id, &repo.zones).await?;
+    let mut zones = Vec::with_capacity(frontiers.len());
+    let mut inline_manifests = BTreeMap::new();
+    for frontier in frontiers.values() {
+        let manifest = visible_manifest(&repo, frontier)?;
+        zones.push(ZoneFrontierSummary {
+            zone: frontier.zone.clone(),
+            head_seq: frontier.head_seq,
+            manifest_id: manifest.as_ref().map(|(id, _)| *id),
+        });
+        if let Some((_, bytes)) = manifest {
+            inline_manifests.insert(frontier.zone.clone(), bytes);
+        }
+    }
+    let published_slabs = if request.include_history {
+        store
+            .published_slabs(&repo.repo_id, &repo.zones, None)
+            .await?
+            .into_iter()
+            .map(descriptor)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(OpenResponse {
+        change_id: store.latest_change(&repo.repo_id, &repo.zones).await?,
+        repo_id: repo.repo_id,
+        view: repo.view,
+        zones,
+        inline_manifests,
+        published_slabs,
+    })
+}
+
+pub(super) async fn sync(
+    state: &AppState,
+    repo: NativeRepo,
+    request: SyncRequest,
+) -> Result<SyncResponse, ApiError> {
+    ensure_main(&request.ref_name)?;
+    let store = state.metadata.native_vcs();
+    let frontiers = store.zone_frontiers(&repo.repo_id, &repo.zones).await?;
+    let views = repo.repo_config.views();
+    let mut deltas = BTreeMap::new();
+    let mut frontier = BTreeMap::new();
+    let mut objects = Vec::new();
+    let mut slab_ids = BTreeMap::<ZoneId, BTreeSet<String>>::new();
+    for (zone, current) in frontiers {
+        let known = request.frontier.get(&zone).copied().unwrap_or(0);
+        if known > current.head_seq {
+            return Err(ApiError::conflict(format!(
+                "client frontier for zone {zone} is ahead of the server"
+            )));
+        }
+        frontier.insert(zone.clone(), current.head_seq);
+        if known == current.head_seq {
+            continue;
+        }
+        let zone_deltas = store
+            .zone_deltas_after(&repo.repo_id, &zone, known)
+            .await?
+            .into_iter()
+            .map(|mut delta| {
+                delta
+                    .ops
+                    .retain(|op| views.shows(&repo.view, op.path(), &zone));
+                delta
+            })
+            .collect::<Vec<ZoneDelta>>();
+        if request.include_objects {
+            let ids = zone_deltas
+                .iter()
+                .flat_map(|delta| &delta.ops)
+                .filter_map(|op| match op {
+                    DeltaOp::Upsert { object_id, .. } => Some(*object_id),
+                    DeltaOp::Delete { .. } => None,
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            for object in store.published_objects(&repo.repo_id, &zone, &ids).await? {
+                match object.location {
+                    NativeObjectLocation::Inline(bytes) => objects.push(WireObject {
+                        zone: zone.clone(),
+                        id: object.object_id,
+                        bytes,
+                    }),
+                    NativeObjectLocation::Slab { slab_id, .. } => {
+                        slab_ids.entry(zone.clone()).or_default().insert(slab_id);
+                    }
+                }
+            }
+        }
+        deltas.insert(zone, zone_deltas);
+    }
+    let mut published_slabs = Vec::new();
+    for (zone, ids) in slab_ids {
+        let ids = ids.into_iter().collect::<Vec<_>>();
+        published_slabs.extend(
+            store
+                .published_slabs(&repo.repo_id, std::slice::from_ref(&zone), Some(&ids))
+                .await?
+                .into_iter()
+                .map(descriptor),
+        );
+    }
+    Ok(SyncResponse {
+        change_id: store.latest_change(&repo.repo_id, &repo.zones).await?,
+        frontier,
+        deltas,
+        objects,
+        published_slabs,
+    })
+}
+
+pub(super) async fn slab(
+    state: &AppState,
+    repo: NativeRepo,
+    zone: &str,
+    slab_id: &str,
+) -> Result<SlabObjectsResponse, ApiError> {
+    let not_found = || ApiError::not_found("slab not found");
+    let zone = ZoneId::parse(zone).map_err(|_| not_found())?;
+    if !repo.reads_zone(&zone) {
+        return Err(not_found());
+    }
+    let record = state
+        .metadata
+        .native_vcs()
+        .slab(&repo.repo_id, &zone, slab_id)
+        .await?
+        .filter(|record| record.published)
+        .ok_or_else(not_found)?;
+    let objects = storage::open_slab(state, &repo.repo_id, &zone, &record.object_key, None)
+        .await?
+        .into_iter()
+        .map(|(id, bytes)| WireObject {
+            zone: zone.clone(),
+            id,
+            bytes,
+        })
+        .collect();
+    Ok(SlabObjectsResponse {
+        zone,
+        slab_id: record.slab_id,
+        objects,
+    })
+}

@@ -1,5 +1,5 @@
 use crate::{
-    config::{data_dir, git_cache_max_bytes_from_env, git_repo_root},
+    config::{data_dir, git_cache_max_bytes_from_env, git_repo_root, native_vcs_enabled_from_env},
     git::repository_engine::RepositoryEngine,
     object_store_config::{encryption_key_from_env, s3_backend_from_env},
     persistence::ensure_private_dir,
@@ -9,7 +9,26 @@ use crate::{
 use scope_storage::{
     EncryptedObjectStore, EncryptionKey, GitSegmentStore, ObjectBackend, ObjectStore,
 };
+use scope_vcs::MasterKey;
 use std::{path::PathBuf, sync::Arc};
+
+const VCS_MASTER_KEY_VERSION: u32 = 1;
+
+pub(crate) struct NativeVcsRuntime {
+    pub(crate) enabled: bool,
+    pub(crate) master_key: Arc<MasterKey>,
+    pub(crate) object_backend: Arc<dyn ObjectBackend>,
+}
+
+impl NativeVcsRuntime {
+    fn new(enabled: bool, raw_key: &[u8; 32], object_backend: Arc<dyn ObjectBackend>) -> Self {
+        Self {
+            enabled,
+            master_key: Arc::new(MasterKey::derive_from_root(raw_key, VCS_MASTER_KEY_VERSION)),
+            object_backend,
+        }
+    }
+}
 
 pub(crate) enum StorageSource {
     S3,
@@ -24,6 +43,7 @@ pub(crate) struct StorageRuntime {
     pub(crate) runtime_budgets: Arc<RuntimeBudgets>,
     pub(crate) repository_engine: Arc<RepositoryEngine>,
     pub(crate) push_intent_signing_key: Arc<[u8]>,
+    pub(crate) native_vcs: NativeVcsRuntime,
     #[cfg(test)]
     pub(crate) test_object_backend: Arc<scope_storage::MemoryBackend>,
     #[cfg(test)]
@@ -49,6 +69,8 @@ impl StorageRuntime {
             key.clone(),
             scope_storage::GitSegmentStoreConfig::from_env(data_dir.join("git-segments"))?,
         )?;
+        let native_vcs =
+            NativeVcsRuntime::new(native_vcs_enabled_from_env(), &raw_key, backend.clone());
         Self::new(
             data_dir,
             Arc::new(EncryptedObjectStore::new(backend, key)),
@@ -57,6 +79,7 @@ impl StorageRuntime {
             git_cache_max_bytes_from_env()?,
             push_intent_signing_key(&raw_key)
                 .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?,
+            native_vcs,
         )
     }
 
@@ -83,6 +106,7 @@ impl StorageRuntime {
             RuntimeBudgets::from_config(Default::default()),
             crate::config::DEFAULT_GIT_CACHE_MAX_BYTES,
             Arc::from(b"scope-test-push-intent-signing-key".as_slice()),
+            NativeVcsRuntime::new(false, &[7_u8; 32], object_backend.clone()),
         )
         .unwrap();
         storage.test_object_backend = object_backend;
@@ -97,6 +121,7 @@ impl StorageRuntime {
         runtime_budgets: RuntimeBudgets,
         git_cache_max_bytes: usize,
         push_intent_signing_key: Arc<[u8]>,
+        native_vcs: NativeVcsRuntime,
     ) -> anyhow::Result<Self> {
         let runtime_budgets = Arc::new(runtime_budgets);
         let object_store = Arc::new(BudgetedObjectStore::new(
@@ -117,6 +142,7 @@ impl StorageRuntime {
             runtime_budgets,
             repository_engine,
             push_intent_signing_key,
+            native_vcs,
             #[cfg(test)]
             test_object_backend: Arc::new(scope_storage::MemoryBackend::default()),
             #[cfg(test)]

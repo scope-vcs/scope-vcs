@@ -1,0 +1,301 @@
+use super::*;
+use scope_vcs::{ConflictKind, MergeRequest, MergeResponse, SlabObjectsResponse};
+
+fn large(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|index| (index as u8).wrapping_mul(31).wrapping_add(seed))
+        .collect()
+}
+
+impl Native {
+    async fn slab(&self, view: &str, bearer: &str, zone: &str, slab_id: &str) -> StatusCode {
+        let uri = routes::vcs_slab(view, TEST_REPO_OWNER, TEST_REPO_NAME, zone, slab_id);
+        self.call("GET", &uri, Some(bearer), None).await.0
+    }
+
+    async fn slab_objects(
+        &self,
+        view: &str,
+        bearer: &str,
+        zone: &str,
+        slab_id: &str,
+    ) -> SlabObjectsResponse {
+        let uri = routes::vcs_slab(view, TEST_REPO_OWNER, TEST_REPO_NAME, zone, slab_id);
+        let (status, body) = self.call("GET", &uri, Some(bearer), None).await;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    async fn merge(
+        &self,
+        view: &str,
+        bearer: &str,
+        request: &MergeRequest,
+    ) -> (StatusCode, MergeResponse) {
+        let (status, body) = self.post("merge", view, Some(bearer), request).await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::CONFLICT,
+            "{status}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+}
+
+fn merge_request(base: u64, ops: Vec<DeltaOp>, uploads: Vec<UploadedObject>) -> MergeRequest {
+    MergeRequest {
+        base_change_id: None,
+        base_zone_seqs: BTreeMap::from([(zone("public"), base)]),
+        request_ops: ops,
+        uploaded_objects: uploads,
+        message: "merge request".into(),
+        allow_conflicts: false,
+    }
+}
+
+#[tokio::test]
+async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone_readers() {
+    let native = native().await;
+    let public_blob = large(300 * 1024, 3);
+    let private_blob = large(20 * 1024, 7);
+    let pushed = native
+        .push(
+            "private",
+            &owner(),
+            &[
+                upsert("/assets/big.bin", &public_blob),
+                upsert("/secret/model.bin", &private_blob),
+            ],
+            vec![upload(&public_blob), upload(&private_blob)],
+        )
+        .await;
+    assert!(!pushed.stored_inline);
+    assert_eq!(native.state.test_object_backend.object_count(), 2);
+    assert!(
+        !native
+            .state
+            .test_object_backend
+            .contains_bytes(&private_blob[..4096])
+    );
+    assert!(
+        !native
+            .state
+            .test_object_backend
+            .contains_bytes(&public_blob[..4096])
+    );
+
+    let public_sync = native.sync("public", &member(), true).await;
+    assert!(public_sync.objects.is_empty());
+    assert_eq!(public_sync.published_slabs.len(), 1);
+    let public_slab = public_sync.published_slabs[0].clone();
+    assert_eq!(public_slab.zone, zone("public"));
+    assert_eq!((public_slab.min_seq, public_slab.max_seq), (1, 1));
+    let served = native
+        .slab_objects("public", &member(), "public", &public_slab.slab_id)
+        .await;
+    assert_eq!(served.objects.len(), 1);
+    assert_eq!(served.objects[0].bytes, public_blob);
+
+    let full = native.open("private", &owner()).await;
+    let private_slab = full
+        .published_slabs
+        .iter()
+        .find(|slab| slab.zone == zone("private"))
+        .unwrap()
+        .clone();
+    let owner_private = native
+        .slab_objects("private", &owner(), "private", &private_slab.slab_id)
+        .await;
+    assert_eq!(owner_private.objects[0].bytes, private_blob);
+    for (view, zone_name, slab_id) in [
+        ("public", "private", private_slab.slab_id.as_str()),
+        ("public", "public", private_slab.slab_id.as_str()),
+        ("public", "public", "0000"),
+        ("public", "not a zone", public_slab.slab_id.as_str()),
+    ] {
+        assert_eq!(
+            native.slab(view, &member(), zone_name, slab_id).await,
+            StatusCode::NOT_FOUND,
+            "{view} {zone_name}"
+        );
+    }
+    assert_eq!(
+        native
+            .slab("private", &member(), "private", &private_slab.slab_id)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+
+    let draft_blob = large(270 * 1024, 11);
+    let ops = [upsert("/drafts/big.bin", &draft_blob)];
+    let ticket = native.prepare("public", &member(), &ops).await;
+    let request = ApplyRequest {
+        ticket_id: ticket.ticket_id,
+        message: "draft".into(),
+        ops: ops.to_vec(),
+        uploaded_objects: vec![upload(&draft_blob)],
+        mode: ApplyMode::Request {
+            request_id: "req_slab".into(),
+        },
+    };
+    let drafted: ApplyResponse = native.ok("apply", "public", &member(), &request).await;
+    assert!(!drafted.stored_inline);
+    assert_eq!(native.state.test_object_backend.object_count(), 3);
+    let reopened = native.open("public", &member()).await;
+    assert_eq!(reopened.published_slabs.len(), 1);
+}
+
+#[tokio::test]
+async fn native_vcs_merges_touch_only_request_zones_and_preserve_conflicts() {
+    let native = native().await;
+    let base_a = b"line one\nline two\nline three\n".to_vec();
+    let secret = b"private\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[
+                upsert("/docs/a.txt", &base_a),
+                upsert("/secret/s.txt", &secret),
+            ],
+            vec![upload(&base_a), upload(&secret)],
+        )
+        .await;
+    let main_a = b"LINE ONE\nline two\nline three\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/docs/a.txt", &main_a)],
+            vec![upload(&main_a)],
+        )
+        .await;
+
+    let request_a = b"line one\nline two\nLINE THREE\n".to_vec();
+    let new_c = b"new file\n".to_vec();
+    let (status, merged) = native
+        .merge(
+            "public",
+            &member(),
+            &merge_request(
+                1,
+                vec![
+                    upsert("/docs/a.txt", &request_a),
+                    upsert("/docs/c.txt", &new_c),
+                ],
+                vec![upload(&request_a), upload(&new_c)],
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(merged.merged_paths, 2);
+    assert!(merged.conflicts.is_empty());
+    assert!(merged.change_id.is_some());
+    assert_eq!(merged.frontier, BTreeMap::from([(zone("public"), 3)]));
+
+    let full = native.sync("private", &owner(), true).await;
+    assert_eq!(full.frontier[&zone("private")], 1);
+    assert_eq!(full.deltas[&zone("private")].len(), 1);
+    let clean = b"LINE ONE\nline two\nLINE THREE\n".to_vec();
+    assert!(full.objects.iter().any(|object| object.bytes == clean));
+    let last = full.deltas[&zone("public")].last().unwrap();
+    assert!(last.ops.contains(&upsert("/docs/a.txt", &clean)));
+
+    let conflicting = b"OTHER ONE\nline two\nline three\n".to_vec();
+    let other = b"other\n".to_vec();
+    let ops = vec![
+        upsert("/docs/a.txt", &conflicting),
+        upsert("/docs/d.txt", &other),
+    ];
+    let uploads = vec![upload(&conflicting), upload(&other)];
+    let (status, refused) = native
+        .merge(
+            "public",
+            &member(),
+            &merge_request(1, ops.clone(), uploads.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused.change_id, None);
+    assert_eq!(refused.conflicts.len(), 1);
+    assert_eq!(refused.conflicts[0].path.as_str(), "/docs/a.txt");
+    assert_eq!(refused.conflicts[0].kind, ConflictKind::Content);
+    assert_eq!(refused.frontier, BTreeMap::from([(zone("public"), 3)]));
+
+    let mut allowed = merge_request(1, ops, uploads);
+    allowed.allow_conflicts = true;
+    let (status, partial) = native.merge("public", &member(), &allowed).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(partial.merged_paths, 1);
+    assert_eq!(partial.conflicts.len(), 1);
+    assert_eq!(partial.frontier, BTreeMap::from([(zone("public"), 4)]));
+    let after = native.sync("private", &owner(), false).await;
+    assert_eq!(after.frontier[&zone("private")], 1);
+    let latest = after.deltas[&zone("public")].last().unwrap();
+    assert_eq!(latest.ops, vec![upsert("/docs/d.txt", &other)]);
+
+    let (status, body) = native
+        .post(
+            "merge",
+            "public",
+            Some(&member()),
+            &merge_request(1, vec![upsert("/secret/s.txt", b"x")], vec![upload(b"x")]),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let (status, unchanged) = native
+        .merge(
+            "public",
+            &member(),
+            &merge_request(3, vec![upsert("/docs/d.txt", &other)], Vec::new()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!((unchanged.change_id, unchanged.merged_paths), (None, 0));
+}
+
+#[tokio::test]
+async fn native_vcs_first_native_push_initializes_an_awaiting_repository() {
+    let native = native_with(true, RepoLifecycleState::AwaitingFirstPush).await;
+    let readme = b"first\n".to_vec();
+    let (status, _) = native
+        .post(
+            "open",
+            "public",
+            Some(&member()),
+            &OpenRequest {
+                ref_name: "main".into(),
+                include_history: false,
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let pushed = native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/README.md", &readme)],
+            vec![upload(&readme)],
+        )
+        .await;
+    assert_eq!(pushed.frontier[&zone("public")], 1);
+    let opened = native.open("private", &owner()).await;
+    assert_eq!(manifest_paths(&opened, "public"), ["/README.md"]);
+    let (status, _) = native
+        .post(
+            "open",
+            "private",
+            Some(&owner()),
+            &OpenRequest {
+                ref_name: "feature".into(),
+                include_history: false,
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

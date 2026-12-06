@@ -79,6 +79,7 @@ mod landing_file;
 mod main_pool;
 mod mcp;
 mod merge_commits;
+mod native_vcs;
 mod pool_pack;
 mod push_intent_completion;
 mod repo_cleanup;

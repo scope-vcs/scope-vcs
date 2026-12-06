@@ -10,6 +10,9 @@ import { execute, killCommandTree } from './subprocess.mjs';
 import { writeLinearHistoryStream } from './git-history.mjs';
 import { directoryBytes, message } from './host.mjs';
 import { configuration, publicConfig } from './load-config.mjs';
+import {
+  NATIVE_WORKLOADS, createNativeFetchClients, nativeOperationFor, nativeProtocol, seedNativeFixture,
+} from './native-load.mjs';
 import { persistReport } from './load-report.mjs';
 import {
   changedFileCountSlope, historySizeSlope, landingFileSizeSlope, normalizedRates, percentile, round,
@@ -49,6 +52,7 @@ async function main() {
     console.log(`targets: ${config.apiUrls.join(', ')} · routing: ${config.routingMode} · topology: ${config.topologyLabel} · read replicas: ${config.readReplicaCount} · repeat: ${config.repeatIndex}`);
     console.log(config.rates ? `rates: ${config.rates.join(', ')}/s` : `concurrency: ${config.stages.join(', ')}`);
     console.log('seeding public repositories for read and mixed workloads...');
+    if (nativeProtocol(config)) console.log(`native protocol: ${[...NATIVE_WORKLOADS].join(', ')} run over /vcs/v1; other workloads stay on Git and REST`);
     const needsReadFixtures = config.workloads.some((name) => [
       'full-clone', 'code-read', 'repo-read', 'projection-read', 'tree-read', 'blob-read', 'history-read',
     ].includes(name));
@@ -89,9 +93,10 @@ async function main() {
         mixedFixtures.push(fixture);
       }
     }
-    const fetchClients = needsFetchClients(config.workloads)
-      ? await createFetchClients(config, cleanup, runRoot, mixedFixtures)
-      : [];
+    const fetchClients = !needsFetchClients(config.workloads) ? []
+      : nativeProtocol(config)
+        ? await createNativeFetchClients(config, mixedFixtures, fetchClientCount(config), (fixture) => endpointFor(config, fixture))
+        : await createFetchClients(config, cleanup, runRoot, mixedFixtures);
     const context = { config, runRoot, readFixtures, churnFixtures, mixedFixtures, fetchClients, interrupted: () => interrupted };
     for (const name of config.workloads) {
       if (interrupted) break;
@@ -182,6 +187,9 @@ function operationFor(name, context) {
   const writes = pooled(context.mixedFixtures);
   const mixedRead = rotating(context.mixedFixtures);
   const routeKey = (worker, iteration) => `${name}:${worker}:${iteration}`;
+  const native = nativeProtocol(context.config)
+    && nativeOperationFor(name, context, { endpointFor, routeKey, withResource, pairs, writes, read });
+  if (native) return native;
   if (name === 'warm-fetch') return (worker, iteration, scheduledAt) => withResource(
     pairs,
     (pair) => gitFetch(context.config, pair, scheduledAt, routeKey(worker, iteration)),
@@ -217,11 +225,7 @@ function operationFor(name, context) {
       byteSource: 'git-command-output',
     };
   };
-  if (name === 'repo-read') return (worker, iteration, scheduledAt) => { const fixture = read(); return apiRead(context.config, repoPath(fixture), scheduledAt, fixture, routeKey(worker, iteration)); };
-  if (name === 'projection-read') return (worker, iteration, scheduledAt) => { const fixture = read(); return apiRead(context.config, `${repoPath(fixture)}/projection-preview?view=public&source=live`, scheduledAt, fixture, routeKey(worker, iteration)); };
-  if (name === 'tree-read') return (worker, iteration, scheduledAt) => { const fixture = read(); return apiRead(context.config, `${repoPath(fixture)}/files`, scheduledAt, fixture, routeKey(worker, iteration)); };
-  if (name === 'blob-read') return (worker, iteration, scheduledAt) => { const fixture = read(); return apiRead(context.config, `${repoPath(fixture)}/files/content?path=load-update.txt`, scheduledAt, fixture, routeKey(worker, iteration)); };
-  if (name === 'history-read') return (worker, iteration, scheduledAt) => { const fixture = read(); return apiRead(context.config, `${repoPath(fixture)}/commits?view=public`, scheduledAt, fixture, routeKey(worker, iteration)); };
+  if (API_READ_WORKLOADS.has(name)) return (worker, iteration, scheduledAt) => { const fixture = read(); return apiRead(context.config, apiReadPath(name, fixture), scheduledAt, fixture, routeKey(worker, iteration)); };
   if (name === 'cold-churn') return (worker, iteration, scheduledAt) => clone(
     context.config, context.runRoot, churn(), scheduledAt, routeKey(worker, iteration),
   );
@@ -232,7 +236,7 @@ function operationFor(name, context) {
       const write = chooseWrite(index++, context.config.mixedWritePercent);
       if (write) return withResource(writes, (fixture) => tagOperation(updateAndPush(context.config, fixture, iteration, scheduledAt, operationKey), 'push'));
       const fixture = mixedRead();
-      return tagOperation(apiRead(context.config, `${repoPath(fixture)}/files/content?path=load-update.txt`, scheduledAt, fixture, operationKey), 'read');
+      return tagOperation(apiRead(context.config, apiReadPath('blob-read', fixture), scheduledAt, fixture, operationKey), 'read');
     };
   }
   if (name === 'consistency') return (worker, iteration, scheduledAt) => withResource(
@@ -240,6 +244,18 @@ function operationFor(name, context) {
     (fixture) => writeThenVerify(context.config, fixture, iteration, scheduledAt, routeKey(worker, iteration)),
   );
   throw new Error(`unsupported workload: ${name}`);
+}
+
+const API_READ_WORKLOADS = new Set(['repo-read', 'projection-read', 'tree-read', 'blob-read', 'history-read']);
+
+export function apiReadPath(name, fixture) {
+  const base = repoPath(fixture);
+  if (name === 'repo-read') return base;
+  if (name === 'projection-read') return `${base}/projection-preview?view=public&source=live`;
+  if (name === 'tree-read') return `${base}/files`;
+  if (name === 'blob-read') return `${base}/files/content?path=load-update.txt`;
+  if (name === 'history-read') return `${base}/history?view=public`;
+  throw new Error(`unsupported API read workload: ${name}`);
 }
 
 function rotating(items) {
@@ -415,6 +431,7 @@ export async function seedRepository(config, cleanup, runRoot, label, bytes, his
     const initialPush = await pushCurrentHead(config, fixture);
     if (!initialPush.ok) throw new Error(initialPush.error || 'initial fixture push failed');
     fixture.pushToken = config.token;
+    if (nativeProtocol(config)) await seedNativeFixture(config, endpointFor(config, fixture), fixture, remoteView(fixture.pushRemotePath));
     return fixture;
   } catch (error) {
     if (attempt < 3 && /(?:HTTP |error: )5\d\d/i.test(message(error))) {

@@ -55,6 +55,7 @@ scope_content_lifecycle.workspace = true
 scope_git.workspace = true
 scope_languages.workspace = true
 scope_storage.workspace = true
+scope_vcs.workspace = true
 scope_product_analytics.workspace = true
 url = "2.5.7"
 scope_git_process.workspace = true

@@ -1,0 +1,205 @@
+use crate::{
+    delta::{DeltaOp, ZoneDelta},
+    id::{ChangeId, ObjectId},
+    merge::ConflictEntry,
+};
+use scope_domain::views::{ViewId, ZoneId};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const MAIN_REF: &str = "main";
+pub const INLINE_UPLOAD_LIMIT_BYTES: u64 = 262_144;
+
+pub type ProposedPathOp = DeltaOp;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenRequest {
+    pub ref_name: String,
+    #[serde(default)]
+    pub include_history: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZoneFrontierSummary {
+    pub zone: ZoneId,
+    pub head_seq: u64,
+    pub manifest_id: Option<ObjectId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedSlabDescriptor {
+    pub zone: ZoneId,
+    pub slab_id: String,
+    pub min_seq: u64,
+    pub max_seq: u64,
+    pub compressed_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenResponse {
+    pub repo_id: String,
+    pub view: ViewId,
+    pub change_id: Option<ChangeId>,
+    pub zones: Vec<ZoneFrontierSummary>,
+    #[serde(with = "base64_map")]
+    pub inline_manifests: BTreeMap<ZoneId, Vec<u8>>,
+    pub published_slabs: Vec<PublishedSlabDescriptor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncRequest {
+    pub ref_name: String,
+    #[serde(default)]
+    pub frontier: BTreeMap<ZoneId, u64>,
+    #[serde(default)]
+    pub include_objects: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireObject {
+    pub zone: ZoneId,
+    pub id: ObjectId,
+    #[serde(with = "base64_bytes")]
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncResponse {
+    pub change_id: Option<ChangeId>,
+    pub frontier: BTreeMap<ZoneId, u64>,
+    pub deltas: BTreeMap<ZoneId, Vec<ZoneDelta>>,
+    pub objects: Vec<WireObject>,
+    pub published_slabs: Vec<PublishedSlabDescriptor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateObject {
+    pub object_id: ObjectId,
+    pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrepareRequest {
+    pub base_change_id: Option<ChangeId>,
+    #[serde(default)]
+    pub expected_zone_seqs: BTreeMap<ZoneId, u64>,
+    pub ops: Vec<ProposedPathOp>,
+    #[serde(default)]
+    pub candidate_objects: Vec<CandidateObject>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrepareResponse {
+    pub ticket_id: String,
+    pub missing_object_ids: Vec<ObjectId>,
+    pub expires_at_unix: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadedObject {
+    pub object_id: ObjectId,
+    #[serde(with = "base64_bytes")]
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ApplyMode {
+    Main,
+    Request { request_id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyRequest {
+    pub ticket_id: String,
+    pub message: String,
+    pub ops: Vec<ProposedPathOp>,
+    #[serde(default)]
+    pub uploaded_objects: Vec<UploadedObject>,
+    pub mode: ApplyMode,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyResponse {
+    pub change_id: ChangeId,
+    pub frontier: BTreeMap<ZoneId, u64>,
+    pub stored_inline: bool,
+    pub merged_paths: usize,
+    pub conflicts: Vec<ConflictEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeRequest {
+    pub base_change_id: Option<ChangeId>,
+    #[serde(default)]
+    pub base_zone_seqs: BTreeMap<ZoneId, u64>,
+    pub request_ops: Vec<ProposedPathOp>,
+    #[serde(default)]
+    pub uploaded_objects: Vec<UploadedObject>,
+    pub message: String,
+    #[serde(default)]
+    pub allow_conflicts: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeResponse {
+    pub change_id: Option<ChangeId>,
+    pub frontier: BTreeMap<ZoneId, u64>,
+    pub merged_paths: usize,
+    pub conflicts: Vec<ConflictEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlabObjectsResponse {
+    pub zone: ZoneId,
+    pub slab_id: String,
+    pub objects: Vec<WireObject>,
+}
+
+mod base64_bytes {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
+        let encoded = String::deserialize(deserializer)?;
+        STANDARD.decode(encoded).map_err(D::Error::custom)
+    }
+}
+
+mod base64_map {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use scope_domain::views::ZoneId;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _, ser::SerializeMap as _};
+    use std::collections::BTreeMap;
+
+    pub(super) fn serialize<S: Serializer>(
+        values: &BTreeMap<ZoneId, Vec<u8>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(values.len()))?;
+        for (zone, bytes) in values {
+            map.serialize_entry(zone, &STANDARD.encode(bytes))?;
+        }
+        map.end()
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<ZoneId, Vec<u8>>, D::Error> {
+        BTreeMap::<ZoneId, String>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(zone, encoded)| {
+                STANDARD
+                    .decode(encoded)
+                    .map(|bytes| (zone, bytes))
+                    .map_err(D::Error::custom)
+            })
+            .collect()
+    }
+}

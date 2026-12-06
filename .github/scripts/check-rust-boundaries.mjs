@@ -7,8 +7,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const execFileAsync = promisify(execFile)
 const applicationPackages = new Set(['api'])
 const leafPackages = new Set(['scope-domain', 'scope-git-process'])
-const contractDependencies = new Map([
-  ['scope-api-contract', new Set(['scope-domain'])],
+const narrowPackages = new Map([
+  ['scope-api-contract', { kind: 'contract', allowed: new Set(['scope-domain']) }],
+  ['scope-vcs', { kind: 'engine', allowed: new Set(['scope-domain']) }],
 ])
 const telemetryDependencies = /^(?:opentelemetry.*|tracing-opentelemetry|axum-tracing-opentelemetry)$/
 function workspacePackages(metadata) {
@@ -47,14 +48,14 @@ export function validateRustBoundaries(mainMetadata, cliMetadata, expectedCliRoo
     else if (actual.length > 0) errors.push(`${leaf}: domain leaf depends on ${actual.join(', ')}`)
   }
 
-  for (const [contract, allowed] of contractDependencies) {
-    const actual = dependencies.get(contract)
+  for (const [name, { kind, allowed }] of narrowPackages) {
+    const actual = dependencies.get(name)
     if (!actual) {
-      errors.push(`${contract}: required contract package is missing from the main workspace`)
+      errors.push(`${name}: required ${kind} package is missing from the main workspace`)
       continue
     }
     const forbidden = actual.filter((dependency) => !allowed.has(dependency))
-    if (forbidden.length > 0) errors.push(`${contract}: contract depends on ${forbidden.join(', ')}`)
+    if (forbidden.length > 0) errors.push(`${name}: ${kind} depends on ${forbidden.join(', ')}`)
   }
 
   for (const [name, actual] of dependencies) {
@@ -70,7 +71,7 @@ export function validateRustBoundaries(mainMetadata, cliMetadata, expectedCliRoo
   if (cliPackages.length !== 1 || cliPackages[0]?.name !== 'scope-cli') {
     errors.push('scope-cli: standalone workspace must contain only scope-cli')
   } else {
-    const allowed = new Set(['scope-api-contract', 'scope-dependency-analyzer', 'scope-domain'])
+    const allowed = new Set(['scope-api-contract', 'scope-dependency-analyzer', 'scope-domain', 'scope-vcs'])
     const actual = cliPackages[0].dependencies
       .filter(({ kind, source }) => kind !== 'dev' && source === null)
       .map(({ name }) => name)
@@ -137,6 +138,7 @@ async function main() {
     ['scope-api-contract', path.join(root, 'crates', 'scope-api-contract', 'Cargo.toml')],
     ['scope-dependency-analyzer', path.join(root, 'crates', 'scope-dependency-analyzer', 'Cargo.toml')],
     ['scope-domain', path.join(root, 'crates', 'scope-domain', 'Cargo.toml')],
+    ['scope-vcs', path.join(root, 'crates', 'scope-vcs', 'Cargo.toml')],
     ['scope-cli', path.join(cliRoot, 'Cargo.toml')],
   ].map(async ([name, manifest]) => [name, await readFile(manifest, 'utf8')])))
   await access(path.join(cliRoot, 'Cargo.lock'))

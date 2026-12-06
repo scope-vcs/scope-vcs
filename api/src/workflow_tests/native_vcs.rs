@@ -1,0 +1,613 @@
+use super::*;
+use scope_api_contract::routes;
+use scope_domain::repo_config::RepoConfigFileRule;
+use scope_vcs::{
+    ApplyMode, ApplyRequest, ApplyResponse, CandidateObject, DeltaOp, FileMode, OpenRequest,
+    OpenResponse, PrepareRequest, PrepareResponse, SyncRequest, SyncResponse, UploadedObject,
+    ZoneManifest, chunking::blob_id,
+};
+use serde::{Serialize, de::DeserializeOwned};
+
+mod slabs_and_merges;
+
+const MEMBER_SUBJECT: &str = "user_native_member";
+const MEMBER_EMAIL: &str = "native-member@example.com";
+
+struct Native {
+    state: AppState,
+    app: axum::Router,
+}
+
+fn zone(raw: &str) -> ZoneId {
+    ZoneId::parse(raw).unwrap()
+}
+
+fn native_config() -> RepoConfig {
+    let mut config = RepoConfig::with_default_zone(zone("public"));
+    config.files.rules = vec![RepoConfigFileRule {
+        path: "/secret/**".to_string(),
+        zone: zone("private"),
+    }];
+    config.validate().unwrap();
+    config
+}
+
+async fn native_with(enabled: bool, lifecycle: RepoLifecycleState) -> Native {
+    let mut state = test_state_with_repo();
+    cache_test_jwks(&state);
+    state.native_vcs_enabled = enabled;
+    let member_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", MEMBER_SUBJECT);
+    state
+        .metadata
+        .auth()
+        .insert_user_for_tests(test_user(member_id.clone(), "native-member", MEMBER_EMAIL))
+        .await
+        .unwrap();
+    state
+        .metadata
+        .repositories()
+        .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
+            repo.repo_config = native_config();
+            repo.bump_content_version();
+            repo.record.lifecycle_state = lifecycle;
+            repo.collaboration.members.push(test_repository_member(
+                TEST_REPO_ID,
+                member_id,
+                RepositoryMemberPermissions {
+                    can_push: true,
+                    can_change_file_visibility: false,
+                    view: ViewId::parse("public").unwrap(),
+                },
+            ));
+        })
+        .await
+        .unwrap();
+    let app = router(state.clone());
+    Native { state, app }
+}
+
+async fn native() -> Native {
+    native_with(true, RepoLifecycleState::Ready).await
+}
+
+fn owner() -> String {
+    bearer_header()
+}
+
+fn member() -> String {
+    bearer_header_for(MEMBER_SUBJECT, MEMBER_EMAIL)
+}
+
+fn upsert(path: &str, contents: &[u8]) -> DeltaOp {
+    DeltaOp::Upsert {
+        path: ScopePath::parse(path).unwrap(),
+        mode: FileMode::Regular,
+        object_id: blob_id(contents),
+        size_bytes: contents.len() as u64,
+    }
+}
+
+fn upload(contents: &[u8]) -> UploadedObject {
+    UploadedObject {
+        object_id: blob_id(contents),
+        bytes: contents.to_vec(),
+    }
+}
+
+impl Native {
+    async fn call(
+        &self,
+        method: &str,
+        uri: &str,
+        bearer: Option<&str>,
+        body: Option<String>,
+    ) -> (StatusCode, Vec<u8>) {
+        let response = api_request(self.app.clone(), method, uri, bearer, body.as_deref()).await;
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 64 * 1024 * 1024)
+            .await
+            .unwrap();
+        (status, body.to_vec())
+    }
+
+    async fn post<T: Serialize>(
+        &self,
+        action: &str,
+        view: &str,
+        bearer: Option<&str>,
+        body: &T,
+    ) -> (StatusCode, Vec<u8>) {
+        let uri = match action {
+            "open" => routes::vcs_open(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+            "sync" => routes::vcs_sync(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+            "prepare" => routes::vcs_prepare(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+            "apply" => routes::vcs_apply(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+            _ => routes::vcs_merge(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+        };
+        let body = serde_json::to_string(body).unwrap();
+        self.call("POST", &uri, bearer, Some(body)).await
+    }
+
+    async fn ok<T: Serialize, R: DeserializeOwned>(
+        &self,
+        action: &str,
+        view: &str,
+        bearer: &str,
+        body: &T,
+    ) -> R {
+        let (status, bytes) = self.post(action, view, Some(bearer), body).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn prepare(&self, view: &str, bearer: &str, ops: &[DeltaOp]) -> PrepareResponse {
+        self.ok(
+            "prepare",
+            view,
+            bearer,
+            &PrepareRequest {
+                base_change_id: None,
+                expected_zone_seqs: BTreeMap::new(),
+                ops: ops.to_vec(),
+                candidate_objects: Vec::new(),
+            },
+        )
+        .await
+    }
+
+    async fn apply_raw(
+        &self,
+        view: &str,
+        bearer: &str,
+        ticket_id: String,
+        ops: &[DeltaOp],
+        uploads: Vec<UploadedObject>,
+    ) -> (StatusCode, Vec<u8>) {
+        let request = ApplyRequest {
+            ticket_id,
+            message: "native change".into(),
+            ops: ops.to_vec(),
+            uploaded_objects: uploads,
+            mode: ApplyMode::Main,
+        };
+        self.post("apply", view, Some(bearer), &request).await
+    }
+
+    async fn push(
+        &self,
+        view: &str,
+        bearer: &str,
+        ops: &[DeltaOp],
+        uploads: Vec<UploadedObject>,
+    ) -> ApplyResponse {
+        let ticket = self.prepare(view, bearer, ops).await;
+        let (status, bytes) = self
+            .apply_raw(view, bearer, ticket.ticket_id, ops, uploads)
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn open(&self, view: &str, bearer: &str) -> OpenResponse {
+        let request = OpenRequest {
+            ref_name: "main".into(),
+            include_history: true,
+        };
+        self.ok("open", view, bearer, &request).await
+    }
+
+    async fn sync(&self, view: &str, bearer: &str, include_objects: bool) -> SyncResponse {
+        let request = SyncRequest {
+            ref_name: "main".into(),
+            frontier: BTreeMap::new(),
+            include_objects,
+        };
+        self.ok("sync", view, bearer, &request).await
+    }
+}
+
+fn manifest_paths(open: &OpenResponse, zone_name: &str) -> Vec<String> {
+    open.inline_manifests
+        .get(&zone(zone_name))
+        .map(|bytes| {
+            ZoneManifest::decode_canonical(bytes)
+                .unwrap()
+                .entries()
+                .iter()
+                .map(|entry| entry.path.as_str().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn native_vcs_routes_are_not_found_while_the_flag_is_off() {
+    let native = native_with(false, RepoLifecycleState::Ready).await;
+    let open = OpenRequest {
+        ref_name: "main".into(),
+        include_history: false,
+    };
+    for action in ["open", "sync", "prepare", "apply", "merge"] {
+        let (status, _) = native.post(action, "private", Some(&owner()), &open).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
+    }
+    let slab = routes::vcs_slab("private", TEST_REPO_OWNER, TEST_REPO_NAME, "public", "ab");
+    let (status, _) = native.call("GET", &slab, Some(&owner()), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn native_vcs_pushes_and_syncs_each_view_through_only_its_zones() {
+    let native = native().await;
+    let readme = b"# public readme\n".to_vec();
+    let key = b"private key material\n".to_vec();
+    let pushed = native
+        .push(
+            "private",
+            &owner(),
+            &[
+                upsert("/README.md", &readme),
+                upsert("/secret/key.txt", &key),
+            ],
+            vec![upload(&readme), upload(&key)],
+        )
+        .await;
+    assert!(pushed.stored_inline);
+    assert_eq!(pushed.merged_paths, 2);
+    assert_eq!(
+        pushed.frontier,
+        BTreeMap::from([(zone("private"), 1), (zone("public"), 1)])
+    );
+
+    let full = native.open("private", &owner()).await;
+    assert_eq!(full.zones.len(), 2);
+    assert_eq!(manifest_paths(&full, "private"), ["/secret/key.txt"]);
+    assert_eq!(manifest_paths(&full, "public"), ["/README.md"]);
+    assert_eq!(full.change_id, Some(pushed.change_id));
+
+    let public = native.open("public", &member()).await;
+    assert_eq!(
+        public
+            .zones
+            .iter()
+            .map(|zone| zone.zone.as_str())
+            .collect::<Vec<_>>(),
+        ["public"]
+    );
+    assert!(!public.inline_manifests.contains_key(&zone("private")));
+    assert_eq!(manifest_paths(&public, "public"), ["/README.md"]);
+
+    let synced = native.sync("public", &member(), true).await;
+    assert_eq!(synced.frontier, BTreeMap::from([(zone("public"), 1)]));
+    assert_eq!(synced.deltas.len(), 1);
+    assert_eq!(synced.objects.len(), 1);
+    assert_eq!(synced.objects[0].bytes, readme);
+    assert!(!String::from_utf8_lossy(&serde_json::to_vec(&synced).unwrap()).contains("secret"));
+
+    let docs = b"member docs\n".to_vec();
+    let member_push = native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/docs/a.md", &docs)],
+            vec![upload(&docs)],
+        )
+        .await;
+    assert_eq!(member_push.frontier, BTreeMap::from([(zone("public"), 2)]));
+    let (status, _) = native
+        .post(
+            "open",
+            "private",
+            Some(&member()),
+            &OpenRequest {
+                ref_name: "main".into(),
+                include_history: false,
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let cli = cli_bearer(&native.app).await;
+    let full_sync = native.sync("private", &cli, true).await;
+    assert_eq!(
+        full_sync.frontier,
+        BTreeMap::from([(zone("private"), 1), (zone("public"), 2)])
+    );
+    assert_eq!(full_sync.objects.len(), 3);
+    let token = cli.trim_start_matches("Bearer ");
+    let basic = format!("Basic {}", BASE64.encode(format!("scope:{token}")));
+    let basic_sync = native.sync("private", &basic, false).await;
+    assert_eq!(basic_sync.frontier, full_sync.frontier);
+    assert!(basic_sync.objects.is_empty());
+    let (status, _) = native
+        .post(
+            "sync",
+            "public",
+            None,
+            &SyncRequest {
+                ref_name: "main".into(),
+                frontier: BTreeMap::new(),
+                include_objects: false,
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn native_vcs_rejects_protected_and_hidden_paths_by_rule_alone() {
+    let native = native().await;
+    let key = b"key\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/secret/key.txt", &key)],
+            vec![upload(&key)],
+        )
+        .await;
+    let prepare = |path: &str| PrepareRequest {
+        base_change_id: None,
+        expected_zone_seqs: BTreeMap::new(),
+        ops: vec![upsert(path, b"x")],
+        candidate_objects: Vec::new(),
+    };
+    let existing = native
+        .post(
+            "prepare",
+            "public",
+            Some(&member()),
+            &prepare("/secret/key.txt"),
+        )
+        .await;
+    let absent = native
+        .post(
+            "prepare",
+            "public",
+            Some(&member()),
+            &prepare("/secret/absent.txt"),
+        )
+        .await;
+    assert_eq!(existing.0, StatusCode::BAD_REQUEST);
+    assert_eq!(absent.0, StatusCode::BAD_REQUEST);
+    let existing_text = String::from_utf8_lossy(&existing.1).replace("key.txt", "_");
+    let absent_text = String::from_utf8_lossy(&absent.1).replace("absent.txt", "_");
+    assert_eq!(existing_text, absent_text);
+    for (view, bearer, path) in [
+        ("public", member(), "/.scope/config.json"),
+        ("public", member(), "/AGENTS.md"),
+        ("private", owner(), "/AGENTS.md"),
+        ("private", owner(), "/docs/CLAUDE.md"),
+        ("private", owner(), "/.scope/config.json"),
+    ] {
+        let (status, body) = native
+            .post("prepare", view, Some(&bearer), &prepare(path))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{view} {path}");
+        assert!(
+            String::from_utf8_lossy(&body).contains("maintainer-controlled"),
+            "{path}"
+        );
+    }
+    let mut duplicate = prepare("/a.txt");
+    duplicate.ops.push(upsert("/a.txt", b"y"));
+    let (status, _) = native
+        .post("prepare", "private", Some(&owner()), &duplicate)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn native_vcs_prepare_never_reveals_private_blobs_to_public_pushers() {
+    let native = native().await;
+    let secret = b"only the private zone stores these bytes\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/secret/key.txt", &secret)],
+            vec![upload(&secret)],
+        )
+        .await;
+    let probe = PrepareRequest {
+        base_change_id: None,
+        expected_zone_seqs: BTreeMap::new(),
+        ops: vec![upsert("/docs/copy.txt", &secret)],
+        candidate_objects: vec![CandidateObject {
+            object_id: blob_id(&secret),
+            size_bytes: secret.len() as u64,
+        }],
+    };
+    let member_view: PrepareResponse = native.ok("prepare", "public", &member(), &probe).await;
+    assert_eq!(member_view.missing_object_ids, [blob_id(&secret)]);
+    let owner_view: PrepareResponse = native.ok("prepare", "private", &owner(), &probe).await;
+    assert_eq!(owner_view.missing_object_ids, [blob_id(&secret)]);
+    let candidates_only = PrepareRequest {
+        ops: vec![upsert("/docs/other.txt", b"other")],
+        candidate_objects: probe.candidate_objects.clone(),
+        ..probe.clone()
+    };
+    let member_candidates: PrepareResponse = native
+        .ok("prepare", "public", &member(), &candidates_only)
+        .await;
+    assert!(
+        member_candidates
+            .missing_object_ids
+            .contains(&blob_id(&secret))
+    );
+    let owner_candidates: PrepareResponse = native
+        .ok("prepare", "private", &owner(), &candidates_only)
+        .await;
+    assert!(
+        !owner_candidates
+            .missing_object_ids
+            .contains(&blob_id(&secret))
+    );
+}
+
+#[tokio::test]
+async fn native_vcs_apply_requires_possession_of_every_unpublished_object() {
+    let native = native().await;
+    let secret = b"hidden private object\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/secret/key.txt", &secret)],
+            vec![upload(&secret)],
+        )
+        .await;
+    let ops = [upsert("/docs/copy.txt", &secret)];
+    let ticket = native.prepare("public", &member(), &ops).await;
+    let (status, body) = native
+        .apply_raw(
+            "public",
+            &member(),
+            ticket.ticket_id.clone(),
+            &ops,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(String::from_utf8_lossy(&body).contains("must be uploaded"));
+    let forged = UploadedObject {
+        object_id: blob_id(&secret),
+        bytes: b"forged".to_vec(),
+    };
+    let (status, _) = native
+        .apply_raw(
+            "public",
+            &member(),
+            ticket.ticket_id.clone(),
+            &ops,
+            vec![forged],
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = native
+        .apply_raw(
+            "public",
+            &member(),
+            ticket.ticket_id.clone(),
+            &ops,
+            vec![upload(&secret), upload(b"unreferenced")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = native
+        .apply_raw(
+            "public",
+            &owner(),
+            ticket.ticket_id.clone(),
+            &ops,
+            vec![upload(&secret)],
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = native
+        .apply_raw(
+            "public",
+            &member(),
+            ticket.ticket_id.clone(),
+            &ops,
+            vec![upload(&secret)],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = native
+        .apply_raw(
+            "public",
+            &member(),
+            ticket.ticket_id,
+            &ops,
+            vec![upload(&secret)],
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let reused = b"public now owns a copy\n".to_vec();
+    let first = [upsert("/docs/one.txt", &reused)];
+    native
+        .push("public", &member(), &first, vec![upload(&reused)])
+        .await;
+    let second = [upsert("/docs/two.txt", &reused)];
+    let prepared = native.prepare("public", &member(), &second).await;
+    assert!(prepared.missing_object_ids.is_empty());
+    let (status, _) = native
+        .apply_raw("public", &member(), prepared.ticket_id, &second, Vec::new())
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn native_vcs_tickets_bind_their_zone_sequences_and_authors() {
+    let native = native().await;
+    let ops = [upsert("/docs/a.txt", b"a")];
+    let stale = native.prepare("public", &member(), &ops).await;
+    native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/docs/b.txt", b"b")],
+            vec![upload(b"b")],
+        )
+        .await;
+    let (status, _) = native
+        .apply_raw(
+            "public",
+            &member(),
+            stale.ticket_id,
+            &ops,
+            vec![upload(b"a")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let claimed = PrepareRequest {
+        base_change_id: None,
+        expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
+        ops: ops.to_vec(),
+        candidate_objects: Vec::new(),
+    };
+    let (status, _) = native
+        .post("prepare", "public", Some(&member()), &claimed)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let owner_ticket = native.prepare("private", &owner(), &ops).await;
+    let (status, _) = native
+        .apply_raw(
+            "private",
+            &member(),
+            owner_ticket.ticket_id,
+            &ops,
+            vec![upload(b"a")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let draft = native.prepare("public", &member(), &ops).await;
+    let request = ApplyRequest {
+        ticket_id: draft.ticket_id,
+        message: "draft".into(),
+        ops: ops.to_vec(),
+        uploaded_objects: vec![upload(b"a")],
+        mode: ApplyMode::Request {
+            request_id: "req_native".into(),
+        },
+    };
+    let drafted: ApplyResponse = native.ok("apply", "public", &member(), &request).await;
+    assert_eq!(drafted.merged_paths, 0);
+    assert_eq!(drafted.frontier, BTreeMap::from([(zone("public"), 1)]));
+    let again = native.prepare("public", &member(), &ops).await;
+    assert_eq!(again.missing_object_ids, [blob_id(b"a")]);
+}

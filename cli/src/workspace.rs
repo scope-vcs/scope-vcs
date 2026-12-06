@@ -1,0 +1,151 @@
+use crate::{
+    api::{ApiSession, AuthenticatedSession},
+    auth::cached_cli_session,
+    error::CliError,
+    execution::emit,
+    local_dependency_analysis::analyze_snapshot_with,
+    native_vcs::{
+        CheckoutReport, NativeRemote, Workspace, add_workspace, list_workspaces,
+        native_http_client, push_workspace, status_lines, store_base, sync_workspace,
+        workspace_status,
+    },
+    progress::CancellationToken,
+};
+use anyhow::Context;
+use clap::{Parser, Subcommand};
+use reqwest::blocking::Client;
+use scope_domain::views::ViewId;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Parser)]
+pub struct WorkspaceArgs {
+    #[command(subcommand)]
+    pub command: WorkspaceCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorkspaceCommand {
+    #[command(about = "List the native workspaces that share this repository's local store")]
+    List,
+    #[command(about = "Materialize another view into a new directory from the shared store")]
+    Add {
+        directory: PathBuf,
+        #[arg(long, value_parser = crate::view::parse_view_id, help = "View to materialize")]
+        view: ViewId,
+    },
+    #[command(about = "Show local edits, protected paths, and cross-zone dependency leaks")]
+    Status,
+    #[command(about = "Fetch new changes for this view in one round trip and update files")]
+    Sync,
+    #[command(about = "Publish local edits to main through this workspace's view")]
+    Push {
+        #[arg(long, short, help = "Change message")]
+        message: String,
+    },
+}
+
+pub(crate) struct Connected {
+    pub(crate) client: Client,
+    pub(crate) api_url: String,
+    pub(crate) session: AuthenticatedSession,
+}
+
+impl Connected {
+    pub(crate) fn sign_in(api_url: &str) -> anyhow::Result<Self> {
+        let client = native_http_client()?;
+        let Some(session) = cached_cli_session(&client, api_url)? else {
+            return Err(CliError::authentication("not signed in; run scope login").into());
+        };
+        Ok(Self {
+            client,
+            api_url: api_url.to_string(),
+            session,
+        })
+    }
+
+    pub(crate) fn remote(&self, owner: &str, repo: &str) -> NativeRemote<'_> {
+        NativeRemote::new(
+            ApiSession::new(
+                &self.client,
+                &self.api_url,
+                self.session.credentials.bearer(),
+            ),
+            owner,
+            repo,
+        )
+    }
+}
+
+pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
+    let cwd = std::env::current_dir().context("read the current directory")?;
+    let mut workspace = Workspace::discover(&cwd, &store_base()?)?;
+    match args.command {
+        WorkspaceCommand::List => {
+            let listed = list_workspaces(&workspace)?;
+            let lines = listed
+                .iter()
+                .map(|entry| {
+                    format!(
+                        "{} {} [{}]{}",
+                        if entry.current { "*" } else { " " },
+                        entry.workspace.path.display(),
+                        entry.workspace.view,
+                        if entry.present { "" } else { " (missing)" }
+                    )
+                })
+                .collect();
+            emit("workspace.list", &listed, lines)
+        }
+        WorkspaceCommand::Add { directory, view } => {
+            let connected = Connected::sign_in(&workspace.marker.api_url)?;
+            let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
+            let report = add_workspace(&remote, &workspace, &directory, &view)?;
+            emit("workspace.add", &report, checkout_lines("Added", &report))
+        }
+        WorkspaceCommand::Status => {
+            let analyze = |root: &Path| {
+                let executable =
+                    std::env::current_exe().context("Find the running Scope executable")?;
+                analyze_snapshot_with(&executable, root, &CancellationToken::new())
+            };
+            let report = workspace_status(&mut workspace, &analyze)?;
+            let lines = status_lines(&report);
+            emit("workspace.status", &report, lines)
+        }
+        WorkspaceCommand::Sync => {
+            let connected = Connected::sign_in(&workspace.marker.api_url)?;
+            let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
+            let report = sync_workspace(&remote, &mut workspace)?;
+            let lines = vec![format!(
+                "Synced {}: {} written, {} removed, {} unchanged",
+                workspace.root.display(),
+                report.written.len(),
+                report.removed.len(),
+                report.unchanged
+            )];
+            emit("workspace.sync", &report, lines)
+        }
+        WorkspaceCommand::Push { message } => {
+            let connected = Connected::sign_in(&workspace.marker.api_url)?;
+            let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
+            let report = push_workspace(&remote, &mut workspace, &message)?;
+            let lines = vec![format!(
+                "Pushed change {} ({} operations, {} objects uploaded)",
+                report.change_id,
+                report.operations,
+                report.uploaded_objects.len()
+            )];
+            emit("workspace.push", &report, lines)
+        }
+    }
+}
+
+pub(crate) fn checkout_lines(verb: &str, report: &CheckoutReport) -> Vec<String> {
+    vec![format!(
+        "{verb} {} ({} view, {} files) at {}",
+        report.repository,
+        report.view,
+        report.files,
+        report.directory.display()
+    )]
+}

@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { fetchRefspec, fetchedTipError, readerRef } from './agent-fetch.mjs';
 import { agentBranchName, parseMarks, slug, writeAgentHistoryStream, writeSeedStream } from './agent-fixtures.mjs';
 import { configuration, mergeBatchSize, publicConfig } from './agent-load-config.mjs';
+import { prepareNativeAgents, runNativeMergeStages, runNativePushStages, seedNativeMain } from './agent-native.mjs';
 import { latencySummary, persistReport, reportPath, stageRow } from './agent-load-report.mjs';
 import { FixtureCleanup } from './fixture-cleanup.mjs';
 import { message } from './host.mjs';
@@ -43,9 +44,12 @@ async function main() {
   try {
     const root = cleanup.directory(await mkdtemp(join(tmpdir(), 'scope-agent-load-')), 'fixture');
     const repository = await openRepository(context, cleanup, root, report);
-    const agents = await prepareAgents(context, repository, root, report);
-    if (config.mode === 'merge') await runMergeStages(context, repository, agents, report);
-    else await runPushStages(context, repository, agents, report);
+    if (config.protocol === 'native') await runNative(context, repository, report);
+    else {
+      const agents = await prepareAgents(context, repository, root, report);
+      if (config.mode === 'merge') await runMergeStages(context, repository, agents, report);
+      else await runPushStages(context, repository, agents, report);
+    }
   } finally {
     report.cleanup = await cleanup.run();
     if (report.cleanup.failed.length || context.interrupted) process.exitCode = 1;
@@ -116,6 +120,17 @@ async function seedMain(context, repository, root, base) {
   await git(['clone', '-q', '--bare', seedDirectory, base], { cwd: root });
   console.log(`seeded main ${head.slice(0, 12)} with ${config.seedFiles} file(s): generated in ${generatedMs} ms, pushed in ${pushMs} ms`);
   return { existing: false, files: config.seedFiles, fileBytes: config.seedFileBytes, generatedMs, pushMs };
+}
+
+async function runNative(context, repository, report) {
+  const { config } = context;
+  const started = performance.now();
+  report.nativeSeed = await seedNativeMain(config, repository, { existing: Boolean(config.repo) });
+  const agents = prepareNativeAgents(config, repository);
+  report.preparation = { protocol: 'native', agents: agents.length, commitsPerAgent: config.commits, deltaBytes: config.deltaBytes, ms: Math.round(performance.now() - started) };
+  console.log(`seeded native main and prepared ${agents.length} native agents in ${report.preparation.ms} ms`);
+  if (config.mode === 'merge') await runNativeMergeStages(context, repository, agents, report, { record, mapConcurrent, batchSize: mergeBatchSize });
+  else await runNativePushStages(context, repository, agents, report, { record, sleep, pauseMs: STAGE_PAUSE_MS });
 }
 
 async function prepareAgents(context, repository, root, report) {
