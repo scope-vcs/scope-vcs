@@ -51,6 +51,12 @@ fn inspect_freshness(
     let file = workspace_file(root, &cached.path)?;
     let metadata = match fs::symlink_metadata(&file) {
         Ok(metadata) if metadata.is_dir() => return Ok(Freshness::Missing),
+        Ok(metadata) if !metadata.is_file() && !metadata.file_type().is_symlink() => {
+            anyhow::bail!(
+                "{} is a special file and cannot be tracked by Scope; remove or replace it first",
+                file.display()
+            );
+        }
         Ok(metadata) => metadata,
         Err(error)
             if matches!(
@@ -274,5 +280,31 @@ fn is_nested_workspace(dir: &Path) -> anyhow::Result<bool> {
             Ok(false)
         }
         Err(error) => Err(error).with_context(|| format!("inspect {}", marker.display())),
+    }
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+mod tests {
+    use super::freshness;
+    use crate::native_vcs::marker::CachedFile;
+    use scope_domain::{policy::ScopePath, views::ZoneId};
+    use scope_vcs::{FileMode, blob_id};
+
+    #[test]
+    fn tracked_file_replaced_by_special_file_is_rejected_without_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("tracked.txt");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let cached = CachedFile {
+            path: ScopePath::parse("/tracked.txt").unwrap(),
+            mtime_nanos: 0,
+            size_bytes: 5,
+            object_id: blob_id(b"hello"),
+            zone: ZoneId::parse("public").unwrap(),
+            mode: FileMode::Regular,
+        };
+        let error = freshness(dir.path(), &cached).unwrap_err().to_string();
+        assert!(error.contains("special file"), "{error}");
     }
 }

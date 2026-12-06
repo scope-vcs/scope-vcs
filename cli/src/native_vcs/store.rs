@@ -202,7 +202,7 @@ impl NativeStore {
     }
 
     fn provenance_path(&self) -> PathBuf {
-        self.root.join("zones").join("provenance.json")
+        self.root.join("provenance.json")
     }
 
     pub fn lock_zones(&self) -> anyhow::Result<File> {
@@ -374,5 +374,41 @@ impl NativeStore {
                 self.root.display()
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NativeStore, ZoneState};
+    use scope_domain::views::ZoneId;
+    use scope_vcs::ChangeId;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn zone_named_provenance_does_not_collide_with_store_provenance_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = NativeStore::open(
+            dir.path(),
+            "https://api.example",
+            "owner/repo",
+            Some("inc-1"),
+        )
+        .unwrap();
+        let zone = ZoneId::parse("provenance").unwrap();
+        let change = ChangeId::from_bytes([7; 16]);
+        let state = ZoneState {
+            head_seq: 3,
+            complete: true,
+            entries: Vec::new(),
+            last_change_id: Some(change),
+        };
+        store.write_zone_state(&zone, &state).unwrap();
+        let frontier = BTreeMap::from([(zone.clone(), 3)]);
+        store.record_provenance(&frontier, Some(change)).unwrap();
+        assert_eq!(store.zone_state(&zone).unwrap(), Some(state));
+        assert_eq!(
+            store.provenance_for_frontier(&frontier).unwrap(),
+            Some(change)
+        );
     }
 }
