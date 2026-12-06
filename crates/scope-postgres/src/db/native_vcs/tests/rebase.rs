@@ -192,7 +192,7 @@ async fn native_vcs_inline_objects_move_into_slabs_and_orphan_slabs_are_reclaime
             object_key: "vcs/compacted".into(),
         }));
     let record = vcs
-        .slab(REPO, &zone("public"), "compacted")
+        .slab(REPO, INCARNATION, &zone("public"), "compacted")
         .await
         .unwrap()
         .unwrap();
@@ -207,7 +207,7 @@ async fn native_vcs_inline_objects_move_into_slabs_and_orphan_slabs_are_reclaime
         .unwrap_err();
     assert_eq!(conflict.kind, PostgresErrorKind::Conflict);
     assert!(
-        vcs.slab(REPO, &zone("public"), "again")
+        vcs.slab(REPO, INCARNATION, &zone("public"), "again")
             .await
             .unwrap()
             .is_none()
@@ -230,27 +230,27 @@ async fn native_vcs_inline_objects_move_into_slabs_and_orphan_slabs_are_reclaime
         [("orphan", "vcs/orphan")]
     );
     assert!(
-        vcs.slab(REPO, &zone("public"), "orphan")
+        vcs.slab(REPO, INCARNATION, &zone("public"), "orphan")
             .await
             .unwrap()
             .is_some()
     );
-    assert!(vcs.delete_orphan_slab_row(REPO, &orphans[0]).await.unwrap());
-    assert!(!vcs.delete_orphan_slab_row(REPO, &orphans[0]).await.unwrap());
+    assert!(vcs.delete_orphan_slab_row(&orphans[0]).await.unwrap());
+    assert!(!vcs.delete_orphan_slab_row(&orphans[0]).await.unwrap());
     let compacted = vcs
-        .slab(REPO, &zone("public"), "compacted")
+        .slab(REPO, INCARNATION, &zone("public"), "compacted")
         .await
         .unwrap()
         .unwrap();
-    assert!(!vcs.delete_orphan_slab_row(REPO, &compacted).await.unwrap());
+    assert!(!vcs.delete_orphan_slab_row(&compacted).await.unwrap());
     assert!(
-        vcs.slab(REPO, &zone("public"), "orphan")
+        vcs.slab(REPO, INCARNATION, &zone("public"), "orphan")
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        vcs.slab(REPO, &zone("public"), "compacted")
+        vcs.slab(REPO, INCARNATION, &zone("public"), "compacted")
             .await
             .unwrap()
             .is_some()

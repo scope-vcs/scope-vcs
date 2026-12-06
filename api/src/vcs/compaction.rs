@@ -5,7 +5,8 @@ use super::{
 };
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
-use scope_vcs::{CommittedZone, ObjectId, VcsError, blob_id};
+use scope_postgres::db::NativeSlabRecord;
+use scope_vcs::{CommittedZone, ObjectId, VcsError, blob_id, slab_storage_key};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{Mutex, OnceLock, PoisonError},
@@ -16,6 +17,7 @@ const COMPACT_MIN_INLINE_BYTES: u64 = 1024 * 1024;
 const COMPACT_MAX_OBJECTS: u64 = 4096;
 const COMPACT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const ORPHAN_SLAB_GRACE_SECONDS: i64 = 60 * 60;
+const ORPHAN_SLAB_SWEEP_BATCH: u64 = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CompactionReport {
@@ -101,20 +103,62 @@ pub(crate) async fn compact_inline_objects(
     Ok(report)
 }
 
+async fn reclaim(state: &AppState, orphans: Vec<NativeSlabRecord>) -> Result<usize, ApiError> {
+    let store = state.metadata.native_vcs();
+    let mut reclaimed = 0;
+    for slab in orphans {
+        let expected = slab_storage_key(
+            &slab.repo_id,
+            &slab.incarnation_id,
+            &slab.zone,
+            &slab.slab_id,
+        );
+        if slab.object_key != expected {
+            tracing::warn!(
+                repo_id = slab.repo_id,
+                slab_id = slab.slab_id,
+                "native VCS slab row has a non-canonical object key; leaving it in place"
+            );
+            continue;
+        }
+        storage::delete_stored_slab(state, &expected).await?;
+        if store.delete_orphan_slab_row(&slab).await? {
+            reclaimed += 1;
+        }
+    }
+    Ok(reclaimed)
+}
+
 pub(crate) async fn reclaim_orphan_slabs(
     state: &AppState,
     repo_id: &str,
     older_than_unix: i64,
 ) -> Result<usize, ApiError> {
-    let store = state.metadata.native_vcs();
-    let mut reclaimed = 0;
-    for slab in store.list_orphan_slabs(repo_id, older_than_unix).await? {
-        storage::delete_stored_slab(state, &slab.object_key).await?;
-        if store.delete_orphan_slab_row(repo_id, &slab).await? {
-            reclaimed += 1;
-        }
-    }
-    Ok(reclaimed)
+    let orphans = state
+        .metadata
+        .native_vcs()
+        .list_orphan_slabs(repo_id, older_than_unix)
+        .await?;
+    reclaim(state, orphans).await
+}
+
+pub(crate) async fn reclaim_all_orphan_slabs(
+    state: &AppState,
+    older_than_unix: i64,
+) -> Result<usize, ApiError> {
+    let orphans = state
+        .metadata
+        .native_vcs()
+        .list_all_orphan_slabs(older_than_unix, ORPHAN_SLAB_SWEEP_BATCH)
+        .await?;
+    reclaim(state, orphans).await
+}
+
+pub(crate) async fn sweep_orphan_slabs(state: &AppState) -> Result<(), ApiError> {
+    let reclaimed =
+        reclaim_all_orphan_slabs(state, unix_now()? - ORPHAN_SLAB_GRACE_SECONDS).await?;
+    tracing::info!(reclaimed, "native VCS orphan slab sweep completed");
+    Ok(())
 }
 
 async fn maintain(

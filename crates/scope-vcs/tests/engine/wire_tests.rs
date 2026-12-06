@@ -1,7 +1,8 @@
-use crate::support::{view, zone};
+use crate::support::{upsert, view, zone};
+use scope_domain::repo_config::{RepoConfig, RepoConfigFileRule};
 use scope_vcs::{
-    ChangeId, MasterKey, NATIVE_PROTOCOL_VERSION, OpenResponse, WireObject, ZoneFrontierSummary,
-    blob_id, derive_zone_kek, slab_storage_key,
+    ApplyResponse, ChangeId, MasterKey, NATIVE_PROTOCOL_VERSION, OpenResponse, PrepareRequest,
+    WireObject, ZoneFrontierSummary, blob_id, derive_zone_kek, policy_digest, slab_storage_key,
 };
 use std::collections::BTreeMap;
 
@@ -59,4 +60,64 @@ fn slab_storage_keys_hide_repository_and_zone_names() {
     let kek = derive_zone_kek(&master, "owner/repo", "repoi_1", &zone("private"));
     assert_eq!(kek.key_version(), 1);
     assert_eq!(kek.zone(), &zone("private"));
+}
+
+#[test]
+fn incarnation_and_policy_fields_are_optional_on_the_wire() {
+    let mut prepare = PrepareRequest {
+        expected_zone_seqs: BTreeMap::new(),
+        ops: vec![upsert("/a.txt", b"a")],
+        expected_incarnation_id: None,
+    };
+    let json = serde_json::to_value(&prepare).unwrap();
+    assert!(json.get("expected_incarnation_id").is_none());
+    assert_eq!(
+        serde_json::from_value::<PrepareRequest>(json).unwrap(),
+        prepare
+    );
+    prepare.expected_incarnation_id = Some("repoi_1".into());
+    let json = serde_json::to_value(&prepare).unwrap();
+    assert_eq!(json["expected_incarnation_id"], "repoi_1");
+    assert_eq!(
+        serde_json::from_value::<PrepareRequest>(json).unwrap(),
+        prepare
+    );
+
+    let mut applied = ApplyResponse {
+        change_id: ChangeId::from_bytes([5; 16]),
+        frontier: BTreeMap::new(),
+        committed_zones: BTreeMap::new(),
+        merged_paths: 0,
+        policy_digest: String::new(),
+    };
+    let json = serde_json::to_value(&applied).unwrap();
+    assert!(json.get("policy_digest").is_none());
+    assert_eq!(
+        serde_json::from_value::<ApplyResponse>(json).unwrap(),
+        applied
+    );
+    applied.policy_digest = "digest".into();
+    let json = serde_json::to_value(&applied).unwrap();
+    assert_eq!(json["policy_digest"], "digest");
+    assert_eq!(
+        serde_json::from_value::<ApplyResponse>(json).unwrap(),
+        applied
+    );
+}
+
+#[test]
+fn policy_digests_track_only_file_rules_and_views() {
+    let base = RepoConfig::with_default_zone(zone("public"));
+    let digest = policy_digest(&base);
+    assert_eq!(digest.len(), 64);
+    assert_eq!(
+        policy_digest(&RepoConfig::with_default_zone(zone("public"))),
+        digest
+    );
+    let mut ruled = base;
+    ruled.files.rules = vec![RepoConfigFileRule {
+        path: "/secret/**".into(),
+        zone: zone("private"),
+    }];
+    assert_ne!(policy_digest(&ruled), digest);
 }

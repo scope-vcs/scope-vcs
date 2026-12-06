@@ -103,7 +103,8 @@ impl MigrationTrait for Migration {
                     ON scope_vcs_path_versions (repo_id, zone_id, zone_seq);
 
                 CREATE TABLE scope_vcs_slabs (
-                    repo_id TEXT NOT NULL REFERENCES scope_repositories(id) ON DELETE CASCADE,
+                    repo_id TEXT NOT NULL,
+                    incarnation_id TEXT NOT NULL,
                     zone_id TEXT NOT NULL,
                     slab_id TEXT NOT NULL,
                     object_key TEXT NOT NULL,
@@ -114,10 +115,14 @@ impl MigrationTrait for Migration {
                     created_at_unix BIGINT NOT NULL,
                     PRIMARY KEY (repo_id, zone_id, slab_id),
                     CONSTRAINT scope_vcs_slabs_values CHECK (
-                        key_version > 0 AND min_seq >= 0 AND max_seq >= min_seq
+                        length(btrim(incarnation_id)) > 0
+                        AND key_version > 0 AND min_seq >= 0 AND max_seq >= min_seq
                         AND compressed_bytes >= 0
                     )
                 );
+
+                CREATE INDEX scope_vcs_slabs_created_idx
+                    ON scope_vcs_slabs (created_at_unix, repo_id, zone_id, slab_id);
 
                 CREATE TABLE scope_vcs_objects (
                     repo_id TEXT NOT NULL REFERENCES scope_repositories(id) ON DELETE CASCADE,

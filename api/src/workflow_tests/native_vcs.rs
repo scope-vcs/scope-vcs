@@ -154,6 +154,7 @@ impl Native {
             &PrepareRequest {
                 expected_zone_seqs: BTreeMap::new(),
                 ops: ops.to_vec(),
+                expected_incarnation_id: None,
             },
         )
         .await
@@ -361,6 +362,7 @@ async fn native_vcs_rejects_protected_and_hidden_paths_by_rule_alone() {
     let prepare = |path: &str| PrepareRequest {
         expected_zone_seqs: BTreeMap::new(),
         ops: vec![upsert(path, b"x")],
+        expected_incarnation_id: None,
     };
     let existing = native
         .post(
@@ -422,6 +424,7 @@ async fn native_vcs_prepare_never_reveals_private_blobs_to_public_pushers() {
     let probe = PrepareRequest {
         expected_zone_seqs: BTreeMap::new(),
         ops: vec![upsert("/docs/copy.txt", &secret)],
+        expected_incarnation_id: None,
     };
     let member_view: PrepareResponse = native.ok("prepare", "public", &member(), &probe).await;
     assert_eq!(member_view.missing_object_ids, [blob_id(&secret)]);
@@ -561,6 +564,7 @@ async fn native_vcs_tickets_bind_their_zone_sequences_and_authors() {
     let ahead = PrepareRequest {
         expected_zone_seqs: BTreeMap::from([(zone("public"), 9)]),
         ops: ops.to_vec(),
+        expected_incarnation_id: None,
     };
     let (status, _) = native
         .post("prepare", "public", Some(&member()), &ahead)
@@ -575,6 +579,7 @@ async fn native_vcs_tickets_bind_their_zone_sequences_and_authors() {
             &PrepareRequest {
                 expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
                 ops: overwrite.to_vec(),
+                expected_incarnation_id: None,
             },
         )
         .await;
@@ -679,5 +684,40 @@ async fn native_vcs_concurrent_pushes_rebase_disjoint_paths_and_refuse_overlaps(
         StatusCode::CONFLICT,
         "{}",
         String::from_utf8_lossy(&body)
+    );
+}
+
+#[tokio::test]
+async fn native_vcs_prepare_rejects_a_stale_incarnation_and_apply_reports_policy() {
+    let native = native().await;
+    let incarnation = native.incarnation().await;
+    let ops = [upsert("/docs/a.txt", b"a")];
+    let request = |expected: &str| PrepareRequest {
+        expected_zone_seqs: BTreeMap::new(),
+        ops: ops.to_vec(),
+        expected_incarnation_id: Some(expected.to_string()),
+    };
+    let (status, body) = native
+        .post("prepare", "public", Some(&member()), &request("repoi_gone"))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(String::from_utf8_lossy(&body).contains("clone again"));
+    let ticket: PrepareResponse = native
+        .ok("prepare", "public", &member(), &request(&incarnation))
+        .await;
+    let (status, body) = native
+        .apply_raw(
+            "public",
+            &member(),
+            ticket.ticket_id,
+            &ops,
+            vec![upload(b"a")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let applied: ApplyResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        applied.policy_digest,
+        scope_vcs::policy_digest(&native_config())
     );
 }

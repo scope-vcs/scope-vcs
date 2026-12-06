@@ -320,14 +320,19 @@ impl NativeVcsStore {
     pub async fn published_slabs(
         &self,
         repo_id: &str,
+        incarnation_id: &str,
         zones: &[ZoneId],
         slab_ids: Option<&[String]>,
     ) -> Result<Vec<NativeSlabRecord>, PostgresError> {
-        let mut values = vec![repo_id.into(), zone_ids(zones).into()];
+        let mut values = vec![
+            repo_id.into(),
+            incarnation_id.into(),
+            zone_ids(zones).into(),
+        ];
         let filter = match slab_ids {
             Some(ids) => {
                 values.push(ids.to_vec().into());
-                "AND slab_id = ANY($3::text[])"
+                "AND slab_id = ANY($4::text[])"
             }
             None => "",
         };
@@ -335,7 +340,8 @@ impl NativeVcsStore {
             .query_all_raw(statement(
                 &format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs
-                     WHERE repo_id = $1 AND zone_id = ANY($2::text[]) {filter}
+                     WHERE repo_id = $1 AND incarnation_id = $2
+                       AND zone_id = ANY($3::text[]) {filter}
                      ORDER BY zone_id, min_seq, slab_id"
                 ),
                 values,
@@ -350,6 +356,7 @@ impl NativeVcsStore {
     pub async fn slab(
         &self,
         repo_id: &str,
+        incarnation_id: &str,
         zone: &ZoneId,
         slab_id: &str,
     ) -> Result<Option<NativeSlabRecord>, PostgresError> {
@@ -357,9 +364,15 @@ impl NativeVcsStore {
             .query_one_raw(statement(
                 &format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs
-                     WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3"
+                     WHERE repo_id = $1 AND incarnation_id = $2 AND zone_id = $3
+                       AND slab_id = $4"
                 ),
-                vec![repo_id.into(), zone.as_str().into(), slab_id.into()],
+                vec![
+                    repo_id.into(),
+                    incarnation_id.into(),
+                    zone.as_str().into(),
+                    slab_id.into(),
+                ],
             ))
             .await?
             .as_ref()

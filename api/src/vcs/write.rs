@@ -59,6 +59,15 @@ pub(super) async fn prepare(
     request: PrepareRequest,
 ) -> Result<PrepareResponse, ApiError> {
     let repo = &writer.repo;
+    if request
+        .expected_incarnation_id
+        .as_ref()
+        .is_some_and(|expected| *expected != repo.incarnation_id)
+    {
+        return Err(ApiError::conflict(
+            "repository was recreated; clone again with scope clone --native",
+        ));
+    }
     let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
     let store = state.metadata.native_vcs();
     let touched = zone_ops.keys().cloned().collect::<Vec<_>>();
@@ -190,5 +199,6 @@ pub(super) async fn apply(
         frontier: current_frontier(state, repo).await?,
         committed_zones,
         merged_paths,
+        policy_digest: repo.policy_digest.clone(),
     })
 }

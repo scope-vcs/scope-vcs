@@ -8,6 +8,8 @@ use sea_orm::QueryResult;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeSlabRecord {
+    pub repo_id: String,
+    pub incarnation_id: String,
     pub zone: ZoneId,
     pub slab_id: String,
     pub object_key: String,
@@ -16,12 +18,14 @@ pub struct NativeSlabRecord {
     pub compressed_bytes: u64,
 }
 
-pub(super) const SLAB_COLUMNS: &str =
-    "zone_id, slab_id, object_key, min_seq, max_seq, compressed_bytes";
+pub(super) const SLAB_COLUMNS: &str = "repo_id, incarnation_id, zone_id, slab_id, object_key, \
+     min_seq, max_seq, compressed_bytes";
 
 impl NativeSlabRecord {
     pub(super) fn from_row(row: &QueryResult) -> Result<Self, PostgresError> {
         Ok(Self {
+            repo_id: row.try_get("", "repo_id")?,
+            incarnation_id: row.try_get("", "incarnation_id")?,
             zone: zone(row.try_get::<String>("", "zone_id")?)?,
             slab_id: row.try_get("", "slab_id")?,
             object_key: row.try_get("", "object_key")?,

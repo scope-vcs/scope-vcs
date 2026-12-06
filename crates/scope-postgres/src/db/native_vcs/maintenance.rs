@@ -72,10 +72,10 @@ impl NativeVcsStore {
         fence_repository(&tx, repo_id, incarnation_id, None).await?;
         tx.execute_raw(statement(
             "INSERT INTO scope_vcs_slabs (
-                repo_id, zone_id, slab_id, object_key, key_version, min_seq, max_seq,
-                compressed_bytes, created_at_unix
+                repo_id, incarnation_id, zone_id, slab_id, object_key, key_version, min_seq,
+                max_seq, compressed_bytes, created_at_unix
              )
-             SELECT $1, $2, $3, $4, $5,
+             SELECT $1, $8, $2, $3, $4, $5,
                     COALESCE(MIN(version.zone_seq), 0), COALESCE(MAX(version.zone_seq), 0),
                     $6, EXTRACT(EPOCH FROM now())::BIGINT
              FROM scope_vcs_path_versions version
@@ -89,6 +89,7 @@ impl NativeVcsStore {
                 key_version.into(),
                 u64_to_i64(slab.compressed_bytes, "slab size")?.into(),
                 hex.clone().into(),
+                incarnation_id.into(),
             ],
         ))
         .await?;
@@ -122,19 +123,48 @@ impl NativeVcsStore {
         repo_id: &str,
         older_than_unix: i64,
     ) -> Result<Vec<NativeSlabRecord>, PostgresError> {
+        self.orphan_slabs(Some(repo_id), older_than_unix, i64::MAX)
+            .await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_list_all_orphan_slabs"))]
+    pub async fn list_all_orphan_slabs(
+        &self,
+        older_than_unix: i64,
+        limit: u64,
+    ) -> Result<Vec<NativeSlabRecord>, PostgresError> {
+        let limit = u64_to_i64(limit, "orphan slab limit")?;
+        self.orphan_slabs(None, older_than_unix, limit).await
+    }
+
+    async fn orphan_slabs(
+        &self,
+        repo_id: Option<&str>,
+        older_than_unix: i64,
+        limit: i64,
+    ) -> Result<Vec<NativeSlabRecord>, PostgresError> {
+        let mut values = vec![older_than_unix.into(), limit.into()];
+        let scope = match repo_id {
+            Some(repo_id) => {
+                values.push(repo_id.into());
+                "slab.repo_id = $3"
+            }
+            None => "TRUE",
+        };
         self.db
             .query_all_raw(statement(
                 &format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs slab
-                     WHERE slab.repo_id = $1 AND slab.created_at_unix < $2
+                     WHERE {scope} AND slab.created_at_unix < $1
                        AND NOT EXISTS (
                          SELECT 1 FROM scope_vcs_objects object
                          WHERE object.repo_id = slab.repo_id AND object.zone_id = slab.zone_id
                            AND object.slab_id = slab.slab_id
                        )
-                     ORDER BY slab.created_at_unix, slab.zone_id, slab.slab_id"
+                     ORDER BY slab.created_at_unix, slab.repo_id, slab.zone_id, slab.slab_id
+                     LIMIT $2"
                 ),
-                vec![repo_id.into(), older_than_unix.into()],
+                values,
             ))
             .await?
             .iter()
@@ -145,22 +175,22 @@ impl NativeVcsStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_delete_orphan_slab_row"))]
     pub async fn delete_orphan_slab_row(
         &self,
-        repo_id: &str,
         slab: &NativeSlabRecord,
     ) -> Result<bool, PostgresError> {
         let deleted = self
             .db
             .execute_raw(statement(
                 "DELETE FROM scope_vcs_slabs slab
-                 WHERE slab.repo_id = $1 AND slab.zone_id = $2 AND slab.slab_id = $3
-                   AND slab.object_key = $4
+                 WHERE slab.repo_id = $1 AND slab.incarnation_id = $2 AND slab.zone_id = $3
+                   AND slab.slab_id = $4 AND slab.object_key = $5
                    AND NOT EXISTS (
                      SELECT 1 FROM scope_vcs_objects object
                      WHERE object.repo_id = slab.repo_id AND object.zone_id = slab.zone_id
                        AND object.slab_id = slab.slab_id
                    )",
                 vec![
-                    repo_id.into(),
+                    slab.repo_id.as_str().into(),
+                    slab.incarnation_id.as_str().into(),
                     slab.zone.as_str().into(),
                     slab.slab_id.as_str().into(),
                     slab.object_key.as_str().into(),

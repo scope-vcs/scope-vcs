@@ -198,6 +198,7 @@ async fn native_vcs_restricted_upserts_over_hidden_descendants_fail_by_policy_al
                 &PrepareRequest {
                     expected_zone_seqs: BTreeMap::new(),
                     ops: vec![upsert("/docs", b"file\n")],
+                    expected_incarnation_id: None,
                 },
             )
             .await
@@ -234,6 +235,7 @@ async fn native_vcs_reserves_workspace_marker_paths() {
                 &PrepareRequest {
                     expected_zone_seqs: BTreeMap::new(),
                     ops: vec![upsert(path, b"marker\n")],
+                    expected_incarnation_id: None,
                 },
             )
             .await;

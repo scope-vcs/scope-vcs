@@ -80,6 +80,8 @@ pub struct PrepareRequest {
     #[serde(default)]
     pub expected_zone_seqs: BTreeMap<ZoneId, u64>,
     pub ops: Vec<DeltaOp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_incarnation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +119,8 @@ pub struct ApplyResponse {
     pub frontier: BTreeMap<ZoneId, u64>,
     pub committed_zones: BTreeMap<ZoneId, CommittedZone>,
     pub merged_paths: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub policy_digest: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,8 +1,10 @@
 use super::*;
-use crate::vcs::compaction::{CompactionReport, compact_inline_objects, reclaim_orphan_slabs};
+use crate::vcs::compaction::{
+    CompactionReport, compact_inline_objects, reclaim_all_orphan_slabs, reclaim_orphan_slabs,
+};
 use axum::http::header::CONTENT_TYPE;
 use scope_postgres::db::{NativeCommit, NativeSlabWrite};
-use scope_vcs::{ChangeId, ObjectId, ObjectsRequest, decode_object_frames};
+use scope_vcs::{ChangeId, ObjectId, ObjectsRequest, decode_object_frames, slab_storage_key};
 
 type Frames = Vec<(ObjectId, Vec<u8>)>;
 
@@ -392,7 +394,8 @@ async fn native_vcs_orphan_slabs_are_reclaimed_with_their_stored_bytes() {
             vec![upload(&big)],
         )
         .await;
-    let object_key = "vcs/slabs/v1/orphan-test.slab".to_string();
+    let incarnation = native.incarnation().await;
+    let object_key = slab_storage_key(TEST_REPO_ID, &incarnation, &zone("public"), "orphan");
     native
         .state
         .object_backend
@@ -405,7 +408,7 @@ async fn native_vcs_orphan_slabs_are_reclaimed_with_their_stored_bytes() {
         .native_vcs()
         .commit(NativeCommit {
             repo_id: TEST_REPO_ID.into(),
-            incarnation_id: native.incarnation().await,
+            incarnation_id: incarnation,
             repo_config: native_config(),
             change_id: ChangeId::random().unwrap(),
             author_id: "owner".into(),
@@ -450,5 +453,79 @@ async fn native_vcs_orphan_slabs_are_reclaimed_with_their_stored_bytes() {
             .objects("public", &member(), vec![blob_id(&big)])
             .await,
         vec![frame(&big)]
+    );
+}
+
+#[tokio::test]
+async fn native_vcs_slabs_of_a_deleted_repository_are_reclaimed_from_the_ledger() {
+    let native = native().await;
+    let incarnation = native.incarnation().await;
+    let big = large(300 * 1024, 41);
+    native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/assets/big.bin", &big)],
+            vec![upload(&big)],
+        )
+        .await;
+    assert_eq!(native.state.test_object_backend.object_count(), 1);
+    let response = api_request(
+        native.app.clone(),
+        "DELETE",
+        "/v1/repos/owner/repo",
+        Some(&owner()),
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let store = native.state.metadata.native_vcs();
+    let ledger = store.list_all_orphan_slabs(i64::MAX, 10).await.unwrap();
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(
+        (
+            ledger[0].repo_id.as_str(),
+            ledger[0].incarnation_id.as_str()
+        ),
+        (TEST_REPO_ID, incarnation.as_str())
+    );
+    assert_eq!(
+        ledger[0].object_key,
+        slab_storage_key(
+            TEST_REPO_ID,
+            &incarnation,
+            &zone("public"),
+            &ledger[0].slab_id
+        )
+    );
+    assert!(
+        native
+            .state
+            .test_object_backend
+            .object(&ledger[0].object_key)
+            .is_some()
+    );
+    assert_eq!(reclaim_all_orphan_slabs(&native.state, 0).await.unwrap(), 0);
+    assert_eq!(native.state.test_object_backend.object_count(), 1);
+    assert_eq!(
+        reclaim_all_orphan_slabs(&native.state, i64::MAX)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(native.state.test_object_backend.object_count(), 0);
+    assert!(
+        !native
+            .state
+            .test_object_backend
+            .contains_bytes(&big[..4096])
+    );
+    assert!(
+        store
+            .list_all_orphan_slabs(i64::MAX, 10)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }

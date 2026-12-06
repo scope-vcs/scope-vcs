@@ -7,6 +7,7 @@ mod frames;
 mod id;
 mod keys;
 mod manifest;
+mod policy;
 mod slab;
 mod slab_format;
 mod slab_reader;
@@ -24,6 +25,7 @@ pub use frames::{
 pub use id::{ChangeId, FileMode, HashDomain, ObjectId, blob_id};
 pub use keys::{MasterKey, ZoneKek, derive_zone_kek, slab_storage_key};
 pub use manifest::{ZoneEntry, ZoneManifest};
+pub use policy::policy_digest;
 pub use slab::{SealedSlab, SlabWriter};
 pub use slab_reader::SlabReader;
 pub use union::{UnionEntry, union_view_manifests};

@@ -101,6 +101,7 @@ async fn native_vcs_rejects_declared_sizes_that_contradict_published_objects() {
         let request = PrepareRequest {
             expected_zone_seqs: BTreeMap::new(),
             ops: ops.clone(),
+            expected_incarnation_id: None,
         };
         let (status, body) = native
             .post("prepare", "public", Some(&member()), &request)

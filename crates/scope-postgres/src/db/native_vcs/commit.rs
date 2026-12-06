@@ -96,7 +96,7 @@ impl NativeVcsStore {
             heads.insert(zone.zone.clone(), next);
         }
         reject_path_overlaps(&tx, &commit).await?;
-        write_slabs(&tx, &commit.repo_id, &commit.slabs, &heads).await?;
+        write_slabs(&tx, &commit, &heads).await?;
         write_objects(&tx, &commit.repo_id, &commit.objects).await?;
         if !heads.is_empty() {
             tx.execute_raw(statement(
@@ -492,27 +492,27 @@ async fn record_path_states(
 
 async fn write_slabs(
     tx: &DatabaseTransaction,
-    repo_id: &str,
-    slabs: &[NativeSlabWrite],
+    commit: &NativeCommit,
     heads: &BTreeMap<ZoneId, CommittedZone>,
 ) -> Result<(), PostgresError> {
-    for slab in slabs {
+    for slab in &commit.slabs {
         let seq = seq_column(heads.get(&slab.zone).map_or(0, |head| head.zone_seq))?;
         let key_version = i16::try_from(slab.key_version)
             .map_err(|_| PostgresError::invalid_input("slab key version is out of range"))?;
         tx.execute_raw(statement(
             "INSERT INTO scope_vcs_slabs (
-                repo_id, zone_id, slab_id, object_key, key_version, min_seq, max_seq,
-                compressed_bytes, created_at_unix
-             ) VALUES ($1, $2, $3, $4, $5, $6, $6, $7, EXTRACT(EPOCH FROM now())::BIGINT)",
+                repo_id, incarnation_id, zone_id, slab_id, object_key, key_version, min_seq,
+                max_seq, compressed_bytes, created_at_unix
+             ) VALUES ($1, $8, $2, $3, $4, $5, $6, $6, $7, EXTRACT(EPOCH FROM now())::BIGINT)",
             vec![
-                repo_id.into(),
+                commit.repo_id.as_str().into(),
                 slab.zone.as_str().into(),
                 slab.slab_id.as_str().into(),
                 slab.object_key.as_str().into(),
                 key_version.into(),
                 seq.into(),
                 u64_to_i64(slab.compressed_bytes, "slab size")?.into(),
+                commit.incarnation_id.as_str().into(),
             ],
         ))
         .await?;

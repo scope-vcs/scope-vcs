@@ -13,6 +13,7 @@ use scope_vcs::{ChangeId, CommittedZone, DeltaOp, FileMode, ZoneManifest, blob_i
 use sea_orm::ConnectionTrait;
 use std::collections::BTreeMap;
 
+mod deletion;
 mod fences;
 mod rebase;
 

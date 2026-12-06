@@ -98,7 +98,11 @@ impl BackgroundWork {
                 },
                 readiness: Readiness::Ungated,
             },
-            |state| async move { recover_stale_git_segments(&state).await },
+            |state| async move {
+                let recovered = recover_stale_git_segments(&state).await;
+                crate::vcs::compaction::sweep_orphan_slabs(&state).await?;
+                recovered
+            },
         );
     }
 }

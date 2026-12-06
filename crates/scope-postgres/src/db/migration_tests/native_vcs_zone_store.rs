@@ -23,7 +23,7 @@ const TABLES: [&str; 7] = [
 ];
 
 #[tokio::test]
-async fn m0136_native_vcs_zone_store_is_additive_checked_and_cascades_with_its_repository() {
+async fn m0136_native_vcs_zone_store_is_additive_checked_and_retains_slab_ledger_on_delete() {
     let (_target, db, _lease) = isolated_database().await;
     let before = migrations::Migrator::migrations()
         .iter()
@@ -58,7 +58,8 @@ async fn m0136_native_vcs_zone_store_is_additive_checked_and_cascades_with_its_r
             'msg', 1, '[]');
          INSERT INTO scope_vcs_path_versions VALUES ('owner/repo', 'public', '/a', 1, 0, 'o', 1,
             FALSE, TRUE);
-         INSERT INTO scope_vcs_slabs VALUES ('owner/repo', 'public', 's', 'key', 1, 1, 1, 10, 1);
+         INSERT INTO scope_vcs_slabs VALUES ('owner/repo', 'repoi_native', 'public', 's', 'key',
+            1, 1, 1, 10, 1);
          INSERT INTO scope_vcs_objects VALUES ('owner/repo', 'public', 'o', 'slab', 's', NULL, 1);
          INSERT INTO scope_vcs_upload_tickets VALUES ('t', 'owner/repo', 'public', 'owner',
             'repoi_native', 'digest', '{}', 10);",
@@ -66,7 +67,10 @@ async fn m0136_native_vcs_zone_store_is_additive_checked_and_cascades_with_its_r
     .await
     .unwrap();
     for invalid in [
-        "INSERT INTO scope_vcs_slabs VALUES ('owner/repo', 'public', 's2', 'key', 0, 1, 1, 10, 1)",
+        "INSERT INTO scope_vcs_slabs VALUES ('owner/repo', 'repoi_native', 'public', 's2', 'key',
+            0, 1, 1, 10, 1)",
+        "INSERT INTO scope_vcs_slabs VALUES ('owner/repo', ' ', 'public', 's3', 'key', 1, 1, 1,
+            10, 1)",
         "INSERT INTO scope_vcs_objects VALUES ('owner/repo', 'public', 'o2', 'remote', NULL,
             '\\x00', 1)",
         "INSERT INTO scope_vcs_objects VALUES ('owner/repo', 'public', 'o3', 'inline', NULL,
@@ -105,6 +109,22 @@ async fn m0136_native_vcs_zone_store_is_additive_checked_and_cascades_with_its_r
         .await
         .unwrap();
     for table in TABLES {
-        assert_eq!(count(&db, table).await, 0, "{table}");
+        let retained = i64::from(table == "scope_vcs_slabs");
+        assert_eq!(count(&db, table).await, retained, "{table}");
     }
+    let slab = db
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "SELECT incarnation_id, object_key FROM scope_vcs_slabs".to_string(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (
+            slab.try_get::<String>("", "incarnation_id").unwrap(),
+            slab.try_get::<String>("", "object_key").unwrap(),
+        ),
+        ("repoi_native".to_string(), "key".to_string())
+    );
 }

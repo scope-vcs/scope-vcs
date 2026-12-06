@@ -138,7 +138,7 @@ pub(super) async fn open(
     }
     let published_slabs = if request.include_history {
         store
-            .published_slabs(&repo.repo_id, &repo.zones, None)
+            .published_slabs(&repo.repo_id, &repo.incarnation_id, &repo.zones, None)
             .await?
             .into_iter()
             .map(descriptor)
@@ -228,7 +228,12 @@ pub(super) async fn sync(
         let ids = ids.into_iter().collect::<Vec<_>>();
         published_slabs.extend(
             store
-                .published_slabs(&repo.repo_id, std::slice::from_ref(&zone), Some(&ids))
+                .published_slabs(
+                    &repo.repo_id,
+                    &repo.incarnation_id,
+                    std::slice::from_ref(&zone),
+                    Some(&ids),
+                )
                 .await?
                 .into_iter()
                 .map(descriptor),
@@ -267,7 +272,7 @@ pub(super) async fn slab(
     let record = state
         .metadata
         .native_vcs()
-        .slab(&repo.repo_id, &zone, slab_id)
+        .slab(&repo.repo_id, &repo.incarnation_id, &zone, slab_id)
         .await?
         .ok_or_else(not_found)?;
     let slab = storage::SlabRef {

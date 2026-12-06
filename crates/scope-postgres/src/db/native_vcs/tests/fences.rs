@@ -59,7 +59,7 @@ async fn native_vcs_commits_reject_a_stale_incarnation_or_policy_without_writing
         .unwrap_err();
     assert_eq!(error.kind, PostgresErrorKind::NotFound, "{error}");
     assert!(
-        vcs.slab(REPO, &zone("public"), "compacted")
+        vcs.slab(REPO, INCARNATION, &zone("public"), "compacted")
             .await
             .unwrap()
             .is_none()

@@ -8,6 +8,7 @@ use scope_domain::{
     },
     views::{ViewId, ZoneId},
 };
+use scope_vcs::policy_digest;
 
 pub(super) struct NativeRepo {
     pub(super) repo_id: String,
@@ -16,12 +17,6 @@ pub(super) struct NativeRepo {
     pub(super) view: ViewId,
     pub(super) zones: Vec<ZoneId>,
     pub(super) policy_digest: String,
-}
-
-fn policy_digest(repo_config: &RepoConfig) -> String {
-    serde_json::to_vec(&(&repo_config.files, repo_config.views()))
-        .map(|canonical| blake3::hash(&canonical).to_hex().to_string())
-        .unwrap_or_default()
 }
 
 impl NativeRepo {
