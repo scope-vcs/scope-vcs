@@ -256,7 +256,14 @@ fn write_entry(root: &Path, store: &NativeStore, entry: &UnionEntry) -> anyhow::
 fn remove_existing(path: &Path) -> anyhow::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
+        }
         Err(error) => Err(error).with_context(|| format!("remove {}", path.display())),
     }
 }

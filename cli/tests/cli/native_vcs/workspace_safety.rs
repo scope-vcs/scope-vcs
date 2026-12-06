@@ -384,3 +384,29 @@ fn local_directory_replaced_by_file_scans_and_pushes_cleanly() {
     let after = harness.run(&private, &["workspace", "status"]);
     assert_eq!(after["clean"], true, "{after}");
 }
+
+#[test]
+fn sync_adopts_converged_dir_to_file_replacement_without_failing_removal() {
+    let harness = Harness::new();
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/docs/old.md", Some("old\n"))], false);
+    let private = harness.clone_private();
+    fs::remove_dir_all(private.join("docs")).unwrap();
+    fs::write(private.join("docs"), "same replacement\n").unwrap();
+    harness.repo.lock().unwrap().commit(
+        &[
+            ("/docs/old.md", None),
+            ("/docs", Some("same replacement\n")),
+        ],
+        false,
+    );
+
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(read(private.join("docs")), "same replacement\n");
+    assert_eq!(paths(&synced["removed"]), vec!["/docs/old.md"]);
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+}

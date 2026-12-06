@@ -235,3 +235,49 @@ async fn native_vcs_reserves_workspace_marker_paths() {
         Some(0)
     );
 }
+
+#[tokio::test]
+async fn native_vcs_reads_fail_closed_when_reclassification_uses_unicode_spelling() {
+    let native = native().await;
+    let secret = b"unicode reclassified secret\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/docs/cafe\u{0301}.md", &secret)],
+            vec![upload(&secret)],
+        )
+        .await;
+    native
+        .set_rules(&[
+            ("/secret/**", "private"),
+            ("/Docs/Caf\u{00e9}.md", "private"),
+        ])
+        .await;
+    let open = OpenRequest {
+        ref_name: "main".into(),
+        include_history: true,
+    };
+    let sync = SyncRequest {
+        ref_name: "main".into(),
+        frontier: BTreeMap::new(),
+        include_objects: true,
+    };
+    for (name, (status, body)) in [
+        (
+            "open",
+            native.post("open", "public", Some(&member()), &open).await,
+        ),
+        (
+            "sync",
+            native.post("sync", "public", Some(&member()), &sync).await,
+        ),
+    ] {
+        let text = String::from_utf8_lossy(&body);
+        assert_eq!(status, StatusCode::CONFLICT, "{name}: {text}");
+        assert!(
+            !text.contains("unicode reclassified secret"),
+            "{name}: {text}"
+        );
+    }
+}

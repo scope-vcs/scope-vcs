@@ -366,7 +366,12 @@ impl NativeVcsStore {
             .query_all_raw(statement(
                 "SELECT path FROM scope_vcs_path_last_seq
                  WHERE repo_id = $1 AND zone_id = $2 AND (
-                   ($5 AND NOT EXISTS (
+                   (($5 OR cardinality($4::text[]) > 0) AND octet_length(path) <> char_length(path))
+                   OR EXISTS (
+                     SELECT 1 FROM unnest($4::text[]) AS rule(base)
+                     WHERE octet_length(rule.base) <> char_length(rule.base)
+                   )
+                   OR ($5 AND NOT EXISTS (
                      SELECT 1 FROM unnest($3::text[]) AS rule(base)
                      WHERE lower(path) = lower(rule.base)
                         OR starts_with(lower(path), lower(rule.base) || '/')

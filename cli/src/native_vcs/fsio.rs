@@ -11,11 +11,7 @@ use std::{
 pub(crate) fn temp_sibling(path: &Path) -> anyhow::Result<PathBuf> {
     let mut nonce = [0_u8; 8];
     getrandom::fill(&mut nonce).map_err(|error| anyhow::anyhow!("generate temp name: {error}"))?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("file");
-    Ok(path.with_file_name(format!(".{name}.{}.tmp", hex::encode(nonce))))
+    Ok(path.with_file_name(format!(".scope-vcs-{}.tmp", hex::encode(nonce))))
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
@@ -220,5 +216,15 @@ mod tests {
             read_content(&plain, FileMode::Regular).unwrap(),
             b"../README.md"
         );
+    }
+
+    #[test]
+    fn temp_sibling_stays_short_for_long_filenames() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = dir.path().join("a".repeat(245));
+        let sibling = super::temp_sibling(&long).unwrap();
+        assert_eq!(sibling.parent(), long.parent());
+        let name = sibling.file_name().unwrap().to_str().unwrap();
+        assert!(name.len() <= 40, "{name}");
     }
 }
