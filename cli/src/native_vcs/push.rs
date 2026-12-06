@@ -13,10 +13,10 @@ use crate::error::CliError;
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::{
     ApplyRequest, ChangeId, CommittedZone, DeltaOp, ObjectId, PathRejection, PathRejectionReason,
-    PrepareRequest, UploadedObject, ZoneDelta, authorize_path, blob_id,
+    PrepareRequest, UploadedObject, ZoneDelta, authorize_path, blob_id, policy_digest,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Serialize)]
 pub struct PushReport {
@@ -133,8 +133,37 @@ fn labels_exact(workspace: &Workspace) -> bool {
 
 fn fast_forwarded(
     workspace: &Workspace,
+    staged: &Staged,
     committed: &BTreeMap<ZoneId, CommittedZone>,
+    server_policy_digest: &str,
 ) -> anyhow::Result<bool> {
+    let multi_zone_view = workspace
+        .config
+        .views()
+        .view_zones(&workspace.marker.view)
+        .len()
+        > 1;
+    if multi_zone_view
+        && (server_policy_digest.is_empty()
+            || server_policy_digest != policy_digest(&workspace.config))
+    {
+        return Ok(false);
+    }
+    let staged_zones = staged
+        .ops
+        .iter()
+        .map(|op| {
+            staged
+                .zones
+                .get(op.path())
+                .cloned()
+                .unwrap_or_else(|| workspace.config.label_for_path(op.path()))
+        })
+        .collect::<BTreeSet<_>>();
+    let committed_zones = committed.keys().cloned().collect::<BTreeSet<_>>();
+    if staged_zones != committed_zones {
+        return Ok(false);
+    }
     for (zone, committed) in committed {
         let cached = workspace.marker.frontier.get(zone).copied().unwrap_or(0);
         let stored = workspace
@@ -154,6 +183,7 @@ fn fast_forwarded(
 struct Settle<'a> {
     applied: &'a BTreeMap<ZoneId, u64>,
     committed: &'a BTreeMap<ZoneId, CommittedZone>,
+    policy_digest: &'a str,
     pushed_added: bool,
     change_id: ChangeId,
     message: &'a str,
@@ -166,7 +196,7 @@ fn settle_with_server(
     files: &mut Vec<CachedFile>,
     settle: Settle<'_>,
 ) -> anyhow::Result<()> {
-    let rebased = !fast_forwarded(workspace, settle.committed)?;
+    let rebased = !fast_forwarded(workspace, staged, settle.committed, settle.policy_digest)?;
     let exact = labels_exact(workspace);
     if !rebased && (exact || !settle.pushed_added) {
         advance_store(workspace, staged, settle.change_id, settle.message)?;
@@ -228,6 +258,7 @@ pub fn push_workspace(
     let prepared = remote.prepare(
         &view,
         &PrepareRequest {
+            expected_incarnation_id: workspace.marker.incarnation_id.clone(),
             expected_zone_seqs: workspace.marker.frontier.clone(),
             ops: staged.ops.clone(),
         },
@@ -276,6 +307,7 @@ pub fn push_workspace(
         Settle {
             applied: &applied.frontier,
             committed: &applied.committed_zones,
+            policy_digest: &applied.policy_digest,
             pushed_added,
             change_id: applied.change_id,
             message,

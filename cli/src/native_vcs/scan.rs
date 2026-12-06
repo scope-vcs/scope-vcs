@@ -244,6 +244,8 @@ fn walk(
         }
         if file_type.is_dir() {
             walk(root, &path, rules, found)?;
+        } else if !file_type.is_file() && !file_type.is_symlink() {
+            continue;
         } else if let Some(scope) = scope_path(root, &path) {
             found.insert(scope);
         } else {

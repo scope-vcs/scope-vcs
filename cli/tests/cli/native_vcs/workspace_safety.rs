@@ -793,3 +793,67 @@ fn corrupt_cached_objects_are_caught_and_refetched() {
     assert_eq!(read(private.join("docs/copy.md")), "hello\n");
     assert_eq!(read(object), "hello\n");
 }
+
+#[test]
+fn push_syncs_server_deltas_when_file_label_rules_changed_on_server() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    {
+        let mut updated = super::server::native_config();
+        updated
+            .files
+            .rules
+            .push(scope_domain::repo_config::RepoConfigFileRule {
+                path: "/notes/**".to_string(),
+                zone: super::server::zone("private"),
+            });
+        updated.validate().unwrap();
+        harness.repo.lock().unwrap().config = Some(updated);
+    }
+    fs::create_dir_all(private.join("notes")).unwrap();
+    fs::write(private.join("notes/secret.md"), "classified\n").unwrap();
+    harness.take_log();
+
+    let pushed = harness.run(&private, &["workspace", "push", "-m", "add note"]);
+    assert_eq!(
+        harness.take_log(),
+        ["prepare private", "apply private", "sync private"]
+    );
+    assert_eq!(pushed["frontier"], json!({"private": 2, "public": 1}));
+    assert!(marker_zones(&private).contains(&"/notes/secret.md private".to_string()));
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+}
+
+#[test]
+fn push_rejects_a_recreated_repository_incarnation() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    {
+        let mut recreated = super::server::FakeRepo::default();
+        recreated.incarnation_id = Some("inc-2".into());
+        recreated.commit(&[("/README.md", Some("recreated\n"))], false);
+        recreated.commit(&[("/internal/secret.ts", Some("new\n"))], false);
+        *harness.repo.lock().unwrap() = recreated;
+    }
+    fs::write(private.join("README.md"), "stale checkout edit\n").unwrap();
+
+    let stderr = failure(&harness, &private, &["workspace", "push", "-m", "stale"]);
+    assert!(stderr.contains("conflict"), "{stderr}");
+    assert_eq!(
+        harness.repo.lock().unwrap().content("/README.md").unwrap(),
+        "recreated\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn scan_skips_special_files_such_as_unix_sockets() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let _listener = std::os::unix::net::UnixListener::bind(private.join("agent.sock")).unwrap();
+
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+    assert!(status["changes"].as_array().unwrap().is_empty(), "{status}");
+}

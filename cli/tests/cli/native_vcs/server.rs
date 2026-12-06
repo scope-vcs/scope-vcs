@@ -427,6 +427,18 @@ async fn prepare(
     let config = repo.config();
     let (view, _) = view_of(&config, &view)?;
     repo.log.push(format!("prepare {view}"));
+    let current_incarnation = repo
+        .incarnation_id
+        .clone()
+        .unwrap_or_else(|| DEFAULT_INCARNATION.to_string());
+    if let Some(expected) = request.expected_incarnation_id.as_deref()
+        && expected != current_incarnation
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "repository was recreated; clone again with scope clone --native".into(),
+        ));
+    }
     let mut expected = BTreeMap::new();
     let mut missing = BTreeSet::new();
     for op in &request.ops {
@@ -499,6 +511,7 @@ async fn apply(
         change_id,
         frontier,
         committed_zones,
+        policy_digest: scope_vcs::policy_digest(&config),
         merged_paths: 0,
     }))
 }
