@@ -1,7 +1,7 @@
 use super::{
     fsio::{create_symlink, detect_mode, mtime_nanos, read_content, set_mode, temp_sibling},
     marker::CachedFile,
-    paths::{scope_path, workspace_file},
+    paths::{PreflightPath, preflight_workspace_file, scope_path, workspace_file},
     scan::{Freshness, freshness},
     store::NativeStore,
 };
@@ -69,7 +69,13 @@ pub(super) fn materialize(
             }
             Some(file) if freshness(root, file)?.is_clean() => steps.push(Step::Write(entry)),
             _ => {
-                let destination = workspace_file(root, path)?;
+                let destination = match preflight_workspace_file(root, path, &removable)? {
+                    PreflightPath::BlockedByRemovedSymlink => {
+                        steps.push(Step::Write(entry));
+                        continue;
+                    }
+                    PreflightPath::Ready(destination) => destination,
+                };
                 if let Some(adopted) = converged(&destination, entry)? {
                     steps.push(Step::Adopt(adopted));
                     continue;

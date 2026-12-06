@@ -1,7 +1,10 @@
 use crate::error::CliError;
 use scope_domain::policy::ScopePath;
 use scope_vcs::{HashDomain, ObjectId, is_canonical_file_path};
-use std::path::{Component, Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Component, Path, PathBuf},
+};
 
 pub const STORE_HOME_ENV: &str = "SCOPE_VCS_HOME";
 pub const MARKER_FILE: &str = ".scope-workspace.json";
@@ -111,7 +114,12 @@ pub fn store_root(
     Ok(base.join(format!("{slug}-{}", digest.to_hex())))
 }
 
-pub(crate) fn workspace_file(root: &Path, path: &ScopePath) -> anyhow::Result<PathBuf> {
+pub(crate) enum PreflightPath {
+    Ready(PathBuf),
+    BlockedByRemovedSymlink,
+}
+
+fn resolve_workspace_path(root: &Path, path: &ScopePath) -> anyhow::Result<PathBuf> {
     let lower = path.as_str().to_ascii_lowercase();
     let reserved_marker =
         lower == format!("/{MARKER_FILE}") || lower.starts_with(&format!("/{MARKER_FILE}/"));
@@ -130,17 +138,36 @@ pub(crate) fn workspace_file(root: &Path, path: &ScopePath) -> anyhow::Result<Pa
         }
         resolved.push(segment);
     }
-    reject_symlink_ancestors(root, path, &resolved)?;
     Ok(resolved)
 }
 
-pub(crate) fn reject_symlink_ancestors(
+pub(crate) fn workspace_file(root: &Path, path: &ScopePath) -> anyhow::Result<PathBuf> {
+    let resolved = resolve_workspace_path(root, path)?;
+    reject_symlink_ancestors(root, path, &resolved, None)?;
+    Ok(resolved)
+}
+
+pub(crate) fn preflight_workspace_file(
+    root: &Path,
+    path: &ScopePath,
+    removable: &BTreeSet<&ScopePath>,
+) -> anyhow::Result<PreflightPath> {
+    let resolved = resolve_workspace_path(root, path)?;
+    if reject_symlink_ancestors(root, path, &resolved, Some(removable))? {
+        Ok(PreflightPath::BlockedByRemovedSymlink)
+    } else {
+        Ok(PreflightPath::Ready(resolved))
+    }
+}
+
+fn reject_symlink_ancestors(
     root: &Path,
     path: &ScopePath,
     resolved: &Path,
-) -> anyhow::Result<()> {
+    removable: Option<&BTreeSet<&ScopePath>>,
+) -> anyhow::Result<bool> {
     let Some(parent) = resolved.parent() else {
-        return Ok(());
+        return Ok(false);
     };
     let Ok(relative) = parent.strip_prefix(root) else {
         anyhow::bail!("{path} is not a safe local path");
@@ -150,6 +177,11 @@ pub(crate) fn reject_symlink_ancestors(
         current.push(component);
         match std::fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
+                if removable.is_some_and(|allowed| {
+                    scope_path(root, &current).is_some_and(|ancestor| allowed.contains(&ancestor))
+                }) {
+                    return Ok(true);
+                }
                 return Err(CliError::conflict(format!(
                     "{path} is below the symbolic link {}; remove the link and retry",
                     current.display()
@@ -163,7 +195,7 @@ pub(crate) fn reject_symlink_ancestors(
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                 ) =>
             {
-                return Ok(());
+                return Ok(false);
             }
             Err(error) => {
                 return Err(
@@ -172,7 +204,7 @@ pub(crate) fn reject_symlink_ancestors(
             }
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) fn scope_path(root: &Path, file: &Path) -> Option<ScopePath> {

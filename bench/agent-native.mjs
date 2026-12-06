@@ -79,29 +79,32 @@ async function verifyDeliveredPayload(client, json, push, started) {
     .filter((delta) => delta.change_id === push.changeId)
     .flatMap((delta) => delta.ops)
     .find((candidate) => candidate.path === push.path);
-  if (!op) return `stale sync: change ${push.changeId} for ${push.path} was not returned`;
-  if (op.op !== 'upsert') return `sync returned a ${op.op} for ${push.path}, not its pushed content`;
+  if (!op) return { error: `stale sync: change ${push.changeId} for ${push.path} was not returned`, fetchedAt: performance.now() };
+  if (op.op !== 'upsert') return { error: `sync returned a ${op.op} for ${push.path}, not its pushed content`, fetchedAt: performance.now() };
   const inline = (json.objects || []).find(({ id }) => id === op.object_id);
   const { object = inline, error } = inline ? {} : await findSlabObject(client, json.published_slabs, op.object_id, started);
-  if (error) return error;
-  if (!object) return `sync did not deliver object ${op.object_id} for ${push.path}`;
+  const fetchedAt = performance.now();
+  if (error) return { error, fetchedAt };
+  if (!object) return { error: `sync did not deliver object ${op.object_id} for ${push.path}`, fetchedAt };
   try {
     decodeWireObject(object, true);
   } catch (decodeError) {
-    return decodeError.message;
+    return { error: decodeError.message, fetchedAt };
   }
-  return null;
+  return { error: null, fetchedAt };
 }
 
 export async function nativeFetchAndVerify(config, repository, push) {
   const started = performance.now();
   const client = nativeAgentClient(config, repository, NATIVE_READ_VIEW);
   const result = await client.sync({ frontier: push.baseFrontier, includeObjects: true }, started);
-  const fetchMs = performance.now() - started;
-  const error = result.ok ? await verifyDeliveredPayload(client, result.json, push, started) : result.error;
+  const delivery = result.ok
+    ? await verifyDeliveredPayload(client, result.json, push, started)
+    : { error: result.error, fetchedAt: performance.now() };
   const verifiedMs = performance.now();
+  const { error, fetchedAt } = delivery;
   return {
-    fetch: { ok: !error, durationMs: fetchMs, ...(error && { error }) },
+    fetch: { ok: !error, durationMs: fetchedAt - started, ...(error && { error }) },
     pushToFetch: { ok: !error, durationMs: verifiedMs - push.firstAttemptMs, ...(error && { error }) },
   };
 }

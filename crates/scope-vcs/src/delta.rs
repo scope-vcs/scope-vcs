@@ -3,7 +3,7 @@ use crate::{
     error::VcsError,
     id::{ChangeId, FileMode, HashDomain, ObjectId},
 };
-use scope_domain::policy::ScopePath;
+use scope_domain::policy::{ScopePath, without_hfs_ignored_characters};
 use serde::{Deserialize, Serialize};
 
 const UPSERT_TAG: u8 = 1;
@@ -24,9 +24,31 @@ pub enum DeltaOp {
     },
 }
 
+fn is_ntfs_dot_git(component: &str) -> bool {
+    let component = component.to_ascii_lowercase();
+    let suffix = component
+        .strip_prefix(".git")
+        .or_else(|| component.strip_prefix("git~1"));
+    let Some(suffix) = suffix else {
+        return false;
+    };
+    let suffix = suffix.trim_start_matches([' ', '.']);
+    suffix.is_empty() || suffix.starts_with(':')
+}
+
+fn is_dot_git_alias(component: &str) -> bool {
+    is_ntfs_dot_git(component)
+        || without_hfs_ignored_characters(component).eq_ignore_ascii_case(".git")
+}
+
 pub fn is_canonical_file_path(path: &ScopePath) -> bool {
     path != &ScopePath::root()
         && ScopePath::parse(path.as_str()).is_ok_and(|parsed| parsed.as_str() == path.as_str())
+        && !path
+            .as_str()
+            .trim_start_matches('/')
+            .split('/')
+            .any(is_dot_git_alias)
 }
 
 impl DeltaOp {

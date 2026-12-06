@@ -58,6 +58,7 @@ test('native protocol selection follows the protocol label', () => {
 test('native seed batches stay under the upload cap and mirror Git update shapes', () => {
   const files = [10, 20, 30, 5].map((size, index) => ({ path: `/f${index}`, bytes: Buffer.alloc(size) }));
   assert.deepEqual(seedBatches(files, 30).map((batch) => batch.map(({ path }) => path)), [['/f0', '/f1'], ['/f2'], ['/f3']]);
+  assert.deepEqual(seedBatches(files, 1024, 2).map((batch) => batch.map(({ path }) => path)), [['/f0', '/f1'], ['/f2', '/f3']]);
   const fixture = { writeDeltaBytes: 5, changedFileCount: 3, landingFileBytes: 64, update: 7 };
   const changes = nativeUpdateChanges(fixture, { changedFileBytes: 32 }, 'marker');
   assert.deepEqual(changes.map(({ path }) => path), [

@@ -478,3 +478,35 @@ fn recreated_repository_incarnation_uses_a_fresh_native_store() {
         "first incarnation\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn clean_tracked_symlink_can_be_replaced_by_directory_without_following_target() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let outside = crate::support::TempDir::new("tracked-link-target");
+    let target = outside.path().to_str().unwrap();
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit_symlink("/assets", target);
+    harness.run(&private, &["workspace", "sync"]);
+    assert!(
+        fs::symlink_metadata(private.join("assets"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    harness.repo.lock().unwrap().commit(
+        &[("/assets", None), ("/assets/new.txt", Some("inside\n"))],
+        false,
+    );
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(paths(&synced["removed"]), vec!["/assets"]);
+    assert_eq!(paths(&synced["written"]), vec!["/assets/new.txt"]);
+    assert!(private.join("assets").is_dir());
+    assert_eq!(read(private.join("assets/new.txt")), "inside\n");
+    assert!(!outside.path().join("new.txt").exists());
+}

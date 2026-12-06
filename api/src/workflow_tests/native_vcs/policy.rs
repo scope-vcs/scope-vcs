@@ -54,7 +54,17 @@ async fn native_vcs_rejects_noncanonical_paths_before_policy_or_persistence() {
         .prepare("private", &owner(), &[upsert("/ok.txt", b"escape")])
         .await;
     let upload = serde_json::to_value(vec![upload(b"escape")]).unwrap();
-    for raw in ["/../outside.txt", "outside.txt", "/a//b", "/a/./b", "/"] {
+    for raw in [
+        "/../outside.txt",
+        "outside.txt",
+        "/a//b",
+        "/a/./b",
+        "/",
+        "/.git/config",
+        "/vendor/.GIT/HEAD",
+        "/vendor/.g\u{200c}it/config",
+        "/vendor/git~1/config",
+    ] {
         let ops = json!([smuggled_upsert(raw)]);
         let requests = [
             (

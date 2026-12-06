@@ -11,6 +11,7 @@ export const NATIVE_PROTOCOL = 'native';
 export const NATIVE_WORKLOADS = new Set(['warm-fetch', 'incremental-fetch', 'full-clone', 'push-persistence']);
 export const NATIVE_READ_VIEW = 'public';
 const SEED_BATCH_BYTES = 32 * 1024 * 1024;
+export const SEED_BATCH_MAX_OPS = 100_000;
 
 export function nativeProtocol(config) {
   return config.protocolLabel === NATIVE_PROTOCOL;
@@ -36,12 +37,12 @@ export async function fixtureFiles(directory) {
   return files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
 }
 
-export function seedBatches(files, limit = SEED_BATCH_BYTES) {
+export function seedBatches(files, limit = SEED_BATCH_BYTES, maxOps = SEED_BATCH_MAX_OPS) {
   const batches = [];
   let current = [];
   let bytes = 0;
   for (const file of files) {
-    if (current.length && bytes + file.bytes.length > limit) {
+    if (current.length && (current.length >= maxOps || bytes + file.bytes.length > limit)) {
       batches.push(current);
       current = [];
       bytes = 0;
