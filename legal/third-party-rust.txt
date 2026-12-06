@@ -1273,17 +1273,6 @@ LICENSE-APACHE: text 283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e
 LICENSE-MIT: text 44924708b16974ac3a1df266da789724ab84c27a875364aab7c1b2b06d54bf3f
 
 ==============================================================================
-ctutils 0.4.8
-Declared license: Apache-2.0 OR MIT
-Selected license: MIT
-Source: https://static.crates.io/crates/ctutils/ctutils-0.4.8.crate
-
-Published author metadata: ["RustCrypto Developers"]
-Repository: "https://github.com/RustCrypto/utils"
-LICENSE-APACHE: text 283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b
-LICENSE-MIT: text 44924708b16974ac3a1df266da789724ab84c27a875364aab7c1b2b06d54bf3f
-
-==============================================================================
 darling 0.20.11
 Declared license: MIT
 Selected license: MIT
@@ -1623,16 +1612,6 @@ LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be0057
 LICENSE-MIT: text c48b7333c00b9776f5571ecaaabf73b9a5343b049bdad89ed05894b45cdc7cc5
 
 ==============================================================================
-foldhash 0.1.5
-Declared license: Zlib
-Selected license: Zlib
-Source: https://static.crates.io/crates/foldhash/foldhash-0.1.5.crate
-
-Published author metadata: ["Orson Peters <orsonpeters@gmail.com>"]
-Repository: "https://github.com/orlp/foldhash"
-LICENSE: text b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744
-
-==============================================================================
 foldhash 0.2.0
 Declared license: Zlib
 Selected license: Zlib
@@ -1855,17 +1834,6 @@ hashbrown 0.14.5
 Declared license: MIT OR Apache-2.0
 Selected license: MIT
 Source: https://static.crates.io/crates/hashbrown/hashbrown-0.14.5.crate
-
-Published author metadata: ["Amanieu d'Antras <amanieu@gmail.com>"]
-Repository: "https://github.com/rust-lang/hashbrown"
-LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
-LICENSE-MIT: text ae9791f02f2bbe0ce17b434753af97be6e5284b6f8e9f22db3c1f0f11b2e015a
-
-==============================================================================
-hashbrown 0.15.5
-Declared license: MIT OR Apache-2.0
-Selected license: MIT
-Source: https://static.crates.io/crates/hashbrown/hashbrown-0.15.5.crate
 
 Published author metadata: ["Amanieu d'Antras <amanieu@gmail.com>"]
 Repository: "https://github.com/rust-lang/hashbrown"
@@ -2227,16 +2195,6 @@ LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be0057
 LICENSE-MIT: text 0d8a0aecbcbaf0573dea8de966d252874fa4b99f3e1650976dc8a0a2fc062c71
 
 ==============================================================================
-imara-diff 0.2.0
-Declared license: Apache-2.0
-Selected license: Apache-2.0
-Source: https://static.crates.io/crates/imara-diff/imara-diff-0.2.0.crate
-
-Published author metadata: ["pascalkuthe <pascalkuthe@pm.me>"]
-Repository: "https://github.com/pascalkuthe/imara-diff"
-LICENSE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
-
-==============================================================================
 indexmap 2.14.2
 Declared license: Apache-2.0 OR MIT
 Selected license: MIT
@@ -2262,17 +2220,6 @@ inout 0.2.5
 Declared license: MIT OR Apache-2.0
 Selected license: MIT
 Source: https://static.crates.io/crates/inout/inout-0.2.5.crate
-
-Published author metadata: ["RustCrypto Developers"]
-Repository: "https://github.com/RustCrypto/utils"
-LICENSE-APACHE: text e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4
-LICENSE-MIT: text 13ec53eb1d4da14c52f193cbd1263d856ff39a7755e6d782ad2ab30e4d1154de
-
-==============================================================================
-inout 0.2.6
-Declared license: MIT OR Apache-2.0
-Selected license: MIT
-Source: https://static.crates.io/crates/inout/inout-0.2.6.crate
 
 Published author metadata: ["RustCrypto Developers"]
 Repository: "https://github.com/RustCrypto/utils"

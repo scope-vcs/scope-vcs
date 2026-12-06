@@ -1,12 +1,13 @@
 use super::rows::{
-    NativeSlabRecord, SLAB_COLUMNS, change_id, entry, object_id, seq, seq_column, zone, zone_ids,
+    NativeSlabRecord, SLAB_COLUMNS, change_id, object_id, path_entry, seq, seq_column, zone,
+    zone_ids,
 };
 use crate::{
     db::{NativeVcsStore, integer_columns::i64_to_u64, json::decode_json},
     error::PostgresError,
 };
 use scope_domain::{policy::ScopePath, views::ZoneId};
-use scope_vcs::{ChangeId, DeltaOp, ObjectId, ZoneDelta, ZoneEntry};
+use scope_vcs::{ChangeId, ObjectId, ZoneDelta, ZoneEntry};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,9 +93,12 @@ impl NativeVcsStore {
         let rows = self
             .db
             .query_all_raw(statement(
-                "SELECT zone_id, head_seq, manifest_id, manifest_bytes
-                 FROM scope_vcs_zone_frontiers
-                 WHERE repo_id = $1 AND zone_id = ANY($2::text[])",
+                "SELECT frontier.zone_id, frontier.head_seq, manifest.manifest_id,
+                        manifest.manifest_bytes
+                 FROM scope_vcs_zone_frontiers frontier
+                 LEFT JOIN scope_vcs_zone_manifests manifest
+                   ON manifest.repo_id = frontier.repo_id AND manifest.zone_id = frontier.zone_id
+                 WHERE frontier.repo_id = $1 AND frontier.zone_id = ANY($2::text[])",
                 vec![repo_id.into(), zone_ids(zones).into()],
             ))
             .await?;
@@ -220,40 +224,27 @@ impl NativeVcsStore {
     pub async fn published_objects(
         &self,
         repo_id: &str,
-        zone: &ZoneId,
+        zones: &[ZoneId],
         ids: &[ObjectId],
     ) -> Result<Vec<NativeStoredObject>, PostgresError> {
-        if ids.is_empty() {
+        if zones.is_empty() || ids.is_empty() {
             return Ok(Vec::new());
         }
         self.db
             .query_all_raw(statement(
-                "SELECT object.object_id, object.storage_kind, object.slab_id,
-                        object.inline_bytes, object.size_bytes, slab.object_key
+                "SELECT object.zone_id, object.object_id, object.slab_id, object.inline_bytes,
+                        object.size_bytes, slab.object_key
                  FROM scope_vcs_objects object
                  LEFT JOIN scope_vcs_slabs slab ON slab.repo_id = object.repo_id
                    AND slab.zone_id = object.zone_id AND slab.slab_id = object.slab_id
-                 WHERE object.repo_id = $1 AND object.zone_id = $2
-                   AND object.object_id = ANY($3::text[])",
-                vec![repo_id.into(), zone.as_str().into(), hex_ids(ids).into()],
+                 WHERE object.repo_id = $1 AND object.zone_id = ANY($2::text[])
+                   AND object.object_id = ANY($3::text[])
+                 ORDER BY object.zone_id, object.object_id",
+                vec![repo_id.into(), zone_ids(zones).into(), hex_ids(ids).into()],
             ))
             .await?
-            .into_iter()
-            .map(|row| {
-                let location = match row.try_get::<Option<Vec<u8>>>("", "inline_bytes")? {
-                    Some(bytes) => NativeObjectLocation::Inline(bytes),
-                    None => NativeObjectLocation::Slab {
-                        slab_id: row.try_get("", "slab_id")?,
-                        object_key: row.try_get("", "object_key")?,
-                    },
-                };
-                Ok(NativeStoredObject {
-                    zone: zone.clone(),
-                    object_id: object_id(&row.try_get::<String>("", "object_id")?)?,
-                    size_bytes: i64_to_u64(row.try_get("", "size_bytes")?, "object size")?,
-                    location,
-                })
-            })
+            .iter()
+            .map(stored_object)
             .collect()
     }
 
@@ -308,12 +299,13 @@ impl NativeVcsStore {
             .transpose()
     }
 
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_path_states"))]
-    pub async fn path_states(
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_path_versions_at"))]
+    pub async fn path_versions_at(
         &self,
         repo_id: &str,
         zone: &ZoneId,
         paths: &[ScopePath],
+        at_seq: u64,
     ) -> Result<BTreeMap<ScopePath, NativePathState>, PostgresError> {
         let raw = paths
             .iter()
@@ -323,70 +315,33 @@ impl NativeVcsStore {
         for row in self
             .db
             .query_all_raw(statement(
-                "SELECT path, last_seq, mode, object_id, size_bytes, deleted
-                 FROM scope_vcs_path_last_seq
-                 WHERE repo_id = $1 AND zone_id = $2 AND path = ANY($3::text[])",
-                vec![repo_id.into(), zone.as_str().into(), raw.into()],
+                "SELECT probe.path, version.zone_seq, version.mode, version.object_id,
+                        version.size_bytes, version.deleted
+                 FROM unnest($3::text[]) AS probe(path)
+                 CROSS JOIN LATERAL (
+                   SELECT zone_seq, mode, object_id, size_bytes, deleted
+                   FROM scope_vcs_path_versions
+                   WHERE repo_id = $1 AND zone_id = $2 AND path = probe.path
+                     AND zone_seq <= $4
+                   ORDER BY zone_seq DESC
+                   LIMIT 1
+                 ) AS version",
+                vec![
+                    repo_id.into(),
+                    zone.as_str().into(),
+                    raw.into(),
+                    seq_column(at_seq)?.into(),
+                ],
             ))
             .await?
         {
             let path = ScopePath::parse(&row.try_get::<String>("", "path")?)
                 .map_err(PostgresError::internal)?;
-            let entry = if row.try_get::<bool>("", "deleted")? {
-                None
-            } else {
-                Some(entry(path.clone(), &row, "size_bytes")?)
-            };
-            let last_seq = seq(row.try_get("", "last_seq")?)?;
+            let entry = path_entry(path.clone(), &row)?;
+            let last_seq = seq(row.try_get("", "zone_seq")?)?;
             states.insert(path, NativePathState { last_seq, entry });
         }
         Ok(states)
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_path_version_at"))]
-    pub async fn path_version_at(
-        &self,
-        repo_id: &str,
-        zone: &ZoneId,
-        path: &ScopePath,
-        at_seq: u64,
-    ) -> Result<Option<ZoneEntry>, PostgresError> {
-        let probe = serde_json::json!([{ "path": path.as_str() }]);
-        let Some(row) = self
-            .db
-            .query_one_raw(statement(
-                "SELECT ops_json FROM scope_vcs_delta_log
-                 WHERE repo_id = $1 AND zone_id = $2 AND zone_seq <= $3 AND ops_json @> $4
-                 ORDER BY zone_seq DESC LIMIT 1",
-                vec![
-                    repo_id.into(),
-                    zone.as_str().into(),
-                    seq_column(at_seq)?.into(),
-                    probe.into(),
-                ],
-            ))
-            .await?
-        else {
-            return Ok(None);
-        };
-        let ops: Vec<DeltaOp> = decode_json(row.try_get("", "ops_json")?)?;
-        Ok(ops
-            .into_iter()
-            .find(|op| op.path() == path)
-            .and_then(|op| match op {
-                DeltaOp::Upsert {
-                    path,
-                    mode,
-                    object_id,
-                    size_bytes,
-                } => Some(ZoneEntry {
-                    path,
-                    mode,
-                    object_id,
-                    size_bytes,
-                }),
-                DeltaOp::Delete { .. } => None,
-            }))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_policy_candidates"))]
@@ -400,8 +355,8 @@ impl NativeVcsStore {
     ) -> Result<Vec<ScopePath>, PostgresError> {
         self.db
             .query_all_raw(statement(
-                "SELECT path FROM scope_vcs_path_last_seq
-                 WHERE repo_id = $1 AND zone_id = $2 AND (
+                "SELECT path FROM scope_vcs_path_versions
+                 WHERE repo_id = $1 AND zone_id = $2 AND is_latest AND NOT deleted AND (
                    (($5 OR cardinality($4::text[]) > 0) AND octet_length(path) <> char_length(path))
                    OR EXISTS (
                      SELECT 1 FROM unnest($4::text[]) AS rule(base)
@@ -434,4 +389,22 @@ impl NativeVcsStore {
             })
             .collect()
     }
+}
+
+pub(super) fn stored_object(
+    row: &sea_orm::QueryResult,
+) -> Result<NativeStoredObject, PostgresError> {
+    let location = match row.try_get::<Option<Vec<u8>>>("", "inline_bytes")? {
+        Some(bytes) => NativeObjectLocation::Inline(bytes),
+        None => NativeObjectLocation::Slab {
+            slab_id: row.try_get("", "slab_id")?,
+            object_key: row.try_get("", "object_key")?,
+        },
+    };
+    Ok(NativeStoredObject {
+        zone: zone(row.try_get("", "zone_id")?)?,
+        object_id: object_id(&row.try_get::<String>("", "object_id")?)?,
+        size_bytes: i64_to_u64(row.try_get("", "size_bytes")?, "object size")?,
+        location,
+    })
 }

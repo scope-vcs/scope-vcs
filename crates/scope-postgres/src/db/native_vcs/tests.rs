@@ -8,6 +8,8 @@ use scope_vcs::{ChangeId, DeltaOp, FileMode, ZoneManifest, blob_id};
 use sea_orm::ConnectionTrait;
 use std::collections::BTreeMap;
 
+mod rebase;
+
 const REPO: &str = "owner/repo";
 
 async fn store_with_repo() -> MetadataStore {
@@ -140,10 +142,11 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
     assert_eq!(deltas[0].ops.len(), 2);
 
     let states = vcs
-        .path_states(
+        .path_versions_at(
             REPO,
             &zone("public"),
             &[path("/a.txt"), path("/b.txt"), path("/c")],
+            2,
         )
         .await
         .unwrap();
@@ -155,15 +158,14 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
     );
     assert!(!states.contains_key(&path("/c")));
     let before = vcs
-        .path_version_at(REPO, &zone("public"), &path("/a.txt"), 1)
+        .path_versions_at(REPO, &zone("public"), &[path("/a.txt"), path("/b.txt")], 1)
         .await
         .unwrap();
-    assert_eq!(before.unwrap().object_id, blob_id(b"a1"));
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[&path("/a.txt")].last_seq, 1);
     assert_eq!(
-        vcs.path_version_at(REPO, &zone("public"), &path("/a.txt"), 2)
-            .await
-            .unwrap(),
-        None
+        before[&path("/a.txt")].entry.as_ref().unwrap().object_id,
+        blob_id(b"a1")
     );
 
     let present = vcs
@@ -173,7 +175,7 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
     assert_eq!(present.len(), 1);
     assert!(present.contains(&(zone("public"), blob_id(b"a1"))));
     let objects = vcs
-        .published_objects(REPO, &zone("private"), &[blob_id(b"s1")])
+        .published_objects(REPO, &[zone("private")], &[blob_id(b"s1")])
         .await
         .unwrap();
     assert_eq!(
@@ -400,12 +402,12 @@ async fn native_vcs_rejects_cross_zone_path_overlaps_without_leaking_or_corrupti
     assert_eq!(frontiers[&zone("other")].head_seq, 0);
     assert_eq!(frontiers[&zone("private")].head_seq, 1);
     let states = vcs
-        .path_states(REPO, &zone("public"), &[path("/docs"), path("/shared")])
+        .path_versions_at(REPO, &zone("public"), &[path("/docs"), path("/shared")], 9)
         .await
         .unwrap();
     assert!(states.is_empty());
     let private = vcs
-        .path_states(REPO, &zone("private"), &[path("/docs/private.txt")])
+        .path_versions_at(REPO, &zone("private"), &[path("/docs/private.txt")], 9)
         .await
         .unwrap();
     assert!(private[&path("/docs/private.txt")].entry.is_some());
@@ -468,7 +470,7 @@ async fn native_vcs_allows_replacing_another_zones_directory_in_one_commit() {
         BTreeMap::from([(zone("private"), 2), (zone("public"), 1)])
     );
     let states = vcs
-        .path_states(REPO, &zone("public"), &[path("/docs")])
+        .path_versions_at(REPO, &zone("public"), &[path("/docs")], 1)
         .await
         .unwrap();
     assert!(states[&path("/docs")].entry.is_some());

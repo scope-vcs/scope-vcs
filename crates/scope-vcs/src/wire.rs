@@ -1,7 +1,6 @@
 use crate::{
     delta::{DeltaOp, ZoneDelta},
     id::{ChangeId, ObjectId},
-    merge::ConflictEntry,
 };
 use scope_domain::views::{ViewId, ZoneId};
 use serde::{Deserialize, Serialize};
@@ -9,6 +8,7 @@ use std::collections::BTreeMap;
 
 pub const MAIN_REF: &str = "main";
 pub const INLINE_UPLOAD_LIMIT_BYTES: u64 = 262_144;
+pub const NATIVE_PROTOCOL_VERSION: u16 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenRequest {
@@ -35,6 +35,7 @@ pub struct PublishedSlabDescriptor {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenResponse {
+    pub protocol_version: u16,
     pub repo_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incarnation_id: Option<String>,
@@ -111,29 +112,8 @@ pub struct ApplyResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MergeRequest {
-    pub base_change_id: Option<ChangeId>,
-    #[serde(default)]
-    pub base_zone_seqs: BTreeMap<ZoneId, u64>,
-    pub request_ops: Vec<DeltaOp>,
-    #[serde(default)]
-    pub uploaded_objects: Vec<UploadedObject>,
-    pub message: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MergeResponse {
-    pub change_id: Option<ChangeId>,
-    pub frontier: BTreeMap<ZoneId, u64>,
-    pub merged_paths: usize,
-    pub conflicts: Vec<ConflictEntry>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SlabObjectsResponse {
-    pub zone: ZoneId,
-    pub slab_id: String,
-    pub objects: Vec<WireObject>,
+pub struct ObjectsRequest {
+    pub object_ids: Vec<ObjectId>,
 }
 
 mod base64_bytes {

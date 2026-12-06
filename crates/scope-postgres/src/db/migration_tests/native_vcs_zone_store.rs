@@ -12,10 +12,11 @@ async fn count(db: &DatabaseConnection, table: &str) -> i64 {
     .unwrap()
 }
 
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 7] = [
     "scope_vcs_zone_frontiers",
+    "scope_vcs_zone_manifests",
     "scope_vcs_delta_log",
-    "scope_vcs_path_last_seq",
+    "scope_vcs_path_versions",
     "scope_vcs_slabs",
     "scope_vcs_objects",
     "scope_vcs_upload_tickets",
@@ -49,15 +50,16 @@ async fn m0136_native_vcs_zone_store_is_additive_checked_and_cascades_with_its_r
     migrations::Migrator::up(db.as_ref(), None).await.unwrap();
 
     db.execute_unprepared(
-        "INSERT INTO scope_vcs_zone_frontiers VALUES ('owner/repo', 'public', 1, 'm', '\\x00',
-            'c', 1, 'digest', 1);
+        "INSERT INTO scope_vcs_zone_frontiers VALUES ('owner/repo', 'public', 1, 'c', 1,
+            'digest', 1);
+         INSERT INTO scope_vcs_zone_manifests VALUES ('owner/repo', 'public', repeat('m', 64),
+            '\\x00', 1);
          INSERT INTO scope_vcs_delta_log VALUES ('owner/repo', 'public', 1, 1, 'c', 0, 'owner',
             'msg', 1, '[]');
-         INSERT INTO scope_vcs_path_last_seq VALUES ('owner/repo', 'public', '/a', 1, '100644',
-            'o', 1, FALSE);
+         INSERT INTO scope_vcs_path_versions VALUES ('owner/repo', 'public', '/a', 1, 0, 'o', 1,
+            FALSE, TRUE);
          INSERT INTO scope_vcs_slabs VALUES ('owner/repo', 'public', 's', 'key', 1, 1, 1, 10, 1);
-         INSERT INTO scope_vcs_objects VALUES ('owner/repo', 'public', 'o', 'inline', NULL,
-            '\\x00', 1);
+         INSERT INTO scope_vcs_objects VALUES ('owner/repo', 'public', 'o', 'slab', 's', NULL, 1);
          INSERT INTO scope_vcs_upload_tickets VALUES ('t', 'owner/repo', 'public', 'owner',
             NULL, '{}', 10);",
     )
@@ -75,6 +77,17 @@ async fn m0136_native_vcs_zone_store_is_additive_checked_and_cascades_with_its_r
             'msg', 1, '[]')",
         "INSERT INTO scope_vcs_delta_log VALUES ('missing/repo', 'public', 1, 1, 'c', 0, 'owner',
             'msg', 1, '[]')",
+        "INSERT INTO scope_vcs_objects VALUES ('owner/repo', 'public', 'o5', 'slab', 'absent',
+            NULL, 1)",
+        "INSERT INTO scope_vcs_zone_manifests VALUES ('owner/repo', 'private', repeat('m', 64),
+            '\\x00', 1)",
+        "INSERT INTO scope_vcs_path_versions VALUES ('owner/repo', 'public', '/a', 2, 0, 'o', 1,
+            FALSE, TRUE)",
+        "INSERT INTO scope_vcs_path_versions VALUES ('owner/repo', 'public', '/b', 1, 9, 'o', 1,
+            FALSE, TRUE)",
+        "INSERT INTO scope_vcs_path_versions VALUES ('owner/repo', 'public', '/c', 1, 0, 'o', 1,
+            TRUE, TRUE)",
+        "DELETE FROM scope_vcs_slabs WHERE slab_id = 's'",
     ] {
         assert!(db.execute_unprepared(invalid).await.is_err(), "{invalid}");
     }

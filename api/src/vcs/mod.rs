@@ -1,5 +1,5 @@
 mod access;
-mod merge;
+pub(crate) mod compaction;
 mod objects;
 mod paths;
 mod read;
@@ -12,7 +12,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -31,7 +31,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(routes::VCS_PREPARE, post(prepare))
         .route(routes::VCS_APPLY, post(apply))
         .route(routes::VCS_SLAB, get(slab))
-        .route(routes::VCS_MERGE, post(merge))
+        .route(routes::VCS_OBJECTS, post(objects))
         .layer(DefaultBodyLimit::max(MAX_NATIVE_VCS_BODY_BYTES))
 }
 
@@ -72,6 +72,20 @@ fn respond<T: Serialize>(result: Result<T, ApiError>) -> Response {
     }
 }
 
+fn respond_frames(result: Result<Vec<u8>, ApiError>) -> Response {
+    match result {
+        Ok(frames) => {
+            let mut response = frames.into_response();
+            response.headers_mut().insert(
+                CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            );
+            response
+        }
+        Err(error) => error.into_response(),
+    }
+}
+
 async fn open(
     State(state): State<AppState>,
     Path(target): RepoPath,
@@ -107,10 +121,25 @@ async fn slab(
     Path((view, owner, repo, zone, slab_id)): Path<(String, String, String, String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    respond(
+    respond_frames(
         async {
             let repo = reader(&state, &headers, (view, owner, repo)).await?;
             read::slab(&state, repo, &zone, &slab_id).await
+        }
+        .await,
+    )
+}
+
+async fn objects(
+    State(state): State<AppState>,
+    Path(target): RepoPath,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Response {
+    respond_frames(
+        async {
+            let repo = reader(&state, &headers, target).await?;
+            read::objects(&state, repo, body(&bytes)?).await
         }
         .await,
     )
@@ -144,24 +173,4 @@ async fn apply(
         }
         .await,
     )
-}
-
-async fn merge(
-    State(state): State<AppState>,
-    Path(target): RepoPath,
-    headers: HeaderMap,
-    bytes: Bytes,
-) -> Response {
-    let result = async {
-        let writer = writer(&state, &headers, target).await?;
-        merge::merge(&state, writer, body(&bytes)?).await
-    }
-    .await;
-    match result {
-        Ok(merge::MergeOutcome::Landed(response)) => Json(response).into_response(),
-        Ok(merge::MergeOutcome::Conflicted(response)) => {
-            (StatusCode::CONFLICT, Json(response)).into_response()
-        }
-        Err(error) => error.into_response(),
-    }
 }

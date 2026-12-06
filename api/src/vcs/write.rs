@@ -1,5 +1,6 @@
 use super::{
     access::{NativeRepo, NativeWriter},
+    compaction,
     objects::{self, Uploads},
     paths, storage,
 };
@@ -65,14 +66,16 @@ pub(super) async fn prepare(
     let mut expected_zone_seqs = BTreeMap::new();
     for (zone, head) in heads {
         let head = head.head_seq;
-        if let Some(claimed) = request.expected_zone_seqs.get(&zone)
-            && *claimed != head
-        {
-            return Err(ApiError::conflict(format!(
-                "zone {zone} is at sequence {head}, not {claimed}; sync and retry"
-            )));
-        }
-        expected_zone_seqs.insert(zone, head);
+        let expected = match request.expected_zone_seqs.get(&zone) {
+            Some(claimed) if *claimed > head => {
+                return Err(ApiError::conflict(format!(
+                    "zone {zone} is at sequence {head}, not {claimed}; sync and retry"
+                )));
+            }
+            Some(claimed) => *claimed,
+            None => head,
+        };
+        expected_zone_seqs.insert(zone, expected);
     }
     let references = objects::referenced(&zone_ops);
     let ids = references
@@ -165,10 +168,14 @@ pub(super) async fn apply(
             consume_ticket: Some(ticket.ticket_id),
         })
         .await;
-    if let Err(error) = committed {
-        storage::discard_unless_ambiguous(state, &slabs, &error).await;
-        return Err(error.into());
-    }
+    let heads = match committed {
+        Ok(heads) => heads,
+        Err(error) => {
+            storage::discard_unless_ambiguous(state, &slabs, &error).await;
+            return Err(error.into());
+        }
+    };
+    compaction::schedule(state, &repo.repo_id, &heads);
     Ok(ApplyResponse {
         change_id,
         frontier: current_frontier(state, repo).await?,

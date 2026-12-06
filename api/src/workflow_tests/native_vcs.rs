@@ -8,7 +8,7 @@ use scope_vcs::{
 use serde::{Serialize, de::DeserializeOwned};
 
 mod policy;
-mod slabs_and_merges;
+mod slabs;
 
 const MEMBER_SUBJECT: &str = "user_native_member";
 const MEMBER_EMAIL: &str = "native-member@example.com";
@@ -122,7 +122,7 @@ impl Native {
             "sync" => routes::vcs_sync(view, TEST_REPO_OWNER, TEST_REPO_NAME),
             "prepare" => routes::vcs_prepare(view, TEST_REPO_OWNER, TEST_REPO_NAME),
             "apply" => routes::vcs_apply(view, TEST_REPO_OWNER, TEST_REPO_NAME),
-            _ => routes::vcs_merge(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+            _ => routes::vcs_objects(view, TEST_REPO_OWNER, TEST_REPO_NAME),
         };
         let body = serde_json::to_string(body).unwrap();
         self.call("POST", &uri, bearer, Some(body)).await
@@ -235,7 +235,7 @@ async fn native_vcs_routes_are_not_found_while_the_flag_is_off() {
         ref_name: "main".into(),
         include_history: false,
     };
-    for action in ["open", "sync", "prepare", "apply", "merge"] {
+    for action in ["open", "sync", "prepare", "apply", "objects"] {
         let (status, _) = native.post(action, "private", Some(&owner()), &open).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
     }
@@ -542,7 +542,7 @@ async fn native_vcs_tickets_bind_their_zone_sequences_and_authors() {
             vec![upload(b"b")],
         )
         .await;
-    let (status, _) = native
+    let (status, body) = native
         .apply_raw(
             "public",
             &member(),
@@ -551,14 +551,40 @@ async fn native_vcs_tickets_bind_their_zone_sequences_and_authors() {
             vec![upload(b"a")],
         )
         .await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let claimed = PrepareRequest {
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let rebased: ApplyResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(rebased.frontier[&zone("public")], 2);
+
+    let ahead = PrepareRequest {
         base_change_id: None,
-        expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
+        expected_zone_seqs: BTreeMap::from([(zone("public"), 9)]),
         ops: ops.to_vec(),
     };
     let (status, _) = native
-        .post("prepare", "public", Some(&member()), &claimed)
+        .post("prepare", "public", Some(&member()), &ahead)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let overwrite = [upsert("/docs/b.txt", b"c")];
+    let claimed: PrepareResponse = native
+        .ok(
+            "prepare",
+            "public",
+            &member(),
+            &PrepareRequest {
+                base_change_id: None,
+                expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
+                ops: overwrite.to_vec(),
+            },
+        )
+        .await;
+    let (status, _) = native
+        .apply_raw(
+            "public",
+            &member(),
+            claimed.ticket_id,
+            &overwrite,
+            vec![upload(b"c")],
+        )
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
@@ -573,4 +599,84 @@ async fn native_vcs_tickets_bind_their_zone_sequences_and_authors() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn native_vcs_concurrent_pushes_rebase_disjoint_paths_and_refuse_overlaps() {
+    let native = native().await;
+    native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/README.md", b"r")],
+            vec![upload(b"r")],
+        )
+        .await;
+    let racers = [
+        ("/docs/one.md", b"1".as_slice()),
+        ("/src/two.rs", b"2".as_slice()),
+        ("/lib", b"3".as_slice()),
+        ("/lib/inner.md", b"4".as_slice()),
+        ("/README.md", b"5".as_slice()),
+    ];
+    let mut tickets = Vec::new();
+    for (path, contents) in racers {
+        let ops = vec![upsert(path, contents)];
+        tickets.push((
+            native.prepare("public", &member(), &ops).await,
+            ops,
+            contents,
+        ));
+    }
+    let mut statuses = Vec::new();
+    for (ticket, ops, contents) in tickets {
+        let (status, _) = native
+            .apply_raw(
+                "public",
+                &member(),
+                ticket.ticket_id,
+                &ops,
+                vec![upload(contents)],
+            )
+            .await;
+        statuses.push(status);
+    }
+    assert_eq!(
+        statuses,
+        [
+            StatusCode::OK,
+            StatusCode::OK,
+            StatusCode::OK,
+            StatusCode::CONFLICT,
+            StatusCode::OK,
+        ]
+    );
+    let opened = native.open("public", &member()).await;
+    assert_eq!(opened.zones[0].head_seq, 5);
+    assert_eq!(
+        manifest_paths(&opened, "public"),
+        ["/README.md", "/docs/one.md", "/lib", "/src/two.rs"]
+    );
+    let same = [upsert("/docs/one.md", b"x")];
+    let first = native.prepare("public", &member(), &same).await;
+    let second = native.prepare("public", &member(), &same).await;
+    let (status, _) = native
+        .apply_raw(
+            "public",
+            &member(),
+            first.ticket_id,
+            &same,
+            vec![upload(b"x")],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = native
+        .apply_raw("public", &member(), second.ticket_id, &same, Vec::new())
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
 }

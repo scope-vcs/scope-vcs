@@ -20,8 +20,6 @@ impl MigrationTrait for Migration {
                     repo_id TEXT NOT NULL REFERENCES scope_repositories(id) ON DELETE CASCADE,
                     zone_id TEXT NOT NULL,
                     head_seq BIGINT NOT NULL DEFAULT 0,
-                    manifest_id TEXT,
-                    manifest_bytes BYTEA,
                     last_change_id TEXT,
                     last_repo_seq BIGINT NOT NULL DEFAULT 0,
                     policy_digest TEXT NOT NULL DEFAULT '',
@@ -32,7 +30,20 @@ impl MigrationTrait for Migration {
                         AND head_seq >= 0
                         AND last_repo_seq >= 0
                         AND updated_at_unix >= 0
-                        AND (manifest_id IS NULL) = (manifest_bytes IS NULL)
+                    )
+                );
+
+                CREATE TABLE scope_vcs_zone_manifests (
+                    repo_id TEXT NOT NULL,
+                    zone_id TEXT NOT NULL,
+                    manifest_id TEXT NOT NULL,
+                    manifest_bytes BYTEA NOT NULL,
+                    updated_at_unix BIGINT NOT NULL,
+                    PRIMARY KEY (repo_id, zone_id),
+                    FOREIGN KEY (repo_id, zone_id)
+                        REFERENCES scope_vcs_zone_frontiers (repo_id, zone_id) ON DELETE CASCADE,
+                    CONSTRAINT scope_vcs_zone_manifests_values CHECK (
+                        length(manifest_id) = 64 AND updated_at_unix >= 0
                     )
                 );
 
@@ -59,23 +70,36 @@ impl MigrationTrait for Migration {
                 CREATE INDEX idx_scope_vcs_delta_log_change
                     ON scope_vcs_delta_log (repo_id, change_id);
 
-                CREATE TABLE scope_vcs_path_last_seq (
+                CREATE TABLE scope_vcs_path_versions (
                     repo_id TEXT NOT NULL REFERENCES scope_repositories(id) ON DELETE CASCADE,
                     zone_id TEXT NOT NULL,
                     path TEXT NOT NULL,
-                    last_seq BIGINT NOT NULL,
-                    mode TEXT NOT NULL,
-                    object_id TEXT NOT NULL,
-                    size_bytes BIGINT NOT NULL,
-                    deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                    PRIMARY KEY (repo_id, zone_id, path),
-                    CONSTRAINT scope_vcs_path_last_seq_values CHECK (
-                        last_seq > 0 AND size_bytes >= 0
+                    zone_seq BIGINT NOT NULL,
+                    mode SMALLINT,
+                    object_id TEXT,
+                    size_bytes BIGINT,
+                    deleted BOOLEAN NOT NULL,
+                    is_latest BOOLEAN NOT NULL,
+                    PRIMARY KEY (repo_id, zone_id, path, zone_seq),
+                    CONSTRAINT scope_vcs_path_versions_values CHECK (
+                        zone_seq > 0
+                        AND (
+                            (deleted AND mode IS NULL AND object_id IS NULL AND size_bytes IS NULL)
+                            OR (NOT deleted AND mode IN (0, 1, 2) AND object_id IS NOT NULL
+                                AND size_bytes >= 0)
+                        )
                     )
                 );
 
-                CREATE INDEX idx_scope_vcs_path_last_seq_path
-                    ON scope_vcs_path_last_seq (repo_id, path COLLATE "C");
+                CREATE UNIQUE INDEX scope_vcs_path_versions_latest_idx
+                    ON scope_vcs_path_versions (repo_id, zone_id, path) WHERE is_latest;
+
+                CREATE INDEX scope_vcs_path_versions_repo_path_latest_idx
+                    ON scope_vcs_path_versions (repo_id, path COLLATE "C")
+                    WHERE is_latest AND NOT deleted;
+
+                CREATE INDEX scope_vcs_path_versions_seq_idx
+                    ON scope_vcs_path_versions (repo_id, zone_id, zone_seq);
 
                 CREATE TABLE scope_vcs_slabs (
                     repo_id TEXT NOT NULL REFERENCES scope_repositories(id) ON DELETE CASCADE,
@@ -103,6 +127,8 @@ impl MigrationTrait for Migration {
                     inline_bytes BYTEA,
                     size_bytes BIGINT NOT NULL,
                     PRIMARY KEY (repo_id, zone_id, object_id),
+                    FOREIGN KEY (repo_id, zone_id, slab_id)
+                        REFERENCES scope_vcs_slabs (repo_id, zone_id, slab_id),
                     CONSTRAINT scope_vcs_objects_location CHECK (
                         (storage_kind = 'inline' AND inline_bytes IS NOT NULL AND slab_id IS NULL)
                         OR (storage_kind = 'slab' AND slab_id IS NOT NULL AND inline_bytes IS NULL)
@@ -110,8 +136,8 @@ impl MigrationTrait for Migration {
                     CONSTRAINT scope_vcs_objects_size CHECK (size_bytes >= 0)
                 );
 
-                CREATE INDEX idx_scope_vcs_objects_slab
-                    ON scope_vcs_objects (repo_id, zone_id, slab_id);
+                CREATE INDEX scope_vcs_objects_slab_idx
+                    ON scope_vcs_objects (repo_id, zone_id, slab_id) WHERE slab_id IS NOT NULL;
 
                 CREATE TABLE scope_vcs_upload_tickets (
                     ticket_id TEXT PRIMARY KEY,

@@ -1,7 +1,7 @@
 use crate::support::{view, zone};
 use scope_vcs::{
-    ChangeId, MasterKey, OpenResponse, WireObject, ZoneFrontierSummary, blob_id, derive_zone_kek,
-    slab_storage_key,
+    ChangeId, MasterKey, NATIVE_PROTOCOL_VERSION, OpenResponse, WireObject, ZoneFrontierSummary,
+    blob_id, derive_zone_kek, slab_storage_key,
 };
 use std::collections::BTreeMap;
 
@@ -19,6 +19,7 @@ fn wire_bytes_travel_as_base64_strings_and_round_trip() {
     assert_eq!(serde_json::from_value::<WireObject>(json).unwrap(), object);
 
     let response = OpenResponse {
+        protocol_version: NATIVE_PROTOCOL_VERSION,
         repo_id: "owner/repo".into(),
         incarnation_id: Some("inc-1".into()),
         view: view("public"),
@@ -34,6 +35,7 @@ fn wire_bytes_travel_as_base64_strings_and_round_trip() {
     let json = serde_json::to_value(&response).unwrap();
     assert_eq!(json["inline_manifests"]["public"], "bWFuaWZlc3Q=");
     assert_eq!(json["change_id"], "03".repeat(16));
+    assert_eq!(json["protocol_version"], 1);
     assert_eq!(
         serde_json::from_value::<OpenResponse>(json).unwrap(),
         response

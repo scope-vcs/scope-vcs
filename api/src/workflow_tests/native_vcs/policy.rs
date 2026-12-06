@@ -85,16 +85,6 @@ async fn native_vcs_rejects_noncanonical_paths_before_policy_or_persistence() {
                     "mode": {"kind": "main"},
                 }),
             ),
-            (
-                "merge",
-                json!({
-                    "base_change_id": null,
-                    "base_zone_seqs": {"public": 1},
-                    "request_ops": ops,
-                    "uploaded_objects": upload,
-                    "message": "escape",
-                }),
-            ),
         ];
         for (action, body) in requests {
             let (status, response) = native.post(action, "private", Some(&owner()), &body).await;
@@ -162,7 +152,22 @@ async fn native_vcs_reads_fail_closed_after_a_path_is_reclassified_private() {
         &slab_id,
     );
     let slab = native.call("GET", &uri, Some(&member()), None).await;
-    for (name, (status, body)) in [("open", opened), ("sync", synced), ("slab", slab)] {
+    let objects = native
+        .post(
+            "objects",
+            "public",
+            Some(&member()),
+            &scope_vcs::ObjectsRequest {
+                object_ids: vec![blob_id(&secret)],
+            },
+        )
+        .await;
+    for (name, (status, body)) in [
+        ("open", opened),
+        ("sync", synced),
+        ("slab", slab),
+        ("objects", objects),
+    ] {
         let text = String::from_utf8_lossy(&body);
         assert_eq!(status, StatusCode::CONFLICT, "{name}: {text}");
         assert!(

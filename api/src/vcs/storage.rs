@@ -21,7 +21,7 @@ pub(super) struct StagedObjects {
     pub(super) objects: Vec<NativeObjectWrite>,
 }
 
-fn vcs_error(error: VcsError) -> ApiError {
+pub(super) fn vcs_error(error: VcsError) -> ApiError {
     ApiError::internal_message(format!("native VCS storage failed: {error}"))
 }
 
@@ -29,7 +29,7 @@ fn backend_error(error: impl std::fmt::Display) -> ApiError {
     ApiError::infrastructure_unavailable(format!("native VCS object storage failed: {error}"))
 }
 
-fn zone_kek(state: &AppState, repo_id: &str, zone: &ZoneId) -> ZoneKek {
+pub(super) fn zone_kek(state: &AppState, repo_id: &str, zone: &ZoneId) -> ZoneKek {
     derive_zone_kek(&state.vcs_master_key, repo_id, zone)
 }
 
@@ -87,35 +87,45 @@ async fn stage_slabs(
             .map_err(|error| ApiError::internal_message(format!("slab task failed: {error}")))?
             .map_err(vcs_error)?;
         for (slab, ids) in sealed {
-            let slab_id = hex::encode(slab.slab_id);
-            let object_key = slab_storage_key(repo_id, &zone, &slab_id);
-            let compressed_bytes = slab.bytes.len() as u64;
-            if let Err(error) = state
-                .object_backend
-                .put(&object_key, Bytes::from(slab.bytes))
-                .await
-            {
-                delete_slab(state, &object_key).await;
-                return Err(backend_error(error));
-            }
+            let write = upload_slab(state, repo_id, &zone, slab).await?;
             staged
                 .objects
                 .extend(ids.into_iter().map(|object_id| NativeObjectWrite {
                     zone: zone.clone(),
                     object_id,
                     size_bytes: sizes.get(&object_id).copied().unwrap_or(0),
-                    payload: NativeObjectPayload::Slab(slab_id.clone()),
+                    payload: NativeObjectPayload::Slab(write.slab_id.clone()),
                 }));
-            staged.slabs.push(NativeSlabWrite {
-                zone: zone.clone(),
-                slab_id,
-                object_key,
-                key_version: slab.key_version,
-                compressed_bytes,
-            });
+            staged.slabs.push(write);
         }
     }
     Ok(())
+}
+
+pub(super) async fn upload_slab(
+    state: &AppState,
+    repo_id: &str,
+    zone: &ZoneId,
+    slab: SealedSlab,
+) -> Result<NativeSlabWrite, ApiError> {
+    let slab_id = hex::encode(slab.slab_id);
+    let object_key = slab_storage_key(repo_id, zone, &slab_id);
+    let compressed_bytes = slab.bytes.len() as u64;
+    if let Err(error) = state
+        .object_backend
+        .put(&object_key, Bytes::from(slab.bytes))
+        .await
+    {
+        delete_slab(state, &object_key).await;
+        return Err(backend_error(error));
+    }
+    Ok(NativeSlabWrite {
+        zone: zone.clone(),
+        slab_id,
+        object_key,
+        key_version: slab.key_version,
+        compressed_bytes,
+    })
 }
 
 pub(super) async fn discard(state: &AppState, slabs: &[NativeSlabWrite]) {
@@ -152,13 +162,13 @@ pub(super) async fn discard_unless_ambiguous(
     discard(state, slabs).await;
 }
 
-async fn delete_slab(state: &AppState, object_key: &str) {
+pub(super) async fn delete_slab(state: &AppState, object_key: &str) {
     if let Err(error) = state.object_backend.delete(object_key).await {
         tracing::warn!(%error, object_key, "failed to delete an uncommitted native VCS slab");
     }
 }
 
-fn seal_slabs(
+pub(super) fn seal_slabs(
     kek: &ZoneKek,
     objects: BTreeMap<ObjectId, Vec<u8>>,
 ) -> Result<Vec<(SealedSlab, Vec<ObjectId>)>, VcsError> {
@@ -221,19 +231,29 @@ pub(super) async fn open_slab(
     .map_err(vcs_error)
 }
 
-pub(super) async fn load_published(
+pub(super) async fn load_objects(
     state: &AppState,
     repo_id: &str,
-    zone: &ZoneId,
+    zones: &[ZoneId],
     ids: &[ObjectId],
+    max_bytes: u64,
 ) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let stored = state
         .metadata
         .native_vcs()
-        .published_objects(repo_id, zone, ids)
+        .published_objects(repo_id, zones, ids)
         .await?;
+    let mut sizes = BTreeMap::new();
+    for object in &stored {
+        sizes.insert(object.object_id, object.size_bytes);
+    }
+    if sizes.values().sum::<u64>() > max_bytes {
+        return Err(ApiError::payload_too_large(format!(
+            "a native object fetch can return at most {max_bytes} bytes; request fewer objects"
+        )));
+    }
     let mut loaded = BTreeMap::new();
-    let mut by_slab = BTreeMap::<String, Vec<ObjectId>>::new();
+    let mut by_slab = BTreeMap::<(ZoneId, String), Vec<ObjectId>>::new();
     for object in stored {
         match object.location {
             NativeObjectLocation::Inline(bytes) => {
@@ -244,14 +264,18 @@ pub(super) async fn load_published(
             }
             NativeObjectLocation::Slab { object_key, .. } => {
                 by_slab
-                    .entry(object_key)
+                    .entry((object.zone, object_key))
                     .or_default()
                     .push(object.object_id);
             }
         }
     }
-    for (object_key, wanted) in by_slab {
-        loaded.extend(open_slab(state, repo_id, zone, &object_key, Some(wanted)).await?);
+    for ((zone, object_key), mut wanted) in by_slab {
+        wanted.retain(|id| !loaded.contains_key(id));
+        if wanted.is_empty() {
+            continue;
+        }
+        loaded.extend(open_slab(state, repo_id, &zone, &object_key, Some(wanted)).await?);
     }
     Ok(loaded)
 }

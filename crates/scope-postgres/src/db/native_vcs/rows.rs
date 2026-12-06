@@ -56,26 +56,36 @@ pub(super) fn seq_column(value: u64) -> Result<i64, PostgresError> {
     u64_to_i64(value, "zone sequence")
 }
 
-pub(super) fn mode_text(mode: FileMode) -> String {
-    format!("{:o}", mode.bits())
+pub(super) fn mode_code(mode: FileMode) -> i16 {
+    match mode {
+        FileMode::Regular => 0,
+        FileMode::Executable => 1,
+        FileMode::Symlink => 2,
+    }
 }
 
-pub(super) fn mode(raw: &str) -> Result<FileMode, PostgresError> {
-    u32::from_str_radix(raw, 8)
-        .ok()
-        .and_then(|bits| FileMode::from_bits(bits).ok())
-        .ok_or_else(|| PostgresError::internal_message("stored file mode is malformed"))
+pub(super) fn mode(code: i16) -> Result<FileMode, PostgresError> {
+    match code {
+        0 => Ok(FileMode::Regular),
+        1 => Ok(FileMode::Executable),
+        2 => Ok(FileMode::Symlink),
+        _ => Err(PostgresError::internal_message(
+            "stored file mode is malformed",
+        )),
+    }
 }
 
-pub(super) fn entry(
+pub(super) fn path_entry(
     path: ScopePath,
     row: &QueryResult,
-    size_column: &str,
-) -> Result<ZoneEntry, PostgresError> {
-    Ok(ZoneEntry {
+) -> Result<Option<ZoneEntry>, PostgresError> {
+    if row.try_get::<bool>("", "deleted")? {
+        return Ok(None);
+    }
+    Ok(Some(ZoneEntry {
         path,
-        mode: mode(&row.try_get::<String>("", "mode")?)?,
+        mode: mode(row.try_get::<i16>("", "mode")?)?,
         object_id: object_id(&row.try_get::<String>("", "object_id")?)?,
-        size_bytes: i64_to_u64(row.try_get("", size_column)?, "object size")?,
-    })
+        size_bytes: i64_to_u64(row.try_get("", "size_bytes")?, "object size")?,
+    }))
 }

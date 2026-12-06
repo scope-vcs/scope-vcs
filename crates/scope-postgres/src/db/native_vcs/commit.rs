@@ -1,10 +1,10 @@
-use super::rows::{mode_text, seq, seq_column};
+use super::rows::{mode_code, seq, seq_column};
 use crate::{
     db::{NativeVcsStore, integer_columns::u64_to_i64, json::encode_json},
     error::PostgresError,
 };
 use scope_domain::views::ZoneId;
-use scope_vcs::{ChangeId, DeltaOp, HashDomain, ObjectId, ZoneDelta, ZoneEntry, ZoneManifest};
+use scope_vcs::{ChangeId, DeltaOp, HashDomain, ObjectId, ZoneDelta, ZoneManifest};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait, Value,
 };
@@ -66,13 +66,7 @@ impl NativeVcsStore {
         commit: NativeCommit,
     ) -> Result<BTreeMap<ZoneId, u64>, PostgresError> {
         let tx = self.db.begin().await?;
-        tx.execute_raw(statement(
-            "SELECT pg_advisory_xact_lock(
-                hashtextextended(current_schema() || ':native-vcs-commit:' || $1, 0)
-             )",
-            vec![commit.repo_id.as_str().into()],
-        ))
-        .await?;
+        lock_repository(&tx, &commit.repo_id).await?;
         let repo_seq = seq(tx
             .query_one_raw(statement(
                 "SELECT COALESCE(MAX(last_repo_seq), 0) + 1 AS next
@@ -135,6 +129,20 @@ impl NativeVcsStore {
     }
 }
 
+pub(super) async fn lock_repository(
+    tx: &DatabaseTransaction,
+    repo_id: &str,
+) -> Result<(), PostgresError> {
+    tx.execute_raw(statement(
+        "SELECT pg_advisory_xact_lock(
+            hashtextextended(current_schema() || ':native-vcs-commit:' || $1, 0)
+         )",
+        vec![repo_id.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
 async fn consume_ticket(
     tx: &DatabaseTransaction,
     repo_id: &str,
@@ -177,14 +185,20 @@ async fn commit_zone(
     .await?;
     let row = tx
         .query_one_raw(statement(
-            "SELECT head_seq, manifest_bytes FROM scope_vcs_zone_frontiers
-             WHERE repo_id = $1 AND zone_id = $2",
+            "SELECT frontier.head_seq, manifest.manifest_bytes
+             FROM scope_vcs_zone_frontiers frontier
+             LEFT JOIN scope_vcs_zone_manifests manifest
+               ON manifest.repo_id = frontier.repo_id AND manifest.zone_id = frontier.zone_id
+             WHERE frontier.repo_id = $1 AND frontier.zone_id = $2",
             vec![repo_id.into(), zone.zone.as_str().into()],
         ))
         .await?
         .ok_or_else(|| PostgresError::internal_message("zone frontier disappeared"))?;
     let head = seq(row.try_get("", "head_seq")?)?;
-    if head != zone.expected_head {
+    if head != zone.expected_head
+        && (zone.expected_head > head
+            || paths_moved_since(tx, repo_id, zone, zone.expected_head).await?)
+    {
         return Err(PostgresError::conflict(format!(
             "zone {} moved to sequence {head}; sync and retry",
             zone.zone
@@ -227,24 +241,37 @@ async fn commit_zone(
         ],
     ))
     .await?;
-    record_path_states(tx, repo_id, &zone.zone, &delta, &manifest).await?;
+    record_path_states(tx, repo_id, &zone.zone, &delta).await?;
     tx.execute_raw(statement(
         "UPDATE scope_vcs_zone_frontiers
-         SET head_seq = $3, manifest_id = $4, manifest_bytes = $5, updated_at_unix = $6,
-             last_change_id = $7, last_repo_seq = $8,
-             policy_digest = CASE WHEN head_seq = 0 OR policy_digest = $9 THEN $9
+         SET head_seq = $3, updated_at_unix = $4, last_change_id = $5, last_repo_seq = $6,
+             policy_digest = CASE WHEN head_seq = 0 OR policy_digest = $7 THEN $7
                                   ELSE policy_digest END
          WHERE repo_id = $1 AND zone_id = $2",
         vec![
             repo_id.into(),
             zone.zone.as_str().into(),
             seq_column(delta.zone_seq)?.into(),
-            manifest_id.to_hex().into(),
-            encoded.into(),
             commit.occurred_at_unix.max(0).into(),
             commit.change_id.to_hex().into(),
             seq_column(repo_seq)?.into(),
             commit.policy_digest.as_str().into(),
+        ],
+    ))
+    .await?;
+    tx.execute_raw(statement(
+        "INSERT INTO scope_vcs_zone_manifests (
+            repo_id, zone_id, manifest_id, manifest_bytes, updated_at_unix
+         ) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (repo_id, zone_id) DO UPDATE SET
+            manifest_id = EXCLUDED.manifest_id, manifest_bytes = EXCLUDED.manifest_bytes,
+            updated_at_unix = EXCLUDED.updated_at_unix",
+        vec![
+            repo_id.into(),
+            zone.zone.as_str().into(),
+            manifest_id.to_hex().into(),
+            encoded.into(),
+            commit.occurred_at_unix.max(0).into(),
         ],
     ))
     .await?;
@@ -256,6 +283,47 @@ fn ancestors(path: &str) -> Vec<String> {
         .filter(|(index, _)| *index > 0)
         .map(|(index, _)| path[..index].to_string())
         .collect()
+}
+
+async fn paths_moved_since(
+    tx: &DatabaseTransaction,
+    repo_id: &str,
+    zone: &NativeZoneCommit,
+    since_seq: u64,
+) -> Result<bool, PostgresError> {
+    let touched = zone
+        .ops
+        .iter()
+        .map(|op| op.path().as_str().to_string())
+        .collect::<Vec<_>>();
+    let guarded = touched
+        .iter()
+        .flat_map(|path| ancestors(path).into_iter().chain([path.clone()]))
+        .collect::<Vec<_>>();
+    Ok(tx
+        .query_one_raw(statement(
+            r#"SELECT 1 AS moved
+             FROM scope_vcs_path_versions moved
+             WHERE moved.repo_id = $1 AND moved.zone_id = $2 AND moved.zone_seq > $3
+               AND (
+                 moved.path = ANY($4::text[])
+                 OR EXISTS (
+                   SELECT 1 FROM unnest($5::text[]) AS touched(path)
+                   WHERE moved.path COLLATE "C" >= (touched.path || '/') COLLATE "C"
+                     AND moved.path COLLATE "C" < (touched.path || '0') COLLATE "C"
+                 )
+               )
+             LIMIT 1"#,
+            vec![
+                repo_id.into(),
+                zone.zone.as_str().into(),
+                seq_column(since_seq)?.into(),
+                guarded.into(),
+                touched.into(),
+            ],
+        ))
+        .await?
+        .is_some())
 }
 
 async fn reject_path_overlaps(
@@ -287,16 +355,16 @@ async fn reject_path_overlaps(
         .query_one_raw(statement(
             r#"SELECT 1 AS overlap
              FROM unnest($4::text[], $5::text[]) AS c(zone_id, path)
-             JOIN scope_vcs_path_last_seq existing ON existing.repo_id = $1
+             JOIN scope_vcs_path_versions existing ON existing.repo_id = $1
                AND existing.path COLLATE "C" = c.path COLLATE "C"
-               AND existing.zone_id <> c.zone_id AND NOT existing.deleted
+               AND existing.zone_id <> c.zone_id AND existing.is_latest AND NOT existing.deleted
              UNION ALL
              SELECT 1 AS overlap
              FROM unnest($2::text[], $3::text[]) AS u(zone_id, path)
-             JOIN scope_vcs_path_last_seq existing ON existing.repo_id = $1
+             JOIN scope_vcs_path_versions existing ON existing.repo_id = $1
                AND existing.path COLLATE "C" >= (u.path || '/') COLLATE "C"
                AND existing.path COLLATE "C" < (u.path || '0') COLLATE "C"
-               AND existing.zone_id <> u.zone_id AND NOT existing.deleted
+               AND existing.zone_id <> u.zone_id AND existing.is_latest AND NOT existing.deleted
              LIMIT 1"#,
             vec![
                 commit.repo_id.as_str().into(),
@@ -320,50 +388,51 @@ async fn record_path_states(
     repo_id: &str,
     zone: &ZoneId,
     delta: &ZoneDelta,
-    before: &ZoneManifest,
 ) -> Result<(), PostgresError> {
+    let paths = delta
+        .ops
+        .iter()
+        .map(|op| op.path().as_str().to_string())
+        .collect::<Vec<_>>();
     let rows = delta
         .ops
         .iter()
-        .filter_map(|op| {
-            let (entry, deleted) = match op {
-                DeltaOp::Upsert {
-                    path,
-                    mode,
-                    object_id,
-                    size_bytes,
-                } => (
-                    ZoneEntry {
-                        path: path.clone(),
-                        mode: *mode,
-                        object_id: *object_id,
-                        size_bytes: *size_bytes,
-                    },
-                    false,
-                ),
-                DeltaOp::Delete { path } => (before.get(path)?.clone(), true),
-            };
-            Some(serde_json::json!({
-                "path": entry.path.as_str(),
-                "mode": mode_text(entry.mode),
-                "object_id": entry.object_id.to_hex(),
-                "size_bytes": entry.size_bytes,
-                "deleted": deleted,
-            }))
+        .map(|op| match op {
+            DeltaOp::Upsert {
+                path,
+                mode,
+                object_id,
+                size_bytes,
+            } => serde_json::json!({
+                "path": path.as_str(),
+                "mode": mode_code(*mode),
+                "object_id": object_id.to_hex(),
+                "size_bytes": size_bytes,
+                "deleted": false,
+            }),
+            DeltaOp::Delete { path } => serde_json::json!({
+                "path": path.as_str(),
+                "mode": null,
+                "object_id": null,
+                "size_bytes": null,
+                "deleted": true,
+            }),
         })
         .collect::<Vec<_>>();
     tx.execute_raw(statement(
-        "INSERT INTO scope_vcs_path_last_seq (
-            repo_id, zone_id, path, last_seq, mode, object_id, size_bytes, deleted
+        "UPDATE scope_vcs_path_versions SET is_latest = FALSE
+         WHERE repo_id = $1 AND zone_id = $2 AND path = ANY($3::text[]) AND is_latest",
+        vec![repo_id.into(), zone.as_str().into(), paths.into()],
+    ))
+    .await?;
+    tx.execute_raw(statement(
+        "INSERT INTO scope_vcs_path_versions (
+            repo_id, zone_id, path, zone_seq, mode, object_id, size_bytes, deleted, is_latest
          )
-         SELECT $1, $2, r.path, $3, r.mode, r.object_id, r.size_bytes, r.deleted
+         SELECT $1, $2, r.path, $3, r.mode, r.object_id, r.size_bytes, r.deleted, TRUE
          FROM jsonb_to_recordset($4) AS r(
-            path text, mode text, object_id text, size_bytes bigint, deleted boolean
-         )
-         ON CONFLICT (repo_id, zone_id, path) DO UPDATE SET
-            last_seq = EXCLUDED.last_seq, mode = EXCLUDED.mode,
-            object_id = EXCLUDED.object_id, size_bytes = EXCLUDED.size_bytes,
-            deleted = EXCLUDED.deleted",
+            path text, mode smallint, object_id text, size_bytes bigint, deleted boolean
+         )",
         vec![
             repo_id.into(),
             zone.as_str().into(),

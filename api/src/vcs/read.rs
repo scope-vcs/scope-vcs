@@ -3,11 +3,14 @@ use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
 use scope_postgres::db::{NativeObjectLocation, NativeSlabRecord, NativeZoneFrontier};
 use scope_vcs::{
-    DeltaOp, HashDomain, MAIN_REF, ObjectId, OpenRequest, OpenResponse, PublishedSlabDescriptor,
-    SlabObjectsResponse, SyncRequest, SyncResponse, WireObject, ZoneDelta, ZoneFrontierSummary,
-    ZoneManifest,
+    DeltaOp, HashDomain, MAIN_REF, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
+    OpenResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, WireObject, ZoneDelta,
+    ZoneFrontierSummary, ZoneManifest, encode_object_frames,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_WANTED_OBJECTS: usize = 4096;
+const MAX_FETCH_BYTES: u64 = 128 * 1024 * 1024;
 
 pub(super) fn ensure_main(ref_name: &str) -> Result<(), ApiError> {
     if ref_name == MAIN_REF {
@@ -60,10 +63,12 @@ async fn ensure_current_policy(
                 ));
             }
         }
-        if !repo.policy_digest.is_empty() {
-            let _ = store
+        if !repo.policy_digest.is_empty()
+            && let Err(error) = store
                 .mark_policy_digest(&repo.repo_id, &zone, head.head_seq, &repo.policy_digest)
-                .await;
+                .await
+        {
+            tracing::warn!(%error, %zone, "failed to record the native zone policy digest");
         }
     }
     Ok(())
@@ -144,6 +149,7 @@ pub(super) async fn open(
         Vec::new()
     };
     Ok(OpenResponse {
+        protocol_version: NATIVE_PROTOCOL_VERSION,
         change_id: store.latest_change(&repo.repo_id, &repo.zones).await?,
         repo_id: repo.repo_id,
         incarnation_id: Some(repo.incarnation_id),
@@ -201,7 +207,11 @@ pub(super) async fn sync(
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect::<Vec<_>>();
-            for object in store.published_objects(&repo.repo_id, &zone, &ids).await? {
+            let zone_slice = std::slice::from_ref(&zone);
+            for object in store
+                .published_objects(&repo.repo_id, zone_slice, &ids)
+                .await?
+            {
                 match object.location {
                     NativeObjectLocation::Inline(bytes) => objects.push(WireObject {
                         zone: zone.clone(),
@@ -236,12 +246,20 @@ pub(super) async fn sync(
     })
 }
 
+fn frames(objects: &BTreeMap<ObjectId, Vec<u8>>) -> Vec<u8> {
+    let framed = objects
+        .iter()
+        .map(|(id, bytes)| (*id, bytes.as_slice()))
+        .collect::<Vec<_>>();
+    encode_object_frames(&framed)
+}
+
 pub(super) async fn slab(
     state: &AppState,
     repo: NativeRepo,
     zone: &str,
     slab_id: &str,
-) -> Result<SlabObjectsResponse, ApiError> {
+) -> Result<Vec<u8>, ApiError> {
     let not_found = || ApiError::not_found("slab not found");
     let zone = ZoneId::parse(zone).map_err(|_| not_found())?;
     if !repo.reads_zone(&zone) {
@@ -254,18 +272,24 @@ pub(super) async fn slab(
         .slab(&repo.repo_id, &zone, slab_id)
         .await?
         .ok_or_else(not_found)?;
-    let objects = storage::open_slab(state, &repo.repo_id, &zone, &record.object_key, None)
-        .await?
-        .into_iter()
-        .map(|(id, bytes)| WireObject {
-            zone: zone.clone(),
-            id,
-            bytes,
-        })
-        .collect();
-    Ok(SlabObjectsResponse {
-        zone,
-        slab_id: record.slab_id,
-        objects,
-    })
+    let objects = storage::open_slab(state, &repo.repo_id, &zone, &record.object_key, None).await?;
+    Ok(frames(&objects))
+}
+
+pub(super) async fn objects(
+    state: &AppState,
+    repo: NativeRepo,
+    request: ObjectsRequest,
+) -> Result<Vec<u8>, ApiError> {
+    let wanted = request.object_ids.into_iter().collect::<BTreeSet<_>>();
+    if wanted.len() > MAX_WANTED_OBJECTS {
+        return Err(ApiError::bad_request(format!(
+            "a native object fetch can request at most {MAX_WANTED_OBJECTS} objects"
+        )));
+    }
+    ensure_current_policy(state, &repo, &repo.zones).await?;
+    let wanted = wanted.into_iter().collect::<Vec<_>>();
+    let objects =
+        storage::load_objects(state, &repo.repo_id, &repo.zones, &wanted, MAX_FETCH_BYTES).await?;
+    Ok(frames(&objects))
 }

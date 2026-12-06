@@ -1,4 +1,5 @@
 mod commit;
+mod maintenance;
 mod reads;
 mod rows;
 #[cfg(test)]
