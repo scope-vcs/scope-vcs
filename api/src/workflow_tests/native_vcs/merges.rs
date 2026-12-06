@@ -292,3 +292,49 @@ async fn native_vcs_committed_merges_keep_their_merged_slabs() {
     assert!(fetched.contains(&(blob_id(&merged), merged)));
     assert!(fetched.contains(&(blob_id(&request), request)));
 }
+
+#[tokio::test]
+async fn native_vcs_merge_fails_closed_for_configured_history_redactions() {
+    use scope_domain::repo_config::{HistoryRewriteAction, HistoryRewriteRequest};
+
+    let native = native().await;
+    let secret = b"redacted historical public content\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/docs/leaked.txt", &secret)],
+            vec![upload(&secret)],
+        )
+        .await;
+    native
+        .state
+        .metadata
+        .repositories()
+        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
+            repo.repo_config.history.rewrites = vec![HistoryRewriteRequest {
+                path: "/docs/leaked.txt".into(),
+                action: HistoryRewriteAction::RedactHistory {
+                    to: zone("private"),
+                },
+            }];
+            repo.repo_config.validate().unwrap();
+            repo.bump_content_version();
+        })
+        .await
+        .unwrap();
+
+    let probe = b"public probe\n".to_vec();
+    let request = merge_request(
+        0,
+        vec![upsert("/docs/leaked.txt", &probe)],
+        vec![upload(&probe)],
+    );
+    let (status, body) = native
+        .post("merge", "public", Some(&member()), &request)
+        .await;
+    let text = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("native zone rebuild required"), "{text}");
+    assert!(!text.contains(&blob_id(&secret).to_hex()), "{text}");
+}

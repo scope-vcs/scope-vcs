@@ -62,38 +62,28 @@ export async function nativePushNext(config, repository, agent, attempts = PUSH_
   return { ok: true, durationMs, changeId: result.json.change_id, path: changes[0].path, baseFrontier, firstAttemptMs: started, conflictRetries };
 }
 
-async function verifyDeliveredPayload(client, json, push, started) {
-  const op = Object.values(json.deltas || {}).flat()
+function verifyDeliveredPayload(result, push) {
+  const op = Object.values(result.deltas || {}).flat()
     .filter((delta) => delta.change_id === push.changeId)
     .flatMap((delta) => delta.ops)
     .find((candidate) => candidate.path === push.path);
-  if (!op) return { error: `stale sync: change ${push.changeId} for ${push.path} was not returned`, fetchedAt: performance.now(), bytes: 0 };
-  if (op.op !== 'upsert') return { error: `sync returned a ${op.op} for ${push.path}, not its pushed content`, fetchedAt: performance.now(), bytes: 0 };
-  let collected;
-  try {
-    collected = await client.collectSyncObjects(json, started);
-  } catch (decodeError) {
-    return { error: decodeError.message, fetchedAt: performance.now(), bytes: 0 };
+  if (!op) return `stale sync: change ${push.changeId} for ${push.path} was not returned`;
+  if (op.op !== 'upsert') return `sync returned a ${op.op} for ${push.path}, not its pushed content`;
+  if (!result.delivered.has(op.object_id)) {
+    return `sync did not deliver object ${op.object_id} for ${push.path}`;
   }
-  const fetchedAt = performance.now();
-  if (collected.error) return { error: collected.error, fetchedAt, bytes: collected.bytes };
-  if (!collected.delivered.has(op.object_id)) {
-    return { error: `sync did not deliver object ${op.object_id} for ${push.path}`, fetchedAt, bytes: collected.bytes };
-  }
-  return { error: null, fetchedAt, bytes: collected.bytes };
+  return null;
 }
 
 export async function nativeFetchAndVerify(config, repository, push) {
   const started = performance.now();
   const client = nativeAgentClient(config, repository, NATIVE_READ_VIEW);
-  const result = await client.sync({ frontier: push.baseFrontier, includeObjects: true }, started);
-  const delivery = result.ok
-    ? await verifyDeliveredPayload(client, result.json, push, started)
-    : { error: result.error, fetchedAt: performance.now(), bytes: 0 };
+  const result = await client.syncAll({ frontier: push.baseFrontier, includeObjects: true }, started);
+  const fetchedAt = performance.now();
+  const error = result.ok ? verifyDeliveredPayload(result, push) : result.error;
   const verifiedMs = performance.now();
-  const { error, fetchedAt } = delivery;
   return {
-    fetch: { ok: !error, durationMs: fetchedAt - started, bytes: (result.bytes || 0) + delivery.bytes, ...(error && { error }) },
+    fetch: { ok: !error, durationMs: fetchedAt - started, bytes: result.bytes || 0, ...(error && { error }) },
     pushToFetch: { ok: !error, durationMs: verifiedMs - push.firstAttemptMs, ...(error && { error }) },
   };
 }

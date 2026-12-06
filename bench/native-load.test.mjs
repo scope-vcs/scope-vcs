@@ -307,3 +307,51 @@ test('native sync fails without advancing the frontier when the /objects fallbac
   assert.equal(complete.ok, true, complete.error);
   assert.deepEqual(pair.frontier, { public: 1 });
 });
+
+test('nativeSync and nativeFetchAndVerify follow paginated has_more sync responses', async (context) => {
+  const { nativeFetchAndVerify } = await import('./agent-native.mjs');
+  const stub = new NativeVcsStub();
+  const apiUrl = await stub.listen();
+  context.after(() => stub.close());
+  const writer = new NativeVcsClient({ apiUrl, token: 'owner-token', owner: 'acme', repo: 'demo', view: 'public' });
+  const first = await writer.push({ changes: [{ path: '/p1.txt', bytes: Buffer.from('one\n') }], message: 'One' });
+  const second = await writer.push({ changes: [{ path: '/p2.txt', bytes: Buffer.from('two\n') }], message: 'Two' });
+  assert.equal(first.ok && second.ok, true);
+
+  const originalSync = stub.sync.bind(stub);
+  let pagesServed = 0;
+  stub.sync = (view, input) => {
+    pagesServed += 1;
+    const full = originalSync(view, input);
+    const list = full.deltas.public || [];
+    if (list.length <= 1) return { ...full, has_more: false };
+    const headDelta = list[0];
+    const headIds = new Set(headDelta.ops.filter((op) => op.op === 'upsert').map((op) => op.object_id));
+    return {
+      ...full,
+      frontier: { ...full.frontier, public: headDelta.zone_seq },
+      deltas: { public: [headDelta] },
+      objects: full.objects.filter((object) => headIds.has(object.id)),
+      has_more: true,
+    };
+  };
+
+  const config = { apiUrl, token: 'owner-token', timeoutMs: 10_000 };
+  const repository = { owner: 'acme', repo: 'demo', name: 'demo', historyDepth: 2 };
+  const pair = { fixture: repository, frontier: { public: 0 } };
+  const synced = await nativeSync(config, apiUrl, pair, performance.now(), true);
+  assert.equal(synced.ok, true, synced.error);
+  assert.deepEqual(pair.frontier, { public: 2 });
+  assert.equal(pagesServed, 2);
+
+  pagesServed = 0;
+  const verified = await nativeFetchAndVerify(config, repository, {
+    changeId: second.json.change_id,
+    path: '/p2.txt',
+    baseFrontier: { public: 0 },
+    firstAttemptMs: performance.now(),
+  });
+  assert.equal(verified.fetch.ok, true, verified.fetch.error);
+  assert.equal(verified.pushToFetch.ok, true, verified.pushToFetch.error);
+  assert.equal(pagesServed, 2);
+});

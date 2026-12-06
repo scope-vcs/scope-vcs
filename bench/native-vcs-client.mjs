@@ -170,6 +170,68 @@ export class NativeVcsClient {
     return { ...totals, delivered, error: null };
   }
 
+  async syncAll({ frontier = {}, includeObjects = false } = {}, started = performance.now()) {
+    let current = { ...frontier };
+    let bytes = 0;
+    let ttfbMs = null;
+    let last = null;
+    const deltas = {};
+    const delivered = new Map();
+    for (;;) {
+      const page = await this.sync({ frontier: current, includeObjects }, started);
+      if (ttfbMs === null) ttfbMs = page.ttfbMs;
+      bytes += page.bytes || 0;
+      last = page;
+      if (!page.ok) return { ...page, bytes, ttfbMs, frontier: current, deltas, delivered };
+      const nextFrontier = { ...current, ...(page.json?.frontier || {}) };
+      for (const [zone, list] of Object.entries(page.json?.deltas || {})) {
+        if (!deltas[zone]) deltas[zone] = [];
+        deltas[zone].push(...list);
+      }
+      if (includeObjects) {
+        let collected;
+        try {
+          collected = await this.collectSyncObjects(page.json, started);
+        } catch (decodeError) {
+          return { ...page, ok: false, error: decodeError.message, bytes, ttfbMs, frontier: current, deltas, delivered };
+        }
+        bytes += collected.bytes;
+        for (const [id, payload] of collected.delivered.entries()) delivered.set(id, payload);
+        if (collected.error) {
+          return { ...page, ok: false, error: collected.error, bytes, ttfbMs, frontier: current, deltas, delivered };
+        }
+      }
+      const progressed = Object.entries(nextFrontier).some(([zone, seq]) => seq > (current[zone] || 0));
+      current = nextFrontier;
+      if (!page.json?.has_more) break;
+      if (!progressed) {
+        return {
+          ...page,
+          ok: false,
+          error: 'sync reported has_more without advancing the frontier',
+          bytes,
+          ttfbMs,
+          frontier: current,
+          deltas,
+          delivered,
+        };
+      }
+    }
+    const durationMs = performance.now() - started;
+    return {
+      ...last,
+      ok: true,
+      bytes,
+      ttfbMs,
+      durationMs,
+      completionMs: durationMs,
+      frontier: current,
+      deltas,
+      delivered,
+      json: { ...last.json, frontier: current, deltas },
+    };
+  }
+
   merge({ requestOps, message, baseZoneSeqs = {}, uploads = [] }, started) {
     return this.request('POST', 'merge', {
       base_zone_seqs: baseZoneSeqs, request_ops: requestOps,

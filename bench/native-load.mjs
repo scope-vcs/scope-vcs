@@ -132,20 +132,14 @@ export async function nativePush(config, endpoint, fixture, iteration, scheduled
 
 export async function nativeSync(config, endpoint, pair, scheduledAt = performance.now(), expectDelta = false) {
   const client = nativeClient(config, endpoint, pair.fixture, NATIVE_READ_VIEW);
-  const result = await client.sync({ frontier: pair.frontier, includeObjects: true }, scheduledAt);
-  if (!result.ok) return nativeSample(result, { historyDepth: pair.fixture.historyDepth });
+  const result = await client.syncAll({ frontier: pair.frontier, includeObjects: true }, scheduledAt);
   let logicalBytes = 0;
-  let error = null;
-  try {
-    const collected = await client.collectSyncObjects(result.json, scheduledAt);
-    result.bytes += collected.bytes;
-    if (collected.error) throw new Error(collected.error);
-    for (const bytes of collected.delivered.values()) logicalBytes += bytes.length;
-    const deltas = Object.values(result.json.deltas || {}).reduce((total, list) => total + list.length, 0);
+  let error = result.ok ? null : result.error;
+  if (result.ok) {
+    for (const bytes of result.delivered.values()) logicalBytes += bytes.length;
+    const deltas = Object.values(result.deltas || {}).reduce((total, list) => total + list.length, 0);
     if (expectDelta && deltas === 0) error = 'native sync returned no delta after a push';
-    pair.frontier = { ...pair.frontier, ...result.json.frontier };
-  } catch (failure) {
-    error = failure.message;
+    if (!error) pair.frontier = { ...pair.frontier, ...result.frontier };
   }
   const durationMs = performance.now() - scheduledAt;
   return nativeSample(result, {
