@@ -1273,6 +1273,17 @@ LICENSE-APACHE: text 283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e
 LICENSE-MIT: text 44924708b16974ac3a1df266da789724ab84c27a875364aab7c1b2b06d54bf3f
 
 ==============================================================================
+ctutils 0.4.8
+Declared license: Apache-2.0 OR MIT
+Selected license: MIT
+Source: https://static.crates.io/crates/ctutils/ctutils-0.4.8.crate
+
+Published author metadata: ["RustCrypto Developers"]
+Repository: "https://github.com/RustCrypto/utils"
+LICENSE-APACHE: text 283ea6cc2997a1a70da0049e09adf9317bb60ca1b51279b65196b83a69e1996b
+LICENSE-MIT: text 44924708b16974ac3a1df266da789724ab84c27a875364aab7c1b2b06d54bf3f
+
+==============================================================================
 darling 0.20.11
 Declared license: MIT
 Selected license: MIT
@@ -2220,6 +2231,17 @@ inout 0.2.5
 Declared license: MIT OR Apache-2.0
 Selected license: MIT
 Source: https://static.crates.io/crates/inout/inout-0.2.5.crate
+
+Published author metadata: ["RustCrypto Developers"]
+Repository: "https://github.com/RustCrypto/utils"
+LICENSE-APACHE: text e8541ea93f027a6c2cf077362f74492bdf0bb8354f63029962d84f1c130937a4
+LICENSE-MIT: text 13ec53eb1d4da14c52f193cbd1263d856ff39a7755e6d782ad2ab30e4d1154de
+
+==============================================================================
+inout 0.2.6
+Declared license: MIT OR Apache-2.0
+Selected license: MIT
+Source: https://static.crates.io/crates/inout/inout-0.2.6.crate
 
 Published author metadata: ["RustCrypto Developers"]
 Repository: "https://github.com/RustCrypto/utils"

@@ -14,6 +14,7 @@ pub mod inspection;
 pub mod licenses;
 pub mod local_dependency_analysis;
 pub mod login;
+pub mod native_vcs;
 pub mod progress;
 pub mod pull;
 pub mod push;
@@ -23,6 +24,7 @@ pub mod request;
 pub mod review;
 pub mod view;
 pub mod visibility;
+pub mod workspace;
 
 mod display;
 

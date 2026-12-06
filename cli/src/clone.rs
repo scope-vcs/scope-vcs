@@ -4,9 +4,14 @@ use crate::{
     git_repo::{clear_scope_push_address, clone_with_bearer, install_scope_fetch_auth},
     git_transport::ScopeRemote,
     repo_config::write_worktree_scope_repo_config_with_base,
-    repository_views::reader_repo_config,
+    repository_views::{reader_repo_config, reads_full_view},
 };
-use crate::{error::CliError, execution::emit};
+use crate::{
+    error::CliError,
+    execution::emit,
+    native_vcs::{CloneTarget, clone_native, store_base},
+    workspace::{Connected, checkout_lines},
+};
 use scope_domain::{repo_config::RepoConfig, views::ViewId};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -21,8 +26,12 @@ pub fn clone_repo(
     repository: &str,
     view: Option<&ViewId>,
     destination: Option<&Path>,
+    native: bool,
 ) -> anyhow::Result<()> {
     let target = parse_repo_spec(repository)?;
+    if native {
+        return clone_native_repo(&target, view, destination);
+    }
     let api_url = api_url()?;
     let client = http_client()?;
     let Some(session) = cached_cli_session(&client, &api_url)? else {
@@ -60,6 +69,47 @@ pub fn clone_repo(
             checkout_dir.display()
         )],
     )
+}
+
+fn clone_native_repo(
+    target: &RepoSpec,
+    view: Option<&ViewId>,
+    destination: Option<&Path>,
+) -> anyhow::Result<()> {
+    let api_url = api_url()?;
+    let connected = Connected::sign_in(&api_url)?;
+    let api = connected.session.api();
+    let summary = get_repo(api, &target.owner, &target.repo)?;
+    let config = reader_repo_config(api, &target.owner, &target.repo, &summary)?;
+    let labels_authoritative = reads_full_view(&summary)?;
+    let view = view
+        .cloned()
+        .or_else(|| summary.access.view.clone().map(Into::into))
+        .ok_or_else(|| CliError::usage("choose a view to clone with --view"))?;
+    let destination = destination
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_clone_dir(&target.repo));
+    eprintln!(
+        "Clone {}/{} ({view} view) natively into {}",
+        target.owner,
+        target.repo,
+        destination.display()
+    );
+    let remote = connected.remote(&target.owner, &target.repo);
+    let report = clone_native(
+        &remote,
+        &store_base()?,
+        CloneTarget {
+            owner: &target.owner,
+            repo: &target.repo,
+            api_url: &api_url,
+            view: &view,
+            config: &config,
+            labels_authoritative,
+            destination: &destination,
+        },
+    )?;
+    emit("clone", &report, checkout_lines("Cloned", &report))
 }
 
 fn clone_url(
