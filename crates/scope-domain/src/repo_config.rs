@@ -164,6 +164,27 @@ impl RepoConfig {
         self.views.shows(view, path, &self.label_for_path(path))
     }
 
+    pub fn view_hides_descendant(&self, view: &ViewId, path: &ScopePath) -> bool {
+        if self.views.is_full(view) {
+            return false;
+        }
+        let caseless_path = caseless_normalized(path.as_str());
+        let prefix = format!("{caseless_path}/");
+        let default_hidden = !self.views.reads_zone(view, &self.files.default);
+        let covered_recursively = default_hidden
+            && self.files.rules.iter().any(|rule| {
+                rule.path.ends_with("/**")
+                    && self.views.reads_zone(view, &rule.zone)
+                    && exact_pattern_matches_path(&rule.path, path.as_str())
+            });
+        let explicit_hidden = self.files.rules.iter().any(|rule| {
+            !self.views.reads_zone(view, &rule.zone)
+                && ScopePath::parse(pattern_base_path(&rule.path))
+                    .is_ok_and(|parsed| caseless_normalized(parsed.as_str()).starts_with(&prefix))
+        });
+        explicit_hidden || (default_hidden && !covered_recursively)
+    }
+
     pub(crate) fn label_for_path_skipping_rule(
         &self,
         path: &ScopePath,

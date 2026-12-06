@@ -40,31 +40,6 @@ impl fmt::Display for PathRejection {
     }
 }
 
-fn hides_descendant(repo_config: &RepoConfig, view: &ViewId, path: &ScopePath) -> bool {
-    let lower = path.as_str().to_lowercase();
-    let prefix = format!("{lower}/");
-    let views = repo_config.views();
-    let default_hidden = !views.reads_zone(view, &repo_config.files.default);
-    let covered_recursively = default_hidden
-        && repo_config.files.rules.iter().any(|rule| {
-            let Some(base) = rule.path.strip_suffix("/**") else {
-                return false;
-            };
-            views.reads_zone(view, &rule.zone)
-                && ScopePath::parse(base).is_ok_and(|parsed| {
-                    let base = parsed.as_str().to_lowercase();
-                    lower == base || lower.starts_with(&format!("{base}/"))
-                })
-        });
-    let explicit_hidden = repo_config.files.rules.iter().any(|rule| {
-        let base = rule.path.strip_suffix("/**").unwrap_or(&rule.path);
-        !views.reads_zone(view, &rule.zone)
-            && ScopePath::parse(base)
-                .is_ok_and(|parsed| parsed.as_str().to_lowercase().starts_with(&prefix))
-    });
-    explicit_hidden || (default_hidden && !covered_recursively)
-}
-
 pub fn authorize_path(
     repo_config: &RepoConfig,
     view: &ViewId,
@@ -86,8 +61,7 @@ pub fn authorize_path(
     let zone = repo_config.label_for_path(path);
     let views = repo_config.views();
     let visible = views.reads_zone(view, &zone) && views.shows(view, path, &zone);
-    let restricted_overlap =
-        upsert && !views.is_full(view) && hides_descendant(repo_config, view, path);
+    let restricted_overlap = upsert && repo_config.view_hides_descendant(view, path);
     if !visible || restricted_overlap {
         return reject(PathRejectionReason::OutsideView);
     }
@@ -141,5 +115,25 @@ mod tests {
         assert!(authorize_path(&config, &public_view, &docs, false).is_ok());
         assert!(authorize_path(&config, &private_view, &docs, true).is_ok());
         assert!(authorize_path(&config, &public_view, &public_file, true).is_ok());
+    }
+
+    #[test]
+    fn unicode_equivalent_ancestor_upsert_is_rejected_before_db_overlap() {
+        let public_zone = ZoneId::parse("public").unwrap();
+        let private_zone = ZoneId::parse("private").unwrap();
+        let public_view = ViewId::parse("public").unwrap();
+        let mut config = RepoConfig::with_default_zone(public_zone);
+        config.files.rules = vec![RepoConfigFileRule {
+            path: "/Caf\u{00e9}/private.txt".to_string(),
+            zone: private_zone,
+        }];
+        config.validate().unwrap();
+        let decomposed = ScopePath::parse("/cafe\u{0301}").unwrap();
+        assert_eq!(
+            authorize_path(&config, &public_view, &decomposed, true)
+                .unwrap_err()
+                .reason,
+            PathRejectionReason::OutsideView
+        );
     }
 }
