@@ -8,7 +8,11 @@ use super::{
     store::NativeStore,
 };
 use crate::error::CliError;
-use scope_domain::{repo_config::RepoConfig, views::ViewId};
+use scope_domain::{
+    policy::ScopePath,
+    repo_config::RepoConfig,
+    views::{ViewId, ZoneId},
+};
 use scope_vcs::{ChangeId, MAIN_REF, OpenRequest};
 use serde::Serialize;
 use std::{
@@ -37,6 +41,7 @@ pub struct CloneTarget<'a> {
     pub api_url: &'a str,
     pub view: &'a ViewId,
     pub config: &'a RepoConfig,
+    pub labels_authoritative: bool,
     pub destination: &'a Path,
 }
 
@@ -45,6 +50,7 @@ pub struct Workspace {
     pub marker: WorkspaceMarker,
     pub store: NativeStore,
     pub config: RepoConfig,
+    pub labels_authoritative: bool,
 }
 
 impl Workspace {
@@ -54,12 +60,25 @@ impl Workspace {
         let marker = WorkspaceMarker::load(&root)?;
         let store = NativeStore::open(store_base, &marker.repo_id)?;
         let config = store.require_repo_config()?;
+        let labels_authoritative = store.labels_authoritative()?;
         Ok(Self {
             root,
             marker,
             store,
             config,
+            labels_authoritative,
         })
+    }
+
+    pub fn added_zone(&self, path: &ScopePath) -> ZoneId {
+        if self.labels_authoritative {
+            return self.config.label_for_path(path);
+        }
+        let visible = self.config.views().view_zones(&self.marker.view);
+        match (visible.len(), visible.into_iter().next()) {
+            (1, Some(zone)) => zone,
+            _ => self.config.label_for_path(path),
+        }
     }
 
     pub fn repository(&self) -> String {
@@ -104,7 +123,7 @@ pub fn clone_native(
         },
     )?;
     let store = NativeStore::open(store_base, &response.repo_id)?;
-    store.write_repo_config(target.config)?;
+    store.install_repo_config(target.config, target.labels_authoritative)?;
     let context = ViewContext {
         remote,
         store: &store,

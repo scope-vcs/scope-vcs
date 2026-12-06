@@ -4,7 +4,7 @@ use crate::{
     git_repo::{clear_scope_push_address, clone_with_bearer, install_scope_fetch_auth},
     git_transport::ScopeRemote,
     repo_config::write_worktree_scope_repo_config_with_base,
-    repository_views::reader_repo_config,
+    repository_views::{reader_repo_config, reads_full_view},
 };
 use crate::{
     error::CliError,
@@ -81,6 +81,7 @@ fn clone_native_repo(
     let api = connected.session.api();
     let summary = get_repo(api, &target.owner, &target.repo)?;
     let config = reader_repo_config(api, &target.owner, &target.repo, &summary)?;
+    let labels_authoritative = reads_full_view(&summary)?;
     let view = view
         .cloned()
         .or_else(|| summary.access.view.clone().map(Into::into))
@@ -104,6 +105,7 @@ fn clone_native_repo(
             api_url: &api_url,
             view: &view,
             config: &config,
+            labels_authoritative,
             destination: &destination,
         },
     )?;

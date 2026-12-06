@@ -1,7 +1,7 @@
 use super::{
     fsio::{create_symlink, mtime_nanos, set_mode, temp_sibling},
     marker::CachedFile,
-    paths::workspace_file,
+    paths::{scope_path, workspace_file},
     scan::{Freshness, freshness},
     store::NativeStore,
 };
@@ -11,7 +11,7 @@ use scope_domain::policy::ScopePath;
 use scope_vcs::{FileMode, UnionEntry};
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -47,11 +47,14 @@ pub(super) fn materialize(
         .collect::<BTreeMap<_, _>>();
     let mut steps = Vec::new();
     let mut conflicts = Vec::new();
+    let mut removable = BTreeSet::new();
     for (path, file) in &old {
         if !wanted.contains_key(path) {
             let state = freshness(root, file)?;
             if !matches!(state, Freshness::Missing) && !state.is_clean() {
                 conflicts.push(path.to_string());
+            } else {
+                removable.insert(*path);
             }
             steps.push(Step::Remove(file));
         }
@@ -70,7 +73,15 @@ pub(super) fn materialize(
                 steps.push(Step::Write(entry));
             }
             None => {
-                if fs::symlink_metadata(workspace_file(root, path)?).is_ok() {
+                let destination = workspace_file(root, path)?;
+                let replaceable = match fs::symlink_metadata(&destination) {
+                    Ok(metadata) if metadata.is_dir() => {
+                        only_removed_files(root, &destination, &removable)?
+                    }
+                    Ok(_) => false,
+                    Err(_) => true,
+                };
+                if !replaceable {
                     conflicts.push(path.to_string());
                 }
                 steps.push(Step::Write(entry));
@@ -108,6 +119,28 @@ pub(super) fn materialize(
         .files
         .sort_by(|left, right| left.path.cmp(&right.path));
     Ok(report)
+}
+
+fn only_removed_files(
+    root: &Path,
+    dir: &Path,
+    removable: &BTreeSet<&ScopePath>,
+) -> anyhow::Result<bool> {
+    let mut found = false;
+    for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+        let entry = entry?;
+        let child = entry.path();
+        found = true;
+        let clean = if entry.file_type()?.is_dir() {
+            only_removed_files(root, &child, removable)?
+        } else {
+            scope_path(root, &child).is_some_and(|path| removable.contains(&path))
+        };
+        if !clean {
+            return Ok(false);
+        }
+    }
+    Ok(found)
 }
 
 fn write_entry(root: &Path, store: &NativeStore, entry: &UnionEntry) -> anyhow::Result<CachedFile> {

@@ -14,6 +14,7 @@ import {
   createNativeFetchClients, fixtureFiles, nativeOperationFor, nativeProtocol, nativeUpdateChanges, seedBatches,
   seedNativeFixture,
 } from './native-load.mjs';
+import { NativeVcsClient } from './native-vcs-client.mjs';
 import { NativeVcsStub } from './native-vcs-stub.mjs';
 import { apiReadPath } from './railway-load.mjs';
 
@@ -162,4 +163,26 @@ test('native agent pushes re-prepare after a zone moved under their ticket', asy
   assert.equal(push.ok, true, push.error);
   assert.equal(push.conflictRetries, 1);
   assert.equal(agent.next, 1);
+});
+
+test('native clone fetches inline-only objects and fails when a manifest object is missing', async (context) => {
+  const stub = new NativeVcsStub();
+  const apiUrl = await stub.listen();
+  context.after(() => stub.close());
+  const client = new NativeVcsClient({ apiUrl, token: 'owner-token', owner: 'acme', repo: 'demo', view: 'private' });
+  const pushed = await client.push({ changes: [{ path: '/note.txt', bytes: 'hello' }], message: 'inline' });
+  assert.equal(pushed.ok, true, pushed.error);
+  assert.equal(stub.slabs.size, 0);
+  const cloned = await client.clone();
+  assert.equal(cloned.ok, true, cloned.error);
+  assert.equal(cloned.objects, 1);
+  assert.equal(cloned.logicalBytes, 5);
+  assert.equal(cloned.slabs, 0);
+  assert.deepEqual(stub.requests.slice(-2).map(({ action }) => action), ['open', 'sync']);
+  const sync = stub.sync.bind(stub);
+  stub.sync = (view, input) => ({ ...sync(view, input), objects: [] });
+  const incomplete = await client.clone();
+  assert.equal(incomplete.ok, false);
+  assert.equal(incomplete.stage, 'clone');
+  assert.match(incomplete.error, /did not provide object [0-9a-f]{64} for \/note\.txt/);
 });

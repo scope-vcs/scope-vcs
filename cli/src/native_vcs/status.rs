@@ -38,7 +38,9 @@ pub fn workspace_status(
     workspace: &mut Workspace,
     analyze: Analyzer<'_>,
 ) -> anyhow::Result<StatusReport> {
-    let scanned = scan(&workspace.root, &workspace.marker.files, &workspace.config)?;
+    let scanned = scan(&workspace.root, &workspace.marker.files, &|path| {
+        workspace.added_zone(path)
+    })?;
     if !scanned.refreshed.is_empty() {
         let mut files = workspace.marker.files.clone();
         for refreshed in &scanned.refreshed {

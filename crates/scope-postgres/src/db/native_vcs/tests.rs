@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    db::{MetadataStore, migration_tests::migrated_store},
+    db::{MetadataStore, NativeVcsStore, migration_tests::migrated_store},
     error::PostgresErrorKind,
 };
 use scope_domain::{policy::ScopePath, views::ViewId, views::ZoneId};
@@ -131,7 +131,7 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
     );
 
     let deltas = vcs
-        .zone_deltas_after(REPO, &zone("public"), 1)
+        .zone_deltas_after(REPO, &zone("public"), 1, 2)
         .await
         .unwrap();
     assert_eq!(deltas.len(), 1);
@@ -271,5 +271,186 @@ async fn native_vcs_upload_tickets_are_consumed_once() {
     assert_eq!(
         vcs.zone_frontiers(REPO, &[zone("public")]).await.unwrap()[&zone("public")].head_seq,
         1
+    );
+}
+
+fn delete(raw: &str) -> DeltaOp {
+    DeltaOp::Delete { path: path(raw) }
+}
+
+async fn assert_overlap_rejected(vcs: &NativeVcsStore, attempt: NativeCommit) {
+    let error = vcs.commit(attempt).await.unwrap_err();
+    assert_eq!(error.kind, PostgresErrorKind::InvalidInput);
+    assert_eq!(
+        error.to_string(),
+        "path overlaps with an existing repository path"
+    );
+    assert!(!error.to_string().contains("private"));
+}
+
+#[tokio::test]
+async fn native_vcs_rejects_cross_zone_path_overlaps_without_leaking_or_corrupting() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    vcs.commit(commit(
+        vec![zone_commit(
+            "private",
+            0,
+            vec![upsert("/docs/private.txt", b"p1")],
+        )],
+        vec![inline("private", b"p1")],
+    ))
+    .await
+    .unwrap();
+    assert_overlap_rejected(
+        &vcs,
+        commit(
+            vec![zone_commit("public", 0, vec![upsert("/docs", b"d1")])],
+            vec![inline("public", b"d1")],
+        ),
+    )
+    .await;
+    assert_overlap_rejected(
+        &vcs,
+        commit(
+            vec![zone_commit(
+                "public",
+                0,
+                vec![upsert("/docs/private.txt", b"d2")],
+            )],
+            vec![inline("public", b"d2")],
+        ),
+    )
+    .await;
+    assert_overlap_rejected(
+        &vcs,
+        commit(
+            vec![
+                zone_commit("public", 0, vec![upsert("/shared", b"s1")]),
+                zone_commit("other", 0, vec![upsert("/shared/inner.txt", b"s2")]),
+            ],
+            vec![inline("public", b"s1"), inline("other", b"s2")],
+        ),
+    )
+    .await;
+    let frontiers = vcs
+        .zone_frontiers(REPO, &[zone("public"), zone("private"), zone("other")])
+        .await
+        .unwrap();
+    assert_eq!(frontiers[&zone("public")].head_seq, 0);
+    assert_eq!(frontiers[&zone("other")].head_seq, 0);
+    assert_eq!(frontiers[&zone("private")].head_seq, 1);
+    let states = vcs
+        .path_states(REPO, &zone("public"), &[path("/docs"), path("/shared")])
+        .await
+        .unwrap();
+    assert!(states.is_empty());
+    let private = vcs
+        .path_states(REPO, &zone("private"), &[path("/docs/private.txt")])
+        .await
+        .unwrap();
+    assert!(private[&path("/docs/private.txt")].entry.is_some());
+}
+
+#[tokio::test]
+async fn native_vcs_rejects_files_below_another_zones_file() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    vcs.commit(commit(
+        vec![zone_commit("private", 0, vec![upsert("/docs", b"p1")])],
+        vec![inline("private", b"p1")],
+    ))
+    .await
+    .unwrap();
+    assert_overlap_rejected(
+        &vcs,
+        commit(
+            vec![zone_commit(
+                "public",
+                0,
+                vec![upsert("/docs/public.txt", b"d1")],
+            )],
+            vec![inline("public", b"d1")],
+        ),
+    )
+    .await;
+    assert_eq!(
+        vcs.zone_frontiers(REPO, &[zone("public")]).await.unwrap()[&zone("public")].head_seq,
+        0
+    );
+}
+
+#[tokio::test]
+async fn native_vcs_allows_replacing_another_zones_directory_in_one_commit() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    vcs.commit(commit(
+        vec![zone_commit(
+            "private",
+            0,
+            vec![upsert("/docs/private.txt", b"p1")],
+        )],
+        vec![inline("private", b"p1")],
+    ))
+    .await
+    .unwrap();
+    let heads = vcs
+        .commit(commit(
+            vec![
+                zone_commit("private", 1, vec![delete("/docs/private.txt")]),
+                zone_commit("public", 0, vec![upsert("/docs", b"d1")]),
+            ],
+            vec![inline("public", b"d1")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        heads,
+        BTreeMap::from([(zone("private"), 2), (zone("public"), 1)])
+    );
+    let states = vcs
+        .path_states(REPO, &zone("public"), &[path("/docs")])
+        .await
+        .unwrap();
+    assert!(states[&path("/docs")].entry.is_some());
+}
+
+#[tokio::test]
+async fn native_vcs_zone_deltas_stop_at_the_advertised_frontier() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    for (head, contents) in [b"v1", b"v2", b"v3"].iter().enumerate() {
+        vcs.commit(commit(
+            vec![zone_commit(
+                "public",
+                head as u64,
+                vec![upsert("/a.txt", *contents)],
+            )],
+            vec![inline("public", *contents)],
+        ))
+        .await
+        .unwrap();
+    }
+    let deltas = vcs
+        .zone_deltas_after(REPO, &zone("public"), 0, 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        deltas
+            .iter()
+            .map(|delta| delta.zone_seq)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    let deltas = vcs
+        .zone_deltas_after(REPO, &zone("public"), 1, 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        deltas
+            .iter()
+            .map(|delta| delta.zone_seq)
+            .collect::<Vec<_>>(),
+        [2, 3]
     );
 }

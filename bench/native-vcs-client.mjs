@@ -118,22 +118,58 @@ export class NativeVcsClient {
   async clone({ verify = true } = {}, started = performance.now()) {
     const opened = await this.open({ includeHistory: true }, started);
     if (!opened.ok) return { ...opened, stage: 'open' };
-    let bytes = opened.bytes;
-    let objects = 0;
-    let logicalBytes = 0;
-    for (const slab of opened.json.published_slabs || []) {
-      const fetched = await this.getSlab(slab.zone, slab.slab_id, started);
-      bytes += fetched.bytes;
-      if (!fetched.ok) return { ...fetched, bytes, stage: 'slab' };
-      for (const object of fetched.json.objects || []) {
-        logicalBytes += decodeWireObject(object, verify).bytes.length;
-        objects += 1;
+    const totals = { bytes: opened.bytes, objects: 0, logicalBytes: 0 };
+    const received = new Set();
+    const fetchedSlabs = new Set();
+    const fail = (stage, error, extra = {}) => ({ ...opened, ...extra, ...totals, ok: false, stage, error });
+    const accept = (objects) => {
+      for (const object of objects || []) {
+        const decoded = decodeWireObject(object, verify);
+        if (received.has(decoded.id)) continue;
+        received.add(decoded.id);
+        totals.objects += 1;
+        totals.logicalBytes += decoded.bytes.length;
       }
+    };
+    const fetchSlabs = async (slabs) => {
+      for (const slab of slabs || []) {
+        const key = `${slab.zone}/${slab.slab_id}`;
+        if (fetchedSlabs.has(key)) continue;
+        fetchedSlabs.add(key);
+        const fetched = await this.getSlab(slab.zone, slab.slab_id, started);
+        totals.bytes += fetched.bytes;
+        if (!fetched.ok) return fail('slab', fetched.error, fetched);
+        accept(fetched.json?.objects);
+      }
+      return null;
+    };
+    const missing = (entries) => entries.filter(({ objectId }) => !received.has(objectId));
+    try {
+      const entries = openPaths(opened.json);
+      const slabFailure = await fetchSlabs(opened.json.published_slabs);
+      if (slabFailure) return slabFailure;
+      if (missing(entries).length) {
+        const missingZones = new Set(missing(entries).map(({ zone }) => zone));
+        const frontier = Object.fromEntries((opened.json.zones || [])
+          .filter(({ zone }) => !missingZones.has(zone))
+          .map(({ zone, head_seq: headSeq }) => [zone, headSeq]));
+        const synced = await this.sync({ frontier, includeObjects: true }, started);
+        totals.bytes += synced.bytes;
+        if (!synced.ok) return fail('sync', synced.error, synced);
+        accept(synced.json?.objects);
+        const syncSlabFailure = await fetchSlabs(synced.json?.published_slabs);
+        if (syncSlabFailure) return syncSlabFailure;
+      }
+      const absent = missing(entries);
+      if (absent.length) {
+        return fail('clone', `clone: Scope did not provide object ${absent[0].objectId} for ${absent[0].path} (${absent.length} missing)`);
+      }
+    } catch (error) {
+      return fail('clone', `clone: ${error?.message || error}`);
     }
     const durationMs = performance.now() - started;
     return {
-      ...opened, bytes, logicalBytes, objects, slabs: (opened.json.published_slabs || []).length,
-      durationMs, completionMs: durationMs, stage: 'clone',
+      ...opened, ...totals, slabs: fetchedSlabs.size, durationMs, completionMs: durationMs, stage: 'clone',
     };
   }
 }

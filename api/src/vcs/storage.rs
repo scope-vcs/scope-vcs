@@ -156,13 +156,14 @@ pub(super) async fn open_slab(
         let reader = SlabReader::open(bytes.as_slice(), &kek)?;
         let ids = wanted.unwrap_or_else(|| reader.objects().map(|(id, _)| *id).collect());
         let mut objects = BTreeMap::new();
-        for id in ids {
-            if let Some((SlabObjectKind::Blob, payload)) = reader.read_object(&id)? {
-                if blob_id(&payload) != id {
-                    return Err(VcsError::Integrity("slab blob"));
-                }
-                objects.insert(id, payload);
+        for (id, (kind, payload)) in reader.read_objects(&ids)? {
+            if kind != SlabObjectKind::Blob {
+                continue;
             }
+            if blob_id(&payload) != id {
+                return Err(VcsError::Integrity("slab blob"));
+            }
+            objects.insert(id, payload);
         }
         Ok(objects)
     })

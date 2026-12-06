@@ -1,0 +1,185 @@
+use super::{Harness, paths, read};
+use serde_json::{Value, json};
+use std::fs;
+
+fn failure(harness: &Harness, cwd: &std::path::Path, args: &[&str]) -> String {
+    let output = harness.output(cwd, args);
+    assert!(
+        !output.status.success(),
+        "scope {args:?} unexpectedly passed"
+    );
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn marker_zones(root: &std::path::Path) -> Vec<String> {
+    let marker: Value = serde_json::from_str(&read(root.join(".scope-workspace.json"))).unwrap();
+    marker["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            format!(
+                "{} {}",
+                file["p"].as_str().unwrap(),
+                file["z"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_directories_block_writes_reads_and_removals_outside_the_workspace() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let outside = harness.dir("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("keep.txt"), "outside\n").unwrap();
+    std::os::unix::fs::symlink(&outside, private.join("assets")).unwrap();
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/assets/logo.txt", Some("logo\n"))], false);
+
+    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(stderr.contains("symbolic link"), "{stderr}");
+    assert!(!outside.join("logo.txt").exists());
+    assert_eq!(read(outside.join("keep.txt")), "outside\n");
+
+    let moved = harness.dir("moved-docs");
+    fs::rename(private.join("docs"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, private.join("docs")).unwrap();
+    let stderr = failure(&harness, &private, &["workspace", "status"]);
+    assert!(stderr.contains("symbolic link"), "{stderr}");
+    let stderr = failure(&harness, &private, &["workspace", "push", "-m", "escape"]);
+    assert!(stderr.contains("symbolic link"), "{stderr}");
+    assert!(
+        !harness
+            .take_log()
+            .iter()
+            .any(|entry| entry.starts_with("prepare"))
+    );
+
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/docs/old.md", None)], false);
+    fs::remove_file(private.join("assets")).unwrap();
+    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(stderr.contains("symbolic link"), "{stderr}");
+    assert_eq!(read(moved.join("old.md")), "old\n");
+    assert_eq!(read(outside.join("keep.txt")), "outside\n");
+}
+
+#[test]
+fn sync_replaces_a_clean_tracked_directory_with_a_file() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.repo.lock().unwrap().commit(
+        &[("/docs/old.md", None), ("/docs", Some("docs file\n"))],
+        false,
+    );
+
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(paths(&synced["written"]), ["/docs"]);
+    assert_eq!(paths(&synced["removed"]), ["/docs/old.md"]);
+    assert_eq!(read(private.join("docs")), "docs file\n");
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+}
+
+#[test]
+fn sync_keeps_untracked_files_in_a_directory_replaced_by_a_file() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    fs::write(private.join("docs/extra.txt"), "mine\n").unwrap();
+    harness.repo.lock().unwrap().commit(
+        &[("/docs/old.md", None), ("/docs", Some("docs file\n"))],
+        false,
+    );
+
+    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(
+        stderr.contains("local edits would be overwritten in /docs"),
+        "{stderr}"
+    );
+    assert_eq!(read(private.join("docs/extra.txt")), "mine\n");
+    assert_eq!(read(private.join("docs/old.md")), "old\n");
+}
+
+#[test]
+fn restricted_clone_pushes_edits_and_new_files_in_its_visible_zone() {
+    let harness = Harness::with_access("public");
+    let result = harness.run(
+        harness.work.path(),
+        &[
+            "clone",
+            "owner/repo",
+            "public",
+            "--view",
+            "public",
+            "--native",
+        ],
+    );
+    assert_eq!(result["files"], 4, "{result}");
+    let public = harness.dir("public");
+    let labels: Value = serde_json::from_str(&read(
+        harness
+            .home
+            .path()
+            .join(super::server::REPO_ID)
+            .join("repo-config-labels.json"),
+    ))
+    .unwrap();
+    assert_eq!(labels, json!({"authoritative": false}));
+    fs::write(public.join("README.md"), "public edit\n").unwrap();
+    fs::write(public.join("src/new.ts"), "export const added = 4;\n").unwrap();
+
+    let status = harness.run(&public, &["workspace", "status"]);
+    let changes = status["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| format!("{} {} {}", change["status"], change["path"], change["zone"]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        changes,
+        [
+            r#""modified" "/README.md" "public""#,
+            r#""added" "/src/new.ts" "public""#,
+        ]
+    );
+    harness.take_log();
+
+    let pushed = harness.run(&public, &["workspace", "push", "-m", "public work"]);
+    assert_eq!(harness.take_log(), ["prepare public", "apply public"]);
+    assert_eq!(pushed["operations"], 2);
+    assert_eq!(pushed["frontier"], json!({"public": 2}));
+    {
+        let repo = harness.repo.lock().unwrap();
+        assert_eq!(repo.content("/README.md").unwrap(), "public edit\n");
+        assert_eq!(
+            repo.content("/src/new.ts").unwrap(),
+            "export const added = 4;\n"
+        );
+    }
+    assert!(
+        marker_zones(&public)
+            .iter()
+            .all(|entry| entry.ends_with(" public")),
+        "{:?}",
+        marker_zones(&public)
+    );
+    assert!(marker_zones(&public).contains(&"/src/new.ts public".to_string()));
+    let status = harness.run(&public, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+    assert_eq!(status["frontier"], json!({"public": 2}));
+
+    let synced = harness.run(&public, &["workspace", "sync"]);
+    assert!(paths(&synced["written"]).is_empty(), "{synced}");
+    assert!(paths(&synced["removed"]).is_empty(), "{synced}");
+    assert_eq!(synced["frontier"], json!({"public": 2}));
+    assert_eq!(read(public.join("README.md")), "public edit\n");
+}

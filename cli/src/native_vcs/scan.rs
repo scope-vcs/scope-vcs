@@ -4,10 +4,7 @@ use super::{
     paths::{MARKER_FILE, scope_path, workspace_file},
 };
 use anyhow::Context;
-use scope_domain::{
-    policy::ScopePath, repo_config::RepoConfig, repo_control::is_request_protected_path,
-    views::ZoneId,
-};
+use scope_domain::{policy::ScopePath, repo_control::is_request_protected_path, views::ZoneId};
 use scope_vcs::{FileMode, ObjectId, chunking::blob_id};
 use serde::Serialize;
 use std::{
@@ -95,7 +92,7 @@ pub(super) struct ScanResult {
 pub(super) fn scan(
     root: &Path,
     cached: &[CachedFile],
-    config: &RepoConfig,
+    added_zone: &dyn Fn(&ScopePath) -> ZoneId,
 ) -> anyhow::Result<ScanResult> {
     let mut result = ScanResult::default();
     let mut on_disk = BTreeSet::new();
@@ -138,7 +135,7 @@ pub(super) fn scan(
             size_bytes: bytes.len() as u64,
             mode,
         };
-        let zone = config.label_for_path(path);
+        let zone = added_zone(path);
         result
             .changes
             .push(change(path.clone(), ChangeKind::Added, zone, Some(content)));

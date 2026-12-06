@@ -1,4 +1,5 @@
 mod server;
+mod workspace_safety;
 
 use crate::support::{TempDir, TestServer, repository_response, session_response};
 use axum::{Json, Router, routing::get};
@@ -13,15 +14,19 @@ use std::{
 
 const APP: &str = "export const app = 1;\n";
 
-struct Harness {
+pub(crate) struct Harness {
     server: TestServer,
-    repo: Shared,
-    home: TempDir,
-    work: TempDir,
+    pub(crate) repo: Shared,
+    pub(crate) home: TempDir,
+    pub(crate) work: TempDir,
 }
 
 impl Harness {
     fn new() -> Self {
+        Self::with_access("private")
+    }
+
+    pub(crate) fn with_access(view: &str) -> Self {
         let mut fake = FakeRepo::default();
         fake.commit(
             &[
@@ -39,7 +44,7 @@ impl Harness {
         let repo = Arc::new(Mutex::new(fake));
         let summary = repository_response(json!({
             "id": REPO_ID, "owner_handle": "owner", "name": "repo",
-            "access": {"view": "private", "can_push": true}
+            "access": {"view": view, "can_push": true}
         }));
         let config = json!({
             "config": scope_api_contract::RepoConfig::from(native_config()),
@@ -76,11 +81,11 @@ impl Harness {
         }
     }
 
-    fn dir(&self, name: &str) -> PathBuf {
+    pub(crate) fn dir(&self, name: &str) -> PathBuf {
         self.work.path().join(name)
     }
 
-    fn output(&self, cwd: &Path, args: &[&str]) -> std::process::Output {
+    pub(crate) fn output(&self, cwd: &Path, args: &[&str]) -> std::process::Output {
         self.server
             .command(cwd)
             .env("SCOPE_VCS_HOME", self.home.path())
@@ -90,7 +95,7 @@ impl Harness {
             .unwrap()
     }
 
-    fn run(&self, cwd: &Path, args: &[&str]) -> Value {
+    pub(crate) fn run(&self, cwd: &Path, args: &[&str]) -> Value {
         let output = self.output(cwd, args);
         assert!(
             output.status.success(),
@@ -100,7 +105,7 @@ impl Harness {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
     }
 
-    fn clone_private(&self) -> PathBuf {
+    pub(crate) fn clone_private(&self) -> PathBuf {
         let result = self.run(
             self.work.path(),
             &[
@@ -116,16 +121,16 @@ impl Harness {
         self.dir("private")
     }
 
-    fn take_log(&self) -> Vec<String> {
+    pub(crate) fn take_log(&self) -> Vec<String> {
         std::mem::take(&mut self.repo.lock().unwrap().log)
     }
 }
 
-fn read(path: PathBuf) -> String {
+pub(crate) fn read(path: PathBuf) -> String {
     fs::read_to_string(path).unwrap()
 }
 
-fn paths(value: &Value) -> Vec<String> {
+pub(crate) fn paths(value: &Value) -> Vec<String> {
     value
         .as_array()
         .unwrap()

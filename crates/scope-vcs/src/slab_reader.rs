@@ -9,6 +9,7 @@ use crate::{
         wrap_aad,
     },
 };
+use std::collections::BTreeMap;
 
 pub trait SlabSource {
     fn total_len(&self) -> Result<u64, VcsError>;
@@ -112,11 +113,30 @@ impl<'s, S: SlabSource + ?Sized> SlabReader<'s, S> {
             return Ok(None);
         };
         let frame = self.read_frame(location.frame_index)?;
-        let start = location.offset_in_frame as usize;
-        let bytes = frame
-            .get(start..start + location.length as usize)
-            .ok_or(VcsError::Malformed("slab object location"))?;
-        Ok(Some((location.kind, bytes.to_vec())))
+        Ok(Some((location.kind, slice_object(&frame, &location)?)))
+    }
+
+    pub fn read_objects(
+        &self,
+        ids: &[ObjectId],
+    ) -> Result<BTreeMap<ObjectId, (SlabObjectKind, Vec<u8>)>, VcsError> {
+        let mut by_frame = BTreeMap::<u32, Vec<(ObjectId, SlabObjectLocation)>>::new();
+        for id in ids {
+            if let Some(location) = self.locate(id) {
+                by_frame
+                    .entry(location.frame_index)
+                    .or_default()
+                    .push((*id, location));
+            }
+        }
+        let mut objects = BTreeMap::new();
+        for (frame_index, located) in by_frame {
+            let frame = self.read_frame(frame_index)?;
+            for (id, location) in located {
+                objects.insert(id, (location.kind, slice_object(&frame, &location)?));
+            }
+        }
+        Ok(objects)
     }
 
     pub fn read_frame(&self, frame_index: u32) -> Result<Vec<u8>, VcsError> {
@@ -145,6 +165,14 @@ impl<'s, S: SlabSource + ?Sized> SlabReader<'s, S> {
         }
         Ok(verified)
     }
+}
+
+fn slice_object(frame: &[u8], location: &SlabObjectLocation) -> Result<Vec<u8>, VcsError> {
+    let start = location.offset_in_frame as usize;
+    frame
+        .get(start..start + location.length as usize)
+        .map(<[u8]>::to_vec)
+        .ok_or(VcsError::Malformed("slab object location"))
 }
 
 fn validate_index(index: &SlabIndex, footer: &SlabFooter) -> Result<(), VcsError> {

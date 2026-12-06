@@ -60,6 +60,11 @@ impl ZoneState {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct RepoConfigLabels {
+    authoritative: bool,
+}
+
 pub struct NativeStore {
     root: PathBuf,
 }
@@ -169,6 +174,30 @@ impl NativeStore {
 
     pub fn write_repo_config(&self, config: &RepoConfig) -> anyhow::Result<()> {
         write_json(&self.root.join("repo-config.json"), config)
+    }
+
+    pub fn labels_authoritative(&self) -> anyhow::Result<bool> {
+        Ok(
+            read_json::<RepoConfigLabels>(&self.root.join("repo-config-labels.json"))?
+                .is_none_or(|labels| labels.authoritative),
+        )
+    }
+
+    pub fn install_repo_config(
+        &self,
+        config: &RepoConfig,
+        authoritative: bool,
+    ) -> anyhow::Result<()> {
+        let keeps_rules =
+            !authoritative && self.repo_config()?.is_some() && self.labels_authoritative()?;
+        if keeps_rules {
+            return Ok(());
+        }
+        self.write_repo_config(config)?;
+        write_json(
+            &self.root.join("repo-config-labels.json"),
+            &RepoConfigLabels { authoritative },
+        )
     }
 
     pub fn require_repo_config(&self) -> anyhow::Result<RepoConfig> {

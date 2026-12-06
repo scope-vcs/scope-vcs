@@ -59,7 +59,49 @@ pub(crate) fn workspace_file(root: &Path, path: &ScopePath) -> anyhow::Result<Pa
         }
         resolved.push(segment);
     }
+    reject_symlink_ancestors(root, path, &resolved)?;
     Ok(resolved)
+}
+
+pub(crate) fn reject_symlink_ancestors(
+    root: &Path,
+    path: &ScopePath,
+    resolved: &Path,
+) -> anyhow::Result<()> {
+    let Some(parent) = resolved.parent() else {
+        return Ok(());
+    };
+    let Ok(relative) = parent.strip_prefix(root) else {
+        anyhow::bail!("{path} is not a safe local path");
+    };
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(CliError::conflict(format!(
+                    "{path} is below the symbolic link {}; remove the link and retry",
+                    current.display()
+                ))
+                .into());
+            }
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(());
+            }
+            Err(error) => {
+                return Err(
+                    anyhow::Error::new(error).context(format!("inspect {}", current.display()))
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn scope_path(root: &Path, file: &Path) -> Option<ScopePath> {

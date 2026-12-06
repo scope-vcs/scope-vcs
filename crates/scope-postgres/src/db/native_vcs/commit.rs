@@ -66,6 +66,13 @@ impl NativeVcsStore {
         commit: NativeCommit,
     ) -> Result<BTreeMap<ZoneId, u64>, PostgresError> {
         let tx = self.db.begin().await?;
+        tx.execute_raw(statement(
+            "SELECT pg_advisory_xact_lock(
+                hashtextextended(current_schema() || ':native-vcs-commit:' || $1, 0)
+             )",
+            vec![commit.repo_id.as_str().into()],
+        ))
+        .await?;
         let mut zones = commit.zones.iter().collect::<Vec<_>>();
         zones.sort_by(|left, right| left.zone.cmp(&right.zone));
         let mut heads = BTreeMap::new();
@@ -73,6 +80,7 @@ impl NativeVcsStore {
             let next = commit_zone(&tx, &commit, zone).await?;
             heads.insert(zone.zone.clone(), next);
         }
+        reject_path_overlaps(&tx, &commit).await?;
         write_objects(&tx, &commit.repo_id, &commit.slabs, &commit.objects, true).await?;
         if !heads.is_empty() {
             let zone_heads = heads
@@ -223,6 +231,71 @@ async fn commit_zone(
     ))
     .await?;
     Ok(delta.zone_seq)
+}
+
+fn ancestors(path: &str) -> Vec<String> {
+    path.match_indices('/')
+        .filter(|(index, _)| *index > 0)
+        .map(|(index, _)| path[..index].to_string())
+        .collect()
+}
+
+async fn reject_path_overlaps(
+    tx: &DatabaseTransaction,
+    commit: &NativeCommit,
+) -> Result<(), PostgresError> {
+    let mut upserted = (Vec::<String>::new(), Vec::<String>::new());
+    let mut prefixes = (Vec::<String>::new(), Vec::<String>::new());
+    for zone in &commit.zones {
+        for op in &zone.ops {
+            let DeltaOp::Upsert { path, .. } = op else {
+                continue;
+            };
+            upserted.0.push(zone.zone.as_str().to_string());
+            upserted.1.push(path.as_str().to_string());
+            for candidate in ancestors(path.as_str())
+                .into_iter()
+                .chain([path.as_str().to_string()])
+            {
+                prefixes.0.push(zone.zone.as_str().to_string());
+                prefixes.1.push(candidate);
+            }
+        }
+    }
+    if upserted.1.is_empty() {
+        return Ok(());
+    }
+    let overlap = tx
+        .query_one_raw(statement(
+            "SELECT 1 AS overlap FROM scope_vcs_path_last_seq existing
+             WHERE existing.repo_id = $1 AND NOT existing.deleted
+               AND (
+                 EXISTS (
+                   SELECT 1 FROM unnest($4::text[], $5::text[]) AS c(zone_id, path)
+                   WHERE c.path = existing.path AND c.zone_id <> existing.zone_id
+                 )
+                 OR EXISTS (
+                   SELECT 1 FROM unnest($2::text[], $3::text[]) AS u(zone_id, path)
+                   WHERE u.zone_id <> existing.zone_id
+                     AND starts_with(existing.path, u.path || '/')
+                 )
+               )
+             LIMIT 1",
+            vec![
+                commit.repo_id.as_str().into(),
+                upserted.0.into(),
+                upserted.1.into(),
+                prefixes.0.into(),
+                prefixes.1.into(),
+            ],
+        ))
+        .await?;
+    match overlap {
+        Some(_) => Err(PostgresError::invalid_input(
+            "path overlaps with an existing repository path",
+        )),
+        None => Ok(()),
+    }
 }
 
 async fn record_path_states(

@@ -127,7 +127,7 @@ pub(super) async fn sync(
             continue;
         }
         let zone_deltas = store
-            .zone_deltas_after(&repo.repo_id, &zone, known)
+            .zone_deltas_after(&repo.repo_id, &zone, known, current.head_seq)
             .await?
             .into_iter()
             .map(|mut delta| {

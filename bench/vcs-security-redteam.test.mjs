@@ -81,7 +81,8 @@ test('the native client speaks the exact Rust route shapes', async () => {
     assert.equal(again.uploadedObjects, 0);
     const cloned = await owner.withView('public').clone();
     assert.equal(cloned.ok, true, cloned.error);
-    assert.deepEqual(stub.requests.map(({ action }) => action), ['prepare', 'apply', 'prepare', 'apply', 'open']);
+    assert.equal(cloned.objects, 1);
+    assert.deepEqual(stub.requests.map(({ action }) => action), ['prepare', 'apply', 'prepare', 'apply', 'open', 'sync']);
   });
 });
 

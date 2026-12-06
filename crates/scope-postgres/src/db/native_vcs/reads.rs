@@ -99,6 +99,7 @@ impl NativeVcsStore {
         repo_id: &str,
         zone: &ZoneId,
         after_seq: u64,
+        through_seq: u64,
     ) -> Result<Vec<ZoneDelta>, PostgresError> {
         self.db
             .query_all_raw(statement(
@@ -106,11 +107,13 @@ impl NativeVcsStore {
                         ops_json
                  FROM scope_vcs_delta_log
                  WHERE repo_id = $1 AND zone_id = $2 AND zone_seq > $3
+                   AND zone_seq <= $4
                  ORDER BY zone_seq",
                 vec![
                     repo_id.into(),
                     zone.as_str().into(),
                     seq_column(after_seq)?.into(),
+                    seq_column(through_seq)?.into(),
                 ],
             ))
             .await?

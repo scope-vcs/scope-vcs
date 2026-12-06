@@ -112,6 +112,42 @@ fn reading_one_object_touches_only_its_frame() {
 }
 
 #[test]
+fn reading_many_objects_decodes_each_frame_once() {
+    let kek = derive_zone_kek(&master(), "repo-1", &zone("public"));
+    let mut writer = SlabWriter::new(&kek).unwrap();
+    let blobs = (0..50_u8)
+        .map(|seed| format!("small object {seed}").into_bytes())
+        .collect::<Vec<_>>();
+    for blob in &blobs {
+        writer
+            .append(SlabObjectKind::Blob, whole_blob_id(blob), blob)
+            .unwrap();
+    }
+    let sealed = writer.seal().unwrap();
+    let source = CountingSource {
+        bytes: sealed.bytes,
+        reads: RefCell::new(Vec::new()),
+    };
+    let reader = SlabReader::open(&source, &kek).unwrap();
+    assert_eq!(reader.frame_count(), 1);
+    let opened_reads = source.reads.borrow().len();
+    let mut ids = blobs
+        .iter()
+        .map(|blob| whole_blob_id(blob))
+        .collect::<Vec<_>>();
+    ids.push(whole_blob_id(b"missing"));
+    let objects = reader.read_objects(&ids).unwrap();
+    assert_eq!(objects.len(), blobs.len());
+    for blob in &blobs {
+        assert_eq!(
+            objects[&whole_blob_id(blob)],
+            (SlabObjectKind::Blob, blob.clone())
+        );
+    }
+    assert_eq!(source.reads.borrow().len(), opened_reads + 1);
+}
+
+#[test]
 fn another_zones_kek_cannot_open_the_slab() {
     let public = derive_zone_kek(&master(), "repo-1", &zone("public"));
     let private = derive_zone_kek(&master(), "repo-1", &zone("private"));

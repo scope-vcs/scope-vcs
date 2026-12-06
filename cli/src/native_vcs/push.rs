@@ -1,6 +1,7 @@
 use super::{
     checkout::Workspace,
     client::NativeRemote,
+    fetch::{FetchStats, ViewContext},
     fsio::{detect_mode, mtime_nanos, read_content},
     marker::CachedFile,
     paths::workspace_file,
@@ -8,10 +9,11 @@ use super::{
     store::ZoneState,
 };
 use crate::error::CliError;
-use scope_domain::views::ZoneId;
+use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::{
     ApplyMode, ApplyRequest, CandidateObject, ChangeId, DeltaOp, ObjectId, PrepareRequest,
-    RequestScope, UploadedObject, ZoneDelta, chunking::blob_id,
+    RequestPathRejection, RequestRejectionReason, RequestScope, UploadedObject, ZoneDelta,
+    chunking::blob_id,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -28,23 +30,44 @@ pub struct PushReport {
 
 struct Staged {
     ops: Vec<DeltaOp>,
-    files: BTreeMap<scope_domain::policy::ScopePath, Option<CachedFile>>,
+    zones: BTreeMap<ScopePath, ZoneId>,
+    files: BTreeMap<ScopePath, Option<CachedFile>>,
+}
+
+fn policy_rejection(workspace: &Workspace, change: &LocalChange) -> Option<RequestPathRejection> {
+    if workspace.labels_authoritative {
+        let zone = workspace.config.label_for_path(&change.path);
+        return RequestScope {
+            repo_config: &workspace.config,
+            view: &workspace.marker.view,
+            zone: &zone,
+        }
+        .check_path(&change.path)
+        .err();
+    }
+    let reason = if change.protected {
+        RequestRejectionReason::ProtectedPath
+    } else if change.status != ChangeKind::Added
+        && !workspace
+            .config
+            .views()
+            .reads_zone(&workspace.marker.view, &change.zone)
+    {
+        RequestRejectionReason::OutsideView
+    } else {
+        return None;
+    };
+    Some(RequestPathRejection {
+        path: change.path.clone(),
+        reason,
+    })
 }
 
 fn enforce_policy(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Result<()> {
     let rejections = changes
         .iter()
-        .filter_map(|change| {
-            let zone = workspace.config.label_for_path(&change.path);
-            RequestScope {
-                repo_config: &workspace.config,
-                view: &workspace.marker.view,
-                zone: &zone,
-            }
-            .check_path(&change.path)
-            .err()
-            .map(|rejection| rejection.to_string())
-        })
+        .filter_map(|change| policy_rejection(workspace, change))
+        .map(|rejection| rejection.to_string())
         .collect::<Vec<_>>();
     if rejections.is_empty() {
         return Ok(());
@@ -58,8 +81,10 @@ fn enforce_policy(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Res
 
 fn stage(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Result<Staged> {
     let mut ops = Vec::with_capacity(changes.len());
+    let mut zones = BTreeMap::new();
     let mut files = BTreeMap::new();
     for change in changes {
+        zones.insert(change.path.clone(), change.zone.clone());
         if change.status == ChangeKind::Deleted {
             ops.push(DeltaOp::Delete {
                 path: change.path.clone(),
@@ -86,15 +111,67 @@ fn stage(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Result<Stage
                 mtime_nanos: mtime_nanos(&metadata),
                 size_bytes: metadata.len(),
                 object_id,
-                zone: workspace.config.label_for_path(&change.path),
+                zone: change.zone.clone(),
                 mode,
             }),
         );
     }
     Ok(Staged {
         ops: ZoneDelta::sorted_ops(ops),
+        zones,
         files,
     })
+}
+
+fn labels_exact(workspace: &Workspace) -> bool {
+    workspace.labels_authoritative
+        || workspace
+            .config
+            .views()
+            .view_zones(&workspace.marker.view)
+            .len()
+            == 1
+}
+
+fn settle_with_server(
+    remote: &NativeRemote<'_>,
+    workspace: &mut Workspace,
+    staged: &mut Staged,
+    applied: &BTreeMap<ZoneId, u64>,
+    pushed_added: bool,
+    change_id: ChangeId,
+    message: &str,
+) -> anyhow::Result<()> {
+    let exact = labels_exact(workspace);
+    if exact || !pushed_added {
+        advance_store(workspace, staged, change_id, message)?;
+    }
+    let behind = applied
+        .iter()
+        .any(|(zone, head)| workspace.marker.frontier.get(zone).copied().unwrap_or(0) != *head);
+    if exact || (!pushed_added && !behind) {
+        return Ok(());
+    }
+    let view = workspace.marker.view.clone();
+    let context = ViewContext {
+        remote,
+        store: &workspace.store,
+        views: workspace.config.views(),
+        view: &view,
+    };
+    context.sync(&mut FetchStats::default())?;
+    let zones = context
+        .visible_entries()?
+        .into_iter()
+        .map(|entry| (entry.path().clone(), entry.zone))
+        .collect::<BTreeMap<_, _>>();
+    for file in staged.files.values_mut().flatten() {
+        if let Some(zone) = zones.get(&file.path) {
+            file.zone = zone.clone();
+        }
+    }
+    workspace.marker.frontier = workspace.store.frontier(workspace.config.views(), &view)?;
+    Ok(())
 }
 
 pub fn push_workspace(
@@ -102,12 +179,14 @@ pub fn push_workspace(
     workspace: &mut Workspace,
     message: &str,
 ) -> anyhow::Result<PushReport> {
-    let scanned = scan(&workspace.root, &workspace.marker.files, &workspace.config)?;
+    let scanned = scan(&workspace.root, &workspace.marker.files, &|path| {
+        workspace.added_zone(path)
+    })?;
     if scanned.changes.is_empty() {
         return Err(CliError::usage("nothing to push; the workspace is clean").into());
     }
     enforce_policy(workspace, &scanned.changes)?;
-    let staged = stage(workspace, &scanned.changes)?;
+    let mut staged = stage(workspace, &scanned.changes)?;
     let view = workspace.marker.view.clone();
     let candidates = staged
         .ops
@@ -153,7 +232,19 @@ pub fn push_workspace(
             mode: ApplyMode::Main,
         },
     )?;
-    advance_store(workspace, &staged.ops, applied.change_id, message)?;
+    let pushed_added = scanned
+        .changes
+        .iter()
+        .any(|change| change.status == ChangeKind::Added);
+    settle_with_server(
+        remote,
+        workspace,
+        &mut staged,
+        &applied.frontier,
+        pushed_added,
+        applied.change_id,
+        message,
+    )?;
     let mut files = workspace
         .marker
         .files
@@ -182,16 +273,18 @@ pub fn push_workspace(
 
 fn advance_store(
     workspace: &mut Workspace,
-    ops: &[DeltaOp],
+    staged: &Staged,
     change_id: ChangeId,
     message: &str,
 ) -> anyhow::Result<()> {
     let mut by_zone = BTreeMap::<ZoneId, Vec<DeltaOp>>::new();
-    for op in ops {
-        by_zone
-            .entry(workspace.config.label_for_path(op.path()))
-            .or_default()
-            .push(op.clone());
+    for op in &staged.ops {
+        let zone = staged
+            .zones
+            .get(op.path())
+            .cloned()
+            .unwrap_or_else(|| workspace.config.label_for_path(op.path()));
+        by_zone.entry(zone).or_default().push(op.clone());
     }
     for (zone, ops) in by_zone {
         let expected = workspace.marker.frontier.get(&zone).copied().unwrap_or(0);
