@@ -1,5 +1,5 @@
 use super::{
-    commit::{NativeSlabWrite, lock_repository},
+    commit::{NativeSlabWrite, fence_repository, lock_repository},
     rows::{NativeSlabRecord, SLAB_COLUMNS, object_id},
 };
 use crate::{
@@ -60,6 +60,7 @@ impl NativeVcsStore {
     pub async fn move_inline_objects_to_slab(
         &self,
         repo_id: &str,
+        incarnation_id: &str,
         slab: &NativeSlabWrite,
         ids: &[ObjectId],
     ) -> Result<(), PostgresError> {
@@ -68,6 +69,7 @@ impl NativeVcsStore {
         let hex = ids.iter().map(ObjectId::to_hex).collect::<Vec<_>>();
         let tx = self.db.begin().await?;
         lock_repository(&tx, repo_id).await?;
+        fence_repository(&tx, repo_id, incarnation_id, None).await?;
         tx.execute_raw(statement(
             "INSERT INTO scope_vcs_slabs (
                 repo_id, zone_id, slab_id, object_key, key_version, min_seq, max_seq,
@@ -114,33 +116,58 @@ impl NativeVcsStore {
         Ok(())
     }
 
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_reclaim_orphan_slabs"))]
-    pub async fn reclaim_orphan_slabs(
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_list_orphan_slabs"))]
+    pub async fn list_orphan_slabs(
         &self,
         repo_id: &str,
         older_than_unix: i64,
     ) -> Result<Vec<NativeSlabRecord>, PostgresError> {
-        let tx = self.db.begin().await?;
-        lock_repository(&tx, repo_id).await?;
-        let reclaimed = tx
+        self.db
             .query_all_raw(statement(
                 &format!(
-                    "DELETE FROM scope_vcs_slabs slab
+                    "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs slab
                      WHERE slab.repo_id = $1 AND slab.created_at_unix < $2
                        AND NOT EXISTS (
                          SELECT 1 FROM scope_vcs_objects object
                          WHERE object.repo_id = slab.repo_id AND object.zone_id = slab.zone_id
                            AND object.slab_id = slab.slab_id
                        )
-                     RETURNING {SLAB_COLUMNS}"
+                     ORDER BY slab.created_at_unix, slab.zone_id, slab.slab_id"
                 ),
                 vec![repo_id.into(), older_than_unix.into()],
             ))
             .await?
             .iter()
             .map(NativeSlabRecord::from_row)
-            .collect::<Result<Vec<_>, _>>()?;
-        tx.commit().await?;
-        Ok(reclaimed)
+            .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_delete_orphan_slab_row"))]
+    pub async fn delete_orphan_slab_row(
+        &self,
+        repo_id: &str,
+        slab: &NativeSlabRecord,
+    ) -> Result<bool, PostgresError> {
+        let deleted = self
+            .db
+            .execute_raw(statement(
+                "DELETE FROM scope_vcs_slabs slab
+                 WHERE slab.repo_id = $1 AND slab.zone_id = $2 AND slab.slab_id = $3
+                   AND slab.object_key = $4
+                   AND NOT EXISTS (
+                     SELECT 1 FROM scope_vcs_objects object
+                     WHERE object.repo_id = slab.repo_id AND object.zone_id = slab.zone_id
+                       AND object.slab_id = slab.slab_id
+                   )",
+                vec![
+                    repo_id.into(),
+                    slab.zone.as_str().into(),
+                    slab.slab_id.as_str().into(),
+                    slab.object_key.as_str().into(),
+                ],
+            ))
+            .await?
+            .rows_affected();
+        Ok(deleted == 1)
     }
 }

@@ -44,14 +44,19 @@ fn wire_bytes_travel_as_base64_strings_and_round_trip() {
 
 #[test]
 fn slab_storage_keys_hide_repository_and_zone_names() {
-    let key = slab_storage_key("owner/repo", &zone("private"), "ab");
+    let key = slab_storage_key("owner/repo", "repoi_1", &zone("private"), "ab");
     assert!(key.starts_with("vcs/slabs/v1/"));
     assert!(key.ends_with("/ab.slab"));
-    assert!(!key.contains("owner") && !key.contains("private"));
-    assert_ne!(key, slab_storage_key("owner/repo", &zone("public"), "ab"));
-    assert_ne!(key, slab_storage_key("owner/other", &zone("private"), "ab"));
+    assert!(!key.contains("owner") && !key.contains("private") && !key.contains("repoi"));
+    for other in [
+        slab_storage_key("owner/repo", "repoi_1", &zone("public"), "ab"),
+        slab_storage_key("owner/other", "repoi_1", &zone("private"), "ab"),
+        slab_storage_key("owner/repo", "repoi_2", &zone("private"), "ab"),
+    ] {
+        assert_ne!(key, other);
+    }
     let master = MasterKey::derive_from_root(&[9; 32], 1);
-    let kek = derive_zone_kek(&master, "owner/repo", &zone("private"));
+    let kek = derive_zone_kek(&master, "owner/repo", "repoi_1", &zone("private"));
     assert_eq!(kek.key_version(), 1);
     assert_eq!(kek.zone(), &zone("private"));
 }

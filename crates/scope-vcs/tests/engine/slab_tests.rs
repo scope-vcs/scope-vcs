@@ -9,7 +9,7 @@ fn master() -> MasterKey {
 
 #[test]
 fn slab_round_trips_compressible_and_incompressible_frames() {
-    let kek = derive_zone_kek(&master(), "repo-1", &zone("public"));
+    let kek = derive_zone_kek(&master(), "repo-1", "inc-1", &zone("public"));
     let mut writer = SlabWriter::new(&kek).unwrap();
     let text = b"fn main() { println!(\"hello\"); }\n".repeat(10_000);
     let noise = deterministic_bytes(TARGET_FRAME_BYTES + 10, 9);
@@ -35,7 +35,7 @@ fn slab_round_trips_compressible_and_incompressible_frames() {
 
 #[test]
 fn incompressible_data_does_not_grow_the_slab() {
-    let kek = derive_zone_kek(&master(), "repo-1", &zone("public"));
+    let kek = derive_zone_kek(&master(), "repo-1", "inc-1", &zone("public"));
     let noise = deterministic_bytes(TARGET_FRAME_BYTES * 3, 10);
     let mut writer = SlabWriter::new(&kek).unwrap();
     writer.append(blob_id(&noise), &noise).unwrap();
@@ -45,7 +45,7 @@ fn incompressible_data_does_not_grow_the_slab() {
 
 #[test]
 fn reading_many_objects_returns_only_present_ones() {
-    let kek = derive_zone_kek(&master(), "repo-1", &zone("public"));
+    let kek = derive_zone_kek(&master(), "repo-1", "inc-1", &zone("public"));
     let mut writer = SlabWriter::new(&kek).unwrap();
     let mut blobs = (0..50_u8)
         .map(|seed| format!("small object {seed}").into_bytes())
@@ -67,15 +67,21 @@ fn reading_many_objects_returns_only_present_ones() {
 
 #[test]
 fn another_zones_kek_cannot_open_the_slab() {
-    let public = derive_zone_kek(&master(), "repo-1", &zone("public"));
-    let private = derive_zone_kek(&master(), "repo-1", &zone("private"));
-    let other_repo = derive_zone_kek(&master(), "repo-2", &zone("public"));
-    let rotated = derive_zone_kek(&MasterKey::new([42; 32], 2), "repo-1", &zone("public"));
+    let public = derive_zone_kek(&master(), "repo-1", "inc-1", &zone("public"));
+    let private = derive_zone_kek(&master(), "repo-1", "inc-1", &zone("private"));
+    let other_repo = derive_zone_kek(&master(), "repo-2", "inc-1", &zone("public"));
+    let recreated = derive_zone_kek(&master(), "repo-1", "inc-2", &zone("private"));
+    let rotated = derive_zone_kek(
+        &MasterKey::new([42; 32], 2),
+        "repo-1",
+        "inc-1",
+        &zone("public"),
+    );
     let mut writer = SlabWriter::new(&private).unwrap();
     writer.append(blob_id(b"secret"), b"secret").unwrap();
     let sealed = writer.seal().unwrap();
     let bytes = sealed.bytes.as_slice();
-    for wrong in [&public, &other_repo] {
+    for wrong in [&public, &other_repo, &recreated] {
         assert_eq!(
             SlabReader::open(bytes, wrong).err(),
             Some(VcsError::Authentication("slab key"))
@@ -90,7 +96,7 @@ fn another_zones_kek_cannot_open_the_slab() {
 
 #[test]
 fn tampering_with_frames_index_or_footer_is_detected() {
-    let kek = derive_zone_kek(&master(), "repo-1", &zone("public"));
+    let kek = derive_zone_kek(&master(), "repo-1", "inc-1", &zone("public"));
     let mut writer = SlabWriter::new(&kek).unwrap();
     let payload = b"payload bytes".repeat(100);
     writer.append(blob_id(&payload), &payload).unwrap();
@@ -127,7 +133,7 @@ fn tampering_with_frames_index_or_footer_is_detected() {
 
 #[test]
 fn slab_writer_reports_when_it_reaches_the_target_size() {
-    let kek = derive_zone_kek(&master(), "repo-1", &zone("public"));
+    let kek = derive_zone_kek(&master(), "repo-1", "inc-1", &zone("public"));
     let mut writer = SlabWriter::new(&kek).unwrap();
     assert!(!writer.should_seal());
     let block = deterministic_bytes(1024 * 1024, 11);
@@ -141,7 +147,7 @@ fn slab_writer_reports_when_it_reaches_the_target_size() {
 
 #[test]
 fn zero_length_objects_after_a_flushed_frame_or_alone_round_trip() {
-    let kek = derive_zone_kek(&master(), "repo-1", &zone("public"));
+    let kek = derive_zone_kek(&master(), "repo-1", "inc-1", &zone("public"));
     let empty_id = blob_id(b"");
 
     let mut only_empty = SlabWriter::new(&kek).unwrap();

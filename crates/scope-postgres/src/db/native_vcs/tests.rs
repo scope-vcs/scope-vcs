@@ -3,31 +3,62 @@ use crate::{
     db::{MetadataStore, NativeVcsStore, migration_tests::migrated_store},
     error::PostgresErrorKind,
 };
-use scope_domain::{policy::ScopePath, views::ViewId, views::ZoneId};
-use scope_vcs::{ChangeId, DeltaOp, FileMode, ZoneManifest, blob_id};
+use scope_domain::{
+    policy::ScopePath,
+    repo_config::{RepoConfig, RepoConfigFileRule},
+    views::ViewId,
+    views::ZoneId,
+};
+use scope_vcs::{ChangeId, CommittedZone, DeltaOp, FileMode, ZoneManifest, blob_id};
 use sea_orm::ConnectionTrait;
 use std::collections::BTreeMap;
 
+mod fences;
 mod rebase;
 
 const REPO: &str = "owner/repo";
 
+const INCARNATION: &str = "repoi_native";
+
+fn repo_config() -> RepoConfig {
+    let mut config = RepoConfig::with_default_zone(zone("public"));
+    config.files.rules = vec![RepoConfigFileRule {
+        path: "/secret/**".into(),
+        zone: zone("private"),
+    }];
+    config
+}
+
 async fn store_with_repo() -> MetadataStore {
     let store = migrated_store();
+    let config = serde_json::to_string(&repo_config()).unwrap();
     store
         .db
-        .execute_unprepared(
+        .execute_unprepared(&format!(
             "INSERT INTO scope_users (id, handle, email, email_verified)
                 VALUES ('owner', 'owner', 'owner@example.test', TRUE);
              INSERT INTO scope_repositories (
                 id, owner_handle, name, owner_user_id, publication_state, change_version,
                 content_version, repo_config, policy, incarnation_id
-             ) VALUES ('owner/repo', 'owner', 'repo', 'owner', 'Ready', 1, 1, '{}', '{}',
-                'repoi_native');",
-        )
+             ) VALUES ('owner/repo', 'owner', 'repo', 'owner', 'Ready', 1, 1, '{config}', '{{}}',
+                '{INCARNATION}');"
+        ))
         .await
         .unwrap();
     store
+}
+
+fn heads(entries: &[(&str, u64)]) -> BTreeMap<ZoneId, CommittedZone> {
+    entries
+        .iter()
+        .map(|(name, seq)| {
+            let committed = CommittedZone {
+                parent_seq: seq - 1,
+                zone_seq: *seq,
+            };
+            (zone(name), committed)
+        })
+        .collect()
 }
 
 fn zone(raw: &str) -> ZoneId {
@@ -59,8 +90,9 @@ fn inline(zone_name: &str, contents: &[u8]) -> NativeObjectWrite {
 fn commit(zones: Vec<NativeZoneCommit>, objects: Vec<NativeObjectWrite>) -> NativeCommit {
     NativeCommit {
         repo_id: REPO.into(),
+        incarnation_id: INCARNATION.into(),
+        repo_config: repo_config(),
         change_id: ChangeId::random().unwrap(),
-        parent_change_id: None,
         author_id: "owner".into(),
         message: "change".into(),
         occurred_at_unix: 1_700_000_000,
@@ -94,10 +126,7 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
         ))
         .await
         .unwrap();
-    assert_eq!(
-        heads,
-        BTreeMap::from([(zone("private"), 1), (zone("public"), 1)])
-    );
+    assert_eq!(heads, self::heads(&[("private", 1), ("public", 1)]));
     vcs.commit(commit(
         vec![zone_commit(
             "public",
@@ -172,15 +201,22 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
         .published_objects_in(REPO, &[zone("public")], &[blob_id(b"a1"), blob_id(b"s1")])
         .await
         .unwrap();
-    assert_eq!(present.len(), 1);
-    assert!(present.contains(&(zone("public"), blob_id(b"a1"))));
+    assert_eq!(
+        present,
+        BTreeMap::from([((zone("public"), blob_id(b"a1")), 2)])
+    );
     let objects = vcs
         .published_objects(REPO, &[zone("private")], &[blob_id(b"s1")])
         .await
         .unwrap();
+    assert_eq!(objects[0].location, NativeObjectLocation::Inline);
+    let wanted = [
+        (zone("private"), blob_id(b"s1")),
+        (zone("public"), blob_id(b"s1")),
+    ];
     assert_eq!(
-        objects[0].location,
-        NativeObjectLocation::Inline(b"s1".to_vec())
+        vcs.inline_object_bytes(REPO, &wanted).await.unwrap(),
+        BTreeMap::from([((zone("private"), blob_id(b"s1")), b"s1".to_vec())])
     );
     assert!(
         vcs.latest_change(REPO, &[zone("private")])
@@ -280,7 +316,8 @@ async fn native_vcs_upload_tickets_are_consumed_once() {
         repo_id: REPO.into(),
         view: ViewId::parse("public").unwrap(),
         author_id: "owner".into(),
-        base_change_id: None,
+        incarnation_id: INCARNATION.into(),
+        policy_digest: "policy-a".into(),
         expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
         expires_at_unix: 2_000_000_000,
     };
@@ -314,7 +351,8 @@ async fn native_vcs_commit_rejects_an_expired_upload_ticket() {
         repo_id: REPO.into(),
         view: ViewId::parse("public").unwrap(),
         author_id: "owner".into(),
-        base_change_id: None,
+        incarnation_id: INCARNATION.into(),
+        policy_digest: "policy-a".into(),
         expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
         expires_at_unix: 1_700_000_100,
     };
@@ -465,10 +503,7 @@ async fn native_vcs_allows_replacing_another_zones_directory_in_one_commit() {
         ))
         .await
         .unwrap();
-    assert_eq!(
-        heads,
-        BTreeMap::from([(zone("private"), 2), (zone("public"), 1)])
-    );
+    assert_eq!(heads, self::heads(&[("private", 2), ("public", 1)]));
     let states = vcs
         .path_versions_at(REPO, &zone("public"), &[path("/docs")], 1)
         .await

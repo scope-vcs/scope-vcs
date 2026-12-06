@@ -69,12 +69,18 @@ impl fmt::Debug for ZoneKek {
     }
 }
 
-pub fn derive_zone_kek(master: &MasterKey, repo_id: &str, zone: &ZoneId) -> ZoneKek {
-    let mut material = ByteWriter::with_capacity(96);
+pub fn derive_zone_kek(
+    master: &MasterKey,
+    repo_id: &str,
+    incarnation_id: &str,
+    zone: &ZoneId,
+) -> ZoneKek {
+    let mut material = ByteWriter::with_capacity(128);
     material
         .u32(master.key_version)
         .sized(&master.bytes)
         .sized(repo_id.as_bytes())
+        .sized(incarnation_id.as_bytes())
         .sized(zone.as_str().as_bytes());
     ZoneKek {
         key: blake3::derive_key(KEK_CONTEXT, &material.finish()),
@@ -83,10 +89,18 @@ pub fn derive_zone_kek(master: &MasterKey, repo_id: &str, zone: &ZoneId) -> Zone
     }
 }
 
-pub fn slab_storage_key(repo_id: &str, zone: &ZoneId, slab_id_hex: &str) -> String {
-    let repo_hash = storage_path_hash(&[repo_id.as_bytes()]);
-    let zone_hash = storage_path_hash(&[repo_id.as_bytes(), zone.as_str().as_bytes()]);
-    format!("vcs/slabs/v1/{repo_hash}/{zone_hash}/{slab_id_hex}.slab")
+pub fn slab_storage_key(
+    repo_id: &str,
+    incarnation_id: &str,
+    zone: &ZoneId,
+    slab_id_hex: &str,
+) -> String {
+    let repo = repo_id.as_bytes();
+    let incarnation = incarnation_id.as_bytes();
+    let repo_hash = storage_path_hash(&[repo]);
+    let incarnation_hash = storage_path_hash(&[repo, incarnation]);
+    let zone_hash = storage_path_hash(&[repo, incarnation, zone.as_str().as_bytes()]);
+    format!("vcs/slabs/v1/{repo_hash}/{incarnation_hash}/{zone_hash}/{slab_id_hex}.slab")
 }
 
 fn storage_path_hash(parts: &[&[u8]]) -> String {

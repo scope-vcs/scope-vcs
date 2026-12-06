@@ -77,33 +77,33 @@ pub(super) async fn prepare(
         };
         expected_zone_seqs.insert(zone, expected);
     }
-    let references = objects::referenced(&zone_ops);
+    let references = objects::referenced(&zone_ops)?;
     let ids = references
         .values()
         .flat_map(|ids| ids.keys().copied())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let present = store
+    let stored = store
         .published_objects_in(&repo.repo_id, &touched, &ids)
         .await?;
-    let missing = references
-        .iter()
-        .flat_map(|(zone, ids)| {
-            ids.keys()
-                .filter(|id| !present.contains(&(zone.clone(), **id)))
-                .copied()
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+    let mut missing = BTreeSet::new();
+    for (zone, ids) in &references {
+        for (id, size_bytes) in ids {
+            if !objects::is_stored(&stored, zone, id, *size_bytes)? {
+                missing.insert(*id);
+            }
+        }
+    }
+    let missing = missing.into_iter().collect::<Vec<_>>();
     let now = unix_now()?;
     let ticket = NativeUploadTicket {
         ticket_id: format!("vcs_ticket_{}", random_change_id()?.to_hex()),
         repo_id: repo.repo_id.clone(),
         view: repo.view.clone(),
         author_id: writer.author_id.clone(),
-        base_change_id: request.base_change_id,
+        incarnation_id: repo.incarnation_id.clone(),
+        policy_digest: repo.policy_digest.clone(),
         expected_zone_seqs,
         expires_at_unix: now + TICKET_TTL_SECONDS,
     };
@@ -134,6 +134,14 @@ pub(super) async fn apply(
                 && ticket.author_id == writer.author_id
         })
         .ok_or_else(|| ApiError::not_found("upload ticket not found"))?;
+    if ticket.incarnation_id != repo.incarnation_id {
+        return Err(ApiError::not_found("upload ticket not found"));
+    }
+    if ticket.policy_digest != repo.policy_digest {
+        return Err(ApiError::conflict(
+            "repository visibility policy changed since prepare; prepare again",
+        ));
+    }
     if ticket.expires_at_unix < unix_now()? {
         return Err(ApiError::conflict("upload ticket expired; prepare again"));
     }
@@ -151,13 +159,14 @@ pub(super) async fn apply(
     }
     let merged_paths = zones.iter().map(|zone| zone.ops.len()).sum();
     let change_id = random_change_id()?;
-    let staged = storage::stage(state, &repo.repo_id, to_store).await?;
+    let staged = storage::stage(state, repo.incarnation(), to_store).await?;
     let slabs = staged.slabs.clone();
     let committed = store
         .commit(NativeCommit {
             repo_id: repo.repo_id.clone(),
+            incarnation_id: repo.incarnation_id.clone(),
+            repo_config: repo.repo_config.clone(),
             change_id,
-            parent_change_id: ticket.base_change_id,
             author_id: writer.author_id.clone(),
             message: request.message,
             occurred_at_unix: unix_now()?,
@@ -168,17 +177,18 @@ pub(super) async fn apply(
             consume_ticket: Some(ticket.ticket_id),
         })
         .await;
-    let heads = match committed {
-        Ok(heads) => heads,
+    let committed_zones = match committed {
+        Ok(committed_zones) => committed_zones,
         Err(error) => {
             storage::discard_unless_ambiguous(state, &slabs, &error).await;
             return Err(error.into());
         }
     };
-    compaction::schedule(state, &repo.repo_id, &heads);
+    compaction::schedule(state, repo, &committed_zones);
     Ok(ApplyResponse {
         change_id,
         frontier: current_frontier(state, repo).await?,
+        committed_zones,
         merged_paths,
     })
 }

@@ -66,6 +66,8 @@ pub struct WireObject {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incarnation_id: Option<String>,
     pub change_id: Option<ChangeId>,
     pub frontier: BTreeMap<ZoneId, u64>,
     pub deltas: BTreeMap<ZoneId, Vec<ZoneDelta>>,
@@ -75,7 +77,6 @@ pub struct SyncResponse {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrepareRequest {
-    pub base_change_id: Option<ChangeId>,
     #[serde(default)]
     pub expected_zone_seqs: BTreeMap<ZoneId, u64>,
     pub ops: Vec<DeltaOp>,
@@ -104,10 +105,17 @@ pub struct ApplyRequest {
     pub uploaded_objects: Vec<UploadedObject>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommittedZone {
+    pub parent_seq: u64,
+    pub zone_seq: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyResponse {
     pub change_id: ChangeId,
     pub frontier: BTreeMap<ZoneId, u64>,
+    pub committed_zones: BTreeMap<ZoneId, CommittedZone>,
     pub merged_paths: usize,
 }
 

@@ -3,6 +3,11 @@ use serde_json::{Value, json};
 
 impl Native {
     async fn set_rules(&self, rules: &[(&str, &str)]) {
+        self.set_policy("public", rules).await;
+    }
+
+    async fn set_policy(&self, default_zone: &str, rules: &[(&str, &str)]) {
+        let default_zone = zone(default_zone);
         let rules = rules
             .iter()
             .map(|(path, zone_name)| RepoConfigFileRule {
@@ -14,6 +19,7 @@ impl Native {
             .metadata
             .repositories()
             .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
+                repo.repo_config.files.default = default_zone;
                 repo.repo_config.files.rules = rules;
                 repo.repo_config.validate().unwrap();
                 repo.bump_content_version();
@@ -70,7 +76,6 @@ async fn native_vcs_rejects_noncanonical_paths_before_policy_or_persistence() {
             (
                 "prepare",
                 json!({
-                    "base_change_id": null,
                     "expected_zone_seqs": {},
                     "ops": ops,
                 }),
@@ -191,7 +196,6 @@ async fn native_vcs_restricted_upserts_over_hidden_descendants_fail_by_policy_al
                 "public",
                 Some(&member()),
                 &PrepareRequest {
-                    base_change_id: None,
                     expected_zone_seqs: BTreeMap::new(),
                     ops: vec![upsert("/docs", b"file\n")],
                 },
@@ -228,7 +232,6 @@ async fn native_vcs_reserves_workspace_marker_paths() {
                 "private",
                 Some(&owner()),
                 &PrepareRequest {
-                    base_change_id: None,
                     expected_zone_seqs: BTreeMap::new(),
                     ops: vec![upsert(path, b"marker\n")],
                 },
@@ -291,4 +294,139 @@ async fn native_vcs_reads_fail_closed_when_reclassification_uses_unicode_spellin
             "{name}: {text}"
         );
     }
+}
+
+async fn assert_public_reads_fail_closed(native: &Native, secret: &[u8], slab_id: Option<&str>) {
+    let open = OpenRequest {
+        ref_name: "main".into(),
+        include_history: true,
+    };
+    let sync = SyncRequest {
+        ref_name: "main".into(),
+        frontier: BTreeMap::new(),
+        include_objects: true,
+    };
+    let objects = scope_vcs::ObjectsRequest {
+        object_ids: vec![blob_id(secret)],
+    };
+    let mut responses = vec![
+        (
+            "open",
+            native.post("open", "public", Some(&member()), &open).await,
+        ),
+        (
+            "sync",
+            native.post("sync", "public", Some(&member()), &sync).await,
+        ),
+        (
+            "objects",
+            native
+                .post("objects", "public", Some(&member()), &objects)
+                .await,
+        ),
+    ];
+    if let Some(slab_id) = slab_id {
+        let uri = routes::vcs_slab("public", TEST_REPO_OWNER, TEST_REPO_NAME, "public", slab_id);
+        responses.push((
+            "slab",
+            native.call("GET", &uri, Some(&member()), None).await,
+        ));
+    }
+    let secret = String::from_utf8_lossy(secret);
+    for (name, (status, body)) in responses {
+        let text = String::from_utf8_lossy(&body);
+        assert_eq!(status, StatusCode::CONFLICT, "{name}: {text}");
+        assert!(
+            text.contains("native zone rebuild required"),
+            "{name}: {text}"
+        );
+        assert!(!text.contains(secret.as_ref()), "{name}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn native_vcs_reads_fail_closed_when_a_deleted_public_file_is_reclassified_private() {
+    let native = native().await;
+    let secret = b"deleted but still in public history\n".to_vec();
+    let big = (0..300 * 1024)
+        .map(|index| (index as u8).wrapping_mul(17).wrapping_add(3))
+        .collect::<Vec<u8>>();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[
+                upsert("/docs/old.txt", &secret),
+                upsert("/assets/big.bin", &big),
+            ],
+            vec![upload(&secret), upload(&big)],
+        )
+        .await;
+    native
+        .push(
+            "private",
+            &owner(),
+            &[DeltaOp::Delete {
+                path: ScopePath::parse("/docs/old.txt").unwrap(),
+            }],
+            Vec::new(),
+        )
+        .await;
+    let synced = native.sync("public", &member(), true).await;
+    let slab_id = synced.published_slabs[0].slab_id.clone();
+
+    native
+        .set_rules(&[("/secret/**", "private"), ("/docs/old.txt", "private")])
+        .await;
+    assert_public_reads_fail_closed(&native, &secret, Some(&slab_id)).await;
+}
+
+#[tokio::test]
+async fn native_vcs_exact_public_rules_do_not_mask_descendants_when_the_default_turns_private() {
+    let native = native().await;
+    let secret = b"below an exact public rule\n".to_vec();
+    let docs = b"docs file\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/docs/secret.txt", &secret), upsert("/guide", &docs)],
+            vec![upload(&secret), upload(&docs)],
+        )
+        .await;
+    native
+        .set_policy(
+            "private",
+            &[
+                ("/docs", "public"),
+                ("/guide", "public"),
+                ("/secret/**", "private"),
+            ],
+        )
+        .await;
+    assert_public_reads_fail_closed(&native, &secret, None).await;
+}
+
+#[tokio::test]
+async fn native_vcs_apply_rejects_a_ticket_prepared_under_an_older_policy() {
+    let native = native().await;
+    let contents = b"prepared before the policy change\n".to_vec();
+    let ops = [upsert("/docs/new.txt", &contents)];
+    let ticket = native.prepare("public", &member(), &ops).await;
+    native
+        .set_rules(&[("/secret/**", "private"), ("/internal/**", "private")])
+        .await;
+    let (status, body) = native
+        .apply_raw(
+            "public",
+            &member(),
+            ticket.ticket_id,
+            &ops,
+            vec![upload(&contents)],
+        )
+        .await;
+    let text = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("policy changed"), "{text}");
+    assert_eq!(native.frontier().await.get(&zone("public")), Some(&0));
 }

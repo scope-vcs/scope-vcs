@@ -9,7 +9,7 @@ use crate::{
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::{ChangeId, ObjectId, ZoneDelta, ZoneEntry};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeZoneHead {
@@ -33,7 +33,7 @@ pub struct NativePathState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeObjectLocation {
-    Inline(Vec<u8>),
+    Inline,
     Slab { slab_id: String, object_key: String },
 }
 
@@ -43,6 +43,13 @@ pub struct NativeStoredObject {
     pub object_id: ObjectId,
     pub size_bytes: u64,
     pub location: NativeObjectLocation,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativePolicyRules {
+    pub exact_own: Vec<String>,
+    pub recursive_own: Vec<String>,
+    pub foreign: Vec<String>,
 }
 
 fn statement(sql: &str, values: Vec<Value>) -> Statement {
@@ -198,13 +205,13 @@ impl NativeVcsStore {
         repo_id: &str,
         zones: &[ZoneId],
         ids: &[ObjectId],
-    ) -> Result<BTreeSet<(ZoneId, ObjectId)>, PostgresError> {
+    ) -> Result<BTreeMap<(ZoneId, ObjectId), u64>, PostgresError> {
         if zones.is_empty() || ids.is_empty() {
-            return Ok(BTreeSet::new());
+            return Ok(BTreeMap::new());
         }
         self.db
             .query_all_raw(statement(
-                "SELECT zone_id, object_id FROM scope_vcs_objects
+                "SELECT zone_id, object_id, size_bytes FROM scope_vcs_objects
                  WHERE repo_id = $1 AND zone_id = ANY($2::text[])
                    AND object_id = ANY($3::text[])",
                 vec![repo_id.into(), zone_ids(zones).into(), hex_ids(ids).into()],
@@ -213,8 +220,11 @@ impl NativeVcsStore {
             .into_iter()
             .map(|row| {
                 Ok((
-                    zone(row.try_get("", "zone_id")?)?,
-                    object_id(&row.try_get::<String>("", "object_id")?)?,
+                    (
+                        zone(row.try_get("", "zone_id")?)?,
+                        object_id(&row.try_get::<String>("", "object_id")?)?,
+                    ),
+                    i64_to_u64(row.try_get("", "size_bytes")?, "object size")?,
                 ))
             })
             .collect()
@@ -232,7 +242,7 @@ impl NativeVcsStore {
         }
         self.db
             .query_all_raw(statement(
-                "SELECT object.zone_id, object.object_id, object.slab_id, object.inline_bytes,
+                "SELECT object.zone_id, object.object_id, object.slab_id, object.storage_kind,
                         object.size_bytes, slab.object_key
                  FROM scope_vcs_objects object
                  LEFT JOIN scope_vcs_slabs slab ON slab.repo_id = object.repo_id
@@ -246,6 +256,64 @@ impl NativeVcsStore {
             .iter()
             .map(stored_object)
             .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_inline_object_bytes"))]
+    pub async fn inline_object_bytes(
+        &self,
+        repo_id: &str,
+        wanted: &[(ZoneId, ObjectId)],
+    ) -> Result<BTreeMap<(ZoneId, ObjectId), Vec<u8>>, PostgresError> {
+        if wanted.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let (zones, ids): (Vec<String>, Vec<String>) = wanted
+            .iter()
+            .map(|(zone, id)| (zone.as_str().to_string(), id.to_hex()))
+            .unzip();
+        self.db
+            .query_all_raw(statement(
+                "SELECT object.zone_id, object.object_id, object.inline_bytes
+                 FROM unnest($2::text[], $3::text[]) AS wanted(zone_id, object_id)
+                 JOIN scope_vcs_objects object ON object.repo_id = $1
+                   AND object.zone_id = wanted.zone_id AND object.object_id = wanted.object_id
+                 WHERE object.storage_kind = 'inline'",
+                vec![repo_id.into(), zones.into(), ids.into()],
+            ))
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok((
+                    (
+                        zone(row.try_get("", "zone_id")?)?,
+                        object_id(&row.try_get::<String>("", "object_id")?)?,
+                    ),
+                    row.try_get("", "inline_bytes")?,
+                ))
+            })
+            .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_has_live_files"))]
+    pub async fn has_live_files(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+    ) -> Result<bool, PostgresError> {
+        if zones.is_empty() {
+            return Ok(false);
+        }
+        Ok(self
+            .db
+            .query_one_raw(statement(
+                "SELECT 1 AS present FROM scope_vcs_path_versions
+                 WHERE repo_id = $1 AND zone_id = ANY($2::text[]) AND is_latest AND NOT deleted
+                   AND path <> '/.scope' AND NOT starts_with(path, '/.scope/')
+                 LIMIT 1",
+                vec![repo_id.into(), zone_ids(zones).into()],
+            ))
+            .await?
+            .is_some())
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_published_slabs"))]
@@ -349,35 +417,38 @@ impl NativeVcsStore {
         &self,
         repo_id: &str,
         zone: &ZoneId,
-        own_rules: &[String],
-        foreign_rules: &[String],
+        rules: &NativePolicyRules,
         include_unmatched: bool,
     ) -> Result<Vec<ScopePath>, PostgresError> {
         self.db
             .query_all_raw(statement(
-                "SELECT path FROM scope_vcs_path_versions
-                 WHERE repo_id = $1 AND zone_id = $2 AND is_latest AND NOT deleted AND (
-                   (($5 OR cardinality($4::text[]) > 0) AND octet_length(path) <> char_length(path))
+                "SELECT DISTINCT path FROM scope_vcs_path_versions
+                 WHERE repo_id = $1 AND zone_id = $2 AND NOT deleted AND (
+                   (($6 OR cardinality($5::text[]) > 0) AND octet_length(path) <> char_length(path))
                    OR EXISTS (
-                     SELECT 1 FROM unnest($4::text[]) AS rule(base)
+                     SELECT 1 FROM unnest($5::text[]) AS rule(base)
                      WHERE octet_length(rule.base) <> char_length(rule.base)
                    )
-                   OR ($5 AND NOT EXISTS (
+                   OR ($6 AND NOT EXISTS (
                      SELECT 1 FROM unnest($3::text[]) AS rule(base)
-                     WHERE lower(path) = lower(rule.base)
-                        OR starts_with(lower(path), lower(rule.base) || '/')
+                     WHERE path = rule.base
+                   ) AND NOT EXISTS (
+                     SELECT 1 FROM unnest($4::text[]) AS rule(base)
+                     WHERE path = rule.base OR starts_with(path, rule.base || '/')
                    ))
                    OR EXISTS (
-                     SELECT 1 FROM unnest($4::text[]) AS rule(base)
+                     SELECT 1 FROM unnest($5::text[]) AS rule(base)
                      WHERE lower(path) = lower(rule.base)
                         OR starts_with(lower(path), lower(rule.base) || '/')
                    )
-                 )",
+                 )
+                 ORDER BY path",
                 vec![
                     repo_id.into(),
                     zone.as_str().into(),
-                    own_rules.to_vec().into(),
-                    foreign_rules.to_vec().into(),
+                    rules.exact_own.clone().into(),
+                    rules.recursive_own.clone().into(),
+                    rules.foreign.clone().into(),
                     include_unmatched.into(),
                 ],
             ))
@@ -394,12 +465,13 @@ impl NativeVcsStore {
 pub(super) fn stored_object(
     row: &sea_orm::QueryResult,
 ) -> Result<NativeStoredObject, PostgresError> {
-    let location = match row.try_get::<Option<Vec<u8>>>("", "inline_bytes")? {
-        Some(bytes) => NativeObjectLocation::Inline(bytes),
-        None => NativeObjectLocation::Slab {
+    let location = if row.try_get::<String>("", "storage_kind")? == "inline" {
+        NativeObjectLocation::Inline
+    } else {
+        NativeObjectLocation::Slab {
             slab_id: row.try_get("", "slab_id")?,
             object_key: row.try_get("", "object_key")?,
-        },
+        }
     };
     Ok(NativeStoredObject {
         zone: zone(row.try_get("", "zone_id")?)?,

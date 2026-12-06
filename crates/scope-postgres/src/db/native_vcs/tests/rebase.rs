@@ -34,7 +34,7 @@ async fn native_vcs_disjoint_stale_commits_rebase_onto_the_zone_head() {
         ))
         .await
         .unwrap();
-    assert_eq!(first, BTreeMap::from([(zone("public"), 2)]));
+    assert_eq!(first, heads(&[("public", 2)]));
     let rebased = vcs
         .commit(commit(
             vec![zone_commit(
@@ -46,7 +46,16 @@ async fn native_vcs_disjoint_stale_commits_rebase_onto_the_zone_head() {
         ))
         .await
         .unwrap();
-    assert_eq!(rebased, BTreeMap::from([(zone("public"), 3)]));
+    assert_eq!(
+        rebased,
+        BTreeMap::from([(
+            zone("public"),
+            CommittedZone {
+                parent_seq: 2,
+                zone_seq: 3
+            }
+        )])
+    );
     let frontier = &vcs.zone_frontiers(REPO, &[zone("public")]).await.unwrap()[&zone("public")];
     assert_eq!(frontier.head_seq, 3);
     assert_eq!(
@@ -129,7 +138,7 @@ async fn native_vcs_overlapping_stale_commits_still_conflict() {
         ))
         .await
         .unwrap();
-    assert_eq!(sibling, BTreeMap::from([(zone("public"), 3)]));
+    assert_eq!(sibling, heads(&[("public", 3)]));
 }
 
 #[tokio::test]
@@ -164,7 +173,7 @@ async fn native_vcs_inline_objects_move_into_slabs_and_orphan_slabs_are_reclaime
         key_version: 1,
         compressed_bytes: 64,
     };
-    vcs.move_inline_objects_to_slab(REPO, &slab, &ids)
+    vcs.move_inline_objects_to_slab(REPO, INCARNATION, &slab, &ids)
         .await
         .unwrap();
     assert!(
@@ -193,7 +202,7 @@ async fn native_vcs_inline_objects_move_into_slabs_and_orphan_slabs_are_reclaime
         ..slab.clone()
     };
     let conflict = vcs
-        .move_inline_objects_to_slab(REPO, &again, &ids)
+        .move_inline_objects_to_slab(REPO, INCARNATION, &again, &ids)
         .await
         .unwrap_err();
     assert_eq!(conflict.kind, PostgresErrorKind::Conflict);
@@ -211,15 +220,29 @@ async fn native_vcs_inline_objects_move_into_slabs_and_orphan_slabs_are_reclaime
         ..slab
     }];
     vcs.commit(orphaned).await.unwrap();
-    assert!(vcs.reclaim_orphan_slabs(REPO, 0).await.unwrap().is_empty());
-    let reclaimed = vcs.reclaim_orphan_slabs(REPO, i64::MAX).await.unwrap();
+    assert!(vcs.list_orphan_slabs(REPO, 0).await.unwrap().is_empty());
+    let orphans = vcs.list_orphan_slabs(REPO, i64::MAX).await.unwrap();
     assert_eq!(
-        reclaimed
+        orphans
             .iter()
             .map(|slab| (slab.slab_id.as_str(), slab.object_key.as_str()))
             .collect::<Vec<_>>(),
         [("orphan", "vcs/orphan")]
     );
+    assert!(
+        vcs.slab(REPO, &zone("public"), "orphan")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(vcs.delete_orphan_slab_row(REPO, &orphans[0]).await.unwrap());
+    assert!(!vcs.delete_orphan_slab_row(REPO, &orphans[0]).await.unwrap());
+    let compacted = vcs
+        .slab(REPO, &zone("public"), "compacted")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!vcs.delete_orphan_slab_row(REPO, &compacted).await.unwrap());
     assert!(
         vcs.slab(REPO, &zone("public"), "orphan")
             .await

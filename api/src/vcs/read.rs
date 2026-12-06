@@ -1,7 +1,7 @@
 use super::{access::NativeRepo, storage};
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
-use scope_postgres::db::{NativeObjectLocation, NativeSlabRecord, NativeZoneFrontier};
+use scope_postgres::db::{NativePolicyRules, NativeSlabRecord, NativeZoneFrontier};
 use scope_vcs::{
     DeltaOp, HashDomain, MAIN_REF, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
     OpenResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, WireObject, ZoneDelta,
@@ -36,23 +36,21 @@ async fn ensure_current_policy(
         {
             continue;
         }
-        let mut own = Vec::new();
-        let mut foreign = Vec::new();
+        let mut rules = NativePolicyRules::default();
         for rule in &files.rules {
-            let base = rule
-                .path
-                .strip_suffix("/**")
-                .unwrap_or(&rule.path)
-                .to_string();
-            if rule.zone == zone {
-                own.push(base);
-            } else {
-                foreign.push(base);
+            let (base, recursive) = match rule.path.strip_suffix("/**") {
+                Some(base) => (base.to_string(), true),
+                None => (rule.path.clone(), false),
+            };
+            match (rule.zone == zone, recursive) {
+                (true, true) => rules.recursive_own.push(base),
+                (true, false) => rules.exact_own.push(base),
+                (false, _) => rules.foreign.push(base),
             }
         }
-        if files.default != zone || !foreign.is_empty() {
+        if files.default != zone || !rules.foreign.is_empty() {
             let candidates = store
-                .zone_policy_candidates(&repo.repo_id, &zone, &own, &foreign, files.default != zone)
+                .zone_policy_candidates(&repo.repo_id, &zone, &rules, files.default != zone)
                 .await?;
             if candidates
                 .iter()
@@ -207,21 +205,20 @@ pub(super) async fn sync(
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect::<Vec<_>>();
-            let zone_slice = std::slice::from_ref(&zone);
-            for object in store
-                .published_objects(&repo.repo_id, zone_slice, &ids)
-                .await?
-            {
-                match object.location {
-                    NativeObjectLocation::Inline(bytes) => objects.push(WireObject {
-                        zone: zone.clone(),
-                        id: object.object_id,
-                        bytes,
-                    }),
-                    NativeObjectLocation::Slab { slab_id, .. } => {
-                        slab_ids.entry(zone.clone()).or_default().insert(slab_id);
-                    }
-                }
+            let stored = store
+                .published_objects(&repo.repo_id, std::slice::from_ref(&zone), &ids)
+                .await?;
+            let located = storage::locate(state, &repo.repo_id, stored).await?;
+            objects.extend(located.inline.into_iter().map(|(id, bytes)| WireObject {
+                zone: zone.clone(),
+                id,
+                bytes,
+            }));
+            if !located.slabs.is_empty() {
+                slab_ids
+                    .entry(zone.clone())
+                    .or_default()
+                    .extend(located.slabs.into_keys().map(|slab| slab.slab_id));
             }
         }
         deltas.insert(zone, zone_deltas);
@@ -238,6 +235,7 @@ pub(super) async fn sync(
         );
     }
     Ok(SyncResponse {
+        incarnation_id: Some(repo.incarnation_id),
         change_id: store.latest_change(&repo.repo_id, &repo.zones).await?,
         frontier,
         deltas,
@@ -272,7 +270,12 @@ pub(super) async fn slab(
         .slab(&repo.repo_id, &zone, slab_id)
         .await?
         .ok_or_else(not_found)?;
-    let objects = storage::open_slab(state, &repo.repo_id, &zone, &record.object_key, None).await?;
+    let slab = storage::SlabRef {
+        zone,
+        slab_id: record.slab_id,
+        object_key: record.object_key,
+    };
+    let objects = storage::open_slab(state, &repo, &slab, None).await?;
     Ok(frames(&objects))
 }
 
@@ -289,7 +292,6 @@ pub(super) async fn objects(
     }
     ensure_current_policy(state, &repo, &repo.zones).await?;
     let wanted = wanted.into_iter().collect::<Vec<_>>();
-    let objects =
-        storage::load_objects(state, &repo.repo_id, &repo.zones, &wanted, MAX_FETCH_BYTES).await?;
+    let objects = storage::load_objects(state, &repo, &wanted, MAX_FETCH_BYTES).await?;
     Ok(frames(&objects))
 }

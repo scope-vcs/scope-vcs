@@ -8,6 +8,7 @@ use scope_vcs::{
 use serde::{Serialize, de::DeserializeOwned};
 
 mod policy;
+mod public;
 mod slabs;
 
 const MEMBER_SUBJECT: &str = "user_native_member";
@@ -151,7 +152,6 @@ impl Native {
             view,
             bearer,
             &PrepareRequest {
-                base_change_id: None,
                 expected_zone_seqs: BTreeMap::new(),
                 ops: ops.to_vec(),
             },
@@ -202,6 +202,10 @@ impl Native {
             include_history: true,
         };
         self.ok("open", view, bearer, &request).await
+    }
+
+    async fn incarnation(&self) -> String {
+        self.open("private", &owner()).await.incarnation_id.unwrap()
     }
 
     async fn sync(&self, view: &str, bearer: &str, include_objects: bool) -> SyncResponse {
@@ -326,18 +330,19 @@ async fn native_vcs_pushes_and_syncs_each_view_through_only_its_zones() {
     let basic_sync = native.sync("private", &basic, false).await;
     assert_eq!(basic_sync.frontier, full_sync.frontier);
     assert!(basic_sync.objects.is_empty());
-    let (status, _) = native
-        .post(
-            "sync",
-            "public",
-            None,
-            &SyncRequest {
-                ref_name: "main".into(),
-                frontier: BTreeMap::new(),
-                include_objects: false,
-            },
-        )
-        .await;
+    let anonymous = SyncRequest {
+        ref_name: "main".into(),
+        frontier: BTreeMap::new(),
+        include_objects: false,
+    };
+    let (status, body) = native.post("sync", "public", None, &anonymous).await;
+    assert_eq!(status, StatusCode::OK);
+    let anonymous_sync = serde_json::from_slice::<SyncResponse>(&body).unwrap();
+    assert_eq!(
+        anonymous_sync.frontier,
+        BTreeMap::from([(zone("public"), 2)])
+    );
+    let (status, _) = native.post("sync", "private", None, &anonymous).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
@@ -354,7 +359,6 @@ async fn native_vcs_rejects_protected_and_hidden_paths_by_rule_alone() {
         )
         .await;
     let prepare = |path: &str| PrepareRequest {
-        base_change_id: None,
         expected_zone_seqs: BTreeMap::new(),
         ops: vec![upsert(path, b"x")],
     };
@@ -416,7 +420,6 @@ async fn native_vcs_prepare_never_reveals_private_blobs_to_public_pushers() {
         )
         .await;
     let probe = PrepareRequest {
-        base_change_id: None,
         expected_zone_seqs: BTreeMap::new(),
         ops: vec![upsert("/docs/copy.txt", &secret)],
     };
@@ -556,7 +559,6 @@ async fn native_vcs_tickets_bind_their_zone_sequences_and_authors() {
     assert_eq!(rebased.frontier[&zone("public")], 2);
 
     let ahead = PrepareRequest {
-        base_change_id: None,
         expected_zone_seqs: BTreeMap::from([(zone("public"), 9)]),
         ops: ops.to_vec(),
     };
@@ -571,7 +573,6 @@ async fn native_vcs_tickets_bind_their_zone_sequences_and_authors() {
             "public",
             &member(),
             &PrepareRequest {
-                base_change_id: None,
                 expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
                 ops: overwrite.to_vec(),
             },

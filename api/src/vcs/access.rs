@@ -2,7 +2,10 @@ use crate::{error::ApiError, git::git_read_scope_user, state::AppState};
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
     repo_config::RepoConfig,
-    repository::access::MainPushMode,
+    repository::{
+        RepoLifecycleState,
+        access::{MainPushMode, RepositoryAccessContext, RepositoryActor},
+    },
     views::{ViewId, ZoneId},
 };
 
@@ -90,7 +93,9 @@ async fn read_access_for_user(
         });
     };
     let context = &source.context;
-    let repository_readable = context.can_read(source.public_files_visible);
+    let public_files_visible =
+        source.public_files_visible || native_public_files_visible(state, context).await?;
+    let repository_readable = context.can_read(public_files_visible);
     match (repository_readable, context.can_read_view(view), anonymous) {
         (true, true, _) => Ok(NativeRepo::new(
             context.record.id.clone(),
@@ -104,6 +109,30 @@ async fn read_access_for_user(
             "view {view} of {owner}/{repo_name} not found"
         ))),
     }
+}
+
+async fn native_public_files_visible(
+    state: &AppState,
+    context: &RepositoryAccessContext,
+) -> Result<bool, ApiError> {
+    if context.access.actor != RepositoryActor::Public
+        || context.record.lifecycle_state != RepoLifecycleState::Ready
+    {
+        return Ok(false);
+    }
+    let Some(anyone) = context.views.anyone() else {
+        return Ok(false);
+    };
+    let zones = context
+        .views
+        .view_zones(anyone)
+        .into_iter()
+        .collect::<Vec<_>>();
+    Ok(state
+        .metadata
+        .native_vcs()
+        .has_live_files(&context.record.id, &zones)
+        .await?)
 }
 
 pub(super) async fn write_access(
@@ -120,7 +149,10 @@ pub(super) async fn write_access(
         .repositories()
         .git_push_state(owner, repo_name, &user.id)
         .await?
-        .filter(|context| context.repo_id == repo.repo_id)
+        .filter(|context| {
+            context.repo_id == repo.repo_id
+                && context.incarnation.incarnation_id() == repo.incarnation_id
+        })
         .ok_or_else(|| repo_not_found(owner, repo_name))?;
     let views = context.repo_config.views();
     let may_push_main = match context

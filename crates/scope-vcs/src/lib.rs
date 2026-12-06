@@ -28,8 +28,8 @@ pub use slab::{SealedSlab, SlabWriter};
 pub use slab_reader::SlabReader;
 pub use union::{UnionEntry, union_view_manifests};
 pub use wire::{
-    ApplyRequest, ApplyResponse, INLINE_UPLOAD_LIMIT_BYTES, MAIN_REF, NATIVE_PROTOCOL_VERSION,
-    ObjectsRequest, OpenRequest, OpenResponse, PrepareRequest, PrepareResponse,
-    PublishedSlabDescriptor, SyncRequest, SyncResponse, UploadedObject, WireObject,
-    ZoneFrontierSummary,
+    ApplyRequest, ApplyResponse, CommittedZone, INLINE_UPLOAD_LIMIT_BYTES, MAIN_REF,
+    NATIVE_PROTOCOL_VERSION, ObjectsRequest, OpenRequest, OpenResponse, PrepareRequest,
+    PrepareResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, UploadedObject,
+    WireObject, ZoneFrontierSummary,
 };

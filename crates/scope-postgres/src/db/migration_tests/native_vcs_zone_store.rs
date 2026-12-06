@@ -61,7 +61,7 @@ async fn m0136_native_vcs_zone_store_is_additive_checked_and_cascades_with_its_r
          INSERT INTO scope_vcs_slabs VALUES ('owner/repo', 'public', 's', 'key', 1, 1, 1, 10, 1);
          INSERT INTO scope_vcs_objects VALUES ('owner/repo', 'public', 'o', 'slab', 's', NULL, 1);
          INSERT INTO scope_vcs_upload_tickets VALUES ('t', 'owner/repo', 'public', 'owner',
-            NULL, '{}', 10);",
+            'repoi_native', 'digest', '{}', 10);",
     )
     .await
     .unwrap();
@@ -87,6 +87,12 @@ async fn m0136_native_vcs_zone_store_is_additive_checked_and_cascades_with_its_r
             FALSE, TRUE)",
         "INSERT INTO scope_vcs_path_versions VALUES ('owner/repo', 'public', '/c', 1, 0, 'o', 1,
             TRUE, TRUE)",
+        "INSERT INTO scope_vcs_path_versions VALUES ('owner/repo', 'public', '/d', 1, NULL, 'o',
+            1, FALSE, TRUE)",
+        "INSERT INTO scope_vcs_path_versions VALUES ('owner/repo', 'public', '/e', 1, 0, 'o',
+            NULL, FALSE, TRUE)",
+        "INSERT INTO scope_vcs_upload_tickets VALUES ('t2', 'owner/repo', 'public', 'owner',
+            NULL, 'digest', '{}', 10)",
         "DELETE FROM scope_vcs_slabs WHERE slab_id = 's'",
     ] {
         assert!(db.execute_unprepared(invalid).await.is_err(), "{invalid}");

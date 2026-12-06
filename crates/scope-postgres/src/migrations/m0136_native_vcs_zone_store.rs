@@ -85,7 +85,8 @@ impl MigrationTrait for Migration {
                         zone_seq > 0
                         AND (
                             (deleted AND mode IS NULL AND object_id IS NULL AND size_bytes IS NULL)
-                            OR (NOT deleted AND mode IN (0, 1, 2) AND object_id IS NOT NULL
+                            OR (NOT deleted AND mode IS NOT NULL AND mode IN (0, 1, 2)
+                                AND object_id IS NOT NULL AND size_bytes IS NOT NULL
                                 AND size_bytes >= 0)
                         )
                     )
@@ -144,7 +145,8 @@ impl MigrationTrait for Migration {
                     repo_id TEXT NOT NULL REFERENCES scope_repositories(id) ON DELETE CASCADE,
                     view_id TEXT NOT NULL,
                     author_id TEXT NOT NULL,
-                    base_change_id TEXT,
+                    incarnation_id TEXT NOT NULL,
+                    policy_digest TEXT NOT NULL,
                     expected_zone_seqs_json JSONB NOT NULL,
                     expires_at_unix BIGINT NOT NULL
                 );

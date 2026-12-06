@@ -1,4 +1,3 @@
-use super::rows::change_id;
 use crate::{
     db::{
         NativeVcsStore,
@@ -7,7 +6,6 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::views::{ViewId, ZoneId};
-use scope_vcs::ChangeId;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use std::collections::BTreeMap;
 
@@ -17,7 +15,8 @@ pub struct NativeUploadTicket {
     pub repo_id: String,
     pub view: ViewId,
     pub author_id: String,
-    pub base_change_id: Option<ChangeId>,
+    pub incarnation_id: String,
+    pub policy_digest: String,
     pub expected_zone_seqs: BTreeMap<ZoneId, u64>,
     pub expires_at_unix: i64,
 }
@@ -40,15 +39,16 @@ impl NativeVcsStore {
             .execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 "INSERT INTO scope_vcs_upload_tickets (
-                    ticket_id, repo_id, view_id, author_id, base_change_id,
+                    ticket_id, repo_id, view_id, author_id, incarnation_id, policy_digest,
                     expected_zone_seqs_json, expires_at_unix
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
                 [
                     ticket.ticket_id.as_str().into(),
                     ticket.repo_id.as_str().into(),
                     ticket.view.as_str().into(),
                     ticket.author_id.as_str().into(),
-                    ticket.base_change_id.map(|id| id.to_hex()).into(),
+                    ticket.incarnation_id.as_str().into(),
+                    ticket.policy_digest.as_str().into(),
                     encode_json(&ticket.expected_zone_seqs)?.into(),
                     ticket.expires_at_unix.into(),
                 ],
@@ -66,7 +66,7 @@ impl NativeVcsStore {
             .db
             .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
-                "SELECT ticket_id, repo_id, view_id, author_id, base_change_id,
+                "SELECT ticket_id, repo_id, view_id, author_id, incarnation_id, policy_digest,
                         expected_zone_seqs_json, expires_at_unix
                  FROM scope_vcs_upload_tickets WHERE ticket_id = $1",
                 [ticket_id.into()],
@@ -80,10 +80,8 @@ impl NativeVcsStore {
             repo_id: row.try_get("", "repo_id")?,
             view: ViewId::parse(&row.try_get::<String>("", "view_id")?)?,
             author_id: row.try_get("", "author_id")?,
-            base_change_id: row
-                .try_get::<Option<String>>("", "base_change_id")?
-                .map(|raw| change_id(&raw))
-                .transpose()?,
+            incarnation_id: row.try_get("", "incarnation_id")?,
+            policy_digest: row.try_get("", "policy_digest")?,
             expected_zone_seqs: decode_json(row.try_get("", "expected_zone_seqs_json")?)?,
             expires_at_unix: row.try_get("", "expires_at_unix")?,
         }))

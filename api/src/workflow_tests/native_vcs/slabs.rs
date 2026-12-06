@@ -335,11 +335,13 @@ async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_re
     assert_eq!(native.state.test_object_backend.object_count(), 0);
 
     let public = zone("public");
-    let skipped = compact_inline_objects(&native.state, TEST_REPO_ID, &public, u64::MAX)
-        .await
-        .unwrap();
+    let incarnation = native.incarnation().await;
+    let skipped =
+        compact_inline_objects(&native.state, TEST_REPO_ID, &incarnation, &public, u64::MAX)
+            .await
+            .unwrap();
     assert_eq!(skipped, CompactionReport::default());
-    let report = compact_inline_objects(&native.state, TEST_REPO_ID, &public, 0)
+    let report = compact_inline_objects(&native.state, TEST_REPO_ID, &incarnation, &public, 0)
         .await
         .unwrap();
     assert_eq!(
@@ -372,7 +374,7 @@ async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_re
         )
         .await;
     assert_eq!(slab, before);
-    let again = compact_inline_objects(&native.state, TEST_REPO_ID, &public, 0)
+    let again = compact_inline_objects(&native.state, TEST_REPO_ID, &incarnation, &public, 0)
         .await
         .unwrap();
     assert_eq!(again, CompactionReport::default());
@@ -403,8 +405,9 @@ async fn native_vcs_orphan_slabs_are_reclaimed_with_their_stored_bytes() {
         .native_vcs()
         .commit(NativeCommit {
             repo_id: TEST_REPO_ID.into(),
+            incarnation_id: native.incarnation().await,
+            repo_config: native_config(),
             change_id: ChangeId::random().unwrap(),
-            parent_change_id: None,
             author_id: "owner".into(),
             message: "orphan".into(),
             occurred_at_unix: 1,

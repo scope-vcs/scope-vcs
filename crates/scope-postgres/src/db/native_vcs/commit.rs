@@ -1,10 +1,14 @@
 use super::rows::{mode_code, seq, seq_column};
 use crate::{
-    db::{NativeVcsStore, integer_columns::u64_to_i64, json::encode_json},
+    db::{
+        NativeVcsStore,
+        integer_columns::u64_to_i64,
+        json::{decode_json, encode_json},
+    },
     error::PostgresError,
 };
-use scope_domain::views::ZoneId;
-use scope_vcs::{ChangeId, DeltaOp, HashDomain, ObjectId, ZoneDelta, ZoneManifest};
+use scope_domain::{repo_config::RepoConfig, views::ZoneId};
+use scope_vcs::{ChangeId, CommittedZone, DeltaOp, HashDomain, ObjectId, ZoneDelta, ZoneManifest};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait, Value,
 };
@@ -43,8 +47,9 @@ pub struct NativeSlabWrite {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeCommit {
     pub repo_id: String,
+    pub incarnation_id: String,
+    pub repo_config: RepoConfig,
     pub change_id: ChangeId,
-    pub parent_change_id: Option<ChangeId>,
     pub author_id: String,
     pub message: String,
     pub occurred_at_unix: i64,
@@ -64,9 +69,16 @@ impl NativeVcsStore {
     pub async fn commit(
         &self,
         commit: NativeCommit,
-    ) -> Result<BTreeMap<ZoneId, u64>, PostgresError> {
+    ) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
         let tx = self.db.begin().await?;
         lock_repository(&tx, &commit.repo_id).await?;
+        fence_repository(
+            &tx,
+            &commit.repo_id,
+            &commit.incarnation_id,
+            Some(&commit.repo_config),
+        )
+        .await?;
         let repo_seq = seq(tx
             .query_one_raw(statement(
                 "SELECT COALESCE(MAX(last_repo_seq), 0) + 1 AS next
@@ -129,6 +141,37 @@ impl NativeVcsStore {
     }
 }
 
+pub(super) async fn fence_repository(
+    tx: &DatabaseTransaction,
+    repo_id: &str,
+    incarnation_id: &str,
+    expected_policy: Option<&RepoConfig>,
+) -> Result<(), PostgresError> {
+    let row = tx
+        .query_one_raw(statement(
+            "SELECT incarnation_id, repo_config FROM scope_repositories
+             WHERE id = $1 FOR SHARE",
+            vec![repo_id.into()],
+        ))
+        .await?;
+    let Some(row) = row else {
+        return Err(PostgresError::not_found("repository not found"));
+    };
+    if row.try_get::<String>("", "incarnation_id")? != incarnation_id {
+        return Err(PostgresError::not_found("repository not found"));
+    }
+    let Some(expected) = expected_policy else {
+        return Ok(());
+    };
+    let stored: RepoConfig = decode_json(row.try_get("", "repo_config")?)?;
+    if stored.files != expected.files || stored.views() != expected.views() {
+        return Err(PostgresError::conflict(
+            "repository visibility policy changed during the push; prepare again",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn lock_repository(
     tx: &DatabaseTransaction,
     repo_id: &str,
@@ -171,7 +214,7 @@ async fn commit_zone(
     commit: &NativeCommit,
     zone: &NativeZoneCommit,
     repo_seq: u64,
-) -> Result<u64, PostgresError> {
+) -> Result<CommittedZone, PostgresError> {
     let repo_id = commit.repo_id.as_str();
     tx.execute_raw(statement(
         "INSERT INTO scope_vcs_zone_frontiers (repo_id, zone_id, head_seq, updated_at_unix)
@@ -275,7 +318,10 @@ async fn commit_zone(
         ],
     ))
     .await?;
-    Ok(delta.zone_seq)
+    Ok(CommittedZone {
+        parent_seq: delta.parent_seq,
+        zone_seq: delta.zone_seq,
+    })
 }
 
 fn ancestors(path: &str) -> Vec<String> {
@@ -448,10 +494,10 @@ async fn write_slabs(
     tx: &DatabaseTransaction,
     repo_id: &str,
     slabs: &[NativeSlabWrite],
-    heads: &BTreeMap<ZoneId, u64>,
+    heads: &BTreeMap<ZoneId, CommittedZone>,
 ) -> Result<(), PostgresError> {
     for slab in slabs {
-        let seq = seq_column(heads.get(&slab.zone).copied().unwrap_or(0))?;
+        let seq = seq_column(heads.get(&slab.zone).map_or(0, |head| head.zone_seq))?;
         let key_version = i16::try_from(slab.key_version)
             .map_err(|_| PostgresError::invalid_input("slab key version is out of range"))?;
         tx.execute_raw(statement(

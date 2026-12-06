@@ -2,7 +2,7 @@ use super::paths::ZoneOps;
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
 use scope_vcs::{DeltaOp, ObjectId, UploadedObject, blob_id};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(super) const MAX_UPLOAD_BYTES: u64 = 48 * 1024 * 1024;
 
@@ -37,25 +37,47 @@ impl Uploads {
 }
 
 pub(super) type ZoneObjects = BTreeMap<ZoneId, BTreeMap<ObjectId, Vec<u8>>>;
+pub(super) type References = BTreeMap<ZoneId, BTreeMap<ObjectId, u64>>;
+pub(super) type StoredSizes = BTreeMap<(ZoneId, ObjectId), u64>;
 
-pub(super) fn referenced(zone_ops: &ZoneOps) -> BTreeMap<ZoneId, BTreeMap<ObjectId, u64>> {
-    zone_ops
-        .iter()
-        .map(|(zone, ops)| {
-            let ids = ops
-                .iter()
-                .filter_map(|op| match op {
-                    DeltaOp::Upsert {
-                        object_id,
-                        size_bytes,
-                        ..
-                    } => Some((*object_id, *size_bytes)),
-                    DeltaOp::Delete { .. } => None,
-                })
-                .collect();
-            (zone.clone(), ids)
-        })
-        .collect()
+pub(super) fn referenced(zone_ops: &ZoneOps) -> Result<References, ApiError> {
+    let mut declared = BTreeMap::<ObjectId, u64>::new();
+    let mut references = References::new();
+    for (zone, ops) in zone_ops {
+        let ids = references.entry(zone.clone()).or_default();
+        for op in ops {
+            let DeltaOp::Upsert {
+                object_id,
+                size_bytes,
+                ..
+            } = op
+            else {
+                continue;
+            };
+            if *declared.entry(*object_id).or_insert(*size_bytes) != *size_bytes {
+                return Err(ApiError::bad_request(format!(
+                    "object {object_id} is declared with conflicting sizes"
+                )));
+            }
+            ids.insert(*object_id, *size_bytes);
+        }
+    }
+    Ok(references)
+}
+
+pub(super) fn is_stored(
+    stored: &StoredSizes,
+    zone: &ZoneId,
+    id: &ObjectId,
+    size_bytes: u64,
+) -> Result<bool, ApiError> {
+    match stored.get(&(zone.clone(), *id)) {
+        Some(stored) if *stored != size_bytes => Err(ApiError::bad_request(format!(
+            "object {id} is {stored} bytes, not {size_bytes}"
+        ))),
+        Some(_) => Ok(true),
+        None => Ok(false),
+    }
 }
 
 pub(super) async fn verify_possession(
@@ -64,37 +86,39 @@ pub(super) async fn verify_possession(
     zone_ops: &ZoneOps,
     uploads: &Uploads,
 ) -> Result<ZoneObjects, ApiError> {
-    let references = referenced(zone_ops);
-    let mut all_ids = BTreeSet::new();
-    for ids in references.values() {
-        for (id, size_bytes) in ids {
-            if let Some(bytes) = uploads.get(id)
-                && bytes.len() as u64 != *size_bytes
-            {
+    let references = referenced(zone_ops)?;
+    let declared = references
+        .values()
+        .flatten()
+        .map(|(id, size_bytes)| (*id, *size_bytes))
+        .collect::<BTreeMap<_, _>>();
+    for (id, bytes) in &uploads.0 {
+        match declared.get(id) {
+            None => {
+                return Err(ApiError::bad_request(format!(
+                    "uploaded object {id} is not referenced by this change"
+                )));
+            }
+            Some(size_bytes) if bytes.len() as u64 != *size_bytes => {
                 return Err(ApiError::bad_request(format!(
                     "uploaded object {id} is {} bytes, not {size_bytes}",
                     bytes.len()
                 )));
             }
-            all_ids.insert(*id);
+            Some(_) => {}
         }
     }
-    if let Some(unused) = uploads.0.keys().find(|id| !all_ids.contains(*id)) {
-        return Err(ApiError::bad_request(format!(
-            "uploaded object {unused} is not referenced by this change"
-        )));
-    }
     let zones = references.keys().cloned().collect::<Vec<_>>();
-    let ids = all_ids.into_iter().collect::<Vec<_>>();
-    let present = state
+    let ids = declared.into_keys().collect::<Vec<_>>();
+    let stored = state
         .metadata
         .native_vcs()
         .published_objects_in(repo_id, &zones, &ids)
         .await?;
     let mut to_store = ZoneObjects::new();
     for (zone, ids) in references {
-        for id in ids.into_keys() {
-            if present.contains(&(zone.clone(), id)) {
+        for (id, size_bytes) in ids {
+            if is_stored(&stored, &zone, &id, size_bytes)? {
                 continue;
             }
             let bytes = uploads.get(&id).ok_or_else(|| {
