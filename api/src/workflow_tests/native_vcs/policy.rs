@@ -471,6 +471,41 @@ async fn native_vcs_hidden_recursive_rule_blocks_public_exact_parent_by_policy_a
 }
 
 #[tokio::test]
+async fn native_vcs_hidden_exact_ancestor_blocks_public_child_upsert_by_policy_alone() {
+    let native = native().await;
+    native.set_rules(&[("/docs", "private")]).await;
+    let payload = b"probe\n".to_vec();
+    let request = PrepareRequest {
+        expected_zone_seqs: BTreeMap::new(),
+        ops: vec![upsert("/docs/probe.txt", &payload)],
+        expected_incarnation_id: None,
+    };
+    let (status_empty, body_empty) = native
+        .post("prepare", "public", Some(&member()), &request)
+        .await;
+    assert_eq!(
+        status_empty,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&body_empty)
+    );
+    let secret = b"private file at /docs\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/docs", &secret)],
+            vec![upload(&secret)],
+        )
+        .await;
+    let (status_present, body_present) = native
+        .post("prepare", "public", Some(&member()), &request)
+        .await;
+    assert_eq!(status_present, status_empty);
+    assert_eq!(body_present, body_empty);
+}
+
+#[tokio::test]
 async fn native_vcs_reads_fail_closed_for_configured_history_redactions() {
     use scope_domain::repo_config::{HistoryRewriteAction, HistoryRewriteRequest};
 

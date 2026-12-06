@@ -61,11 +61,26 @@ pub fn authorize_path(
     let zone = repo_config.label_for_path(path);
     let views = repo_config.views();
     let visible = views.reads_zone(view, &zone) && views.shows(view, path, &zone);
-    let restricted_overlap = upsert && repo_config.view_hides_descendant(view, path);
+    let restricted_overlap = upsert
+        && (repo_config.view_hides_descendant(view, path)
+            || view_hides_ancestor(repo_config, view, path));
     if !visible || restricted_overlap {
         return reject(PathRejectionReason::OutsideView);
     }
     Ok(zone)
+}
+
+fn view_hides_ancestor(repo_config: &RepoConfig, view: &ViewId, path: &ScopePath) -> bool {
+    if repo_config.views().is_full(view) {
+        return false;
+    }
+    path.as_str()
+        .match_indices('/')
+        .filter(|(index, _)| *index > 0)
+        .any(|(index, _)| {
+            ScopePath::parse(&path.as_str()[..index])
+                .is_ok_and(|ancestor| !repo_config.view_shows_path(view, &ancestor))
+        })
 }
 
 pub fn authorize_op(
@@ -135,5 +150,35 @@ mod tests {
                 .reason,
             PathRejectionReason::OutsideView
         );
+    }
+
+    #[test]
+    fn upsert_beneath_exact_hidden_ancestor_is_rejected_by_policy_alone() {
+        let public_zone = ZoneId::parse("public").unwrap();
+        let private_zone = ZoneId::parse("private").unwrap();
+        let public_view = ViewId::parse("public").unwrap();
+        let private_view = ViewId::parse("private").unwrap();
+        let mut config = RepoConfig::with_default_zone(public_zone);
+        config.files.rules = vec![RepoConfigFileRule {
+            path: "/docs".to_string(),
+            zone: private_zone,
+        }];
+        config.validate().unwrap();
+        let child = ScopePath::parse("/docs/probe.txt").unwrap();
+        let deep = ScopePath::parse("/docs/sub/probe.txt").unwrap();
+        assert_eq!(
+            authorize_path(&config, &public_view, &child, true)
+                .unwrap_err()
+                .reason,
+            PathRejectionReason::OutsideView
+        );
+        assert_eq!(
+            authorize_path(&config, &public_view, &deep, true)
+                .unwrap_err()
+                .reason,
+            PathRejectionReason::OutsideView
+        );
+        assert!(authorize_path(&config, &public_view, &child, false).is_ok());
+        assert!(authorize_path(&config, &private_view, &child, true).is_ok());
     }
 }
