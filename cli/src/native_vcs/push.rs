@@ -18,6 +18,17 @@ use scope_vcs::{
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Debug)]
+pub struct LocalPolicyBlocked(pub String);
+
+impl std::fmt::Display for LocalPolicyBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for LocalPolicyBlocked {}
+
 #[derive(Debug, Serialize)]
 pub struct PushReport {
     pub change_id: ChangeId,
@@ -65,16 +76,26 @@ fn enforce_policy(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Res
     let rejections = changes
         .iter()
         .filter_map(|change| policy_rejection(workspace, change))
-        .map(|rejection| rejection.to_string())
         .collect::<Vec<_>>();
     if rejections.is_empty() {
         return Ok(());
     }
-    Err(CliError::usage(format!(
+    let message = format!(
         "local policy blocks this push: {}",
-        rejections.join("; ")
-    ))
-    .into())
+        rejections
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    let only_cached_labels = workspace.labels_authoritative
+        && rejections
+            .iter()
+            .all(|rejection| rejection.reason == PathRejectionReason::OutsideView);
+    if only_cached_labels {
+        return Err(LocalPolicyBlocked(message).into());
+    }
+    Err(CliError::usage(message).into())
 }
 
 fn stage(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Result<Staged> {
@@ -315,6 +336,9 @@ pub fn push_workspace(
     )?;
     workspace.marker.set_files(files);
     workspace.marker.change_id = Some(applied.change_id);
+    workspace
+        .store
+        .record_provenance(&workspace.marker.frontier, Some(applied.change_id))?;
     workspace.marker.save(&workspace.root, &workspace.store)?;
     Ok(PushReport {
         change_id: applied.change_id,
@@ -342,24 +366,31 @@ fn advance_store(
     }
     for (zone, ops) in by_zone {
         let expected = workspace.marker.frontier.get(&zone).copied().unwrap_or(0);
-        let mut state = workspace.store.zone_state(&zone)?.unwrap_or(ZoneState {
-            complete: workspace.config.views().is_full(&workspace.marker.view),
-            ..ZoneState::default()
-        });
-        if state.head_seq != expected {
-            continue;
-        }
-        let delta = ZoneDelta {
-            zone_seq: expected + 1,
-            change_id,
-            parent_seq: expected,
-            author_id: String::new(),
-            message: message.to_string(),
-            occurred_at_unix: 0,
-            ops: ZoneDelta::sorted_ops(ops),
-        };
-        if state.apply(&delta, true).is_ok() {
-            workspace.store.write_zone_state(&zone, &state)?;
+        let full = workspace.config.views().is_full(&workspace.marker.view);
+        let advanced = workspace.store.update_zone_state(&zone, |current| {
+            let mut state = current.unwrap_or(ZoneState {
+                complete: full,
+                ..ZoneState::default()
+            });
+            if state.head_seq != expected {
+                return Ok((None, false));
+            }
+            let delta = ZoneDelta {
+                zone_seq: expected + 1,
+                change_id,
+                parent_seq: expected,
+                author_id: String::new(),
+                message: message.to_string(),
+                occurred_at_unix: 0,
+                ops: ZoneDelta::sorted_ops(ops),
+            };
+            if state.apply(&delta, true).is_ok() {
+                Ok((Some(state), true))
+            } else {
+                Ok((None, false))
+            }
+        })?;
+        if advanced {
             workspace.marker.frontier.insert(zone, expected + 1);
         }
     }

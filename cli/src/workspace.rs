@@ -5,9 +5,9 @@ use crate::{
     execution::emit,
     local_dependency_analysis::analyze_snapshot_with,
     native_vcs::{
-        CheckoutReport, NativeRemote, ViewDefinitionsChanged, Workspace, add_is_cached,
-        add_workspace, list_workspaces, native_http_client, push_workspace, status_lines,
-        store_base, sync_workspace, workspace_status,
+        CheckoutReport, LocalPolicyBlocked, NativeRemote, ViewDefinitionsChanged, Workspace,
+        add_is_cached, add_workspace, list_workspaces, native_http_client, push_workspace,
+        status_lines, store_base, sync_workspace, workspace_status,
     },
     progress::CancellationToken,
     repository_views::{reader_repo_config, reads_full_view},
@@ -123,19 +123,7 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
             let report = match sync_workspace(&remote, &mut workspace) {
                 Ok(report) => report,
                 Err(error) if error.is::<ViewDefinitionsChanged>() => {
-                    let api = connected.session.api();
-                    let summary = get_repo(api, &workspace.marker.owner, &workspace.marker.repo)?;
-                    let config = reader_repo_config(
-                        api,
-                        &workspace.marker.owner,
-                        &workspace.marker.repo,
-                        &summary,
-                    )?;
-                    let authoritative = reads_full_view(&summary)?;
-                    workspace.config = workspace
-                        .store
-                        .refresh_repo_config(&config, authoritative)?;
-                    workspace.labels_authoritative = workspace.store.labels_authoritative()?;
+                    refresh_workspace_config(&connected, &mut workspace)?;
                     sync_workspace(&remote, &mut workspace)?
                 }
                 Err(error) => return Err(error),
@@ -152,7 +140,22 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
         WorkspaceCommand::Push { message } => {
             let connected = Connected::sign_in(&workspace.marker.api_url)?;
             let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
-            let report = push_workspace(&remote, &mut workspace, &message)?;
+            let report = match push_workspace(&remote, &mut workspace, &message) {
+                Ok(report) => report,
+                Err(error) if error.is::<LocalPolicyBlocked>() => {
+                    let authoritative = refresh_workspace_config(&connected, &mut workspace)?;
+                    if !authoritative {
+                        workspace.labels_authoritative = false;
+                    }
+                    push_workspace(&remote, &mut workspace, &message).map_err(|retry_error| {
+                        match retry_error.downcast::<LocalPolicyBlocked>() {
+                            Ok(blocked) => CliError::usage(blocked.0).into(),
+                            Err(other) => other,
+                        }
+                    })?
+                }
+                Err(error) => return Err(error),
+            };
             let lines = vec![format!(
                 "Pushed change {} ({} operations, {} objects uploaded)",
                 report.change_id,
@@ -162,6 +165,26 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
             emit("workspace.push", &report, lines)
         }
     }
+}
+
+fn refresh_workspace_config(
+    connected: &Connected,
+    workspace: &mut Workspace,
+) -> anyhow::Result<bool> {
+    let api = connected.session.api();
+    let summary = get_repo(api, &workspace.marker.owner, &workspace.marker.repo)?;
+    let config = reader_repo_config(
+        api,
+        &workspace.marker.owner,
+        &workspace.marker.repo,
+        &summary,
+    )?;
+    let authoritative = reads_full_view(&summary)?;
+    workspace.config = workspace
+        .store
+        .refresh_repo_config(&config, authoritative)?;
+    workspace.labels_authoritative = workspace.store.labels_authoritative()?;
+    Ok(authoritative)
 }
 
 pub(crate) fn checkout_lines(verb: &str, report: &CheckoutReport) -> Vec<String> {

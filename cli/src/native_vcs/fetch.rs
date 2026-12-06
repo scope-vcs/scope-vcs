@@ -75,12 +75,10 @@ impl ViewContext<'_> {
     }
 
     pub(super) fn install_open(&self, response: &OpenResponse) -> anyhow::Result<()> {
+        let single_zone = response.zones.len() == 1;
+        let mut opened_frontier = BTreeMap::new();
         for summary in &response.zones {
-            let current = self.store.zone_state(&summary.zone)?;
-            if !ZoneState::should_replace_with(current.as_ref(), summary.head_seq, self.complete())
-            {
-                continue;
-            }
+            opened_frontier.insert(summary.zone.clone(), summary.head_seq);
             let manifest = match (
                 summary.manifest_id,
                 response.inline_manifests.get(&summary.zone),
@@ -89,17 +87,43 @@ impl ViewContext<'_> {
                     if ObjectId::hash(HashDomain::Manifest, bytes) != id {
                         anyhow::bail!("zone {} manifest does not match its hash", summary.zone);
                     }
-                    ZoneManifest::decode_canonical(bytes)
-                        .with_context(|| format!("decode zone {} manifest", summary.zone))?
+                    Some(
+                        ZoneManifest::decode_canonical(bytes)
+                            .with_context(|| format!("decode zone {} manifest", summary.zone))?,
+                    )
                 }
-                (None, _) => ZoneManifest::empty(),
-                (Some(_), None) => {
-                    anyhow::bail!("Scope did not send the {} zone manifest", summary.zone)
-                }
+                (None, _) => Some(ZoneManifest::empty()),
+                (Some(_), None) => None,
             };
-            let state = ZoneState::from_manifest(summary.head_seq, self.complete(), manifest);
-            self.store.write_zone_state(&summary.zone, &state)?;
+            self.store.update_zone_state(&summary.zone, |current| {
+                if !ZoneState::should_replace_with(
+                    current.as_ref(),
+                    summary.head_seq,
+                    self.complete(),
+                ) {
+                    return Ok((None, ()));
+                }
+                let Some(manifest) = manifest else {
+                    anyhow::bail!("Scope did not send the {} zone manifest", summary.zone);
+                };
+                let preserved_change = if single_zone {
+                    response.change_id
+                } else {
+                    current
+                        .filter(|existing| existing.head_seq == summary.head_seq)
+                        .and_then(|existing| existing.last_change_id)
+                };
+                let state = ZoneState::from_manifest(
+                    summary.head_seq,
+                    self.complete(),
+                    manifest,
+                    preserved_change,
+                );
+                Ok((Some(state), ()))
+            })?;
         }
+        self.store
+            .record_provenance(&opened_frontier, response.change_id)?;
         Ok(())
     }
 
@@ -170,26 +194,45 @@ impl ViewContext<'_> {
             let mut advanced = false;
             for (zone, head) in &response.frontier {
                 let previous = frontier.get(zone).copied().unwrap_or(0);
-                let mut state = self.store.zone_state(zone)?.unwrap_or(ZoneState {
-                    complete: self.complete(),
-                    ..ZoneState::default()
-                });
-                if state.head_seq != previous {
-                    anyhow::bail!("zone {zone} changed locally during sync; run it again");
-                }
-                for delta in response.deltas.get(zone).into_iter().flatten() {
-                    state.apply(delta, self.complete())?;
+                let zone_deltas = response
+                    .deltas
+                    .get(zone)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let zone_advanced = self.store.update_zone_state(zone, |current| {
+                    let mut state = current.unwrap_or(ZoneState {
+                        complete: self.complete(),
+                        ..ZoneState::default()
+                    });
+                    if state.head_seq > *head {
+                        return Ok((None, state.head_seq > previous));
+                    }
+                    if state.head_seq == *head {
+                        if state.head_seq > previous {
+                            return Ok((None, true));
+                        }
+                        return Ok((None, false));
+                    }
+                    if state.head_seq != previous {
+                        anyhow::bail!("zone {zone} changed locally during sync; run it again");
+                    }
+                    for delta in zone_deltas {
+                        state.apply(delta, self.complete())?;
+                    }
+                    if state.head_seq != *head {
+                        anyhow::bail!("Scope sent an incomplete delta chain for zone {zone}");
+                    }
+                    let moved = state.head_seq > previous;
+                    Ok((Some(state), moved))
+                })?;
+                for delta in zone_deltas {
                     delta_changes.insert(delta.change_id);
                 }
-                if state.head_seq != *head {
-                    anyhow::bail!("Scope sent an incomplete delta chain for zone {zone}");
-                }
-                if state.head_seq > previous {
-                    advanced = true;
-                }
-                self.store.write_zone_state(zone, &state)?;
+                advanced |= zone_advanced;
             }
             if !response.has_more {
+                self.store
+                    .record_provenance(&response.frontier, response.change_id)?;
                 return Ok(Synced {
                     change_id: response.change_id,
                     delta_changes,
@@ -262,6 +305,7 @@ pub(super) fn snapshot(
     views: &Views,
     view: &ViewId,
 ) -> anyhow::Result<Snapshot> {
+    let _lock = store.lock_zones()?;
     let mut frontier = BTreeMap::new();
     let mut manifests = BTreeMap::new();
     for (zone, state) in store.view_zone_states(views, view)? {

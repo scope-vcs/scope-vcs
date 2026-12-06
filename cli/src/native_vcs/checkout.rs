@@ -223,9 +223,9 @@ pub fn add_workspace(
         views: source.config.views(),
         view,
     });
-    let mut marker = WorkspaceMarker {
+    let marker = WorkspaceMarker {
         view: view.clone(),
-        change_id: source.marker.change_id,
+        change_id: None,
         frontier: BTreeMap::new(),
         files: Vec::new(),
         ..source.marker.clone()
@@ -233,7 +233,7 @@ pub fn add_workspace(
     if let Some(context) = &context
         && context.needs_open()?
     {
-        marker.change_id = context.open(&mut stats)?.change_id;
+        context.open(&mut stats)?;
     }
     let local = Local {
         store: &source.store,
@@ -265,6 +265,9 @@ fn populate(
         context.ensure_objects(&entries, &mut stats)?;
     }
     let report = materialize(destination, store, &[], &entries)?;
+    if marker.change_id.is_none() {
+        marker.change_id = store.provenance_for_frontier(&frontier)?;
+    }
     marker.frontier = frontier;
     marker.set_files(report.files);
     marker.save(destination, store)?;

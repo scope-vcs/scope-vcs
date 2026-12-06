@@ -8,11 +8,12 @@ use scope_domain::{
     repo_config::RepoConfig,
     views::{ViewId, Views, ZoneId},
 };
-use scope_vcs::{FileMode, ObjectId, ZoneDelta, ZoneEntry, ZoneManifest, blob_id};
+use scope_vcs::{ChangeId, FileMode, ObjectId, ZoneDelta, ZoneEntry, ZoneManifest, blob_id};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    fs::{self, File, OpenOptions},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -37,6 +38,8 @@ pub struct ZoneState {
     pub head_seq: u64,
     pub complete: bool,
     pub entries: Vec<ZoneEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_change_id: Option<ChangeId>,
 }
 
 impl ZoneState {
@@ -44,11 +47,17 @@ impl ZoneState {
         ZoneManifest::from_entries(self.entries.clone()).context("read cached zone manifest")
     }
 
-    pub fn from_manifest(head_seq: u64, complete: bool, manifest: ZoneManifest) -> Self {
+    pub fn from_manifest(
+        head_seq: u64,
+        complete: bool,
+        manifest: ZoneManifest,
+        last_change_id: Option<ChangeId>,
+    ) -> Self {
         Self {
             head_seq,
             complete,
             entries: manifest.into_entries(),
+            last_change_id,
         }
     }
 
@@ -73,8 +82,23 @@ impl ZoneState {
         }
         self.head_seq = delta.zone_seq;
         self.complete &= complete;
+        self.last_change_id = Some(delta.change_id);
         Ok(())
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct CachedProvenance {
+    frontier: BTreeMap<ZoneId, u64>,
+    change_id: ChangeId,
+}
+
+fn provenance_key(frontier: &BTreeMap<ZoneId, u64>) -> String {
+    frontier
+        .keys()
+        .map(ZoneId::as_str)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -177,12 +201,95 @@ impl NativeStore {
         self.root.join("zones").join(format!("{zone}.json"))
     }
 
+    fn provenance_path(&self) -> PathBuf {
+        self.root.join("zones").join("provenance.json")
+    }
+
+    pub fn lock_zones(&self) -> anyhow::Result<File> {
+        let path = self.root.join("zones.lock");
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .with_context(|| format!("open {}", path.display()))?;
+        file.lock()
+            .with_context(|| format!("lock {}", path.display()))?;
+        Ok(file)
+    }
+
     pub fn zone_state(&self, zone: &ZoneId) -> anyhow::Result<Option<ZoneState>> {
         read_json(&self.zone_path(zone))
     }
 
     pub fn write_zone_state(&self, zone: &ZoneId, state: &ZoneState) -> anyhow::Result<()> {
         write_json(&self.zone_path(zone), state)
+    }
+
+    pub fn update_zone_state<R>(
+        &self,
+        zone: &ZoneId,
+        update: impl FnOnce(Option<ZoneState>) -> anyhow::Result<(Option<ZoneState>, R)>,
+    ) -> anyhow::Result<R> {
+        let _lock = self.lock_zones()?;
+        let current = self.zone_state(zone)?;
+        let (next, output) = update(current)?;
+        if let Some(state) = next {
+            self.write_zone_state(zone, &state)?;
+        }
+        Ok(output)
+    }
+
+    pub fn record_provenance(
+        &self,
+        frontier: &BTreeMap<ZoneId, u64>,
+        change_id: Option<ChangeId>,
+    ) -> anyhow::Result<()> {
+        let Some(change_id) = change_id else {
+            return Ok(());
+        };
+        let _lock = self.lock_zones()?;
+        let mut entries = read_json::<BTreeMap<String, CachedProvenance>>(&self.provenance_path())?
+            .unwrap_or_default();
+        let key = provenance_key(frontier);
+        let should_write = entries
+            .get(&key)
+            .is_none_or(|existing| existing.frontier <= *frontier);
+        if should_write {
+            entries.insert(
+                key,
+                CachedProvenance {
+                    frontier: frontier.clone(),
+                    change_id,
+                },
+            );
+            write_json(&self.provenance_path(), &entries)?;
+        }
+        Ok(())
+    }
+
+    pub fn provenance_for_frontier(
+        &self,
+        frontier: &BTreeMap<ZoneId, u64>,
+    ) -> anyhow::Result<Option<ChangeId>> {
+        let _lock = self.lock_zones()?;
+        let entries = read_json::<BTreeMap<String, CachedProvenance>>(&self.provenance_path())?
+            .unwrap_or_default();
+        if let Some(found) = entries
+            .get(&provenance_key(frontier))
+            .filter(|entry| entry.frontier == *frontier)
+        {
+            return Ok(Some(found.change_id));
+        }
+        if frontier.len() == 1
+            && let Some((zone, head)) = frontier.iter().next()
+            && let Some(state) = self.zone_state(zone)?
+            && state.head_seq == *head
+        {
+            return Ok(state.last_change_id);
+        }
+        Ok(None)
     }
 
     pub fn view_zone_states(

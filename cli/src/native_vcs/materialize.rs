@@ -38,6 +38,15 @@ pub(super) fn materialize(
     previous: &[CachedFile],
     target: &[UnionEntry],
 ) -> anyhow::Result<MaterializeReport> {
+    if let Some((first, second)) = find_case_collision(target)
+        && is_case_insensitive_fs(root)?
+    {
+        return Err(CliError::conflict(format!(
+            "filesystem at {} cannot materialize case-colliding paths {first} and {second}",
+            root.display()
+        ))
+        .into());
+    }
     let old = previous
         .iter()
         .map(|file| (&file.path, file))
@@ -143,7 +152,7 @@ pub(super) fn materialize(
 
 fn converged(destination: &Path, entry: &UnionEntry) -> anyhow::Result<Option<CachedFile>> {
     let metadata = match fs::symlink_metadata(destination) {
-        Ok(metadata) if !metadata.is_dir() => metadata,
+        Ok(metadata) if metadata.is_file() || metadata.file_type().is_symlink() => metadata,
         Ok(_) => return Ok(None),
         Err(error)
             if matches!(
@@ -293,4 +302,78 @@ fn remove_file(root: &Path, path: &ScopePath) -> anyhow::Result<()> {
         parent = dir.parent().map(Path::to_path_buf);
     }
     Ok(())
+}
+
+fn find_case_collision(target: &[UnionEntry]) -> Option<(ScopePath, ScopePath)> {
+    let mut folded = target
+        .iter()
+        .map(|entry| (entry.path().as_str().to_lowercase(), entry.path()))
+        .collect::<Vec<_>>();
+    folded.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(right.1)));
+    for pair in folded.windows(2) {
+        let (left_key, left_path) = &pair[0];
+        let (right_key, right_path) = &pair[1];
+        if left_key == right_key
+            || right_key
+                .strip_prefix(left_key.as_str())
+                .is_some_and(|tail| tail.starts_with('/'))
+        {
+            return Some(((*left_path).clone(), (*right_path).clone()));
+        }
+    }
+    None
+}
+
+fn is_case_insensitive_fs(root: &Path) -> anyhow::Result<bool> {
+    let mut nonce = [0_u8; 8];
+    getrandom::fill(&mut nonce)
+        .map_err(|error| anyhow::anyhow!("generate case probe name: {error}"))?;
+    let hex = hex::encode(nonce);
+    let lower = root.join(format!(".scope-vcs-case-{hex}-a.tmp"));
+    let upper = root.join(format!(".scope-vcs-case-{hex}-A.tmp"));
+    fs::write(&lower, b"")
+        .with_context(|| format!("probe case sensitivity in {}", root.display()))?;
+    let insensitive = fs::symlink_metadata(&upper).is_ok();
+    fs::remove_file(&lower).ok();
+    Ok(insensitive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{converged, find_case_collision};
+    use scope_domain::{policy::ScopePath, views::ZoneId};
+    use scope_vcs::{FileMode, UnionEntry, ZoneEntry, blob_id};
+
+    fn entry(path: &str) -> UnionEntry {
+        UnionEntry {
+            zone: ZoneId::parse("public").unwrap(),
+            entry: ZoneEntry {
+                path: ScopePath::parse(path).unwrap(),
+                mode: FileMode::Regular,
+                object_id: blob_id(b"x"),
+                size_bytes: 1,
+            },
+        }
+    }
+
+    #[test]
+    fn case_collision_detects_exact_and_file_directory_aliases_without_false_positives() {
+        let exact = [entry("/Foo.txt"), entry("/foo.txt")];
+        assert!(find_case_collision(&exact).is_some());
+
+        let file_vs_dir = [entry("/dir"), entry("/Dir/nested.txt")];
+        assert!(find_case_collision(&file_vs_dir).is_some());
+
+        let distinct = [entry("/Dir/a.txt"), entry("/dir/b.txt")];
+        assert!(find_case_collision(&distinct).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn converged_skips_unix_sockets_without_reading_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("pipe.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert!(converged(&sock, &entry("/pipe.sock")).unwrap().is_none());
+    }
 }
