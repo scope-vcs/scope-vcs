@@ -510,3 +510,100 @@ fn clean_tracked_symlink_can_be_replaced_by_directory_without_following_target()
     assert_eq!(read(private.join("assets/new.txt")), "inside\n");
     assert!(!outside.path().join("new.txt").exists());
 }
+
+#[test]
+fn sync_detects_same_length_local_edit_with_preserved_mtime() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let readme = private.join("README.md");
+    let readme_mtime = fs::metadata(&readme).unwrap().modified().unwrap();
+    fs::write(&readme, "HELLO\n").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&readme)
+        .unwrap()
+        .set_modified(readme_mtime)
+        .unwrap();
+
+    let doc = private.join("docs/old.md");
+    let doc_mtime = fs::metadata(&doc).unwrap().modified().unwrap();
+    fs::write(&doc, "OLD\n").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&doc)
+        .unwrap()
+        .set_modified(doc_mtime)
+        .unwrap();
+
+    harness.repo.lock().unwrap().commit(
+        &[("/README.md", Some("remote\n")), ("/docs/old.md", None)],
+        false,
+    );
+
+    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(stderr.contains("/README.md"), "{stderr}");
+    assert!(stderr.contains("/docs/old.md"), "{stderr}");
+    assert_eq!(read(readme), "HELLO\n");
+    assert_eq!(read(doc), "OLD\n");
+}
+
+#[test]
+fn sync_refreshes_cached_view_definitions_when_server_adds_a_zone() {
+    let harness = Harness::with_access("partner");
+    let config_with_partner_zones =
+        |partner_zones: &[&str]| -> scope_domain::repo_config::RepoConfig {
+            let mut config = super::server::native_config();
+            config.views = serde_json::from_value(json!({
+            "zones": ["public", "partner", "private"],
+            "views": [
+                {"id": "public", "name": "Public", "zones": ["public"], "readers": "anyone"},
+                {"id": "partner", "name": "Partner", "zones": partner_zones, "readers": "assigned"},
+                {"id": "private", "name": "Private", "zones": "all", "readers": "assigned"},
+            ]
+        }))
+        .unwrap();
+            config
+                .files
+                .rules
+                .push(scope_domain::repo_config::RepoConfigFileRule {
+                    path: "/partner/**".to_string(),
+                    zone: super::server::zone("partner"),
+                });
+            config.validate().unwrap();
+            config
+        };
+    {
+        let mut repo = harness.repo.lock().unwrap();
+        repo.config = Some(config_with_partner_zones(&["public"]));
+        repo.commit(&[("/partner/notes.txt", Some("partner info\n"))], false);
+    }
+
+    let cloned = harness.run(
+        harness.work.path(),
+        &[
+            "clone",
+            "owner/repo",
+            "partner",
+            "--view",
+            "partner",
+            "--native",
+        ],
+    );
+    assert_eq!(cloned["files"], 4, "{cloned}");
+    let partner = harness.dir("partner");
+    assert!(!partner.join("partner/notes.txt").exists());
+    assert!(!partner.join("internal/secret.ts").exists());
+
+    harness.repo.lock().unwrap().config = Some(config_with_partner_zones(&["public", "partner"]));
+
+    let synced = harness.run(&partner, &["workspace", "sync"]);
+    assert_eq!(paths(&synced["written"]), vec!["/partner/notes.txt"]);
+    assert_eq!(read(partner.join("partner/notes.txt")), "partner info\n");
+    assert!(!partner.join("internal/secret.ts").exists());
+
+    let second = harness.run(&partner, &["workspace", "sync"]);
+    assert!(paths(&second["written"]).is_empty(), "{second}");
+    assert!(paths(&second["removed"]).is_empty(), "{second}");
+    let status = harness.run(&partner, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+}

@@ -5,7 +5,7 @@ use crate::support::{TempDir, TestServer, repository_response, session_response}
 use axum::{Json, Router, routing::get};
 use scope_vcs::chunking::blob_id;
 use serde_json::{Value, json};
-use server::{FakeRepo, REPO_ID, Shared, native_config};
+use server::{FakeRepo, REPO_ID, Shared};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -42,17 +42,11 @@ impl Harness {
             true,
         );
         let repo = Arc::new(Mutex::new(fake));
-        let summary = repository_response(json!({
-            "id": REPO_ID, "owner_handle": "owner", "name": "repo",
-            "access": {"view": view, "can_push": true}
-        }));
-        let config = json!({
-            "config": scope_api_contract::RepoConfig::from(native_config()),
-            "config_hash": "hash",
-            "lifecycle_state": summary["lifecycle_state"].clone(),
-            "access": summary["access"].clone(),
-            "head_oid": null,
-        });
+        let view_name = view.to_string();
+        let summary_repo = repo.clone();
+        let summary_view = view_name.clone();
+        let config_repo = repo.clone();
+        let config_view = view_name;
         let app = Router::new()
             .route(
                 "/v1/cli/session",
@@ -61,15 +55,40 @@ impl Harness {
             .route(
                 "/v1/repos/owner/repo",
                 get(move || {
-                    let summary = summary.clone();
+                    let config = summary_repo.lock().unwrap().config();
+                    let views_json = serde_json::to_value(config.views()).unwrap();
+                    let summary = repository_response(json!({
+                        "id": REPO_ID,
+                        "owner_handle": "owner",
+                        "name": "repo",
+                        "access": {"view": summary_view, "can_push": true},
+                        "zones": views_json["zones"],
+                        "views": views_json["views"],
+                    }));
                     async { Json(summary) }
                 }),
             )
             .route(
                 "/v1/repos/owner/repo/config",
                 get(move || {
-                    let config = config.clone();
-                    async { Json(config) }
+                    let config = config_repo.lock().unwrap().config();
+                    let views_json = serde_json::to_value(config.views()).unwrap();
+                    let summary = repository_response(json!({
+                        "id": REPO_ID,
+                        "owner_handle": "owner",
+                        "name": "repo",
+                        "access": {"view": config_view, "can_push": true},
+                        "zones": views_json["zones"],
+                        "views": views_json["views"],
+                    }));
+                    let response = json!({
+                        "config": scope_api_contract::RepoConfig::from(config),
+                        "config_hash": "hash",
+                        "lifecycle_state": summary["lifecycle_state"].clone(),
+                        "access": summary["access"].clone(),
+                        "head_oid": null,
+                    });
+                    async { Json(response) }
                 }),
             )
             .merge(server::router(repo.clone()));

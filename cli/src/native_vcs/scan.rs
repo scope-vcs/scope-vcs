@@ -35,6 +35,18 @@ impl Freshness {
 }
 
 pub(super) fn freshness(root: &Path, cached: &CachedFile) -> anyhow::Result<Freshness> {
+    inspect_freshness(root, cached, false)
+}
+
+pub(super) fn verified_freshness(root: &Path, cached: &CachedFile) -> anyhow::Result<Freshness> {
+    inspect_freshness(root, cached, true)
+}
+
+fn inspect_freshness(
+    root: &Path,
+    cached: &CachedFile,
+    verify_content: bool,
+) -> anyhow::Result<Freshness> {
     let file = workspace_file(root, &cached.path)?;
     let metadata = match fs::symlink_metadata(&file) {
         Ok(metadata) if metadata.is_dir() => return Ok(Freshness::Missing),
@@ -51,7 +63,11 @@ pub(super) fn freshness(root: &Path, cached: &CachedFile) -> anyhow::Result<Fres
     };
     let mode = detect_mode(&metadata, Some(cached.mode));
     let mtime = mtime_nanos(&metadata);
-    if mtime == cached.mtime_nanos && metadata.len() == cached.size_bytes && mode == cached.mode {
+    if !verify_content
+        && mtime == cached.mtime_nanos
+        && metadata.len() == cached.size_bytes
+        && mode == cached.mode
+    {
         return Ok(Freshness::Clean);
     }
     let bytes = read_content(&file, mode)?;

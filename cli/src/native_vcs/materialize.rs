@@ -2,7 +2,7 @@ use super::{
     fsio::{create_symlink, detect_mode, mtime_nanos, read_content, set_mode, temp_sibling},
     marker::CachedFile,
     paths::{PreflightPath, preflight_workspace_file, scope_path, workspace_file},
-    scan::{Freshness, freshness},
+    scan::{Freshness, verified_freshness},
     store::NativeStore,
 };
 use crate::error::CliError;
@@ -51,7 +51,7 @@ pub(super) fn materialize(
     let mut removable = BTreeSet::new();
     for (path, file) in &old {
         if !wanted.contains_key(path) {
-            let state = freshness(root, file)?;
+            let state = verified_freshness(root, file)?;
             if !matches!(state, Freshness::Missing) && !state.is_clean() {
                 conflicts.push(path.to_string());
             } else {
@@ -67,7 +67,9 @@ pub(super) fn materialize(
             {
                 steps.push(Step::Keep(entry, file));
             }
-            Some(file) if freshness(root, file)?.is_clean() => steps.push(Step::Write(entry)),
+            Some(file) if verified_freshness(root, file)?.is_clean() => {
+                steps.push(Step::Write(entry))
+            }
             _ => {
                 let destination = match preflight_workspace_file(root, path, &removable)? {
                     PreflightPath::BlockedByRemovedSymlink => {

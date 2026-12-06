@@ -1,15 +1,16 @@
 use crate::{
-    api::{ApiSession, AuthenticatedSession},
+    api::{ApiSession, AuthenticatedSession, get_repo},
     auth::cached_cli_session,
     error::CliError,
     execution::emit,
     local_dependency_analysis::analyze_snapshot_with,
     native_vcs::{
-        CheckoutReport, NativeRemote, Workspace, add_workspace, list_workspaces,
-        native_http_client, push_workspace, status_lines, store_base, sync_workspace,
-        workspace_status,
+        CheckoutReport, NativeRemote, ViewDefinitionsChanged, Workspace, add_workspace,
+        list_workspaces, native_http_client, push_workspace, status_lines, store_base,
+        sync_workspace, workspace_status,
     },
     progress::CancellationToken,
+    repository_views::{reader_repo_config, reads_full_view},
 };
 use anyhow::Context;
 use clap::{Parser, Subcommand};
@@ -115,7 +116,26 @@ pub fn run(args: WorkspaceArgs) -> anyhow::Result<()> {
         WorkspaceCommand::Sync => {
             let connected = Connected::sign_in(&workspace.marker.api_url)?;
             let remote = connected.remote(&workspace.marker.owner, &workspace.marker.repo);
-            let report = sync_workspace(&remote, &mut workspace)?;
+            let report = match sync_workspace(&remote, &mut workspace) {
+                Ok(report) => report,
+                Err(error) if error.is::<ViewDefinitionsChanged>() => {
+                    let api = connected.session.api();
+                    let summary = get_repo(api, &workspace.marker.owner, &workspace.marker.repo)?;
+                    let config = reader_repo_config(
+                        api,
+                        &workspace.marker.owner,
+                        &workspace.marker.repo,
+                        &summary,
+                    )?;
+                    let authoritative = reads_full_view(&summary)?;
+                    workspace.config = workspace
+                        .store
+                        .refresh_repo_config(&config, authoritative)?;
+                    workspace.labels_authoritative = workspace.store.labels_authoritative()?;
+                    sync_workspace(&remote, &mut workspace)?
+                }
+                Err(error) => return Err(error),
+            };
             let lines = vec![format!(
                 "Synced {}: {} written, {} removed, {} unchanged",
                 workspace.root.display(),

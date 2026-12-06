@@ -192,6 +192,29 @@ impl NativeStore {
         )
     }
 
+    pub fn refresh_repo_config(
+        &self,
+        config: &RepoConfig,
+        authoritative: bool,
+    ) -> anyhow::Result<RepoConfig> {
+        if !authoritative
+            && self.labels_authoritative()?
+            && let Some(mut existing) = self.repo_config()?
+        {
+            existing.views = config.views().clone();
+            if existing.validate().is_ok() {
+                self.write_repo_config(&existing)?;
+                return Ok(existing);
+            }
+        }
+        self.write_repo_config(config)?;
+        write_json(
+            &self.root.join("repo-config-labels.json"),
+            &RepoConfigLabels { authoritative },
+        )?;
+        Ok(config.clone())
+    }
+
     pub fn require_repo_config(&self) -> anyhow::Result<RepoConfig> {
         self.repo_config()?.ok_or_else(|| {
             anyhow::anyhow!(

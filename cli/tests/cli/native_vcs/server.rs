@@ -54,6 +54,7 @@ pub(crate) struct FakeRepo {
     latest: Option<ChangeId>,
     changes: u8,
     pub(crate) incarnation_id: Option<String>,
+    pub(crate) config: Option<RepoConfig>,
     pub(crate) log: Vec<String>,
     pub(crate) sync_objects: Vec<ObjectId>,
     pub(crate) uploads: Vec<ObjectId>,
@@ -62,6 +63,10 @@ pub(crate) struct FakeRepo {
 pub(crate) type Shared = Arc<Mutex<FakeRepo>>;
 
 impl FakeRepo {
+    pub(crate) fn config(&self) -> RepoConfig {
+        self.config.clone().unwrap_or_else(native_config)
+    }
+
     pub(crate) fn commit(&mut self, files: &[(&str, Option<&str>)], slab: bool) -> ChangeId {
         let ops = files
             .iter()
@@ -83,7 +88,7 @@ impl FakeRepo {
             })
             .collect::<Vec<_>>();
         if slab {
-            let config = native_config();
+            let config = self.config();
             for op in &ops {
                 if let DeltaOp::Upsert {
                     path, object_id, ..
@@ -113,7 +118,7 @@ impl FakeRepo {
     fn commit_ops(&mut self, ops: Vec<DeltaOp>, message: &str) -> ChangeId {
         self.changes += 1;
         let change_id = ChangeId::from_bytes([self.changes; 16]);
-        let config = native_config();
+        let config = self.config();
         let mut grouped = BTreeMap::<ZoneId, Vec<DeltaOp>>::new();
         for op in ops {
             grouped
@@ -148,7 +153,7 @@ impl FakeRepo {
 
     pub(crate) fn content(&self, path: &str) -> Option<String> {
         let path = ScopePath::parse(path).unwrap();
-        let config = native_config();
+        let config = self.config();
         let entry = self
             .zones
             .get(&config.label_for_path(&path))?
@@ -168,13 +173,9 @@ impl FakeRepo {
     }
 }
 
-fn view_of(raw: &str) -> Result<(ViewId, Vec<ZoneId>), (StatusCode, String)> {
+fn view_of(config: &RepoConfig, raw: &str) -> Result<(ViewId, Vec<ZoneId>), (StatusCode, String)> {
     let view = ViewId::parse(raw).map_err(|_| (StatusCode::NOT_FOUND, "view".to_string()))?;
-    let zones = native_config()
-        .views()
-        .view_zones(&view)
-        .into_iter()
-        .collect();
+    let zones = config.views().view_zones(&view).into_iter().collect();
     Ok((view, zones))
 }
 
@@ -183,10 +184,11 @@ async fn open(
     Path((view, _, _)): Path<(String, String, String)>,
     Json(request): Json<OpenRequest>,
 ) -> Reply<OpenResponse> {
-    let (view, zones) = view_of(&view)?;
     let mut repo = shared.lock().unwrap();
+    let config = repo.config();
+    let (view, zones) = view_of(&config, &view)?;
     repo.log.push(format!("open {view}"));
-    let views = native_config().views().clone();
+    let views = config.views().clone();
     let mut summaries = Vec::new();
     let mut inline_manifests = BTreeMap::new();
     for zone in &zones {
@@ -243,10 +245,11 @@ async fn sync(
     Path((view, _, _)): Path<(String, String, String)>,
     Json(request): Json<SyncRequest>,
 ) -> Reply<SyncResponse> {
-    let (view, zones) = view_of(&view)?;
     let mut repo = shared.lock().unwrap();
+    let config = repo.config();
+    let (view, zones) = view_of(&config, &view)?;
     repo.log.push(format!("sync {view}"));
-    let views = native_config().views().clone();
+    let views = config.views().clone();
     let (mut deltas, mut frontier, mut objects) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
     let mut slabs = BTreeSet::new();
     for zone in &zones {
@@ -304,12 +307,13 @@ async fn slab(
     State(shared): State<Shared>,
     Path((view, _, _, zone_raw, slab_id)): Path<(String, String, String, String, String)>,
 ) -> Reply<SlabObjectsResponse> {
-    let (view, zones) = view_of(&view)?;
+    let mut repo = shared.lock().unwrap();
+    let config = repo.config();
+    let (view, zones) = view_of(&config, &view)?;
     let zone = zone(&zone_raw);
     if !zones.contains(&zone) {
         return Err((StatusCode::NOT_FOUND, "slab".into()));
     }
-    let mut repo = shared.lock().unwrap();
     repo.log.push(format!("slab {view} {slab_id}"));
     let objects = repo
         .slab_of
@@ -333,9 +337,9 @@ async fn prepare(
     Path((view, _, _)): Path<(String, String, String)>,
     Json(request): Json<PrepareRequest>,
 ) -> Reply<PrepareResponse> {
-    let (view, _) = view_of(&view)?;
-    let config = native_config();
     let mut repo = shared.lock().unwrap();
+    let config = repo.config();
+    let (view, _) = view_of(&config, &view)?;
     repo.log.push(format!("prepare {view}"));
     let mut expected = BTreeMap::new();
     let mut missing = BTreeSet::new();
@@ -376,8 +380,9 @@ async fn apply(
     Path((view, _, _)): Path<(String, String, String)>,
     Json(request): Json<ApplyRequest>,
 ) -> Reply<ApplyResponse> {
-    let (view, zones) = view_of(&view)?;
     let mut repo = shared.lock().unwrap();
+    let config = repo.config();
+    let (view, zones) = view_of(&config, &view)?;
     repo.log.push(format!("apply {view}"));
     let expected = repo
         .tickets

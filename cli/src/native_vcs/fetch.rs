@@ -10,6 +10,17 @@ use scope_vcs::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Debug)]
+pub struct ViewDefinitionsChanged;
+
+impl std::fmt::Display for ViewDefinitionsChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("repository view definitions changed on the server; refresh and retry")
+    }
+}
+
+impl std::error::Error for ViewDefinitionsChanged {}
+
 #[derive(Debug, Default)]
 pub(super) struct FetchStats {
     pub objects_received: usize,
@@ -46,9 +57,26 @@ impl ViewContext<'_> {
                 include_history,
             },
         )?;
+        self.check_view_zones(response.zones.iter().map(|summary| &summary.zone))?;
         self.install_open(&response)?;
         self.fetch_slabs(&response.published_slabs, stats)?;
         Ok(response)
+    }
+
+    fn check_view_zones<'a>(
+        &self,
+        zones: impl IntoIterator<Item = &'a ZoneId>,
+    ) -> anyhow::Result<()> {
+        let expected_zones = self
+            .views
+            .view_zones(self.view)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let received_zones = zones.into_iter().cloned().collect::<BTreeSet<_>>();
+        if received_zones != expected_zones {
+            return Err(ViewDefinitionsChanged.into());
+        }
+        Ok(())
     }
 
     pub(super) fn install_open(&self, response: &OpenResponse) -> anyhow::Result<()> {
@@ -126,6 +154,7 @@ impl ViewContext<'_> {
                 include_objects: true,
             },
         )?;
+        self.check_view_zones(response.frontier.keys())?;
         self.install_objects(&response.objects, stats)?;
         self.fetch_slabs(&response.published_slabs, stats)?;
         for (zone, head) in &response.frontier {
@@ -196,6 +225,7 @@ impl ViewContext<'_> {
                 include_objects: true,
             },
         )?;
+        self.check_view_zones(response.frontier.keys())?;
         self.install_objects(&response.objects, stats)?;
         self.fetch_slabs(&response.published_slabs, stats)?;
         if let Some(entry) = missing(self.store, entries).first() {

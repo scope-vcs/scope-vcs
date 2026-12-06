@@ -16,6 +16,7 @@ mod sync;
 pub use checkout::{CheckoutReport, CloneTarget, Workspace, add_workspace, clone_native};
 pub use client::{NativeRemote, native_http_client};
 pub use deps::DependencyLeak;
+pub use fetch::ViewDefinitionsChanged;
 pub use marker::{CachedFile, WorkspaceMarker};
 pub use paths::{MARKER_FILE, STORE_HOME_ENV, store_base, store_root};
 pub use push::{PushReport, push_workspace};
