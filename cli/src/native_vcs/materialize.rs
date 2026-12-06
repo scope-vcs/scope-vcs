@@ -232,8 +232,7 @@ fn write_entry(root: &Path, store: &NativeStore, entry: &UnionEntry) -> anyhow::
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
     if entry.entry.mode == FileMode::Symlink {
-        let target = String::from_utf8(store.read_object(&entry.entry.object_id)?)
-            .with_context(|| format!("symlink target for {}", entry.path()))?;
+        let target = store.read_object(&entry.entry.object_id)?;
         let temp = temp_sibling(&destination)?;
         let linked = create_symlink(&target, &temp).and_then(|()| fs::rename(&temp, &destination));
         if linked.is_err() {

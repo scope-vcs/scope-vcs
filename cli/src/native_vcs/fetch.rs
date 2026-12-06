@@ -151,45 +151,54 @@ impl ViewContext<'_> {
     }
 
     pub(super) fn sync(&self, stats: &mut FetchStats) -> anyhow::Result<Synced> {
-        let frontier = self.store.frontier(self.views, self.view)?;
-        let response = self.remote.sync(
-            self.view,
-            &SyncRequest {
-                ref_name: MAIN_REF.to_string(),
-                frontier: frontier.clone(),
-                include_objects: true,
-            },
-        )?;
-        self.store
-            .check_incarnation(response.incarnation_id.as_deref())?;
-        self.check_view_zones(response.frontier.keys())?;
-        self.install_wire_objects(&response.objects, stats)?;
-        self.fetch_slabs(&response.published_slabs, stats)?;
-        for (zone, head) in &response.frontier {
-            let mut state = self.store.zone_state(zone)?.unwrap_or(ZoneState {
-                complete: self.complete(),
-                ..ZoneState::default()
-            });
-            if state.head_seq != frontier.get(zone).copied().unwrap_or(0) {
-                anyhow::bail!("zone {zone} changed locally during sync; run it again");
+        let mut delta_changes = BTreeSet::new();
+        loop {
+            let frontier = self.store.frontier(self.views, self.view)?;
+            let response = self.remote.sync(
+                self.view,
+                &SyncRequest {
+                    ref_name: MAIN_REF.to_string(),
+                    frontier: frontier.clone(),
+                    include_objects: true,
+                },
+            )?;
+            self.store
+                .check_incarnation(response.incarnation_id.as_deref())?;
+            self.check_view_zones(response.frontier.keys())?;
+            self.install_wire_objects(&response.objects, stats)?;
+            self.fetch_slabs(&response.published_slabs, stats)?;
+            let mut advanced = false;
+            for (zone, head) in &response.frontier {
+                let previous = frontier.get(zone).copied().unwrap_or(0);
+                let mut state = self.store.zone_state(zone)?.unwrap_or(ZoneState {
+                    complete: self.complete(),
+                    ..ZoneState::default()
+                });
+                if state.head_seq != previous {
+                    anyhow::bail!("zone {zone} changed locally during sync; run it again");
+                }
+                for delta in response.deltas.get(zone).into_iter().flatten() {
+                    state.apply(delta, self.complete())?;
+                    delta_changes.insert(delta.change_id);
+                }
+                if state.head_seq != *head {
+                    anyhow::bail!("Scope sent an incomplete delta chain for zone {zone}");
+                }
+                if state.head_seq > previous {
+                    advanced = true;
+                }
+                self.store.write_zone_state(zone, &state)?;
             }
-            for delta in response.deltas.get(zone).into_iter().flatten() {
-                state.apply(delta, self.complete())?;
+            if !response.has_more {
+                return Ok(Synced {
+                    change_id: response.change_id,
+                    delta_changes,
+                });
             }
-            if state.head_seq != *head {
-                anyhow::bail!("Scope sent an incomplete delta chain for zone {zone}");
+            if !advanced {
+                anyhow::bail!("Scope reported more sync history without advancing the frontier");
             }
-            self.store.write_zone_state(zone, &state)?;
         }
-        Ok(Synced {
-            change_id: response.change_id,
-            delta_changes: response
-                .deltas
-                .values()
-                .flatten()
-                .map(|delta| delta.change_id)
-                .collect(),
-        })
     }
 
     pub(super) fn snapshot(&self) -> anyhow::Result<Snapshot> {
@@ -202,13 +211,17 @@ impl ViewContext<'_> {
         stats: &mut FetchStats,
     ) -> anyhow::Result<()> {
         let mut wanted = BTreeMap::new();
+        let mut sample_path = BTreeMap::new();
         for entry in missing(self.store, entries) {
             wanted
                 .entry(entry.entry.object_id)
                 .or_insert(entry.entry.size_bytes);
+            sample_path
+                .entry(entry.entry.object_id)
+                .or_insert(&entry.entry.path);
         }
         for batch in want_batches(&wanted) {
-            let requested = batch.iter().collect::<BTreeSet<_>>();
+            let requested = batch.iter().copied().collect::<BTreeSet<_>>();
             let objects = self.remote.objects(self.view, &batch)?;
             self.install_objects(
                 objects
@@ -217,15 +230,11 @@ impl ViewContext<'_> {
                     .map(|(id, bytes)| (id, bytes.as_slice())),
                 stats,
             )?;
-            if let Some(entry) = missing(self.store, entries)
-                .into_iter()
-                .find(|entry| requested.contains(&entry.entry.object_id))
-            {
-                anyhow::bail!(
-                    "Scope did not provide object {} for {}",
-                    entry.entry.object_id,
-                    entry.entry.path
-                );
+            for id in &batch {
+                if !self.store.has_object(id) {
+                    let path = sample_path[id];
+                    anyhow::bail!("Scope did not provide object {id} for {path}");
+                }
             }
         }
         Ok(())

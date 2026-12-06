@@ -857,3 +857,88 @@ fn scan_skips_special_files_such_as_unix_sockets() {
     assert_eq!(status["clean"], true, "{status}");
     assert!(status["changes"].as_array().unwrap().is_empty(), "{status}");
 }
+
+#[test]
+fn nested_workspaces_are_rejected_on_add_and_ignored_during_scan() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let public = harness.dir("public");
+    harness.run(
+        &private,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+
+    let stderr = failure(
+        &harness,
+        &public,
+        &["workspace", "add", "nested", "--view", "private"],
+    );
+    assert!(
+        stderr.contains("cannot create a native workspace inside existing workspace"),
+        "{stderr}"
+    );
+
+    let nested = public.join("nested-private");
+    fs::create_dir_all(nested.join("internal")).unwrap();
+    fs::write(nested.join(".scope-workspace.json"), "{}\n").unwrap();
+    fs::write(nested.join("internal/secret.txt"), "top secret\n").unwrap();
+
+    let status = harness.run(&public, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+    assert!(status["changes"].as_array().unwrap().is_empty(), "{status}");
+}
+
+#[test]
+fn sync_follows_paginated_server_responses_until_caught_up() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    {
+        let mut repo = harness.repo.lock().unwrap();
+        repo.commit(&[("/p1.txt", Some("one\n"))], false);
+        repo.commit(&[("/p2.txt", Some("two\n"))], false);
+        repo.commit(&[("/internal/p3.txt", Some("three\n"))], false);
+        repo.sync_page_limit = Some(1);
+    }
+    harness.take_log();
+
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(
+        harness.take_log(),
+        ["sync private", "sync private", "sync private"]
+    );
+    assert_eq!(synced["frontier"], json!({"private": 2, "public": 3}));
+    assert_eq!(read(private.join("p1.txt")), "one\n");
+    assert_eq!(read(private.join("p2.txt")), "two\n");
+    assert_eq!(read(private.join("internal/p3.txt")), "three\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_symlink_targets_round_trip_through_push_and_sync() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let public = harness.dir("public");
+    harness.run(
+        &private,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+
+    let raw_target = b"target-\xff.txt";
+    std::os::unix::fs::symlink(OsStr::from_bytes(raw_target), private.join("raw-link")).unwrap();
+    harness.run(&private, &["workspace", "push", "-m", "add raw symlink"]);
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+
+    harness.run(&public, &["workspace", "sync"]);
+    assert_eq!(
+        fs::read_link(public.join("raw-link"))
+            .unwrap()
+            .as_os_str()
+            .as_bytes(),
+        raw_target
+    );
+    let public_status = harness.run(&public, &["workspace", "status"]);
+    assert_eq!(public_status["clean"], true, "{public_status}");
+}

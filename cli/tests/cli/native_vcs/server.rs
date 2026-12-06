@@ -66,6 +66,7 @@ pub(crate) struct FakeRepo {
     pub(crate) withheld: BTreeSet<ObjectId>,
     pub(crate) protocol_version: Option<u16>,
     pub(crate) always_send_slabs: bool,
+    pub(crate) sync_page_limit: Option<usize>,
     pub(crate) session_calls: usize,
 }
 
@@ -304,14 +305,29 @@ async fn sync(
     let views = config.views().clone();
     let (mut deltas, mut frontier, mut objects) = (BTreeMap::new(), BTreeMap::new(), Vec::new());
     let mut slabs = BTreeSet::new();
+    let mut remaining = repo.sync_page_limit.unwrap_or(usize::MAX);
+    let mut has_more = false;
     for zone in &zones {
         let head = repo.head(zone);
         let known = request.frontier.get(zone).copied().unwrap_or(0);
-        frontier.insert(zone.clone(), head);
         if known >= head {
+            frontier.insert(zone.clone(), head);
             continue;
         }
-        let zone_deltas = repo.zones[zone].deltas[known as usize..]
+        if remaining == 0 {
+            frontier.insert(zone.clone(), known);
+            has_more = true;
+            continue;
+        }
+        let available = &repo.zones[zone].deltas[known as usize..];
+        let take = available.len().min(remaining);
+        remaining -= take;
+        let delivered_seq = known + take as u64;
+        frontier.insert(zone.clone(), delivered_seq);
+        if delivered_seq < head {
+            has_more = true;
+        }
+        let zone_deltas = available[..take]
             .iter()
             .cloned()
             .map(|mut delta| {
@@ -357,6 +373,7 @@ async fn sync(
             .iter()
             .map(|(zone, slab)| FakeRepo::descriptor(zone, slab))
             .collect(),
+        has_more,
     }))
 }
 

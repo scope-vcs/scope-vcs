@@ -91,10 +91,54 @@ impl Workspace {
     }
 }
 
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                normalized.push(component.as_os_str());
+            }
+        }
+    }
+    normalized
+}
+
+fn reject_nested_destination(destination: &Path) -> anyhow::Result<()> {
+    let mut current = normalize_lexical(destination);
+    let mut descended = false;
+    while !current.exists() {
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        current = parent.to_path_buf();
+        descended = true;
+    }
+    let resolved = current.canonicalize().unwrap_or(current);
+    let ancestors = resolved.ancestors().skip(usize::from(!descended));
+    for ancestor in ancestors {
+        if ancestor.join(scope_vcs::MARKER_FILE).exists() {
+            return Err(CliError::usage(format!(
+                "cannot create a native workspace inside existing workspace {}",
+                ancestor.display()
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
 fn prepare_destination(destination: &Path) -> anyhow::Result<PathBuf> {
     let destination = absolute(destination)?;
+    reject_nested_destination(&destination)?;
     ensure_empty_dir(&destination)?;
-    Ok(destination.canonicalize()?)
+    let canonical = destination.canonicalize()?;
+    reject_nested_destination(&canonical)?;
+    Ok(canonical)
 }
 
 fn require_view(config: &RepoConfig, view: &ViewId) -> anyhow::Result<()> {

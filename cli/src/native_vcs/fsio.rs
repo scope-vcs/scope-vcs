@@ -93,9 +93,20 @@ pub(crate) fn read_content(path: &Path, mode: FileMode) -> anyhow::Result<Vec<u8
     fs::read(path).with_context(|| format!("read {}", path.display()))
 }
 
+#[cfg(unix)]
+fn read_link_target(path: &Path) -> anyhow::Result<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let target = fs::read_link(path).with_context(|| format!("read {}", path.display()))?;
+    Ok(target.as_os_str().as_bytes().to_vec())
+}
+
+#[cfg(not(unix))]
 fn read_link_target(path: &Path) -> anyhow::Result<Vec<u8>> {
     let target = fs::read_link(path).with_context(|| format!("read {}", path.display()))?;
-    Ok(target.to_string_lossy().into_owned().into_bytes())
+    let target = target
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("symlink target {} is not valid UTF-8", path.display()))?;
+    Ok(target.as_bytes().to_vec())
 }
 
 #[cfg_attr(all(unix, not(test)), expect(dead_code))]
@@ -139,12 +150,13 @@ pub(crate) fn seal_read_only(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-pub(crate) fn create_symlink(target: &str, link: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
+pub(crate) fn create_symlink(target: &[u8], link: &Path) -> io::Result<()> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    std::os::unix::fs::symlink(OsStr::from_bytes(target), link)
 }
 
 #[cfg(not(unix))]
-pub(crate) fn create_symlink(target: &str, link: &Path) -> io::Result<()> {
+pub(crate) fn create_symlink(target: &[u8], link: &Path) -> io::Result<()> {
     fs::write(link, target)
 }
 
@@ -204,12 +216,21 @@ mod tests {
         assert!(read_fallback_symlink(&dir.path().join("missing")).is_err());
         #[cfg(unix)]
         {
+            use std::os::unix::ffi::OsStrExt;
             let real = dir.path().join("real-link");
             std::os::unix::fs::symlink("../README.md", &real).unwrap();
             assert_eq!(read_fallback_symlink(&real).unwrap(), b"../README.md");
             assert_eq!(
                 read_content(&real, FileMode::Symlink).unwrap(),
                 b"../README.md"
+            );
+            let raw = b"target-\xff.bin";
+            let raw_link = dir.path().join("raw-link");
+            super::create_symlink(raw, &raw_link).unwrap();
+            assert_eq!(read_content(&raw_link, FileMode::Symlink).unwrap(), raw);
+            assert_eq!(
+                fs::read_link(&raw_link).unwrap().as_os_str().as_bytes(),
+                raw
             );
         }
         assert_eq!(

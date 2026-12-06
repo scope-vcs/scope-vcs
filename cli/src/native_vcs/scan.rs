@@ -243,6 +243,9 @@ fn walk(
             continue;
         }
         if file_type.is_dir() {
+            if is_nested_workspace(&path)? {
+                continue;
+            }
             walk(root, &path, rules, found)?;
         } else if !file_type.is_file() && !file_type.is_symlink() {
             continue;
@@ -256,4 +259,20 @@ fn walk(
         rules.pop();
     }
     Ok(())
+}
+
+fn is_nested_workspace(dir: &Path) -> anyhow::Result<bool> {
+    let marker = dir.join(MARKER_FILE);
+    match fs::symlink_metadata(&marker) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error).with_context(|| format!("inspect {}", marker.display())),
+    }
 }
