@@ -86,7 +86,20 @@ impl Harness {
     }
 
     pub(crate) fn store(&self) -> PathBuf {
-        scope_cli::native_vcs::store_root(self.home.path(), &self.server.api_url, REPO_ID).unwrap()
+        let incarnation = self
+            .repo
+            .lock()
+            .unwrap()
+            .incarnation_id
+            .clone()
+            .unwrap_or_else(|| server::DEFAULT_INCARNATION.to_string());
+        scope_cli::native_vcs::store_root(
+            self.home.path(),
+            &self.server.api_url,
+            REPO_ID,
+            Some(&incarnation),
+        )
+        .unwrap()
     }
 
     pub(crate) fn output(&self, cwd: &Path, args: &[&str]) -> std::process::Output {

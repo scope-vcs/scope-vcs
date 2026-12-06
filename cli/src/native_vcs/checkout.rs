@@ -58,7 +58,12 @@ impl Workspace {
         let start = absolute(start)?;
         let root = find_workspace_root(&start.canonicalize().unwrap_or(start))?;
         let marker = WorkspaceMarker::load(&root)?;
-        let store = NativeStore::open(store_base, &marker.api_url, &marker.repo_id)?;
+        let store = NativeStore::open(
+            store_base,
+            &marker.api_url,
+            &marker.repo_id,
+            marker.incarnation_id.as_deref(),
+        )?;
         let config = store.require_repo_config()?;
         let labels_authoritative = store.labels_authoritative()?;
         Ok(Self {
@@ -122,7 +127,12 @@ pub fn clone_native(
             include_history: true,
         },
     )?;
-    let store = NativeStore::open(store_base, target.api_url, &response.repo_id)?;
+    let store = NativeStore::open(
+        store_base,
+        target.api_url,
+        &response.repo_id,
+        response.incarnation_id.as_deref(),
+    )?;
     store.install_repo_config(target.config, target.labels_authoritative)?;
     let context = ViewContext {
         remote,
@@ -135,6 +145,7 @@ pub fn clone_native(
     context.fetch_slabs(&response.published_slabs, &mut stats)?;
     let marker = WorkspaceMarker::new(WorkspaceIdentity {
         repo_id: response.repo_id.clone(),
+        incarnation_id: response.incarnation_id.clone(),
         owner: target.owner.to_string(),
         repo: target.repo.to_string(),
         api_url: target.api_url.to_string(),

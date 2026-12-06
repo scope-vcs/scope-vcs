@@ -22,6 +22,7 @@ use std::{
 };
 
 pub(crate) const REPO_ID: &str = "adam/demo";
+pub(crate) const DEFAULT_INCARNATION: &str = "inc-1";
 type Reply<T> = Result<Json<T>, (StatusCode, String)>;
 
 pub(crate) fn zone(raw: &str) -> ZoneId {
@@ -52,6 +53,7 @@ pub(crate) struct FakeRepo {
     tickets: BTreeMap<String, BTreeMap<ZoneId, u64>>,
     latest: Option<ChangeId>,
     changes: u8,
+    pub(crate) incarnation_id: Option<String>,
     pub(crate) log: Vec<String>,
     pub(crate) sync_objects: Vec<ObjectId>,
     pub(crate) uploads: Vec<ObjectId>,
@@ -223,6 +225,11 @@ async fn open(
     };
     Ok(Json(OpenResponse {
         repo_id: REPO_ID.into(),
+        incarnation_id: Some(
+            repo.incarnation_id
+                .clone()
+                .unwrap_or_else(|| DEFAULT_INCARNATION.to_string()),
+        ),
         view,
         change_id: repo.latest,
         zones: summaries,

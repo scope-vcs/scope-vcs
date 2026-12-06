@@ -8,16 +8,23 @@ use scope_domain::{
 
 pub(super) struct NativeRepo {
     pub(super) repo_id: String,
+    pub(super) incarnation_id: String,
     pub(super) repo_config: RepoConfig,
     pub(super) view: ViewId,
     pub(super) zones: Vec<ZoneId>,
 }
 
 impl NativeRepo {
-    fn new(repo_id: String, repo_config: RepoConfig, view: &ViewId) -> Self {
+    fn new(
+        repo_id: String,
+        incarnation_id: String,
+        repo_config: RepoConfig,
+        view: &ViewId,
+    ) -> Self {
         let zones = repo_config.views().view_zones(view).into_iter().collect();
         Self {
             repo_id,
+            incarnation_id,
             repo_config,
             view: view.clone(),
             zones,
@@ -106,6 +113,7 @@ async fn read_access_for_user(
     match (repository_readable, context.can_read_view(view), anonymous) {
         (true, true, _) => Ok(NativeRepo::new(
             context.record.id.clone(),
+            context.record.incarnation_id.clone(),
             source.repo_config,
             view,
         )),
@@ -145,7 +153,12 @@ pub(super) async fn write_access(
     };
     let may_open_request = context.lifecycle_state == RepoLifecycleState::Ready;
     let writer = NativeWriter {
-        repo: NativeRepo::new(context.repo_id.clone(), context.repo_config.clone(), view),
+        repo: NativeRepo::new(
+            context.repo_id.clone(),
+            repo.incarnation_id,
+            context.repo_config.clone(),
+            view,
+        ),
         author_id: user.id,
         may_push_main,
         may_open_request,

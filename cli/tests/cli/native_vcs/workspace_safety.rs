@@ -335,6 +335,7 @@ fn servers_sharing_a_repository_name_keep_separate_native_stores() {
         first.home.path(),
         &second.server.api_url,
         super::server::REPO_ID,
+        Some(super::server::DEFAULT_INCARNATION),
     )
     .unwrap();
     assert_ne!(first.store(), other_store);
@@ -409,4 +410,71 @@ fn sync_adopts_converged_dir_to_file_replacement_without_failing_removal() {
     assert_eq!(paths(&synced["removed"]), vec!["/docs/old.md"]);
     let status = harness.run(&private, &["workspace", "status"]);
     assert_eq!(status["clean"], true, "{status}");
+}
+
+#[test]
+fn sync_preserves_converged_file_to_dir_replacement_on_removal() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    fs::remove_file(private.join("AGENTS.md")).unwrap();
+    fs::create_dir(private.join("AGENTS.md")).unwrap();
+    fs::write(private.join("AGENTS.md/new.txt"), "child content\n").unwrap();
+    harness.repo.lock().unwrap().commit(
+        &[
+            ("/AGENTS.md", None),
+            ("/AGENTS.md/new.txt", Some("child content\n")),
+        ],
+        false,
+    );
+
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert!(private.join("AGENTS.md").is_dir());
+    assert_eq!(read(private.join("AGENTS.md/new.txt")), "child content\n");
+    assert_eq!(paths(&synced["removed"]), vec!["/AGENTS.md"]);
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+}
+
+#[test]
+fn recreated_repository_incarnation_uses_a_fresh_native_store() {
+    let harness = Harness::new();
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/README.md", Some("first incarnation\n"))], false);
+    let first_checkout = harness.clone_private();
+    let first_store = harness.store();
+    assert_eq!(
+        read(first_checkout.join("README.md")),
+        "first incarnation\n"
+    );
+
+    {
+        let mut recreated = super::server::FakeRepo::default();
+        recreated.incarnation_id = Some("inc-2".into());
+        recreated.commit(&[("/README.md", Some("recreated repo\n"))], true);
+        *harness.repo.lock().unwrap() = recreated;
+    }
+
+    let second_checkout = harness.dir("recreated");
+    let cloned = harness.run(
+        harness.work.path(),
+        &[
+            "clone",
+            "owner/repo",
+            "recreated",
+            "--view",
+            "private",
+            "--native",
+        ],
+    );
+    let second_store = harness.store();
+    assert_ne!(first_store, second_store);
+    assert_eq!(cloned["store"], json!(second_store), "{cloned}");
+    assert_eq!(read(second_checkout.join("README.md")), "recreated repo\n");
+    assert_eq!(
+        read(first_checkout.join("README.md")),
+        "first incarnation\n"
+    );
 }

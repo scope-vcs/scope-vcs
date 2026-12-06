@@ -64,8 +64,27 @@ pub(crate) fn store_origin(api_url: &str) -> anyhow::Result<String> {
     ))
 }
 
-pub fn store_root(base: &Path, api_url: &str, repo_id: &str) -> anyhow::Result<PathBuf> {
+pub fn store_root(
+    base: &Path,
+    api_url: &str,
+    repo_id: &str,
+    incarnation_id: Option<&str>,
+) -> anyhow::Result<PathBuf> {
     validate_repo_id(repo_id)?;
+    let incarnation = match incarnation_id {
+        Some(value) => {
+            let valid = !value.is_empty()
+                && value.len() <= MAX_REPO_ID_BYTES
+                && !value
+                    .bytes()
+                    .any(|byte| byte == 0 || byte.is_ascii_control());
+            if !valid {
+                anyhow::bail!("Scope returned a malformed repository incarnation id");
+            }
+            value
+        }
+        None => "",
+    };
     let origin = store_origin(api_url)?;
     let slug = repo_id
         .chars()
@@ -85,6 +104,8 @@ pub fn store_root(base: &Path, api_url: &str, repo_id: &str) -> anyhow::Result<P
             origin.as_bytes(),
             b"\0",
             repo_id.as_bytes(),
+            b"\0",
+            incarnation.as_bytes(),
         ],
     );
     Ok(base.join(format!("{slug}-{}", digest.to_hex())))
@@ -211,7 +232,7 @@ mod tests {
     fn owner_name_repository_ids_get_distinct_filesystem_safe_stores() {
         let base = Path::new("/stores");
         let api = "https://scope.example";
-        let owned = store_root(base, api, "adam/demo").unwrap();
+        let owned = store_root(base, api, "adam/demo", Some("inc-1")).unwrap();
         let name = owned.file_name().unwrap().to_str().unwrap();
         assert!(name.starts_with("adam_demo-"), "{name}");
         assert!(
@@ -220,9 +241,23 @@ mod tests {
             "{name}"
         );
         assert_eq!(owned.parent(), Some(base));
-        assert_eq!(owned, store_root(base, api, "adam/demo").unwrap());
-        assert_ne!(owned, store_root(base, api, "adam_demo").unwrap());
-        assert_ne!(owned, store_root(base, api, "Adam/demo").unwrap());
+        assert_eq!(
+            owned,
+            store_root(base, api, "adam/demo", Some("inc-1")).unwrap()
+        );
+        assert_ne!(
+            owned,
+            store_root(base, api, "adam/demo", Some("inc-2")).unwrap()
+        );
+        assert_ne!(owned, store_root(base, api, "adam/demo", None).unwrap());
+        assert_ne!(
+            owned,
+            store_root(base, api, "adam_demo", Some("inc-1")).unwrap()
+        );
+        assert_ne!(
+            owned,
+            store_root(base, api, "Adam/demo", Some("inc-1")).unwrap()
+        );
         for bad in [
             "",
             "/adam",
@@ -240,10 +275,11 @@ mod tests {
     #[test]
     fn same_repository_on_different_servers_gets_distinct_stores() {
         let base = Path::new("/stores");
-        let first = store_root(base, "https://one.example", "adam/demo").unwrap();
-        let second = store_root(base, "https://two.example", "adam/demo").unwrap();
-        let other_port = store_root(base, "https://one.example:8443", "adam/demo").unwrap();
-        let plain = store_root(base, "http://one.example", "adam/demo").unwrap();
+        let first = store_root(base, "https://one.example", "adam/demo", Some("inc-1")).unwrap();
+        let second = store_root(base, "https://two.example", "adam/demo", Some("inc-1")).unwrap();
+        let other_port =
+            store_root(base, "https://one.example:8443", "adam/demo", Some("inc-1")).unwrap();
+        let plain = store_root(base, "http://one.example", "adam/demo", Some("inc-1")).unwrap();
         assert_ne!(first, second);
         assert_ne!(first, other_port);
         assert_ne!(first, plain);
@@ -254,7 +290,7 @@ mod tests {
             " https://one.example ",
         ] {
             assert_eq!(
-                store_root(base, equivalent, "adam/demo").unwrap(),
+                store_root(base, equivalent, "adam/demo", Some("inc-1")).unwrap(),
                 first,
                 "{equivalent}"
             );
@@ -264,9 +300,9 @@ mod tests {
             "https://one.example/api"
         );
         assert_ne!(
-            store_root(base, "https://one.example/api", "adam/demo").unwrap(),
+            store_root(base, "https://one.example/api", "adam/demo", Some("inc-1")).unwrap(),
             first
         );
-        assert!(store_root(base, "not a url", "adam/demo").is_err());
+        assert!(store_root(base, "not a url", "adam/demo", Some("inc-1")).is_err());
     }
 }

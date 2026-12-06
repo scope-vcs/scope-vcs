@@ -137,6 +137,7 @@ pub(super) async fn open(
     Ok(OpenResponse {
         change_id: store.latest_change(&repo.repo_id, &repo.zones).await?,
         repo_id: repo.repo_id,
+        incarnation_id: Some(repo.incarnation_id),
         view: repo.view,
         zones,
         inline_manifests,

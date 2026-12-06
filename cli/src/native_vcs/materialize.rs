@@ -254,6 +254,19 @@ fn write_entry(root: &Path, store: &NativeStore, entry: &UnionEntry) -> anyhow::
 }
 
 fn remove_existing(path: &Path) -> anyhow::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => return Ok(()),
+        Ok(_) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error).with_context(|| format!("inspect {}", path.display())),
+    }
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error)

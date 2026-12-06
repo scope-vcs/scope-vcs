@@ -20,6 +20,7 @@ fn wire_bytes_travel_as_base64_strings_and_round_trip() {
 
     let response = OpenResponse {
         repo_id: "owner/repo".into(),
+        incarnation_id: Some("inc-1".into()),
         view: view("public"),
         change_id: Some(ChangeId::from_bytes([3; 16])),
         zones: vec![ZoneFrontierSummary {

@@ -70,8 +70,13 @@ pub struct NativeStore {
 }
 
 impl NativeStore {
-    pub fn open(base: &Path, api_url: &str, repo_id: &str) -> anyhow::Result<Self> {
-        let root = store_root(base, api_url, repo_id)?;
+    pub fn open(
+        base: &Path,
+        api_url: &str,
+        repo_id: &str,
+        incarnation_id: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        let root = store_root(base, api_url, repo_id, incarnation_id)?;
         fs::create_dir_all(root.join("objects"))
             .with_context(|| format!("create native store {}", root.display()))?;
         fs::create_dir_all(root.join("zones"))?;

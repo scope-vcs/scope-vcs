@@ -38,6 +38,8 @@ pub struct PublishedSlabDescriptor {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenResponse {
     pub repo_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incarnation_id: Option<String>,
     pub view: ViewId,
     pub change_id: Option<ChangeId>,
     pub zones: Vec<ZoneFrontierSummary>,

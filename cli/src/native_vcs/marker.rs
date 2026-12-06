@@ -40,6 +40,8 @@ pub struct WorkspaceMarker {
     pub kind: String,
     pub version: u8,
     pub repo_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incarnation_id: Option<String>,
     pub owner: String,
     pub repo: String,
     pub api_url: String,
@@ -51,6 +53,7 @@ pub struct WorkspaceMarker {
 
 pub struct WorkspaceIdentity {
     pub repo_id: String,
+    pub incarnation_id: Option<String>,
     pub owner: String,
     pub repo: String,
     pub api_url: String,
@@ -63,6 +66,7 @@ impl WorkspaceMarker {
             kind: MARKER_KIND.to_string(),
             version: MARKER_VERSION,
             repo_id: identity.repo_id,
+            incarnation_id: identity.incarnation_id,
             owner: identity.owner,
             repo: identity.repo,
             api_url: identity.api_url,
