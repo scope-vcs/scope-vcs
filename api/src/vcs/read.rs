@@ -40,7 +40,7 @@ pub(super) fn ensure_main(ref_name: &str) -> Result<(), ApiError> {
     }
 }
 
-async fn ensure_current_policy(
+pub(super) async fn ensure_current_policy(
     state: &AppState,
     repo: &NativeRepo,
     zones: &[ZoneId],

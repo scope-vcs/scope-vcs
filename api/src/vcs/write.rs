@@ -2,7 +2,7 @@ use super::{
     access::{NativeRepo, NativeWriter},
     compaction,
     objects::{self, Uploads},
-    paths, storage,
+    paths, read, storage,
 };
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
@@ -71,6 +71,7 @@ pub(super) async fn prepare(
     let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
     let store = state.metadata.native_vcs();
     let touched = zone_ops.keys().cloned().collect::<Vec<_>>();
+    read::ensure_current_policy(state, repo, &touched).await?;
     let heads = store.zone_heads(&repo.repo_id, &touched).await?;
     let mut expected_zone_seqs = BTreeMap::new();
     for (zone, head) in heads {

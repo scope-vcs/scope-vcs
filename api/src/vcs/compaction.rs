@@ -53,6 +53,7 @@ impl Drop for InFlight {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn compact_inline_objects(
     state: &AppState,
     repo_id: &str,
@@ -60,21 +61,40 @@ pub(crate) async fn compact_inline_objects(
     zone: &ZoneId,
     min_inline_bytes: u64,
 ) -> Result<CompactionReport, ApiError> {
+    compact_inline_objects_with_limits(
+        state,
+        repo_id,
+        incarnation_id,
+        zone,
+        min_inline_bytes,
+        COMPACT_MAX_OBJECTS,
+        COMPACT_MAX_BYTES,
+    )
+    .await
+}
+
+async fn compact_inline_objects_with_limits(
+    state: &AppState,
+    repo_id: &str,
+    incarnation_id: &str,
+    zone: &ZoneId,
+    min_inline_bytes: u64,
+    max_objects: u64,
+    max_bytes: u64,
+) -> Result<CompactionReport, ApiError> {
     let repo = Incarnation {
         repo_id,
         incarnation_id,
     };
     let store = state.metadata.native_vcs();
     let inline = store
-        .inline_objects(repo_id, zone, COMPACT_MAX_OBJECTS, COMPACT_MAX_BYTES)
+        .inline_objects(repo_id, zone, max_objects, max_bytes)
         .await?;
     let total = inline
         .iter()
         .map(|(_, bytes)| bytes.len() as u64)
         .sum::<u64>();
-    if inline.is_empty()
-        || (total < min_inline_bytes && (inline.len() as u64) < COMPACT_MAX_OBJECTS)
-    {
+    if inline.is_empty() || (total < min_inline_bytes && (inline.len() as u64) < max_objects) {
         return Ok(CompactionReport::default());
     }
     let mut objects = BTreeMap::<ObjectId, Vec<u8>>::new();
@@ -163,6 +183,37 @@ pub(crate) async fn sweep_orphan_slabs(state: &AppState) -> Result<(), ApiError>
     Ok(())
 }
 
+pub(crate) async fn drain_inline_objects(
+    state: &AppState,
+    repo_id: &str,
+    incarnation_id: &str,
+    zone: &ZoneId,
+    min_inline_bytes: u64,
+    max_objects: u64,
+    max_bytes: u64,
+) -> Result<CompactionReport, ApiError> {
+    let mut total = CompactionReport::default();
+    loop {
+        let report = compact_inline_objects_with_limits(
+            state,
+            repo_id,
+            incarnation_id,
+            zone,
+            min_inline_bytes,
+            max_objects,
+            max_bytes,
+        )
+        .await?;
+        if report.objects == 0 {
+            break;
+        }
+        total.slabs += report.slabs;
+        total.objects += report.objects;
+        tokio::task::yield_now().await;
+    }
+    Ok(total)
+}
+
 async fn maintain(
     state: &AppState,
     repo_id: &str,
@@ -170,12 +221,14 @@ async fn maintain(
     zones: &[ZoneId],
 ) -> Result<(), ApiError> {
     for zone in zones {
-        compact_inline_objects(
+        drain_inline_objects(
             state,
             repo_id,
             incarnation_id,
             zone,
             COMPACT_MIN_INLINE_BYTES,
+            COMPACT_MAX_OBJECTS,
+            COMPACT_MAX_BYTES,
         )
         .await?;
     }

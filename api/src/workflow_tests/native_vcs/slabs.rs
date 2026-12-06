@@ -529,3 +529,41 @@ async fn native_vcs_slabs_of_a_deleted_repository_are_reclaimed_from_the_ledger(
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn native_vcs_scheduled_compaction_drains_multiple_full_inline_batches() {
+    use crate::vcs::compaction::drain_inline_objects;
+
+    let native = native().await;
+    let incarnation = native.incarnation().await;
+    let mut ops = Vec::new();
+    let mut uploads = Vec::new();
+    for index in 0..5_usize {
+        let bytes = format!("small inline object {index}\n").into_bytes();
+        ops.push(upsert(&format!("/docs/item-{index}.txt"), &bytes));
+        uploads.push(upload(&bytes));
+    }
+    native.push("public", &member(), &ops, uploads).await;
+
+    let report = drain_inline_objects(
+        &native.state,
+        TEST_REPO_ID,
+        &incarnation,
+        &zone("public"),
+        1024 * 1024,
+        2,
+        64 * 1024 * 1024,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.slabs, 2);
+    assert_eq!(report.objects, 4);
+    let remaining = native
+        .state
+        .metadata
+        .native_vcs()
+        .inline_objects(TEST_REPO_ID, &zone("public"), 10, 64 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+}
