@@ -39,12 +39,21 @@ impl Fixture {
     }
 
     fn merge(&self, ops: &[DeltaOp], reads: &Cell<usize>) -> Result<ZoneMergeOutcome, VcsError> {
+        self.merge_bounded(ops, u64::MAX, reads)
+    }
+
+    fn merge_bounded(
+        &self,
+        ops: &[DeltaOp],
+        max_output_bytes: u64,
+        reads: &Cell<usize>,
+    ) -> Result<ZoneMergeOutcome, VcsError> {
         let history = ManifestHistory {
             base: &self.base,
             head: &self.head,
             last_modified: |path: &ScopePath| self.modified.get(path).copied(),
         };
-        merge_zone_deltas(5, &history, ops, |id| {
+        merge_zone_deltas(5, &history, ops, max_output_bytes, |id| {
             reads.set(reads.get() + 1);
             self.blobs
                 .get(id)
@@ -102,6 +111,49 @@ fn identical_three_way_merges_are_computed_once_and_deduplicated() {
         [upsert("/a.txt", merged), upsert("/b.txt", merged)]
     );
     assert_eq!(outcome.merged_blobs.len(), 1);
+}
+
+#[test]
+fn merge_aborts_as_soon_as_merged_output_exceeds_budget() {
+    let req_b: &[u8] = b"one\ntwo\nthree\nfour\nFIVE_B\n";
+    let req_c: &[u8] = b"one\ntwo\nthree\nfour\nFIVE_C\n";
+    let mut fixture = Fixture::new(
+        &[("/a.txt", BASE), ("/b.txt", BASE), ("/c.txt", BASE)],
+        &[("/a.txt", MAIN), ("/b.txt", MAIN), ("/c.txt", MAIN)],
+        &["/a.txt", "/b.txt", "/c.txt"],
+    );
+    fixture.blobs.insert(blob_id(req_b), req_b.to_vec());
+    fixture.blobs.insert(blob_id(req_c), req_c.to_vec());
+    let first_merged_len = b"ONE\ntwo\nthree\nfour\nFIVE\n".len() as u64;
+    let reads = Cell::new(0);
+    let error = fixture
+        .merge_bounded(
+            &[
+                upsert("/a.txt", REQUEST),
+                upsert("/b.txt", req_b),
+                upsert("/c.txt", req_c),
+            ],
+            first_merged_len,
+            &reads,
+        )
+        .unwrap_err();
+    assert_eq!(
+        error,
+        VcsError::OutputLimitExceeded {
+            limit: first_merged_len,
+        }
+    );
+    assert_eq!(reads.get(), 6);
+    let dedup_reads = Cell::new(0);
+    let dedup = fixture
+        .merge_bounded(
+            &[upsert("/a.txt", REQUEST), upsert("/b.txt", REQUEST)],
+            first_merged_len,
+            &dedup_reads,
+        )
+        .unwrap();
+    assert_eq!(dedup.merged_blobs.len(), 1);
+    assert_eq!(dedup_reads.get(), 3);
 }
 
 #[test]

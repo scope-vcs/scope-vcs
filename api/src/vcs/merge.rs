@@ -64,6 +64,7 @@ fn merge_error(error: VcsError) -> ApiError {
         VcsError::MissingObject(_) | VcsError::Integrity(_) => {
             ApiError::internal_message(format!("native merge failed: {error}"))
         }
+        VcsError::OutputLimitExceeded { .. } => too_large("produce", MAX_MERGE_OUTPUT_BYTES),
         VcsError::Malformed(_)
         | VcsError::Authentication(_)
         | VcsError::UnsupportedVersion(_)
@@ -182,21 +183,34 @@ fn merge_plans(
     plans: Vec<ZonePlan>,
     blobs: &BTreeMap<ObjectId, Vec<u8>>,
 ) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
-    let mut merged_bytes = 0_u64;
+    merge_plans_with_limit(plans, blobs, MAX_MERGE_OUTPUT_BYTES)
+}
+
+fn merge_plans_with_limit(
+    plans: Vec<ZonePlan>,
+    blobs: &BTreeMap<ObjectId, Vec<u8>>,
+    max_output_bytes: u64,
+) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
+    let mut remaining_output_bytes = max_output_bytes;
     let mut merges = BTreeMap::new();
     for plan in plans {
-        let outcome = merge_zone_deltas(plan.base_seq, &plan.history, &plan.ops, |id| {
-            blobs.get(id).cloned().ok_or(VcsError::MissingObject(*id))
-        })
+        let outcome = merge_zone_deltas(
+            plan.base_seq,
+            &plan.history,
+            &plan.ops,
+            remaining_output_bytes,
+            |id| blobs.get(id).cloned().ok_or(VcsError::MissingObject(*id)),
+        )
         .map_err(merge_error)?;
-        merged_bytes = outcome
+        let zone_bytes = outcome
             .merged_blobs
             .values()
             .map(|bytes| bytes.len() as u64)
-            .fold(merged_bytes, u64::saturating_add);
-        if merged_bytes > MAX_MERGE_OUTPUT_BYTES {
+            .fold(0_u64, u64::saturating_add);
+        let Some(next_remaining) = remaining_output_bytes.checked_sub(zone_bytes) else {
             return Err(too_large("produce", MAX_MERGE_OUTPUT_BYTES));
-        }
+        };
+        remaining_output_bytes = next_remaining;
         merges.insert(
             plan.zone,
             ZoneMerge {
@@ -518,5 +532,68 @@ mod tests {
                 SlabCleanup::DiscardUnlessAmbiguous(error) if error.kind == kind
             ));
         }
+    }
+
+    #[test]
+    fn merge_plans_enforce_output_budget_across_zones() {
+        use crate::error::ErrorKind;
+        use scope_vcs::{ZoneEntry, blob_id};
+
+        let base: &[u8] = b"one\ntwo\nthree\nfour\nfive\n";
+        let main: &[u8] = b"ONE\ntwo\nthree\nfour\nfive\n";
+        let req_a: &[u8] = b"one\ntwo\nthree\nfour\nFIVE_A\n";
+        let req_b: &[u8] = b"one\ntwo\nthree\nfour\nFIVE_B\n";
+        let blobs = BTreeMap::from([
+            (blob_id(base), base.to_vec()),
+            (blob_id(main), main.to_vec()),
+            (blob_id(req_a), req_a.to_vec()),
+            (blob_id(req_b), req_b.to_vec()),
+        ]);
+        let make_plan = |zone_name: &str, raw_path: &str, req: &[u8]| {
+            let path = ScopePath::parse(raw_path).unwrap();
+            let entry = |bytes: &[u8]| ZoneEntry {
+                path: path.clone(),
+                mode: FileMode::Regular,
+                object_id: blob_id(bytes),
+                size_bytes: bytes.len() as u64,
+            };
+            ZonePlan {
+                zone: zone(zone_name),
+                head: 2,
+                base_seq: 1,
+                history: PathHistory {
+                    current: BTreeMap::from([(
+                        path.clone(),
+                        NativePathState {
+                            last_seq: 2,
+                            entry: Some(entry(main)),
+                        },
+                    )]),
+                    base: BTreeMap::from([(
+                        path.clone(),
+                        NativePathState {
+                            last_seq: 1,
+                            entry: Some(entry(base)),
+                        },
+                    )]),
+                },
+                ops: vec![DeltaOp::Upsert {
+                    path,
+                    mode: FileMode::Regular,
+                    object_id: blob_id(req),
+                    size_bytes: req.len() as u64,
+                }],
+            }
+        };
+        let one_merged_len = b"ONE\ntwo\nthree\nfour\nFIVE_A\n".len() as u64;
+        let plans = vec![
+            make_plan("public", "/a.txt", req_a),
+            make_plan("private", "/b.txt", req_b),
+        ];
+        let error = match merge_plans_with_limit(plans, &blobs, one_merged_len) {
+            Ok(_) => panic!("expected payload too large"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind, ErrorKind::PayloadTooLarge);
     }
 }

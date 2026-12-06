@@ -102,6 +102,8 @@ struct ContentMerger<'a, L> {
     load_blob: L,
     memo: BTreeMap<[ObjectId; 3], ContentMerge>,
     merged_blobs: &'a mut BTreeMap<ObjectId, Vec<u8>>,
+    output_bytes: u64,
+    max_output_bytes: u64,
 }
 
 impl<L: FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>> ContentMerger<'_, L> {
@@ -123,7 +125,16 @@ impl<L: FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>> ContentMerger<'_, L> {
                 LineMerge::Clean(bytes) => {
                     let object_id = blob_id(&bytes);
                     let size_bytes = bytes.len() as u64;
-                    self.merged_blobs.entry(object_id).or_insert(bytes);
+                    if !self.merged_blobs.contains_key(&object_id) {
+                        let next_bytes = self.output_bytes.saturating_add(size_bytes);
+                        if next_bytes > self.max_output_bytes {
+                            return Err(VcsError::OutputLimitExceeded {
+                                limit: self.max_output_bytes,
+                            });
+                        }
+                        self.output_bytes = next_bytes;
+                        self.merged_blobs.insert(object_id, bytes);
+                    }
                     ContentMerge::Clean {
                         object_id,
                         size_bytes,
@@ -147,6 +158,7 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
     base_seq: u64,
     history: &H,
     req_ops: &[DeltaOp],
+    max_output_bytes: u64,
     load_blob: impl FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>,
 ) -> Result<ZoneMergeOutcome, VcsError> {
     if req_ops
@@ -164,6 +176,8 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
         load_blob,
         memo: BTreeMap::new(),
         merged_blobs: &mut merged_blobs,
+        output_bytes: 0,
+        max_output_bytes,
     };
     for op in req_ops {
         let path = op.path();
