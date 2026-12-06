@@ -25,6 +25,7 @@ fn merge_request(base: u64, ops: Vec<DeltaOp>, uploads: Vec<UploadedObject>) -> 
         request_ops: ops,
         uploaded_objects: uploads,
         message: "merge request".into(),
+        expected_incarnation_id: None,
     }
 }
 
@@ -337,4 +338,36 @@ async fn native_vcs_merge_fails_closed_for_configured_history_redactions() {
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert!(text.contains("native zone rebuild required"), "{text}");
     assert!(!text.contains(&blob_id(&secret).to_hex()), "{text}");
+}
+
+#[tokio::test]
+async fn native_vcs_merge_rejects_a_stale_repository_incarnation() {
+    let native = native().await;
+    let initial = b"replacement file\n".to_vec();
+    native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/README.md", &initial)],
+            vec![upload(&initial)],
+        )
+        .await;
+    let mut request = merge_request(
+        1,
+        vec![DeltaOp::Delete {
+            path: ScopePath::parse("/README.md").unwrap(),
+        }],
+        Vec::new(),
+    );
+    request.expected_incarnation_id = Some("repoi_stale".into());
+    let (status, body) = native
+        .post("merge", "public", Some(&member()), &request)
+        .await;
+    let text = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("recreated"), "{text}");
+    assert_eq!(
+        manifest_paths(&native.open("public", &member()).await, "public"),
+        ["/README.md"]
+    );
 }

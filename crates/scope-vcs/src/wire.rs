@@ -138,6 +138,8 @@ pub struct MergeRequest {
     #[serde(default)]
     pub uploaded_objects: Vec<UploadedObject>,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_incarnation_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

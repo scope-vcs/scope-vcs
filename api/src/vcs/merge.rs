@@ -348,6 +348,15 @@ pub(super) async fn merge(
     request: MergeRequest,
 ) -> Result<MergeOutcome, ApiError> {
     let repo = &writer.repo;
+    if request
+        .expected_incarnation_id
+        .as_ref()
+        .is_some_and(|expected| *expected != repo.incarnation_id)
+    {
+        return Err(ApiError::conflict(
+            "repository was recreated; clone again with scope clone --native",
+        ));
+    }
     validate_message(&request.message)?;
     let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.request_ops)?;
     let touched = zone_ops.keys().cloned().collect::<Vec<_>>();

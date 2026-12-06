@@ -257,6 +257,11 @@ impl Sides<'_> {
         let Some(mode) = merge_mode(base.mode, ours.mode, theirs.mode) else {
             return Ok(Resolution::Conflict(MergeConflictKind::Mode));
         };
+        let symlink_type_change = (ours.mode != base.mode || theirs.mode != base.mode)
+            && [base.mode, ours.mode, theirs.mode].contains(&FileMode::Symlink);
+        if symlink_type_change {
+            return Ok(Resolution::Conflict(MergeConflictKind::Mode));
+        }
         if let Some(chosen) = merge_object(base, ours, theirs) {
             let merged = VersionSide { mode, ..chosen };
             return Ok(if same(Some(merged), Some(ours)) {

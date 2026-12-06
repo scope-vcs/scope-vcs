@@ -343,6 +343,9 @@ test('nativeSync and nativeFetchAndVerify follow paginated has_more sync respons
   assert.equal(synced.ok, true, synced.error);
   assert.deepEqual(pair.frontier, { public: 2 });
   assert.equal(pagesServed, 2);
+  assert.equal('delivered' in synced, false);
+  assert.equal('deltas' in synced, false);
+  assert.equal('frontier' in synced, false);
 
   pagesServed = 0;
   const verified = await nativeFetchAndVerify(config, repository, {

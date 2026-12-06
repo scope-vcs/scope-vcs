@@ -267,6 +267,25 @@ fn mode_only_changes_merge_with_content_changes() {
     );
 }
 
+#[test]
+fn regular_file_converted_to_symlink_conflicts_with_content_edit() {
+    let base: &[u8] = b"old-target";
+    let main: &[u8] = b"new-target";
+    let fixture = Fixture::new(&[("/link", base)], &[("/link", main)], &["/link"]);
+    let reads = Cell::new(0);
+    let to_symlink = DeltaOp::Upsert {
+        path: path("/link"),
+        mode: FileMode::Symlink,
+        object_id: blob_id(base),
+        size_bytes: base.len() as u64,
+    };
+    let outcome = fixture.merge(&[to_symlink], &reads).unwrap();
+    assert_eq!(reads.get(), 0);
+    assert!(outcome.ops.is_empty());
+    assert_eq!(outcome.conflicts.len(), 1);
+    assert_eq!(outcome.conflicts[0].kind, MergeConflictKind::Mode);
+}
+
 fn rejection(viewer: &str, op: DeltaOp) -> PathRejectionReason {
     authorize_op(&partner_config(), &view(viewer), &op)
         .unwrap_err()

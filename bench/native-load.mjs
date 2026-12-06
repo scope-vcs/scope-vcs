@@ -106,7 +106,15 @@ export function nativeUpdateChanges(fixture, config, marker) {
 }
 
 export function nativeSample(result, extra = {}) {
-  const { json: _json, text: _text, prepare: _prepare, ...sample } = result;
+  const {
+    json: _json,
+    text: _text,
+    prepare: _prepare,
+    delivered: _delivered,
+    deltas: _deltas,
+    frontier: _frontier,
+    ...sample
+  } = result;
   return { ...sample, ...extra };
 }
 
