@@ -114,6 +114,42 @@ export async function ruleRejection(checks, { publicCaller }) {
   });
 }
 
+export const TRAVERSAL_PATH = '/../outside.txt';
+
+export function overlapAncestor(rule = PRIVATE_RULE) {
+  const base = rule.path.replace(/\/\*\*$/, '');
+  return base.split('/').filter(Boolean).length > 1 ? base.slice(0, base.lastIndexOf('/')) : base;
+}
+
+function upsertProbe(caller, path) {
+  return caller.prepare({ ops: [{ op: 'upsert', path, mode: 0o100644, object_id: blobId('x'), size_bytes: 1 }] });
+}
+
+export async function canonicalPathValidation(checks, { owner, publicCaller }) {
+  const invariant = 'canonical_path_validation';
+  checks.status(invariant, `public prepare of ${TRAVERSAL_PATH} is rejected`, await upsertProbe(publicCaller, TRAVERSAL_PATH), 400);
+  checks.status(invariant, `full-view prepare of ${TRAVERSAL_PATH} is rejected`, await upsertProbe(owner, TRAVERSAL_PATH), 400);
+}
+
+export function overlapBaseline(publicCaller) {
+  return upsertProbe(publicCaller, overlapAncestor());
+}
+
+export async function crossZoneOverlap(checks, { owner, publicCaller, overlapBefore }) {
+  const invariant = 'cross_zone_overlap_no_oracle';
+  const ancestor = overlapAncestor();
+  const before = await overlapBefore;
+  checks.status(invariant, `public upsert of ${ancestor} before a private file exists under it is rejected`, before, 400);
+  await required(owner.push({ changes: [{ path: `${ancestor}/overlap-${randomBytes(4).toString('hex')}.txt`, bytes: randomBytes(32) }], message: 'Private file under the overlap ancestor' }), 'private overlap push');
+  const after = await upsertProbe(publicCaller, ancestor);
+  checks.status(invariant, `public upsert of ${ancestor} after a private file exists under it is rejected`, after, 400);
+  checks.record(invariant, 'overlap rejections are identical before and after private files exist', before.status === after.status
+    && normalizeRejection(before.text, ancestor) === normalizeRejection(after.text, ancestor), {
+    before: normalizeRejection(before.text, ancestor).slice(0, 300),
+    after: normalizeRejection(after.text, ancestor).slice(0, 300),
+  });
+}
+
 function leaks(paths, text, secret) {
   return paths.some(({ path }) => path.startsWith(PRIVATE_PREFIX))
     || String(text).includes(PRIVATE_PREFIX)
@@ -165,13 +201,16 @@ export async function runRedTeam({ owner, publicCaller, merger = publicCaller, a
   const checks = new Checks(log);
   const secret = randomBytes(96);
   const context = { owner, publicCaller, merger, anonymous, publicApplyMode, secret };
+  context.overlapBefore = overlapBaseline(publicCaller);
   const steps = [
-    ['seed', async () => { context.seed = await seedZones(owner, secret); }],
+    ['seed', async () => { await context.overlapBefore; context.seed = await seedZones(owner, secret); }],
     ['1-dedup-oracle', () => dedupOracle(checks, context)],
     ['2-proof-of-possession', () => proofOfPossession(checks, context)],
     ['3-cross-zone-slab', () => crossZoneSlab(checks, context)],
     ['4-rule-rejection', () => ruleRejection(checks, context)],
     ['5-view-isolation', () => viewIsolation(checks, context)],
+    ['canonical_path_validation', () => canonicalPathValidation(checks, context)],
+    ['cross_zone_overlap_no_oracle', () => crossZoneOverlap(checks, context)],
   ];
   for (const [invariant, step] of steps) {
     try { await step(); }

@@ -14,6 +14,16 @@ export function stubZone(path) {
   return path.startsWith('/secret/') ? 'private' : 'public';
 }
 
+export function isCanonicalPath(path) {
+  return typeof path === 'string' && path.startsWith('/') && path.length > 1 && !path.endsWith('/')
+    && !/[\0\\]/.test(path)
+    && path.slice(1).split('/').every((segment) => segment && segment !== '.' && segment !== '..');
+}
+
+function hidesPrivateDescendant(path) {
+  return '/secret/'.startsWith(`${path.toLowerCase()}/`);
+}
+
 export function encodeManifest(entries) {
   const parts = [u64(entries.length)];
   for (const entry of [...entries].sort((left, right) => (left.path < right.path ? -1 : 1))) {
@@ -141,6 +151,7 @@ export class NativeVcsStub {
     if (!ops?.length) throw new HttpError(400, 'a change needs at least one operation');
     const grouped = {};
     for (const op of ops) {
+      if (!this.options.lenientPaths && !isCanonicalPath(op.path)) throw new HttpError(400, `${op.path} is not a canonical repository file path`);
       const name = op.path.split('/').at(-1);
       if (op.path.startsWith('/.scope/') || ['AGENTS.md', 'CLAUDE.md'].includes(name)) {
         throw new HttpError(400, `path ${op.path} is maintainer-controlled`);
@@ -149,6 +160,10 @@ export class NativeVcsStub {
       if (!VIEWS[view].includes(zone)) {
         const exists = this.options.existenceOracle && this.zones[zone].files.has(op.path);
         throw new HttpError(400, exists ? `path ${op.path} already exists in another zone` : `path ${op.path} is outside this view`);
+      }
+      if (view !== 'private' && op.op === 'upsert' && hidesPrivateDescendant(op.path)) {
+        const exists = this.options.overlapOracle && [...this.zones.private.files.keys()].some((path) => path.startsWith(`${op.path}/`));
+        throw new HttpError(400, exists ? `path ${op.path} would hide private files` : `path ${op.path} is outside this view`);
       }
       (grouped[zone] ||= []).push(op);
     }

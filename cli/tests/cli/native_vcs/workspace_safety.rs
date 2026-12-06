@@ -125,12 +125,8 @@ fn restricted_clone_pushes_edits_and_new_files_in_its_visible_zone() {
     );
     assert_eq!(result["files"], 4, "{result}");
     let public = harness.dir("public");
-    let labels: Value = serde_json::from_str(&read(
-        scope_cli::native_vcs::store_root(harness.home.path(), super::server::REPO_ID)
-            .unwrap()
-            .join("repo-config-labels.json"),
-    ))
-    .unwrap();
+    let labels: Value =
+        serde_json::from_str(&read(harness.store().join("repo-config-labels.json"))).unwrap();
     assert_eq!(labels, json!({"authoritative": false}));
     fs::write(public.join("README.md"), "public edit\n").unwrap();
     fs::write(public.join("src/new.ts"), "export const added = 4;\n").unwrap();
@@ -252,4 +248,106 @@ fn sync_replaces_a_symlink_atomically_without_leaving_temp_files() {
     assert!(leftovers.is_empty(), "{leftovers:?}");
     let status = harness.run(&private, &["workspace", "status"]);
     assert_eq!(status["clean"], true, "{status}");
+}
+
+#[test]
+fn sync_replaces_a_clean_tracked_file_with_a_directory() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.repo.lock().unwrap().commit(
+        &[
+            ("/AGENTS.md", None),
+            ("/AGENTS.md/new.txt", Some("nested\n")),
+        ],
+        false,
+    );
+
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(
+        paths(&synced["written"]),
+        ["/AGENTS.md/new.txt"],
+        "{synced}"
+    );
+    assert_eq!(paths(&synced["removed"]), ["/AGENTS.md"], "{synced}");
+    assert!(private.join("AGENTS.md").is_dir());
+    assert_eq!(read(private.join("AGENTS.md/new.txt")), "nested\n");
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+}
+
+#[test]
+fn sync_keeps_dirty_or_untracked_files_a_directory_would_replace() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    fs::write(private.join("AGENTS.md"), "my notes\n").unwrap();
+    fs::write(private.join("notes"), "untracked\n").unwrap();
+    harness.repo.lock().unwrap().commit(
+        &[
+            ("/AGENTS.md", None),
+            ("/AGENTS.md/new.txt", Some("nested\n")),
+            ("/notes/new.txt", Some("theirs\n")),
+        ],
+        false,
+    );
+
+    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(
+        stderr.contains("local edits would be overwritten"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("/AGENTS.md/new.txt"), "{stderr}");
+    assert!(stderr.contains("/notes/new.txt"), "{stderr}");
+    assert_eq!(read(private.join("AGENTS.md")), "my notes\n");
+    assert_eq!(read(private.join("notes")), "untracked\n");
+}
+
+#[test]
+fn servers_sharing_a_repository_name_keep_separate_native_stores() {
+    let first = Harness::new();
+    let second = Harness::new();
+    second
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/README.md", Some("second server\n"))], false);
+    let private = first.clone_private();
+    first.take_log();
+
+    let output = second.output_in(
+        first.home.path(),
+        first.work.path(),
+        &[
+            "clone",
+            "owner/repo",
+            "other",
+            "--view",
+            "private",
+            "--native",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cloned: Value = serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone();
+    let other_store = scope_cli::native_vcs::store_root(
+        first.home.path(),
+        &second.server.api_url,
+        super::server::REPO_ID,
+    )
+    .unwrap();
+    assert_ne!(first.store(), other_store);
+    assert_eq!(cloned["store"], json!(other_store), "{cloned}");
+    assert_eq!(cloned["slabs_fetched"], 1, "{cloned}");
+    assert_eq!(
+        read(first.dir("other").join("README.md")),
+        "second server\n"
+    );
+    assert_eq!(read(private.join("README.md")), "hello\n");
+    assert!(first.take_log().is_empty());
+
+    let synced = first.run(&private, &["workspace", "sync"]);
+    assert!(paths(&synced["written"]).is_empty(), "{synced}");
+    assert_eq!(read(private.join("README.md")), "hello\n");
 }

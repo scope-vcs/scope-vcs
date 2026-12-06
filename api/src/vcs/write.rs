@@ -187,34 +187,44 @@ pub(super) async fn apply(
                 });
             }
             let merged_paths = zones.iter().map(|zone| zone.ops.len()).sum();
+            let occurred_at_unix = unix_now()?;
             let staged = storage::stage(state, &repo.repo_id, to_store, &next_seqs).await?;
-            store
+            let slabs = staged.slabs.clone();
+            let committed = store
                 .commit(NativeCommit {
                     repo_id: repo.repo_id.clone(),
                     change_id,
                     parent_change_id: ticket.base_change_id,
                     author_id: writer.author_id.clone(),
                     message: request.message,
-                    occurred_at_unix: unix_now()?,
+                    occurred_at_unix,
                     zones,
                     slabs: staged.slabs,
                     objects: staged.objects,
                     consume_ticket: Some(ticket.ticket_id),
                 })
-                .await?;
+                .await;
+            if let Err(error) = committed {
+                storage::discard_unless_ambiguous(state, &slabs, &error).await;
+                return Err(error.into());
+            }
             (staged.inline, merged_paths)
         }
         ApplyMode::Request { request_id } => {
             validate_request_id(&request_id)?;
             let staged = storage::stage(state, &repo.repo_id, to_store, &BTreeMap::new()).await?;
-            store
+            let stored = store
                 .store_draft_objects(
                     &repo.repo_id,
                     &staged.slabs,
                     &staged.objects,
                     Some(&ticket.ticket_id),
                 )
-                .await?;
+                .await;
+            if let Err(error) = stored {
+                storage::discard_unless_ambiguous(state, &staged.slabs, &error).await;
+                return Err(error.into());
+            }
             (staged.inline, 0)
         }
     };

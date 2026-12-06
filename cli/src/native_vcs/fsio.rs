@@ -73,10 +73,15 @@ pub(crate) fn detect_mode(metadata: &Metadata, _previous: Option<FileMode>) -> F
 
 #[cfg(not(unix))]
 pub(crate) fn detect_mode(metadata: &Metadata, previous: Option<FileMode>) -> FileMode {
-    if metadata.file_type().is_symlink() {
+    fallback_mode(metadata.file_type().is_symlink(), previous)
+}
+
+#[cfg_attr(all(unix, not(test)), expect(dead_code))]
+fn fallback_mode(is_symlink: bool, previous: Option<FileMode>) -> FileMode {
+    if is_symlink {
         FileMode::Symlink
-    } else if previous == Some(FileMode::Executable) {
-        FileMode::Executable
+    } else if let Some(mode @ (FileMode::Executable | FileMode::Symlink)) = previous {
+        mode
     } else {
         FileMode::Regular
     }
@@ -84,8 +89,25 @@ pub(crate) fn detect_mode(metadata: &Metadata, previous: Option<FileMode>) -> Fi
 
 pub(crate) fn read_content(path: &Path, mode: FileMode) -> anyhow::Result<Vec<u8>> {
     if mode == FileMode::Symlink {
-        let target = fs::read_link(path).with_context(|| format!("read {}", path.display()))?;
-        return Ok(target.to_string_lossy().into_owned().into_bytes());
+        #[cfg(unix)]
+        return read_link_target(path);
+        #[cfg(not(unix))]
+        return read_fallback_symlink(path);
+    }
+    fs::read(path).with_context(|| format!("read {}", path.display()))
+}
+
+fn read_link_target(path: &Path) -> anyhow::Result<Vec<u8>> {
+    let target = fs::read_link(path).with_context(|| format!("read {}", path.display()))?;
+    Ok(target.to_string_lossy().into_owned().into_bytes())
+}
+
+#[cfg_attr(all(unix, not(test)), expect(dead_code))]
+fn read_fallback_symlink(path: &Path) -> anyhow::Result<Vec<u8>> {
+    let metadata =
+        fs::symlink_metadata(path).with_context(|| format!("inspect {}", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        return read_link_target(path);
     }
     fs::read(path).with_context(|| format!("read {}", path.display()))
 }
@@ -146,5 +168,57 @@ pub(crate) fn ensure_empty_dir(path: &Path) -> anyhow::Result<()> {
             fs::create_dir_all(path).with_context(|| format!("create {}", path.display()))
         }
         Err(error) => Err(error).with_context(|| format!("inspect {}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fallback_mode, read_content, read_fallback_symlink};
+    use scope_vcs::FileMode;
+    use std::fs;
+
+    #[test]
+    fn fallback_mode_keeps_cached_symlink_and_executable_modes() {
+        assert_eq!(fallback_mode(true, None), FileMode::Symlink);
+        assert_eq!(
+            fallback_mode(true, Some(FileMode::Regular)),
+            FileMode::Symlink
+        );
+        assert_eq!(
+            fallback_mode(false, Some(FileMode::Symlink)),
+            FileMode::Symlink
+        );
+        assert_eq!(
+            fallback_mode(false, Some(FileMode::Executable)),
+            FileMode::Executable
+        );
+        assert_eq!(
+            fallback_mode(false, Some(FileMode::Regular)),
+            FileMode::Regular
+        );
+        assert_eq!(fallback_mode(false, None), FileMode::Regular);
+    }
+
+    #[test]
+    fn fallback_symlink_reads_plain_target_files_and_real_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain-link");
+        fs::write(&plain, "../README.md").unwrap();
+        assert_eq!(read_fallback_symlink(&plain).unwrap(), b"../README.md");
+        assert!(read_fallback_symlink(&dir.path().join("missing")).is_err());
+        #[cfg(unix)]
+        {
+            let real = dir.path().join("real-link");
+            std::os::unix::fs::symlink("../README.md", &real).unwrap();
+            assert_eq!(read_fallback_symlink(&real).unwrap(), b"../README.md");
+            assert_eq!(
+                read_content(&real, FileMode::Symlink).unwrap(),
+                b"../README.md"
+            );
+        }
+        assert_eq!(
+            read_content(&plain, FileMode::Regular).unwrap(),
+            b"../README.md"
+        );
     }
 }

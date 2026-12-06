@@ -85,10 +85,18 @@ impl Harness {
         self.work.path().join(name)
     }
 
+    pub(crate) fn store(&self) -> PathBuf {
+        scope_cli::native_vcs::store_root(self.home.path(), &self.server.api_url, REPO_ID).unwrap()
+    }
+
     pub(crate) fn output(&self, cwd: &Path, args: &[&str]) -> std::process::Output {
+        self.output_in(self.home.path(), cwd, args)
+    }
+
+    pub(crate) fn output_in(&self, home: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
         self.server
             .command(cwd)
-            .env("SCOPE_VCS_HOME", self.home.path())
+            .env("SCOPE_VCS_HOME", home)
             .arg("--json")
             .args(args)
             .output()
@@ -164,7 +172,7 @@ fn native_clone_and_public_workspace_share_one_store() {
         "export const secret = 2;\n"
     );
     assert!(private.join(".scope-workspace.json").is_file());
-    let store = scope_cli::native_vcs::store_root(harness.home.path(), REPO_ID).unwrap();
+    let store = harness.store();
     let object = blob_id(APP.as_bytes()).to_hex();
     assert!(
         store

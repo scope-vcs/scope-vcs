@@ -2,8 +2,9 @@ use super::objects::ZoneObjects;
 use crate::{error::ApiError, state::AppState};
 use axum::body::Bytes;
 use scope_domain::views::ZoneId;
-use scope_postgres::db::{
-    NativeObjectLocation, NativeObjectPayload, NativeObjectWrite, NativeSlabWrite,
+use scope_postgres::{
+    db::{NativeObjectLocation, NativeObjectPayload, NativeObjectWrite, NativeSlabWrite},
+    error::{PostgresError, PostgresErrorKind},
 };
 use scope_vcs::{
     INLINE_UPLOAD_LIMIT_BYTES, ObjectId, SealedSlab, SlabObjectKind, SlabReader, SlabWriter,
@@ -65,6 +66,20 @@ pub(super) async fn stage(
         });
     }
     let mut staged = StagedObjects::default();
+    if let Err(error) = stage_slabs(state, repo_id, blobs, zone_seqs, &mut staged).await {
+        discard(state, &staged.slabs).await;
+        return Err(error);
+    }
+    Ok(staged)
+}
+
+async fn stage_slabs(
+    state: &AppState,
+    repo_id: &str,
+    blobs: ZoneObjects,
+    zone_seqs: &BTreeMap<ZoneId, u64>,
+    staged: &mut StagedObjects,
+) -> Result<(), ApiError> {
     for (zone, objects) in blobs {
         let seq = zone_seqs.get(&zone).copied().unwrap_or(0);
         let kek = zone_kek(state, repo_id, &zone);
@@ -80,11 +95,14 @@ pub(super) async fn stage(
             let slab_id = hex::encode(slab.slab_id);
             let object_key = slab_storage_key(repo_id, &zone, &slab_id);
             let compressed_bytes = slab.bytes.len() as u64;
-            state
+            if let Err(error) = state
                 .object_backend
                 .put(&object_key, Bytes::from(slab.bytes))
                 .await
-                .map_err(backend_error)?;
+            {
+                delete_slab(state, &object_key).await;
+                return Err(backend_error(error));
+            }
             staged
                 .objects
                 .extend(ids.into_iter().map(|object_id| NativeObjectWrite {
@@ -103,7 +121,35 @@ pub(super) async fn stage(
             });
         }
     }
-    Ok(staged)
+    Ok(())
+}
+
+pub(super) async fn discard(state: &AppState, slabs: &[NativeSlabWrite]) {
+    for slab in slabs {
+        delete_slab(state, &slab.object_key).await;
+    }
+}
+
+pub(super) async fn discard_unless_ambiguous(
+    state: &AppState,
+    slabs: &[NativeSlabWrite],
+    error: &PostgresError,
+) {
+    if error.kind == PostgresErrorKind::Unavailable {
+        tracing::warn!(
+            %error,
+            slabs = slabs.len(),
+            "native VCS commit outcome is unknown; keeping staged slabs"
+        );
+        return;
+    }
+    discard(state, slabs).await;
+}
+
+async fn delete_slab(state: &AppState, object_key: &str) {
+    if let Err(error) = state.object_backend.delete(object_key).await {
+        tracing::warn!(%error, object_key, "failed to delete an uncommitted native VCS slab");
+    }
 }
 
 fn seal_slabs(

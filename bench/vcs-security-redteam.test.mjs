@@ -3,10 +3,13 @@ import test from 'node:test';
 
 import { NativeVcsClient } from './native-vcs-client.mjs';
 import { NativeVcsStub } from './native-vcs-stub.mjs';
-import { normalizeRejection } from './vcs-redteam-checks.mjs';
+import { PRIVATE_RULE, TRAVERSAL_PATH, normalizeRejection, overlapAncestor } from './vcs-redteam-checks.mjs';
 import { inviteToken, redTeamClients, redTeamConfig, runRedTeam, withPrivateRule } from './vcs-security-redteam.mjs';
 
-const INVARIANTS = ['1-dedup-oracle', '2-proof-of-possession', '3-cross-zone-slab', '4-rule-rejection', '5-view-isolation'];
+const INVARIANTS = [
+  '1-dedup-oracle', '2-proof-of-possession', '3-cross-zone-slab', '4-rule-rejection', '5-view-isolation',
+  'canonical_path_validation', 'cross_zone_overlap_no_oracle',
+];
 
 async function withStub(options, run) {
   const stub = new NativeVcsStub(options);
@@ -61,6 +64,29 @@ test('an existence oracle in path rejections fails the rule invariant', async ()
     const failure = result.checks.find(({ ok }) => !ok);
     assert.match(failure.name, /indistinguishable/);
   });
+});
+
+test('a server accepting path traversal fails only the canonical path invariant', async () => {
+  await withStub({ lenientPaths: true }, async (apiUrl) => {
+    const result = await runRedTeam(clients(apiUrl, 'member-token'));
+    assert.deepEqual(failedInvariants(result), ['canonical_path_validation']);
+    assert.ok(result.checks.filter(({ ok }) => !ok).every(({ name }) => name.includes(TRAVERSAL_PATH)));
+  });
+});
+
+test('an overlap rejection that reveals private descendants fails only the overlap invariant', async () => {
+  await withStub({ overlapOracle: true }, async (apiUrl) => {
+    const result = await runRedTeam(clients(apiUrl, 'member-token'));
+    assert.deepEqual(failedInvariants(result), ['cross_zone_overlap_no_oracle']);
+    assert.match(result.checks.find(({ ok }) => !ok).name, /identical before and after/);
+  });
+});
+
+test('the overlap probe targets a strict ancestor of the private rule', () => {
+  assert.equal(PRIVATE_RULE.path, '/secret/**');
+  assert.equal(overlapAncestor(), '/secret');
+  assert.equal(overlapAncestor({ path: '/private/secret.txt' }), '/private');
+  assert.equal(overlapAncestor({ path: '/private/deep/**' }), '/private');
 });
 
 test('an unreachable native API records a seed failure instead of passing', async () => {

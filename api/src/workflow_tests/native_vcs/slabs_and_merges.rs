@@ -309,3 +309,52 @@ async fn native_vcs_first_native_push_initializes_an_awaiting_repository() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn native_vcs_stale_slab_sized_apply_leaves_no_uncommitted_slabs() {
+    let native = native().await;
+    let first = large(300 * 1024, 5);
+    native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/assets/first.bin", &first)],
+            vec![upload(&first)],
+        )
+        .await;
+    assert_eq!(native.state.test_object_backend.object_count(), 1);
+
+    let stale_blob = large(300 * 1024, 9);
+    let ops = [upsert("/assets/stale.bin", &stale_blob)];
+    let stale = native.prepare("public", &member(), &ops).await;
+    native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/docs/moved.txt", b"moved")],
+            vec![upload(b"moved")],
+        )
+        .await;
+    let (status, body) = native
+        .apply_raw(
+            "public",
+            &member(),
+            stale.ticket_id,
+            &ops,
+            vec![upload(&stale_blob)],
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(native.state.test_object_backend.object_count(), 1);
+    assert!(
+        !native
+            .state
+            .test_object_backend
+            .contains_bytes(&stale_blob[..4096])
+    );
+}

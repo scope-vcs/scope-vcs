@@ -244,6 +244,8 @@ pub(super) async fn merge(
             .filter(|(_, merge)| !merge.ops.is_empty())
             .map(|(zone, merge)| (zone.clone(), merge.head + 1))
             .collect();
+        let change_id = random_change_id()?;
+        let occurred_at_unix = unix_now()?;
         let staged = storage::stage(
             state,
             &repo.repo_id,
@@ -251,7 +253,7 @@ pub(super) async fn merge(
             &next_seqs,
         )
         .await?;
-        let change_id = random_change_id()?;
+        let slabs = staged.slabs.clone();
         let zones = merges
             .into_iter()
             .filter(|(_, merge)| !merge.ops.is_empty())
@@ -270,13 +272,16 @@ pub(super) async fn merge(
                 parent_change_id: request.base_change_id,
                 author_id: writer.author_id.clone(),
                 message: request.message.clone(),
-                occurred_at_unix: unix_now()?,
+                occurred_at_unix,
                 zones,
                 slabs: staged.slabs,
                 objects: staged.objects,
                 consume_ticket: None,
             })
             .await;
+        if let Err(error) = &committed {
+            storage::discard_unless_ambiguous(state, &slabs, error).await;
+        }
         match committed {
             Ok(_) => {
                 return Ok(MergeOutcome::Landed(MergeResponse {

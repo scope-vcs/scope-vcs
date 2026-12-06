@@ -51,8 +51,22 @@ pub(crate) fn validate_repo_id(repo_id: &str) -> anyhow::Result<()> {
     }
 }
 
-pub fn store_root(base: &Path, repo_id: &str) -> anyhow::Result<PathBuf> {
+pub(crate) fn store_origin(api_url: &str) -> anyhow::Result<String> {
+    let parsed = reqwest::Url::parse(api_url.trim())
+        .map_err(|error| anyhow::anyhow!("invalid Scope API URL {api_url}: {error}"))?;
+    if !parsed.has_host() {
+        anyhow::bail!("invalid Scope API URL {api_url}: missing host");
+    }
+    Ok(format!(
+        "{}{}",
+        parsed.origin().ascii_serialization(),
+        parsed.path().trim_end_matches('/')
+    ))
+}
+
+pub fn store_root(base: &Path, api_url: &str, repo_id: &str) -> anyhow::Result<PathBuf> {
     validate_repo_id(repo_id)?;
+    let origin = store_origin(api_url)?;
     let slug = repo_id
         .chars()
         .map(|character| {
@@ -66,7 +80,12 @@ pub fn store_root(base: &Path, repo_id: &str) -> anyhow::Result<PathBuf> {
         .collect::<String>();
     let digest = ObjectId::hash_parts(
         HashDomain::Blob,
-        &[b"scope-native-store\0", repo_id.as_bytes()],
+        &[
+            b"scope-native-store\0",
+            origin.as_bytes(),
+            b"\0",
+            repo_id.as_bytes(),
+        ],
     );
     Ok(base.join(format!("{slug}-{}", digest.to_hex())))
 }
@@ -158,7 +177,7 @@ pub(crate) fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{store_root, validate_repo_id, workspace_file};
+    use super::{store_origin, store_root, validate_repo_id, workspace_file};
     use serde_json::json;
     use std::path::Path;
 
@@ -188,7 +207,8 @@ mod tests {
     #[test]
     fn owner_name_repository_ids_get_distinct_filesystem_safe_stores() {
         let base = Path::new("/stores");
-        let owned = store_root(base, "adam/demo").unwrap();
+        let api = "https://scope.example";
+        let owned = store_root(base, api, "adam/demo").unwrap();
         let name = owned.file_name().unwrap().to_str().unwrap();
         assert!(name.starts_with("adam_demo-"), "{name}");
         assert!(
@@ -197,9 +217,9 @@ mod tests {
             "{name}"
         );
         assert_eq!(owned.parent(), Some(base));
-        assert_eq!(owned, store_root(base, "adam/demo").unwrap());
-        assert_ne!(owned, store_root(base, "adam_demo").unwrap());
-        assert_ne!(owned, store_root(base, "Adam/demo").unwrap());
+        assert_eq!(owned, store_root(base, api, "adam/demo").unwrap());
+        assert_ne!(owned, store_root(base, api, "adam_demo").unwrap());
+        assert_ne!(owned, store_root(base, api, "Adam/demo").unwrap());
         for bad in [
             "",
             "/adam",
@@ -212,5 +232,38 @@ mod tests {
             assert!(validate_repo_id(bad).is_err(), "{bad:?}");
         }
         assert!(validate_repo_id(&"a".repeat(257)).is_err());
+    }
+
+    #[test]
+    fn same_repository_on_different_servers_gets_distinct_stores() {
+        let base = Path::new("/stores");
+        let first = store_root(base, "https://one.example", "adam/demo").unwrap();
+        let second = store_root(base, "https://two.example", "adam/demo").unwrap();
+        let other_port = store_root(base, "https://one.example:8443", "adam/demo").unwrap();
+        let plain = store_root(base, "http://one.example", "adam/demo").unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first, other_port);
+        assert_ne!(first, plain);
+        for equivalent in [
+            "https://one.example/",
+            "HTTPS://ONE.example",
+            "https://One.Example:443/",
+            " https://one.example ",
+        ] {
+            assert_eq!(
+                store_root(base, equivalent, "adam/demo").unwrap(),
+                first,
+                "{equivalent}"
+            );
+        }
+        assert_eq!(
+            store_origin("https://one.example/api/").unwrap(),
+            "https://one.example/api"
+        );
+        assert_ne!(
+            store_root(base, "https://one.example/api", "adam/demo").unwrap(),
+            first
+        );
+        assert!(store_root(base, "not a url", "adam/demo").is_err());
     }
 }

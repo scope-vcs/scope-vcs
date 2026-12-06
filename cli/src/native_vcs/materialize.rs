@@ -80,7 +80,14 @@ pub(super) fn materialize(
                             only_removed_files(root, &destination, &removable)?
                         }
                         Ok(_) => false,
-                        Err(_) => true,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
+                            blocked_by_removed_file(root, &destination, &removable)?
+                        }
+                        Err(error) => {
+                            return Err(error)
+                                .with_context(|| format!("inspect {}", destination.display()));
+                        }
                     };
                 if !replaceable {
                     conflicts.push(path.to_string());
@@ -130,7 +137,14 @@ fn converged(destination: &Path, entry: &UnionEntry) -> anyhow::Result<Option<Ca
     let metadata = match fs::symlink_metadata(destination) {
         Ok(metadata) if !metadata.is_dir() => metadata,
         Ok(_) => return Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
         Err(error) => {
             return Err(error).with_context(|| format!("inspect {}", destination.display()));
         }
@@ -175,6 +189,33 @@ fn only_removed_files(
         }
     }
     Ok(found)
+}
+
+fn blocked_by_removed_file(
+    root: &Path,
+    destination: &Path,
+    removable: &BTreeSet<&ScopePath>,
+) -> anyhow::Result<bool> {
+    for ancestor in destination.ancestors().skip(1) {
+        if ancestor == root || !ancestor.starts_with(root) {
+            break;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) if metadata.is_dir() => return Ok(false),
+            Ok(_) => {
+                return Ok(scope_path(root, ancestor).is_some_and(|path| removable.contains(&path)));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("inspect {}", ancestor.display()));
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn write_entry(root: &Path, store: &NativeStore, entry: &UnionEntry) -> anyhow::Result<CachedFile> {
