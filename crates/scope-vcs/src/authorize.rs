@@ -41,14 +41,28 @@ impl fmt::Display for PathRejection {
 }
 
 fn hides_descendant(repo_config: &RepoConfig, view: &ViewId, path: &ScopePath) -> bool {
-    let prefix = format!("{}/", path.as_str().to_lowercase());
+    let lower = path.as_str().to_lowercase();
+    let prefix = format!("{lower}/");
     let views = repo_config.views();
-    repo_config.files.rules.iter().any(|rule| {
+    let default_hidden = !views.reads_zone(view, &repo_config.files.default);
+    let covered_recursively = default_hidden
+        && repo_config.files.rules.iter().any(|rule| {
+            let Some(base) = rule.path.strip_suffix("/**") else {
+                return false;
+            };
+            views.reads_zone(view, &rule.zone)
+                && ScopePath::parse(base).is_ok_and(|parsed| {
+                    let base = parsed.as_str().to_lowercase();
+                    lower == base || lower.starts_with(&format!("{base}/"))
+                })
+        });
+    let explicit_hidden = repo_config.files.rules.iter().any(|rule| {
         let base = rule.path.strip_suffix("/**").unwrap_or(&rule.path);
         !views.reads_zone(view, &rule.zone)
             && ScopePath::parse(base)
                 .is_ok_and(|parsed| parsed.as_str().to_lowercase().starts_with(&prefix))
-    })
+    });
+    explicit_hidden || (default_hidden && !covered_recursively)
 }
 
 pub fn authorize_path(
@@ -91,4 +105,41 @@ pub fn authorize_op(
         op.path(),
         matches!(op, DeltaOp::Upsert { .. }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scope_domain::repo_config::RepoConfigFileRule;
+
+    #[test]
+    fn exact_public_rule_under_default_private_rejects_restricted_upsert() {
+        let public_zone = ZoneId::parse("public").unwrap();
+        let private_zone = ZoneId::parse("private").unwrap();
+        let public_view = ViewId::parse("public").unwrap();
+        let private_view = ViewId::parse("private").unwrap();
+        let mut config = RepoConfig::with_default_zone(private_zone);
+        config.files.rules = vec![
+            RepoConfigFileRule {
+                path: "/docs".to_string(),
+                zone: public_zone.clone(),
+            },
+            RepoConfigFileRule {
+                path: "/public/**".to_string(),
+                zone: public_zone,
+            },
+        ];
+        config.validate().unwrap();
+        let docs = ScopePath::parse("/docs").unwrap();
+        let public_file = ScopePath::parse("/public/guide.md").unwrap();
+        assert_eq!(
+            authorize_path(&config, &public_view, &docs, true)
+                .unwrap_err()
+                .reason,
+            PathRejectionReason::OutsideView
+        );
+        assert!(authorize_path(&config, &public_view, &docs, false).is_ok());
+        assert!(authorize_path(&config, &private_view, &docs, true).is_ok());
+        assert!(authorize_path(&config, &public_view, &public_file, true).is_ok());
+    }
 }

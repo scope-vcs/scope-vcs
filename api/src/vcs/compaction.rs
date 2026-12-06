@@ -72,7 +72,9 @@ pub(crate) async fn compact_inline_objects(
         .iter()
         .map(|(_, bytes)| bytes.len() as u64)
         .sum::<u64>();
-    if inline.is_empty() || total < min_inline_bytes {
+    if inline.is_empty()
+        || (total < min_inline_bytes && (inline.len() as u64) < COMPACT_MAX_OBJECTS)
+    {
         return Ok(CompactionReport::default());
     }
     let mut objects = BTreeMap::<ObjectId, Vec<u8>>::new();

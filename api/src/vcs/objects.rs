@@ -116,6 +116,7 @@ pub(super) async fn verify_possession(
         .published_objects_in(repo_id, &zones, &ids)
         .await?;
     let mut to_store = ZoneObjects::new();
+    let mut expanded_bytes = 0_u64;
     for (zone, ids) in references {
         for (id, size_bytes) in ids {
             if is_stored(&stored, &zone, &id, size_bytes)? {
@@ -124,6 +125,12 @@ pub(super) async fn verify_possession(
             let bytes = uploads.get(&id).ok_or_else(|| {
                 ApiError::bad_request(format!("object {id} must be uploaded with this change"))
             })?;
+            expanded_bytes = expanded_bytes.saturating_add(bytes.len() as u64);
+            if expanded_bytes > MAX_UPLOAD_BYTES {
+                return Err(ApiError::payload_too_large(format!(
+                    "a native push can store at most {MAX_UPLOAD_BYTES} bytes across zones"
+                )));
+            }
             to_store
                 .entry(zone.clone())
                 .or_default()
