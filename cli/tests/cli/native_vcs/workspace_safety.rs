@@ -126,10 +126,8 @@ fn restricted_clone_pushes_edits_and_new_files_in_its_visible_zone() {
     assert_eq!(result["files"], 4, "{result}");
     let public = harness.dir("public");
     let labels: Value = serde_json::from_str(&read(
-        harness
-            .home
-            .path()
-            .join(super::server::REPO_ID)
+        scope_cli::native_vcs::store_root(harness.home.path(), super::server::REPO_ID)
+            .unwrap()
             .join("repo-config-labels.json"),
     ))
     .unwrap();
@@ -182,4 +180,76 @@ fn restricted_clone_pushes_edits_and_new_files_in_its_visible_zone() {
     assert!(paths(&synced["removed"]).is_empty(), "{synced}");
     assert_eq!(synced["frontier"], json!({"public": 2}));
     assert_eq!(read(public.join("README.md")), "public edit\n");
+}
+
+#[test]
+fn sync_adopts_files_an_interrupted_sync_already_wrote() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.repo.lock().unwrap().commit(
+        &[
+            ("/README.md", Some("remote\n")),
+            ("/docs/new.md", Some("new\n")),
+            ("/docs/other.md", Some("theirs\n")),
+        ],
+        false,
+    );
+    fs::write(private.join("README.md"), "remote\n").unwrap();
+    fs::write(private.join("docs/new.md"), "new\n").unwrap();
+    fs::write(private.join("docs/other.md"), "mine\n").unwrap();
+
+    let stderr = failure(&harness, &private, &["workspace", "sync"]);
+    assert!(
+        stderr.contains("local edits would be overwritten in /docs/other.md"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("/README.md"), "{stderr}");
+    assert!(!stderr.contains("/docs/new.md"), "{stderr}");
+
+    fs::remove_file(private.join("docs/other.md")).unwrap();
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(paths(&synced["written"]), ["/docs/other.md"], "{synced}");
+    assert_eq!(read(private.join("README.md")), "remote\n");
+    assert_eq!(read(private.join("docs/new.md")), "new\n");
+    assert_eq!(read(private.join("docs/other.md")), "theirs\n");
+    assert!(marker_zones(&private).contains(&"/docs/new.md public".to_string()));
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_replaces_a_symlink_atomically_without_leaving_temp_files() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit_symlink("/docs/link", "old.md");
+    harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(
+        fs::read_link(private.join("docs/link")).unwrap(),
+        std::path::Path::new("old.md")
+    );
+
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit_symlink("/docs/link", "../README.md");
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(paths(&synced["written"]), ["/docs/link"], "{synced}");
+    assert_eq!(
+        fs::read_link(private.join("docs/link")).unwrap(),
+        std::path::Path::new("../README.md")
+    );
+    let leftovers = fs::read_dir(private.join("docs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect::<Vec<_>>();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
 }

@@ -98,6 +98,36 @@ fn invalid_deltas_are_rejected() {
 }
 
 #[test]
+fn deltas_with_noncanonical_or_root_paths_are_rejected() {
+    let base = manifest(&[("/a", b"1")]);
+    for raw in [
+        "/../outside.txt",
+        "outside.txt",
+        "/a//b",
+        "/a/./b",
+        "/b/",
+        "/",
+    ] {
+        let smuggled = serde_json::from_value(serde_json::json!({
+            "op": "delete",
+            "path": raw,
+        }))
+        .unwrap();
+        let mut forged = delta(0, vec![smuggled]);
+        assert!(
+            matches!(forged.validate(), Err(VcsError::InvalidDelta(_))),
+            "{raw}"
+        );
+        assert!(
+            matches!(base.apply_delta(&forged), Err(VcsError::InvalidDelta(_))),
+            "{raw}"
+        );
+        forged.ops = vec![upsert("/b", b"2")];
+        assert!(forged.validate().is_ok());
+    }
+}
+
+#[test]
 fn deltas_round_trip_canonically() {
     let original = delta(9, vec![upsert("/x", b"x"), delete("/y")]);
     let decoded = ZoneDelta::decode_canonical(&original.encode_canonical()).unwrap();

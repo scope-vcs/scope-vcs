@@ -37,9 +37,9 @@ pub fn sync_workspace(
     let change_id = if context.needs_open()? {
         context.open(false, &mut stats)?.change_id
     } else {
-        context.sync(&mut stats)?
+        context.sync(&mut stats)?.change_id
     };
-    let entries = context.visible_entries()?;
+    let (frontier, entries) = context.snapshot()?;
     context.ensure_objects(&entries, &mut stats)?;
     let report = materialize(
         &workspace.root,
@@ -47,7 +47,6 @@ pub fn sync_workspace(
         &workspace.marker.files,
         &entries,
     )?;
-    let frontier = workspace.store.frontier(workspace.config.views(), &view)?;
     workspace.marker.change_id = change_id;
     workspace.marker.frontier = frontier.clone();
     workspace.marker.set_files(report.files);

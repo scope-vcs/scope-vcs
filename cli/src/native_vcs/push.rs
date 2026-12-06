@@ -4,6 +4,7 @@ use super::{
     fetch::{FetchStats, ViewContext},
     fsio::{detect_mode, mtime_nanos, read_content},
     marker::CachedFile,
+    materialize::materialize,
     paths::workspace_file,
     scan::{ChangeKind, LocalChange, scan},
     store::ZoneState,
@@ -133,23 +134,29 @@ fn labels_exact(workspace: &Workspace) -> bool {
             == 1
 }
 
+struct Settle<'a> {
+    applied: &'a BTreeMap<ZoneId, u64>,
+    pushed_added: bool,
+    change_id: ChangeId,
+    message: &'a str,
+}
+
 fn settle_with_server(
     remote: &NativeRemote<'_>,
     workspace: &mut Workspace,
-    staged: &mut Staged,
-    applied: &BTreeMap<ZoneId, u64>,
-    pushed_added: bool,
-    change_id: ChangeId,
-    message: &str,
+    staged: &Staged,
+    files: &mut Vec<CachedFile>,
+    settle: Settle<'_>,
 ) -> anyhow::Result<()> {
     let exact = labels_exact(workspace);
-    if exact || !pushed_added {
-        advance_store(workspace, staged, change_id, message)?;
+    if exact || !settle.pushed_added {
+        advance_store(workspace, staged, settle.change_id, settle.message)?;
     }
-    let behind = applied
+    let behind = settle
+        .applied
         .iter()
         .any(|(zone, head)| workspace.marker.frontier.get(zone).copied().unwrap_or(0) != *head);
-    if exact || (!pushed_added && !behind) {
+    if exact || (!settle.pushed_added && !behind) {
         return Ok(());
     }
     let view = workspace.marker.view.clone();
@@ -159,18 +166,28 @@ fn settle_with_server(
         views: workspace.config.views(),
         view: &view,
     };
-    context.sync(&mut FetchStats::default())?;
-    let zones = context
-        .visible_entries()?
-        .into_iter()
-        .map(|entry| (entry.path().clone(), entry.zone))
-        .collect::<BTreeMap<_, _>>();
-    for file in staged.files.values_mut().flatten() {
-        if let Some(zone) = zones.get(&file.path) {
-            file.zone = zone.clone();
+    let mut stats = FetchStats::default();
+    let synced = context.sync(&mut stats)?;
+    let (frontier, entries) = context.snapshot()?;
+    if synced
+        .delta_changes
+        .iter()
+        .any(|delta_change| *delta_change != settle.change_id)
+    {
+        context.ensure_objects(&entries, &mut stats)?;
+        *files = materialize(&workspace.root, &workspace.store, files, &entries)?.files;
+    } else {
+        let zones = entries
+            .into_iter()
+            .map(|entry| (entry.path().clone(), entry.zone))
+            .collect::<BTreeMap<_, _>>();
+        for file in files.iter_mut() {
+            if let Some(zone) = zones.get(&file.path) {
+                file.zone = zone.clone();
+            }
         }
     }
-    workspace.marker.frontier = workspace.store.frontier(workspace.config.views(), &view)?;
+    workspace.marker.frontier = frontier;
     Ok(())
 }
 
@@ -186,7 +203,7 @@ pub fn push_workspace(
         return Err(CliError::usage("nothing to push; the workspace is clean").into());
     }
     enforce_policy(workspace, &scanned.changes)?;
-    let mut staged = stage(workspace, &scanned.changes)?;
+    let staged = stage(workspace, &scanned.changes)?;
     let view = workspace.marker.view.clone();
     let candidates = staged
         .ops
@@ -236,15 +253,6 @@ pub fn push_workspace(
         .changes
         .iter()
         .any(|change| change.status == ChangeKind::Added);
-    settle_with_server(
-        remote,
-        workspace,
-        &mut staged,
-        &applied.frontier,
-        pushed_added,
-        applied.change_id,
-        message,
-    )?;
     let mut files = workspace
         .marker
         .files
@@ -252,12 +260,24 @@ pub fn push_workspace(
         .filter(|file| !staged.files.contains_key(&file.path))
         .cloned()
         .collect::<Vec<_>>();
-    files.extend(staged.files.into_values().flatten());
+    files.extend(staged.files.values().flatten().cloned());
     for refreshed in scanned.refreshed {
         if let Some(file) = files.iter_mut().find(|file| file.path == refreshed.path) {
             *file = refreshed;
         }
     }
+    settle_with_server(
+        remote,
+        workspace,
+        &staged,
+        &mut files,
+        Settle {
+            applied: &applied.frontier,
+            pushed_added,
+            change_id: applied.change_id,
+            message,
+        },
+    )?;
     workspace.marker.set_files(files);
     workspace.marker.change_id = Some(applied.change_id);
     workspace.marker.save(&workspace.root, &workspace.store)?;

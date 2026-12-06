@@ -1,6 +1,6 @@
 use super::{
     fsio::{read_json, seal_read_only, temp_sibling, write_json},
-    paths::validate_repo_id,
+    paths::store_root,
 };
 use anyhow::Context;
 use scope_domain::{
@@ -71,8 +71,7 @@ pub struct NativeStore {
 
 impl NativeStore {
     pub fn open(base: &Path, repo_id: &str) -> anyhow::Result<Self> {
-        validate_repo_id(repo_id)?;
-        let root = base.join(repo_id);
+        let root = store_root(base, repo_id)?;
         fs::create_dir_all(root.join("objects"))
             .with_context(|| format!("create native store {}", root.display()))?;
         fs::create_dir_all(root.join("zones"))?;
@@ -154,18 +153,6 @@ impl NativeStore {
             .into_iter()
             .filter_map(|(zone, state)| state.map(|state| (zone, state.head_seq)))
             .collect())
-    }
-
-    pub fn zone_manifests(
-        &self,
-        views: &Views,
-        view: &ViewId,
-    ) -> anyhow::Result<BTreeMap<ZoneId, ZoneManifest>> {
-        self.view_zone_states(views, view)?
-            .into_iter()
-            .filter_map(|(zone, state)| state.map(|state| (zone, state)))
-            .map(|(zone, state)| Ok((zone, state.manifest()?)))
-            .collect()
     }
 
     pub fn repo_config(&self) -> anyhow::Result<Option<RepoConfig>> {

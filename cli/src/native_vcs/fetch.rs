@@ -17,6 +17,11 @@ pub(super) struct FetchStats {
     pub slabs_fetched: usize,
 }
 
+pub(super) struct Synced {
+    pub change_id: Option<ChangeId>,
+    pub delta_changes: BTreeSet<ChangeId>,
+}
+
 pub(super) struct ViewContext<'a> {
     pub remote: &'a NativeRemote<'a>,
     pub store: &'a NativeStore,
@@ -111,7 +116,7 @@ impl ViewContext<'_> {
         }))
     }
 
-    pub(super) fn sync(&self, stats: &mut FetchStats) -> anyhow::Result<Option<ChangeId>> {
+    pub(super) fn sync(&self, stats: &mut FetchStats) -> anyhow::Result<Synced> {
         let frontier = self.store.frontier(self.views, self.view)?;
         let response = self.remote.sync(
             self.view,
@@ -139,12 +144,30 @@ impl ViewContext<'_> {
             }
             self.store.write_zone_state(zone, &state)?;
         }
-        Ok(response.change_id)
+        Ok(Synced {
+            change_id: response.change_id,
+            delta_changes: response
+                .deltas
+                .values()
+                .flatten()
+                .map(|delta| delta.change_id)
+                .collect(),
+        })
     }
 
-    pub(super) fn visible_entries(&self) -> anyhow::Result<Vec<UnionEntry>> {
-        let manifests = self.store.zone_manifests(self.views, self.view)?;
-        union_view_manifests(self.views, self.view, &manifests).context("compute the view union")
+    pub(super) fn snapshot(&self) -> anyhow::Result<(BTreeMap<ZoneId, u64>, Vec<UnionEntry>)> {
+        let mut frontier = BTreeMap::new();
+        let mut manifests = BTreeMap::new();
+        for (zone, state) in self.store.view_zone_states(self.views, self.view)? {
+            let Some(state) = state else {
+                continue;
+            };
+            frontier.insert(zone.clone(), state.head_seq);
+            manifests.insert(zone, state.manifest()?);
+        }
+        let entries = union_view_manifests(self.views, self.view, &manifests)
+            .context("compute the view union")?;
+        Ok((frontier, entries))
     }
 
     pub(super) fn ensure_objects(

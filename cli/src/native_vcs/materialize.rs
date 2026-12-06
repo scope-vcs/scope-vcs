@@ -1,5 +1,5 @@
 use super::{
-    fsio::{create_symlink, mtime_nanos, set_mode, temp_sibling},
+    fsio::{create_symlink, detect_mode, mtime_nanos, read_content, set_mode, temp_sibling},
     marker::CachedFile,
     paths::{scope_path, workspace_file},
     scan::{Freshness, freshness},
@@ -8,7 +8,7 @@ use super::{
 use crate::error::CliError;
 use anyhow::Context;
 use scope_domain::policy::ScopePath;
-use scope_vcs::{FileMode, UnionEntry};
+use scope_vcs::{FileMode, UnionEntry, chunking::blob_id};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,6 +27,7 @@ pub(super) struct MaterializeReport {
 
 enum Step<'a> {
     Keep(&'a UnionEntry, &'a CachedFile),
+    Adopt(CachedFile),
     Write(&'a UnionEntry),
     Remove(&'a CachedFile),
 }
@@ -66,21 +67,21 @@ pub(super) fn materialize(
             {
                 steps.push(Step::Keep(entry, file));
             }
-            Some(file) => {
-                if !freshness(root, file)?.is_clean() {
-                    conflicts.push(path.to_string());
-                }
-                steps.push(Step::Write(entry));
-            }
-            None => {
+            Some(file) if freshness(root, file)?.is_clean() => steps.push(Step::Write(entry)),
+            _ => {
                 let destination = workspace_file(root, path)?;
-                let replaceable = match fs::symlink_metadata(&destination) {
-                    Ok(metadata) if metadata.is_dir() => {
-                        only_removed_files(root, &destination, &removable)?
-                    }
-                    Ok(_) => false,
-                    Err(_) => true,
-                };
+                if let Some(adopted) = converged(&destination, entry)? {
+                    steps.push(Step::Adopt(adopted));
+                    continue;
+                }
+                let replaceable = !old.contains_key(path)
+                    && match fs::symlink_metadata(&destination) {
+                        Ok(metadata) if metadata.is_dir() => {
+                            only_removed_files(root, &destination, &removable)?
+                        }
+                        Ok(_) => false,
+                        Err(_) => true,
+                    };
                 if !replaceable {
                     conflicts.push(path.to_string());
                 }
@@ -105,6 +106,10 @@ pub(super) fn materialize(
                     ..file.clone()
                 });
             }
+            Step::Adopt(file) => {
+                report.unchanged += 1;
+                report.files.push(file);
+            }
             Step::Write(entry) => {
                 report.files.push(write_entry(root, store, entry)?);
                 report.written.push(entry.path().clone());
@@ -119,6 +124,35 @@ pub(super) fn materialize(
         .files
         .sort_by(|left, right| left.path.cmp(&right.path));
     Ok(report)
+}
+
+fn converged(destination: &Path, entry: &UnionEntry) -> anyhow::Result<Option<CachedFile>> {
+    let metadata = match fs::symlink_metadata(destination) {
+        Ok(metadata) if !metadata.is_dir() => metadata,
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("inspect {}", destination.display()));
+        }
+    };
+    let mode = detect_mode(&metadata, Some(entry.entry.mode));
+    if mode != entry.entry.mode
+        || blob_id(&read_content(destination, mode)?) != entry.entry.object_id
+    {
+        return Ok(None);
+    }
+    Ok(Some(cached(entry, &metadata)))
+}
+
+fn cached(entry: &UnionEntry, metadata: &fs::Metadata) -> CachedFile {
+    CachedFile {
+        path: entry.path().clone(),
+        mtime_nanos: mtime_nanos(metadata),
+        size_bytes: metadata.len(),
+        object_id: entry.entry.object_id,
+        zone: entry.zone.clone(),
+        mode: entry.entry.mode,
+    }
 }
 
 fn only_removed_files(
@@ -151,9 +185,12 @@ fn write_entry(root: &Path, store: &NativeStore, entry: &UnionEntry) -> anyhow::
     if entry.entry.mode == FileMode::Symlink {
         let target = String::from_utf8(store.read_object(&entry.entry.object_id)?)
             .with_context(|| format!("symlink target for {}", entry.path()))?;
-        remove_existing(&destination)?;
-        create_symlink(&target, &destination)
-            .with_context(|| format!("create symlink {}", destination.display()))?;
+        let temp = temp_sibling(&destination)?;
+        let linked = create_symlink(&target, &temp).and_then(|()| fs::rename(&temp, &destination));
+        if linked.is_err() {
+            fs::remove_file(&temp).ok();
+        }
+        linked.with_context(|| format!("create symlink {}", destination.display()))?;
     } else {
         let source = store.object_path(&entry.entry.object_id);
         if !source.is_file() {
@@ -172,14 +209,7 @@ fn write_entry(root: &Path, store: &NativeStore, entry: &UnionEntry) -> anyhow::
         copied.with_context(|| format!("write {}", destination.display()))?;
     }
     let metadata = fs::symlink_metadata(&destination)?;
-    Ok(CachedFile {
-        path: entry.path().clone(),
-        mtime_nanos: mtime_nanos(&metadata),
-        size_bytes: metadata.len(),
-        object_id: entry.entry.object_id,
-        zone: entry.zone.clone(),
-        mode: entry.entry.mode,
-    })
+    Ok(cached(entry, &metadata))
 }
 
 fn remove_existing(path: &Path) -> anyhow::Result<()> {

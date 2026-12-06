@@ -21,7 +21,7 @@ pub use chunking::{
     BlobLayout, CHUNK_AVG_BYTES, CHUNK_MAX_BYTES, CHUNK_MIN_BYTES, CHUNK_THRESHOLD_BYTES,
     ChunkManifest, ChunkRef, PreparedBlob, prepare_blob,
 };
-pub use delta::{DeltaOp, ZoneDelta};
+pub use delta::{DeltaOp, ZoneDelta, is_canonical_file_path};
 pub use error::VcsError;
 pub use id::{ChangeId, FileMode, HashDomain, ObjectId};
 pub use keys::{MasterKey, ZoneKek, derive_zone_kek, slab_storage_key};

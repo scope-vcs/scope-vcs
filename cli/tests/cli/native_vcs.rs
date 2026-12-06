@@ -164,7 +164,7 @@ fn native_clone_and_public_workspace_share_one_store() {
         "export const secret = 2;\n"
     );
     assert!(private.join(".scope-workspace.json").is_file());
-    let store = harness.home.path().join(REPO_ID);
+    let store = scope_cli::native_vcs::store_root(harness.home.path(), REPO_ID).unwrap();
     let object = blob_id(APP.as_bytes()).to_hex();
     assert!(
         store

@@ -180,11 +180,11 @@ fn populate(
     change_id: Option<ChangeId>,
     mut stats: FetchStats,
 ) -> anyhow::Result<CheckoutReport> {
-    let entries = context.visible_entries()?;
+    let (frontier, entries) = context.snapshot()?;
     context.ensure_objects(&entries, &mut stats)?;
     let report = materialize(destination, context.store, &[], &entries)?;
     marker.change_id = change_id;
-    marker.frontier = context.store.frontier(context.views, context.view)?;
+    marker.frontier = frontier;
     marker.set_files(report.files);
     marker.save(destination, context.store)?;
     Ok(CheckoutReport {

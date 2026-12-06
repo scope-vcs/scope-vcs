@@ -17,7 +17,7 @@ pub use checkout::{CheckoutReport, CloneTarget, Workspace, add_workspace, clone_
 pub use client::{NativeRemote, native_http_client};
 pub use deps::DependencyLeak;
 pub use marker::{CachedFile, WorkspaceMarker};
-pub use paths::{MARKER_FILE, STORE_HOME_ENV, store_base};
+pub use paths::{MARKER_FILE, STORE_HOME_ENV, store_base, store_root};
 pub use push::{PushReport, push_workspace};
 pub use registry::RegisteredWorkspace;
 pub use scan::{ChangeKind, LocalChange};

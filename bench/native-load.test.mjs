@@ -143,6 +143,38 @@ test('native agent pushes are fetched by change id and merges land without confl
   assert.deepEqual(rows.map(({ mode, concurrency, ok, operations }) => [mode, concurrency, ok, operations]), [['merge', 1, 1, 1], ['merge', 2, 1, 1]]);
 });
 
+test('native agent fetch verification checks inline and slab payload bytes', async (context) => {
+  const stub = new NativeVcsStub();
+  const apiUrl = await stub.listen();
+  context.after(() => stub.close());
+  const repository = { owner: 'acme', name: 'demo', view: 'private' };
+  const baseConfig = { apiUrl, token: 'owner-token', agents: 2, commits: 1, runLabel: 'payload' };
+  const [inlineAgent, slabAgent] = prepareNativeAgents(baseConfig, repository);
+  const inlinePush = await nativePushNext({ ...baseConfig, deltaBytes: 32 }, repository, inlineAgent);
+  assert.equal(inlinePush.ok, true, inlinePush.error);
+  const slabPush = await nativePushNext({ ...baseConfig, deltaBytes: 300 * 1024 }, repository, slabAgent);
+  assert.equal(slabPush.ok, true, slabPush.error);
+  assert.ok(stub.slabs.size >= 1);
+  for (const push of [inlinePush, slabPush]) {
+    const verified = await nativeFetchAndVerify(baseConfig, repository, push);
+    assert.equal(verified.fetch.ok, true, verified.fetch.error);
+  }
+  const sync = stub.sync.bind(stub);
+  stub.sync = (view, input) => ({ ...sync(view, input), objects: [], published_slabs: [] });
+  for (const push of [inlinePush, slabPush]) {
+    const missing = await nativeFetchAndVerify(baseConfig, repository, push);
+    assert.equal(missing.fetch.ok, false);
+    assert.match(missing.fetch.error, /did not deliver object [0-9a-f]{64}/);
+  }
+  stub.sync = (view, input) => {
+    const response = sync(view, input);
+    const objects = (response.objects || []).map((object) => ({ ...object, bytes: Buffer.from('tampered').toString('base64') }));
+    return { ...response, objects };
+  };
+  const tampered = await nativeFetchAndVerify(baseConfig, repository, inlinePush);
+  assert.match(tampered.fetch.error, /does not match its content/);
+});
+
 test('native agent pushes re-prepare after a zone moved under their ticket', async (context) => {
   const stub = new NativeVcsStub();
   const apiUrl = await stub.listen();

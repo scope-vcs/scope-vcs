@@ -103,6 +103,15 @@ impl NativeVcsStore {
                 ],
             ))
             .await?;
+            tx.execute_raw(statement(
+                "UPDATE scope_repositories
+                 SET publication_state = 'Ready',
+                     change_version = change_version + 1,
+                     content_version = change_version + 1
+                 WHERE id = $1 AND publication_state = 'AwaitingFirstPush'",
+                vec![commit.repo_id.as_str().into()],
+            ))
+            .await?;
         }
         if let Some(ticket) = &commit.consume_ticket {
             consume_ticket(&tx, &commit.repo_id, ticket).await?;
@@ -136,7 +145,9 @@ async fn consume_ticket(
 ) -> Result<(), PostgresError> {
     let deleted = tx
         .execute_raw(statement(
-            "DELETE FROM scope_vcs_upload_tickets WHERE ticket_id = $1 AND repo_id = $2",
+            "DELETE FROM scope_vcs_upload_tickets
+             WHERE ticket_id = $1 AND repo_id = $2
+               AND expires_at_unix >= EXTRACT(EPOCH FROM clock_timestamp())::BIGINT",
             vec![ticket_id.into(), repo_id.into()],
         ))
         .await?
@@ -144,7 +155,9 @@ async fn consume_ticket(
     if deleted == 1 {
         Ok(())
     } else {
-        Err(PostgresError::conflict("upload ticket was already used"))
+        Err(PostgresError::conflict(
+            "upload ticket expired or was already used",
+        ))
     }
 }
 

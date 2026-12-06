@@ -274,6 +274,73 @@ async fn native_vcs_upload_tickets_are_consumed_once() {
     );
 }
 
+#[tokio::test]
+async fn native_vcs_commit_rejects_an_expired_upload_ticket() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    let ticket = NativeUploadTicket {
+        ticket_id: "ticket-expired".into(),
+        repo_id: REPO.into(),
+        view: ViewId::parse("public").unwrap(),
+        author_id: "owner".into(),
+        base_change_id: None,
+        expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
+        missing_objects: Vec::new(),
+        expires_at_unix: 1_700_000_100,
+    };
+    vcs.insert_upload_ticket(&ticket, 1_700_000_000)
+        .await
+        .unwrap();
+    let mut attempt = commit(
+        vec![zone_commit("public", 0, vec![upsert("/a.txt", b"a1")])],
+        vec![inline("public", b"a1")],
+    );
+    attempt.consume_ticket = Some("ticket-expired".into());
+    let expired = vcs.commit(attempt).await.unwrap_err();
+    assert_eq!(expired.kind, PostgresErrorKind::Conflict);
+    assert!(expired.to_string().contains("expired"), "{expired}");
+    assert_eq!(
+        vcs.zone_frontiers(REPO, &[zone("public")]).await.unwrap()[&zone("public")].head_seq,
+        0
+    );
+}
+
+#[tokio::test]
+async fn native_vcs_first_commit_marks_an_awaiting_repository_ready() {
+    let store = store_with_repo().await;
+    store
+        .db
+        .execute_unprepared(
+            "UPDATE scope_repositories SET publication_state = 'AwaitingFirstPush'
+             WHERE id = 'owner/repo'",
+        )
+        .await
+        .unwrap();
+    let vcs = store.native_vcs();
+    vcs.commit(commit(
+        vec![zone_commit("public", 0, vec![upsert("/a.txt", b"a1")])],
+        vec![inline("public", b"a1")],
+    ))
+    .await
+    .unwrap();
+    let row = store
+        .db
+        .query_one_raw(sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Postgres,
+            "SELECT publication_state, change_version, content_version
+             FROM scope_repositories WHERE id = 'owner/repo'",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.try_get::<String>("", "publication_state").unwrap(),
+        "Ready"
+    );
+    assert_eq!(row.try_get::<i64>("", "change_version").unwrap(), 2);
+    assert_eq!(row.try_get::<i64>("", "content_version").unwrap(), 2);
+}
+
 fn delete(raw: &str) -> DeltaOp {
     DeltaOp::Delete { path: path(raw) }
 }

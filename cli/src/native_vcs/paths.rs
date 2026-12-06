@@ -1,5 +1,6 @@
 use crate::error::CliError;
 use scope_domain::policy::ScopePath;
+use scope_vcs::{HashDomain, ObjectId, is_canonical_file_path};
 use std::path::{Component, Path, PathBuf};
 
 pub const STORE_HOME_ENV: &str = "SCOPE_VCS_HOME";
@@ -33,12 +34,16 @@ fn non_empty_env(key: &str) -> Option<std::ffi::OsString> {
     std::env::var_os(key).filter(|value| !value.is_empty())
 }
 
+const MAX_REPO_ID_BYTES: usize = 256;
+const STORE_SLUG_BYTES: usize = 48;
+
 pub(crate) fn validate_repo_id(repo_id: &str) -> anyhow::Result<()> {
     let valid = !repo_id.is_empty()
-        && repo_id.len() <= 128
+        && repo_id.len() <= MAX_REPO_ID_BYTES
+        && !repo_id.chars().any(char::is_control)
         && repo_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..");
     if valid {
         Ok(())
     } else {
@@ -46,13 +51,36 @@ pub(crate) fn validate_repo_id(repo_id: &str) -> anyhow::Result<()> {
     }
 }
 
+pub fn store_root(base: &Path, repo_id: &str) -> anyhow::Result<PathBuf> {
+    validate_repo_id(repo_id)?;
+    let slug = repo_id
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(STORE_SLUG_BYTES)
+        .collect::<String>();
+    let digest = ObjectId::hash_parts(
+        HashDomain::Blob,
+        &[b"scope-native-store\0", repo_id.as_bytes()],
+    );
+    Ok(base.join(format!("{slug}-{}", digest.to_hex())))
+}
+
 pub(crate) fn workspace_file(root: &Path, path: &ScopePath) -> anyhow::Result<PathBuf> {
-    if path == &ScopePath::root() || path.as_str() == format!("/{MARKER_FILE}") {
+    if !is_canonical_file_path(path) || path.as_str() == format!("/{MARKER_FILE}") {
         anyhow::bail!("{path} cannot be materialized in a native workspace");
     }
     let mut resolved = root.to_path_buf();
     for segment in path.as_str().trim_start_matches('/').split('/') {
-        let unsafe_segment = segment.contains('\0')
+        let unsafe_segment = segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.contains('\0')
             || (cfg!(windows) && (segment.contains('\\') || segment.contains(':')));
         if unsafe_segment {
             anyhow::bail!("{path} is not a safe local path");
@@ -126,4 +154,63 @@ pub(crate) fn absolute(path: &Path) -> anyhow::Result<PathBuf> {
         return Ok(path.to_path_buf());
     }
     Ok(std::env::current_dir()?.join(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{store_root, validate_repo_id, workspace_file};
+    use serde_json::json;
+    use std::path::Path;
+
+    fn smuggled(raw: &str) -> scope_domain::policy::ScopePath {
+        serde_json::from_value(json!(raw)).unwrap()
+    }
+
+    #[test]
+    fn workspace_file_rejects_noncanonical_paths() {
+        let root = Path::new("/workspace");
+        for raw in [
+            "/../outside.txt",
+            "relative.txt",
+            "/a//b",
+            "/a/./b",
+            "/",
+            "/a/",
+        ] {
+            assert!(workspace_file(root, &smuggled(raw)).is_err(), "{raw}");
+        }
+        assert_eq!(
+            workspace_file(root, &smuggled("/src/app.ts")).unwrap(),
+            root.join("src").join("app.ts")
+        );
+    }
+
+    #[test]
+    fn owner_name_repository_ids_get_distinct_filesystem_safe_stores() {
+        let base = Path::new("/stores");
+        let owned = store_root(base, "adam/demo").unwrap();
+        let name = owned.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("adam_demo-"), "{name}");
+        assert!(
+            name.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "{name}"
+        );
+        assert_eq!(owned.parent(), Some(base));
+        assert_eq!(owned, store_root(base, "adam/demo").unwrap());
+        assert_ne!(owned, store_root(base, "adam_demo").unwrap());
+        assert_ne!(owned, store_root(base, "Adam/demo").unwrap());
+        for bad in [
+            "",
+            "/adam",
+            "adam/",
+            "adam//demo",
+            "adam/../demo",
+            "a\0b",
+            "a\nb",
+        ] {
+            assert!(validate_repo_id(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_repo_id(&"a".repeat(257)).is_err());
+    }
 }

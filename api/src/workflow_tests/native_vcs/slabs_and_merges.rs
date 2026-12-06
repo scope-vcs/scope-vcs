@@ -286,6 +286,16 @@ async fn native_vcs_first_native_push_initializes_an_awaiting_repository() {
     assert_eq!(pushed.frontier[&zone("public")], 1);
     let opened = native.open("private", &owner()).await;
     assert_eq!(manifest_paths(&opened, "public"), ["/README.md"]);
+    let member_open = native.open("public", &member()).await;
+    assert_eq!(manifest_paths(&member_open, "public"), ["/README.md"]);
+    let member_sync = native.sync("public", &member(), true).await;
+    assert_eq!(member_sync.frontier[&zone("public")], 1);
+    assert!(
+        member_sync
+            .objects
+            .iter()
+            .any(|object| object.bytes == readme)
+    );
     let (status, _) = native
         .post(
             "open",

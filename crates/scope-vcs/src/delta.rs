@@ -24,6 +24,11 @@ pub enum DeltaOp {
     },
 }
 
+pub fn is_canonical_file_path(path: &ScopePath) -> bool {
+    path != &ScopePath::root()
+        && ScopePath::parse(path.as_str()).is_ok_and(|parsed| parsed.as_str() == path.as_str())
+}
+
 impl DeltaOp {
     pub fn path(&self) -> &ScopePath {
         match self {
@@ -67,10 +72,14 @@ impl ZoneDelta {
                 )));
             }
         }
-        if let Some(root) = self.ops.iter().find(|op| op.path() == &ScopePath::root()) {
+        if let Some(invalid) = self
+            .ops
+            .iter()
+            .find(|op| !is_canonical_file_path(op.path()))
+        {
             return Err(VcsError::InvalidDelta(format!(
-                "{} is not a file path",
-                root.path()
+                "{} is not a canonical file path",
+                invalid.path()
             )));
         }
         Ok(())

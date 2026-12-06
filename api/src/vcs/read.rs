@@ -19,6 +19,47 @@ pub(super) fn ensure_main(ref_name: &str) -> Result<(), ApiError> {
     }
 }
 
+async fn ensure_current_policy(
+    state: &AppState,
+    repo: &NativeRepo,
+    zones: &[ZoneId],
+) -> Result<(), ApiError> {
+    let files = &repo.repo_config.files;
+    for zone in zones {
+        let mut own = Vec::new();
+        let mut foreign = Vec::new();
+        for rule in &files.rules {
+            let base = rule
+                .path
+                .strip_suffix("/**")
+                .unwrap_or(&rule.path)
+                .to_string();
+            if &rule.zone == zone {
+                own.push(base);
+            } else {
+                foreign.push(base);
+            }
+        }
+        if &files.default == zone && foreign.is_empty() {
+            continue;
+        }
+        let candidates = state
+            .metadata
+            .native_vcs()
+            .zone_policy_candidates(&repo.repo_id, zone, &own, &foreign, &files.default != zone)
+            .await?;
+        if candidates
+            .iter()
+            .any(|path| &repo.repo_config.label_for_path(path) != zone)
+        {
+            return Err(ApiError::conflict(
+                "repository visibility policy changed; native zone rebuild required",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn descriptor(slab: NativeSlabRecord) -> PublishedSlabDescriptor {
     PublishedSlabDescriptor {
         zone: slab.zone,
@@ -67,6 +108,7 @@ pub(super) async fn open(
     request: OpenRequest,
 ) -> Result<OpenResponse, ApiError> {
     ensure_main(&request.ref_name)?;
+    ensure_current_policy(state, &repo, &repo.zones).await?;
     let store = state.metadata.native_vcs();
     let frontiers = store.zone_frontiers(&repo.repo_id, &repo.zones).await?;
     let mut zones = Vec::with_capacity(frontiers.len());
@@ -108,6 +150,7 @@ pub(super) async fn sync(
     request: SyncRequest,
 ) -> Result<SyncResponse, ApiError> {
     ensure_main(&request.ref_name)?;
+    ensure_current_policy(state, &repo, &repo.zones).await?;
     let store = state.metadata.native_vcs();
     let frontiers = store.zone_frontiers(&repo.repo_id, &repo.zones).await?;
     let views = repo.repo_config.views();
@@ -194,6 +237,7 @@ pub(super) async fn slab(
     if !repo.reads_zone(&zone) {
         return Err(not_found());
     }
+    ensure_current_policy(state, &repo, std::slice::from_ref(&zone)).await?;
     let record = state
         .metadata
         .native_vcs()

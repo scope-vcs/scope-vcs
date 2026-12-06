@@ -4,6 +4,7 @@ import { performance } from 'node:perf_hooks';
 import { agentBranchName, seedFilePath } from './agent-fixtures.mjs';
 import { latencySummary, stageRow } from './agent-load-report.mjs';
 import { NativeVcsClient, frontierOf } from './native-vcs-client.mjs';
+import { decodeWireObject } from './native-vcs-objects.mjs';
 import { seedBatches } from './native-load.mjs';
 
 export const NATIVE_READ_VIEW = 'public';
@@ -63,17 +64,41 @@ export async function nativePushNext(config, repository, agent, attempts = PUSH_
   return { ok: true, durationMs, changeId: result.json.change_id, path: changes[0].path, baseFrontier, firstAttemptMs: started, conflictRetries };
 }
 
+async function findSlabObject(client, slabs, objectId, started) {
+  for (const slab of slabs || []) {
+    const fetched = await client.getSlab(slab.zone, slab.slab_id, started);
+    if (!fetched.ok) return { error: fetched.error || `slab ${slab.slab_id} fetch failed` };
+    const object = (fetched.json.objects || []).find(({ id }) => id === objectId);
+    if (object) return { object };
+  }
+  return {};
+}
+
+async function verifyDeliveredPayload(client, json, push, started) {
+  const op = Object.values(json.deltas || {}).flat()
+    .filter((delta) => delta.change_id === push.changeId)
+    .flatMap((delta) => delta.ops)
+    .find((candidate) => candidate.path === push.path);
+  if (!op) return `stale sync: change ${push.changeId} for ${push.path} was not returned`;
+  if (op.op !== 'upsert') return `sync returned a ${op.op} for ${push.path}, not its pushed content`;
+  const inline = (json.objects || []).find(({ id }) => id === op.object_id);
+  const { object = inline, error } = inline ? {} : await findSlabObject(client, json.published_slabs, op.object_id, started);
+  if (error) return error;
+  if (!object) return `sync did not deliver object ${op.object_id} for ${push.path}`;
+  try {
+    decodeWireObject(object, true);
+  } catch (decodeError) {
+    return decodeError.message;
+  }
+  return null;
+}
+
 export async function nativeFetchAndVerify(config, repository, push) {
   const started = performance.now();
-  const result = await nativeAgentClient(config, repository, NATIVE_READ_VIEW)
-    .sync({ frontier: push.baseFrontier, includeObjects: true }, started);
+  const client = nativeAgentClient(config, repository, NATIVE_READ_VIEW);
+  const result = await client.sync({ frontier: push.baseFrontier, includeObjects: true }, started);
   const fetchMs = performance.now() - started;
-  let error = result.ok ? null : result.error;
-  if (!error) {
-    const seen = Object.values(result.json.deltas || {}).flat()
-      .some((delta) => delta.change_id === push.changeId && delta.ops.some((op) => op.path === push.path));
-    if (!seen) error = `stale sync: change ${push.changeId} for ${push.path} was not returned`;
-  }
+  const error = result.ok ? await verifyDeliveredPayload(client, result.json, push, started) : result.error;
   const verifiedMs = performance.now();
   return {
     fetch: { ok: !error, durationMs: fetchMs, ...(error && { error }) },

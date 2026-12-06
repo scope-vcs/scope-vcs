@@ -21,7 +21,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub(crate) const REPO_ID: &str = "repo_native";
+pub(crate) const REPO_ID: &str = "adam/demo";
 type Reply<T> = Result<Json<T>, (StatusCode, String)>;
 
 pub(crate) fn zone(raw: &str) -> ZoneId {
@@ -94,6 +94,18 @@ impl FakeRepo {
             }
         }
         self.commit_ops(ops, "seed")
+    }
+
+    pub(crate) fn commit_symlink(&mut self, path: &str, target: &str) -> ChangeId {
+        let object_id = blob_id(target.as_bytes());
+        self.objects.insert(object_id, target.as_bytes().to_vec());
+        let op = DeltaOp::Upsert {
+            path: ScopePath::parse(path).unwrap(),
+            mode: FileMode::Symlink,
+            object_id,
+            size_bytes: target.len() as u64,
+        };
+        self.commit_ops(vec![op], "link")
     }
 
     fn commit_ops(&mut self, ops: Vec<DeltaOp>, message: &str) -> ChangeId {

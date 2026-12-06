@@ -352,4 +352,45 @@ impl NativeVcsStore {
                 DeltaOp::Delete { .. } => None,
             }))
     }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_policy_candidates"))]
+    pub async fn zone_policy_candidates(
+        &self,
+        repo_id: &str,
+        zone: &ZoneId,
+        own_rules: &[String],
+        foreign_rules: &[String],
+        include_unmatched: bool,
+    ) -> Result<Vec<ScopePath>, PostgresError> {
+        self.db
+            .query_all_raw(statement(
+                "SELECT path FROM scope_vcs_path_last_seq
+                 WHERE repo_id = $1 AND zone_id = $2 AND (
+                   ($5 AND NOT EXISTS (
+                     SELECT 1 FROM unnest($3::text[]) AS rule(base)
+                     WHERE lower(path) = lower(rule.base)
+                        OR starts_with(lower(path), lower(rule.base) || '/')
+                   ))
+                   OR EXISTS (
+                     SELECT 1 FROM unnest($4::text[]) AS rule(base)
+                     WHERE lower(path) = lower(rule.base)
+                        OR starts_with(lower(path), lower(rule.base) || '/')
+                   )
+                 )",
+                vec![
+                    repo_id.into(),
+                    zone.as_str().into(),
+                    own_rules.to_vec().into(),
+                    foreign_rules.to_vec().into(),
+                    include_unmatched.into(),
+                ],
+            ))
+            .await?
+            .into_iter()
+            .map(|row| {
+                ScopePath::parse(row.try_get::<String>("", "path")?)
+                    .map_err(PostgresError::internal)
+            })
+            .collect()
+    }
 }

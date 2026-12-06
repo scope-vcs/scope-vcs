@@ -8,6 +8,7 @@ use scope_vcs::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
+mod policy;
 mod slabs_and_merges;
 
 const MEMBER_SUBJECT: &str = "user_native_member";
