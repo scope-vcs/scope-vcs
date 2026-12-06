@@ -32,7 +32,7 @@ pub struct StatusReport {
     pub hashed_files: usize,
 }
 
-pub type Analyzer<'a> = &'a dyn Fn(&Path) -> anyhow::Result<AnalyzerOutput>;
+pub(crate) type Analyzer<'a> = &'a dyn Fn(&Path) -> anyhow::Result<AnalyzerOutput>;
 
 pub fn workspace_status(
     workspace: &mut Workspace,

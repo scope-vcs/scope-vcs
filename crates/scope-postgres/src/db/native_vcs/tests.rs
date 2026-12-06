@@ -4,7 +4,7 @@ use crate::{
     error::PostgresErrorKind,
 };
 use scope_domain::{policy::ScopePath, views::ViewId, views::ZoneId};
-use scope_vcs::{ChangeId, DeltaOp, FileMode, ObjectId, ZoneManifest, chunking::blob_id};
+use scope_vcs::{ChangeId, DeltaOp, FileMode, ZoneManifest, blob_id};
 use sea_orm::ConnectionTrait;
 use std::collections::BTreeMap;
 
@@ -62,6 +62,7 @@ fn commit(zones: Vec<NativeZoneCommit>, objects: Vec<NativeObjectWrite>) -> Nati
         author_id: "owner".into(),
         message: "change".into(),
         occurred_at_unix: 1_700_000_000,
+        policy_digest: "policy-a".into(),
         zones,
         slabs: Vec::new(),
         objects,
@@ -188,7 +189,56 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
 }
 
 #[tokio::test]
-async fn native_vcs_rejects_stale_heads_and_keeps_drafts_unpublished() {
+async fn native_vcs_latest_change_and_policy_digest_follow_commit_order() {
+    let store = store_with_repo().await;
+    let vcs = store.native_vcs();
+    let first = commit(
+        vec![zone_commit("private", 0, vec![upsert("/s.txt", b"s")])],
+        vec![inline("private", b"s")],
+    );
+    vcs.commit(first.clone()).await.unwrap();
+    let mut second = commit(
+        vec![zone_commit("public", 0, vec![upsert("/a.txt", b"a")])],
+        vec![inline("public", b"a")],
+    );
+    second.occurred_at_unix = 1;
+    vcs.commit(second.clone()).await.unwrap();
+    let both = [zone("public"), zone("private")];
+    assert_eq!(
+        vcs.latest_change(REPO, &both).await.unwrap(),
+        Some(second.change_id)
+    );
+    assert_eq!(
+        vcs.latest_change(REPO, &[zone("private")]).await.unwrap(),
+        Some(first.change_id)
+    );
+
+    let mut changed_policy = commit(
+        vec![zone_commit("public", 1, vec![upsert("/b.txt", b"b")])],
+        vec![inline("public", b"b")],
+    );
+    changed_policy.policy_digest = "policy-b".into();
+    vcs.commit(changed_policy).await.unwrap();
+    let heads = vcs.zone_heads(REPO, &both).await.unwrap();
+    assert_eq!(heads[&zone("public")].policy_digest, "policy-a");
+    assert_eq!(heads[&zone("private")].policy_digest, "policy-a");
+    vcs.mark_policy_digest(REPO, &zone("public"), 1, "policy-b")
+        .await
+        .unwrap();
+    assert_eq!(
+        vcs.zone_heads(REPO, &both).await.unwrap()[&zone("public")].policy_digest,
+        "policy-a"
+    );
+    vcs.mark_policy_digest(REPO, &zone("public"), 2, "policy-b")
+        .await
+        .unwrap();
+    let heads = vcs.zone_heads(REPO, &both).await.unwrap();
+    assert_eq!(heads[&zone("public")].head_seq, 2);
+    assert_eq!(heads[&zone("public")].policy_digest, "policy-b");
+}
+
+#[tokio::test]
+async fn native_vcs_rejects_stale_heads_and_missing_deletes() {
     let store = store_with_repo().await;
     let vcs = store.native_vcs();
     vcs.commit(commit(
@@ -217,26 +267,6 @@ async fn native_vcs_rejects_stale_heads_and_keeps_drafts_unpublished() {
         .await
         .unwrap_err();
     assert_eq!(missing_delete.kind, PostgresErrorKind::InvalidInput);
-
-    vcs.store_draft_objects(REPO, &[], &[inline("public", b"draft")], None)
-        .await
-        .unwrap();
-    assert!(
-        vcs.published_objects_in(REPO, &[zone("public")], &[blob_id(b"draft")])
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    vcs.store_draft_objects(REPO, &[], &[inline("public", b"a1")], None)
-        .await
-        .unwrap();
-    assert_eq!(
-        vcs.published_objects_in(REPO, &[zone("public")], &[blob_id(b"a1")])
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
 }
 
 #[tokio::test]
@@ -250,7 +280,6 @@ async fn native_vcs_upload_tickets_are_consumed_once() {
         author_id: "owner".into(),
         base_change_id: None,
         expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
-        missing_objects: vec![ObjectId::from_bytes([1; 32])],
         expires_at_unix: 2_000_000_000,
     };
     vcs.insert_upload_ticket(&ticket, 1_700_000_000)
@@ -285,7 +314,6 @@ async fn native_vcs_commit_rejects_an_expired_upload_ticket() {
         author_id: "owner".into(),
         base_change_id: None,
         expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
-        missing_objects: Vec::new(),
         expires_at_unix: 1_700_000_100,
     };
     vcs.insert_upload_ticket(&ticket, 1_700_000_000)
@@ -303,42 +331,6 @@ async fn native_vcs_commit_rejects_an_expired_upload_ticket() {
         vcs.zone_frontiers(REPO, &[zone("public")]).await.unwrap()[&zone("public")].head_seq,
         0
     );
-}
-
-#[tokio::test]
-async fn native_vcs_first_commit_marks_an_awaiting_repository_ready() {
-    let store = store_with_repo().await;
-    store
-        .db
-        .execute_unprepared(
-            "UPDATE scope_repositories SET publication_state = 'AwaitingFirstPush'
-             WHERE id = 'owner/repo'",
-        )
-        .await
-        .unwrap();
-    let vcs = store.native_vcs();
-    vcs.commit(commit(
-        vec![zone_commit("public", 0, vec![upsert("/a.txt", b"a1")])],
-        vec![inline("public", b"a1")],
-    ))
-    .await
-    .unwrap();
-    let row = store
-        .db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            "SELECT publication_state, change_version, content_version
-             FROM scope_repositories WHERE id = 'owner/repo'",
-        ))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        row.try_get::<String>("", "publication_state").unwrap(),
-        "Ready"
-    );
-    assert_eq!(row.try_get::<i64>("", "change_version").unwrap(), 2);
-    assert_eq!(row.try_get::<i64>("", "content_version").unwrap(), 2);
 }
 
 fn delete(raw: &str) -> DeltaOp {

@@ -1,13 +1,12 @@
 use crate::error::CliError;
 use scope_domain::policy::ScopePath;
-use scope_vcs::{HashDomain, ObjectId, is_canonical_file_path};
+use scope_vcs::{is_canonical_file_path, is_reserved_workspace_path};
 use std::{
     collections::BTreeSet,
     path::{Component, Path, PathBuf},
 };
 
-pub const STORE_HOME_ENV: &str = "SCOPE_VCS_HOME";
-pub const MARKER_FILE: &str = ".scope-workspace.json";
+pub(crate) const STORE_HOME_ENV: &str = "SCOPE_VCS_HOME";
 
 pub fn store_base() -> anyhow::Result<PathBuf> {
     if let Some(home) = non_empty_env(STORE_HOME_ENV) {
@@ -100,17 +99,8 @@ pub fn store_root(
         })
         .take(STORE_SLUG_BYTES)
         .collect::<String>();
-    let digest = ObjectId::hash_parts(
-        HashDomain::Blob,
-        &[
-            b"scope-native-store\0",
-            origin.as_bytes(),
-            b"\0",
-            repo_id.as_bytes(),
-            b"\0",
-            incarnation.as_bytes(),
-        ],
-    );
+    let digest =
+        blake3::hash(format!("scope-native-store\0{origin}\0{repo_id}\0{incarnation}").as_bytes());
     Ok(base.join(format!("{slug}-{}", digest.to_hex())))
 }
 
@@ -120,10 +110,7 @@ pub(crate) enum PreflightPath {
 }
 
 fn resolve_workspace_path(root: &Path, path: &ScopePath) -> anyhow::Result<PathBuf> {
-    let lower = path.as_str().to_ascii_lowercase();
-    let reserved_marker =
-        lower == format!("/{MARKER_FILE}") || lower.starts_with(&format!("/{MARKER_FILE}/"));
-    if !is_canonical_file_path(path) || reserved_marker {
+    if !is_canonical_file_path(path) || is_reserved_workspace_path(path) {
         anyhow::bail!("{path} cannot be materialized in a native workspace");
     }
     let mut resolved = root.to_path_buf();

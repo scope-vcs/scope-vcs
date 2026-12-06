@@ -10,12 +10,12 @@ use chacha20poly1305::{
 use scope_domain::views::ZoneId;
 use std::fmt;
 
-pub const KEY_BYTES: usize = 32;
-pub const NONCE_BYTES: usize = 12;
-pub const TAG_BYTES: usize = 16;
-pub const WRAPPED_KEY_BYTES: usize = KEY_BYTES + TAG_BYTES;
-pub const MASTER_CONTEXT: &str = "scope/vcs/master/v1";
-pub const STORAGE_PATH_CONTEXT: &str = "scope/vcs/storage-path/v1";
+pub(crate) const KEY_BYTES: usize = 32;
+pub(crate) const NONCE_BYTES: usize = 12;
+pub(crate) const TAG_BYTES: usize = 16;
+pub(crate) const WRAPPED_KEY_BYTES: usize = KEY_BYTES + TAG_BYTES;
+pub(crate) const MASTER_CONTEXT: &str = "scope/vcs/master/v1";
+pub(crate) const STORAGE_PATH_CONTEXT: &str = "scope/vcs/storage-path/v1";
 
 pub struct MasterKey {
     bytes: [u8; KEY_BYTES],

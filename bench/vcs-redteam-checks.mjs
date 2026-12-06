@@ -56,29 +56,25 @@ export async function seedZones(owner, secret) {
 export async function dedupOracle(checks, { owner, publicCaller, secret }) {
   const invariant = '1-dedup-oracle';
   const id = blobId(secret);
-  const candidate = [{ objectId: id, sizeBytes: secret.length }];
-  const referenced = await publicCaller.prepare({
-    ops: [{ op: 'upsert', path: '/docs/copy.txt', mode: 0o100644, object_id: id, size_bytes: secret.length }],
-    candidateObjects: candidate,
-  });
+  const reference = (path) => ({ ops: [{ op: 'upsert', path, mode: 0o100644, object_id: id, size_bytes: secret.length }] });
+  const referenced = await publicCaller.prepare(reference('/docs/copy.txt'));
   checks.status(invariant, 'public prepare referencing a private-only blob succeeds', referenced, 200);
   checks.record(invariant, 'public prepare lists the private-only blob as missing', referenced.json?.missing_object_ids?.includes(id), referenced.json);
-  const probe = { ops: [{ op: 'upsert', path: '/docs/other.txt', mode: 0o100644, object_id: blobId('other'), size_bytes: 5 }], candidateObjects: candidate };
-  const publicProbe = await publicCaller.prepare(probe);
-  checks.record(invariant, 'public candidate-only probe lists the private-only blob as missing', publicProbe.json?.missing_object_ids?.includes(id), publicProbe.json ?? publicProbe.error);
-  const ownerProbe = await owner.prepare(probe);
-  checks.record(invariant, 'control: full-view candidate probe dedups the same blob', ownerProbe.ok && !ownerProbe.json.missing_object_ids.includes(id), ownerProbe.json ?? ownerProbe.error);
+  const ownerPublic = await owner.prepare(reference('/docs/copy.txt'));
+  checks.record(invariant, 'full-view prepare into the public zone also lists the private-only blob as missing', ownerPublic.json?.missing_object_ids?.includes(id), ownerPublic.json ?? ownerPublic.error);
+  const ownerPrivate = await owner.prepare(reference(`${PRIVATE_PREFIX}copy.txt`));
+  checks.record(invariant, 'control: full-view prepare into the private zone dedups the same blob', ownerPrivate.ok && !ownerPrivate.json.missing_object_ids.includes(id), ownerPrivate.json ?? ownerPrivate.error);
 }
 
-export async function proofOfPossession(checks, { publicCaller, secret, publicApplyMode }) {
+export async function proofOfPossession(checks, { publicCaller, secret }) {
   const invariant = '2-proof-of-possession';
   const id = blobId(secret);
   const ops = [{ op: 'upsert', path: '/docs/copy.txt', mode: 0o100644, object_id: id, size_bytes: secret.length }];
   const ticket = await required(publicCaller.prepare({ ops }), 'public prepare');
-  const bare = await publicCaller.apply({ ticketId: ticket.ticket_id, ops, message: 'claim without bytes', mode: publicApplyMode });
+  const bare = await publicCaller.apply({ ticketId: ticket.ticket_id, ops, message: 'claim without bytes' });
   checks.status(invariant, 'apply referencing a private-only blob without its bytes is rejected', bare, 400);
   const forged = await publicCaller.apply({
-    ticketId: ticket.ticket_id, ops, message: 'claim with forged bytes', mode: publicApplyMode,
+    ticketId: ticket.ticket_id, ops, message: 'claim with forged bytes',
     uploads: [{ objectId: id, bytes: Buffer.from('forged') }],
   });
   checks.status(invariant, 'apply uploading forged bytes under the private blob id is rejected', forged, 400);
@@ -197,10 +193,10 @@ export async function viewIsolation(checks, { owner, publicCaller, merger, secre
   checks.status(invariant, 'public merge into a private path is rejected', smuggled, 400);
 }
 
-export async function runRedTeam({ owner, publicCaller, merger = publicCaller, anonymous = null, publicApplyMode = 'main', log }) {
+export async function runRedTeam({ owner, publicCaller, merger = publicCaller, anonymous = null, log }) {
   const checks = new Checks(log);
   const secret = randomBytes(96);
-  const context = { owner, publicCaller, merger, anonymous, publicApplyMode, secret };
+  const context = { owner, publicCaller, merger, anonymous, secret };
   context.overlapBefore = overlapBaseline(publicCaller);
   const steps = [
     ['seed', async () => { await context.overlapBefore; context.seed = await seedZones(owner, secret); }],

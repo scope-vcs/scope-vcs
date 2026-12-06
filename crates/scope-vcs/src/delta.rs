@@ -1,14 +1,11 @@
 use crate::{
-    codec::{ByteReader, ByteWriter},
     error::VcsError,
-    id::{ChangeId, FileMode, HashDomain, ObjectId},
+    id::{ChangeId, FileMode, ObjectId},
 };
 use scope_domain::policy::{ScopePath, without_hfs_ignored_characters};
 use serde::{Deserialize, Serialize};
 
-const UPSERT_TAG: u8 = 1;
-const DELETE_TAG: u8 = 2;
-const DELTA_FORMAT_VERSION: u8 = 1;
+pub const MARKER_FILE: &str = ".scope-workspace.json";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -49,6 +46,14 @@ pub fn is_canonical_file_path(path: &ScopePath) -> bool {
             .trim_start_matches('/')
             .split('/')
             .any(is_dot_git_alias)
+}
+
+pub fn is_reserved_workspace_path(path: &ScopePath) -> bool {
+    let lower = path.as_str().to_ascii_lowercase();
+    lower
+        .strip_prefix('/')
+        .and_then(|rest| rest.strip_prefix(MARKER_FILE))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 impl DeltaOp {
@@ -105,82 +110,5 @@ impl ZoneDelta {
             )));
         }
         Ok(())
-    }
-
-    pub fn encode_canonical(&self) -> Vec<u8> {
-        let mut writer = ByteWriter::with_capacity(128 + self.ops.len() * 64);
-        writer
-            .u8(DELTA_FORMAT_VERSION)
-            .u64(self.zone_seq)
-            .raw(self.change_id.as_bytes())
-            .u64(self.parent_seq)
-            .sized(self.author_id.as_bytes())
-            .sized(self.message.as_bytes())
-            .i64(self.occurred_at_unix)
-            .u64(self.ops.len() as u64);
-        for op in &self.ops {
-            match op {
-                DeltaOp::Upsert {
-                    path,
-                    mode,
-                    object_id,
-                    size_bytes,
-                } => {
-                    writer
-                        .u8(UPSERT_TAG)
-                        .path(path)
-                        .mode(*mode)
-                        .object_id(object_id)
-                        .u64(*size_bytes);
-                }
-                DeltaOp::Delete { path } => {
-                    writer.u8(DELETE_TAG).path(path);
-                }
-            }
-        }
-        writer.finish()
-    }
-
-    pub fn decode_canonical(bytes: &[u8]) -> Result<Self, VcsError> {
-        let mut reader = ByteReader::new(bytes, "zone delta");
-        if reader.u8()? != DELTA_FORMAT_VERSION {
-            return Err(VcsError::Malformed("zone delta version"));
-        }
-        let zone_seq = reader.u64()?;
-        let change_id = ChangeId::from_bytes(reader.array()?);
-        let parent_seq = reader.u64()?;
-        let author_id = reader.string()?;
-        let message = reader.string()?;
-        let occurred_at_unix = reader.i64()?;
-        let count = reader.count(10)?;
-        let mut ops = Vec::with_capacity(count);
-        for _ in 0..count {
-            ops.push(match reader.u8()? {
-                UPSERT_TAG => DeltaOp::Upsert {
-                    path: reader.path()?,
-                    mode: reader.mode()?,
-                    object_id: reader.object_id()?,
-                    size_bytes: reader.u64()?,
-                },
-                DELETE_TAG => DeltaOp::Delete {
-                    path: reader.path()?,
-                },
-                _ => return Err(VcsError::Malformed("zone delta operation")),
-            });
-        }
-        reader.finish()?;
-        Ok(Self {
-            zone_seq,
-            change_id,
-            parent_seq,
-            author_id,
-            message,
-            occurred_at_unix,
-            ops,
-        })
-    }
-
-    pub fn object_id(&self) -> ObjectId {
-        ObjectId::hash(HashDomain::Delta, &self.encode_canonical())
     }
 }

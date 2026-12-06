@@ -1,11 +1,11 @@
 use super::{
     fsio::{detect_mode, mtime_nanos, read_content},
     marker::CachedFile,
-    paths::{MARKER_FILE, scope_path, workspace_file},
+    paths::{scope_path, workspace_file},
 };
 use anyhow::Context;
 use scope_domain::{policy::ScopePath, repo_control::is_request_protected_path, views::ZoneId};
-use scope_vcs::{FileMode, ObjectId, chunking::blob_id};
+use scope_vcs::{FileMode, MARKER_FILE, ObjectId, blob_id};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},

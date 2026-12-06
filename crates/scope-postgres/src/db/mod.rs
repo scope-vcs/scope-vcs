@@ -164,7 +164,7 @@ pub use merge_turns::RepositoryMergeTurn;
 pub use native_vcs::{
     NativeCommit, NativeObjectLocation, NativeObjectPayload, NativeObjectWrite, NativePathState,
     NativeSlabRecord, NativeSlabWrite, NativeStoredObject, NativeUploadTicket, NativeZoneCommit,
-    NativeZoneFrontier,
+    NativeZoneFrontier, NativeZoneHead,
 };
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{

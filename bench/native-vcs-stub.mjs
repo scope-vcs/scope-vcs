@@ -6,8 +6,8 @@ import { blobId, manifestId } from './native-vcs-objects.mjs';
 const INLINE_LIMIT = 262_144;
 const VIEWS = { private: ['private', 'public'], public: ['public'] };
 const USERS = {
-  'owner-token': { id: 'owner', main: ['private'], request: ['private', 'public'] },
-  'member-token': { id: 'member', main: ['public'], request: ['public'] },
+  'owner-token': { id: 'owner', main: ['private', 'public'] },
+  'member-token': { id: 'member', main: ['public'] },
 };
 
 export function stubZone(path) {
@@ -25,7 +25,7 @@ function hidesPrivateDescendant(path) {
 }
 
 export function encodeManifest(entries) {
-  const parts = [u64(entries.length)];
+  const parts = [Buffer.from([1]), u64(entries.length)];
   for (const entry of [...entries].sort((left, right) => (left.path < right.path ? -1 : 1))) {
     const path = Buffer.from(entry.path);
     const mode = Buffer.alloc(4);
@@ -170,19 +170,18 @@ export class NativeVcsStub {
     return grouped;
   }
 
-  #present(view, zone, id) {
-    const zones = this.options.leakDedup ? Object.keys(this.zones) : zone ? [zone] : VIEWS[view];
+  #present(zone, id) {
+    const zones = this.options.leakDedup ? Object.keys(this.zones) : [zone];
     return zones.some((name) => this.zones[name].objects.has(id));
   }
 
   prepare(view, user, input) {
-    if (![...user.main, ...user.request].includes(view)) throw new HttpError(403, 'cannot write through this view');
+    if (!user.main.includes(view)) throw new HttpError(403, 'cannot write through this view');
     const grouped = this.#zoneOps(view, input.ops);
     const missing = new Set();
     for (const [zone, ops] of Object.entries(grouped)) {
-      for (const op of ops) if (op.op === 'upsert' && !this.#present(view, zone, op.object_id)) missing.add(op.object_id);
+      for (const op of ops) if (op.op === 'upsert' && !this.#present(zone, op.object_id)) missing.add(op.object_id);
     }
-    for (const { object_id: id } of input.candidate_objects || []) if (!this.#present(view, null, id)) missing.add(id);
     const ticketId = `vcs_ticket_${randomBytes(8).toString('hex')}`;
     this.tickets.set(ticketId, { view, user: user.id, seqs: Object.fromEntries(Object.keys(grouped).map((zone) => [zone, this.zones[zone].seq])) });
     return { ticket_id: ticketId, missing_object_ids: [...missing], expires_at_unix: Math.floor(Date.now() / 1000) + 900 };
@@ -224,26 +223,24 @@ export class NativeVcsStub {
       state.seq = seq;
     }
     this.changes.push({ id, zones: Object.keys(grouped) });
-    return { change_id: id, frontier: this.frontier(view), merged_paths: Object.values(grouped).flat().length, conflicts: [] };
+    return { change_id: id, frontier: this.frontier(view), merged_paths: Object.values(grouped).flat().length };
   }
 
   apply(view, user, input) {
+    if (!user.main.includes(view)) throw new HttpError(403, 'cannot write through this view');
     const grouped = this.#zoneOps(view, input.ops);
-    const mode = input.mode?.kind === 'request' ? 'request' : 'main';
-    if (!user[mode].includes(view)) throw new HttpError(403, 'cannot write through this view');
     const ticket = this.tickets.get(input.ticket_id);
     if (!ticket || ticket.view !== view || ticket.user !== user.id) throw new HttpError(404, 'upload ticket not found');
     const store = this.#verifiedUploads(view, grouped, input.uploaded_objects);
     if (Object.entries(ticket.seqs).some(([zone, seq]) => this.zones[zone].seq !== seq)) throw new HttpError(409, 'zone moved; prepare again');
     this.tickets.delete(input.ticket_id);
-    if (mode === 'request') return { change_id: randomBytes(16).toString('hex'), frontier: this.frontier(view), stored_inline: true, merged_paths: 0, conflicts: [] };
-    const committed = this.#commit(view, user, grouped, store, input.message);
-    return { ...committed, stored_inline: !this.slabs.size };
+    return this.#commit(view, user, grouped, store, input.message);
   }
 
   merge(view, user, input) {
     if (!user.main.includes(view)) throw new HttpError(403, 'cannot write through this view');
     const grouped = this.#zoneOps(view, input.request_ops);
-    return this.#commit(view, user, grouped, this.#verifiedUploads(view, grouped, input.uploaded_objects), input.message);
+    const store = this.#verifiedUploads(view, grouped, input.uploaded_objects);
+    return { ...this.#commit(view, user, grouped, store, input.message), conflicts: [] };
   }
 }

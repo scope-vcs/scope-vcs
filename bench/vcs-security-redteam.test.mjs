@@ -40,7 +40,7 @@ test('every invariant passes against a server that enforces zone isolation with 
   });
 });
 
-test('without a public token the owner probes the public view through request-mode applies', async () => {
+test('without a public token the owner probes the public view through direct applies', async () => {
   await withStub({}, async (apiUrl, stub) => {
     const result = await runRedTeam(clients(apiUrl, null));
     assert.deepEqual(result.checks.filter(({ ok }) => !ok), []);

@@ -73,7 +73,6 @@ async fn native_vcs_rejects_noncanonical_paths_before_policy_or_persistence() {
                     "base_change_id": null,
                     "expected_zone_seqs": {},
                     "ops": ops,
-                    "candidate_objects": [],
                 }),
             ),
             (
@@ -94,7 +93,6 @@ async fn native_vcs_rejects_noncanonical_paths_before_policy_or_persistence() {
                     "request_ops": ops,
                     "uploaded_objects": upload,
                     "message": "escape",
-                    "allow_conflicts": false,
                 }),
             ),
         ];
@@ -191,7 +189,6 @@ async fn native_vcs_restricted_upserts_over_hidden_descendants_fail_by_policy_al
                     base_change_id: None,
                     expected_zone_seqs: BTreeMap::new(),
                     ops: vec![upsert("/docs", b"file\n")],
-                    candidate_objects: Vec::new(),
                 },
             )
             .await
@@ -229,7 +226,6 @@ async fn native_vcs_reserves_workspace_marker_paths() {
                     base_change_id: None,
                     expected_zone_seqs: BTreeMap::new(),
                     ops: vec![upsert(path, b"marker\n")],
-                    candidate_objects: Vec::new(),
                 },
             )
             .await;

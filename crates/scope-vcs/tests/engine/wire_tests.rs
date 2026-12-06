@@ -1,7 +1,7 @@
-use crate::support::{path, upsert, view, zone};
+use crate::support::{view, zone};
 use scope_vcs::{
-    ApplyMode, ApplyRequest, ChangeId, DeltaOp, MasterKey, OpenResponse, UploadedObject,
-    WireObject, ZoneFrontierSummary, chunking::blob_id, derive_zone_kek, slab_storage_key,
+    ChangeId, MasterKey, OpenResponse, WireObject, ZoneFrontierSummary, blob_id, derive_zone_kek,
+    slab_storage_key,
 };
 use std::collections::BTreeMap;
 
@@ -38,32 +38,6 @@ fn wire_bytes_travel_as_base64_strings_and_round_trip() {
         serde_json::from_value::<OpenResponse>(json).unwrap(),
         response
     );
-}
-
-#[test]
-fn apply_requests_name_their_mode_and_reject_malformed_bytes() {
-    let request = ApplyRequest {
-        ticket_id: "ticket".into(),
-        message: "change".into(),
-        ops: vec![upsert("/a.txt", b"a"), DeltaOp::Delete { path: path("/b") }],
-        uploaded_objects: vec![UploadedObject {
-            object_id: blob_id(b"a"),
-            bytes: b"a".to_vec(),
-        }],
-        mode: ApplyMode::Request {
-            request_id: "req_1".into(),
-        },
-    };
-    let json = serde_json::to_value(&request).unwrap();
-    assert_eq!(json["mode"]["kind"], "request");
-    assert_eq!(json["ops"][1]["op"], "delete");
-    assert_eq!(
-        serde_json::from_value::<ApplyRequest>(json.clone()).unwrap(),
-        request
-    );
-    let mut malformed = json;
-    malformed["uploaded_objects"][0]["bytes"] = "not base64!".into();
-    assert!(serde_json::from_value::<ApplyRequest>(malformed).is_err());
 }
 
 #[test]

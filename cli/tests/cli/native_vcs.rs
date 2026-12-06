@@ -3,7 +3,7 @@ mod workspace_safety;
 
 use crate::support::{TempDir, TestServer, repository_response, session_response};
 use axum::{Json, Router, routing::get};
-use scope_vcs::chunking::blob_id;
+use scope_vcs::blob_id;
 use serde_json::{Value, json};
 use server::{FakeRepo, REPO_ID, Shared};
 use std::{
@@ -405,7 +405,6 @@ fn workspace_push_uploads_only_missing_objects() {
     let pushed = harness.run(&private, &["workspace", "push", "-m", "update docs"]);
     assert_eq!(harness.take_log(), ["prepare private", "apply private"]);
     assert_eq!(pushed["operations"], 3);
-    assert_eq!(pushed["candidate_objects"], 2);
     assert_eq!(
         pushed["uploaded_objects"],
         json!([blob_id(b"pushed readme\n").to_hex()])

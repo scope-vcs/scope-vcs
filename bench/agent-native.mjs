@@ -5,9 +5,8 @@ import { agentBranchName, seedFilePath } from './agent-fixtures.mjs';
 import { latencySummary, stageRow } from './agent-load-report.mjs';
 import { NativeVcsClient, frontierOf } from './native-vcs-client.mjs';
 import { decodeWireObject } from './native-vcs-objects.mjs';
-import { seedBatches } from './native-load.mjs';
+import { NATIVE_READ_VIEW, seedBatches } from './native-load.mjs';
 
-export const NATIVE_READ_VIEW = 'public';
 const NATIVE_TIMEOUT_MS = 300_000;
 const PUSH_ATTEMPTS = 8;
 

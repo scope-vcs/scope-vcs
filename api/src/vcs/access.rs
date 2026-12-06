@@ -2,7 +2,7 @@ use crate::{error::ApiError, git::git_read_scope_user, state::AppState};
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
     repo_config::RepoConfig,
-    repository::{RepoLifecycleState, access::MainPushMode},
+    repository::access::MainPushMode,
     views::{ViewId, ZoneId},
 };
 
@@ -12,6 +12,13 @@ pub(super) struct NativeRepo {
     pub(super) repo_config: RepoConfig,
     pub(super) view: ViewId,
     pub(super) zones: Vec<ZoneId>,
+    pub(super) policy_digest: String,
+}
+
+fn policy_digest(repo_config: &RepoConfig) -> String {
+    serde_json::to_vec(&(&repo_config.files, repo_config.views()))
+        .map(|canonical| blake3::hash(&canonical).to_hex().to_string())
+        .unwrap_or_default()
 }
 
 impl NativeRepo {
@@ -25,6 +32,7 @@ impl NativeRepo {
         Self {
             repo_id,
             incarnation_id,
+            policy_digest: policy_digest(&repo_config),
             repo_config,
             view: view.clone(),
             zones,
@@ -39,33 +47,6 @@ impl NativeRepo {
 pub(super) struct NativeWriter {
     pub(super) repo: NativeRepo,
     pub(super) author_id: String,
-    may_push_main: bool,
-    may_open_request: bool,
-}
-
-impl NativeWriter {
-    pub(super) fn require(&self, kind: WriteKind) -> Result<(), ApiError> {
-        let allowed = match kind {
-            WriteKind::Main => self.may_push_main,
-            WriteKind::Request => self.may_open_request,
-            WriteKind::Prepare => self.may_push_main || self.may_open_request,
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(ApiError::forbidden(format!(
-                "this account cannot write through the {} view",
-                self.repo.repo_config.views().display_name(&self.repo.view)
-            )))
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WriteKind {
-    Prepare,
-    Main,
-    Request,
 }
 
 fn repo_not_found(owner: &str, repo_name: &str) -> ApiError {
@@ -131,7 +112,6 @@ pub(super) async fn write_access(
     owner: &str,
     repo_name: &str,
     view: &ViewId,
-    kind: WriteKind,
 ) -> Result<NativeWriter, ApiError> {
     let user = git_read_scope_user(state, headers).await?;
     let repo = read_access_for_user(state, Some(&user.id), owner, repo_name, view).await?;
@@ -147,12 +127,18 @@ pub(super) async fn write_access(
         .access
         .main_push_mode(context.lifecycle_state, views)
     {
-        MainPushMode::FirstPush | MainPushMode::Ready => views.is_full(view),
+        MainPushMode::FirstPush => views.is_full(view),
+        MainPushMode::Ready => true,
         MainPushMode::ThroughView(pusher_view) => &pusher_view == view,
         MainPushMode::Denied => false,
     };
-    let may_open_request = context.lifecycle_state == RepoLifecycleState::Ready;
-    let writer = NativeWriter {
+    if !may_push_main {
+        return Err(ApiError::forbidden(format!(
+            "this account cannot write through the {} view",
+            views.display_name(view)
+        )));
+    }
+    Ok(NativeWriter {
         repo: NativeRepo::new(
             context.repo_id.clone(),
             repo.incarnation_id,
@@ -160,9 +146,5 @@ pub(super) async fn write_access(
             view,
         ),
         author_id: user.id,
-        may_push_main,
-        may_open_request,
-    };
-    writer.require(kind)?;
-    Ok(writer)
+    })
 }

@@ -7,7 +7,7 @@ use scope_domain::{
     repo_config::RepoConfig,
     views::{ViewId, Views, ZoneId},
 };
-use scope_vcs::{ObjectId, ZoneDelta, ZoneEntry, ZoneManifest, chunking::blob_id};
+use scope_vcs::{ObjectId, ZoneDelta, ZoneEntry, ZoneManifest, blob_id};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,

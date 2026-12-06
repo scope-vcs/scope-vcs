@@ -7,7 +7,7 @@ mod storage;
 mod write;
 
 use crate::{error::ApiError, state::AppState};
-use access::{WriteKind, read_access, write_access};
+use access::{NativeRepo, NativeWriter, read_access, write_access};
 use axum::{
     Json, Router,
     body::Bytes,
@@ -18,10 +18,11 @@ use axum::{
 };
 use scope_api_contract::routes;
 use scope_domain::views::ViewId;
-use scope_vcs::{ApplyMode, ApplyRequest};
 use serde::{Serialize, de::DeserializeOwned};
 
 const MAX_NATIVE_VCS_BODY_BYTES: usize = 96 * 1024 * 1024;
+
+type RepoPath = Path<(String, String, String)>;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -34,19 +35,29 @@ pub(crate) fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(MAX_NATIVE_VCS_BODY_BYTES))
 }
 
-struct Target {
-    view: ViewId,
-    owner: String,
-    repo: String,
-}
-
-fn target(state: &AppState, view: &str, owner: String, repo: String) -> Result<Target, ApiError> {
+fn target_view(state: &AppState, view: &str) -> Result<ViewId, ApiError> {
     if !state.native_vcs_enabled {
         return Err(ApiError::not_found("not found"));
     }
-    let view =
-        ViewId::parse(view).map_err(|_| ApiError::not_found(format!("view {view} not found")))?;
-    Ok(Target { view, owner, repo })
+    ViewId::parse(view).map_err(|_| ApiError::not_found(format!("view {view} not found")))
+}
+
+async fn reader(
+    state: &AppState,
+    headers: &HeaderMap,
+    (view, owner, repo): (String, String, String),
+) -> Result<NativeRepo, ApiError> {
+    let view = target_view(state, &view)?;
+    read_access(state, headers, &owner, &repo, &view).await
+}
+
+async fn writer(
+    state: &AppState,
+    headers: &HeaderMap,
+    (view, owner, repo): (String, String, String),
+) -> Result<NativeWriter, ApiError> {
+    let view = target_view(state, &view)?;
+    write_access(state, headers, &owner, &repo, &view).await
 }
 
 fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, ApiError> {
@@ -63,15 +74,13 @@ fn respond<T: Serialize>(result: Result<T, ApiError>) -> Response {
 
 async fn open(
     State(state): State<AppState>,
-    Path((view, owner, repo)): Path<(String, String, String)>,
+    Path(target): RepoPath,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
     respond(
         async {
-            let target = target(&state, &view, owner, repo)?;
-            let repo =
-                read_access(&state, &headers, &target.owner, &target.repo, &target.view).await?;
+            let repo = reader(&state, &headers, target).await?;
             read::open(&state, repo, body(&bytes)?).await
         }
         .await,
@@ -80,15 +89,13 @@ async fn open(
 
 async fn sync(
     State(state): State<AppState>,
-    Path((view, owner, repo)): Path<(String, String, String)>,
+    Path(target): RepoPath,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
     respond(
         async {
-            let target = target(&state, &view, owner, repo)?;
-            let repo =
-                read_access(&state, &headers, &target.owner, &target.repo, &target.view).await?;
+            let repo = reader(&state, &headers, target).await?;
             read::sync(&state, repo, body(&bytes)?).await
         }
         .await,
@@ -102,9 +109,7 @@ async fn slab(
 ) -> Response {
     respond(
         async {
-            let target = target(&state, &view, owner, repo)?;
-            let repo =
-                read_access(&state, &headers, &target.owner, &target.repo, &target.view).await?;
+            let repo = reader(&state, &headers, (view, owner, repo)).await?;
             read::slab(&state, repo, &zone, &slab_id).await
         }
         .await,
@@ -113,22 +118,13 @@ async fn slab(
 
 async fn prepare(
     State(state): State<AppState>,
-    Path((view, owner, repo)): Path<(String, String, String)>,
+    Path(target): RepoPath,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
     respond(
         async {
-            let target = target(&state, &view, owner, repo)?;
-            let writer = write_access(
-                &state,
-                &headers,
-                &target.owner,
-                &target.repo,
-                &target.view,
-                WriteKind::Prepare,
-            )
-            .await?;
+            let writer = writer(&state, &headers, target).await?;
             write::prepare(&state, writer, body(&bytes)?).await
         }
         .await,
@@ -137,28 +133,14 @@ async fn prepare(
 
 async fn apply(
     State(state): State<AppState>,
-    Path((view, owner, repo)): Path<(String, String, String)>,
+    Path(target): RepoPath,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
     respond(
         async {
-            let target = target(&state, &view, owner, repo)?;
-            let writer = write_access(
-                &state,
-                &headers,
-                &target.owner,
-                &target.repo,
-                &target.view,
-                WriteKind::Prepare,
-            )
-            .await?;
-            let request: ApplyRequest = body(&bytes)?;
-            writer.require(match request.mode {
-                ApplyMode::Main => WriteKind::Main,
-                ApplyMode::Request { .. } => WriteKind::Request,
-            })?;
-            write::apply(&state, writer, request).await
+            let writer = writer(&state, &headers, target).await?;
+            write::apply(&state, writer, body(&bytes)?).await
         }
         .await,
     )
@@ -166,21 +148,12 @@ async fn apply(
 
 async fn merge(
     State(state): State<AppState>,
-    Path((view, owner, repo)): Path<(String, String, String)>,
+    Path(target): RepoPath,
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
     let result = async {
-        let target = target(&state, &view, owner, repo)?;
-        let writer = write_access(
-            &state,
-            &headers,
-            &target.owner,
-            &target.repo,
-            &target.view,
-            WriteKind::Main,
-        )
-        .await?;
+        let writer = writer(&state, &headers, target).await?;
         merge::merge(&state, writer, body(&bytes)?).await
     }
     .await;

@@ -4,8 +4,29 @@ use scope_domain::{
     views::{ViewDefinition, ViewId, ViewReaders, ViewZones, Views, ZoneId},
 };
 use scope_vcs::{
-    ChangeId, DeltaOp, FileMode, ZoneDelta, ZoneEntry, ZoneManifest, chunking::blob_id,
+    ChangeId, DeltaOp, FileMode, MainHistory, VersionSide, ZoneDelta, ZoneEntry, ZoneManifest,
+    blob_id,
 };
+
+pub(crate) struct ManifestHistory<'a, F> {
+    pub(crate) base: &'a ZoneManifest,
+    pub(crate) head: &'a ZoneManifest,
+    pub(crate) last_modified: F,
+}
+
+impl<F: Fn(&ScopePath) -> Option<u64>> MainHistory for ManifestHistory<'_, F> {
+    fn last_modified(&self, path: &ScopePath) -> Option<u64> {
+        (self.last_modified)(path)
+    }
+
+    fn base_entry(&self, path: &ScopePath) -> Option<VersionSide> {
+        self.base.get(path).map(VersionSide::from)
+    }
+
+    fn head_entry(&self, path: &ScopePath) -> Option<VersionSide> {
+        self.head.get(path).map(VersionSide::from)
+    }
+}
 
 pub(crate) fn path(raw: &str) -> ScopePath {
     ScopePath::parse(raw).unwrap()

@@ -7,56 +7,21 @@ use crate::{
 };
 use scope_domain::views::ZoneId;
 
-pub const SLAB_MAGIC: [u8; 8] = *b"SVCSLAB1";
-pub const SLAB_FOOTER_MAGIC: [u8; 8] = *b"SVCSEND1";
-pub const SLAB_FORMAT_VERSION: u16 = 1;
-pub const SLAB_ID_BYTES: usize = 16;
+pub(crate) const SLAB_MAGIC: [u8; 8] = *b"SVCSLAB1";
+pub(crate) const SLAB_FOOTER_MAGIC: [u8; 8] = *b"SVCSEND1";
+pub(crate) const SLAB_FORMAT_VERSION: u16 = 1;
+pub(crate) const SLAB_ID_BYTES: usize = 16;
 pub(crate) const HEADER_BYTES: usize = 8 + 2 + SLAB_ID_BYTES + 4 + WRAPPED_KEY_BYTES + NONCE_BYTES;
 pub(crate) const FOOTER_BYTES: usize = 8 + 4 + 4 + 4 + 8;
 const FRAME_NONCE_MARKER: u8 = 1;
 const INDEX_NONCE_MARKER: u8 = 2;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SlabObjectKind {
-    Blob,
-    Chunk,
-    ChunkManifest,
-    Manifest,
-    ManifestShard,
-    Delta,
-}
-
-impl SlabObjectKind {
-    pub(crate) fn code(self) -> u8 {
-        match self {
-            Self::Blob => 1,
-            Self::Chunk => 2,
-            Self::ChunkManifest => 3,
-            Self::Manifest => 4,
-            Self::ManifestShard => 5,
-            Self::Delta => 6,
-        }
-    }
-
-    pub(crate) fn from_code(code: u8) -> Result<Self, VcsError> {
-        match code {
-            1 => Ok(Self::Blob),
-            2 => Ok(Self::Chunk),
-            3 => Ok(Self::ChunkManifest),
-            4 => Ok(Self::Manifest),
-            5 => Ok(Self::ManifestShard),
-            6 => Ok(Self::Delta),
-            _ => Err(VcsError::Malformed("slab object kind")),
-        }
-    }
-}
+const BLOB_OBJECT_KIND: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlabObjectLocation {
     pub frame_index: u32,
     pub offset_in_frame: u32,
     pub length: u32,
-    pub kind: SlabObjectKind,
 }
 
 pub(crate) struct SlabHeader {
@@ -168,7 +133,7 @@ impl SlabIndex {
                 .u32(location.frame_index)
                 .u32(location.offset_in_frame)
                 .u32(location.length)
-                .u8(location.kind.code());
+                .u8(BLOB_OBJECT_KIND);
         }
         writer.finish()
     }
@@ -189,15 +154,15 @@ impl SlabIndex {
         let mut objects = Vec::with_capacity(object_count);
         for _ in 0..object_count {
             let id = reader.object_id()?;
-            objects.push((
-                id,
-                SlabObjectLocation {
-                    frame_index: reader.u32()?,
-                    offset_in_frame: reader.u32()?,
-                    length: reader.u32()?,
-                    kind: SlabObjectKind::from_code(reader.u8()?)?,
-                },
-            ));
+            let location = SlabObjectLocation {
+                frame_index: reader.u32()?,
+                offset_in_frame: reader.u32()?,
+                length: reader.u32()?,
+            };
+            if reader.u8()? != BLOB_OBJECT_KIND {
+                return Err(VcsError::Malformed("slab object kind"));
+            }
+            objects.push((id, location));
         }
         reader.finish()?;
         Ok(Self { frames, objects })

@@ -51,5 +51,5 @@
   "m0133_dependency_view_projections.rs": "a2caba0cb1c409f5fad574c7469c1dce320fdac4994bc438f1ba9f6aca856124",
   "m0134_drop_legacy_dependency_check_tables.rs": "37e05918f84b93a01426444eb746b55a12d4c3b01acd4bec37db9e7b8966d5be",
   "m0135_zones_and_views.rs": "b2a3e626571ff071ba3c4ba63248cb1a7282de27c97ffedeff01ed936dae9c75",
-  "m0136_native_vcs_zone_store.rs": "1a7fa074f3ff566d088f95534788c1c6be3e33a205695feb2610a4244e460d07"
+  "m0136_native_vcs_zone_store.rs": "69cf571960b9ad076d42b241f07f46ce35c1d655f6d925c8a3de4b4d03e9d970"
 }

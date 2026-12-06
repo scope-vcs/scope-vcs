@@ -22,11 +22,15 @@ impl MigrationTrait for Migration {
                     head_seq BIGINT NOT NULL DEFAULT 0,
                     manifest_id TEXT,
                     manifest_bytes BYTEA,
+                    last_change_id TEXT,
+                    last_repo_seq BIGINT NOT NULL DEFAULT 0,
+                    policy_digest TEXT NOT NULL DEFAULT '',
                     updated_at_unix BIGINT NOT NULL,
                     PRIMARY KEY (repo_id, zone_id),
                     CONSTRAINT scope_vcs_zone_frontiers_values CHECK (
                         length(btrim(zone_id)) > 0
                         AND head_seq >= 0
+                        AND last_repo_seq >= 0
                         AND updated_at_unix >= 0
                         AND (manifest_id IS NULL) = (manifest_bytes IS NULL)
                     )
@@ -36,6 +40,7 @@ impl MigrationTrait for Migration {
                     repo_id TEXT NOT NULL REFERENCES scope_repositories(id) ON DELETE CASCADE,
                     zone_id TEXT NOT NULL,
                     zone_seq BIGINT NOT NULL,
+                    repo_seq BIGINT NOT NULL DEFAULT 0,
                     change_id TEXT NOT NULL,
                     parent_seq BIGINT NOT NULL,
                     author_id TEXT NOT NULL,
@@ -69,19 +74,23 @@ impl MigrationTrait for Migration {
                     )
                 );
 
+                CREATE INDEX idx_scope_vcs_path_last_seq_path
+                    ON scope_vcs_path_last_seq (repo_id, path COLLATE "C");
+
                 CREATE TABLE scope_vcs_slabs (
                     repo_id TEXT NOT NULL REFERENCES scope_repositories(id) ON DELETE CASCADE,
                     zone_id TEXT NOT NULL,
                     slab_id TEXT NOT NULL,
                     object_key TEXT NOT NULL,
-                    scope_kind TEXT NOT NULL CHECK (scope_kind IN ('published', 'draft')),
+                    key_version SMALLINT NOT NULL DEFAULT 1,
                     min_seq BIGINT NOT NULL,
                     max_seq BIGINT NOT NULL,
                     compressed_bytes BIGINT NOT NULL,
                     created_at_unix BIGINT NOT NULL,
                     PRIMARY KEY (repo_id, zone_id, slab_id),
                     CONSTRAINT scope_vcs_slabs_values CHECK (
-                        min_seq >= 0 AND max_seq >= min_seq AND compressed_bytes >= 0
+                        key_version > 0 AND min_seq >= 0 AND max_seq >= min_seq
+                        AND compressed_bytes >= 0
                     )
                 );
 
@@ -93,7 +102,6 @@ impl MigrationTrait for Migration {
                     slab_id TEXT,
                     inline_bytes BYTEA,
                     size_bytes BIGINT NOT NULL,
-                    published BOOLEAN NOT NULL DEFAULT FALSE,
                     PRIMARY KEY (repo_id, zone_id, object_id),
                     CONSTRAINT scope_vcs_objects_location CHECK (
                         (storage_kind = 'inline' AND inline_bytes IS NOT NULL AND slab_id IS NULL)
@@ -102,19 +110,8 @@ impl MigrationTrait for Migration {
                     CONSTRAINT scope_vcs_objects_size CHECK (size_bytes >= 0)
                 );
 
-                CREATE TABLE scope_vcs_changes (
-                    repo_id TEXT NOT NULL REFERENCES scope_repositories(id) ON DELETE CASCADE,
-                    change_id TEXT NOT NULL,
-                    parent_change_id TEXT,
-                    author_id TEXT NOT NULL,
-                    message TEXT NOT NULL,
-                    occurred_at_unix BIGINT NOT NULL,
-                    zone_heads_json JSONB NOT NULL,
-                    PRIMARY KEY (repo_id, change_id),
-                    CONSTRAINT scope_vcs_changes_values CHECK (
-                        jsonb_typeof(zone_heads_json) = 'object'
-                    )
-                );
+                CREATE INDEX idx_scope_vcs_objects_slab
+                    ON scope_vcs_objects (repo_id, zone_id, slab_id);
 
                 CREATE TABLE scope_vcs_upload_tickets (
                     ticket_id TEXT PRIMARY KEY,
@@ -123,7 +120,6 @@ impl MigrationTrait for Migration {
                     author_id TEXT NOT NULL,
                     base_change_id TEXT,
                     expected_zone_seqs_json JSONB NOT NULL,
-                    missing_objects_json JSONB NOT NULL,
                     expires_at_unix BIGINT NOT NULL
                 );
 

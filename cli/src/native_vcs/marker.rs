@@ -1,6 +1,5 @@
 use super::{
     fsio::{read_json, write_json},
-    paths::MARKER_FILE,
     registry::{self, RegisteredWorkspace},
     store::NativeStore,
 };
@@ -9,7 +8,7 @@ use scope_domain::{
     policy::ScopePath,
     views::{ViewId, ZoneId},
 };
-use scope_vcs::{ChangeId, FileMode, ObjectId};
+use scope_vcs::{ChangeId, FileMode, MARKER_FILE, ObjectId};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,

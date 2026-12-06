@@ -1,8 +1,8 @@
-use crate::support::{delete, manifest, partner_config, path, upsert, view, zone};
-use scope_domain::{policy::ScopePath, repo_config::RepoConfig};
+use crate::support::{ManifestHistory, delete, manifest, partner_config, path, upsert, view};
+use scope_domain::policy::ScopePath;
 use scope_vcs::{
-    ConflictKind, DeltaOp, FileMode, ManifestHistory, ObjectId, RequestRejectionReason,
-    RequestScope, VcsError, ZoneManifest, ZoneMergeOutcome, chunking::blob_id, merge_zone_deltas,
+    ConflictKind, DeltaOp, FileMode, ObjectId, PathRejectionReason, VcsError, ZoneManifest,
+    ZoneMergeOutcome, authorize_op, blob_id, merge_zone_deltas,
 };
 use std::{cell::Cell, collections::HashMap};
 
@@ -12,7 +12,6 @@ const REQUEST: &[u8] = b"one\ntwo\nthree\nfour\nFIVE\n";
 const REQUEST_CLASH: &[u8] = b"uno\ntwo\nthree\nfour\nfive\n";
 
 struct Fixture {
-    config: RepoConfig,
     base: ZoneManifest,
     head: ZoneManifest,
     modified: HashMap<ScopePath, u64>,
@@ -28,7 +27,6 @@ impl Fixture {
             .chain([REQUEST, REQUEST_CLASH].map(|contents| (blob_id(contents), contents.to_vec())))
             .collect();
         Self {
-            config: partner_config(),
             base: manifest(base),
             head: manifest(head),
             modified: touched_since_base
@@ -40,26 +38,13 @@ impl Fixture {
         }
     }
 
-    fn merge(
-        &self,
-        viewer: &str,
-        zone_name: &str,
-        ops: &[DeltaOp],
-        reads: &Cell<usize>,
-    ) -> Result<ZoneMergeOutcome, VcsError> {
-        let viewer = view(viewer);
-        let zone_id = zone(zone_name);
-        let scope = RequestScope {
-            repo_config: &self.config,
-            view: &viewer,
-            zone: &zone_id,
-        };
+    fn merge(&self, ops: &[DeltaOp], reads: &Cell<usize>) -> Result<ZoneMergeOutcome, VcsError> {
         let history = ManifestHistory {
             base: &self.base,
             head: &self.head,
             last_modified: |path: &ScopePath| self.modified.get(path).copied(),
         };
-        merge_zone_deltas(&scope, 5, &history, ops, |id| {
+        merge_zone_deltas(5, &history, ops, |id| {
             reads.set(reads.get() + 1);
             self.blobs
                 .get(id)
@@ -74,12 +59,10 @@ fn untouched_paths_merge_in_constant_time_without_blob_reads() {
     let fixture = Fixture::new(&[("/stable.txt", BASE)], &[("/stable.txt", BASE)], &[]);
     let reads = Cell::new(0);
     let ops = [upsert("/new.txt", b"new"), upsert("/stable.txt", REQUEST)];
-    let outcome = fixture.merge("public", "public", &ops, &reads).unwrap();
+    let outcome = fixture.merge(&ops, &reads).unwrap();
     assert_eq!(reads.get(), 0);
-    assert_eq!(outcome.blob_reads, 0);
-    assert_eq!(outcome.fast_path_ops, 2);
     assert_eq!(outcome.ops, ops);
-    assert!(outcome.is_clean());
+    assert!(outcome.conflicts.is_empty());
 }
 
 #[test]
@@ -87,24 +70,21 @@ fn concurrent_edits_to_separate_lines_merge_cleanly() {
     let fixture = Fixture::new(&[("/doc.txt", BASE)], &[("/doc.txt", MAIN)], &["/doc.txt"]);
     let reads = Cell::new(0);
     let outcome = fixture
-        .merge("public", "public", &[upsert("/doc.txt", REQUEST)], &reads)
+        .merge(&[upsert("/doc.txt", REQUEST)], &reads)
         .unwrap();
     let merged = b"ONE\ntwo\nthree\nfour\nFIVE\n";
     assert_eq!(reads.get(), 3);
-    assert_eq!(outcome.blob_reads, 3);
     assert_eq!(outcome.ops, [upsert("/doc.txt", merged)]);
     assert_eq!(outcome.merged_blobs[0].bytes, merged);
     assert_eq!(outcome.merged_blobs[0].object_id, blob_id(merged));
 }
 
 #[test]
-fn overlapping_edits_become_typed_conflicts_for_drafts_and_block_main() {
+fn overlapping_edits_become_typed_conflicts() {
     let fixture = Fixture::new(&[("/doc.txt", BASE)], &[("/doc.txt", MAIN)], &["/doc.txt"]);
     let reads = Cell::new(0);
     let outcome = fixture
         .merge(
-            "public",
-            "public",
             &[
                 upsert("/doc.txt", REQUEST_CLASH),
                 upsert("/other.txt", b"x"),
@@ -118,10 +98,6 @@ fn overlapping_edits_become_typed_conflicts_for_drafts_and_block_main() {
     assert_eq!(conflict.base.unwrap().object_id, blob_id(BASE));
     assert_eq!(conflict.ours.unwrap().object_id, blob_id(MAIN));
     assert_eq!(conflict.theirs.unwrap().object_id, blob_id(REQUEST_CLASH));
-    assert_eq!(
-        outcome.into_canonical_ops(),
-        Err(VcsError::UnresolvedConflicts(vec![path("/doc.txt")]))
-    );
 }
 
 #[test]
@@ -137,7 +113,7 @@ fn binary_files_conflict_without_rewriting_bytes() {
     fixture.blobs.insert(blob_id(request), request.to_vec());
     let reads = Cell::new(0);
     let outcome = fixture
-        .merge("public", "public", &[upsert("/image.bin", request)], &reads)
+        .merge(&[upsert("/image.bin", request)], &reads)
         .unwrap();
     assert!(outcome.ops.is_empty() && outcome.merged_blobs.is_empty());
     assert_eq!(outcome.conflicts[0].kind, ConflictKind::Binary);
@@ -165,8 +141,6 @@ fn structural_conflicts_and_identical_changes_resolve_without_reads() {
     let reads = Cell::new(0);
     let outcome = fixture
         .merge(
-            "public",
-            "public",
             &[
                 upsert("/added.txt", REQUEST),
                 upsert("/gone.txt", REQUEST),
@@ -203,9 +177,7 @@ fn mode_only_changes_merge_with_content_changes() {
         object_id: blob_id(BASE),
         size_bytes: BASE.len() as u64,
     };
-    let outcome = fixture
-        .merge("public", "public", &[executable], &reads)
-        .unwrap();
+    let outcome = fixture.merge(&[executable], &reads).unwrap();
     assert_eq!(reads.get(), 0);
     assert_eq!(
         outcome.ops,
@@ -218,58 +190,49 @@ fn mode_only_changes_merge_with_content_changes() {
     );
 }
 
+fn rejection(viewer: &str, op: DeltaOp) -> PathRejectionReason {
+    authorize_op(&partner_config(), &view(viewer), &op)
+        .unwrap_err()
+        .reason
+}
+
 #[test]
-fn requests_cannot_touch_protected_paths() {
-    let fixture = Fixture::new(&[], &[], &[]);
+fn requests_cannot_touch_protected_or_reserved_paths() {
     for raw in [
         "/.scope/repo.json",
         "/AGENTS.md",
         "/docs/CLAUDE.md",
         "/.SCOPE/x",
+        "/.scope-workspace.json",
+        "/.Scope-Workspace.JSON/inner",
     ] {
-        let reads = Cell::new(0);
-        let rejection = fixture
-            .merge("private", "public", &[upsert(raw, b"x")], &reads)
-            .unwrap_err();
-        let VcsError::RequestRejected(rejection) = rejection else {
-            panic!("expected rejection for {raw}");
-        };
-        assert_eq!(rejection.reason, RequestRejectionReason::ProtectedPath);
+        assert_eq!(
+            rejection("private", upsert(raw, b"x")),
+            PathRejectionReason::ProtectedPath,
+            "{raw}"
+        );
     }
+    assert_eq!(
+        rejection("private", upsert("/.git/config", b"x")),
+        PathRejectionReason::NonCanonical
+    );
 }
 
 #[test]
 fn restricted_views_are_rejected_by_rules_not_by_hidden_file_existence() {
-    let fixture = Fixture::new(&[], &[], &[]);
-    let reads = Cell::new(0);
-    let rejected = |viewer: &str, zone_name: &str, raw: &str| match fixture.merge(
-        viewer,
-        zone_name,
-        &[delete(raw)],
-        &reads,
-    ) {
-        Err(VcsError::RequestRejected(rejection)) => rejection.reason,
-        other => panic!("expected rejection, got {other:?}"),
-    };
     assert_eq!(
-        rejected("public", "partner", "/partner/x.rs"),
-        RequestRejectionReason::OutsideView
+        rejection("public", delete("/partner/x.rs")),
+        PathRejectionReason::OutsideView
     );
     assert_eq!(
-        rejected("partner-agent", "private", "/secret/never-existed"),
-        RequestRejectionReason::OutsideView
+        rejection("partner-agent", delete("/secret/never-existed")),
+        PathRejectionReason::OutsideView
     );
-    assert_eq!(
-        rejected("partner-agent", "public", "/partner/x.rs"),
-        RequestRejectionReason::ZoneMismatch
+    let config = partner_config();
+    let allowed = authorize_op(
+        &config,
+        &view("partner-agent"),
+        &upsert("/partner/x.rs", b"x"),
     );
-    let allowed = fixture
-        .merge(
-            "partner-agent",
-            "partner",
-            &[upsert("/partner/x.rs", b"x")],
-            &reads,
-        )
-        .unwrap();
-    assert_eq!(allowed.fast_path_ops, 1);
+    assert_eq!(allowed.unwrap().as_str(), "partner");
 }

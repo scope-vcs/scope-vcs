@@ -13,8 +13,7 @@ use scope_domain::{
 use scope_vcs::{
     ApplyRequest, ApplyResponse, ChangeId, DeltaOp, FileMode, HashDomain, ObjectId, OpenRequest,
     OpenResponse, PrepareRequest, PrepareResponse, PublishedSlabDescriptor, SlabObjectsResponse,
-    SyncRequest, SyncResponse, WireObject, ZoneDelta, ZoneFrontierSummary, ZoneManifest,
-    chunking::blob_id,
+    SyncRequest, SyncResponse, WireObject, ZoneDelta, ZoneFrontierSummary, ZoneManifest, blob_id,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -415,9 +414,7 @@ async fn apply(
     Ok(Json(ApplyResponse {
         change_id,
         frontier,
-        stored_inline: true,
         merged_paths: 0,
-        conflicts: Vec::new(),
     }))
 }
 

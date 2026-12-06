@@ -2,33 +2,27 @@ use crate::error::{VcsError, random_bytes};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
-pub const BLOB_CONTEXT: &str = "scope/vcs/blob/v1";
-pub const CHUNK_CONTEXT: &str = "scope/vcs/chunk/v1";
-pub const MANIFEST_CONTEXT: &str = "scope/vcs/manifest/v1";
-pub const SHARD_CONTEXT: &str = "scope/vcs/shard/v1";
-pub const DELTA_CONTEXT: &str = "scope/vcs/delta/v1";
-pub const KEK_CONTEXT: &str = "scope/vcs/kek/v1";
-pub const SHARD_ROUTE_CONTEXT: &str = "scope/vcs/shard-route/v1";
+pub(crate) const BLOB_CONTEXT: &str = "scope/vcs/blob/v1";
+pub(crate) const MANIFEST_CONTEXT: &str = "scope/vcs/manifest/v1";
+pub(crate) const KEK_CONTEXT: &str = "scope/vcs/kek/v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HashDomain {
     Blob,
-    Chunk,
     Manifest,
-    Shard,
-    Delta,
 }
 
 impl HashDomain {
     pub fn context(self) -> &'static str {
         match self {
             Self::Blob => BLOB_CONTEXT,
-            Self::Chunk => CHUNK_CONTEXT,
             Self::Manifest => MANIFEST_CONTEXT,
-            Self::Shard => SHARD_CONTEXT,
-            Self::Delta => DELTA_CONTEXT,
         }
     }
+}
+
+pub fn blob_id(bytes: &[u8]) -> ObjectId {
+    ObjectId::hash(HashDomain::Blob, bytes)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

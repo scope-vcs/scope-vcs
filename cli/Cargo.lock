@@ -2364,6 +2364,7 @@ dependencies = [
  "anyhow",
  "apple-native-keyring-store",
  "axum",
+ "blake3",
  "clap",
  "clap_complete",
  "crossterm",

@@ -4,29 +4,24 @@ use crate::{
     id::ObjectId,
     keys::{SlabKey, TAG_BYTES, ZoneKek},
     slab_format::{
-        FrameEntry, SLAB_ID_BYTES, SlabFooter, SlabHeader, SlabIndex, SlabObjectKind,
-        SlabObjectLocation, frame_aad, frame_nonce, index_aad, index_nonce, wrap_aad,
+        FrameEntry, SLAB_ID_BYTES, SlabFooter, SlabHeader, SlabIndex, SlabObjectLocation,
+        frame_aad, frame_nonce, index_aad, index_nonce, wrap_aad,
     },
 };
-use scope_domain::views::ZoneId;
 use std::collections::BTreeMap;
 
-pub const TARGET_SLAB_BYTES: usize = 16 * 1024 * 1024;
-pub const TARGET_FRAME_BYTES: usize = 256 * 1024;
+const TARGET_SLAB_BYTES: usize = 16 * 1024 * 1024;
+const TARGET_FRAME_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SealedSlab {
     pub slab_id: [u8; SLAB_ID_BYTES],
-    pub zone: ZoneId,
     pub key_version: u32,
-    pub frame_count: u32,
-    pub object_count: u32,
     pub bytes: Vec<u8>,
 }
 
 pub struct SlabWriter {
     slab_id: [u8; SLAB_ID_BYTES],
-    zone: ZoneId,
     key_version: u32,
     key: SlabKey,
     out: Vec<u8>,
@@ -48,7 +43,6 @@ impl SlabWriter {
         };
         Ok(Self {
             slab_id,
-            zone: kek.zone().clone(),
             key_version: kek.key_version(),
             key,
             out: header.encode(),
@@ -59,19 +53,7 @@ impl SlabWriter {
         })
     }
 
-    pub fn slab_id(&self) -> [u8; SLAB_ID_BYTES] {
-        self.slab_id
-    }
-
-    pub fn contains(&self, id: &ObjectId) -> bool {
-        self.objects.contains_key(id)
-    }
-
-    pub fn object_count(&self) -> usize {
-        self.objects.len()
-    }
-
-    pub fn pending_bytes(&self) -> usize {
+    fn pending_bytes(&self) -> usize {
         self.out.len() + self.frame.len()
     }
 
@@ -79,12 +61,7 @@ impl SlabWriter {
         self.pending_bytes() >= TARGET_SLAB_BYTES
     }
 
-    pub fn append(
-        &mut self,
-        kind: SlabObjectKind,
-        id: ObjectId,
-        payload: &[u8],
-    ) -> Result<bool, VcsError> {
+    pub fn append(&mut self, id: ObjectId, payload: &[u8]) -> Result<bool, VcsError> {
         if self.objects.contains_key(&id) {
             return Ok(false);
         }
@@ -102,7 +79,6 @@ impl SlabWriter {
                 frame_index,
                 offset_in_frame,
                 length,
-                kind,
             },
         );
         if self.frame.len() >= TARGET_FRAME_BYTES {
@@ -167,10 +143,7 @@ impl SlabWriter {
         self.out.extend_from_slice(&footer.encode());
         Ok(SealedSlab {
             slab_id: self.slab_id,
-            zone: self.zone,
             key_version: self.key_version,
-            frame_count,
-            object_count,
             bytes: self.out,
         })
     }

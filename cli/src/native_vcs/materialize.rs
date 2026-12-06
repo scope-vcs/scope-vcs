@@ -8,7 +8,7 @@ use super::{
 use crate::error::CliError;
 use anyhow::Context;
 use scope_domain::policy::ScopePath;
-use scope_vcs::{FileMode, UnionEntry, chunking::blob_id};
+use scope_vcs::{FileMode, UnionEntry, blob_id};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},

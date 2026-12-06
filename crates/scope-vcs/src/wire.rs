@@ -10,8 +10,6 @@ use std::collections::BTreeMap;
 pub const MAIN_REF: &str = "main";
 pub const INLINE_UPLOAD_LIMIT_BYTES: u64 = 262_144;
 
-pub type ProposedPathOp = DeltaOp;
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenRequest {
     pub ref_name: String,
@@ -75,19 +73,11 @@ pub struct SyncResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CandidateObject {
-    pub object_id: ObjectId,
-    pub size_bytes: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrepareRequest {
     pub base_change_id: Option<ChangeId>,
     #[serde(default)]
     pub expected_zone_seqs: BTreeMap<ZoneId, u64>,
-    pub ops: Vec<ProposedPathOp>,
-    #[serde(default)]
-    pub candidate_objects: Vec<CandidateObject>,
+    pub ops: Vec<DeltaOp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,29 +95,19 @@ pub struct UploadedObject {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ApplyMode {
-    Main,
-    Request { request_id: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyRequest {
     pub ticket_id: String,
     pub message: String,
-    pub ops: Vec<ProposedPathOp>,
+    pub ops: Vec<DeltaOp>,
     #[serde(default)]
     pub uploaded_objects: Vec<UploadedObject>,
-    pub mode: ApplyMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyResponse {
     pub change_id: ChangeId,
     pub frontier: BTreeMap<ZoneId, u64>,
-    pub stored_inline: bool,
     pub merged_paths: usize,
-    pub conflicts: Vec<ConflictEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,12 +115,10 @@ pub struct MergeRequest {
     pub base_change_id: Option<ChangeId>,
     #[serde(default)]
     pub base_zone_seqs: BTreeMap<ZoneId, u64>,
-    pub request_ops: Vec<ProposedPathOp>,
+    pub request_ops: Vec<DeltaOp>,
     #[serde(default)]
     pub uploaded_objects: Vec<UploadedObject>,
     pub message: String,
-    #[serde(default)]
-    pub allow_conflicts: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

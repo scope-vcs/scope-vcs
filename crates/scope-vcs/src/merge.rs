@@ -1,15 +1,12 @@
 use crate::{
-    chunking::blob_id,
     delta::DeltaOp,
     error::VcsError,
-    id::{FileMode, ObjectId},
+    id::{FileMode, ObjectId, blob_id},
     line_merge::{LineMerge, looks_binary, merge_lines},
-    manifest::{ZoneEntry, ZoneManifest},
-    request_guard::RequestScope,
+    manifest::ZoneEntry,
 };
 use scope_domain::policy::ScopePath;
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionSide {
@@ -29,7 +26,7 @@ impl From<&ZoneEntry> for VersionSide {
 }
 
 impl VersionSide {
-    fn of_op(op: &DeltaOp) -> Option<Self> {
+    pub fn of_op(op: &DeltaOp) -> Option<Self> {
         match op {
             DeltaOp::Upsert {
                 mode,
@@ -94,27 +91,6 @@ pub struct ZoneMergeOutcome {
     pub ops: Vec<DeltaOp>,
     pub conflicts: Vec<ConflictEntry>,
     pub merged_blobs: Vec<MergedBlob>,
-    pub fast_path_ops: usize,
-    pub blob_reads: usize,
-}
-
-impl ZoneMergeOutcome {
-    pub fn is_clean(&self) -> bool {
-        self.conflicts.is_empty()
-    }
-
-    pub fn into_canonical_ops(self) -> Result<Vec<DeltaOp>, VcsError> {
-        if self.conflicts.is_empty() {
-            Ok(self.ops)
-        } else {
-            Err(VcsError::UnresolvedConflicts(
-                self.conflicts
-                    .into_iter()
-                    .map(|conflict| conflict.path)
-                    .collect(),
-            ))
-        }
-    }
 }
 
 pub trait MainHistory {
@@ -123,36 +99,12 @@ pub trait MainHistory {
     fn head_entry(&self, path: &ScopePath) -> Option<VersionSide>;
 }
 
-pub struct ManifestHistory<'a, F> {
-    pub base: &'a ZoneManifest,
-    pub head: &'a ZoneManifest,
-    pub last_modified: F,
-}
-
-impl<F: Fn(&ScopePath) -> Option<u64>> MainHistory for ManifestHistory<'_, F> {
-    fn last_modified(&self, path: &ScopePath) -> Option<u64> {
-        (self.last_modified)(path)
-    }
-
-    fn base_entry(&self, path: &ScopePath) -> Option<VersionSide> {
-        self.base.get(path).map(VersionSide::from)
-    }
-
-    fn head_entry(&self, path: &ScopePath) -> Option<VersionSide> {
-        self.head.get(path).map(VersionSide::from)
-    }
-}
-
 pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
-    scope: &RequestScope<'_>,
     base_seq: u64,
     history: &H,
     req_ops: &[DeltaOp],
     mut load_blob: impl FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>,
 ) -> Result<ZoneMergeOutcome, VcsError> {
-    scope
-        .check_ops(req_ops)
-        .map_err(VcsError::RequestRejected)?;
     if req_ops
         .windows(2)
         .any(|pair| pair[0].path() >= pair[1].path())
@@ -169,7 +121,6 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
             .is_none_or(|modified| modified <= base_seq)
         {
             outcome.ops.push(op.clone());
-            outcome.fast_path_ops += 1;
             continue;
         }
         let sides = Sides {
@@ -177,7 +128,6 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
             base: history.base_entry(path),
             ours: history.head_entry(path),
             theirs: VersionSide::of_op(op),
-            blob_reads: Cell::new(0),
         };
         match sides.resolve(&mut load_blob)? {
             Resolution::Unchanged => {}
@@ -188,7 +138,6 @@ pub fn merge_zone_deltas<H: MainHistory + ?Sized>(
             }
             Resolution::Conflict(kind) => outcome.conflicts.push(sides.conflict(kind)),
         }
-        outcome.blob_reads += sides.blob_reads.get();
     }
     Ok(outcome)
 }
@@ -205,7 +154,6 @@ struct Sides<'a> {
     base: Option<VersionSide>,
     ours: Option<VersionSide>,
     theirs: Option<VersionSide>,
-    blob_reads: Cell<usize>,
 }
 
 impl Sides<'_> {
@@ -256,9 +204,9 @@ impl Sides<'_> {
         if [base.mode, ours.mode, theirs.mode].contains(&FileMode::Symlink) {
             return Ok(Resolution::Conflict(ConflictKind::Content));
         }
-        let base_bytes = self.load_verified(load_blob, &base.object_id)?;
-        let ours_bytes = self.load_verified(load_blob, &ours.object_id)?;
-        let theirs_bytes = self.load_verified(load_blob, &theirs.object_id)?;
+        let base_bytes = load_verified(load_blob, &base.object_id)?;
+        let ours_bytes = load_verified(load_blob, &ours.object_id)?;
+        let theirs_bytes = load_verified(load_blob, &theirs.object_id)?;
         if [&base_bytes, &ours_bytes, &theirs_bytes]
             .iter()
             .any(|bytes| looks_binary(bytes))
@@ -283,19 +231,17 @@ impl Sides<'_> {
             LineMerge::Conflict => Resolution::Conflict(ConflictKind::Content),
         })
     }
+}
 
-    fn load_verified(
-        &self,
-        load_blob: &mut impl FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>,
-        id: &ObjectId,
-    ) -> Result<Vec<u8>, VcsError> {
-        let bytes = load_blob(id)?;
-        self.blob_reads.set(self.blob_reads.get() + 1);
-        if blob_id(&bytes) != *id {
-            return Err(VcsError::Integrity("merge input blob"));
-        }
-        Ok(bytes)
+fn load_verified(
+    load_blob: &mut impl FnMut(&ObjectId) -> Result<Vec<u8>, VcsError>,
+    id: &ObjectId,
+) -> Result<Vec<u8>, VcsError> {
+    let bytes = load_blob(id)?;
+    if blob_id(&bytes) != *id {
+        return Err(VcsError::Integrity("merge input blob"));
     }
+    Ok(bytes)
 }
 
 fn merge_mode(base: FileMode, ours: FileMode, theirs: FileMode) -> Option<FileMode> {

@@ -1,4 +1,4 @@
-use super::rows::{DRAFT, PUBLISHED, mode_text, seq, seq_column};
+use super::rows::{mode_text, seq, seq_column};
 use crate::{
     db::{NativeVcsStore, integer_columns::u64_to_i64, json::encode_json},
     error::PostgresError,
@@ -36,8 +36,7 @@ pub struct NativeSlabWrite {
     pub zone: ZoneId,
     pub slab_id: String,
     pub object_key: String,
-    pub min_seq: u64,
-    pub max_seq: u64,
+    pub key_version: u32,
     pub compressed_bytes: u64,
 }
 
@@ -49,6 +48,7 @@ pub struct NativeCommit {
     pub author_id: String,
     pub message: String,
     pub occurred_at_unix: i64,
+    pub policy_digest: String,
     pub zones: Vec<NativeZoneCommit>,
     pub slabs: Vec<NativeSlabWrite>,
     pub objects: Vec<NativeObjectWrite>,
@@ -73,36 +73,26 @@ impl NativeVcsStore {
             vec![commit.repo_id.as_str().into()],
         ))
         .await?;
+        let repo_seq = seq(tx
+            .query_one_raw(statement(
+                "SELECT COALESCE(MAX(last_repo_seq), 0) + 1 AS next
+                 FROM scope_vcs_zone_frontiers WHERE repo_id = $1",
+                vec![commit.repo_id.as_str().into()],
+            ))
+            .await?
+            .ok_or_else(|| PostgresError::internal_message("repository sequence is missing"))?
+            .try_get("", "next")?)?;
         let mut zones = commit.zones.iter().collect::<Vec<_>>();
         zones.sort_by(|left, right| left.zone.cmp(&right.zone));
         let mut heads = BTreeMap::new();
         for zone in zones {
-            let next = commit_zone(&tx, &commit, zone).await?;
+            let next = commit_zone(&tx, &commit, zone, repo_seq).await?;
             heads.insert(zone.zone.clone(), next);
         }
         reject_path_overlaps(&tx, &commit).await?;
-        write_objects(&tx, &commit.repo_id, &commit.slabs, &commit.objects, true).await?;
+        write_slabs(&tx, &commit.repo_id, &commit.slabs, &heads).await?;
+        write_objects(&tx, &commit.repo_id, &commit.objects).await?;
         if !heads.is_empty() {
-            let zone_heads = heads
-                .iter()
-                .map(|(zone, head)| (zone.as_str().to_string(), *head))
-                .collect::<BTreeMap<_, _>>();
-            tx.execute_raw(statement(
-                "INSERT INTO scope_vcs_changes (
-                    repo_id, change_id, parent_change_id, author_id, message,
-                    occurred_at_unix, zone_heads_json
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                vec![
-                    commit.repo_id.as_str().into(),
-                    commit.change_id.to_hex().into(),
-                    commit.parent_change_id.map(|id| id.to_hex()).into(),
-                    commit.author_id.as_str().into(),
-                    commit.message.as_str().into(),
-                    commit.occurred_at_unix.into(),
-                    encode_json(&zone_heads)?.into(),
-                ],
-            ))
-            .await?;
             tx.execute_raw(statement(
                 "UPDATE scope_repositories
                  SET publication_state = 'Ready',
@@ -120,20 +110,27 @@ impl NativeVcsStore {
         Ok(heads)
     }
 
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_store_drafts"))]
-    pub async fn store_draft_objects(
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_mark_policy"))]
+    pub async fn mark_policy_digest(
         &self,
         repo_id: &str,
-        slabs: &[NativeSlabWrite],
-        objects: &[NativeObjectWrite],
-        consume_ticket_id: Option<&str>,
+        zone: &ZoneId,
+        head_seq: u64,
+        policy_digest: &str,
     ) -> Result<(), PostgresError> {
-        let tx = self.db.begin().await?;
-        write_objects(&tx, repo_id, slabs, objects, false).await?;
-        if let Some(ticket) = consume_ticket_id {
-            consume_ticket(&tx, repo_id, ticket).await?;
-        }
-        tx.commit().await?;
+        self.db
+            .execute_raw(statement(
+                "UPDATE scope_vcs_zone_frontiers SET policy_digest = $4
+                 WHERE repo_id = $1 AND zone_id = $2 AND head_seq = $3
+                   AND policy_digest <> $4",
+                vec![
+                    repo_id.into(),
+                    zone.as_str().into(),
+                    seq_column(head_seq)?.into(),
+                    policy_digest.into(),
+                ],
+            ))
+            .await?;
         Ok(())
     }
 }
@@ -165,6 +162,7 @@ async fn commit_zone(
     tx: &DatabaseTransaction,
     commit: &NativeCommit,
     zone: &NativeZoneCommit,
+    repo_seq: u64,
 ) -> Result<u64, PostgresError> {
     let repo_id = commit.repo_id.as_str();
     tx.execute_raw(statement(
@@ -180,7 +178,7 @@ async fn commit_zone(
     let row = tx
         .query_one_raw(statement(
             "SELECT head_seq, manifest_bytes FROM scope_vcs_zone_frontiers
-             WHERE repo_id = $1 AND zone_id = $2 FOR UPDATE",
+             WHERE repo_id = $1 AND zone_id = $2",
             vec![repo_id.into(), zone.zone.as_str().into()],
         ))
         .await?
@@ -212,13 +210,14 @@ async fn commit_zone(
     let manifest_id = ObjectId::hash(HashDomain::Manifest, &encoded);
     tx.execute_raw(statement(
         "INSERT INTO scope_vcs_delta_log (
-            repo_id, zone_id, zone_seq, change_id, parent_seq, author_id, message,
+            repo_id, zone_id, zone_seq, repo_seq, change_id, parent_seq, author_id, message,
             occurred_at_unix, ops_json
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         vec![
             repo_id.into(),
             zone.zone.as_str().into(),
             seq_column(delta.zone_seq)?.into(),
+            seq_column(repo_seq)?.into(),
             delta.change_id.to_hex().into(),
             seq_column(delta.parent_seq)?.into(),
             delta.author_id.as_str().into(),
@@ -231,7 +230,10 @@ async fn commit_zone(
     record_path_states(tx, repo_id, &zone.zone, &delta, &manifest).await?;
     tx.execute_raw(statement(
         "UPDATE scope_vcs_zone_frontiers
-         SET head_seq = $3, manifest_id = $4, manifest_bytes = $5, updated_at_unix = $6
+         SET head_seq = $3, manifest_id = $4, manifest_bytes = $5, updated_at_unix = $6,
+             last_change_id = $7, last_repo_seq = $8,
+             policy_digest = CASE WHEN head_seq = 0 OR policy_digest = $9 THEN $9
+                                  ELSE policy_digest END
          WHERE repo_id = $1 AND zone_id = $2",
         vec![
             repo_id.into(),
@@ -240,6 +242,9 @@ async fn commit_zone(
             manifest_id.to_hex().into(),
             encoded.into(),
             commit.occurred_at_unix.max(0).into(),
+            commit.change_id.to_hex().into(),
+            seq_column(repo_seq)?.into(),
+            commit.policy_digest.as_str().into(),
         ],
     ))
     .await?;
@@ -280,20 +285,19 @@ async fn reject_path_overlaps(
     }
     let overlap = tx
         .query_one_raw(statement(
-            "SELECT 1 AS overlap FROM scope_vcs_path_last_seq existing
-             WHERE existing.repo_id = $1 AND NOT existing.deleted
-               AND (
-                 EXISTS (
-                   SELECT 1 FROM unnest($4::text[], $5::text[]) AS c(zone_id, path)
-                   WHERE c.path = existing.path AND c.zone_id <> existing.zone_id
-                 )
-                 OR EXISTS (
-                   SELECT 1 FROM unnest($2::text[], $3::text[]) AS u(zone_id, path)
-                   WHERE u.zone_id <> existing.zone_id
-                     AND starts_with(existing.path, u.path || '/')
-                 )
-               )
-             LIMIT 1",
+            r#"SELECT 1 AS overlap
+             FROM unnest($4::text[], $5::text[]) AS c(zone_id, path)
+             JOIN scope_vcs_path_last_seq existing ON existing.repo_id = $1
+               AND existing.path COLLATE "C" = c.path COLLATE "C"
+               AND existing.zone_id <> c.zone_id AND NOT existing.deleted
+             UNION ALL
+             SELECT 1 AS overlap
+             FROM unnest($2::text[], $3::text[]) AS u(zone_id, path)
+             JOIN scope_vcs_path_last_seq existing ON existing.repo_id = $1
+               AND existing.path COLLATE "C" >= (u.path || '/') COLLATE "C"
+               AND existing.path COLLATE "C" < (u.path || '0') COLLATE "C"
+               AND existing.zone_id <> u.zone_id AND NOT existing.deleted
+             LIMIT 1"#,
             vec![
                 commit.repo_id.as_str().into(),
                 upserted.0.into(),
@@ -371,61 +375,83 @@ async fn record_path_states(
     Ok(())
 }
 
-async fn write_objects(
+async fn write_slabs(
     tx: &DatabaseTransaction,
     repo_id: &str,
     slabs: &[NativeSlabWrite],
-    objects: &[NativeObjectWrite],
-    published: bool,
+    heads: &BTreeMap<ZoneId, u64>,
 ) -> Result<(), PostgresError> {
-    let scope_kind = if published { PUBLISHED } else { DRAFT };
     for slab in slabs {
+        let seq = seq_column(heads.get(&slab.zone).copied().unwrap_or(0))?;
+        let key_version = i16::try_from(slab.key_version)
+            .map_err(|_| PostgresError::invalid_input("slab key version is out of range"))?;
         tx.execute_raw(statement(
             "INSERT INTO scope_vcs_slabs (
-                repo_id, zone_id, slab_id, object_key, scope_kind, min_seq, max_seq,
+                repo_id, zone_id, slab_id, object_key, key_version, min_seq, max_seq,
                 compressed_bytes, created_at_unix
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, EXTRACT(EPOCH FROM now())::BIGINT)",
+             ) VALUES ($1, $2, $3, $4, $5, $6, $6, $7, EXTRACT(EPOCH FROM now())::BIGINT)",
             vec![
                 repo_id.into(),
                 slab.zone.as_str().into(),
                 slab.slab_id.as_str().into(),
                 slab.object_key.as_str().into(),
-                scope_kind.into(),
-                seq_column(slab.min_seq)?.into(),
-                seq_column(slab.max_seq)?.into(),
+                key_version.into(),
+                seq.into(),
                 u64_to_i64(slab.compressed_bytes, "slab size")?.into(),
             ],
         ))
         .await?;
     }
-    for object in objects {
-        let (kind, slab_id, inline): (&str, Option<String>, Option<Vec<u8>>) = match &object.payload
-        {
-            NativeObjectPayload::Inline(bytes) => ("inline", None, Some(bytes.clone())),
-            NativeObjectPayload::Slab(slab_id) => ("slab", Some(slab_id.clone()), None),
-        };
-        tx.execute_raw(statement(
-            "INSERT INTO scope_vcs_objects (
-                repo_id, zone_id, object_id, storage_kind, slab_id, inline_bytes, size_bytes,
-                published
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (repo_id, zone_id, object_id) DO UPDATE SET
-                storage_kind = EXCLUDED.storage_kind, slab_id = EXCLUDED.slab_id,
-                inline_bytes = EXCLUDED.inline_bytes, size_bytes = EXCLUDED.size_bytes,
-                published = EXCLUDED.published
-             WHERE NOT scope_vcs_objects.published",
-            vec![
-                repo_id.into(),
-                object.zone.as_str().into(),
-                object.object_id.to_hex().into(),
-                kind.into(),
-                slab_id.into(),
-                inline.into(),
-                u64_to_i64(object.size_bytes, "object size")?.into(),
-                published.into(),
-            ],
-        ))
-        .await?;
+    Ok(())
+}
+
+async fn write_objects(
+    tx: &DatabaseTransaction,
+    repo_id: &str,
+    objects: &[NativeObjectWrite],
+) -> Result<(), PostgresError> {
+    if objects.is_empty() {
+        return Ok(());
     }
+    let mut zones = Vec::with_capacity(objects.len());
+    let mut ids = Vec::with_capacity(objects.len());
+    let mut kinds = Vec::with_capacity(objects.len());
+    let mut slab_ids = Vec::with_capacity(objects.len());
+    let mut inline = Vec::with_capacity(objects.len());
+    let mut sizes = Vec::with_capacity(objects.len());
+    for object in objects {
+        zones.push(object.zone.as_str().to_string());
+        ids.push(object.object_id.to_hex());
+        let (kind, slab_id, bytes) = match &object.payload {
+            NativeObjectPayload::Inline(bytes) => ("inline", String::new(), bytes.clone()),
+            NativeObjectPayload::Slab(slab_id) => ("slab", slab_id.clone(), Vec::new()),
+        };
+        kinds.push(kind.to_string());
+        slab_ids.push(slab_id);
+        inline.push(bytes);
+        sizes.push(u64_to_i64(object.size_bytes, "object size")?);
+    }
+    tx.execute_raw(statement(
+        "INSERT INTO scope_vcs_objects (
+            repo_id, zone_id, object_id, storage_kind, slab_id, inline_bytes, size_bytes
+         )
+         SELECT $1, o.zone_id, o.object_id, o.kind,
+                CASE WHEN o.kind = 'slab' THEN o.slab_id END,
+                CASE WHEN o.kind = 'inline' THEN o.inline_bytes END,
+                o.size_bytes
+         FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::bytea[], $7::bigint[])
+              AS o(zone_id, object_id, kind, slab_id, inline_bytes, size_bytes)
+         ON CONFLICT (repo_id, zone_id, object_id) DO NOTHING",
+        vec![
+            repo_id.into(),
+            zones.into(),
+            ids.into(),
+            kinds.into(),
+            slab_ids.into(),
+            inline.into(),
+            sizes.into(),
+        ],
+    ))
+    .await?;
     Ok(())
 }

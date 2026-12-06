@@ -11,14 +11,13 @@ pub struct NativeSlabRecord {
     pub zone: ZoneId,
     pub slab_id: String,
     pub object_key: String,
-    pub published: bool,
     pub min_seq: u64,
     pub max_seq: u64,
     pub compressed_bytes: u64,
 }
 
 pub(super) const SLAB_COLUMNS: &str =
-    "zone_id, slab_id, object_key, scope_kind, min_seq, max_seq, compressed_bytes";
+    "zone_id, slab_id, object_key, min_seq, max_seq, compressed_bytes";
 
 impl NativeSlabRecord {
     pub(super) fn from_row(row: &QueryResult) -> Result<Self, PostgresError> {
@@ -26,16 +25,12 @@ impl NativeSlabRecord {
             zone: zone(row.try_get::<String>("", "zone_id")?)?,
             slab_id: row.try_get("", "slab_id")?,
             object_key: row.try_get("", "object_key")?,
-            published: row.try_get::<String>("", "scope_kind")? == PUBLISHED,
             min_seq: seq(row.try_get("", "min_seq")?)?,
             max_seq: seq(row.try_get("", "max_seq")?)?,
             compressed_bytes: i64_to_u64(row.try_get("", "compressed_bytes")?, "slab size")?,
         })
     }
 }
-
-pub(super) const PUBLISHED: &str = "published";
-pub(super) const DRAFT: &str = "draft";
 
 pub(super) fn zone(raw: String) -> Result<ZoneId, PostgresError> {
     ZoneId::parse(&raw).map_err(PostgresError::from)

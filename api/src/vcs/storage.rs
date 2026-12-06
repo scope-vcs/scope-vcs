@@ -7,8 +7,8 @@ use scope_postgres::{
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_vcs::{
-    INLINE_UPLOAD_LIMIT_BYTES, ObjectId, SealedSlab, SlabObjectKind, SlabReader, SlabWriter,
-    VcsError, ZoneKek, chunking::blob_id, derive_zone_kek, slab_storage_key,
+    INLINE_UPLOAD_LIMIT_BYTES, ObjectId, SealedSlab, SlabReader, SlabWriter, VcsError, ZoneKek,
+    blob_id, derive_zone_kek, slab_storage_key,
 };
 use std::collections::BTreeMap;
 use tokio::io::AsyncReadExt as _;
@@ -19,7 +19,6 @@ const MAX_SLAB_READ_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) struct StagedObjects {
     pub(super) slabs: Vec<NativeSlabWrite>,
     pub(super) objects: Vec<NativeObjectWrite>,
-    pub(super) inline: bool,
 }
 
 fn vcs_error(error: VcsError) -> ApiError {
@@ -38,7 +37,6 @@ pub(super) async fn stage(
     state: &AppState,
     repo_id: &str,
     blobs: ZoneObjects,
-    zone_seqs: &BTreeMap<ZoneId, u64>,
 ) -> Result<StagedObjects, ApiError> {
     let total = blobs
         .values()
@@ -62,11 +60,10 @@ pub(super) async fn stage(
         return Ok(StagedObjects {
             slabs: Vec::new(),
             objects,
-            inline: true,
         });
     }
     let mut staged = StagedObjects::default();
-    if let Err(error) = stage_slabs(state, repo_id, blobs, zone_seqs, &mut staged).await {
+    if let Err(error) = stage_slabs(state, repo_id, blobs, &mut staged).await {
         discard(state, &staged.slabs).await;
         return Err(error);
     }
@@ -77,11 +74,9 @@ async fn stage_slabs(
     state: &AppState,
     repo_id: &str,
     blobs: ZoneObjects,
-    zone_seqs: &BTreeMap<ZoneId, u64>,
     staged: &mut StagedObjects,
 ) -> Result<(), ApiError> {
     for (zone, objects) in blobs {
-        let seq = zone_seqs.get(&zone).copied().unwrap_or(0);
         let kek = zone_kek(state, repo_id, &zone);
         let sizes = objects
             .iter()
@@ -115,8 +110,7 @@ async fn stage_slabs(
                 zone: zone.clone(),
                 slab_id,
                 object_key,
-                min_seq: seq,
-                max_seq: seq,
+                key_version: slab.key_version,
                 compressed_bytes,
             });
         }
@@ -176,7 +170,7 @@ fn seal_slabs(
             let full = std::mem::replace(&mut writer, SlabWriter::new(kek)?);
             sealed.push((full.seal()?, std::mem::take(&mut ids)));
         }
-        writer.append(SlabObjectKind::Blob, id, &bytes)?;
+        writer.append(id, &bytes)?;
         ids.push(id);
     }
     sealed.push((writer.seal()?, ids));
@@ -214,10 +208,7 @@ pub(super) async fn open_slab(
         let reader = SlabReader::open(bytes.as_slice(), &kek)?;
         let ids = wanted.unwrap_or_else(|| reader.objects().map(|(id, _)| *id).collect());
         let mut objects = BTreeMap::new();
-        for (id, (kind, payload)) in reader.read_objects(&ids)? {
-            if kind != SlabObjectKind::Blob {
-                continue;
-            }
+        for (id, payload) in reader.read_objects(&ids)? {
             if blob_id(&payload) != id {
                 return Err(VcsError::Integrity("slab blob"));
             }

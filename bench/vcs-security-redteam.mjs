@@ -15,7 +15,6 @@ import { PRIVATE_RULE, runRedTeam } from './vcs-redteam-checks.mjs';
 export { runRedTeam } from './vcs-redteam-checks.mjs';
 
 const PUBLIC_VIEW = 'public';
-const PUBLIC_REQUEST_ID = 'redteam-native-vcs';
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();
 
@@ -67,7 +66,6 @@ export function redTeamClients(config, repository) {
     publicCaller,
     merger: config.publicToken ? publicCaller : owner,
     anonymous: new NativeVcsClient({ ...base, token: null, view: PUBLIC_VIEW }),
-    publicApplyMode: config.publicToken ? 'main' : PUBLIC_REQUEST_ID,
   };
 }
 

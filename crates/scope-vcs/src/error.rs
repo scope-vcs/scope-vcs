@@ -1,4 +1,4 @@
-use crate::{id::ObjectId, request_guard::RequestPathRejection};
+use crate::id::ObjectId;
 use scope_domain::policy::ScopePath;
 use thiserror::Error;
 
@@ -24,12 +24,6 @@ pub enum VcsError {
     OverlappingPath(ScopePath),
     #[error("view {0} is not defined")]
     UnknownView(String),
-    #[error("invalid zone transfer: {0}")]
-    InvalidTransfer(String),
-    #[error("{0}")]
-    RequestRejected(RequestPathRejection),
-    #[error("{} unresolved conflicts block canonical merge", .0.len())]
-    UnresolvedConflicts(Vec<ScopePath>),
 }
 
 pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], VcsError> {

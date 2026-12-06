@@ -49,7 +49,6 @@ fn merge_request(base: u64, ops: Vec<DeltaOp>, uploads: Vec<UploadedObject>) -> 
         request_ops: ops,
         uploaded_objects: uploads,
         message: "merge request".into(),
-        allow_conflicts: false,
     }
 }
 
@@ -69,7 +68,7 @@ async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone
             vec![upload(&public_blob), upload(&private_blob)],
         )
         .await;
-    assert!(!pushed.stored_inline);
+    assert_eq!(pushed.merged_paths, 2);
     assert_eq!(native.state.test_object_backend.object_count(), 2);
     assert!(
         !native
@@ -125,24 +124,6 @@ async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone
             .await,
         StatusCode::NOT_FOUND
     );
-
-    let draft_blob = large(270 * 1024, 11);
-    let ops = [upsert("/drafts/big.bin", &draft_blob)];
-    let ticket = native.prepare("public", &member(), &ops).await;
-    let request = ApplyRequest {
-        ticket_id: ticket.ticket_id,
-        message: "draft".into(),
-        ops: ops.to_vec(),
-        uploaded_objects: vec![upload(&draft_blob)],
-        mode: ApplyMode::Request {
-            request_id: "req_slab".into(),
-        },
-    };
-    let drafted: ApplyResponse = native.ok("apply", "public", &member(), &request).await;
-    assert!(!drafted.stored_inline);
-    assert_eq!(native.state.test_object_backend.object_count(), 3);
-    let reopened = native.open("public", &member()).await;
-    assert_eq!(reopened.published_slabs.len(), 1);
 }
 
 #[tokio::test]
@@ -222,12 +203,11 @@ async fn native_vcs_merges_touch_only_request_zones_and_preserve_conflicts() {
     assert_eq!(refused.conflicts[0].kind, ConflictKind::Content);
     assert_eq!(refused.frontier, BTreeMap::from([(zone("public"), 3)]));
 
-    let mut allowed = merge_request(1, ops, uploads);
-    allowed.allow_conflicts = true;
-    let (status, partial) = native.merge("public", &member(), &allowed).await;
+    let clean_only = merge_request(1, vec![ops[1].clone()], vec![uploads[1].clone()]);
+    let (status, partial) = native.merge("public", &member(), &clean_only).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(partial.merged_paths, 1);
-    assert_eq!(partial.conflicts.len(), 1);
+    assert!(partial.conflicts.is_empty());
     assert_eq!(partial.frontier, BTreeMap::from([(zone("public"), 4)]));
     let after = native.sync("private", &owner(), false).await;
     assert_eq!(after.frontier[&zone("private")], 1);
@@ -357,4 +337,57 @@ async fn native_vcs_stale_slab_sized_apply_leaves_no_uncommitted_slabs() {
             .test_object_backend
             .contains_bytes(&stale_blob[..4096])
     );
+}
+
+#[tokio::test]
+async fn native_vcs_merges_stage_large_uploads_once_and_drop_them_on_conflict() {
+    let native = native().await;
+    let base = b"one\ntwo\n".to_vec();
+    native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/docs/a.txt", &base)],
+            vec![upload(&base)],
+        )
+        .await;
+    let main = b"ONE\ntwo\n".to_vec();
+    native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/docs/a.txt", &main)],
+            vec![upload(&main)],
+        )
+        .await;
+    let clash = b"uno\ntwo\n".to_vec();
+    let big = large(300 * 1024, 13);
+    let ops = vec![
+        upsert("/assets/big.bin", &big),
+        upsert("/docs/a.txt", &clash),
+    ];
+    let (status, refused) = native
+        .merge(
+            "public",
+            &member(),
+            &merge_request(1, ops, vec![upload(&big), upload(&clash)]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused.conflicts.len(), 1);
+    assert_eq!(native.state.test_object_backend.object_count(), 0);
+
+    let (status, landed) = native
+        .merge(
+            "public",
+            &member(),
+            &merge_request(1, vec![upsert("/assets/big.bin", &big)], vec![upload(&big)]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(landed.merged_paths, 1);
+    assert_eq!(native.state.test_object_backend.object_count(), 1);
+    let synced = native.sync("public", &member(), true).await;
+    assert_eq!(synced.published_slabs.len(), 1);
+    assert_eq!(synced.published_slabs[0].min_seq, 3);
 }

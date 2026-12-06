@@ -1,11 +1,10 @@
 use super::{
     fsio::{read_json, write_json},
-    paths::MARKER_FILE,
     store::NativeStore,
 };
 use anyhow::Context;
 use scope_domain::views::{ViewId, ZoneId};
-use scope_vcs::ChangeId;
+use scope_vcs::{ChangeId, MARKER_FILE};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,

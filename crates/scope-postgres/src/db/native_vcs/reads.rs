@@ -10,6 +10,12 @@ use scope_vcs::{ChangeId, DeltaOp, ObjectId, ZoneDelta, ZoneEntry};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NativeZoneHead {
+    pub head_seq: u64,
+    pub policy_digest: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeZoneFrontier {
     pub zone: ZoneId,
@@ -47,6 +53,36 @@ fn hex_ids(ids: &[ObjectId]) -> Vec<String> {
 }
 
 impl NativeVcsStore {
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_zone_heads"))]
+    pub async fn zone_heads(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+    ) -> Result<BTreeMap<ZoneId, NativeZoneHead>, PostgresError> {
+        let mut heads = zones
+            .iter()
+            .map(|zone| (zone.clone(), NativeZoneHead::default()))
+            .collect::<BTreeMap<_, _>>();
+        for row in self
+            .db
+            .query_all_raw(statement(
+                "SELECT zone_id, head_seq, policy_digest FROM scope_vcs_zone_frontiers
+                 WHERE repo_id = $1 AND zone_id = ANY($2::text[])",
+                vec![repo_id.into(), zone_ids(zones).into()],
+            ))
+            .await?
+        {
+            heads.insert(
+                zone(row.try_get("", "zone_id")?)?,
+                NativeZoneHead {
+                    head_seq: seq(row.try_get("", "head_seq")?)?,
+                    policy_digest: row.try_get("", "policy_digest")?,
+                },
+            );
+        }
+        Ok(heads)
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_zone_frontiers"))]
     pub async fn zone_frontiers(
         &self,
@@ -140,14 +176,15 @@ impl NativeVcsStore {
     ) -> Result<Option<ChangeId>, PostgresError> {
         self.db
             .query_one_raw(statement(
-                "SELECT change_id FROM scope_vcs_delta_log
+                "SELECT last_change_id FROM scope_vcs_zone_frontiers
                  WHERE repo_id = $1 AND zone_id = ANY($2::text[])
-                 ORDER BY occurred_at_unix DESC, zone_seq DESC, zone_id DESC
+                   AND last_change_id IS NOT NULL
+                 ORDER BY last_repo_seq DESC
                  LIMIT 1",
                 vec![repo_id.into(), zone_ids(zones).into()],
             ))
             .await?
-            .map(|row| change_id(&row.try_get::<String>("", "change_id")?))
+            .map(|row| change_id(&row.try_get::<String>("", "last_change_id")?))
             .transpose()
     }
 
@@ -165,7 +202,7 @@ impl NativeVcsStore {
             .query_all_raw(statement(
                 "SELECT zone_id, object_id FROM scope_vcs_objects
                  WHERE repo_id = $1 AND zone_id = ANY($2::text[])
-                   AND object_id = ANY($3::text[]) AND published",
+                   AND object_id = ANY($3::text[])",
                 vec![repo_id.into(), zone_ids(zones).into(), hex_ids(ids).into()],
             ))
             .await?
@@ -197,7 +234,7 @@ impl NativeVcsStore {
                  LEFT JOIN scope_vcs_slabs slab ON slab.repo_id = object.repo_id
                    AND slab.zone_id = object.zone_id AND slab.slab_id = object.slab_id
                  WHERE object.repo_id = $1 AND object.zone_id = $2
-                   AND object.object_id = ANY($3::text[]) AND object.published",
+                   AND object.object_id = ANY($3::text[])",
                 vec![repo_id.into(), zone.as_str().into(), hex_ids(ids).into()],
             ))
             .await?
@@ -239,8 +276,7 @@ impl NativeVcsStore {
             .query_all_raw(statement(
                 &format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs
-                     WHERE repo_id = $1 AND zone_id = ANY($2::text[])
-                       AND scope_kind = 'published' {filter}
+                     WHERE repo_id = $1 AND zone_id = ANY($2::text[]) {filter}
                      ORDER BY zone_id, min_seq, slab_id"
                 ),
                 values,

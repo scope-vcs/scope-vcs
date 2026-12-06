@@ -33,10 +33,6 @@ impl ByteWriter {
         self.raw(&value.to_le_bytes())
     }
 
-    pub(crate) fn i64(&mut self, value: i64) -> &mut Self {
-        self.raw(&value.to_le_bytes())
-    }
-
     pub(crate) fn raw(&mut self, value: &[u8]) -> &mut Self {
         self.bytes.extend_from_slice(value);
         self
@@ -102,10 +98,6 @@ impl<'a> ByteReader<'a> {
 
     pub(crate) fn u64(&mut self) -> Result<u64, VcsError> {
         self.array().map(u64::from_le_bytes)
-    }
-
-    pub(crate) fn i64(&mut self) -> Result<i64, VcsError> {
-        self.array().map(i64::from_le_bytes)
     }
 
     pub(crate) fn sized(&mut self) -> Result<&'a [u8], VcsError> {

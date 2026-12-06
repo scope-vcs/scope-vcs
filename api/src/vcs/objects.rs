@@ -1,7 +1,7 @@
 use super::paths::ZoneOps;
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
-use scope_vcs::{DeltaOp, ObjectId, UploadedObject, chunking::blob_id};
+use scope_vcs::{DeltaOp, ObjectId, UploadedObject, blob_id};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const MAX_UPLOAD_BYTES: u64 = 48 * 1024 * 1024;

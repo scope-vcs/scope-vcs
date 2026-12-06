@@ -12,9 +12,8 @@ use super::{
 use crate::error::CliError;
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::{
-    ApplyMode, ApplyRequest, CandidateObject, ChangeId, DeltaOp, ObjectId, PrepareRequest,
-    RequestPathRejection, RequestRejectionReason, RequestScope, UploadedObject, ZoneDelta,
-    chunking::blob_id,
+    ApplyRequest, ChangeId, DeltaOp, ObjectId, PathRejection, PathRejectionReason, PrepareRequest,
+    UploadedObject, ZoneDelta, authorize_path, blob_id,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -24,7 +23,6 @@ pub struct PushReport {
     pub change_id: ChangeId,
     pub frontier: BTreeMap<ZoneId, u64>,
     pub operations: usize,
-    pub candidate_objects: usize,
     pub uploaded_objects: Vec<ObjectId>,
     pub round_trips: usize,
 }
@@ -35,30 +33,29 @@ struct Staged {
     files: BTreeMap<ScopePath, Option<CachedFile>>,
 }
 
-fn policy_rejection(workspace: &Workspace, change: &LocalChange) -> Option<RequestPathRejection> {
+fn policy_rejection(workspace: &Workspace, change: &LocalChange) -> Option<PathRejection> {
     if workspace.labels_authoritative {
-        let zone = workspace.config.label_for_path(&change.path);
-        return RequestScope {
-            repo_config: &workspace.config,
-            view: &workspace.marker.view,
-            zone: &zone,
-        }
-        .check_path(&change.path)
+        return authorize_path(
+            &workspace.config,
+            &workspace.marker.view,
+            &change.path,
+            change.status != ChangeKind::Deleted,
+        )
         .err();
     }
     let reason = if change.protected {
-        RequestRejectionReason::ProtectedPath
+        PathRejectionReason::ProtectedPath
     } else if change.status != ChangeKind::Added
         && !workspace
             .config
             .views()
             .reads_zone(&workspace.marker.view, &change.zone)
     {
-        RequestRejectionReason::OutsideView
+        PathRejectionReason::OutsideView
     } else {
         return None;
     };
-    Some(RequestPathRejection {
+    Some(PathRejection {
         path: change.path.clone(),
         reason,
     })
@@ -205,28 +202,12 @@ pub fn push_workspace(
     enforce_policy(workspace, &scanned.changes)?;
     let staged = stage(workspace, &scanned.changes)?;
     let view = workspace.marker.view.clone();
-    let candidates = staged
-        .ops
-        .iter()
-        .filter_map(|op| match op {
-            DeltaOp::Upsert {
-                object_id,
-                size_bytes,
-                ..
-            } => Some(CandidateObject {
-                object_id: *object_id,
-                size_bytes: *size_bytes,
-            }),
-            DeltaOp::Delete { .. } => None,
-        })
-        .collect::<Vec<_>>();
     let prepared = remote.prepare(
         &view,
         &PrepareRequest {
             base_change_id: workspace.marker.change_id,
             expected_zone_seqs: workspace.marker.frontier.clone(),
             ops: staged.ops.clone(),
-            candidate_objects: candidates.clone(),
         },
     )?;
     let uploaded_objects = prepared
@@ -246,7 +227,6 @@ pub fn push_workspace(
             message: message.to_string(),
             ops: staged.ops.clone(),
             uploaded_objects,
-            mode: ApplyMode::Main,
         },
     )?;
     let pushed_added = scanned
@@ -285,7 +265,6 @@ pub fn push_workspace(
         change_id: applied.change_id,
         frontier: workspace.marker.frontier.clone(),
         operations: staged.ops.len(),
-        candidate_objects: candidates.len(),
         uploaded_objects: prepared.missing_object_ids,
         round_trips: remote.round_trips(),
     })

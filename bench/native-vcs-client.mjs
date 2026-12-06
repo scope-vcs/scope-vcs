@@ -8,12 +8,6 @@ export function nativeVcsPath(view, owner, repo, action) {
   return `/vcs/v1/${encodeURIComponent(view)}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${action}`;
 }
 
-export function applyMode(mode) {
-  if (!mode || mode === 'main') return { kind: 'main' };
-  if (typeof mode === 'string') return { kind: 'request', request_id: mode };
-  return { kind: 'request', request_id: mode.requestId };
-}
-
 export class NativeVcsClient {
   constructor({ apiUrl, token = null, owner, repo, view, timeoutMs = 90_000, fetchImpl = fetch }) {
     if (!apiUrl || !owner || !repo || !view) throw new Error('native VCS client needs apiUrl, owner, repo, and view');
@@ -66,16 +60,15 @@ export class NativeVcsClient {
     return this.request('POST', 'sync', { ref_name: MAIN_REF, frontier, include_objects: includeObjects }, started);
   }
 
-  prepare({ ops, baseChangeId = null, expectedZoneSeqs = {}, candidateObjects = [] }, started) {
+  prepare({ ops, baseChangeId = null, expectedZoneSeqs = {} }, started) {
     return this.request('POST', 'prepare', {
       base_change_id: baseChangeId, expected_zone_seqs: expectedZoneSeqs, ops,
-      candidate_objects: candidateObjects.map(({ objectId, sizeBytes }) => ({ object_id: objectId, size_bytes: sizeBytes })),
     }, started);
   }
 
-  apply({ ticketId, ops, message, uploads = [], mode = 'main' }, started) {
+  apply({ ticketId, ops, message, uploads = [] }, started) {
     return this.request('POST', 'apply', {
-      ticket_id: ticketId, message, ops, mode: applyMode(mode),
+      ticket_id: ticketId, message, ops,
       uploaded_objects: uploads.map(({ objectId, bytes }) => uploadedObject(bytes, objectId)),
     }, started);
   }
@@ -84,22 +77,22 @@ export class NativeVcsClient {
     return this.request('GET', `slabs/${encodeURIComponent(zone)}/${encodeURIComponent(slabId)}`, undefined, started);
   }
 
-  merge({ requestOps, message, baseChangeId = null, baseZoneSeqs = {}, uploads = [], allowConflicts = false }, started) {
+  merge({ requestOps, message, baseChangeId = null, baseZoneSeqs = {}, uploads = [] }, started) {
     return this.request('POST', 'merge', {
       base_change_id: baseChangeId, base_zone_seqs: baseZoneSeqs, request_ops: requestOps,
       uploaded_objects: uploads.map(({ objectId, bytes }) => uploadedObject(bytes, objectId)),
-      message, allow_conflicts: allowConflicts,
+      message,
     }, started);
   }
 
-  async push({ changes, message, mode = 'main', baseChangeId = null, expectedZoneSeqs = {} }, started = performance.now()) {
+  async push({ changes, message, baseChangeId = null, expectedZoneSeqs = {} }, started = performance.now()) {
     const staged = stageChanges(changes);
     const ops = staged.map(({ op }) => op);
     const prepared = await this.prepare({ ops, baseChangeId, expectedZoneSeqs }, started);
     if (!prepared.ok) return { ...prepared, stage: 'prepare' };
     const missing = new Set(prepared.json?.missing_object_ids || []);
     const uploads = uniqueUploads(staged.filter(({ upload }) => upload && missing.has(upload.objectId)));
-    const applied = await this.apply({ ticketId: prepared.json.ticket_id, ops, message, uploads, mode }, started);
+    const applied = await this.apply({ ticketId: prepared.json.ticket_id, ops, message, uploads }, started);
     return {
       ...applied, stage: 'apply', prepare: prepared, uploadedObjects: uploads.length,
       uploadedBytes: uploads.reduce((total, { bytes }) => total + bytes.length, 0),
@@ -107,10 +100,10 @@ export class NativeVcsClient {
     };
   }
 
-  async mergeChanges({ changes, message, baseChangeId = null, baseZoneSeqs = {}, allowConflicts = false }, started) {
+  async mergeChanges({ changes, message, baseChangeId = null, baseZoneSeqs = {} }, started) {
     const staged = stageChanges(changes);
     return this.merge({
-      requestOps: staged.map(({ op }) => op), message, baseChangeId, baseZoneSeqs, allowConflicts,
+      requestOps: staged.map(({ op }) => op), message, baseChangeId, baseZoneSeqs,
       uploads: uniqueUploads(staged.filter(({ upload }) => upload)),
     }, started);
   }

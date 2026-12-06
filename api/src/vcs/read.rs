@@ -24,8 +24,15 @@ async fn ensure_current_policy(
     repo: &NativeRepo,
     zones: &[ZoneId],
 ) -> Result<(), ApiError> {
+    let store = state.metadata.native_vcs();
     let files = &repo.repo_config.files;
-    for zone in zones {
+    let heads = store.zone_heads(&repo.repo_id, zones).await?;
+    for (zone, head) in heads {
+        if head.head_seq == 0
+            || (!repo.policy_digest.is_empty() && head.policy_digest == repo.policy_digest)
+        {
+            continue;
+        }
         let mut own = Vec::new();
         let mut foreign = Vec::new();
         for rule in &files.rules {
@@ -34,27 +41,29 @@ async fn ensure_current_policy(
                 .strip_suffix("/**")
                 .unwrap_or(&rule.path)
                 .to_string();
-            if &rule.zone == zone {
+            if rule.zone == zone {
                 own.push(base);
             } else {
                 foreign.push(base);
             }
         }
-        if &files.default == zone && foreign.is_empty() {
-            continue;
+        if files.default != zone || !foreign.is_empty() {
+            let candidates = store
+                .zone_policy_candidates(&repo.repo_id, &zone, &own, &foreign, files.default != zone)
+                .await?;
+            if candidates
+                .iter()
+                .any(|path| repo.repo_config.label_for_path(path) != zone)
+            {
+                return Err(ApiError::conflict(
+                    "repository visibility policy changed; native zone rebuild required",
+                ));
+            }
         }
-        let candidates = state
-            .metadata
-            .native_vcs()
-            .zone_policy_candidates(&repo.repo_id, zone, &own, &foreign, &files.default != zone)
-            .await?;
-        if candidates
-            .iter()
-            .any(|path| &repo.repo_config.label_for_path(path) != zone)
-        {
-            return Err(ApiError::conflict(
-                "repository visibility policy changed; native zone rebuild required",
-            ));
+        if !repo.policy_digest.is_empty() {
+            let _ = store
+                .mark_policy_digest(&repo.repo_id, &zone, head.head_seq, &repo.policy_digest)
+                .await;
         }
     }
     Ok(())
@@ -153,13 +162,13 @@ pub(super) async fn sync(
     ensure_main(&request.ref_name)?;
     ensure_current_policy(state, &repo, &repo.zones).await?;
     let store = state.metadata.native_vcs();
-    let frontiers = store.zone_frontiers(&repo.repo_id, &repo.zones).await?;
+    let heads = store.zone_heads(&repo.repo_id, &repo.zones).await?;
     let views = repo.repo_config.views();
     let mut deltas = BTreeMap::new();
     let mut frontier = BTreeMap::new();
     let mut objects = Vec::new();
     let mut slab_ids = BTreeMap::<ZoneId, BTreeSet<String>>::new();
-    for (zone, current) in frontiers {
+    for (zone, current) in heads {
         let known = request.frontier.get(&zone).copied().unwrap_or(0);
         if known > current.head_seq {
             return Err(ApiError::conflict(format!(
@@ -244,7 +253,6 @@ pub(super) async fn slab(
         .native_vcs()
         .slab(&repo.repo_id, &zone, slab_id)
         .await?
-        .filter(|record| record.published)
         .ok_or_else(not_found)?;
     let objects = storage::open_slab(state, &repo.repo_id, &zone, &record.object_key, None)
         .await?

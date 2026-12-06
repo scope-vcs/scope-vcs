@@ -6,7 +6,8 @@ use crate::{
 };
 use scope_domain::policy::ScopePath;
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
+
+const MANIFEST_FORMAT_VERSION: u8 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZoneEntry {
@@ -14,28 +15,6 @@ pub struct ZoneEntry {
     pub mode: FileMode,
     pub object_id: ObjectId,
     pub size_bytes: u64,
-}
-
-impl ZoneEntry {
-    pub fn same_version(&self, other: &Self) -> bool {
-        self.mode == other.mode && self.object_id == other.object_id
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ManifestChange {
-    Added(ZoneEntry),
-    Removed(ZoneEntry),
-    Modified { before: ZoneEntry, after: ZoneEntry },
-}
-
-impl ManifestChange {
-    pub fn path(&self) -> &ScopePath {
-        match self {
-            Self::Added(entry) | Self::Removed(entry) => &entry.path,
-            Self::Modified { after, .. } => &after.path,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -161,19 +140,37 @@ impl ZoneManifest {
         Ok(next)
     }
 
-    pub fn diff(&self, after: &Self) -> Vec<ManifestChange> {
-        diff_sorted(&self.entries, &after.entries)
-    }
-
     pub fn encode_canonical(&self) -> Vec<u8> {
-        encode_entries(&self.entries)
+        let mut writer = ByteWriter::with_capacity(9 + self.entries.len() * 96);
+        writer
+            .u8(MANIFEST_FORMAT_VERSION)
+            .u64(self.entries.len() as u64);
+        for entry in &self.entries {
+            writer
+                .path(&entry.path)
+                .mode(entry.mode)
+                .object_id(&entry.object_id)
+                .u64(entry.size_bytes);
+        }
+        writer.finish()
     }
 
     pub fn decode_canonical(bytes: &[u8]) -> Result<Self, VcsError> {
-        Self::from_sorted_checked(decode_entries(bytes)?)
-    }
-
-    pub(crate) fn from_sorted_checked(entries: Vec<ZoneEntry>) -> Result<Self, VcsError> {
+        let mut reader = ByteReader::new(bytes, "zone manifest");
+        if reader.u8()? != MANIFEST_FORMAT_VERSION {
+            return Err(VcsError::Malformed("zone manifest version"));
+        }
+        let count = reader.count(53)?;
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            entries.push(ZoneEntry {
+                path: reader.path()?,
+                mode: reader.mode()?,
+                object_id: reader.object_id()?,
+                size_bytes: reader.u64()?,
+            });
+        }
+        reader.finish()?;
         if entries.windows(2).any(|pair| pair[0].path >= pair[1].path) {
             return Err(VcsError::Malformed("manifest order"));
         }
@@ -181,66 +178,4 @@ impl ZoneManifest {
         manifest.validate_all()?;
         Ok(manifest)
     }
-}
-
-pub(crate) fn diff_sorted(before: &[ZoneEntry], after: &[ZoneEntry]) -> Vec<ManifestChange> {
-    let mut changes = Vec::new();
-    let (mut left, mut right) = (0, 0);
-    while left < before.len() || right < after.len() {
-        let ordering = match (before.get(left), after.get(right)) {
-            (Some(old), Some(new)) => old.path.cmp(&new.path),
-            (Some(_), None) => Ordering::Less,
-            (None, _) => Ordering::Greater,
-        };
-        match ordering {
-            Ordering::Less => {
-                changes.push(ManifestChange::Removed(before[left].clone()));
-                left += 1;
-            }
-            Ordering::Greater => {
-                changes.push(ManifestChange::Added(after[right].clone()));
-                right += 1;
-            }
-            Ordering::Equal => {
-                if before[left] != after[right] {
-                    changes.push(ManifestChange::Modified {
-                        before: before[left].clone(),
-                        after: after[right].clone(),
-                    });
-                }
-                left += 1;
-                right += 1;
-            }
-        }
-    }
-    changes
-}
-
-pub(crate) fn encode_entries(entries: &[ZoneEntry]) -> Vec<u8> {
-    let mut writer = ByteWriter::with_capacity(8 + entries.len() * 96);
-    writer.u64(entries.len() as u64);
-    for entry in entries {
-        writer
-            .path(&entry.path)
-            .mode(entry.mode)
-            .object_id(&entry.object_id)
-            .u64(entry.size_bytes);
-    }
-    writer.finish()
-}
-
-pub(crate) fn decode_entries(bytes: &[u8]) -> Result<Vec<ZoneEntry>, VcsError> {
-    let mut reader = ByteReader::new(bytes, "zone manifest");
-    let count = reader.count(53)?;
-    let mut entries = Vec::with_capacity(count);
-    for _ in 0..count {
-        entries.push(ZoneEntry {
-            path: reader.path()?,
-            mode: reader.mode()?,
-            object_id: reader.object_id()?,
-            size_bytes: reader.u64()?,
-        });
-    }
-    reader.finish()?;
-    Ok(entries)
 }
