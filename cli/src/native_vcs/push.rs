@@ -6,7 +6,7 @@ use super::{
     marker::CachedFile,
     materialize::materialize,
     paths::workspace_file,
-    scan::{ChangeKind, LocalChange, scan},
+    scan::{ChangeKind, LocalChange, verified_scan},
     store::ZoneState,
 };
 use crate::error::CliError;
@@ -267,7 +267,7 @@ pub fn push_workspace(
     workspace: &mut Workspace,
     message: &str,
 ) -> anyhow::Result<PushReport> {
-    let scanned = scan(&workspace.root, &workspace.marker.files, &|path| {
+    let scanned = verified_scan(&workspace.root, &workspace.marker.files, &|path| {
         workspace.added_zone(path)
     })?;
     if scanned.changes.is_empty() {

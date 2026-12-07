@@ -38,14 +38,17 @@ pub(super) fn materialize(
     previous: &[CachedFile],
     target: &[UnionEntry],
 ) -> anyhow::Result<MaterializeReport> {
-    if let Some((first, second)) = find_case_collision(target)
-        && is_case_insensitive_fs(root)?
-    {
-        return Err(CliError::conflict(format!(
-            "filesystem at {} cannot materialize case-colliding paths {first} and {second}",
-            root.display()
-        ))
-        .into());
+    let mut case_insensitive = None;
+    if let Some((first, second)) = find_case_collision(target) {
+        let insensitive = is_case_insensitive_fs(root)?;
+        case_insensitive = Some(insensitive);
+        if insensitive {
+            return Err(CliError::conflict(format!(
+                "filesystem at {} cannot materialize case-colliding paths {first} and {second}",
+                root.display()
+            ))
+            .into());
+        }
     }
     let old = previous
         .iter()
@@ -69,6 +72,21 @@ pub(super) fn materialize(
             steps.push(Step::Remove(file));
         }
     }
+    let case_insensitive = if removable.is_empty() {
+        false
+    } else if let Some(insensitive) = case_insensitive {
+        insensitive
+    } else {
+        is_case_insensitive_fs(root)?
+    };
+    let removed_folded = if case_insensitive {
+        removable
+            .iter()
+            .map(|path| path.as_str().to_lowercase())
+            .collect::<BTreeSet<_>>()
+    } else {
+        BTreeSet::new()
+    };
     for (path, entry) in &wanted {
         match old.get(path) {
             Some(file)
@@ -87,6 +105,10 @@ pub(super) fn materialize(
                     }
                     PreflightPath::Ready(destination) => destination,
                 };
+                if aliases_removed_path(path, &removed_folded) {
+                    steps.push(Step::Write(entry));
+                    continue;
+                }
                 if let Some(adopted) = converged(&destination, entry)? {
                     steps.push(Step::Adopt(adopted));
                     continue;
@@ -304,6 +326,10 @@ fn remove_file(root: &Path, path: &ScopePath) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn aliases_removed_path(path: &ScopePath, removed_folded: &BTreeSet<String>) -> bool {
+    !removed_folded.is_empty() && removed_folded.contains(&path.as_str().to_lowercase())
+}
+
 fn find_case_collision(target: &[UnionEntry]) -> Option<(ScopePath, ScopePath)> {
     let mut folded = target
         .iter()
@@ -340,9 +366,10 @@ fn is_case_insensitive_fs(root: &Path) -> anyhow::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::{converged, find_case_collision};
+    use super::{aliases_removed_path, converged, find_case_collision};
     use scope_domain::{policy::ScopePath, views::ZoneId};
     use scope_vcs::{FileMode, UnionEntry, ZoneEntry, blob_id};
+    use std::collections::BTreeSet;
 
     fn entry(path: &str) -> UnionEntry {
         UnionEntry {
@@ -366,6 +393,23 @@ mod tests {
 
         let distinct = [entry("/Dir/a.txt"), entry("/dir/b.txt")];
         assert!(find_case_collision(&distinct).is_none());
+    }
+
+    #[test]
+    fn removed_case_alias_matches_case_only_renames_and_ignores_unrelated_paths() {
+        let removed = BTreeSet::from(["/foo.txt".to_string()]);
+        assert!(aliases_removed_path(
+            &ScopePath::parse("/Foo.txt").unwrap(),
+            &removed
+        ));
+        assert!(!aliases_removed_path(
+            &ScopePath::parse("/bar.txt").unwrap(),
+            &removed
+        ));
+        assert!(!aliases_removed_path(
+            &ScopePath::parse("/Foo.txt").unwrap(),
+            &BTreeSet::new()
+        ));
     }
 
     #[cfg(unix)]

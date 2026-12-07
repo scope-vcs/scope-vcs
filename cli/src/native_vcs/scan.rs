@@ -124,6 +124,23 @@ pub(super) fn scan(
     cached: &[CachedFile],
     added_zone: &dyn Fn(&ScopePath) -> ZoneId,
 ) -> anyhow::Result<ScanResult> {
+    scan_with(root, cached, added_zone, false)
+}
+
+pub(super) fn verified_scan(
+    root: &Path,
+    cached: &[CachedFile],
+    added_zone: &dyn Fn(&ScopePath) -> ZoneId,
+) -> anyhow::Result<ScanResult> {
+    scan_with(root, cached, added_zone, true)
+}
+
+fn scan_with(
+    root: &Path,
+    cached: &[CachedFile],
+    added_zone: &dyn Fn(&ScopePath) -> ZoneId,
+    verify_content: bool,
+) -> anyhow::Result<ScanResult> {
     let mut result = ScanResult::default();
     let mut on_disk = BTreeSet::new();
     let mut rules = Vec::new();
@@ -135,7 +152,11 @@ pub(super) fn scan(
         .collect::<BTreeMap<_, _>>();
     for file in cached {
         result.scanned_files += 1;
-        let state = freshness(root, file)?;
+        let state = if verify_content {
+            verified_freshness(root, file)?
+        } else {
+            freshness(root, file)?
+        };
         if !matches!(state, Freshness::Clean | Freshness::Missing) {
             result.hashed_files += 1;
         }
@@ -283,14 +304,39 @@ fn is_nested_workspace(dir: &Path) -> anyhow::Result<bool> {
     }
 }
 
-#[cfg(unix)]
 #[cfg(test)]
 mod tests {
-    use super::freshness;
-    use crate::native_vcs::marker::CachedFile;
+    use super::{ChangeKind, freshness, verified_scan};
+    use crate::native_vcs::{fsio::mtime_nanos, marker::CachedFile};
     use scope_domain::{policy::ScopePath, views::ZoneId};
     use scope_vcs::{FileMode, blob_id};
+    use std::fs;
 
+    #[test]
+    fn verified_scan_detects_same_length_same_mtime_tracked_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tracked.txt");
+        fs::write(&file, b"alpha").unwrap();
+        let metadata = fs::symlink_metadata(&file).unwrap();
+        let cached = CachedFile {
+            path: ScopePath::parse("/tracked.txt").unwrap(),
+            mtime_nanos: mtime_nanos(&metadata),
+            size_bytes: metadata.len(),
+            object_id: blob_id(b"omega"),
+            zone: ZoneId::parse("public").unwrap(),
+            mode: FileMode::Regular,
+        };
+        let scanned =
+            verified_scan(dir.path(), &[cached], &|_| ZoneId::parse("public").unwrap()).unwrap();
+        assert_eq!(scanned.changes.len(), 1);
+        assert_eq!(scanned.changes[0].status, ChangeKind::Modified);
+        assert_eq!(
+            scanned.changes[0].content.unwrap().object_id,
+            blob_id(b"alpha")
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn tracked_file_replaced_by_special_file_is_rejected_without_reading() {
         let dir = tempfile::tempdir().unwrap();
