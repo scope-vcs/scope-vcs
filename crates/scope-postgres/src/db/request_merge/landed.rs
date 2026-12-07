@@ -13,9 +13,9 @@ use crate::db::{
 };
 use crate::error::PostgresError;
 use scope_domain::requests::{
-    GitHubMergeLanding, MainAdvanceKind, MergeRequestInput, MergeRequestLanding,
-    RequestMainPushCompletion, RequestViewer, StoppedAutoMergeIntent, fulfill_request_auto_merge,
-    lands_with_main, merge_request, request_main_push_completion,
+    GitHubMergeLanding, GitHubMergeMainCheck, MainAdvanceKind, MergeRequestInput,
+    MergeRequestLanding, RequestMainPushCompletion, RequestViewer, StoppedAutoMergeIntent,
+    fulfill_request_auto_merge, lands_with_main, merge_request, request_main_push_completion,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
 
@@ -25,6 +25,7 @@ pub struct LandedRequestCandidate {
     pub request_id: String,
     pub head_oid: String,
     pub main_contains: MainContains,
+    pub onto_main_oid: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,7 +107,7 @@ pub(in crate::db) async fn land_request_merged_on_github(
     tx: &DatabaseTransaction,
     request_id: &str,
     main: MainAdvance,
-    merge_commit_oid: &str,
+    merge: &GitHubMergeMainCheck,
     stack_children: Vec<RequestStackChildFacts>,
     now_unix: u64,
     stopped: &mut Vec<StoppedAutoMergeIntent>,
@@ -128,7 +129,8 @@ pub(in crate::db) async fn land_request_merged_on_github(
                 stack_children,
                 head_oid: request.change()?.head_oid.clone(),
                 request_id: request.id,
-                main_contains: MainContains::GitHubMergeCommit(merge_commit_oid.to_string()),
+                main_contains: MainContains::GitHubMergeCommit(merge.merge_commit_oid.clone()),
+                onto_main_oid: merge.onto_main_oid.clone(),
             }],
         },
         now_unix,
@@ -225,6 +227,7 @@ pub(in crate::db) async fn complete_landed_requests(
                 landing,
                 merged_head_oid: candidate.head_oid,
                 merged_main_oid: main_oid.to_string(),
+                merged_onto_main_oid: candidate.onto_main_oid,
                 merged_event_id: generate_id(GeneratedIdKind::RequestMergedEvent)?,
                 now_unix,
             },

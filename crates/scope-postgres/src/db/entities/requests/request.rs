@@ -46,6 +46,7 @@ pub(crate) struct Model {
     pub merged_by_user_id: Option<String>,
     pub merged_head_oid: Option<String>,
     pub merged_main_oid: Option<String>,
+    pub merged_onto_main_oid: Option<String>,
     pub created_at_unix: i64,
     pub updated_at_unix: i64,
 }
@@ -301,6 +302,7 @@ impl Model {
             merged_by_user_id: request.merged_by_user_id().map(str::to_string),
             merged_head_oid: request.merged_head_oid().map(str::to_string),
             merged_main_oid: request.merged_main_oid().map(str::to_string),
+            merged_onto_main_oid: request.merged_onto_main_oid().map(str::to_string),
             created_at_unix: u64_to_i64(request.created_at_unix, "request creation time")?,
             updated_at_unix: u64_to_i64(request.updated_at_unix, "request update time")?,
         })
@@ -356,6 +358,7 @@ impl Model {
                 merged_by_user_id: self.merged_by_user_id,
                 merged_head_oid: self.merged_head_oid,
                 merged_main_oid: self.merged_main_oid,
+                merged_onto_main_oid: self.merged_onto_main_oid,
             },
             created_at_unix: i64_to_u64(self.created_at_unix, "request creation time")?,
             updated_at_unix: i64_to_u64(self.updated_at_unix, "request update time")?,

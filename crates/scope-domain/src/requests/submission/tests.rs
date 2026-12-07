@@ -13,6 +13,7 @@ fn merge_input(request: &Request) -> MergeRequestInput<'static> {
         landing: MergeRequestLanding::NativeMerge,
         merged_head_oid: request.change().unwrap().head_oid.clone(),
         merged_main_oid: "containing-main".into(),
+        merged_onto_main_oid: Some("main-before".into()),
         merged_event_id: format!("merged-{}", request.id),
         now_unix: request.updated_at_unix + 1,
     }

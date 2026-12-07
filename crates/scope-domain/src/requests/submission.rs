@@ -53,6 +53,7 @@ pub struct MergeRequestInput<'a> {
     pub landing: MergeRequestLanding<'a>,
     pub merged_head_oid: String,
     pub merged_main_oid: String,
+    pub merged_onto_main_oid: Option<String>,
     pub merged_event_id: String,
     pub now_unix: u64,
 }
@@ -128,6 +129,7 @@ pub fn merge_request(
     next.lifecycle.merged_by_user_id = Some(input.actor_user_id.clone());
     next.lifecycle.merged_head_oid = Some(input.merged_head_oid.clone());
     next.lifecycle.merged_main_oid = Some(input.merged_main_oid.clone());
+    next.lifecycle.merged_onto_main_oid = input.merged_onto_main_oid;
     next.updated_at_unix = input.now_unix;
     let event = append_event(
         &mut next,

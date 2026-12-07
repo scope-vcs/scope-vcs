@@ -18,7 +18,7 @@ use scope_domain::{
     },
     repo_config::RepoConfig,
     repository::{RepositoryIncarnation, git::EMPTY_GIT_OID},
-    requests::Request,
+    requests::{MainComparisonBase, Request},
 };
 use scope_git_process::ProcessCancellation;
 use scope_postgres::db::DependencyGraphCacheKey;
@@ -26,6 +26,7 @@ use std::{path::Path, sync::Arc};
 
 const TERMINAL_FAILURE: &str = "Dependency diff cannot analyze this request.";
 const RETRYABLE_FAILURE: &str = "Dependency diff could not finish. Try again later.";
+const UNRECORDED_LANDING: &str = "Dependency diff is unavailable because Scope did not record which main commit this request landed onto.";
 
 pub(crate) enum RequestDependencyDiff {
     Pending,
@@ -93,7 +94,14 @@ pub(crate) async fn request_dependency_diff(
     let full_main = if repo_config.views().is_full(&request.view) {
         None
     } else {
-        let Some(full_main) = full_main(state, incarnation).await? else {
+        let landed_onto = match request.main_comparison_base() {
+            MainComparisonBase::CurrentMain => None,
+            MainComparisonBase::LandedOnto(main_oid) => Some(main_oid.to_owned()),
+            MainComparisonBase::Unrecorded => {
+                return Ok(RequestDependencyDiff::Failed(UNRECORDED_LANDING));
+            }
+        };
+        let Some(full_main) = full_main(state, incarnation, landed_onto).await? else {
             return Ok(RequestDependencyDiff::Pending);
         };
         Some(full_main)
@@ -163,6 +171,7 @@ impl Drop for CancelOnDrop {
 async fn full_main(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
+    landed_onto: Option<String>,
 ) -> Result<Option<FullMain>, ApiError> {
     let Some(head) = state
         .metadata
@@ -177,7 +186,7 @@ async fn full_main(
         .materialize_repository(state, incarnation, &head)
         .await?;
     Ok(Some(FullMain {
-        head_oid: head.head_oid,
+        head_oid: landed_onto.unwrap_or(head.head_oid),
         repo,
     }))
 }

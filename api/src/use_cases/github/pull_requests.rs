@@ -4,7 +4,7 @@ use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness}
 use crate::{
     auth::tokens::random_token,
     error::ApiError,
-    git::command::git_contains_commit,
+    git::command::{git_contains_commit, git_stdout_text},
     github::{
         GitHubApp, RATE_LIMIT_MESSAGE,
         pull_requests::{
@@ -186,13 +186,26 @@ async fn check_merge_against_main(
         .materialize_repository(state, &incarnation, &main)
         .await?;
     let (main_oid, merge_commit_oid) = (main.head_oid.clone(), merge.merge_commit_oid.clone());
-    let main_contains_merge = crate::git::blocking::run(move || {
-        git_contains_commit(
+    let (main_contains_merge, merge_commit_parents) = crate::git::blocking::run(move || {
+        let contains = git_contains_commit(
             repo.as_ref(),
             &merge_commit_oid,
             &main_oid,
             "checking whether main carries a merged pull request",
-        )
+        )?;
+        let parents = if contains {
+            git_stdout_text(
+                repo.as_ref(),
+                &["show", "--no-patch", "--format=%P", &merge_commit_oid],
+                "reading a merged pull request's parents",
+            )?
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+        } else {
+            Vec::new()
+        };
+        Ok::<_, ApiError>((contains, parents))
     })
     .await?;
     let stack_children = if main_contains_merge {
@@ -215,6 +228,7 @@ async fn check_merge_against_main(
             main_oid: main.head_oid,
             merge_commit_oid: merge.merge_commit_oid.clone(),
             main_contains_merge,
+            onto_main_oid: merge.landed_onto(&merge_commit_parents),
         },
         stack_children,
     }))

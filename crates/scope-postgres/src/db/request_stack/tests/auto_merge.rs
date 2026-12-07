@@ -118,6 +118,7 @@ async fn land(store: &MetadataStore, request: &Request, child: &Request, main: &
                         ..fact(&request.change().unwrap().head_oid, child, true)
                     }],
                     main_contains: crate::db::MainContains::RequestHead,
+                    onto_main_oid: None,
                 }],
             });
             Ok(mutation)

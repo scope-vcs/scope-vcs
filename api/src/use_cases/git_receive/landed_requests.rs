@@ -65,6 +65,17 @@ pub(super) async fn landed_request_candidates(
         .repository(owner, repo_name)
         .await?
         .ok_or_else(|| ApiError::not_found("repo not found"))?;
+    if let Some(previous_main_oid) = committed
+        .git_head
+        .as_ref()
+        .map(|head| head.head_oid.clone())
+    {
+        let path = staging_repo.to_path_buf();
+        landed = crate::git::blocking::run(move || {
+            record_landing_bases(&path, &previous_main_oid, landed)
+        })
+        .await?;
+    }
     let incarnation = committed.incarnation();
     let mut proposed_repo = committed.clone();
     let mut proposed_update = update.clone();
@@ -180,7 +191,29 @@ fn requests_carried_by(
             head_oid,
             stack_children: Vec::new(),
             main_contains,
+            onto_main_oid: None,
         });
+    }
+    Ok(landed)
+}
+
+fn record_landing_bases(
+    repo: &Path,
+    previous_main_oid: &str,
+    mut landed: Vec<LandedRequestCandidate>,
+) -> Result<Vec<LandedRequestCandidate>, ApiError> {
+    for candidate in &mut landed {
+        let landed_commit = match &candidate.main_contains {
+            MainContains::RequestHead => &candidate.head_oid,
+            MainContains::GitHubMergeCommit(commit) => commit,
+        };
+        let already_on_main = git_contains_commit(
+            repo,
+            landed_commit,
+            previous_main_oid,
+            "checking whether main already carried a landed request",
+        )?;
+        candidate.onto_main_oid = (!already_on_main).then(|| previous_main_oid.to_owned());
     }
     Ok(landed)
 }

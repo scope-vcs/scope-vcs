@@ -119,6 +119,14 @@ pub struct RequestLifecycle {
     pub merged_by_user_id: Option<String>,
     pub merged_head_oid: Option<String>,
     pub merged_main_oid: Option<String>,
+    pub merged_onto_main_oid: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MainComparisonBase<'a> {
+    CurrentMain,
+    LandedOnto(&'a str),
+    Unrecorded,
 }
 
 impl RequestState {
@@ -307,6 +315,18 @@ impl Request {
 
     pub fn merged_main_oid(&self) -> Option<&str> {
         self.lifecycle.merged_main_oid.as_deref()
+    }
+
+    pub fn merged_onto_main_oid(&self) -> Option<&str> {
+        self.lifecycle.merged_onto_main_oid.as_deref()
+    }
+
+    pub fn main_comparison_base(&self) -> MainComparisonBase<'_> {
+        match (self.merged_main_oid(), self.merged_onto_main_oid()) {
+            (None, _) => MainComparisonBase::CurrentMain,
+            (Some(_), Some(onto)) => MainComparisonBase::LandedOnto(onto),
+            (Some(_), None) => MainComparisonBase::Unrecorded,
+        }
     }
 
     pub fn is_author(&self, user_id: &str) -> bool {
@@ -526,6 +546,18 @@ pub fn validate_request_facts(request: &Request) -> Result<(), DomainError> {
     if merge_count != 0 && merge_count != 3 {
         return Err(DomainError::conflict(
             "merge time, head, and main oid must be set together",
+        ));
+    }
+    if let Some(onto) = request.lifecycle.merged_onto_main_oid.as_deref()
+        && (onto.is_empty()
+            || request
+                .lifecycle
+                .merged_main_oid
+                .as_deref()
+                .is_none_or(|main| main == onto))
+    {
+        return Err(DomainError::conflict(
+            "a merged request lands onto an earlier main commit",
         ));
     }
     if request.lifecycle.closed_at_unix.is_some() && request.lifecycle.merged_at_unix.is_some() {
