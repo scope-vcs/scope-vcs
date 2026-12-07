@@ -13,9 +13,9 @@ use crate::db::{
 };
 use crate::error::PostgresError;
 use scope_domain::requests::{
-    GitHubMergeLanding, MainAdvanceKind, MergeRequestInput, MergeRequestLanding,
-    RequestMainPushCompletion, RequestViewer, StoppedAutoMergeIntent, fulfill_request_auto_merge,
-    lands_with_main, merge_request, request_main_push_completion,
+    GitHubMergeLanding, GitHubMergeMainCheck, MainAdvanceKind, MergeRequestInput,
+    MergeRequestLanding, RequestMainPushCompletion, RequestViewer, StoppedAutoMergeIntent,
+    fulfill_request_auto_merge, lands_with_main, merge_request, request_main_push_completion,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement};
 
@@ -107,7 +107,7 @@ pub(in crate::db) async fn land_request_merged_on_github(
     tx: &DatabaseTransaction,
     request_id: &str,
     main: MainAdvance,
-    merge_commit_oid: &str,
+    merge: &GitHubMergeMainCheck,
     stack_children: Vec<RequestStackChildFacts>,
     now_unix: u64,
     stopped: &mut Vec<StoppedAutoMergeIntent>,
@@ -129,8 +129,8 @@ pub(in crate::db) async fn land_request_merged_on_github(
                 stack_children,
                 head_oid: request.change()?.head_oid.clone(),
                 request_id: request.id,
-                main_contains: MainContains::GitHubMergeCommit(merge_commit_oid.to_string()),
-                onto_main_oid: None,
+                main_contains: MainContains::GitHubMergeCommit(merge.merge_commit_oid.clone()),
+                onto_main_oid: merge.onto_main_oid.clone(),
             }],
         },
         now_unix,

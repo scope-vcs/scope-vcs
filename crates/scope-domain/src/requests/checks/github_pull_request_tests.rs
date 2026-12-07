@@ -855,3 +855,24 @@ fn a_request_lands_only_when_main_holds_the_merge_commit_of_a_pull_request_merge
         Some("main-with-squash")
     );
 }
+
+#[test]
+fn only_a_merge_commit_of_the_request_head_names_the_main_commit_it_landed_onto() {
+    let merge = GitHubPullRequestMerge {
+        merge_commit_oid: "merge".to_string(),
+        head_oid: HEAD.to_string(),
+    };
+    let parents = |oids: &[&str]| oids.iter().map(|oid| oid.to_string()).collect::<Vec<_>>();
+    for (case, merge_commit_parents, expected) in [
+        ("merge commit", parents(&["main", HEAD]), Some("main")),
+        ("squash or rebase", parents(&["main"]), None),
+        ("merge of another head", parents(&["main", "other"]), None),
+        ("octopus", parents(&["main", HEAD, "other"]), None),
+    ] {
+        assert_eq!(
+            merge.landed_onto(&merge_commit_parents).as_deref(),
+            expected,
+            "{case}"
+        );
+    }
+}

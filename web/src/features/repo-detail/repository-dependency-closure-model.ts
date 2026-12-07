@@ -211,15 +211,17 @@ export function closurePresentation({
       boundaryZones,
       brokenGroups,
       column,
+      onlyContainsOtherViews: directZones.size === 0,
       dependsOn: [...dependsOnByKey.values()].sort(compareFlows),
       selfEdgeCount,
     }
   })
 
-  const rows = outgoing.map(({ boundaryZones, brokenGroups, column, dependsOn, selfEdgeCount }): ViewBoundaryRow => {
+  const rows = outgoing.map(({ boundaryZones, brokenGroups, column, dependsOn, onlyContainsOtherViews, selfEdgeCount }): ViewBoundaryRow => {
     const usedByByKey = new Map<string, ViewFlowItem>()
     for (const consumer of outgoing) {
       if (consumer.column.id === column.id) continue
+      if (onlyContainsOtherViews && views.mayRead(column.id, consumer.column.id)) continue
       for (const flow of consumer.dependsOn) {
         if (!boundaryZones.has(flow.id)) continue
         mergeFlow(usedByByKey, { ...flow, id: consumer.column.id, name: consumer.column.name })

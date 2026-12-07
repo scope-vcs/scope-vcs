@@ -236,11 +236,12 @@ test('renders domain-computed inherited safe flows in both directions for views 
   ])
 })
 
-test('aggregates incoming and self flows from configured zone membership when view ids differ from zone ids', () => {
+test('aggregates incoming and self flows from configured zone membership when view ids differ from zone ids, and a view with no zone of its own is not used by the views it contains', () => {
   const decoupledViews = repoViews({
     views: [
       { id: 'frontend-agent', name: 'Frontend agent', readers: 'assigned', zones: ['shared'] },
       { id: 'backend-agent', name: 'Backend agent', readers: 'assigned', zones: ['backend'] },
+      { id: 'platform', name: 'Platform', readers: 'assigned', zones: ['shared', 'backend'] },
       { id: 'maintainers', name: 'Maintainers', readers: 'assigned', zones: 'all' },
     ],
     zones: ['shared', 'backend', 'secret'],
@@ -262,6 +263,7 @@ test('aggregates incoming and self flows from configured zone membership when vi
         views: [
           { anyone: false, broken_edge_count: 1, file_count: 5, id: 'frontend-agent', name: 'Frontend agent', safe_flows: [] },
           { anyone: false, broken_edge_count: 2, file_count: 3, id: 'backend-agent', name: 'Backend agent', safe_flows: [] },
+          { anyone: false, broken_edge_count: 0, file_count: 8, id: 'platform', name: 'Platform', safe_flows: [{ edge_count: 2, target_label: 'shared' }] },
           { anyone: false, broken_edge_count: 0, file_count: 10, id: 'maintainers', name: 'Maintainers', safe_flows: [] },
         ],
       },
@@ -275,7 +277,14 @@ test('aggregates incoming and self flows from configured zone membership when vi
   assert.equal(frontend.selfEdgeCount, 4)
   assert.deepEqual(frontend.usedBy, [
     { broken: true, edgeCount: 2, id: 'backend-agent', name: 'Backend agent', tone: 'assigned' },
+    { broken: false, edgeCount: 2, id: 'platform', name: 'Platform', tone: 'safe' },
   ])
+  const platform = presentation.summary.views.find((view) => view.viewId === 'platform')
+  assert.ok(platform)
+  assert.deepEqual(platform.dependsOn, [
+    { broken: false, edgeCount: 2, id: 'shared', name: 'shared', tone: 'safe' },
+  ])
+  assert.deepEqual(platform.usedBy, [])
   assert.deepEqual(
     frontend.brokenGroups.map((group) => [group.sourceZoneId, group.targetZoneId, group.inherited, group.edgeCount]),
     [['shared', 'secret', false, 1]],

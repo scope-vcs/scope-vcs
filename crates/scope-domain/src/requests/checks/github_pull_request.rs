@@ -15,11 +15,21 @@ pub struct GitHubPullRequestMerge {
     pub head_oid: String,
 }
 
+impl GitHubPullRequestMerge {
+    pub fn landed_onto(&self, merge_commit_parents: &[String]) -> Option<String> {
+        match merge_commit_parents {
+            [onto, merged_head] if *merged_head == self.head_oid => Some(onto.clone()),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubMergeMainCheck {
     pub main_oid: String,
     pub merge_commit_oid: String,
     pub main_contains_merge: bool,
+    pub onto_main_oid: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

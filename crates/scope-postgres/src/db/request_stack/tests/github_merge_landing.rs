@@ -218,6 +218,7 @@ async fn a_parent_merged_on_github_lands_with_every_child_moved_to_main_or_not_a
                     main_oid: oid('e'),
                     merge_commit_oid: oid('e'),
                     main_contains_merge: true,
+                    onto_main_oid: None,
                 },
                 stack_children: Vec::new(),
             }),

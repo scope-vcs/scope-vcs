@@ -249,7 +249,7 @@ impl RequestStore {
                     &tx,
                     &progress.request_id,
                     main,
-                    &checked.main.merge_commit_oid,
+                    &checked.main,
                     checked.stack_children,
                     now_unix,
                     &mut stopped_auto_merges,
