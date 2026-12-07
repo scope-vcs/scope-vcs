@@ -24,6 +24,8 @@ pub enum VcsError {
     OverlappingPath(ScopePath),
     #[error("view {0} is not defined")]
     UnknownView(String),
+    #[error("merge output exceeds {limit} bytes")]
+    OutputLimitExceeded { limit: u64 },
 }
 
 pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], VcsError> {

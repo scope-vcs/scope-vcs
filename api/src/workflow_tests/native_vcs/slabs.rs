@@ -6,9 +6,9 @@ use axum::http::header::CONTENT_TYPE;
 use scope_postgres::db::{NativeCommit, NativeSlabWrite};
 use scope_vcs::{ChangeId, ObjectId, ObjectsRequest, decode_object_frames, slab_storage_key};
 
-type Frames = Vec<(ObjectId, Vec<u8>)>;
+pub(super) type Frames = Vec<(ObjectId, Vec<u8>)>;
 
-fn large(len: usize, seed: u8) -> Vec<u8> {
+pub(super) fn large(len: usize, seed: u8) -> Vec<u8> {
     (0..len)
         .map(|index| (index as u8).wrapping_mul(31).wrapping_add(seed))
         .collect()
@@ -59,7 +59,7 @@ impl Native {
         self.framed("POST", &uri, bearer, Some(body)).await
     }
 
-    async fn objects(&self, view: &str, bearer: &str, ids: Vec<ObjectId>) -> Frames {
+    pub(super) async fn objects(&self, view: &str, bearer: &str, ids: Vec<ObjectId>) -> Frames {
         let (status, body) = self.objects_raw(view, bearer, ids).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
         decode_object_frames(&body).unwrap()
