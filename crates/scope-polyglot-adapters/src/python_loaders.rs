@@ -9,13 +9,14 @@ use crate::{
     },
     python_loader_locals::{ScopeLocals, scope_locals},
     python_loader_scopes::{Frame, Kind, Link},
-    python_loader_sources::{DeferredCall, Source, join},
+    python_loader_sources::{ALIAS_DEPTH, DeferredCall, Source, join},
     python_loader_values::{Callee, Loader, Value, merge},
     python_patterns::CasePattern,
     python_sequences::{
         assigned_value, dotted_path, elements, parameters, starred, unparenthesized, with_items,
     },
 };
+use std::ops::Range;
 
 enum Target<'a> {
     Name(&'a str),
@@ -433,19 +434,32 @@ impl<'t, 'a> Tracker<'t, 'a> {
 
     pub(crate) fn references_loader(&self, value: &[Token<'a>]) -> bool {
         let locals = ExpressionLocals::new(value);
-        value.iter().enumerate().any(|(index, token)| {
-            let Token::Name(name) = *token else {
+        self.loads_within(value, &locals, 0..value.len(), 0)
+    }
+
+    fn loads_within(
+        &self,
+        tokens: &[Token<'a>],
+        locals: &ExpressionLocals<'a>,
+        range: Range<usize>,
+        follow: usize,
+    ) -> bool {
+        range.into_iter().any(|index| {
+            let Token::Name(name) = tokens[index] else {
                 return false;
             };
-            if index > 0 && value[index - 1] == Token::Dot
-                || locals.declares(index)
-                || locals.shadows(index, name)
-            {
+            if index > 0 && tokens[index - 1] == Token::Dot || locals.declares(index) {
                 return false;
+            }
+            if locals.shadows(index, name) {
+                return follow > 0
+                    && locals
+                        .sources(index, name)
+                        .any(|source| self.loads_within(tokens, locals, source, follow - 1));
             }
             match (
                 self.resolve_from(name, locals.lookup(index)),
-                &value[index + 1..],
+                &tokens[index + 1..],
             ) {
                 (Some(Value::Module(_)), [Token::Dot, Token::Name(member), ..]) => {
                     Loader::is_member(member)
@@ -458,15 +472,15 @@ impl<'t, 'a> Tracker<'t, 'a> {
 
     fn import(&mut self, rest: &[Token<'a>]) {
         for part in rest.split(|token| *token == Token::Comma) {
-            let mut words = part.iter().filter_map(|token| token.name());
-            let Some(first) = words.next() else {
-                continue;
+            let (path, alias) = match part {
+                [path @ .., Token::Name("as"), Token::Name(alias)] => (path, Some(*alias)),
+                path => (path, None),
             };
-            let dotted = part.contains(&Token::Dot);
-            match (words.next(), words.next()) {
-                (Some("as"), Some(alias)) if !dotted => self.bind(alias, Value::module(first)),
-                (Some("as"), Some(alias)) => self.bind(alias, Value::Unrelated),
-                _ => self.bind(first, Value::module(first)),
+            match (dotted_path(path).as_deref(), alias) {
+                (Some([module]), Some(alias)) => self.bind(alias, Value::module(module)),
+                (Some(_), Some(alias)) => self.bind(alias, Value::Unrelated),
+                (Some([root, ..]), None) => self.bind(root, Value::module(root)),
+                _ => {}
             }
         }
     }
@@ -526,14 +540,40 @@ impl<'t, 'a> Tracker<'t, 'a> {
     fn bound_calls(&mut self, tokens: &'t [Token<'a>]) {
         let mut targets = walrus_targets(tokens);
         targets.sort_by_key(|(_, value)| (value.end, std::cmp::Reverse(value.start)));
-        for (name, value) in targets {
-            let value = assigned_value(&tokens[value]);
-            let (value, sources) = (self.evaluate(value), self.sources(value));
+        let locals = ExpressionLocals::new(tokens);
+        let walrus = targets.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+        let iterated = |index: usize| {
+            tokens[index]
+                .name()
+                .is_some_and(|name| locals.shadows(index, name) && !walrus.contains(&name))
+        };
+        for (name, range) in targets {
+            let value = assigned_value(&tokens[range]);
+            let (value, sources) = match tokens.subslice_range(value).map(Range::from) {
+                Some(range) if range.clone().any(iterated) => {
+                    self.iterated_value(tokens, &locals, range)
+                }
+                _ => (self.evaluate(value), self.sources(value)),
+            };
             let conditional = merge(self.resolve(name), Some(value)).unwrap_or(value);
             let sources = join(self.local_sources(name), sources);
             self.bind_sourced(name, conditional, sources);
         }
         self.calls(tokens);
+    }
+
+    fn iterated_value(
+        &self,
+        tokens: &[Token<'a>],
+        locals: &ExpressionLocals<'a>,
+        range: Range<usize>,
+    ) -> (Value<'a>, Vec<Source<'a>>) {
+        let value = if self.loads_within(tokens, locals, range.clone(), ALIAS_DEPTH) {
+            Value::Uncertain
+        } else {
+            Value::Unrelated
+        };
+        (value, self.range_sources(tokens, locals, range, true, 0))
     }
 
     fn calls(&mut self, tokens: &'t [Token<'a>]) {

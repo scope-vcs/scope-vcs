@@ -155,7 +155,7 @@ impl<'a> Tracker<'_, 'a> {
         start..end
     }
 
-    pub(crate) fn class_fallback(&self, name: &str) -> Option<(Value<'a>, Vec<Source<'a>>)> {
+    pub(crate) fn class_fallback(&self, name: &'a str) -> Option<(Value<'a>, Vec<Source<'a>>)> {
         let scope = self
             .frames
             .iter()
@@ -164,14 +164,18 @@ impl<'a> Tracker<'_, 'a> {
         if class.kind != Kind::Class || class.declared.contains_key(name) {
             return None;
         }
+        let deferred = self.frames[..scope]
+            .iter()
+            .any(|frame| frame.kind == Kind::Function)
+            .then(|| Source::module(name))
+            .into_iter()
+            .collect();
         let Some(global) = self.global(name) else {
-            return Some((Value::Unrelated, Vec::new()));
+            return Some((Value::Unrelated, deferred));
         };
         let frame = &self.frames[global];
-        Some((
-            frame.bindings[name],
-            frame.sources.get(name).cloned().unwrap_or_default(),
-        ))
+        let inherited = frame.sources.get(name).into_iter().flatten().copied();
+        Some((frame.bindings[name], join(deferred, inherited)))
     }
 
     pub(crate) fn scope_of(&self, index: usize) -> usize {

@@ -8,7 +8,7 @@ use crate::{
 };
 use std::ops::Range;
 
-const ALIAS_DEPTH: usize = 8;
+pub(crate) const ALIAS_DEPTH: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Source<'a> {
@@ -18,6 +18,14 @@ pub(crate) struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
+    pub(crate) fn module(name: &'a str) -> Self {
+        Self {
+            scope: 0,
+            reference: Callee::Name(name),
+            opaque: false,
+        }
+    }
+
     fn through(self, reference: Callee<'a>, opaque: bool) -> Option<Self> {
         let reference = match (self.reference, reference) {
             (found, Callee::Name(_)) => found,
@@ -120,7 +128,7 @@ impl<'t, 'a> Tracker<'t, 'a> {
         self.range_sources(value, &locals, 0..value.len(), true, 0)
     }
 
-    fn range_sources(
+    pub(crate) fn range_sources(
         &self,
         tokens: &[Token<'a>],
         locals: &ExpressionLocals<'a>,
