@@ -43,6 +43,9 @@ pub struct AppState {
     pub(crate) repository_engine: Arc<RepositoryEngine>,
     pub(crate) git_public_url: Arc<str>,
     pub(crate) dependency_graphs: Arc<DependencyGraphCache>,
+    pub(crate) native_vcs_enabled: bool,
+    pub(crate) vcs_master_key: Arc<scope_vcs::MasterKey>,
+    pub(crate) object_backend: Arc<dyn scope_storage::ObjectBackend>,
     #[cfg(test)]
     pub(crate) test_object_backend: Arc<scope_storage::MemoryBackend>,
     #[cfg(test)]
@@ -182,6 +185,9 @@ impl AppState {
             repository_engine: storage.repository_engine,
             git_public_url: Arc::from(git_public_url),
             dependency_graphs: Arc::default(),
+            native_vcs_enabled: storage.native_vcs.enabled,
+            vcs_master_key: storage.native_vcs.master_key,
+            object_backend: storage.native_vcs.object_backend,
             #[cfg(test)]
             test_object_backend: storage.test_object_backend,
             #[cfg(test)]

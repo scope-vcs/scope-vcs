@@ -268,6 +268,18 @@ routes! {
         GIT_INFO_REFS = "/git/{view}/{org}/{repo}/info/refs";
         GIT_RECEIVE_PACK = "/git/{view}/{org}/{repo}/git-receive-pack";
         GIT_UPLOAD_PACK = "/git/{view}/{org}/{repo}/git-upload-pack";
+        VCS_OPEN = "/vcs/v1/{view}/{owner}/{repo}/open",
+            vcs_open(view: &str, owner: &str, repo: &str);
+        VCS_SYNC = "/vcs/v1/{view}/{owner}/{repo}/sync",
+            vcs_sync(view: &str, owner: &str, repo: &str);
+        VCS_PREPARE = "/vcs/v1/{view}/{owner}/{repo}/prepare",
+            vcs_prepare(view: &str, owner: &str, repo: &str);
+        VCS_APPLY = "/vcs/v1/{view}/{owner}/{repo}/apply",
+            vcs_apply(view: &str, owner: &str, repo: &str);
+        VCS_SLAB = "/vcs/v1/{view}/{owner}/{repo}/slabs/{zone}/{slab_id}",
+            vcs_slab(view: &str, owner: &str, repo: &str, zone: &str, slab_id: &str);
+        VCS_OBJECTS = "/vcs/v1/{view}/{owner}/{repo}/objects",
+            vcs_objects(view: &str, owner: &str, repo: &str);
         DEV_BENCH_CLI_SESSION = "/v1/dev/bench/cli-session";
         DEV_CLI_SESSION = "/v1/dev/cli-session/{handle}";
     }

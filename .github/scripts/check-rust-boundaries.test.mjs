@@ -31,6 +31,7 @@ function validMainMetadata() {
     packageFixture('scope-api-contract', [dependency('scope-domain')]),
     packageFixture('scope-content-lifecycle', [dependency('scope-domain')]),
     packageFixture('scope-dependency-analyzer', [dependency('scope-domain')]),
+    packageFixture('scope-vcs', [dependency('scope-domain')]),
     packageFixture('api', [dependency('scope-content-lifecycle'), dependency('scope-dependency-analyzer')]),
   ])
 }
@@ -41,6 +42,7 @@ function validCliMetadata() {
       dependency('scope-domain'),
       dependency('scope-api-contract'),
       dependency('scope-dependency-analyzer'),
+      dependency('scope-vcs'),
     ]),
   ], cliRoot)
 }
@@ -64,6 +66,17 @@ test('rejects broad contracts', () => {
   main.packages.find(({ name }) => name === 'scope-api-contract').dependencies.push(dependency('scope-content-lifecycle'))
   const result = validateRustBoundaries(main, validCliMetadata(), cliRoot)
   assert.ok(result.errors.some((error) => error.includes('scope-api-contract: contract depends on')))
+})
+
+test('keeps the VCS engine on the domain leaf only', () => {
+  const main = validMainMetadata()
+  main.packages.find(({ name }) => name === 'scope-vcs').dependencies.push(dependency('scope-content-lifecycle'))
+  const result = validateRustBoundaries(main, validCliMetadata(), cliRoot)
+  assert.ok(result.errors.includes('scope-vcs: engine depends on scope-content-lifecycle'))
+
+  const missing = metadata(validMainMetadata().packages.filter(({ name }) => name !== 'scope-vcs'))
+  assert.ok(validateRustBoundaries(missing, validCliMetadata(), cliRoot).errors
+    .includes('scope-vcs: required engine package is missing from the main workspace'))
 })
 
 test('rejects OpenTelemetry dependencies outside scope-service-runtime', () => {

@@ -1,0 +1,177 @@
+use crate::{error::ApiError, git::git_read_scope_user, state::AppState};
+use axum::http::{HeaderMap, header::AUTHORIZATION};
+use scope_domain::{
+    repo_config::RepoConfig,
+    repository::{
+        RepoLifecycleState,
+        access::{MainPushMode, RepositoryAccessContext, RepositoryActor},
+    },
+    views::{ViewId, ZoneId},
+};
+use scope_vcs::policy_digest;
+
+pub(super) struct NativeRepo {
+    pub(super) repo_id: String,
+    pub(super) incarnation_id: String,
+    pub(super) repo_config: RepoConfig,
+    pub(super) view: ViewId,
+    pub(super) zones: Vec<ZoneId>,
+    pub(super) policy_digest: String,
+}
+
+impl NativeRepo {
+    fn new(
+        repo_id: String,
+        incarnation_id: String,
+        repo_config: RepoConfig,
+        view: &ViewId,
+    ) -> Self {
+        let zones = repo_config.views().view_zones(view).into_iter().collect();
+        Self {
+            repo_id,
+            incarnation_id,
+            policy_digest: policy_digest(&repo_config),
+            repo_config,
+            view: view.clone(),
+            zones,
+        }
+    }
+
+    pub(super) fn reads_zone(&self, zone: &ZoneId) -> bool {
+        self.repo_config.views().reads_zone(&self.view, zone)
+    }
+}
+
+pub(super) struct NativeWriter {
+    pub(super) repo: NativeRepo,
+    pub(super) author_id: String,
+}
+
+fn repo_not_found(owner: &str, repo_name: &str) -> ApiError {
+    ApiError::not_found(format!("repo {owner}/{repo_name} not found"))
+}
+
+pub(super) async fn read_access(
+    state: &AppState,
+    headers: &HeaderMap,
+    owner: &str,
+    repo_name: &str,
+    view: &ViewId,
+) -> Result<NativeRepo, ApiError> {
+    let viewer_user_id = if headers.contains_key(AUTHORIZATION) {
+        Some(git_read_scope_user(state, headers).await?.id)
+    } else {
+        None
+    };
+    read_access_for_user(state, viewer_user_id.as_deref(), owner, repo_name, view).await
+}
+
+async fn read_access_for_user(
+    state: &AppState,
+    viewer_user_id: Option<&str>,
+    owner: &str,
+    repo_name: &str,
+    view: &ViewId,
+) -> Result<NativeRepo, ApiError> {
+    let anonymous = viewer_user_id.is_none();
+    let credentials_required = || ApiError::unauthorized("Scope credentials required");
+    let Some(source) = state
+        .metadata
+        .repositories()
+        .git_read_source(owner, repo_name, viewer_user_id)
+        .await?
+    else {
+        return Err(if anonymous {
+            credentials_required()
+        } else {
+            repo_not_found(owner, repo_name)
+        });
+    };
+    let context = &source.context;
+    let public_files_visible =
+        source.public_files_visible || native_public_files_visible(state, context).await?;
+    let repository_readable = context.can_read(public_files_visible);
+    match (repository_readable, context.can_read_view(view), anonymous) {
+        (true, true, _) => Ok(NativeRepo::new(
+            context.record.id.clone(),
+            context.record.incarnation_id.clone(),
+            source.repo_config,
+            view,
+        )),
+        (_, _, true) => Err(credentials_required()),
+        (false, _, false) => Err(repo_not_found(owner, repo_name)),
+        (true, false, false) => Err(ApiError::not_found(format!(
+            "view {view} of {owner}/{repo_name} not found"
+        ))),
+    }
+}
+
+async fn native_public_files_visible(
+    state: &AppState,
+    context: &RepositoryAccessContext,
+) -> Result<bool, ApiError> {
+    if context.access.actor != RepositoryActor::Public
+        || context.record.lifecycle_state != RepoLifecycleState::Ready
+    {
+        return Ok(false);
+    }
+    let Some(anyone) = context.views.anyone() else {
+        return Ok(false);
+    };
+    let zones = context
+        .views
+        .view_zones(anyone)
+        .into_iter()
+        .collect::<Vec<_>>();
+    Ok(state
+        .metadata
+        .native_vcs()
+        .has_live_files(&context.record.id, &zones)
+        .await?)
+}
+
+pub(super) async fn write_access(
+    state: &AppState,
+    headers: &HeaderMap,
+    owner: &str,
+    repo_name: &str,
+    view: &ViewId,
+) -> Result<NativeWriter, ApiError> {
+    let user = git_read_scope_user(state, headers).await?;
+    let repo = read_access_for_user(state, Some(&user.id), owner, repo_name, view).await?;
+    let context = state
+        .metadata
+        .repositories()
+        .git_push_state(owner, repo_name, &user.id)
+        .await?
+        .filter(|context| {
+            context.repo_id == repo.repo_id
+                && context.incarnation.incarnation_id() == repo.incarnation_id
+        })
+        .ok_or_else(|| repo_not_found(owner, repo_name))?;
+    let views = context.repo_config.views();
+    let may_push_main = match context
+        .access
+        .main_push_mode(context.lifecycle_state, views)
+    {
+        MainPushMode::FirstPush => views.is_full(view),
+        MainPushMode::Ready => true,
+        MainPushMode::ThroughView(pusher_view) => &pusher_view == view,
+        MainPushMode::Denied => false,
+    };
+    if !may_push_main {
+        return Err(ApiError::forbidden(format!(
+            "this account cannot write through the {} view",
+            views.display_name(view)
+        )));
+    }
+    Ok(NativeWriter {
+        repo: NativeRepo::new(
+            context.repo_id.clone(),
+            repo.incarnation_id,
+            context.repo_config.clone(),
+            view,
+        ),
+        author_id: user.id,
+    })
+}

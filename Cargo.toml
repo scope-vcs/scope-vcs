@@ -17,6 +17,7 @@ members = [
     "crates/scope-product-analytics",
     "crates/scope-git-process",
     "crates/scope-service-runtime",
+    "crates/scope-vcs",
 ]
 exclude = ["cli"]
 resolver = "3"
@@ -104,6 +105,7 @@ scope_git_process = { package = "scope-git-process", path = "crates/scope-git-pr
 scope_storage = { package = "scope-storage", path = "crates/scope-storage" }
 scope_product_analytics = { package = "scope-product-analytics", path = "crates/scope-product-analytics" }
 scope_postgres = { package = "scope-postgres", path = "crates/scope-postgres" }
+scope_vcs = { package = "scope-vcs", path = "crates/scope-vcs" }
 
 scope_media_storage = { package = "scope-media-storage", path = "crates/scope-media-storage" }
 

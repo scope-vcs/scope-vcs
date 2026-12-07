@@ -93,6 +93,7 @@ mod m0133_dependency_view_projections;
 mod m0134_drop_legacy_dependency_check_tables;
 mod m0135_zones_and_views;
 mod m0136_request_merged_onto_main;
+mod m0137_native_vcs_zone_store;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -182,6 +183,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0134_drop_legacy_dependency_check_tables::Migration),
         Box::new(m0135_zones_and_views::Migration),
         Box::new(m0136_request_merged_onto_main::Migration),
+        Box::new(m0137_native_vcs_zone_store::Migration),
     ]
 }
 

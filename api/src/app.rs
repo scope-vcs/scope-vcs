@@ -45,12 +45,17 @@ fn unauthenticated_cli_login_routes() -> Router<AppState> {
         )
 }
 
-fn self_limited_routes() -> Router<AppState> {
-    Router::new()
+fn self_limited_routes(native_vcs_enabled: bool) -> Router<AppState> {
+    let router = Router::new()
         .route(routes::REPO_EVENTS, get(http::repo_events::repo_events))
         .route(routes::GIT_INFO_REFS, get(git::git_info_refs))
         .route(routes::GIT_RECEIVE_PACK, post(git::git_receive_pack))
-        .route(routes::GIT_UPLOAD_PACK, post(git::git_upload_pack_rpc))
+        .route(routes::GIT_UPLOAD_PACK, post(git::git_upload_pack_rpc));
+    if native_vcs_enabled {
+        router.merge(crate::vcs::routes())
+    } else {
+        router
+    }
 }
 
 pub fn worker_router(state: AppState) -> Router {
@@ -451,7 +456,7 @@ pub fn router(state: AppState) -> Router {
         .layer(RequestBodyLimitLayer::new(
             request_limits::DEFAULT_REQUEST_BODY_BYTES,
         ))
-        .merge(self_limited_routes())
+        .merge(self_limited_routes(state.native_vcs_enabled))
         .with_state(state)
         .layer(middleware::from_fn(http::cli_compatibility::enforce))
         .layer(

@@ -1,0 +1,205 @@
+use super::{
+    access::{NativeRepo, NativeWriter},
+    compaction,
+    objects::{self, Uploads},
+    paths, read, storage,
+};
+use crate::{error::ApiError, state::AppState};
+use scope_domain::views::ZoneId;
+use scope_postgres::db::{NativeCommit, NativeUploadTicket, NativeZoneCommit};
+use scope_vcs::{ApplyRequest, ApplyResponse, ChangeId, PrepareRequest, PrepareResponse};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const TICKET_TTL_SECONDS: i64 = 15 * 60;
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
+pub(super) fn unix_now() -> Result<i64, ApiError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+        .ok_or_else(|| ApiError::internal_message("system clock is before the Unix epoch"))
+}
+
+pub(super) fn random_change_id() -> Result<ChangeId, ApiError> {
+    ChangeId::random().map_err(|error| {
+        ApiError::internal_message(format!("change id generation failed: {error}"))
+    })
+}
+
+pub(super) fn validate_message(message: &str) -> Result<(), ApiError> {
+    if message.trim().is_empty() || message.len() > MAX_MESSAGE_BYTES {
+        return Err(ApiError::bad_request(format!(
+            "a change message must be between 1 and {MAX_MESSAGE_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) async fn current_frontier(
+    state: &AppState,
+    repo: &NativeRepo,
+) -> Result<BTreeMap<ZoneId, u64>, ApiError> {
+    Ok(state
+        .metadata
+        .native_vcs()
+        .zone_heads(&repo.repo_id, &repo.zones)
+        .await?
+        .into_iter()
+        .map(|(zone, head)| (zone, head.head_seq))
+        .collect())
+}
+
+pub(super) async fn prepare(
+    state: &AppState,
+    writer: NativeWriter,
+    request: PrepareRequest,
+) -> Result<PrepareResponse, ApiError> {
+    let repo = &writer.repo;
+    if request
+        .expected_incarnation_id
+        .as_ref()
+        .is_some_and(|expected| *expected != repo.incarnation_id)
+    {
+        return Err(ApiError::conflict(
+            "repository was recreated; clone again with scope clone --native",
+        ));
+    }
+    let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
+    let store = state.metadata.native_vcs();
+    let touched = zone_ops.keys().cloned().collect::<Vec<_>>();
+    read::ensure_current_policy(state, repo, &touched).await?;
+    let heads = store.zone_heads(&repo.repo_id, &touched).await?;
+    let mut expected_zone_seqs = BTreeMap::new();
+    for (zone, head) in heads {
+        let head = head.head_seq;
+        let expected = match request.expected_zone_seqs.get(&zone) {
+            Some(claimed) if *claimed > head => {
+                return Err(ApiError::conflict(format!(
+                    "zone {zone} is at sequence {head}, not {claimed}; sync and retry"
+                )));
+            }
+            Some(claimed) => *claimed,
+            None => head,
+        };
+        expected_zone_seqs.insert(zone, expected);
+    }
+    let references = objects::referenced(&zone_ops)?;
+    let ids = references
+        .values()
+        .flat_map(|ids| ids.keys().copied())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let stored = store
+        .published_objects_in(&repo.repo_id, &touched, &ids)
+        .await?;
+    let mut missing = BTreeSet::new();
+    for (zone, ids) in &references {
+        for (id, size_bytes) in ids {
+            if !objects::is_stored(&stored, zone, id, *size_bytes)? {
+                missing.insert(*id);
+            }
+        }
+    }
+    let missing = missing.into_iter().collect::<Vec<_>>();
+    let now = unix_now()?;
+    let ticket = NativeUploadTicket {
+        ticket_id: format!("vcs_ticket_{}", random_change_id()?.to_hex()),
+        repo_id: repo.repo_id.clone(),
+        view: repo.view.clone(),
+        author_id: writer.author_id.clone(),
+        incarnation_id: repo.incarnation_id.clone(),
+        policy_digest: repo.policy_digest.clone(),
+        expected_zone_seqs,
+        expires_at_unix: now + TICKET_TTL_SECONDS,
+    };
+    store.insert_upload_ticket(&ticket, now).await?;
+    Ok(PrepareResponse {
+        ticket_id: ticket.ticket_id,
+        missing_object_ids: missing,
+        expires_at_unix: ticket.expires_at_unix,
+    })
+}
+
+pub(super) async fn apply(
+    state: &AppState,
+    writer: NativeWriter,
+    request: ApplyRequest,
+) -> Result<ApplyResponse, ApiError> {
+    let repo = &writer.repo;
+    validate_message(&request.message)?;
+    let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
+    let uploads = Uploads::verify(request.uploaded_objects)?;
+    let store = state.metadata.native_vcs();
+    let ticket = store
+        .upload_ticket(&request.ticket_id)
+        .await?
+        .filter(|ticket| {
+            ticket.repo_id == repo.repo_id
+                && ticket.view == repo.view
+                && ticket.author_id == writer.author_id
+        })
+        .ok_or_else(|| ApiError::not_found("upload ticket not found"))?;
+    if ticket.incarnation_id != repo.incarnation_id {
+        return Err(ApiError::not_found("upload ticket not found"));
+    }
+    if ticket.policy_digest != repo.policy_digest {
+        return Err(ApiError::conflict(
+            "repository visibility policy changed since prepare; prepare again",
+        ));
+    }
+    if ticket.expires_at_unix < unix_now()? {
+        return Err(ApiError::conflict("upload ticket expired; prepare again"));
+    }
+    let to_store = objects::verify_possession(state, &repo.repo_id, &zone_ops, &uploads).await?;
+    let mut zones = Vec::with_capacity(zone_ops.len());
+    for (zone, ops) in zone_ops {
+        let expected_head = *ticket.expected_zone_seqs.get(&zone).ok_or_else(|| {
+            ApiError::bad_request(format!("zone {zone} was not part of the prepared change"))
+        })?;
+        zones.push(NativeZoneCommit {
+            zone,
+            expected_head,
+            ops,
+        });
+    }
+    let merged_paths = zones.iter().map(|zone| zone.ops.len()).sum();
+    let change_id = random_change_id()?;
+    let staged = storage::stage(state, repo.incarnation(), to_store).await?;
+    let slabs = staged.slabs.clone();
+    let committed = store
+        .commit(NativeCommit {
+            repo_id: repo.repo_id.clone(),
+            incarnation_id: repo.incarnation_id.clone(),
+            repo_config: repo.repo_config.clone(),
+            change_id,
+            author_id: writer.author_id.clone(),
+            message: request.message,
+            occurred_at_unix: unix_now()?,
+            policy_digest: repo.policy_digest.clone(),
+            zones,
+            slabs: staged.slabs,
+            objects: staged.objects,
+            consume_ticket: Some(ticket.ticket_id),
+        })
+        .await;
+    let committed_zones = match committed {
+        Ok(committed_zones) => committed_zones,
+        Err(error) => {
+            storage::discard_unless_ambiguous(state, &slabs, &error).await;
+            return Err(error.into());
+        }
+    };
+    compaction::schedule(state, repo, &committed_zones);
+    Ok(ApplyResponse {
+        change_id,
+        frontier: current_frontier(state, repo).await?,
+        committed_zones,
+        merged_paths,
+        policy_digest: repo.policy_digest.clone(),
+    })
+}

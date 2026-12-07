@@ -64,6 +64,11 @@ pub struct MediaStore {
     pub(super) db: Arc<DatabaseConnection>,
 }
 
+#[derive(Clone)]
+pub struct NativeVcsStore {
+    pub(super) db: Arc<DatabaseConnection>,
+}
+
 impl MetadataStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "acquire_content_ref_fence"))]
     pub async fn acquire_content_ref_fence(
@@ -114,6 +119,12 @@ impl MetadataStore {
 
     pub fn media(&self) -> MediaStore {
         MediaStore {
+            db: Arc::clone(&self.db),
+        }
+    }
+
+    pub fn native_vcs(&self) -> NativeVcsStore {
+        NativeVcsStore {
             db: Arc::clone(&self.db),
         }
     }

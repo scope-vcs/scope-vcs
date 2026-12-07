@@ -48,6 +48,7 @@ mod merge_preparation;
 mod merge_turns;
 #[cfg(test)]
 mod migration_tests;
+mod native_vcs;
 mod object_references;
 mod projection_read_models;
 mod repo_change_notifications;
@@ -160,6 +161,11 @@ pub use maintenance::{
 };
 pub use merge_preparation::{MergeLiveFiles, MergeProjection, StoredProjection};
 pub use merge_turns::RepositoryMergeTurn;
+pub use native_vcs::{
+    NativeCommit, NativeDeltaPage, NativeDeltaPageLimit, NativeObjectLocation, NativeObjectPayload,
+    NativeObjectWrite, NativePathState, NativePolicyRules, NativeSlabRecord, NativeSlabWrite,
+    NativeStoredObject, NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier, NativeZoneHead,
+};
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{
     CreateRepositoryInviteMutation, IssueRepositoryInviteLinkCommand,
@@ -221,8 +227,8 @@ pub use request_stack::{
 };
 pub use request_state::RequestStateSnapshot;
 pub use stores::{
-    AdminStore, AuthStore, CleanupStore, JobStore, MediaStore, MetadataStore, RepositoryStore,
-    RequestStore,
+    AdminStore, AuthStore, CleanupStore, JobStore, MediaStore, MetadataStore, NativeVcsStore,
+    RepositoryStore, RequestStore,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{HeldRemoval, TestDatabaseTarget};

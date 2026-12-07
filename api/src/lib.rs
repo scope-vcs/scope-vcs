@@ -40,6 +40,7 @@ pub mod smoke_seed;
 pub(crate) mod source_blob_cleanup;
 mod storage_runtime;
 pub(crate) mod use_cases;
+pub(crate) mod vcs;
 
 #[cfg(test)]
 mod workflow_tests;

@@ -1,0 +1,87 @@
+use scope_domain::{
+    policy::ScopePath,
+    views::{ViewDefinition, ViewId, ViewReaders, ViewZones, Views, ZoneId},
+};
+use scope_vcs::{ChangeId, DeltaOp, FileMode, ZoneDelta, ZoneEntry, ZoneManifest, blob_id};
+
+pub(crate) fn path(raw: &str) -> ScopePath {
+    ScopePath::parse(raw).unwrap()
+}
+
+pub(crate) fn zone(raw: &str) -> ZoneId {
+    ZoneId::parse(raw).unwrap()
+}
+
+pub(crate) fn view(raw: &str) -> ViewId {
+    ViewId::parse(raw).unwrap()
+}
+
+pub(crate) fn entry(raw: &str, contents: &[u8]) -> ZoneEntry {
+    ZoneEntry {
+        path: path(raw),
+        mode: FileMode::Regular,
+        object_id: blob_id(contents),
+        size_bytes: contents.len() as u64,
+    }
+}
+
+pub(crate) fn upsert(raw: &str, contents: &[u8]) -> DeltaOp {
+    DeltaOp::Upsert {
+        path: path(raw),
+        mode: FileMode::Regular,
+        object_id: blob_id(contents),
+        size_bytes: contents.len() as u64,
+    }
+}
+
+pub(crate) fn delete(raw: &str) -> DeltaOp {
+    DeltaOp::Delete { path: path(raw) }
+}
+
+pub(crate) fn manifest(entries: &[(&str, &[u8])]) -> ZoneManifest {
+    ZoneManifest::from_entries(
+        entries
+            .iter()
+            .map(|(raw, contents)| entry(raw, contents))
+            .collect(),
+    )
+    .unwrap()
+}
+
+pub(crate) fn delta(parent_seq: u64, ops: Vec<DeltaOp>) -> ZoneDelta {
+    ZoneDelta {
+        zone_seq: parent_seq + 1,
+        change_id: ChangeId::from_bytes([7; 16]),
+        parent_seq,
+        author_id: "author".into(),
+        message: "change".into(),
+        occurred_at_unix: 1_700_000_000,
+        ops: ZoneDelta::sorted_ops(ops),
+    }
+}
+
+pub(crate) fn deterministic_bytes(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed ^ 0x9e37_79b9_7f4a_7c15;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+pub(crate) fn partner_views() -> Views {
+    let partner = ViewDefinition {
+        id: view("partner-agent"),
+        name: "Partner agent".into(),
+        zones: ViewZones::Some([zone("public"), zone("partner")].into()),
+        readers: ViewReaders::Assigned,
+    };
+    Views::new(
+        vec![zone("public"), zone("partner"), zone("private")],
+        Views::builtin().iter().cloned().chain([partner]).collect(),
+    )
+    .unwrap()
+}

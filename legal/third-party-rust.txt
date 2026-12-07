@@ -695,6 +695,18 @@ LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be0057
 LICENSE-MIT: text 14435fbcd271e2783f721b57b7bf4f6502c1379249a4300e0e5bb774686c2d90
 
 ==============================================================================
+blake3 1.8.9
+Declared license: CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception
+Selected license: Apache-2.0
+Source: https://static.crates.io/crates/blake3/blake3-1.8.9.crate
+
+Published author metadata: ["Jack O'Connor <oconnor663@gmail.com>", "Samuel Neves"]
+Repository: "https://github.com/BLAKE3-team/BLAKE3"
+LICENSE_A2: text fb348df332f3295b6c6fc936faa79085cace80c9e1a346c6b87aebc22034d54b
+LICENSE_A2LLVM: text 75b396e3689108564f147a799cfbbc64238404547eec3fc486ec5bdcd4efd86c
+LICENSE_CC0: text 6d489af6292662d9e36d34ce49423784984a5f6e41d7b58f49b01264df59fa03
+
+==============================================================================
 block-buffer 0.12.1
 Declared license: MIT OR Apache-2.0
 Selected license: MIT
@@ -1034,6 +1046,18 @@ Published author metadata: ["Tom Kaitchuck <Tom.Kaitchuck@gmail.com>"]
 Repository: "https://github.com/tkaitchuck/constrandom"
 LICENSE-APACHE: text 954f335b8baf5e1a5748b3a1bf6eeb2ec0b28ae19813f02063d64be005765a76
 LICENSE-MIT: text ae9791f02f2bbe0ce17b434753af97be6e5284b6f8e9f22db3c1f0f11b2e015a
+
+==============================================================================
+constant_time_eq 0.6.2
+Declared license: CC0-1.0 OR MIT-0 OR Apache-2.0
+Selected license: Apache-2.0
+Source: https://static.crates.io/crates/constant_time_eq/constant_time_eq-0.6.2.crate
+
+Published author metadata: ["Cesar Eduardo Barros <cesarb@cesarb.eti.br>"]
+Repository: "https://codeberg.org/cesarb/constant_time_eq"
+LICENSE-APACHE: text 85ad950cce8752f716dbf49be95b2639172cb49f291336d57f1fdc9989e38179
+LICENSE-CC0: text 6d489af6292662d9e36d34ce49423784984a5f6e41d7b58f49b01264df59fa03
+LICENSE-MIT0: text ee3c852dd133c6ca1b6cda37eff0ffd114fe179b91970dc63c51fcb229b48ef2
 
 ==============================================================================
 convert_case 0.10.0
@@ -6102,6 +6126,40 @@ Repository: "https://github.com/dtolnay/zmij"
 LICENSE-MIT: text 30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652
 
 ==============================================================================
+zstd 0.13.6
+Declared license: BSD-3-Clause
+Selected license: BSD-3-Clause
+Source: https://static.crates.io/crates/zstd/zstd-0.13.6.crate
+
+Published author metadata: ["Alexandre Bury <alexandre.bury@gmail.com>"]
+Repository: "https://github.com/gyscos/zstd-rs"
+LICENSE: text 769153f04f135a5bc87cd68f6dcf5168ad3c136749616e8dbd9b78b0199e0b18
+
+==============================================================================
+zstd-safe 7.4.2
+Declared license: BSD-3-Clause
+Selected license: BSD-3-Clause
+Source: https://static.crates.io/crates/zstd-safe/zstd-safe-7.4.2.crate
+
+Published author metadata: ["Alexandre Bury <alexandre.bury@gmail.com>"]
+Repository: "https://github.com/gyscos/zstd-rs"
+LICENSE: text 769153f04f135a5bc87cd68f6dcf5168ad3c136749616e8dbd9b78b0199e0b18
+
+==============================================================================
+zstd-sys 2.2.0+zstd.1.6.0
+Declared license: BSD-3-Clause AND BSD-2-Clause
+Selected license: BSD-3-Clause AND BSD-2-Clause
+Source: https://static.crates.io/crates/zstd-sys/zstd-sys-2.2.0+zstd.1.6.0.crate
+
+Published author metadata: ["Alexandre Bury <alexandre.bury@gmail.com>"]
+Repository: "https://github.com/gyscos/zstd-rs"
+LICENSE: text 769153f04f135a5bc87cd68f6dcf5168ad3c136749616e8dbd9b78b0199e0b18
+LICENSE.BSD-2-Clause: text f4a2109ed3f807826bb6d9f7bb1854d73184bb0c710256ac278eac649733ce68
+LICENSE.BSD-3-Clause: text 08728d1c12d66320bd53177c8c026f2191e0a2e14fe0f3c143dcf49d3cd476d1
+zstd/COPYING: text 1be990a929b50ca91d815cea1cd3cebb5c49e86076ade82b1103f2b9cd71a3af
+zstd/LICENSE: text 2caa041c7859b01cfe525cdbf729bdc440b2e07e1a5273b2d01d4ef13c62ac69
+
+==============================================================================
 License and notice texts
 
 --- text 008c87afcd2e626eaf564093250bed06dd7efb5732113264bba3dda8f1c556a1 ---
@@ -6165,6 +6223,17 @@ Copyright (c) 2016 Jerome Froelich
 Copyright 2015-2025 Brian Smith.
 
 [Shared terms 4829cc8e654be69dd1edcebedbda21758a239c230e38f532d6bf4b0adc1a0427]
+
+--- text 08728d1c12d66320bd53177c8c026f2191e0a2e14fe0f3c143dcf49d3cd476d1 ---
+The auto-generated bindings are under the 3-clause BSD license:
+
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+[Shared terms b096365d7be855abce0cd0b7979a213423deace8349c6668b63e0e5b4c9bc8ec]
 
 --- text 0d8a0aecbcbaf0573dea8de966d252874fa4b99f3e1650976dc8a0a2fc062c71 ---
 Copyright (c) The rust-url developers
@@ -7114,6 +7183,15 @@ Copyright (c) 2019 Eliza Weisman
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
+--- text 2caa041c7859b01cfe525cdbf729bdc440b2e07e1a5273b2d01d4ef13c62ac69 ---
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+[Shared terms b096365d7be855abce0cd0b7979a213423deace8349c6668b63e0e5b4c9bc8ec]
+
 --- text 2d01145596179ab6c55eade02ee8ad2c2172de88f2232625a00f17bb254b8c3a ---
 Copyright (c) 2015-2018 The winapi-rs Developers
 
@@ -7565,28 +7643,7 @@ Copyright (c) 2019 Peter Glotfelty
 --- text 47248d1ec833e0771ddacb65f2cf9978785f4a9976b5b0b69d1e33c60a50be55 ---
 Copyright 2019 The Fuchsia Authors.
 
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are
-met:
-
-   * Redistributions of source code must retain the above copyright
-notice, this list of conditions and the following disclaimer.
-   * Redistributions in binary form must reproduce the above
-copyright notice, this list of conditions and the following disclaimer
-in the documentation and/or other materials provided with the
-distribution.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
-LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
-A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
-OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
-SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
-LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
-DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
-THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
-(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+[Shared terms 278abc70ee8c9f9fe19b8ba5648916c99ee1e32643b2f84520f33ccc809502a9]
 
 --- text 473867fcf89f75954018ee72124015779a1b9ca0d1a33328f2ddcf538690c067 ---
 [Shared terms 59d8f0ba87ad9a2f1a431123c8d16646e5b89ba53653e818f16d136d77263c99]
@@ -7870,9 +7927,7 @@ BSD 3-Clause License
 
 MIT No Attribution (MIT-0)
 --------------------------
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+[Shared terms 6c0fe4001061a2cc11528179f3e52bd7d864efdbc714965aef4b7c61aecb4adc]
 
 --- text 4a4d43f3f90d1d8b5f55a3598015779f5aa94baa203a0e5a7b7c853f7d2426ea ---
 The MIT License (MIT)
@@ -8580,6 +8635,51 @@ Copyright (c) 2017-2024 oyvindln
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
+--- text 75b396e3689108564f147a799cfbbc64238404547eec3fc486ec5bdcd4efd86c ---
+[Shared terms 59d8f0ba87ad9a2f1a431123c8d16646e5b89ba53653e818f16d136d77263c99]
+
+    APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+    Copyright 2019 Jack O'Connor and Samuel Neves
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+
+---- LLVM Exceptions to the Apache 2.0 License ----
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into an Object form of such source code, you
+may redistribute such embedded portions in such Object form without complying
+with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+
+In addition, if you combine or link compiled forms of this Software with
+software that is licensed under the GPLv2 ("Combined Software") and if a
+court of competent jurisdiction determines that the patent provision (Section
+3), the indemnity provision (Section 9) or other Section of the License
+conflicts with the conditions of the GPLv2, you may retroactively and
+prospectively choose to deem waived or otherwise exclude such Section(s) of
+the License, but only in their entirety and only with respect to the Combined
+Software.
+
 --- text 7688fb91a3276fa09478567ba40a244051a8ad245d090190d3b9921ead5c9a71 ---
 {
   "name": "block2",
@@ -8589,6 +8689,13 @@ Copyright (c) 2017-2024 oyvindln
     "Mads Marquart <mads@marquart.dk>"
   ]
 }
+
+--- text 769153f04f135a5bc87cd68f6dcf5168ad3c136749616e8dbd9b78b0199e0b18 ---
+BSD 3-Clause License
+
+Copyright (c) 2026, Alexandre Bury
+
+[Shared terms 70435d703f5e4bdca9a1fa6b9291501b0dd850d2ad5457b491ce936217b1e063]
 
 --- text 76c0e37c107dd35a99628d1c9817a685668b89d1c2a465d0d898bacd7eb94475 ---
 Copyright Mozilla Foundation
@@ -11518,6 +11625,9 @@ objc2-xc-test = { path = "framework-crates/objc2-xc-test" }
 objc2-xc-ui-automation = { path = "framework-crates/objc2-xc-ui-automation" }
 objc2-itunes-library = { path = "framework-crates/objc2-itunes-library" }
 
+--- text ee3c852dd133c6ca1b6cda37eff0ffd114fe179b91970dc63c51fcb229b48ef2 ---
+[Shared terms 6c0fe4001061a2cc11528179f3e52bd7d864efdbc714965aef4b7c61aecb4adc]
+
 --- text ef85cca721cb65d188c1ff6c13d2fefd0a8036cc25f506a74ad17cd88140df0f ---
 The MIT License (MIT)
 
@@ -12001,6 +12111,16 @@ Copyright (c) 2017 http-rs authors
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
 
+--- text f4a2109ed3f807826bb6d9f7bb1854d73184bb0c710256ac278eac649733ce68 ---
+The decoders for legacy formats, in zstd/lib/legacy/, include code under the
+2-clause BSD license:
+
+BSD 2-Clause License
+
+Copyright (C) 2013-2016, Yann Collet.
+
+[Shared terms 278abc70ee8c9f9fe19b8ba5648916c99ee1e32643b2f84520f33ccc809502a9]
+
 --- text f5352eaa5597c02c95e541596fe44c4cd73ca822230bd7283287ebb8b5d56cda ---
 Copyright (c) 2017 h2 authors
 
@@ -12010,6 +12130,34 @@ Copyright (c) 2017 h2 authors
 Copyright (c) 2018-2019 Sean McArthur
 
 [Shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5]
+
+--- text fb348df332f3295b6c6fc936faa79085cace80c9e1a346c6b87aebc22034d54b ---
+[Shared terms 59d8f0ba87ad9a2f1a431123c8d16646e5b89ba53653e818f16d136d77263c99]
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright 2019 Jack O'Connor and Samuel Neves
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
 
 --- text fd270b8c59ed37680ea2106f920afe52ebc4d276d2377283f8b13276b36c09bd ---
 The MIT License (MIT)
@@ -12117,6 +12265,30 @@ MIT License
 
 ==============================================================================
 Shared license terms
+
+--- shared terms 278abc70ee8c9f9fe19b8ba5648916c99ee1e32643b2f84520f33ccc809502a9 ---
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --- shared terms 2e2b94025b4c2fdb1864973c1497dd82e21bbfe3225d27d52c8c7e8792240b7a ---
 Apache License
@@ -12531,6 +12703,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+--- shared terms 6c0fe4001061a2cc11528179f3e52bd7d864efdbc714965aef4b7c61aecb4adc ---
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
 --- shared terms 70435d703f5e4bdca9a1fa6b9291501b0dd850d2ad5457b491ce936217b1e063 ---
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions
@@ -12558,6 +12735,32 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+--- shared terms b096365d7be855abce0cd0b7979a213423deace8349c6668b63e0e5b4c9bc8ec ---
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --- shared terms fe2a9817987f862eaced948f0468c7f51d2fedfc48c5c505b246a49a3870e9a5 ---
 Permission is hereby granted, free of charge, to any
