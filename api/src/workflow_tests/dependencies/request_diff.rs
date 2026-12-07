@@ -291,6 +291,27 @@ async fn public_view_request_diff_sees_hidden_files_from_full_main() {
     );
     assert_eq!(diff["new_crossings"][0]["severity"], "Anyone");
     assert_eq!(finding_pairs(&diff["resolved_crossings"]), []);
+
+    submit_request(router(state.clone()), &request_id, &bearer_header()).await;
+    let merged = expect_json(
+        api_request(
+            router(state.clone()),
+            "POST",
+            &format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}/merge"),
+            Some(&bearer_header()),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(merged["request"]["state"], "Merged", "{merged}");
+    let after_merge = expect_json(
+        read_request_diff(&state, &request_id, Some(&bearer_header())).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(after_merge, ready);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -409,4 +430,101 @@ async fn stacked_public_view_request_diff_preserves_parent_request_files() {
         [("src/editable.ts".into(), "internal/c.ts".into())]
     );
     assert_eq!(diff["new_crossings"][0]["severity"], "Anyone");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn public_view_request_landed_by_a_main_push_keeps_its_diff_after_later_main_commits() {
+    let (state, source) = request_fixture("dependency-request-diff-pushed-merge").await;
+    let request_id = start_public_view_request(&state).await;
+    let head_oid =
+        push_public_view_import_of_hidden_file(&state, "dependency-request-diff-pushed-clone")
+            .await;
+    submit_request(router(state.clone()), &request_id, &bearer_header()).await;
+    let ready = expect_json(
+        read_request_diff(&state, &request_id, Some(&bearer_header())).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(ready["status"], "Ready", "{ready}");
+
+    let (origin, _server) = spawn_test_server(&state).await;
+    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
+    configure_bearer_header(&source, &remote, &bearer_header());
+    run_git(
+        Some(&source),
+        &["fetch", &remote, &format!("refs/heads/{REQUEST_NAME}")],
+        "fetch the request branch",
+    )
+    .unwrap();
+    fs::write(
+        source.join("src/a.ts"),
+        "import { secret } from '../internal/c';\nexport const shown = secret;\n",
+    )
+    .unwrap();
+    run_git(
+        Some(&source),
+        &["add", "-A"],
+        "stage the merged view change",
+    )
+    .unwrap();
+    let tree = git_stdout_text(&source, &["write-tree"], "write the merged tree").unwrap();
+    let merge = git_stdout_text(
+        &source,
+        &[
+            "-c",
+            "user.name=Scope Test",
+            "-c",
+            "user.email=scope-test@example.test",
+            "commit-tree",
+            tree.trim(),
+            "-p",
+            "HEAD",
+            "-p",
+            &head_oid,
+            "-m",
+            "merge the public view request",
+        ],
+        "commit the merge",
+    )
+    .unwrap();
+    run_git(
+        Some(&source),
+        &["reset", "--hard", merge.trim()],
+        "move to the merge",
+    )
+    .unwrap();
+    commit_file(&source, "src/later.ts", "export const later = 1;\n");
+    configure_push_intent_header(&state, &source, &remote, &test_owner_id()).await;
+    run_git(
+        Some(&source),
+        &[
+            "push",
+            &remote,
+            &format!("HEAD:refs/heads/{DEFAULT_GIT_BRANCH}"),
+        ],
+        "push main carrying the request and a later commit",
+    )
+    .unwrap();
+
+    let request = state
+        .metadata
+        .requests()
+        .request_by_id(&request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        request.state(),
+        scope_domain::requests::RequestState::Merged
+    );
+    assert_eq!(
+        request.merged_main_oid(),
+        Some(git_head_oid(&source).as_str())
+    );
+    let after_landing = expect_json(
+        read_request_diff(&state, &request_id, Some(&bearer_header())).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(after_landing, ready);
 }

@@ -14,6 +14,7 @@ pub(crate) fn squash_seen_in(
             main_oid: oid(main),
             merge_commit_oid: oid(SQUASH),
             main_contains_merge: true,
+            onto_main_oid: None,
         },
         stack_children,
     }

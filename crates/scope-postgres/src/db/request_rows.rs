@@ -369,6 +369,10 @@ where
             Expr::value(row.merged_main_oid),
         )
         .col_expr(
+            entities::request::Column::MergedOntoMainOid,
+            Expr::value(row.merged_onto_main_oid),
+        )
+        .col_expr(
             entities::request::Column::UpdatedAtUnix,
             Expr::value(row.updated_at_unix),
         )

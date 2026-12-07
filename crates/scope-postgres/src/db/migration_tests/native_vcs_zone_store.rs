@@ -23,11 +23,11 @@ const TABLES: [&str; 7] = [
 ];
 
 #[tokio::test]
-async fn m0136_native_vcs_zone_store_is_additive_checked_and_retains_slab_ledger_on_delete() {
+async fn m0137_native_vcs_zone_store_is_additive_checked_and_retains_slab_ledger_on_delete() {
     let (_target, db, _lease) = isolated_database().await;
     let before = migrations::Migrator::migrations()
         .iter()
-        .position(|migration| migration.name() == "m0136_native_vcs_zone_store")
+        .position(|migration| migration.name() == "m0137_native_vcs_zone_store")
         .unwrap();
     migrations::Migrator::up(db.as_ref(), Some(before as u32))
         .await

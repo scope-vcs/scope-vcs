@@ -248,7 +248,6 @@ async fn native_vcs_routes_are_not_found_while_the_flag_is_off() {
     let (status, _) = native.call("GET", &slab, Some(&owner()), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // Oversized anonymous POST returns 404 without hitting a 96 MiB body extractor.
     let apply = routes::vcs_apply("private", TEST_REPO_OWNER, TEST_REPO_NAME);
     let oversized = "x".repeat(3 * 1024 * 1024);
     let (status, _) = native.call("POST", &apply, None, Some(oversized)).await;
@@ -262,7 +261,6 @@ async fn native_vcs_authenticates_before_reading_large_or_invalid_bodies() {
     let open = routes::vcs_open("private", TEST_REPO_OWNER, TEST_REPO_NAME);
     let oversized_meta = "x".repeat(4 * 1024 * 1024 + 1);
 
-    // Unauthenticated requests fail with 401 before body size or JSON parsing runs.
     let (status, _) = native
         .call("POST", &apply, None, Some(oversized_meta.clone()))
         .await;
@@ -272,7 +270,6 @@ async fn native_vcs_authenticates_before_reading_large_or_invalid_bodies() {
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // Authenticated metadata requests exceeding the 4 MiB cap return 413 Payload Too Large.
     let (status, _) = native
         .call("POST", &open, Some(&owner()), Some(oversized_meta))
         .await;

@@ -115,11 +115,11 @@ test('orders views broken-first including inherited crossings and computes direc
   assert.ok(pub)
   assert.equal(pub.selfEdgeCount, 4)
   assert.deepEqual(pub.dependsOn, [
-    { broken: true, edgeCount: 3, tone: 'anyone', zoneId: 'internal', zoneName: 'Internal' },
+    { broken: true, edgeCount: 3, id: 'internal', name: 'Internal', tone: 'anyone' },
   ])
   assert.deepEqual(pub.usedBy, [
-    { broken: false, edgeCount: 5, tone: 'safe', zoneId: 'internal', zoneName: 'Internal' },
-    { broken: false, edgeCount: 2, tone: 'safe', zoneId: 'partners', zoneName: 'Partners' },
+    { broken: false, edgeCount: 7, id: 'internal', name: 'Internal', tone: 'safe' },
+    { broken: false, edgeCount: 2, id: 'partners', name: 'Partners', tone: 'safe' },
   ])
   assert.equal(pub.brokenGroups[0]?.hiddenSampleCount, 2)
 
@@ -133,8 +133,8 @@ test('orders views broken-first including inherited crossings and computes direc
     ],
   )
   assert.deepEqual(partners.dependsOn, [
-    { broken: true, edgeCount: 4, tone: 'assigned', zoneId: 'internal', zoneName: 'Internal' },
-    { broken: false, edgeCount: 2, tone: 'safe', zoneId: 'public', zoneName: 'Public' },
+    { broken: true, edgeCount: 4, id: 'internal', name: 'Internal', tone: 'assigned' },
+    { broken: false, edgeCount: 2, id: 'public', name: 'Public', tone: 'safe' },
   ])
 
   const contractors = summary.views[2]
@@ -144,7 +144,7 @@ test('orders views broken-first including inherited crossings and computes direc
     [['public', 'internal', true, 3]],
   )
   assert.deepEqual(contractors.dependsOn, [
-    { broken: true, edgeCount: 3, tone: 'assigned', zoneId: 'internal', zoneName: 'Internal' },
+    { broken: true, edgeCount: 3, id: 'internal', name: 'Internal', tone: 'assigned' },
   ])
   assert.deepEqual(summary.brokenTargetPaths, ['internal/secret.ts'])
   assert.deepEqual(summary.candidatePaths, ['internal/secret.ts', 'partners/app.ts', 'public/app.ts'])
@@ -208,7 +208,7 @@ test('a stale map stays visible while it refreshes or after a refresh fails', ()
   assert.equal(summaryOf(present({}, { refreshError: 'Network down' })).meta, 'Update failed; showing main at b81e09c')
 })
 
-test('renders domain-computed inherited safe flows on views that include both sides of an import', () => {
+test('renders domain-computed inherited safe flows in both directions for views that include both sides of an import', () => {
   const summary = summaryOf(present({
     matrix: {
       ...detail,
@@ -226,15 +226,22 @@ test('renders domain-computed inherited safe flows on views that include both si
   assert.ok(contractors)
   assert.equal(contractors.brokenCount, 0)
   assert.deepEqual(contractors.dependsOn, [
-    { broken: false, edgeCount: 2, tone: 'safe', zoneId: 'partners', zoneName: 'Partners' },
+    { broken: false, edgeCount: 2, id: 'partners', name: 'Partners', tone: 'safe' },
+  ])
+  const partners = summary.views.find((view) => view.viewId === 'partners')
+  assert.ok(partners)
+  assert.deepEqual(partners.usedBy, [
+    { broken: true, edgeCount: 2, id: 'public', name: 'Public', tone: 'anyone' },
+    { broken: false, edgeCount: 2, id: 'contractors', name: 'Contractors', tone: 'safe' },
   ])
 })
 
-test('aggregates incoming and self flows from configured zone membership when view ids differ from zone ids', () => {
+test('aggregates incoming and self flows from configured zone membership when view ids differ from zone ids, and a view with no zone of its own is not used by the views it contains', () => {
   const decoupledViews = repoViews({
     views: [
       { id: 'frontend-agent', name: 'Frontend agent', readers: 'assigned', zones: ['shared'] },
       { id: 'backend-agent', name: 'Backend agent', readers: 'assigned', zones: ['backend'] },
+      { id: 'platform', name: 'Platform', readers: 'assigned', zones: ['shared', 'backend'] },
       { id: 'maintainers', name: 'Maintainers', readers: 'assigned', zones: 'all' },
     ],
     zones: ['shared', 'backend', 'secret'],
@@ -256,6 +263,7 @@ test('aggregates incoming and self flows from configured zone membership when vi
         views: [
           { anyone: false, broken_edge_count: 1, file_count: 5, id: 'frontend-agent', name: 'Frontend agent', safe_flows: [] },
           { anyone: false, broken_edge_count: 2, file_count: 3, id: 'backend-agent', name: 'Backend agent', safe_flows: [] },
+          { anyone: false, broken_edge_count: 0, file_count: 8, id: 'platform', name: 'Platform', safe_flows: [{ edge_count: 2, target_label: 'shared' }] },
           { anyone: false, broken_edge_count: 0, file_count: 10, id: 'maintainers', name: 'Maintainers', safe_flows: [] },
         ],
       },
@@ -268,8 +276,15 @@ test('aggregates incoming and self flows from configured zone membership when vi
   assert.ok(frontend)
   assert.equal(frontend.selfEdgeCount, 4)
   assert.deepEqual(frontend.usedBy, [
-    { broken: true, edgeCount: 2, tone: 'assigned', zoneId: 'backend', zoneName: 'backend' },
+    { broken: true, edgeCount: 2, id: 'backend-agent', name: 'Backend agent', tone: 'assigned' },
+    { broken: false, edgeCount: 2, id: 'platform', name: 'Platform', tone: 'safe' },
   ])
+  const platform = presentation.summary.views.find((view) => view.viewId === 'platform')
+  assert.ok(platform)
+  assert.deepEqual(platform.dependsOn, [
+    { broken: false, edgeCount: 2, id: 'shared', name: 'shared', tone: 'safe' },
+  ])
+  assert.deepEqual(platform.usedBy, [])
   assert.deepEqual(
     frontend.brokenGroups.map((group) => [group.sourceZoneId, group.targetZoneId, group.inherited, group.edgeCount]),
     [['shared', 'secret', false, 1]],

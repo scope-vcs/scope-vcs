@@ -553,64 +553,6 @@ fn go_packages_connect_sibling_files_and_resolve_module_imports() {
 }
 
 #[test]
-fn go_ignores_dot_and_underscore_prefixed_source_files() {
-    let main = "main.go";
-    let lib = "lib/lib.go";
-    let (files, tracked) = snapshot(&[
-        ("go.mod", "module example.com/app\n"),
-        (main, "package main\n\nimport \"example.com/app/lib\"\n"),
-        (lib, "package lib\n"),
-        (
-            "lib/_scratch.go",
-            "package lib\n\nimport \"example.com/app/secret\"\n",
-        ),
-        (
-            "lib/.hidden.go",
-            "package lib\n\nimport \"example.com/app/secret\"\n",
-        ),
-        ("lib/_scratch_test.go", "package lib\n"),
-        ("secret/secret.go", "package secret\n"),
-        ("_main.go", "package main\n"),
-        (".main.go", "package main\n"),
-        ("_tools/gen.go", "package main\n"),
-    ]);
-
-    let result = analyze_go(&files, &tracked, MAX_ADAPTER_EDGES);
-
-    let member = |path, key| {
-        [
-            edge(file(path), package(key), AdapterEdgeKind::PackageMember),
-            edge(package(key), file(path), AdapterEdgeKind::PackageMember),
-        ]
-    };
-    let mut expected = BTreeSet::from([import(main, package("go:lib"))]);
-    expected.extend(member(main, "go:."));
-    expected.extend(member(lib, "go:lib"));
-    expected.extend(member("secret/secret.go", "go:secret"));
-    assert_eq!(result.edges, expected);
-    assert_eq!(
-        result
-            .entries
-            .iter()
-            .map(|entry| entry.path.as_str())
-            .collect::<Vec<_>>(),
-        [main]
-    );
-    for ignored in [
-        "lib/_scratch.go",
-        "lib/.hidden.go",
-        "lib/_scratch_test.go",
-        "_main.go",
-        ".main.go",
-        "_tools/gen.go",
-    ] {
-        assert!(!is_go_input(ignored), "{ignored}");
-        assert!(!result.analyzed_files.contains(ignored), "{ignored}");
-    }
-    assert!(result.gaps.is_empty());
-}
-
-#[test]
 fn python_imports_prefer_a_package_over_a_same_named_module_file() {
     let entry = "main.py";
     let (files, tracked) = snapshot(&[

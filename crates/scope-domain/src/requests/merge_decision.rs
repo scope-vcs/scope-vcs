@@ -8,7 +8,11 @@ use super::{
 };
 use crate::{
     error::DomainError,
-    repository::{RepoLifecycleState, access::RepositoryActor, git::GitFrontier},
+    repository::{
+        RepoLifecycleState,
+        access::RepositoryActor,
+        git::{GitFrontier, GitHead},
+    },
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -53,17 +57,19 @@ pub enum MergeAutoMerge<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MergeGitHead {
+pub enum MergeGitHead<'a> {
     Missing,
     Moved,
-    AsPrepared,
+    AsPrepared { main_oid: &'a str },
 }
 
-impl MergeGitHead {
-    pub fn observed(current: Option<&GitFrontier>, prepared: &GitFrontier) -> Self {
+impl<'a> MergeGitHead<'a> {
+    pub fn observed(current: Option<&'a GitHead>, prepared: &GitFrontier) -> Self {
         match current {
             None => Self::Missing,
-            Some(current) if current == prepared => Self::AsPrepared,
+            Some(current) if &current.frontier == prepared => Self::AsPrepared {
+                main_oid: &current.head_oid,
+            },
             Some(_) => Self::Moved,
         }
     }
@@ -76,7 +82,7 @@ pub struct MergeCommitFacts<'a> {
     pub actor_exists: bool,
     pub repository_incarnation_id: &'a str,
     pub repository_change_version: u64,
-    pub git_head: MergeGitHead,
+    pub git_head: MergeGitHead<'a>,
     pub readiness: Option<MergeReadinessFacts<'a>>,
     pub prepared_request_head_oid: &'a str,
     pub prepared_repository_change_version: u64,
@@ -322,13 +328,13 @@ fn commit_merge(
     if commit.repository_change_version != commit.prepared_repository_change_version {
         return Err(MergeRefusal::RepositoryMoved);
     }
-    match commit.git_head {
+    let merged_onto_main_oid = match commit.git_head {
         MergeGitHead::Missing => {
             return Err(DomainError::conflict("repo has no accepted Git head").into());
         }
         MergeGitHead::Moved => return Err(MergeRefusal::RepositoryMoved),
-        MergeGitHead::AsPrepared => {}
-    }
+        MergeGitHead::AsPrepared { main_oid } => main_oid,
+    };
     if let Some(refusal) = gate_refusal(facts, gate) {
         return Err(refusal.into());
     }
@@ -341,6 +347,7 @@ fn commit_merge(
             landing: MergeRequestLanding::NativeMerge,
             merged_head_oid: commit.prepared_request_head_oid.to_string(),
             merged_main_oid: commit.merged_main_oid.to_string(),
+            merged_onto_main_oid: Some(merged_onto_main_oid.to_string()),
             merged_event_id: commit.merged_event_id,
             now_unix: commit.now_unix,
         },

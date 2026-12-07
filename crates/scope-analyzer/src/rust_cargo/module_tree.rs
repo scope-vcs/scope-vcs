@@ -37,6 +37,7 @@ pub(crate) enum IncludeKind {
 pub(crate) struct IncludedFile {
     pub(crate) path: String,
     pub(crate) kind: IncludeKind,
+    pub(crate) precision: EdgePrecision,
     pub(crate) test_only: bool,
 }
 
@@ -181,7 +182,7 @@ impl Collector<'_> {
         joined
     }
 
-    fn include(&mut self, name: &str, tokens: TokenStream) {
+    fn include(&mut self, name: &str, tokens: TokenStream, precision: EdgePrecision) {
         let file_directory = paths::parent(self.context.file).to_owned();
         let resolved = match include_argument(tokens) {
             Some(IncludeArgument::Relative(path)) => self.join_or_gap(&file_directory, &path, name),
@@ -207,6 +208,7 @@ impl Collector<'_> {
             .extend(resolved.map(|path| IncludedFile {
                 path,
                 kind,
+                precision,
                 test_only,
             }));
     }
@@ -225,25 +227,35 @@ impl Collector<'_> {
         });
     }
 
-    fn scan_macro_tokens(&mut self, tokens: TokenStream) {
+    fn scan_macro_tokens(&mut self, tokens: TokenStream, include_precision: EdgePrecision) {
         let trees: Vec<TokenTree> = tokens.into_iter().collect();
         for (index, tree) in trees.iter().enumerate() {
             match tree {
-                TokenTree::Group(group) => self.scan_macro_tokens(group.stream()),
-                TokenTree::Ident(ident) => self.scan_macro_ident(&trees, index, &ident.to_string()),
+                TokenTree::Group(group) => {
+                    self.scan_macro_tokens(group.stream(), include_precision);
+                }
+                TokenTree::Ident(ident) => {
+                    self.scan_macro_ident(&trees, index, &ident.to_string(), include_precision);
+                }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
         }
     }
 
-    fn scan_macro_ident(&mut self, trees: &[TokenTree], index: usize, ident: &str) {
+    fn scan_macro_ident(
+        &mut self,
+        trees: &[TokenTree],
+        index: usize,
+        ident: &str,
+        include_precision: EdgePrecision,
+    ) {
         let previous_is_path = index > 0 && is_punct(&trees[index - 1], ':');
         if INCLUDE_MACROS.contains(&ident)
             && trees.get(index + 1).is_some_and(|tree| is_punct(tree, '!'))
             && !previous_is_path
         {
             if let Some(TokenTree::Group(group)) = trees.get(index + 2) {
-                self.include(ident, group.stream());
+                self.include(ident, group.stream(), include_precision);
             }
         } else if ident == "mod"
             && matches!(trees.get(index + 1), Some(TokenTree::Ident(_)))
@@ -416,15 +428,17 @@ impl<'ast> Visit<'ast> for Collector<'_> {
                 matches!(segment.ident.to_string().as_str(), "std" | "core")
             });
         if INCLUDE_MACROS.contains(&name.as_str()) && qualified {
-            self.include(&name, node.tokens.clone());
+            self.include(&name, node.tokens.clone(), EdgePrecision::Confirmed);
+        } else if node.path.is_ident("macro_rules") {
+            self.scan_macro_tokens(node.tokens.clone(), EdgePrecision::Heuristic);
         } else {
-            self.scan_macro_tokens(node.tokens.clone());
+            self.scan_macro_tokens(node.tokens.clone(), EdgePrecision::Confirmed);
         }
         syn::visit::visit_macro(self, node);
     }
 
     fn visit_meta_list(&mut self, node: &'ast MetaList) {
-        self.scan_macro_tokens(node.tokens.clone());
+        self.scan_macro_tokens(node.tokens.clone(), EdgePrecision::Confirmed);
         syn::visit::visit_meta_list(self, node);
     }
 

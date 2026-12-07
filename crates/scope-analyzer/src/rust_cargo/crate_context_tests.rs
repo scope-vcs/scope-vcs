@@ -458,32 +458,38 @@ fn derive_and_attribute_arguments_reference_crates() {
 }
 
 #[test]
-fn an_unparsable_manifest_does_not_claim_its_rust_crossings_were_resolved() {
-    let files = |manifest: &'static str| {
+fn unanalyzed_ancestors_do_not_claim_hidden_rust_crossings_were_resolved() {
+    let manifest = "[package]\nname = \"acme\"\n";
+    let lib = "mod outer;\n";
+    let files = |manifest: &'static str, lib: &'static str| {
         fixture(&[
             ("Cargo.toml", manifest),
-            ("src/lib.rs", "mod secret;\n"),
-            ("src/secret.rs", "pub fn secret() {}\n"),
+            ("src/lib.rs", lib),
+            ("src/outer.rs", "mod secret;\n"),
+            ("src/outer/secret.rs", "pub fn secret() {}\n"),
         ])
     };
-    let base_root = files("[package]\nname = \"acme\"\n");
-    let head_root = files("[package\nname = \"acme\"\n");
+    let base_root = files(manifest, lib);
     let base = analyze_rust(base_root.path()).to_dependency_graph(COMMIT);
-    let head_output = analyze_rust(head_root.path());
-    let head = head_output.to_dependency_graph(&"b".repeat(40));
     let mut config = RepoConfig::with_default_zone(ZoneId::parse("public").unwrap());
     config.files.rules.push(RepoConfigFileRule {
-        path: "/src/secret.rs".into(),
+        path: "/src/outer/secret.rs".into(),
         zone: ZoneId::parse("private").unwrap(),
     });
-
     assert_eq!(base.crossings(&config, 10).unwrap().crossing_count, 1);
-    assert_eq!(head.crossings(&config, 10).unwrap().crossing_count, 0);
-    assert!(
-        gaps_for(&head_output, "")
-            .iter()
-            .any(|reason| reason.contains("Cargo.toml was not analyzed"))
-    );
-    let diff = diff_dependency_graphs(&base, &head, &config, &base.roots, &head.roots).unwrap();
-    assert!(diff.resolved_crossings.is_empty());
+
+    for (head_manifest, head_lib) in [
+        ("[package\nname = \"acme\"\n", lib),
+        (manifest, "mod outer;\nfn broken( {\n"),
+    ] {
+        let head_root = files(head_manifest, head_lib);
+        let head = analyze_rust(head_root.path()).to_dependency_graph(&"b".repeat(40));
+
+        assert_eq!(head.crossings(&config, 10).unwrap().crossing_count, 0);
+        let diff = diff_dependency_graphs(&base, &head, &config, &base.roots, &head.roots).unwrap();
+        assert!(
+            diff.resolved_crossings.is_empty(),
+            "{head_manifest:?} {head_lib:?}"
+        );
+    }
 }

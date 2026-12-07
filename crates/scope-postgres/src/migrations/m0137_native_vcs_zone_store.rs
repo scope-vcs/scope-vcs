@@ -5,7 +5,7 @@ pub(super) struct Migration;
 
 impl MigrationName for Migration {
     fn name(&self) -> &str {
-        "m0136_native_vcs_zone_store"
+        "m0137_native_vcs_zone_store"
     }
 }
 

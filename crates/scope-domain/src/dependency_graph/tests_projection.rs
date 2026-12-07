@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
-    dependency_analysis::{DEPENDENCY_ANALYZER_VERSION, DependencyAnalysisError},
+    dependency_analysis::{
+        DEPENDENCY_ANALYZER_VERSION, DependencyAnalysisError, DependencyCheckStatus,
+    },
     repo_config::RepoConfig,
     views::ViewId,
 };
@@ -192,7 +194,14 @@ fn projections_are_compared_only_against_a_full_graph_of_the_same_commit() {
     let mut older = graph(&[]);
     older.commit_oid = "previous".into();
     let compare = |full: Option<&DependencyGraph>, projected: Option<&DependencyGraph>| {
-        compare_matching_view_projection(full, projected, &config(), &view("public")).unwrap()
+        compare_matching_view_projection(
+            full,
+            projected,
+            DependencyCheckStatus::Ready,
+            &config(),
+            &view("public"),
+        )
+        .unwrap()
     };
     assert_eq!(
         compare(Some(&full), Some(&projected)),
@@ -210,6 +219,24 @@ fn projections_are_compared_only_against_a_full_graph_of_the_same_commit() {
     assert_eq!(compare(Some(&full), Some(&fallback)), None);
     assert_eq!(compare(None, Some(&projected)), None);
     assert_eq!(compare(Some(&full), None), None);
+    for status in [
+        DependencyCheckStatus::Pending,
+        DependencyCheckStatus::Updating,
+        DependencyCheckStatus::Failed,
+    ] {
+        assert_eq!(
+            compare_matching_view_projection(
+                Some(&full),
+                Some(&projected),
+                status,
+                &config(),
+                &view("public"),
+            )
+            .unwrap(),
+            None,
+            "{status:?}"
+        );
+    }
 }
 
 #[test]

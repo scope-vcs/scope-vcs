@@ -36,6 +36,8 @@ mod edge_budget_tests;
 #[cfg(test)]
 mod go_constraint_tests;
 #[cfg(test)]
+mod go_directory_tests;
+#[cfg(test)]
 mod go_scale_tests;
 #[cfg(test)]
 mod go_standard_tests;

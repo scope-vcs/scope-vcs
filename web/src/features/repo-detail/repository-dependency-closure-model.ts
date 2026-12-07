@@ -27,8 +27,8 @@ export type ViewBoundaryGroup = {
 }
 
 export type ViewFlowItem = {
-  zoneId: ZoneId
-  zoneName: string
+  id: string
+  name: string
   edgeCount: number
   broken: boolean
   tone: ViewFlowTone
@@ -133,7 +133,6 @@ export function closurePresentation({
   }
 
   const cellsBySource = new Map<ZoneId, RepositoryViewClosureCellResponse[]>()
-  const cellsByTarget = new Map<ZoneId, RepositoryViewClosureCellResponse[]>()
   const crossingsByExposed = new Map<ViewId, RepositoryViewClosureCellResponse[]>()
   let anyoneCrossingCount = 0
   const brokenTargets = new Set<string>()
@@ -142,7 +141,6 @@ export function closurePresentation({
   for (const cell of detail.cells) {
     if (cell.edge_count === 0) continue
     pushGroup(cellsBySource, cell.source_label, cell)
-    pushGroup(cellsByTarget, cell.target_label, cell)
     if (cell.crossing) {
       if (cell.severity === 'Anyone') anyoneCrossingCount += cell.edge_count
       for (const exposedView of cell.exposed_views) {
@@ -155,7 +153,7 @@ export function closurePresentation({
     }
   }
 
-  const rows = detail.views.map((column): ViewBoundaryRow => {
+  const outgoing = detail.views.map((column) => {
     const readableZones = readableZonesOf(views, column.id)
     const directZones = directZonesOf(views, column.id)
     const boundaryZones = directZones.size > 0 ? directZones : readableZones
@@ -184,9 +182,9 @@ export function closurePresentation({
       mergeFlow(dependsOnByKey, {
         broken: true,
         edgeCount: cell.edge_count,
+        id: cell.target_label,
+        name: targetName,
         tone: column.anyone ? 'anyone' : 'assigned',
-        zoneId: cell.target_label,
-        zoneName: targetName,
       })
     }
 
@@ -202,30 +200,33 @@ export function closurePresentation({
       mergeFlow(dependsOnByKey, {
         broken: false,
         edgeCount: flow.edge_count,
+        id: flow.target_label,
+        name: views.zoneName(flow.target_label),
         tone: 'safe',
-        zoneId: flow.target_label,
-        zoneName: views.zoneName(flow.target_label),
       })
     }
 
     brokenGroups.sort(compareBrokenGroups)
-    const dependsOn = [...dependsOnByKey.values()].sort(compareFlows)
+    return {
+      boundaryZones,
+      brokenGroups,
+      column,
+      onlyContainsOtherViews: directZones.size === 0,
+      dependsOn: [...dependsOnByKey.values()].sort(compareFlows),
+      selfEdgeCount,
+    }
+  })
 
+  const rows = outgoing.map(({ boundaryZones, brokenGroups, column, dependsOn, onlyContainsOtherViews, selfEdgeCount }): ViewBoundaryRow => {
     const usedByByKey = new Map<string, ViewFlowItem>()
-    for (const targetZone of boundaryZones) {
-      for (const cell of cellsByTarget.get(targetZone) ?? []) {
-        if (boundaryZones.has(cell.source_label)) continue
-        mergeFlow(usedByByKey, {
-          broken: cell.crossing,
-          edgeCount: cell.edge_count,
-          tone: cell.crossing ? (cell.severity === 'Anyone' ? 'anyone' : 'assigned') : 'safe',
-          zoneId: cell.source_label,
-          zoneName: views.zoneName(cell.source_label),
-        })
+    for (const consumer of outgoing) {
+      if (consumer.column.id === column.id) continue
+      if (onlyContainsOtherViews && views.mayRead(column.id, consumer.column.id)) continue
+      for (const flow of consumer.dependsOn) {
+        if (!boundaryZones.has(flow.id)) continue
+        mergeFlow(usedByByKey, { ...flow, id: consumer.column.id, name: consumer.column.name })
       }
     }
-    const usedBy = [...usedByByKey.values()].sort(compareFlows)
-
     const brokenCount = column.broken_edge_count
     return {
       anyone: column.anyone,
@@ -235,7 +236,7 @@ export function closurePresentation({
       dependsOn,
       fileCount: column.file_count,
       selfEdgeCount,
-      usedBy,
+      usedBy: [...usedByByKey.values()].sort(compareFlows),
       viewId: column.id,
       viewName: column.name,
     }
@@ -346,11 +347,11 @@ function compareFlows(left: ViewFlowItem, right: ViewFlowItem) {
     if (right.tone === 'anyone') return 1
   }
   if (right.edgeCount !== left.edgeCount) return right.edgeCount - left.edgeCount
-  return left.zoneName.localeCompare(right.zoneName)
+  return left.name.localeCompare(right.name)
 }
 
 function mergeFlow(map: Map<string, ViewFlowItem>, item: ViewFlowItem) {
-  const key = `${item.zoneId}:${item.broken ? 'broken' : 'safe'}`
+  const key = `${item.id}:${item.broken ? 'broken' : 'safe'}`
   const existing = map.get(key)
   if (!existing) {
     map.set(key, item)

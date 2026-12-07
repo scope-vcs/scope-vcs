@@ -165,6 +165,10 @@ fn python_class_local_names_read_before_assignment_skip_enclosing_functions() {
             "load = __import__\ndef outer():\n    load = print\n    class C:\n        load = len\n        if cond:\n            del load\n        x = load('plugin')\nouter()\n",
             "load",
         ),
+        (
+            "load = print\ndef outer():\n    load = len\n    class C:\n        load = len\n        del load\n        x = load('plugin')\nload = __import__\nouter()\n",
+            "load",
+        ),
     ]);
     assert_unrelated(&[
         "load = __import__\ndef outer():\n    load = print\n    class C:\n        x = load('plugin')\nouter()\n",
