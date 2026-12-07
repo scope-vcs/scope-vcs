@@ -307,19 +307,22 @@ pub fn push_workspace(
         .changes
         .iter()
         .any(|change| change.status == ChangeKind::Added);
-    let mut files = workspace
+    let mut by_path = workspace
         .marker
         .files
         .iter()
         .filter(|file| !staged.files.contains_key(&file.path))
-        .cloned()
-        .collect::<Vec<_>>();
-    files.extend(staged.files.values().flatten().cloned());
+        .map(|file| (file.path.clone(), file.clone()))
+        .collect::<BTreeMap<_, _>>();
     for refreshed in scanned.refreshed {
-        if let Some(file) = files.iter_mut().find(|file| file.path == refreshed.path) {
-            *file = refreshed;
+        if let Some(slot) = by_path.get_mut(&refreshed.path) {
+            *slot = refreshed;
         }
     }
+    for file in staged.files.values().flatten() {
+        by_path.insert(file.path.clone(), file.clone());
+    }
+    let mut files = by_path.into_values().collect::<Vec<_>>();
     settle_with_server(
         remote,
         workspace,

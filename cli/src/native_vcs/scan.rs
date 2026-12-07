@@ -80,6 +80,9 @@ fn inspect_freshness(
     let bytes = read_content(&file, mode)?;
     let object_id = blob_id(&bytes);
     if object_id == cached.object_id && mode == cached.mode {
+        if mtime == cached.mtime_nanos && metadata.len() == cached.size_bytes {
+            return Ok(Freshness::Clean);
+        }
         return Ok(Freshness::Restat(CachedFile {
             mtime_nanos: mtime,
             size_bytes: metadata.len(),
