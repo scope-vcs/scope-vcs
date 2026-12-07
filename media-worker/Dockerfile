@@ -81,7 +81,7 @@ RUN mv /etc/apt/sources.list.d /tmp/apt-sources.list.d \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates=20250419+deb13u1 \
-        ffmpeg=7:7.1.5-0+deb13u1 \
+        ffmpeg=7:7.1.6-0+deb13u1 \
         libaom3 libde265-0 libjpeg62-turbo libpng16-16t64 libx265-215 \
     && rm -rf /var/lib/apt/lists/*
 
@@ -119,7 +119,7 @@ ARG ZSTD_VERSION=1.5.7+dfsg-1+deb13u1
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates=20250419+deb13u1 \
-        ffmpeg=7:7.1.5-0+deb13u1 \
+        ffmpeg=7:7.1.6-0+deb13u1 \
         libaom3 libde265-0 libjpeg62-turbo libpng16-16t64 libx265-215 \
         "libssl3t64=${OPENSSL_VERSION}" \
         "openssl=${OPENSSL_VERSION}" \
@@ -153,7 +153,7 @@ ENV SCOPE_MEDIA_SCRATCH_DIR=/tmp/scope-media-worker \
     LD_LIBRARY_PATH=/opt/libheif/lib
 RUN heif-info --version | grep --fixed-strings '1.23.5' \
     && heif-convert --version | grep --fixed-strings '1.23.5' \
-    && ffmpeg -version | grep --fixed-strings '7.1.5' \
+    && ffmpeg -version | grep --fixed-strings '7.1.6' \
     && ! dpkg-query --show libheif1 >/dev/null 2>&1
 EXPOSE 8080
 VOLUME ["/tmp/scope-media-worker"]
