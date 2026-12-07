@@ -140,6 +140,9 @@ impl BackgroundWork {
         self.start_github_check_reconciliation();
         self.start_clerk_user_deletion();
         self.start_git_segment_recovery();
+        if self.state.native_vcs_enabled {
+            self.start_native_vcs_orphan_slab_sweep();
+        }
         self.start_request_check_recovery();
         self.start_request_auto_merge();
         self.start_request_diff_stat_backfill();

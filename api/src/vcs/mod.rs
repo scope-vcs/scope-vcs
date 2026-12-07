@@ -6,20 +6,26 @@ mod read;
 mod storage;
 mod write;
 
-use crate::{error::ApiError, state::AppState};
+use crate::{error::ApiError, http::request_limits, state::AppState};
 use access::{NativeRepo, NativeWriter, read_access, write_access};
 use axum::{
     Json, Router,
-    body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, HeaderValue, header::CONTENT_TYPE},
+    body::Body,
+    extract::{Path, State},
+    http::{
+        HeaderMap, HeaderValue,
+        header::{CONTENT_LENGTH, CONTENT_TYPE},
+    },
+    middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use futures_util::TryStreamExt as _;
 use scope_api_contract::routes;
 use scope_domain::views::ViewId;
 use serde::{Serialize, de::DeserializeOwned};
 
+const MAX_NATIVE_VCS_METADATA_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_NATIVE_VCS_BODY_BYTES: usize = 96 * 1024 * 1024;
 
 type RepoPath = Path<(String, String, String)>;
@@ -32,7 +38,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(routes::VCS_APPLY, post(apply))
         .route(routes::VCS_SLAB, get(slab))
         .route(routes::VCS_OBJECTS, post(objects))
-        .layer(DefaultBodyLimit::max(MAX_NATIVE_VCS_BODY_BYTES))
+        .layer(middleware::from_fn(request_limits::enforce_default_timeout))
 }
 
 #[cfg(test)]
@@ -83,8 +89,34 @@ async fn writer(
     write_access(state, headers, &owner, &repo, &view).await
 }
 
-fn body<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, ApiError> {
-    serde_json::from_slice(bytes)
+async fn read_json_body<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    body: Body,
+    max_bytes: usize,
+) -> Result<T, ApiError> {
+    if let Some(content_length) = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        && content_length > max_bytes as u64
+    {
+        return Err(ApiError::payload_too_large(format!(
+            "native VCS request body exceeds {max_bytes} bytes"
+        )));
+    }
+    let mut stream = body.into_data_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.try_next().await.map_err(|error| {
+        ApiError::bad_request(format!("failed reading native VCS request body: {error}"))
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ApiError::payload_too_large(format!(
+                "native VCS request body exceeds {max_bytes} bytes"
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes)
         .map_err(|error| ApiError::bad_request(format!("invalid native VCS request: {error}")))
 }
 
@@ -113,12 +145,14 @@ async fn open(
     State(state): State<AppState>,
     Path(target): RepoPath,
     headers: HeaderMap,
-    bytes: Bytes,
+    body: Body,
 ) -> Response {
     respond(
         async {
             let repo = reader(&state, &headers, target).await?;
-            read::open(&state, repo, body(&bytes)?).await
+            let request =
+                read_json_body(&headers, body, MAX_NATIVE_VCS_METADATA_BODY_BYTES).await?;
+            read::open(&state, repo, request).await
         }
         .await,
     )
@@ -128,12 +162,14 @@ async fn sync(
     State(state): State<AppState>,
     Path(target): RepoPath,
     headers: HeaderMap,
-    bytes: Bytes,
+    body: Body,
 ) -> Response {
     respond(
         async {
             let repo = reader(&state, &headers, target).await?;
-            read::sync(&state, repo, body(&bytes)?).await
+            let request =
+                read_json_body(&headers, body, MAX_NATIVE_VCS_METADATA_BODY_BYTES).await?;
+            read::sync(&state, repo, request).await
         }
         .await,
     )
@@ -157,12 +193,14 @@ async fn objects(
     State(state): State<AppState>,
     Path(target): RepoPath,
     headers: HeaderMap,
-    bytes: Bytes,
+    body: Body,
 ) -> Response {
     respond_frames(
         async {
             let repo = reader(&state, &headers, target).await?;
-            read::objects(&state, repo, body(&bytes)?).await
+            let request =
+                read_json_body(&headers, body, MAX_NATIVE_VCS_METADATA_BODY_BYTES).await?;
+            read::objects(&state, repo, request).await
         }
         .await,
     )
@@ -172,12 +210,14 @@ async fn prepare(
     State(state): State<AppState>,
     Path(target): RepoPath,
     headers: HeaderMap,
-    bytes: Bytes,
+    body: Body,
 ) -> Response {
     respond(
         async {
             let writer = writer(&state, &headers, target).await?;
-            write::prepare(&state, writer, body(&bytes)?).await
+            let request =
+                read_json_body(&headers, body, MAX_NATIVE_VCS_METADATA_BODY_BYTES).await?;
+            write::prepare(&state, writer, request).await
         }
         .await,
     )
@@ -187,12 +227,13 @@ async fn apply(
     State(state): State<AppState>,
     Path(target): RepoPath,
     headers: HeaderMap,
-    bytes: Bytes,
+    body: Body,
 ) -> Response {
     respond(
         async {
             let writer = writer(&state, &headers, target).await?;
-            write::apply(&state, writer, body(&bytes)?).await
+            let request = read_json_body(&headers, body, MAX_NATIVE_VCS_BODY_BYTES).await?;
+            write::apply(&state, writer, request).await
         }
         .await,
     )

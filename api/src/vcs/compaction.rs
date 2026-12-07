@@ -3,14 +3,20 @@ use super::{
     storage::{self, Incarnation},
     write::unix_now,
 };
-use crate::{error::ApiError, state::AppState};
+use crate::{
+    background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness},
+    error::ApiError,
+    state::AppState,
+};
 use scope_domain::views::ZoneId;
 use scope_postgres::db::NativeSlabRecord;
 use scope_vcs::{CommittedZone, ObjectId, VcsError, blob_id, slab_storage_key};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{Mutex, OnceLock, PoisonError},
+    time::Duration,
 };
+use tokio::time::MissedTickBehavior;
 
 pub(super) const COMPACT_EVERY_ZONE_SEQS: u64 = 64;
 const COMPACT_MIN_INLINE_BYTES: u64 = 1024 * 1024;
@@ -18,6 +24,7 @@ const COMPACT_MAX_OBJECTS: u64 = 4096;
 const COMPACT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const ORPHAN_SLAB_GRACE_SECONDS: i64 = 60 * 60;
 const ORPHAN_SLAB_SWEEP_BATCH: u64 = 256;
+const ORPHAN_SLAB_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CompactionReport {
@@ -269,6 +276,25 @@ pub(super) fn schedule(
         }
         drop(claimed);
     });
+}
+
+impl BackgroundWork {
+    pub(crate) fn start_native_vcs_orphan_slab_sweep(&mut self) {
+        self.spawn(
+            BackgroundLoop {
+                name: "native VCS orphan slab sweep",
+                cadence: Cadence::Fixed {
+                    period: ORPHAN_SLAB_SWEEP_INTERVAL,
+                    missed_ticks: MissedTickBehavior::Burst,
+                },
+                readiness: Readiness::Ungated,
+            },
+            |state| async move {
+                sweep_orphan_slabs(&state).await?;
+                Ok(())
+            },
+        );
+    }
 }
 
 #[cfg(test)]
