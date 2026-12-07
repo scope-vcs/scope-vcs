@@ -61,6 +61,8 @@ enum CommandKind {
     Request(RequestArgs),
     #[command(about = "Clone a Scope repository and configure Git authentication")]
     Clone(CloneArgs),
+    #[command(about = "List, add, inspect, sync, and push native multi-view workspaces")]
+    Workspace(scope_cli::workspace::WorkspaceArgs),
     #[command(about = "Sign in through a browser, device code, or private exchange file")]
     Login(LoginArgs),
     #[command(about = "Revoke the current session and remove its saved credentials")]
@@ -117,6 +119,11 @@ struct CloneArgs {
         help = "View to clone (defaults to the view Scope assigns you)"
     )]
     view: Option<ViewId>,
+    #[arg(
+        long,
+        help = "Clone into a native multi-view workspace backed by the shared local store"
+    )]
+    native: bool,
 }
 #[derive(Parser)]
 struct LoginArgs {
@@ -204,7 +211,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             | CommandKind::Visibility(_)
             | CommandKind::View(_)
             | CommandKind::Request(_)
-            | CommandKind::Clone(_)
+            | CommandKind::Clone(CloneArgs { native: false, .. })
     ) {
         scope_cli::git_version::require_supported()?;
     }
@@ -230,7 +237,9 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             &args.repository,
             args.view.as_ref(),
             args.destination.as_deref(),
+            args.native,
         ),
+        CommandKind::Workspace(args) => scope_cli::workspace::run(args),
         CommandKind::Login(args) => {
             scope_cli::login::login(args.headless, args.exchange, args.exchange_file.as_deref())
         }

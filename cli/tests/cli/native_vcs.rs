@@ -1,0 +1,488 @@
+mod server;
+mod transport;
+mod workspace_safety;
+
+use crate::support::{TempDir, TestServer, repository_response, session_response};
+use axum::{Json, Router, routing::get};
+use scope_vcs::blob_id;
+use serde_json::{Value, json};
+use server::{FakeRepo, REPO_ID, Shared};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+const APP: &str = "export const app = 1;\n";
+
+pub(crate) struct Harness {
+    server: TestServer,
+    pub(crate) repo: Shared,
+    pub(crate) home: TempDir,
+    pub(crate) work: TempDir,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self::with_access("private")
+    }
+
+    pub(crate) fn with_access(view: &str) -> Self {
+        let mut fake = FakeRepo::default();
+        fake.commit(
+            &[
+                ("/README.md", Some("hello\n")),
+                ("/AGENTS.md", Some("agent notes\n")),
+                ("/src/app.ts", Some(APP)),
+                ("/docs/old.md", Some("old\n")),
+            ],
+            false,
+        );
+        fake.commit(
+            &[("/internal/secret.ts", Some("export const secret = 2;\n"))],
+            true,
+        );
+        let repo = Arc::new(Mutex::new(fake));
+        let view_name = view.to_string();
+        let summary_repo = repo.clone();
+        let summary_view = view_name.clone();
+        let config_repo = repo.clone();
+        let config_view = view_name;
+        let session_repo = repo.clone();
+        let app = Router::new()
+            .route(
+                "/v1/cli/session",
+                get(move || {
+                    session_repo.lock().unwrap().session_calls += 1;
+                    async { Json(session_response("usr_test", "owner", "o@example.test")) }
+                }),
+            )
+            .route(
+                "/v1/repos/owner/repo",
+                get(move || {
+                    let config = summary_repo.lock().unwrap().config();
+                    let views_json = serde_json::to_value(config.views()).unwrap();
+                    let summary = repository_response(json!({
+                        "id": REPO_ID,
+                        "owner_handle": "owner",
+                        "name": "repo",
+                        "access": {"view": summary_view, "can_push": true},
+                        "zones": views_json["zones"],
+                        "views": views_json["views"],
+                    }));
+                    async { Json(summary) }
+                }),
+            )
+            .route(
+                "/v1/repos/owner/repo/config",
+                get(move || {
+                    let config = config_repo.lock().unwrap().config();
+                    let views_json = serde_json::to_value(config.views()).unwrap();
+                    let summary = repository_response(json!({
+                        "id": REPO_ID,
+                        "owner_handle": "owner",
+                        "name": "repo",
+                        "access": {"view": config_view, "can_push": true},
+                        "zones": views_json["zones"],
+                        "views": views_json["views"],
+                    }));
+                    let response = json!({
+                        "config": scope_api_contract::RepoConfig::from(config),
+                        "config_hash": "hash",
+                        "lifecycle_state": summary["lifecycle_state"].clone(),
+                        "access": summary["access"].clone(),
+                        "head_oid": null,
+                    });
+                    async { Json(response) }
+                }),
+            )
+            .merge(server::router(repo.clone()));
+        Self {
+            server: TestServer::new(app),
+            repo,
+            home: TempDir::new("native-home"),
+            work: TempDir::new("native-work"),
+        }
+    }
+
+    pub(crate) fn dir(&self, name: &str) -> PathBuf {
+        self.work.path().join(name)
+    }
+
+    pub(crate) fn store(&self) -> PathBuf {
+        let incarnation = self
+            .repo
+            .lock()
+            .unwrap()
+            .incarnation_id
+            .clone()
+            .unwrap_or_else(|| server::DEFAULT_INCARNATION.to_string());
+        scope_cli::native_vcs::store_root(
+            self.home.path(),
+            &self.server.api_url,
+            REPO_ID,
+            Some(&incarnation),
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn output(&self, cwd: &Path, args: &[&str]) -> std::process::Output {
+        self.output_in(self.home.path(), cwd, args)
+    }
+
+    pub(crate) fn output_in(&self, home: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
+        self.server
+            .command(cwd)
+            .env("SCOPE_VCS_HOME", home)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    pub(crate) fn run(&self, cwd: &Path, args: &[&str]) -> Value {
+        let output = self.output(cwd, args);
+        assert!(
+            output.status.success(),
+            "scope {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"].clone()
+    }
+
+    pub(crate) fn clone_private(&self) -> PathBuf {
+        let result = self.run(
+            self.work.path(),
+            &[
+                "clone",
+                "owner/repo",
+                "private",
+                "--view",
+                "private",
+                "--native",
+            ],
+        );
+        assert_eq!(result["files"], 5, "{result}");
+        self.dir("private")
+    }
+
+    pub(crate) fn take_log(&self) -> Vec<String> {
+        std::mem::take(&mut self.repo.lock().unwrap().log)
+    }
+}
+
+pub(crate) fn read(path: PathBuf) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+pub(crate) fn paths(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|path| path.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn native_clone_and_public_workspace_share_one_store() {
+    let harness = Harness::new();
+    let result = harness.run(
+        harness.work.path(),
+        &[
+            "clone",
+            "owner/repo",
+            "private",
+            "--view",
+            "private",
+            "--native",
+        ],
+    );
+    let private = harness.dir("private");
+    assert_eq!(result["view"], "private");
+    assert_eq!(result["repo_id"], REPO_ID);
+    assert_eq!(result["slabs_fetched"], 0);
+    assert_eq!(result["objects_stored"], 5);
+    assert_eq!(result["files"], 5);
+    assert_eq!(read(private.join("src/app.ts")), APP);
+    assert_eq!(
+        read(private.join("internal/secret.ts")),
+        "export const secret = 2;\n"
+    );
+    assert!(private.join(".scope-workspace.json").is_file());
+    let store = harness.store();
+    let object = blob_id(APP.as_bytes()).to_hex();
+    assert!(
+        store
+            .join("objects")
+            .join(&object[..2])
+            .join(&object)
+            .is_file()
+    );
+    assert!(store.join("zones/public.json").is_file());
+    assert!(store.join("workspaces.json").is_file());
+    assert_eq!(harness.take_log(), ["open private", "objects private 5"]);
+
+    fs::write(private.join("README.md"), "dirty private edit\n").unwrap();
+    let added = harness.run(
+        &private,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+    let public = harness.dir("public");
+    assert_eq!(added["view"], "public");
+    assert_eq!(added["files"], 4);
+    assert_eq!(added["round_trips"], 0);
+    assert!(harness.take_log().is_empty());
+    assert_eq!(read(public.join("README.md")), "hello\n");
+    assert_eq!(read(public.join("src/app.ts")), APP);
+    assert!(!public.join("internal").exists());
+    assert_eq!(read(private.join("README.md")), "dirty private edit\n");
+
+    let listed = harness.run(&public, &["workspace", "list"]);
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    let views = listed
+        .iter()
+        .map(|entry| (entry["view"].clone(), entry["current"].clone()))
+        .collect::<Vec<_>>();
+    assert!(
+        views.contains(&(json!("private"), json!(false))),
+        "{views:?}"
+    );
+    assert!(views.contains(&(json!("public"), json!(true))), "{views:?}");
+}
+
+#[test]
+fn workspace_status_reports_changes_protected_paths_and_leaks() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let clean = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(clean["clean"], true);
+    assert_eq!(clean["scanned_files"], 5);
+    assert_eq!(clean["hashed_files"], 0);
+    assert!(clean["dependency_analysis"].is_null());
+
+    fs::write(private.join("README.md"), "changed\n").unwrap();
+    fs::write(private.join("AGENTS.md"), "new agent rules\n").unwrap();
+    fs::remove_file(private.join("docs/old.md")).unwrap();
+    fs::write(
+        private.join("src/leak.ts"),
+        "import '../internal/secret';\n",
+    )
+    .unwrap();
+    fs::create_dir_all(private.join(".scope")).unwrap();
+    fs::write(private.join(".scope/notes.md"), "control\n").unwrap();
+
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], false);
+    assert_eq!(status["hashed_files"], 4, "{status}");
+    let changes = status["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| {
+            format!(
+                "{} {} {} {}",
+                change["status"].as_str().unwrap(),
+                change["path"].as_str().unwrap(),
+                change["zone"].as_str().unwrap(),
+                change["protected"]
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        changes,
+        [
+            "added /.scope/notes.md private true",
+            "modified /AGENTS.md public true",
+            "modified /README.md public false",
+            "deleted /docs/old.md public false",
+            "added /src/leak.ts public false",
+        ]
+    );
+    assert_eq!(
+        paths(&status["protected_paths"]),
+        ["/.scope/notes.md", "/AGENTS.md"]
+    );
+    assert_eq!(status["dependency_analysis"], "complete");
+    assert_eq!(
+        status["dependency_leaks"],
+        json!([{
+            "importer": "/src/leak.ts",
+            "importer_zone": "public",
+            "target": "/internal/secret.ts",
+            "target_zone": "private",
+            "leaked_views": ["public"],
+        }])
+    );
+
+    let rejected = harness.output(&private, &["workspace", "push", "-m", "blocked"]);
+    assert!(!rejected.status.success());
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(stderr.contains("local policy blocks this push"), "{stderr}");
+    assert!(stderr.contains("/AGENTS.md"), "{stderr}");
+    assert!(
+        !harness
+            .take_log()
+            .iter()
+            .any(|entry| entry.starts_with("prepare")),
+    );
+}
+
+#[test]
+fn workspace_sync_applies_a_remote_delta_in_one_round_trip() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    fs::write(private.join("src/app.ts"), "local edit\n").unwrap();
+    let untouched = fs::metadata(private.join("AGENTS.md"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    {
+        let mut repo = harness.repo.lock().unwrap();
+        repo.commit(
+            &[
+                ("/README.md", Some("remote update\n")),
+                ("/internal/new.ts", Some("export const fresh = 3;\n")),
+                ("/docs/old.md", None),
+            ],
+            false,
+        );
+        repo.sync_objects.clear();
+    }
+    harness.take_log();
+
+    let synced = harness.run(&private, &["workspace", "sync"]);
+    assert_eq!(harness.take_log(), ["sync private"]);
+    assert_eq!(synced["round_trips"], 1);
+    assert_eq!(
+        paths(&synced["written"]),
+        ["/README.md", "/internal/new.ts"]
+    );
+    assert_eq!(paths(&synced["removed"]), ["/docs/old.md"]);
+    assert_eq!(synced["objects_received"], 2);
+    let mut sent = harness.repo.lock().unwrap().sync_objects.clone();
+    sent.sort();
+    let mut expected = vec![
+        blob_id(b"remote update\n"),
+        blob_id(b"export const fresh = 3;\n"),
+    ];
+    expected.sort();
+    assert_eq!(sent, expected);
+    assert_eq!(read(private.join("README.md")), "remote update\n");
+    assert_eq!(
+        read(private.join("internal/new.ts")),
+        "export const fresh = 3;\n"
+    );
+    assert!(!private.join("docs").exists());
+    assert_eq!(read(private.join("src/app.ts")), "local edit\n");
+    assert_eq!(
+        fs::metadata(private.join("AGENTS.md"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        untouched
+    );
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["changes"].as_array().unwrap().len(), 1, "{status}");
+    assert_eq!(status["frontier"], json!({"private": 2, "public": 2}));
+}
+
+#[test]
+fn workspace_push_uploads_only_missing_objects() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    harness.run(
+        &private,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+    fs::write(private.join("README.md"), "pushed readme\n").unwrap();
+    fs::write(private.join("src/copy.ts"), APP).unwrap();
+    fs::remove_file(private.join("docs/old.md")).unwrap();
+    harness.take_log();
+
+    let pushed = harness.run(&private, &["workspace", "push", "-m", "update docs"]);
+    assert_eq!(harness.take_log(), ["prepare private", "apply private"]);
+    assert_eq!(pushed["operations"], 3);
+    assert_eq!(
+        pushed["uploaded_objects"],
+        json!([blob_id(b"pushed readme\n").to_hex()])
+    );
+    assert_eq!(pushed["frontier"], json!({"private": 1, "public": 2}));
+    {
+        let repo = harness.repo.lock().unwrap();
+        assert_eq!(repo.uploads, [blob_id(b"pushed readme\n")]);
+        assert_eq!(repo.content("/README.md").unwrap(), "pushed readme\n");
+        assert_eq!(repo.content("/src/copy.ts").unwrap(), APP);
+        assert!(repo.content("/docs/old.md").is_none());
+    }
+    let status = harness.run(&private, &["workspace", "status"]);
+    assert_eq!(status["clean"], true, "{status}");
+
+    let public = harness.dir("public");
+    let synced = harness.run(&public, &["workspace", "sync"]);
+    assert_eq!(harness.take_log(), ["sync public"]);
+    assert_eq!(synced["objects_received"], 0);
+    assert_eq!(paths(&synced["written"]), ["/README.md", "/src/copy.ts"]);
+    assert_eq!(paths(&synced["removed"]), ["/docs/old.md"]);
+    assert_eq!(read(public.join("README.md")), "pushed readme\n");
+}
+
+#[test]
+fn push_refreshes_stale_cached_rules_when_server_relaxes_path_visibility() {
+    let harness = Harness::new();
+    let private = harness.clone_private();
+    let public = harness.dir("public");
+    harness.run(
+        &private,
+        &["workspace", "add", "../public", "--view", "public"],
+    );
+    {
+        let mut relaxed = server::native_config();
+        relaxed.files.rules.clear();
+        relaxed.validate().unwrap();
+        harness.repo.lock().unwrap().config = Some(relaxed);
+    }
+    fs::create_dir_all(public.join("internal")).unwrap();
+    fs::write(public.join("internal/opened.txt"), "now public\n").unwrap();
+    harness.take_log();
+
+    let pushed = harness.run(&public, &["workspace", "push", "-m", "publish opened"]);
+    assert_eq!(pushed["operations"], 1);
+    assert_eq!(
+        harness.repo.lock().unwrap().content("/internal/opened.txt"),
+        Some("now public\n".to_string())
+    );
+}
+
+#[test]
+fn added_workspace_records_cached_snapshot_change_id_not_stale_source_marker() {
+    let harness = Harness::new();
+    let first = harness.clone_private();
+    let second = harness.dir("private-b");
+    let added_b = harness.run(
+        &first,
+        &["workspace", "add", "../private-b", "--view", "private"],
+    );
+    let initial_change = added_b["change_id"].clone();
+    assert!(initial_change.is_string(), "{added_b}");
+
+    harness
+        .repo
+        .lock()
+        .unwrap()
+        .commit(&[("/README.md", Some("newer snapshot\n"))], false);
+    let synced_b = harness.run(&second, &["workspace", "sync"]);
+    let newer_change = synced_b["change_id"].clone();
+    assert_ne!(newer_change, initial_change);
+
+    let added_c = harness.run(
+        &first,
+        &["workspace", "add", "../private-c", "--view", "private"],
+    );
+    assert_eq!(added_c["change_id"], newer_change, "{added_c}");
+    assert_eq!(
+        read(harness.dir("private-c").join("README.md")),
+        "newer snapshot\n"
+    );
+}
