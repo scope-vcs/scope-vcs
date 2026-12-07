@@ -3,7 +3,7 @@
 The Scope media worker executable is distributed under Apache-2.0. The runtime
 image also contains these codec components:
 
-- Debian `ffmpeg` and `libavcodec61` 7:7.1.5-0+deb13u1. Debian builds FFmpeg with
+- Debian `ffmpeg` and `libavcodec61` 7:7.1.6-0+deb13u1. Debian builds FFmpeg with
   `--enable-gpl` and `--enable-libx264`; the resulting FFmpeg binaries are
   GPL-2.0-or-later according to the package copyright file.
 - Debian `libx264-164` 2:0.164.3108+git31e19f9-2+b1, GPL-2.0-or-later.
