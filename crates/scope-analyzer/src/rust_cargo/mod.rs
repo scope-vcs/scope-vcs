@@ -42,6 +42,7 @@ pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
         })
         .collect();
     let mut visited = BTreeSet::new();
+    let mut hides_modules = false;
     let mut total_bytes = 0_u64;
     while !frontier.is_empty() {
         let mut admitted = Vec::new();
@@ -53,6 +54,7 @@ pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
                 .file(&pending.file)
                 .map_or(0, |file| file.size_bytes);
             if total_bytes + size > MAX_TOTAL_SOURCE_BYTES {
+                hides_modules = true;
                 graph.gap(
                     &pending.file,
                     format!(
@@ -96,11 +98,29 @@ pub(crate) fn analyze(snapshot: &Snapshot, graph: &mut GraphBuilder) {
                         findings,
                     ));
                 }
-                Err(reason) => graph.gap(
-                    &pending.file,
-                    format!("Rust source was not analyzed: {reason}"),
-                ),
+                Err(reason) => {
+                    hides_modules = true;
+                    graph.gap(
+                        &pending.file,
+                        format!("Rust source was not analyzed: {reason}"),
+                    );
+                }
             }
+        }
+    }
+    if hides_modules {
+        let reached = visited
+            .iter()
+            .map(|pending| pending.file.as_str())
+            .collect::<BTreeSet<_>>();
+        for file in snapshot
+            .paths()
+            .filter(|path| path.ends_with(".rs") && !reached.contains(path))
+        {
+            graph.gap(
+                file,
+                "Rust source may be a module of a Rust source that was not analyzed.",
+            );
         }
     }
 }
@@ -137,6 +157,9 @@ fn record_findings(
     }
     for include in findings.includes {
         if !snapshot.contains_file(&include.path) {
+            if include.precision == EdgePrecision::Heuristic {
+                continue;
+            }
             graph.gap(
                 &source,
                 format!(
@@ -151,7 +174,7 @@ fn record_findings(
             &source,
             &include.path,
             test_scoped(EdgeKind::Include, include.test_only),
-            EdgePrecision::Confirmed,
+            include.precision,
         );
         if include.kind == IncludeKind::RustSource {
             children.push(PendingSource {
