@@ -55,7 +55,7 @@ pub fn analyze_go(
     let mut modules = Vec::new();
     for file in files
         .iter()
-        .filter(|file| file_name(&file.path) == "go.mod" && !is_ignored(&file.path))
+        .filter(|file| file_name(&file.path) == "go.mod" && is_go_input(&file.path))
     {
         let Some(content) = file.content.as_deref() else {
             result.gap(&file.path, "go.mod content is not materialized");
@@ -69,7 +69,7 @@ pub fn analyze_go(
     let mut workspaces = Vec::new();
     for file in files
         .iter()
-        .filter(|file| file_name(&file.path) == "go.work" && !is_ignored(&file.path))
+        .filter(|file| file_name(&file.path) == "go.work" && is_go_input(&file.path))
     {
         let Some(content) = file.content.as_deref() else {
             result.gap(&file.path, "go.work content is not materialized");
@@ -124,6 +124,7 @@ pub fn analyze_go(
             is_go_source(&file.path)
                 && !build_ignored.contains(file.path.as_str())
                 && GoFileRole::of(&file.path, None) == GoFileRole::Production
+                && !is_wildcard_excluded(parent_directory(&file.path))
                 && file.content.as_deref().and_then(go_package_name) == Some("main")
         })
         .filter_map(|file| index.owning_module(parent_directory(&file.path)))
@@ -132,10 +133,28 @@ pub fn analyze_go(
         &mut result,
         files,
         tracked_paths,
-        &index.package_directories,
+        &index
+            .package_directories
+            .iter()
+            .filter(|directory| !is_wildcard_excluded(directory))
+            .cloned()
+            .collect(),
     );
-    let mut resolver = GoResolver::new(&index, &main_modules);
+    let mut excluded_sources = BTreeMap::<&str, Vec<&AdapterInputFile>>::new();
+    let mut sources = Vec::new();
     for file in files.iter().filter(|file| is_go_source(&file.path)) {
+        let directory = parent_directory(&file.path);
+        if is_wildcard_excluded(directory) {
+            excluded_sources.entry(directory).or_default().push(file);
+        } else {
+            sources.push(file);
+        }
+    }
+    let mut imported_excluded = BTreeSet::new();
+    let mut resolver = GoResolver::new(&index, &main_modules);
+    let mut next = 0;
+    while let Some(file) = sources.get(next).copied() {
+        next += 1;
         if result.edge_budget_exhausted() {
             break;
         }
@@ -195,7 +214,13 @@ pub fn analyze_go(
                 continue;
             }
             let (kind, key) = match resolver.resolve(importer, import) {
-                GoTarget::Package(target) => (AdapterNodeKind::Package, package_key(&target)),
+                GoTarget::Package(target) => {
+                    if let Some(imported) = excluded_sources.remove(target.as_str()) {
+                        sources.extend(imported);
+                        imported_excluded.insert(target.clone());
+                    }
+                    (AdapterNodeKind::Package, package_key(&target))
+                }
                 GoTarget::External => (AdapterNodeKind::External, import.to_owned()),
                 GoTarget::Missing => {
                     result.gap(
@@ -303,18 +328,19 @@ pub fn analyze_go(
             );
         }
     }
+    link_go_non_go_members(&mut result, files, tracked_paths, &imported_excluded);
     result
 }
 
 pub fn is_go_input(path: &str) -> bool {
     !is_ignored(path)
         && (matches!(extension(path).as_str(), "go" | "s" | "h")
-            || matches!(file_name(path), "go.mod" | "go.work")
-            || vendor_root(path).is_some())
+            || !is_wildcard_excluded(parent_directory(path))
+                && (matches!(file_name(path), "go.mod" | "go.work") || vendor_root(path).is_some()))
 }
 
 pub fn is_go_size_limited_input(path: &str) -> bool {
-    !is_ignored(path) && (extension(path) == "h" || vendor_root(path).is_some())
+    is_go_input(path) && (extension(path) == "h" || vendor_root(path).is_some())
 }
 
 fn is_go_source(path: &str) -> bool {
@@ -322,9 +348,16 @@ fn is_go_source(path: &str) -> bool {
 }
 
 pub(crate) fn is_ignored(path: &str) -> bool {
-    path.split('/').any(|segment| {
-        segment == "testdata" || segment.starts_with('.') || segment.starts_with('_')
-    })
+    file_name(path).starts_with(['.', '_'])
+        || parent_directory(path)
+            .split('/')
+            .any(|segment| segment.starts_with('.'))
+}
+
+fn is_wildcard_excluded(directory: &str) -> bool {
+    directory
+        .split('/')
+        .any(|segment| segment == "testdata" || segment.starts_with('_'))
 }
 
 fn vendor_directories(path: &str) -> impl Iterator<Item = &str> {

@@ -67,14 +67,6 @@ impl<'m> GoReplacements<'m> {
         Self { groups }
     }
 
-    pub(crate) fn local_targets(&self) -> impl Iterator<Item = &'m str> + '_ {
-        self.groups
-            .values()
-            .flatten()
-            .flat_map(|group| group.targets.iter().copied())
-            .filter_map(local_directory)
-    }
-
     fn targets_of<'s>(
         &'s self,
         module: &'s str,
@@ -93,14 +85,6 @@ impl<'m> GoReplacements<'m> {
             .flat_map(|group| group.targets.iter().copied())
     }
 
-    fn shadows(&self, module: &str, version: Option<&str>) -> bool {
-        self.groups
-            .get(module)
-            .into_iter()
-            .flatten()
-            .any(|group| group.version.is_none() || version.is_some() && group.version == version)
-    }
-
     pub(crate) fn local_targets_of<'s>(
         &'s self,
         module: &'s str,
@@ -116,18 +100,6 @@ pub(crate) struct GoEffectiveReplacements<'r, 'm> {
 }
 
 impl<'r, 'm> GoEffectiveReplacements<'r, 'm> {
-    pub(crate) fn local_targets(&self) -> impl Iterator<Item = &'m str> + '_ {
-        let declared = self
-            .declared
-            .groups
-            .values()
-            .flatten()
-            .filter(|group| !self.overrides.shadows(group.module, group.version))
-            .flat_map(|group| group.targets.iter().copied())
-            .filter_map(local_directory);
-        self.overrides.local_targets().chain(declared)
-    }
-
     pub(crate) fn local_targets_of<'s>(
         &'s self,
         module: &'s str,
