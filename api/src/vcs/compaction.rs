@@ -10,7 +10,7 @@ use crate::{
 };
 use scope_domain::views::ZoneId;
 use scope_postgres::db::NativeSlabRecord;
-use scope_vcs::{CommittedZone, ObjectId, VcsError, blob_id, slab_storage_key};
+use scope_vcs::{CommittedZone, ObjectId, slab_storage_key};
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{Mutex, OnceLock, PoisonError},
@@ -104,18 +104,22 @@ async fn compact_inline_objects_with_limits(
     if inline.is_empty() || (total < min_inline_bytes && (inline.len() as u64) < max_objects) {
         return Ok(CompactionReport::default());
     }
-    let mut objects = BTreeMap::<ObjectId, Vec<u8>>::new();
-    for (id, bytes) in inline {
-        if blob_id(&bytes) != id {
-            return Err(storage::vcs_error(VcsError::Integrity("inline blob")));
-        }
-        objects.insert(id, bytes);
-    }
     let kek = storage::zone_kek(state, repo, zone);
-    let sealed = tokio::task::spawn_blocking(move || storage::seal_slabs(&kek, objects))
-        .await
-        .map_err(|error| ApiError::internal_message(format!("slab task failed: {error}")))?
-        .map_err(storage::vcs_error)?;
+    let owned_repo_id = repo_id.to_string();
+    let owned_incarnation_id = incarnation_id.to_string();
+    let sealed = tokio::task::spawn_blocking(move || {
+        let repo = Incarnation {
+            repo_id: &owned_repo_id,
+            incarnation_id: &owned_incarnation_id,
+        };
+        let mut objects = BTreeMap::<ObjectId, Vec<u8>>::new();
+        for (id, sealed) in inline {
+            objects.insert(id, storage::open_inline(&kek, repo, &id, &sealed)?);
+        }
+        storage::seal_slabs(&kek, objects).map_err(storage::vcs_error)
+    })
+    .await
+    .map_err(|error| ApiError::internal_message(format!("slab task failed: {error}")))??;
     let mut report = CompactionReport::default();
     for (slab, ids) in sealed {
         let write = storage::upload_slab(state, repo, zone, slab).await?;

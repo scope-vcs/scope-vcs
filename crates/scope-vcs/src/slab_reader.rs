@@ -71,10 +71,6 @@ impl<'a> SlabReader<'a> {
         self.slab_id
     }
 
-    pub fn objects(&self) -> impl Iterator<Item = (&ObjectId, &SlabObjectLocation)> {
-        self.objects.iter().map(|(id, location)| (id, location))
-    }
-
     pub fn locate(&self, id: &ObjectId) -> Option<SlabObjectLocation> {
         self.objects
             .binary_search_by(|(candidate, _)| candidate.cmp(id))

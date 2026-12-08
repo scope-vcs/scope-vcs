@@ -88,13 +88,26 @@ pub(crate) async fn authorized_git_read(
         return Err(if anonymous {
             credentials_required()
         } else if context.access.actor == RepositoryActor::Owner {
-            ApiError::forbidden(AWAITING_FIRST_PUSH_GIT_ERROR)
+            if context.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
+                ApiError::conflict(format!(
+                    "{owner}/{repo_name} uses native Scope VCS; clone it with scope clone --native"
+                ))
+            } else {
+                ApiError::forbidden(AWAITING_FIRST_PUSH_GIT_ERROR)
+            }
         } else {
             repo_not_found(owner, repo_name)
         });
     }
     let repository_readable = context.can_read(source.public_files_visible);
     match (repository_readable, context.can_read_view(view), anonymous) {
+        (true, true, _)
+            if context.record.vcs_backend == scope_domain::repository::VcsBackend::Native =>
+        {
+            Err(ApiError::conflict(format!(
+                "{owner}/{repo_name} uses native Scope VCS; clone it with scope clone --native"
+            )))
+        }
         (true, true, _) => Ok(AuthorizedGitRead {
             source,
             viewer_user_id,

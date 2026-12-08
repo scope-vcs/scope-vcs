@@ -339,6 +339,7 @@ pub(crate) fn repo_summary_for_access(
             &record.name,
         ),
         lifecycle_state: record.lifecycle_state.into(),
+        vcs_backend: record.vcs_backend.into(),
         change_version: access.visible_version(record.change_version),
         content_version: access.visible_version(record.content_version),
         access: repository_access_response(access),

@@ -24,6 +24,7 @@ mod main_pool_packs;
 mod maintenance_cutover;
 mod native_request_asks;
 mod native_run_removal;
+mod native_vcs_backend;
 mod native_vcs_zone_store;
 mod open_audience_request_indexes;
 mod public_check_commits;
@@ -102,7 +103,10 @@ async fn representative_business_snapshot(db: &DatabaseConnection) -> String {
                     FROM scope_auth_identities item
                 ),
                 'repositories', (
-                    SELECT jsonb_agg(to_jsonb(item) - 'content_version' ORDER BY id)
+                    SELECT jsonb_agg(
+                        to_jsonb(item) - 'content_version' - 'vcs_backend'
+                        ORDER BY id
+                    )
                     FROM scope_repositories item
                 ),
                 'requests', (

@@ -15,6 +15,7 @@ pub(crate) mod repository {
         pub description: Option<String>,
         pub website_url: Option<String>,
         pub publication_state: String,
+        pub vcs_backend: String,
         pub change_version: i64,
         pub content_version: i64,
         pub repo_config: Json,
@@ -37,6 +38,7 @@ pub(crate) mod repository {
                 description: repo.record.description.clone(),
                 website_url: repo.record.website_url.clone(),
                 publication_state: encode_enum(repo.record.lifecycle_state)?,
+                vcs_backend: encode_enum(repo.record.vcs_backend)?,
                 change_version: u64_to_i64(
                     repo.record.change_version,
                     "repository change version",
@@ -93,6 +95,7 @@ pub(crate) mod repository {
         fn into_record(self) -> Result<RepoRecord, PostgresError> {
             Ok(RepoRecord {
                 lifecycle_state: decode_enum::<RepoLifecycleState>(self.publication_state)?,
+                vcs_backend: decode_enum(self.vcs_backend)?,
                 change_version: i64_to_u64(self.change_version, "repository change version")?,
                 content_version: i64_to_u64(self.content_version, "repository content version")?,
                 id: self.id,

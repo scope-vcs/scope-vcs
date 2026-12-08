@@ -47,7 +47,7 @@ use axum::{
 };
 use flate2::read::GzDecoder;
 use receive_protocol::{advertise_additional_refs, read_receive_pack_commands};
-use scope_domain::{requests::GitFetchAsk, views::ViewId};
+use scope_domain::{repository::VcsBackend, requests::GitFetchAsk, views::ViewId};
 use serde::Deserialize;
 use std::{
     io::Read,
@@ -501,7 +501,7 @@ pub(crate) async fn receive_pack_access(
 ) -> Result<ReceivePackAccess, ApiError> {
     let authorization = receive_pack_authorization(state, headers).await?;
     let push_intent = optional_push_intent_from_headers(headers)?;
-    git_receive::authorize(
+    let access = git_receive::authorize(
         state,
         owner,
         repo_name,
@@ -509,7 +509,19 @@ pub(crate) async fn receive_pack_access(
         authorization,
         push_intent.as_deref(),
     )
-    .await
+    .await?;
+    let native = state
+        .metadata
+        .repositories()
+        .repository_access(owner, repo_name, None)
+        .await?
+        .is_some_and(|context| context.record.vcs_backend == VcsBackend::Native);
+    if native {
+        return Err(ApiError::conflict(format!(
+            "{owner}/{repo_name} uses native Scope VCS; push it with scope push --native"
+        )));
+    }
+    Ok(access)
 }
 
 fn optional_push_intent_from_headers(headers: &HeaderMap) -> Result<Option<String>, ApiError> {

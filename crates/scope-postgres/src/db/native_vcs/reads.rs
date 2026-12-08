@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeZoneHead {
     pub head_seq: u64,
+    pub history_floor_seq: u64,
     pub policy_digest: String,
 }
 
@@ -104,7 +105,8 @@ impl NativeVcsStore {
         for row in self
             .db
             .query_all_raw(statement(
-                "SELECT zone_id, head_seq, policy_digest FROM scope_vcs_zone_frontiers
+                "SELECT zone_id, head_seq, history_floor_seq, policy_digest
+                 FROM scope_vcs_zone_frontiers
                  WHERE repo_id = $1 AND zone_id = ANY($2::text[])",
                 vec![repo_id.into(), zone_ids(zones).into()],
             ))
@@ -114,11 +116,93 @@ impl NativeVcsStore {
                 zone(row.try_get("", "zone_id")?)?,
                 NativeZoneHead {
                     head_seq: seq(row.try_get("", "head_seq")?)?,
+                    history_floor_seq: seq(row.try_get("", "history_floor_seq")?)?,
                     policy_digest: row.try_get("", "policy_digest")?,
                 },
             );
         }
         Ok(heads)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_all_zone_heads"))]
+    pub async fn all_zone_heads(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+    ) -> Result<BTreeMap<ZoneId, NativeZoneHead>, PostgresError> {
+        let mut heads = zones
+            .iter()
+            .map(|zone| (zone.clone(), NativeZoneHead::default()))
+            .collect::<BTreeMap<_, _>>();
+        for row in self
+            .db
+            .query_all_raw(statement(
+                "SELECT zone_id, head_seq, history_floor_seq, policy_digest
+                 FROM scope_vcs_zone_frontiers
+                 WHERE repo_id = $1",
+                vec![repo_id.into()],
+            ))
+            .await?
+        {
+            heads.insert(
+                zone(row.try_get("", "zone_id")?)?,
+                NativeZoneHead {
+                    head_seq: seq(row.try_get("", "head_seq")?)?,
+                    history_floor_seq: seq(row.try_get("", "history_floor_seq")?)?,
+                    policy_digest: row.try_get("", "policy_digest")?,
+                },
+            );
+        }
+        Ok(heads)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_all_zone_frontiers"))]
+    pub async fn all_zone_frontiers(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+    ) -> Result<BTreeMap<ZoneId, NativeZoneFrontier>, PostgresError> {
+        let rows = self
+            .db
+            .query_all_raw(statement(
+                "SELECT frontier.zone_id, frontier.head_seq, manifest.manifest_id,
+                        manifest.manifest_bytes
+                 FROM scope_vcs_zone_frontiers frontier
+                 LEFT JOIN scope_vcs_zone_manifests manifest
+                   ON manifest.repo_id = frontier.repo_id AND manifest.zone_id = frontier.zone_id
+                 WHERE frontier.repo_id = $1",
+                vec![repo_id.into()],
+            ))
+            .await?;
+        let mut frontiers = zones
+            .iter()
+            .map(|zone| {
+                let empty = NativeZoneFrontier {
+                    zone: zone.clone(),
+                    head_seq: 0,
+                    manifest_id: None,
+                    manifest: None,
+                };
+                (zone.clone(), empty)
+            })
+            .collect::<BTreeMap<_, _>>();
+        for row in rows {
+            let zone = zone(row.try_get("", "zone_id")?)?;
+            let manifest_id = row
+                .try_get::<Option<String>>("", "manifest_id")?
+                .map(|raw| object_id(&raw))
+                .transpose()?;
+            frontiers.insert(
+                zone.clone(),
+                NativeZoneFrontier {
+                    zone,
+                    head_seq: seq(row.try_get("", "head_seq")?)?,
+                    manifest_id,
+                    manifest: row.try_get("", "manifest_bytes")?,
+                },
+            );
+        }
+        Ok(frontiers)
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_zone_frontiers"))]
@@ -325,6 +409,26 @@ impl NativeVcsStore {
             .collect()
     }
 
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_slab_object_ids"))]
+    pub async fn slab_object_ids(
+        &self,
+        repo_id: &str,
+        zone: &ZoneId,
+        slab_id: &str,
+    ) -> Result<Vec<ObjectId>, PostgresError> {
+        self.db
+            .query_all_raw(statement(
+                "SELECT object_id FROM scope_vcs_objects
+                 WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3
+                 ORDER BY object_id",
+                vec![repo_id.into(), zone.as_str().into(), slab_id.into()],
+            ))
+            .await?
+            .into_iter()
+            .map(|row| object_id(&row.try_get::<String>("", "object_id")?))
+            .collect()
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_inline_object_bytes"))]
     pub async fn inline_object_bytes(
         &self,
@@ -409,6 +513,12 @@ impl NativeVcsStore {
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs
                      WHERE repo_id = $1 AND incarnation_id = $2
                        AND zone_id = ANY($3::text[]) {filter}
+                       AND EXISTS (
+                         SELECT 1 FROM scope_vcs_objects object
+                         WHERE object.repo_id = scope_vcs_slabs.repo_id
+                           AND object.zone_id = scope_vcs_slabs.zone_id
+                           AND object.slab_id = scope_vcs_slabs.slab_id
+                       )
                      ORDER BY zone_id, min_seq, slab_id"
                 ),
                 values,

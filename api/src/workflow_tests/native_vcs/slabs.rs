@@ -41,7 +41,13 @@ impl Native {
         self.framed("GET", &uri, bearer, None).await.0
     }
 
-    async fn slab_objects(&self, view: &str, bearer: &str, zone: &str, slab_id: &str) -> Frames {
+    pub(super) async fn slab_objects(
+        &self,
+        view: &str,
+        bearer: &str,
+        zone: &str,
+        slab_id: &str,
+    ) -> Frames {
         let uri = routes::vcs_slab(view, TEST_REPO_OWNER, TEST_REPO_NAME, zone, slab_id);
         let (status, body) = self.framed("GET", &uri, bearer, None).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
@@ -66,11 +72,11 @@ impl Native {
     }
 }
 
-fn frame(contents: &[u8]) -> (ObjectId, Vec<u8>) {
+pub(super) fn frame(contents: &[u8]) -> (ObjectId, Vec<u8>) {
     (blob_id(contents), contents.to_vec())
 }
 
-fn sorted(mut frames: Frames) -> Frames {
+pub(super) fn sorted(mut frames: Frames) -> Frames {
     frames.sort();
     frames
 }

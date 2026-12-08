@@ -2,7 +2,7 @@ use super::{
     access::{NativeRepo, NativeWriter},
     compaction,
     objects::{self, Uploads},
-    paths, read, storage,
+    paths, rebuild, storage,
 };
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
@@ -71,15 +71,21 @@ pub(super) async fn prepare(
     let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.ops)?;
     let store = state.metadata.native_vcs();
     let touched = zone_ops.keys().cloned().collect::<Vec<_>>();
-    read::ensure_current_policy(state, repo, &touched).await?;
+    rebuild::ensure_current_policy(state, repo).await?;
     let heads = store.zone_heads(&repo.repo_id, &touched).await?;
     let mut expected_zone_seqs = BTreeMap::new();
     for (zone, head) in heads {
+        let floor = head.history_floor_seq;
         let head = head.head_seq;
         let expected = match request.expected_zone_seqs.get(&zone) {
             Some(claimed) if *claimed > head => {
                 return Err(ApiError::conflict(format!(
                     "zone {zone} is at sequence {head}, not {claimed}; sync and retry"
+                )));
+            }
+            Some(claimed) if floor > 0 && *claimed <= floor => {
+                return Err(ApiError::conflict(format!(
+                    "zone {zone} was rebuilt after a visibility change; clone again with scope clone --native"
                 )));
             }
             Some(claimed) => *claimed,

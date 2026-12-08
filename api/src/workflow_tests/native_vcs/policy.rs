@@ -2,7 +2,7 @@ use super::*;
 use serde_json::{Value, json};
 
 impl Native {
-    async fn set_rules(&self, rules: &[(&str, &str)]) {
+    pub(super) async fn set_rules(&self, rules: &[(&str, &str)]) {
         self.set_policy("public", rules).await;
     }
 
@@ -28,8 +28,13 @@ impl Native {
             .unwrap();
     }
 
-    async fn frontier(&self) -> BTreeMap<ZoneId, u64> {
-        self.sync("private", &owner(), false).await.frontier
+    pub(super) async fn frontier(&self) -> BTreeMap<ZoneId, u64> {
+        self.open("private", &owner())
+            .await
+            .zones
+            .into_iter()
+            .map(|summary| (summary.zone, summary.head_seq))
+            .collect()
     }
 }
 
@@ -105,85 +110,6 @@ async fn native_vcs_rejects_noncanonical_paths_before_policy_or_persistence() {
 }
 
 #[tokio::test]
-async fn native_vcs_reads_fail_closed_after_a_path_is_reclassified_private() {
-    let native = native().await;
-    let secret = b"was public, now private\n".to_vec();
-    let big = (0..300 * 1024)
-        .map(|index| (index as u8).wrapping_mul(13).wrapping_add(5))
-        .collect::<Vec<u8>>();
-    native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/docs/secret.txt", &secret)],
-            vec![upload(&secret)],
-        )
-        .await;
-    native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/docs/big.bin", &big)],
-            vec![upload(&big)],
-        )
-        .await;
-    let synced = native.sync("public", &member(), true).await;
-    assert!(synced.objects.iter().any(|object| object.bytes == secret));
-    let slab_id = synced.published_slabs[0].slab_id.clone();
-
-    native
-        .set_rules(&[
-            ("/secret/**", "private"),
-            ("/docs/secret.txt", "private"),
-            ("/docs/big.bin", "private"),
-        ])
-        .await;
-    let open = OpenRequest {
-        ref_name: "main".into(),
-        include_history: true,
-    };
-    let sync = SyncRequest {
-        ref_name: "main".into(),
-        frontier: BTreeMap::new(),
-        include_objects: true,
-    };
-    let opened = native.post("open", "public", Some(&member()), &open).await;
-    let synced = native.post("sync", "public", Some(&member()), &sync).await;
-    let uri = routes::vcs_slab(
-        "public",
-        TEST_REPO_OWNER,
-        TEST_REPO_NAME,
-        "public",
-        &slab_id,
-    );
-    let slab = native.call("GET", &uri, Some(&member()), None).await;
-    let objects = native
-        .post(
-            "objects",
-            "public",
-            Some(&member()),
-            &scope_vcs::ObjectsRequest {
-                object_ids: vec![blob_id(&secret)],
-            },
-        )
-        .await;
-    for (name, (status, body)) in [
-        ("open", opened),
-        ("sync", synced),
-        ("slab", slab),
-        ("objects", objects),
-    ] {
-        let text = String::from_utf8_lossy(&body);
-        assert_eq!(status, StatusCode::CONFLICT, "{name}: {text}");
-        assert!(
-            text.contains("native zone rebuild required"),
-            "{name}: {text}"
-        );
-        assert!(!text.contains("now private"), "{name}: {text}");
-    }
-}
-
-#[tokio::test]
 async fn native_vcs_restricted_upserts_over_hidden_descendants_fail_by_policy_alone() {
     let native = native().await;
     native
@@ -253,7 +179,7 @@ async fn native_vcs_reserves_workspace_marker_paths() {
 }
 
 #[tokio::test]
-async fn native_vcs_reads_fail_closed_when_reclassification_uses_unicode_spelling() {
+async fn native_vcs_rebuild_follows_unicode_spellings_of_reclassified_paths() {
     let native = native().await;
     let secret = b"unicode reclassified secret\n".to_vec();
     native
@@ -270,84 +196,107 @@ async fn native_vcs_reads_fail_closed_when_reclassification_uses_unicode_spellin
             ("/Docs/Caf\u{00e9}.md", "private"),
         ])
         .await;
-    let open = OpenRequest {
-        ref_name: "main".into(),
-        include_history: true,
-    };
-    let sync = SyncRequest {
-        ref_name: "main".into(),
-        frontier: BTreeMap::new(),
-        include_objects: true,
-    };
-    for (name, (status, body)) in [
-        (
-            "open",
-            native.post("open", "public", Some(&member()), &open).await,
-        ),
-        (
-            "sync",
-            native.post("sync", "public", Some(&member()), &sync).await,
-        ),
-    ] {
-        let text = String::from_utf8_lossy(&body);
-        assert_eq!(status, StatusCode::CONFLICT, "{name}: {text}");
-        assert!(
-            !text.contains("unicode reclassified secret"),
-            "{name}: {text}"
-        );
-    }
+    assert_public_reads_hide(&native, "/docs/cafe\u{0301}.md", &secret, None).await;
 }
 
-async fn assert_public_reads_fail_closed(native: &Native, secret: &[u8], slab_id: Option<&str>) {
-    let open = OpenRequest {
-        ref_name: "main".into(),
-        include_history: true,
-    };
-    let sync = SyncRequest {
-        ref_name: "main".into(),
-        frontier: BTreeMap::new(),
-        include_objects: true,
-    };
-    let objects = scope_vcs::ObjectsRequest {
-        object_ids: vec![blob_id(secret)],
-    };
-    let mut responses = vec![
-        (
-            "open",
-            native.post("open", "public", Some(&member()), &open).await,
-        ),
-        (
+pub(super) async fn assert_public_reads_hide(
+    native: &Native,
+    path: &str,
+    secret: &[u8],
+    slab_id: Option<&str>,
+) {
+    let secret_id = blob_id(secret);
+    let opened = native.open("public", &member()).await;
+    assert!(!manifest_paths(&opened, "public").contains(&path.to_string()));
+    let (status, body) = native
+        .post(
             "sync",
-            native.post("sync", "public", Some(&member()), &sync).await,
-        ),
-        (
-            "objects",
-            native
-                .post("objects", "public", Some(&member()), &objects)
-                .await,
-        ),
-    ];
+            "public",
+            Some(&member()),
+            &SyncRequest {
+                ref_name: "main".into(),
+                frontier: BTreeMap::new(),
+                include_objects: true,
+            },
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let opened_frontier = opened
+        .zones
+        .iter()
+        .map(|summary| (summary.zone.clone(), summary.head_seq))
+        .collect::<BTreeMap<_, _>>();
+    let synced: SyncResponse = native
+        .ok(
+            "sync",
+            "public",
+            &member(),
+            &SyncRequest {
+                ref_name: "main".into(),
+                frontier: opened_frontier,
+                include_objects: true,
+            },
+        )
+        .await;
+    assert!(
+        synced
+            .objects
+            .iter()
+            .all(|object| object.id != secret_id && object.bytes != secret)
+    );
+    let stored_deltas = native
+        .state
+        .metadata
+        .native_vcs()
+        .zone_deltas_after(
+            TEST_REPO_ID,
+            &zone("public"),
+            0,
+            i64::MAX as u64,
+            scope_postgres::db::NativeDeltaPageLimit {
+                max_deltas: 256,
+                max_ops: 8_192,
+                max_bytes: 8 * 1024 * 1024,
+                allow_first_oversized: true,
+            },
+        )
+        .await
+        .unwrap();
+    for op in stored_deltas.deltas.iter().flat_map(|delta| &delta.ops) {
+        assert_ne!(op.path().as_str(), path);
+        if let DeltaOp::Upsert { object_id, .. } = op {
+            assert_ne!(*object_id, secret_id);
+        }
+    }
+    assert!(
+        native
+            .objects("public", &member(), vec![secret_id])
+            .await
+            .is_empty()
+    );
     if let Some(slab_id) = slab_id {
         let uri = routes::vcs_slab("public", TEST_REPO_OWNER, TEST_REPO_NAME, "public", slab_id);
-        responses.push((
-            "slab",
-            native.call("GET", &uri, Some(&member()), None).await,
-        ));
-    }
-    let secret = String::from_utf8_lossy(secret);
-    for (name, (status, body)) in responses {
-        let text = String::from_utf8_lossy(&body);
-        assert_eq!(status, StatusCode::CONFLICT, "{name}: {text}");
-        assert!(
-            text.contains("native zone rebuild required"),
-            "{name}: {text}"
-        );
-        assert!(!text.contains(secret.as_ref()), "{name}: {text}");
+        let (status, body) = native.call("GET", &uri, Some(&member()), None).await;
+        if status == StatusCode::OK {
+            let frames = scope_vcs::decode_object_frames(&body).unwrap();
+            assert!(
+                frames
+                    .iter()
+                    .all(|(id, bytes)| *id != secret_id && bytes != secret)
+            );
+        } else {
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
     }
 }
 
 #[tokio::test]
-async fn native_vcs_reads_fail_closed_when_a_deleted_public_file_is_reclassified_private() {
+async fn native_vcs_rebuild_purges_deleted_public_history_that_turns_private() {
     let native = native().await;
     let secret = b"deleted but still in public history\n".to_vec();
     let big = (0..300 * 1024)
@@ -380,11 +329,12 @@ async fn native_vcs_reads_fail_closed_when_a_deleted_public_file_is_reclassified
     native
         .set_rules(&[("/secret/**", "private"), ("/docs/old.txt", "private")])
         .await;
-    assert_public_reads_fail_closed(&native, &secret, Some(&slab_id)).await;
+    assert_public_reads_hide(&native, "/docs/old.txt", &secret, Some(&slab_id)).await;
 }
 
 #[tokio::test]
-async fn native_vcs_exact_public_rules_do_not_mask_descendants_when_the_default_turns_private() {
+async fn native_vcs_rebuild_moves_descendants_of_exact_public_rules_when_the_default_turns_private()
+{
     let native = native().await;
     let secret = b"below an exact public rule\n".to_vec();
     let docs = b"docs file\n".to_vec();
@@ -406,7 +356,10 @@ async fn native_vcs_exact_public_rules_do_not_mask_descendants_when_the_default_
             ],
         )
         .await;
-    assert_public_reads_fail_closed(&native, &secret, None).await;
+    assert_public_reads_hide(&native, "/docs/secret.txt", &secret, None).await;
+    let full = native.open("private", &owner()).await;
+    assert_eq!(manifest_paths(&full, "public"), ["/guide"]);
+    assert_eq!(manifest_paths(&full, "private"), ["/docs/secret.txt"]);
 }
 
 #[tokio::test]
@@ -506,14 +459,13 @@ async fn native_vcs_hidden_exact_ancestor_blocks_public_child_upsert_by_policy_a
 }
 
 #[tokio::test]
-async fn native_vcs_reads_fail_closed_for_configured_history_redactions() {
+async fn native_vcs_rebuild_purges_redacted_history_but_keeps_the_current_file() {
     use scope_domain::repo_config::{HistoryRewriteAction, HistoryRewriteRequest};
 
     let native = native().await;
     let secret = b"redacted without changing file rules\n".to_vec();
-    let big = (0..300 * 1024)
-        .map(|index| (index as u8).wrapping_mul(19).wrapping_add(5))
-        .collect::<Vec<u8>>();
+    let current = b"the current public text\n".to_vec();
+    let big = super::slabs::large(300 * 1024, 5);
     native
         .push(
             "private",
@@ -523,6 +475,14 @@ async fn native_vcs_reads_fail_closed_for_configured_history_redactions() {
                 upsert("/assets/big.bin", &big),
             ],
             vec![upload(&secret), upload(&big)],
+        )
+        .await;
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/docs/leaked.txt", &current)],
+            vec![upload(&current)],
         )
         .await;
     let synced = native.sync("public", &member(), true).await;
@@ -544,5 +504,62 @@ async fn native_vcs_reads_fail_closed_for_configured_history_redactions() {
         })
         .await
         .unwrap();
-    assert_public_reads_fail_closed(&native, &secret, Some(&slab_id)).await;
+    let opened = native.open("public", &member()).await;
+    assert_eq!(
+        manifest_paths(&opened, "public"),
+        ["/assets/big.bin", "/docs/leaked.txt"]
+    );
+    let (status, _) = native
+        .post(
+            "sync",
+            "public",
+            Some(&member()),
+            &SyncRequest {
+                ref_name: "main".into(),
+                frontier: BTreeMap::new(),
+                include_objects: true,
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let fetched_current = native
+        .objects("public", &member(), vec![blob_id(&current)])
+        .await;
+    assert_eq!(fetched_current, [super::slabs::frame(&current)]);
+    let secret_id = blob_id(&secret);
+    let stored_deltas = native
+        .state
+        .metadata
+        .native_vcs()
+        .zone_deltas_after(
+            TEST_REPO_ID,
+            &zone("public"),
+            0,
+            i64::MAX as u64,
+            scope_postgres::db::NativeDeltaPageLimit {
+                max_deltas: 256,
+                max_ops: 8_192,
+                max_bytes: 8 * 1024 * 1024,
+                allow_first_oversized: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        stored_deltas
+            .deltas
+            .iter()
+            .flat_map(|delta| &delta.ops)
+            .all(|op| !matches!(op, DeltaOp::Upsert { object_id, .. } if *object_id == secret_id))
+    );
+    assert!(
+        native
+            .objects("public", &member(), vec![secret_id])
+            .await
+            .is_empty()
+    );
+    let frames = native
+        .slab_objects("public", &member(), "public", &slab_id)
+        .await;
+    assert_eq!(frames, [super::slabs::frame(&big)]);
 }

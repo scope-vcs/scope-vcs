@@ -81,6 +81,18 @@ where
             "repository mutation cannot change repository incarnation",
         ));
     }
+    if before.record.vcs_backend != after.record.vcs_backend {
+        return Err(PostgresError::internal_message(
+            "repository mutation cannot change the repository VCS backend",
+        ));
+    }
+    if after.record.vcs_backend == scope_domain::repository::VcsBackend::Native
+        && after.git_head.is_some()
+    {
+        return Err(PostgresError::conflict(
+            "repository uses native Scope VCS and cannot store Git heads",
+        ));
+    }
     let before_row = entities::repository::Model::from_domain(before)?;
     let row = entities::repository::Model::from_domain(after)?;
     let mut active = row.clone().into_active_model();
@@ -116,7 +128,16 @@ where
     set_if_changed!(repo_config, before_row.repo_config, row.repo_config);
     set_if_changed!(policy, before_row.policy, row.policy);
     if row_changed {
-        active.update(conn).await?;
+        let updated = entities::repository::Entity::update_many()
+            .set(active)
+            .filter(entities::repository::Column::Id.eq(row.id.clone()))
+            .exec(conn)
+            .await?;
+        if updated.rows_affected != 1 {
+            return Err(PostgresError::internal_message(
+                "repository row disappeared during update",
+            ));
+        }
     }
     if before.repo_config.views() != after.repo_config.views() {
         super::request_rows::sync_open_audience(conn, &after.record.id, after.repo_config.views())
@@ -313,24 +334,29 @@ pub(crate) async fn reconcile_drifted_visibility_labels<C>(
 where
     C: ConnectionTrait,
 {
-    let candidates = entities::repository::Entity::find()
+    use entities::repository::{Column, Entity};
+    let candidates = Entity::find()
+        .select_only()
+        .columns([Column::Id, Column::RepoConfig, Column::Policy])
         .filter(sea_orm::sea_query::Expr::cust(
             "jsonb_typeof(repo_config->'files'->'rules') = 'array' AND jsonb_array_length(repo_config->'files'->'rules') > 0",
         ))
-        .order_by_asc(entities::repository::Column::Id)
+        .order_by_asc(Column::Id)
+        .into_tuple::<(String, serde_json::Value, serde_json::Value)>()
         .all(conn)
         .await?;
     let now_u64 = u64::try_from(now_unix)
         .map_err(|_| PostgresError::internal_message("migration timestamp cannot be negative"))?;
-    for row in candidates {
+    for (repo_id, repo_config, policy) in candidates {
         let config: scope_domain::repo_config::RepoConfig =
-            serde_json::from_value(row.repo_config.clone()).map_err(PostgresError::internal)?;
+            serde_json::from_value(repo_config).map_err(PostgresError::internal)?;
         config.validate().map_err(PostgresError::internal)?;
-        if !super::git_push_reads::live_file_labels_drifted(conn, &row.id, &row.policy, &config)
+        if !super::git_push_reads::live_file_labels_drifted(conn, &repo_id, &policy, &config)
             .await?
         {
             continue;
         }
+        let row = load_reconciliation_repository_model(conn, &repo_id).await?;
         let mut repo = repository_from_model(conn, row).await?;
         let before = repo.clone();
         let author_id = repo.record.owner_user_id.clone();
@@ -350,6 +376,41 @@ where
         }
     }
     Ok(())
+}
+
+async fn load_reconciliation_repository_model<C>(
+    conn: &C,
+    repo_id: &str,
+) -> Result<entities::repository::Model, PostgresError>
+where
+    C: ConnectionTrait,
+{
+    let row = conn
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT id, incarnation_id, owner_handle, name, owner_user_id, description, \
+                    website_url, publication_state, change_version, content_version, \
+                    repo_config, policy \
+             FROM scope_repositories WHERE id = $1",
+            [repo_id.into()],
+        ))
+        .await?
+        .ok_or_else(|| PostgresError::internal_message("drifted repository disappeared"))?;
+    Ok(entities::repository::Model {
+        id: row.try_get("", "id")?,
+        incarnation_id: row.try_get("", "incarnation_id")?,
+        owner_handle: row.try_get("", "owner_handle")?,
+        name: row.try_get("", "name")?,
+        owner_user_id: row.try_get("", "owner_user_id")?,
+        description: row.try_get("", "description")?,
+        website_url: row.try_get("", "website_url")?,
+        publication_state: row.try_get("", "publication_state")?,
+        vcs_backend: "git".to_string(),
+        change_version: row.try_get("", "change_version")?,
+        content_version: row.try_get("", "content_version")?,
+        repo_config: row.try_get("", "repo_config")?,
+        policy: row.try_get("", "policy")?,
+    })
 }
 
 pub(crate) async fn fold_stale_projection_read_models<C>(conn: &C) -> Result<(), PostgresError>

@@ -3,7 +3,7 @@ use super::{
     compaction,
     objects::{self, Uploads, ZoneObjects},
     paths::{self, ZoneOps},
-    read,
+    rebuild,
     storage::{self, StagedObjects},
     write::{current_frontier, random_change_id, unix_now, validate_message},
 };
@@ -359,8 +359,7 @@ pub(super) async fn merge(
     }
     validate_message(&request.message)?;
     let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.request_ops)?;
-    let touched = zone_ops.keys().cloned().collect::<Vec<_>>();
-    read::ensure_current_policy(state, repo, &touched).await?;
+    rebuild::ensure_current_policy(state, repo).await?;
     let uploads = Uploads::verify(request.uploaded_objects)?;
     let uploaded = objects::verify_possession(state, &repo.repo_id, &zone_ops, &uploads).await?;
     let staged = storage::stage(state, repo.incarnation(), uploaded).await?;
@@ -394,7 +393,7 @@ async fn merge_zones(
 ) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
     let repo = &input.writer.repo;
     let touched = input.zone_ops.keys().cloned().collect::<Vec<_>>();
-    read::ensure_current_policy(state, repo, &touched).await?;
+    rebuild::ensure_current_policy(state, repo).await?;
     let heads = state
         .metadata
         .native_vcs()
@@ -403,11 +402,18 @@ async fn merge_zones(
     let mut plans = Vec::with_capacity(input.zone_ops.len());
     let mut wanted = BTreeSet::new();
     for (zone, ops) in input.zone_ops {
-        let head = heads.get(zone).map_or(0, |head| head.head_seq);
+        let zone_head = heads.get(zone);
+        let head = zone_head.map_or(0, |head| head.head_seq);
+        let floor = zone_head.map_or(0, |head| head.history_floor_seq);
         let base_seq = input.base_zone_seqs.get(zone).copied().unwrap_or(0);
         if base_seq > head {
             return Err(ApiError::bad_request(format!(
                 "base sequence {base_seq} for zone {zone} is ahead of main"
+            )));
+        }
+        if floor > 0 && base_seq <= floor {
+            return Err(ApiError::conflict(format!(
+                "zone {zone} was rebuilt after a visibility change; clone again with scope clone --native"
             )));
         }
         plans.push(plan_zone(state, repo, zone, (base_seq, head), ops, &mut wanted).await?);

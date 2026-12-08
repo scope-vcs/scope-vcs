@@ -1,5 +1,5 @@
 use scope_api_contract::{
-    RepoLifecycleState, RepoSummaryResponse, RepositoryAccessResponse, RepositoryActor,
+    RepoLifecycleState, RepoSummaryResponse, RepositoryAccessResponse, RepositoryActor, VcsBackend,
 };
 use serde_json::Value;
 
@@ -12,6 +12,7 @@ pub(crate) fn repository_response(overrides: Value) -> Value {
         name: "repo".into(),
         git_remote_url: "https://scope.example/git/public/owner/repo".into(),
         lifecycle_state: RepoLifecycleState::Ready,
+        vcs_backend: VcsBackend::Git,
         change_version: 1,
         content_version: 1,
         access: RepositoryAccessResponse {

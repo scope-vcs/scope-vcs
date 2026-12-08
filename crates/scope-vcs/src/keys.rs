@@ -51,6 +51,10 @@ pub struct ZoneKek {
 }
 
 impl ZoneKek {
+    pub(crate) fn key(&self) -> &[u8; KEY_BYTES] {
+        &self.key
+    }
+
     pub fn zone(&self) -> &ZoneId {
         &self.zone
     }
@@ -176,7 +180,7 @@ impl SlabKey {
     }
 }
 
-fn seal(
+pub(crate) fn seal(
     key: &[u8; KEY_BYTES],
     nonce: [u8; NONCE_BYTES],
     aad: &[u8],
@@ -194,7 +198,7 @@ fn seal(
         .map_err(|_| VcsError::Integrity(what))
 }
 
-fn open(
+pub(crate) fn open(
     key: &[u8; KEY_BYTES],
     nonce: [u8; NONCE_BYTES],
     aad: &[u8],

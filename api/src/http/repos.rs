@@ -25,7 +25,7 @@ use scope_api_contract::{
 };
 use scope_domain::landing_file::{MAX_REPOSITORY_LANDING_FILE_BYTES, REPOSITORY_LANDING_FILE_PATH};
 use scope_domain::policy::ScopePath;
-use scope_domain::repository::access::RepositoryActor;
+use scope_domain::repository::{VcsBackend, access::RepositoryActor};
 use scope_domain::{projection::NativeCommitLabels, views::ViewId};
 use scope_postgres::db::RepoSummaryRead;
 use scope_product_analytics::ProductEvent;
@@ -60,6 +60,12 @@ pub(crate) async fn create_repo(
     Json(input): Json<CreateRepoRequest>,
 ) -> Result<Json<CreateRepoResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
+    let vcs_backend = input.vcs_backend.map(Into::into).unwrap_or_default();
+    if vcs_backend == VcsBackend::Native && !state.native_vcs_enabled {
+        return Err(ApiError::bad_request(
+            "native Scope VCS is not enabled on this server",
+        ));
+    }
     let default_zone = input.file_default_zone.map(Into::into).unwrap_or_else(|| {
         scope_domain::views::Views::builtin()
             .full_only_zone()
@@ -79,6 +85,7 @@ pub(crate) async fn create_repo(
                 owner_user_id: user.id.clone(),
                 name: input.name.clone(),
                 default_zone,
+                vcs_backend,
                 init_tokens: (token, push_token),
                 now_unix: now,
             },
@@ -445,6 +452,7 @@ pub(super) fn repo_summary_response(
         description: summary.description,
         website_url: summary.website_url,
         lifecycle_state: summary.lifecycle_state.into(),
+        vcs_backend: summary.vcs_backend.into(),
         change_version: summary.change_version,
         content_version: summary.content_version,
         access: repository_access_response(summary.access),
