@@ -25,6 +25,7 @@ mod maintenance_cutover;
 mod native_request_asks;
 mod native_run_removal;
 mod native_vcs_backend;
+mod native_vcs_large_scale;
 mod native_vcs_zone_store;
 mod open_audience_request_indexes;
 mod public_check_commits;

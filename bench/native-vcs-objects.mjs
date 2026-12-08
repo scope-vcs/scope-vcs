@@ -13,6 +13,7 @@ const FRAMES_HEADER_BYTES = 10;
 const FRAME_HEADER_BYTES = 40;
 
 const MANIFEST_FORMAT_VERSION = 1;
+const CHUNKED_ROOT_VERSION = 2;
 
 export function blobId(data) {
   const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
@@ -21,6 +22,30 @@ export function blobId(data) {
 
 export function manifestId(bytes) {
   return deriveKey(MANIFEST_CONTEXT, bytes).toString('hex');
+}
+
+function u64(value) {
+  const out = Buffer.alloc(8);
+  out.writeBigUInt64LE(BigInt(value));
+  return out;
+}
+
+export function encodeManifest(entries) {
+  const parts = [Buffer.from([MANIFEST_FORMAT_VERSION]), u64(entries.length)];
+  const sorted = [...entries].sort((left, right) => Buffer.compare(Buffer.from(left.path), Buffer.from(right.path)));
+  for (const entry of sorted) {
+    const path = Buffer.from(entry.path);
+    const mode = Buffer.alloc(4);
+    mode.writeUInt32LE(entry.mode);
+    parts.push(u64(path.length), path, mode, Buffer.from(entry.objectId, 'hex'), u64(entry.sizeBytes));
+  }
+  return Buffer.concat(parts);
+}
+
+export function chunkedManifestRoot(chunkIds) {
+  return manifestId(Buffer.concat([
+    Buffer.from([CHUNKED_ROOT_VERSION]), u64(chunkIds.length), ...chunkIds.map((id) => Buffer.from(id, 'hex')),
+  ]));
 }
 
 export function decodeManifest(bytes) {

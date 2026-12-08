@@ -34,6 +34,10 @@ impl ZoneManifest {
         Ok(manifest)
     }
 
+    pub(crate) fn from_sorted_unchecked(entries: Vec<ZoneEntry>) -> Self {
+        Self { entries }
+    }
+
     pub fn entries(&self) -> &[ZoneEntry] {
         &self.entries
     }

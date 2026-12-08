@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 mod deletion;
 mod fences;
+mod large_scale;
 mod rebase;
 mod rebuild;
 mod web_reads;
@@ -90,7 +91,29 @@ fn inline(zone_name: &str, contents: &[u8]) -> NativeObjectWrite {
     }
 }
 
-fn commit(zones: Vec<NativeZoneCommit>, objects: Vec<NativeObjectWrite>) -> NativeCommit {
+fn commit(zones: Vec<NativeZoneCommit>, mut objects: Vec<NativeObjectWrite>) -> NativeCommit {
+    let supplied = objects
+        .iter()
+        .map(|object| (object.zone.clone(), object.object_id))
+        .collect::<std::collections::BTreeSet<_>>();
+    for zone in &zones {
+        for op in &zone.ops {
+            if let DeltaOp::Upsert {
+                object_id,
+                size_bytes,
+                ..
+            } = op
+                && !supplied.contains(&(zone.zone.clone(), *object_id))
+            {
+                objects.push(NativeObjectWrite {
+                    zone: zone.zone.clone(),
+                    object_id: *object_id,
+                    size_bytes: *size_bytes,
+                    payload: NativeObjectPayload::Inline(object_id.to_hex().into_bytes()),
+                });
+            }
+        }
+    }
     NativeCommit {
         repo_id: REPO.into(),
         incarnation_id: INCARNATION.into(),
@@ -107,10 +130,23 @@ fn commit(zones: Vec<NativeZoneCommit>, objects: Vec<NativeObjectWrite>) -> Nati
     }
 }
 
+async fn stage_slab(vcs: &NativeVcsStore, slab: &NativeSlabWrite) {
+    vcs.record_pending_slab(&NativePendingSlab {
+        repo_id: REPO.into(),
+        incarnation_id: INCARNATION.into(),
+        zone: slab.zone.clone(),
+        slab_id: slab.slab_id.clone(),
+        object_key: slab.object_key.clone(),
+    })
+    .await
+    .unwrap();
+}
+
 fn zone_commit(name: &str, expected_head: u64, ops: Vec<DeltaOp>) -> NativeZoneCommit {
     NativeZoneCommit {
         zone: zone(name),
         expected_head,
+        history_base_seq: None,
         ops,
     }
 }

@@ -13,6 +13,12 @@ pub(crate) const SCOPE_OBJECT_ENCRYPTION_KEY_ENV: &str = "SCOPE_OBJECT_ENCRYPTIO
 pub(crate) const SCOPE_OBJECT_STORE_MAX_BYTES_ENV: &str = "SCOPE_OBJECT_STORE_MAX_BYTES";
 pub(crate) const SCOPE_GIT_CACHE_MAX_BYTES_ENV: &str = "SCOPE_GIT_CACHE_MAX_BYTES";
 pub(crate) const SCOPE_NATIVE_VCS_ENV: &str = "SCOPE_NATIVE_VCS";
+pub(crate) const SCOPE_NATIVE_VCS_HISTORY_KEEP_SEQS_ENV: &str =
+    "SCOPE_NATIVE_VCS_HISTORY_KEEP_SEQS";
+pub(crate) const SCOPE_NATIVE_VCS_HISTORY_KEEP_DAYS_ENV: &str =
+    "SCOPE_NATIVE_VCS_HISTORY_KEEP_DAYS";
+pub(crate) const DEFAULT_NATIVE_VCS_HISTORY_KEEP_SEQS: usize = 10_000;
+pub(crate) const DEFAULT_NATIVE_VCS_HISTORY_KEEP_DAYS: usize = 30;
 pub(crate) const CLERK_ISSUER_ENV: &str = "CLERK_ISSUER";
 pub(crate) const CLERK_JWKS_URL_ENV: &str = "CLERK_JWKS_URL";
 pub(crate) const CLERK_AUTHORIZED_PARTIES_ENV: &str = "CLERK_AUTHORIZED_PARTIES";
@@ -62,6 +68,36 @@ fn native_vcs_enabled(value: Option<&str>) -> bool {
     value
         .map(str::trim)
         .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NativeHistoryWindow {
+    pub(crate) keep_seqs: u64,
+    pub(crate) keep_seconds: i64,
+}
+
+impl Default for NativeHistoryWindow {
+    fn default() -> Self {
+        Self {
+            keep_seqs: DEFAULT_NATIVE_VCS_HISTORY_KEEP_SEQS as u64,
+            keep_seconds: (DEFAULT_NATIVE_VCS_HISTORY_KEEP_DAYS as i64) * 24 * 60 * 60,
+        }
+    }
+}
+
+pub(crate) fn native_vcs_history_window_from_env() -> anyhow::Result<NativeHistoryWindow> {
+    let keep_seqs = parse_positive_usize_env(
+        SCOPE_NATIVE_VCS_HISTORY_KEEP_SEQS_ENV,
+        DEFAULT_NATIVE_VCS_HISTORY_KEEP_SEQS,
+    )?;
+    let keep_days = parse_usize_env(
+        SCOPE_NATIVE_VCS_HISTORY_KEEP_DAYS_ENV,
+        DEFAULT_NATIVE_VCS_HISTORY_KEEP_DAYS,
+    )?;
+    Ok(NativeHistoryWindow {
+        keep_seqs: u64::try_from(keep_seqs)?,
+        keep_seconds: i64::try_from(keep_days)?.saturating_mul(24 * 60 * 60),
+    })
 }
 
 pub(crate) fn non_empty_env(name: &str) -> Option<String> {

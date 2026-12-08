@@ -35,6 +35,8 @@ fn wire_bytes_travel_as_base64_strings_and_round_trip() {
         }],
         inline_manifests: BTreeMap::from([(zone("public"), b"manifest".to_vec())]),
         published_slabs: Vec::new(),
+        manifest_chunks: Vec::new(),
+        next_manifest_cursor: None,
     };
     let json = serde_json::to_value(&response).unwrap();
     assert_eq!(json["inline_manifests"]["public"], "bWFuaWZlc3Q=");

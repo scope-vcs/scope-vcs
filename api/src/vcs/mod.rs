@@ -1,6 +1,7 @@
 mod access;
 pub(crate) mod backfill;
 pub(crate) mod compaction;
+mod manifest_pages;
 mod merge;
 mod objects;
 mod paths;
@@ -67,6 +68,28 @@ pub(crate) async fn sync_for_tests(
     let view = target_view(state, view)?;
     let repo = read_access(state, &headers, owner, repo, &view).await?;
     read::sync_with_limits(state, repo, request, limits).await
+}
+
+#[cfg(test)]
+pub(crate) async fn stage_without_commit_for_tests(
+    state: &AppState,
+    repo_id: &str,
+    incarnation_id: &str,
+    blobs: std::collections::BTreeMap<
+        scope_domain::views::ZoneId,
+        std::collections::BTreeMap<scope_vcs::ObjectId, Vec<u8>>,
+    >,
+) -> Result<Vec<String>, ApiError> {
+    let repo = storage::Incarnation {
+        repo_id,
+        incarnation_id,
+    };
+    let staged = storage::stage(state, repo, blobs).await?;
+    Ok(staged
+        .slabs
+        .into_iter()
+        .map(|slab| slab.object_key)
+        .collect())
 }
 
 fn target_view(state: &AppState, view: &str) -> Result<ViewId, ApiError> {

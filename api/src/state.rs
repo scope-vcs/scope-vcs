@@ -44,6 +44,7 @@ pub struct AppState {
     pub(crate) git_public_url: Arc<str>,
     pub(crate) dependency_graphs: Arc<DependencyGraphCache>,
     pub(crate) native_vcs_enabled: bool,
+    pub(crate) native_vcs_history: crate::config::NativeHistoryWindow,
     pub(crate) vcs_master_key: Arc<scope_vcs::MasterKey>,
     pub(crate) object_backend: Arc<dyn scope_storage::ObjectBackend>,
     #[cfg(test)]
@@ -186,6 +187,7 @@ impl AppState {
             git_public_url: Arc::from(git_public_url),
             dependency_graphs: Arc::default(),
             native_vcs_enabled: storage.native_vcs.enabled,
+            native_vcs_history: storage.native_vcs.history_window,
             vcs_master_key: storage.native_vcs.master_key,
             object_backend: storage.native_vcs.object_backend,
             #[cfg(test)]

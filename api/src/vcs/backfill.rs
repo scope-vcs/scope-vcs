@@ -146,6 +146,7 @@ impl Import<'_> {
                 .map(|(zone, ops)| NativeZoneCommit {
                     zone,
                     expected_head: 0,
+                    history_base_seq: None,
                     ops,
                 })
                 .collect(),

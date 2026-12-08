@@ -193,7 +193,7 @@ export async function viewIsolation(checks, { owner, publicCaller, merger, secre
     && !Object.keys(opened.json.inline_manifests || {}).includes('private')
     && (opened.json.zones || []).every(({ zone }) => zone !== 'private')
     && (opened.json.published_slabs || []).every(({ zone }) => zone !== 'private')
-    && !leaks(publicPaths, opened.text, secret), publicPaths.map(({ path }) => path));
+    && !leaks(publicPaths, `${opened.text}\n${JSON.stringify(opened.json)}`, secret), publicPaths.map(({ path }) => path));
   const synced = await publicCaller.sync({ includeObjects: true });
   checks.record(invariant, 'public sync never returns private deltas, objects, or frontier', synced.ok
     && !Object.keys(synced.json.frontier || {}).includes('private')

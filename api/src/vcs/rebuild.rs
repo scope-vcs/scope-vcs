@@ -223,6 +223,7 @@ async fn rebuild(
         .map(|(zone, ops)| NativeZoneCommit {
             expected_head: frontiers.get(&zone).map_or(0, |frontier| frontier.head_seq),
             zone,
+            history_base_seq: None,
             ops,
         })
         .collect();

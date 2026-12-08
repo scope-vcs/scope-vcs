@@ -174,6 +174,7 @@ async fn native_vcs_inline_objects_move_into_slabs_and_orphan_slabs_are_reclaime
         key_version: 1,
         compressed_bytes: 64,
     };
+    stage_slab(&vcs, &slab).await;
     vcs.move_inline_objects_to_slab(REPO, INCARNATION, &slab, &ids)
         .await
         .unwrap();
@@ -220,6 +221,7 @@ async fn native_vcs_inline_objects_move_into_slabs_and_orphan_slabs_are_reclaime
         object_key: "vcs/orphan".into(),
         ..slab
     }];
+    stage_slab(&vcs, &orphaned.slabs[0]).await;
     vcs.commit(orphaned).await.unwrap();
     assert!(vcs.list_orphan_slabs(REPO, 0).await.unwrap().is_empty());
     let orphans = vcs.list_orphan_slabs(REPO, i64::MAX).await.unwrap();

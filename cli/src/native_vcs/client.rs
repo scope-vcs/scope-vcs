@@ -1,22 +1,26 @@
 use crate::api::{ApiSession, decode_json_response, http_client_builder, successful_response};
 use anyhow::Context;
 use reqwest::{
-    Method,
+    Method, StatusCode,
     blocking::{Client, Response},
 };
 use scope_api_contract::routes;
 use scope_domain::views::{ViewId, ZoneId};
 use scope_vcs::{
-    ApplyRequest, ApplyResponse, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
-    OpenResponse, PrepareRequest, PrepareResponse, SyncRequest, SyncResponse, decode_object_frames,
+    ApplyRequest, ApplyResponse, DEFAULT_OPEN_PAGE_ENTRIES, NATIVE_PROTOCOL_VERSION, ObjectId,
+    ObjectsRequest, OpenPage, OpenPages, OpenRequest, OpenResponse, PrepareRequest,
+    PrepareResponse, SyncRequest, SyncResponse, decode_object_frames,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
+    collections::HashSet,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
 
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(300);
+const OPEN_ATTEMPTS: usize = 3;
+const MANIFEST_CHANGED: &str = "changed while it was being read";
 
 pub fn native_http_client() -> anyhow::Result<Client> {
     http_client_builder()
@@ -90,12 +94,67 @@ impl<'a> NativeRemote<'a> {
     }
 
     pub fn open(&self, view: &ViewId, request: &OpenRequest) -> anyhow::Result<OpenResponse> {
-        let response: serde_json::Value = self.call(
+        let max_manifest_entries = request
+            .max_manifest_entries
+            .or(Some(DEFAULT_OPEN_PAGE_ENTRIES));
+        for _ in 0..OPEN_ATTEMPTS {
+            let mut pages = OpenPages::default();
+            let mut cursor = None;
+            let mut seen = HashSet::new();
+            loop {
+                let page = match self.open_page(
+                    view,
+                    &OpenRequest {
+                        manifest_cursor: cursor.clone(),
+                        max_manifest_entries,
+                        ..request.clone()
+                    },
+                )? {
+                    Some(page) => page,
+                    None => break,
+                };
+                if page.next_manifest_cursor.is_some() && page.manifest_chunks.is_empty() {
+                    anyhow::bail!("Scope sent an empty native manifest page");
+                }
+                match pages
+                    .push(page)
+                    .context("assemble native zone manifest pages")?
+                {
+                    OpenPage::More(next) if seen.insert(next.clone()) => cursor = Some(next),
+                    OpenPage::More(_) => anyhow::bail!("Scope repeated a native manifest page"),
+                    OpenPage::Complete => {
+                        return pages.finish().context("verify native zone manifests");
+                    }
+                    OpenPage::Moved => break,
+                }
+            }
+        }
+        anyhow::bail!("the repository kept changing while Scope opened it; retry")
+    }
+
+    fn open_page(
+        &self,
+        view: &ViewId,
+        request: &OpenRequest,
+    ) -> anyhow::Result<Option<OpenResponse>> {
+        let context = "open native workspace";
+        let response = self.send(
             Method::POST,
             routes::vcs_open(view.as_str(), &self.owner, &self.repo),
             Some(request),
-            "open native workspace",
+            context,
         )?;
+        if response.status() == StatusCode::CONFLICT {
+            let error = successful_response(response, context)
+                .err()
+                .unwrap_or_else(|| anyhow::anyhow!("{context}: conflict"));
+            if request.manifest_cursor.is_some() || format!("{error:#}").contains(MANIFEST_CHANGED)
+            {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        let response: serde_json::Value = decode_json_response(response, context)?;
         let version = response
             .get("protocol_version")
             .and_then(|value| value.as_u64());
@@ -105,7 +164,9 @@ impl<'a> NativeRemote<'a> {
                 version.map_or_else(|| "unknown".to_string(), |version| version.to_string()),
             );
         }
-        serde_json::from_value(response).context("parse open native workspace response")
+        serde_json::from_value(response)
+            .context("parse open native workspace response")
+            .map(Some)
     }
 
     pub fn sync(&self, view: &ViewId, request: &SyncRequest) -> anyhow::Result<SyncResponse> {

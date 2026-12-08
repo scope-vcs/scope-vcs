@@ -5,11 +5,14 @@ use super::{
 };
 use crate::{
     background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness},
+    config::NativeHistoryWindow,
     error::ApiError,
     state::AppState,
 };
 use scope_domain::views::ZoneId;
-use scope_postgres::db::NativeSlabRecord;
+use scope_postgres::db::{
+    NativeHistoryPrune, NativeHistoryRetention, NativePendingSlab, NativeSlabRecord,
+};
 use scope_vcs::{CommittedZone, ObjectId, slab_storage_key};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -25,6 +28,8 @@ const COMPACT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const ORPHAN_SLAB_GRACE_SECONDS: i64 = 60 * 60;
 const ORPHAN_SLAB_SWEEP_BATCH: u64 = 256;
 const ORPHAN_SLAB_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const HISTORY_PRUNE_BATCH: u64 = 64;
+const HISTORY_PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CompactionReport {
@@ -136,25 +141,69 @@ async fn compact_inline_objects_with_limits(
     Ok(report)
 }
 
-async fn reclaim(state: &AppState, orphans: Vec<NativeSlabRecord>) -> Result<usize, ApiError> {
+fn is_canonical_key(
+    repo_id: &str,
+    incarnation_id: &str,
+    zone: &ZoneId,
+    slab_id: &str,
+    key: &str,
+) -> bool {
+    if slab_storage_key(repo_id, incarnation_id, zone, slab_id) == key {
+        return true;
+    }
+    tracing::warn!(
+        repo_id,
+        slab_id,
+        "native VCS slab has a non-canonical object key; leaving it in place"
+    );
+    false
+}
+
+async fn reclaim_pending(
+    state: &AppState,
+    pending: Vec<NativePendingSlab>,
+    cutoff_unix: i64,
+) -> Result<usize, ApiError> {
     let store = state.metadata.native_vcs();
     let mut reclaimed = 0;
-    for slab in orphans {
-        let expected = slab_storage_key(
+    for slab in pending {
+        if !is_canonical_key(
             &slab.repo_id,
             &slab.incarnation_id,
             &slab.zone,
             &slab.slab_id,
-        );
-        if slab.object_key != expected {
-            tracing::warn!(
-                repo_id = slab.repo_id,
-                slab_id = slab.slab_id,
-                "native VCS slab row has a non-canonical object key; leaving it in place"
-            );
+            &slab.object_key,
+        ) {
             continue;
         }
-        storage::delete_stored_slab(state, &expected).await?;
+        if !store
+            .claim_pending_slab_for_reclaim(&slab, cutoff_unix)
+            .await?
+        {
+            continue;
+        }
+        storage::delete_stored_slab(state, &slab.object_key).await?;
+        if store.delete_pending_slab(&slab.object_key).await? {
+            reclaimed += 1;
+        }
+    }
+    Ok(reclaimed)
+}
+
+async fn reclaim(state: &AppState, orphans: Vec<NativeSlabRecord>) -> Result<usize, ApiError> {
+    let store = state.metadata.native_vcs();
+    let mut reclaimed = 0;
+    for slab in orphans {
+        if !is_canonical_key(
+            &slab.repo_id,
+            &slab.incarnation_id,
+            &slab.zone,
+            &slab.slab_id,
+            &slab.object_key,
+        ) {
+            continue;
+        }
+        storage::delete_stored_slab(state, &slab.object_key).await?;
         if store.delete_orphan_slab_row(&slab).await? {
             reclaimed += 1;
         }
@@ -162,29 +211,99 @@ async fn reclaim(state: &AppState, orphans: Vec<NativeSlabRecord>) -> Result<usi
     Ok(reclaimed)
 }
 
+async fn reclaim_expired(
+    state: &AppState,
+    repo_id: Option<&str>,
+    older_than_unix: i64,
+    batch: u64,
+) -> Result<usize, ApiError> {
+    let store = state.metadata.native_vcs();
+    let pending = store
+        .expired_pending_slabs(repo_id, older_than_unix, batch)
+        .await?;
+    let orphans = match repo_id {
+        Some(repo_id) => store.list_orphan_slabs(repo_id, older_than_unix).await?,
+        None => store.list_all_orphan_slabs(older_than_unix, batch).await?,
+    };
+    Ok(reclaim_pending(state, pending, older_than_unix).await? + reclaim(state, orphans).await?)
+}
+
 pub(crate) async fn reclaim_orphan_slabs(
     state: &AppState,
     repo_id: &str,
     older_than_unix: i64,
 ) -> Result<usize, ApiError> {
-    let orphans = state
-        .metadata
-        .native_vcs()
-        .list_orphan_slabs(repo_id, older_than_unix)
-        .await?;
-    reclaim(state, orphans).await
+    reclaim_expired(state, Some(repo_id), older_than_unix, i64::MAX as u64).await
 }
 
 pub(crate) async fn reclaim_all_orphan_slabs(
     state: &AppState,
     older_than_unix: i64,
 ) -> Result<usize, ApiError> {
-    let orphans = state
+    reclaim_expired(state, None, older_than_unix, ORPHAN_SLAB_SWEEP_BATCH).await
+}
+
+fn retention(window: NativeHistoryWindow) -> Result<NativeHistoryRetention, ApiError> {
+    Ok(NativeHistoryRetention {
+        keep_seqs: window.keep_seqs,
+        older_than_unix: unix_now()?.saturating_sub(window.keep_seconds),
+    })
+}
+
+pub(crate) async fn prune_zone_history(
+    state: &AppState,
+    repo_id: &str,
+    zone: &ZoneId,
+    window: NativeHistoryWindow,
+) -> Result<Option<NativeHistoryPrune>, ApiError> {
+    prune_retained(state, repo_id, zone, retention(window)?).await
+}
+
+async fn prune_retained(
+    state: &AppState,
+    repo_id: &str,
+    zone: &ZoneId,
+    retention: NativeHistoryRetention,
+) -> Result<Option<NativeHistoryPrune>, ApiError> {
+    let pruned = state
         .metadata
         .native_vcs()
-        .list_all_orphan_slabs(older_than_unix, ORPHAN_SLAB_SWEEP_BATCH)
+        .prune_zone_history(repo_id, zone, retention)
         .await?;
-    reclaim(state, orphans).await
+    if let Some(pruned) = pruned {
+        tracing::info!(
+            repo_id,
+            %zone,
+            floor_seq = pruned.floor_seq,
+            path_versions = pruned.path_versions,
+            deltas = pruned.deltas,
+            objects = pruned.objects,
+            "native VCS history pruned"
+        );
+    }
+    Ok(pruned)
+}
+
+pub(crate) async fn sweep_history(
+    state: &AppState,
+    window: NativeHistoryWindow,
+) -> Result<usize, ApiError> {
+    let retention = retention(window)?;
+    let candidates = state
+        .metadata
+        .native_vcs()
+        .history_prune_candidates(retention, HISTORY_PRUNE_BATCH)
+        .await?;
+    let mut pruned = 0;
+    for (repo_id, zone) in candidates {
+        if prune_retained(state, &repo_id, &zone, retention)
+            .await?
+            .is_some()
+        {
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
 }
 
 pub(crate) async fn sweep_orphan_slabs(state: &AppState) -> Result<(), ApiError> {
@@ -242,6 +361,7 @@ async fn maintain(
             COMPACT_MAX_BYTES,
         )
         .await?;
+        prune_zone_history(state, repo_id, zone, state.native_vcs_history).await?;
     }
     reclaim_orphan_slabs(state, repo_id, unix_now()? - ORPHAN_SLAB_GRACE_SECONDS).await?;
     Ok(())
@@ -283,7 +403,22 @@ pub(super) fn schedule(
 }
 
 impl BackgroundWork {
-    pub(crate) fn start_native_vcs_orphan_slab_sweep(&mut self) {
+    pub(crate) fn start_native_vcs_maintenance(&mut self) {
+        self.spawn(
+            BackgroundLoop {
+                name: "native VCS history prune",
+                cadence: Cadence::Fixed {
+                    period: HISTORY_PRUNE_INTERVAL,
+                    missed_ticks: MissedTickBehavior::Delay,
+                },
+                readiness: Readiness::Ungated,
+            },
+            |state| async move {
+                let pruned = sweep_history(&state, state.native_vcs_history).await?;
+                tracing::info!(pruned, "native VCS history prune completed");
+                Ok(())
+            },
+        );
         self.spawn(
             BackgroundLoop {
                 name: "native VCS orphan slab sweep",

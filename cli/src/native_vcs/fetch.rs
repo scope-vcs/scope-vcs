@@ -321,10 +321,7 @@ pub(super) fn snapshot(
 }
 
 pub(super) fn head_open_request() -> OpenRequest {
-    OpenRequest {
-        ref_name: MAIN_REF.to_string(),
-        include_history: false,
-    }
+    OpenRequest::head(false)
 }
 
 fn want_batches(wanted: &BTreeMap<ObjectId, u64>) -> Vec<Vec<ObjectId>> {

@@ -4,8 +4,8 @@ use axum::body::Bytes;
 use scope_domain::views::ZoneId;
 use scope_postgres::{
     db::{
-        NativeObjectLocation, NativeObjectPayload, NativeObjectWrite, NativeSlabWrite,
-        NativeStoredObject,
+        NativeObjectLocation, NativeObjectPayload, NativeObjectWrite, NativePendingSlab,
+        NativeSlabWrite, NativeStoredObject,
     },
     error::{PostgresError, PostgresErrorKind},
 };
@@ -185,6 +185,17 @@ pub(super) async fn upload_slab(
     let slab_id = hex::encode(slab.slab_id);
     let object_key = slab_storage_key(repo.repo_id, repo.incarnation_id, zone, &slab_id);
     let compressed_bytes = slab.bytes.len() as u64;
+    state
+        .metadata
+        .native_vcs()
+        .record_pending_slab(&NativePendingSlab {
+            repo_id: repo.repo_id.to_string(),
+            incarnation_id: repo.incarnation_id.to_string(),
+            zone: zone.clone(),
+            slab_id: slab_id.clone(),
+            object_key: object_key.clone(),
+        })
+        .await?;
     if let Err(error) = state
         .object_backend
         .put(&object_key, Bytes::from(slab.bytes))
@@ -237,8 +248,21 @@ pub(super) async fn discard_unless_ambiguous(
 }
 
 pub(super) async fn delete_slab(state: &AppState, object_key: &str) {
-    if let Err(error) = state.object_backend.delete(object_key).await {
-        tracing::warn!(%error, object_key, "failed to delete an uncommitted native VCS slab");
+    if let Err(error) = delete_stored_slab(state, object_key).await {
+        tracing::warn!(
+            ?error,
+            object_key,
+            "failed to delete an uncommitted native VCS slab"
+        );
+        return;
+    }
+    if let Err(error) = state
+        .metadata
+        .native_vcs()
+        .delete_pending_slab(object_key)
+        .await
+    {
+        tracing::warn!(%error, object_key, "failed to release a pending native VCS slab");
     }
 }
 

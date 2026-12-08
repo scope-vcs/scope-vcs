@@ -3,10 +3,7 @@ use super::*;
 #[tokio::test]
 async fn native_vcs_anonymous_readers_see_public_files_after_a_native_only_first_push() {
     let native = native_with(true, RepoLifecycleState::AwaitingFirstPush).await;
-    let open = OpenRequest {
-        ref_name: "main".into(),
-        include_history: false,
-    };
+    let open = OpenRequest::head(false);
     let sync = SyncRequest {
         ref_name: "main".into(),
         frontier: BTreeMap::new(),

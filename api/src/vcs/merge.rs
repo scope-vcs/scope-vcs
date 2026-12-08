@@ -3,14 +3,14 @@ use super::{
     compaction,
     objects::{self, Uploads, ZoneObjects},
     paths::{self, ZoneOps},
-    rebuild,
+    read, rebuild,
     storage::{self, StagedObjects},
     write::{current_frontier, notify_repo_change, random_change_id, unix_now, validate_message},
 };
 use crate::{error::ApiError, repo_events::RepoChangeReason, state::AppState};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_postgres::{
-    db::{NativeCommit, NativePathState, NativeZoneCommit},
+    db::{NativeCommit, NativePathState, NativeZoneCommit, NativeZoneHead},
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_vcs::{
@@ -93,6 +93,7 @@ struct ZonePlan {
 
 struct ZoneMerge {
     head: u64,
+    base_seq: u64,
     ops: Vec<DeltaOp>,
     conflicts: Vec<MergeConflict>,
     merged_blobs: BTreeMap<ObjectId, Vec<u8>>,
@@ -106,27 +107,24 @@ async fn plan_zone(
     ops: &[DeltaOp],
     wanted: &mut BTreeSet<ObjectId>,
 ) -> Result<ZonePlan, ApiError> {
-    let store = state.metadata.native_vcs();
     let paths = ops.iter().map(|op| op.path().clone()).collect::<Vec<_>>();
-    let current = store
-        .path_versions_at(&repo.repo_id, zone, &paths, head)
+    let snapshot = state
+        .metadata
+        .native_vcs()
+        .merge_history(&repo.repo_id, zone, &paths, base_seq, head)
         .await?;
-    let moved = paths
-        .into_iter()
-        .filter(|path| {
-            current
-                .get(path)
-                .is_some_and(|state| state.last_seq > base_seq)
-        })
-        .collect::<Vec<_>>();
-    let base = if moved.is_empty() {
-        BTreeMap::new()
-    } else {
-        store
-            .path_versions_at(&repo.repo_id, zone, &moved, base_seq)
-            .await?
+    read::ensure_after_floor(
+        zone,
+        base_seq,
+        &NativeZoneHead {
+            history_floor_seq: snapshot.history_floor_seq,
+            ..NativeZoneHead::default()
+        },
+    )?;
+    let history = PathHistory {
+        current: snapshot.current,
+        base: snapshot.base,
     };
-    let history = PathHistory { current, base };
     for op in ops {
         let path = op.path();
         if history
@@ -216,6 +214,7 @@ fn merge_plans_with_limit(
             plan.zone,
             ZoneMerge {
                 head: plan.head,
+                base_seq: plan.base_seq,
                 ops: outcome.ops,
                 conflicts: outcome.conflicts,
                 merged_blobs: outcome.merged_blobs,
@@ -402,20 +401,15 @@ async fn merge_zones(
     let mut plans = Vec::with_capacity(input.zone_ops.len());
     let mut wanted = BTreeSet::new();
     for (zone, ops) in input.zone_ops {
-        let zone_head = heads.get(zone);
-        let head = zone_head.map_or(0, |head| head.head_seq);
-        let floor = zone_head.map_or(0, |head| head.history_floor_seq);
+        let current = heads.get(zone).cloned().unwrap_or_default();
+        let head = current.head_seq;
         let base_seq = input.base_zone_seqs.get(zone).copied().unwrap_or(0);
         if base_seq > head {
             return Err(ApiError::bad_request(format!(
                 "base sequence {base_seq} for zone {zone} is ahead of main"
             )));
         }
-        if floor > 0 && base_seq <= floor {
-            return Err(ApiError::conflict(format!(
-                "zone {zone} was rebuilt after a visibility change; clone again with scope clone --native"
-            )));
-        }
+        read::ensure_after_floor(zone, base_seq, &current)?;
         plans.push(plan_zone(state, repo, zone, (base_seq, head), ops, &mut wanted).await?);
     }
     let blobs = merge_inputs(state, repo, wanted, input.uploads).await?;
@@ -455,6 +449,7 @@ async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<Landing, Abort
             .map(|(zone, merge)| NativeZoneCommit {
                 zone,
                 expected_head: merge.head,
+                history_base_seq: Some(merge.base_seq),
                 ops: merge.ops,
             })
             .collect();

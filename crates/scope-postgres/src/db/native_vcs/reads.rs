@@ -1,9 +1,13 @@
-use super::rows::{
-    NativeSlabRecord, SLAB_COLUMNS, change_id, object_id, path_entry, seq, seq_column, zone,
-    zone_ids,
+use super::{
+    manifests::assembled_manifest,
+    retention,
+    rows::{NativeSlabRecord, SLAB_COLUMNS, change_id, object_id, seq, seq_column, zone, zone_ids},
 };
 use crate::{
-    db::{NativeVcsStore, integer_columns::i64_to_u64, json::decode_json},
+    db::{
+        NativeVcsStore, begin_metadata_read_snapshot, integer_columns::i64_to_u64,
+        json::decode_json,
+    },
     error::PostgresError,
 };
 use scope_domain::{policy::ScopePath, views::ZoneId};
@@ -74,6 +78,7 @@ impl Default for NativeDeltaPageLimit {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeDeltaPage {
+    pub history_floor_seq: u64,
     pub deltas: Vec<ZoneDelta>,
     pub ops: usize,
     pub bytes: usize,
@@ -162,47 +167,7 @@ impl NativeVcsStore {
         repo_id: &str,
         zones: &[ZoneId],
     ) -> Result<BTreeMap<ZoneId, NativeZoneFrontier>, PostgresError> {
-        let rows = self
-            .db
-            .query_all_raw(statement(
-                "SELECT frontier.zone_id, frontier.head_seq, manifest.manifest_id,
-                        manifest.manifest_bytes
-                 FROM scope_vcs_zone_frontiers frontier
-                 LEFT JOIN scope_vcs_zone_manifests manifest
-                   ON manifest.repo_id = frontier.repo_id AND manifest.zone_id = frontier.zone_id
-                 WHERE frontier.repo_id = $1",
-                vec![repo_id.into()],
-            ))
-            .await?;
-        let mut frontiers = zones
-            .iter()
-            .map(|zone| {
-                let empty = NativeZoneFrontier {
-                    zone: zone.clone(),
-                    head_seq: 0,
-                    manifest_id: None,
-                    manifest: None,
-                };
-                (zone.clone(), empty)
-            })
-            .collect::<BTreeMap<_, _>>();
-        for row in rows {
-            let zone = zone(row.try_get("", "zone_id")?)?;
-            let manifest_id = row
-                .try_get::<Option<String>>("", "manifest_id")?
-                .map(|raw| object_id(&raw))
-                .transpose()?;
-            frontiers.insert(
-                zone.clone(),
-                NativeZoneFrontier {
-                    zone,
-                    head_seq: seq(row.try_get("", "head_seq")?)?,
-                    manifest_id,
-                    manifest: row.try_get("", "manifest_bytes")?,
-                },
-            );
-        }
-        Ok(frontiers)
+        self.frontier_snapshot(repo_id, zones, None).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_zone_frontiers"))]
@@ -211,16 +176,26 @@ impl NativeVcsStore {
         repo_id: &str,
         zones: &[ZoneId],
     ) -> Result<BTreeMap<ZoneId, NativeZoneFrontier>, PostgresError> {
-        let rows = self
-            .db
+        self.frontier_snapshot(repo_id, zones, Some(zones)).await
+    }
+
+    async fn frontier_snapshot(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+        only: Option<&[ZoneId]>,
+    ) -> Result<BTreeMap<ZoneId, NativeZoneFrontier>, PostgresError> {
+        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let rows = tx
             .query_all_raw(statement(
                 "SELECT frontier.zone_id, frontier.head_seq, manifest.manifest_id,
-                        manifest.manifest_bytes
+                        manifest.manifest_bytes, manifest.layout
                  FROM scope_vcs_zone_frontiers frontier
                  LEFT JOIN scope_vcs_zone_manifests manifest
                    ON manifest.repo_id = frontier.repo_id AND manifest.zone_id = frontier.zone_id
-                 WHERE frontier.repo_id = $1 AND frontier.zone_id = ANY($2::text[])",
-                vec![repo_id.into(), zone_ids(zones).into()],
+                 WHERE frontier.repo_id = $1
+                   AND ($2::text[] IS NULL OR frontier.zone_id = ANY($2::text[]))",
+                vec![repo_id.into(), only.map(zone_ids).into()],
             ))
             .await?;
         let mut frontiers = zones
@@ -237,20 +212,29 @@ impl NativeVcsStore {
             .collect::<BTreeMap<_, _>>();
         for row in rows {
             let zone = zone(row.try_get("", "zone_id")?)?;
-            let manifest_id = row
-                .try_get::<Option<String>>("", "manifest_id")?
-                .map(|raw| object_id(&raw))
-                .transpose()?;
+            let (manifest_id, manifest) =
+                if row.try_get::<Option<String>>("", "layout")?.as_deref() == Some("chunked") {
+                    let (id, bytes) = assembled_manifest(&tx, repo_id, &zone).await?;
+                    (Some(id), Some(bytes))
+                } else {
+                    (
+                        row.try_get::<Option<String>>("", "manifest_id")?
+                            .map(|raw| object_id(&raw))
+                            .transpose()?,
+                        row.try_get("", "manifest_bytes")?,
+                    )
+                };
             frontiers.insert(
                 zone.clone(),
                 NativeZoneFrontier {
                     zone,
                     head_seq: seq(row.try_get("", "head_seq")?)?,
                     manifest_id,
-                    manifest: row.try_get("", "manifest_bytes")?,
+                    manifest,
                 },
             );
         }
+        tx.commit().await?;
         Ok(frontiers)
     }
 
@@ -266,8 +250,16 @@ impl NativeVcsStore {
         if after_seq >= through_seq || limit.max_deltas == 0 {
             return Ok(NativeDeltaPage::default());
         }
-        let rows = self
-            .db
+        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let history_floor_seq = tx
+            .query_one_raw(statement(
+                "SELECT history_floor_seq FROM scope_vcs_zone_frontiers
+                 WHERE repo_id = $1 AND zone_id = $2",
+                vec![repo_id.into(), zone.as_str().into()],
+            ))
+            .await?
+            .map_or(Ok(0), |row| seq(row.try_get("", "history_floor_seq")?))?;
+        let rows = tx
             .query_all_raw(statement(
                 "WITH candidate AS (
                    SELECT zone_seq, change_id, parent_seq, author_id, message, occurred_at_unix,
@@ -305,7 +297,9 @@ impl NativeVcsStore {
                 ],
             ))
             .await?;
+        tx.commit().await?;
         let mut page = NativeDeltaPage {
+            history_floor_seq,
             deltas: Vec::with_capacity(rows.len()),
             ops: 0,
             bytes: 0,
@@ -578,41 +572,7 @@ impl NativeVcsStore {
         paths: &[ScopePath],
         at_seq: u64,
     ) -> Result<BTreeMap<ScopePath, NativePathState>, PostgresError> {
-        let raw = paths
-            .iter()
-            .map(|path| path.as_str().to_string())
-            .collect::<Vec<_>>();
-        let mut states = BTreeMap::new();
-        for row in self
-            .db
-            .query_all_raw(statement(
-                "SELECT probe.path, version.zone_seq, version.mode, version.object_id,
-                        version.size_bytes, version.deleted
-                 FROM unnest($3::text[]) AS probe(path)
-                 CROSS JOIN LATERAL (
-                   SELECT zone_seq, mode, object_id, size_bytes, deleted
-                   FROM scope_vcs_path_versions
-                   WHERE repo_id = $1 AND zone_id = $2 AND path = probe.path
-                     AND zone_seq <= $4
-                   ORDER BY zone_seq DESC
-                   LIMIT 1
-                 ) AS version",
-                vec![
-                    repo_id.into(),
-                    zone.as_str().into(),
-                    raw.into(),
-                    seq_column(at_seq)?.into(),
-                ],
-            ))
-            .await?
-        {
-            let path = ScopePath::parse(&row.try_get::<String>("", "path")?)
-                .map_err(PostgresError::internal)?;
-            let entry = path_entry(path.clone(), &row)?;
-            let last_seq = seq(row.try_get("", "zone_seq")?)?;
-            states.insert(path, NativePathState { last_seq, entry });
-        }
-        Ok(states)
+        retention::path_states(self.db.as_ref(), repo_id, zone, paths, at_seq).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_policy_candidates"))]

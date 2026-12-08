@@ -1,6 +1,6 @@
 use super::{
-    commit::{NativeSlabWrite, fence_repository, lock_repository},
-    rows::{NativeSlabRecord, SLAB_COLUMNS, object_id},
+    commit::{NativeSlabWrite, clear_pending_slabs, fence_repository, lock_repository},
+    rows::{NativeSlabRecord, SLAB_COLUMNS, object_id, zone},
 };
 use crate::{
     db::{NativeVcsStore, integer_columns::u64_to_i64},
@@ -9,6 +9,15 @@ use crate::{
 use scope_domain::views::ZoneId;
 use scope_vcs::ObjectId;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait, Value};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativePendingSlab {
+    pub repo_id: String,
+    pub incarnation_id: String,
+    pub zone: ZoneId,
+    pub slab_id: String,
+    pub object_key: String,
+}
 
 fn statement(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
@@ -113,6 +122,7 @@ impl NativeVcsStore {
                 "inline objects changed while they were being compacted",
             ));
         }
+        clear_pending_slabs(&tx, std::slice::from_ref(&slab.object_key)).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -199,5 +209,123 @@ impl NativeVcsStore {
             .await?
             .rows_affected();
         Ok(deleted == 1)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_record_pending_slab"))]
+    pub async fn record_pending_slab(&self, slab: &NativePendingSlab) -> Result<(), PostgresError> {
+        self.db
+            .execute_raw(statement(
+                "INSERT INTO scope_vcs_pending_slabs (
+                    object_key, repo_id, incarnation_id, zone_id, slab_id, created_at_unix
+                 ) VALUES ($1, $2, $3, $4, $5, EXTRACT(EPOCH FROM now())::BIGINT)
+                 ON CONFLICT (object_key) DO UPDATE SET created_at_unix = EXCLUDED.created_at_unix
+                 WHERE NOT scope_vcs_pending_slabs.reclaiming",
+                vec![
+                    slab.object_key.as_str().into(),
+                    slab.repo_id.as_str().into(),
+                    slab.incarnation_id.as_str().into(),
+                    slab.zone.as_str().into(),
+                    slab.slab_id.as_str().into(),
+                ],
+            ))
+            .await?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_delete_pending_slab"))]
+    pub async fn delete_pending_slab(&self, object_key: &str) -> Result<bool, PostgresError> {
+        Ok(self
+            .db
+            .execute_raw(statement(
+                "DELETE FROM scope_vcs_pending_slabs WHERE object_key = $1",
+                vec![object_key.into()],
+            ))
+            .await?
+            .rows_affected()
+            == 1)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_claim_pending_slab"))]
+    pub async fn claim_pending_slab_for_reclaim(
+        &self,
+        slab: &NativePendingSlab,
+        cutoff_unix: i64,
+    ) -> Result<bool, PostgresError> {
+        let tx = self.db.begin().await?;
+        lock_repository(&tx, &slab.repo_id).await?;
+        let claimed = tx
+            .execute_raw(statement(
+                "UPDATE scope_vcs_pending_slabs pending SET reclaiming = TRUE
+                 WHERE pending.object_key = $1 AND pending.repo_id = $3
+                   AND pending.zone_id = $4 AND pending.slab_id = $5
+                   AND (pending.reclaiming OR pending.created_at_unix < $2)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM scope_vcs_slabs slab
+                     WHERE slab.repo_id = $3 AND slab.zone_id = $4 AND slab.slab_id = $5
+                       AND slab.object_key = $1
+                   )",
+                vec![
+                    slab.object_key.as_str().into(),
+                    cutoff_unix.into(),
+                    slab.repo_id.as_str().into(),
+                    slab.zone.as_str().into(),
+                    slab.slab_id.as_str().into(),
+                ],
+            ))
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok(claimed == 1)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_expired_pending_slabs"))]
+    pub async fn expired_pending_slabs(
+        &self,
+        repo_id: Option<&str>,
+        older_than_unix: i64,
+        limit: u64,
+    ) -> Result<Vec<NativePendingSlab>, PostgresError> {
+        let mut values = vec![
+            older_than_unix.into(),
+            u64_to_i64(limit, "pending slab limit")?.into(),
+        ];
+        let scope = match repo_id {
+            Some(repo_id) => {
+                values.push(repo_id.into());
+                "pending.repo_id = $3"
+            }
+            None => "TRUE",
+        };
+        self.db
+            .query_all_raw(statement(
+                &format!(
+                    "SELECT pending.repo_id, pending.incarnation_id, pending.zone_id,
+                            pending.slab_id, pending.object_key
+                     FROM scope_vcs_pending_slabs pending
+                     WHERE {scope} AND pending.created_at_unix < $1
+                       AND NOT EXISTS (
+                         SELECT 1 FROM scope_vcs_slabs slab
+                         WHERE slab.repo_id = pending.repo_id
+                           AND slab.zone_id = pending.zone_id
+                           AND slab.slab_id = pending.slab_id
+                           AND slab.object_key = pending.object_key
+                       )
+                     ORDER BY pending.created_at_unix, pending.object_key
+                     LIMIT $2"
+                ),
+                values,
+            ))
+            .await?
+            .into_iter()
+            .map(|row| {
+                Ok(NativePendingSlab {
+                    repo_id: row.try_get("", "repo_id")?,
+                    incarnation_id: row.try_get("", "incarnation_id")?,
+                    zone: zone(row.try_get("", "zone_id")?)?,
+                    slab_id: row.try_get("", "slab_id")?,
+                    object_key: row.try_get("", "object_key")?,
+                })
+            })
+            .collect()
     }
 }

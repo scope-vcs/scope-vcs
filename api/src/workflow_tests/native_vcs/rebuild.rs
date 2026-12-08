@@ -55,15 +55,7 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
         .await;
     assert_eq!(sorted(moved), sorted(vec![frame(&secret), frame(&big)]));
     let full_open: OpenResponse = native
-        .ok(
-            "open",
-            "private",
-            &owner(),
-            &OpenRequest {
-                ref_name: "main".into(),
-                include_history: true,
-            },
-        )
+        .ok("open", "private", &owner(), &OpenRequest::head(true))
         .await;
     assert!(
         full_open
@@ -122,15 +114,7 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
         String::from_utf8_lossy(&body)
     );
     let public_history: OpenResponse = native
-        .ok(
-            "open",
-            "public",
-            &member(),
-            &OpenRequest {
-                ref_name: "main".into(),
-                include_history: true,
-            },
-        )
+        .ok("open", "public", &member(), &OpenRequest::head(true))
         .await;
     assert!(
         public_history

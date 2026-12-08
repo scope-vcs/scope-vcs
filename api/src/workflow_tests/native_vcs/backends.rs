@@ -45,10 +45,7 @@ async fn native_vcs_repositories_are_created_only_while_native_vcs_is_enabled() 
 async fn native_vcs_routes_refuse_git_backed_repositories() {
     let native = native().await;
     native.set_backend("git").await;
-    let open = OpenRequest {
-        ref_name: "main".into(),
-        include_history: false,
-    };
+    let open = OpenRequest::head(false);
     for (action, view, bearer) in [
         ("open", "private", owner()),
         ("sync", "public", member()),

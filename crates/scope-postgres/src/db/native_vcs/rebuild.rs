@@ -1,12 +1,14 @@
 use super::{
     commit::{
-        NativeCommit, commit_zones, fence_repository, lock_repository, write_objects, write_slabs,
+        NativeCommit, commit_zones, fence_repository, lock_repository, require_objects,
+        write_objects, write_slabs,
     },
+    manifests::{ManifestEdit, edit_manifest},
     rows::seq,
 };
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::{policy::ScopePath, views::ZoneId};
-use scope_vcs::{CommittedZone, HashDomain, ObjectId, ZoneManifest};
+use scope_vcs::CommittedZone;
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait, Value,
 };
@@ -51,6 +53,7 @@ impl NativeVcsStore {
         let heads = commit_zones(&tx, &rebuild).await?;
         write_slabs(&tx, &rebuild, &heads).await?;
         write_objects(&tx, &rebuild.repo_id, &rebuild.objects).await?;
+        require_objects(&tx, &rebuild).await?;
         for (zone, ids) in dropped {
             drop_unreferenced_objects(&tx, &rebuild.repo_id, zone, ids).await?;
         }
@@ -132,65 +135,44 @@ async fn purge_paths(
            SELECT 1 FROM jsonb_array_elements(ops_json) AS purged(op)
            WHERE purged.op->>'path' = ANY($3::text[])
          )",
-        vec![repo_id.into(), zone.as_str().into(), raw.into()],
+        vec![repo_id.into(), zone.as_str().into(), raw.clone().into()],
     ))
     .await?;
-    let stored = tx
-        .query_one_raw(statement(
-            "SELECT manifest_bytes FROM scope_vcs_zone_manifests
-             WHERE repo_id = $1 AND zone_id = $2",
-            vec![repo_id.into(), zone.as_str().into()],
-        ))
-        .await?;
-    if let Some(row) = stored {
-        let manifest =
-            ZoneManifest::decode_canonical(&row.try_get::<Vec<u8>>("", "manifest_bytes")?)
-                .map_err(PostgresError::internal)?;
-        let kept = manifest
-            .into_entries()
-            .into_iter()
-            .filter(|entry| !paths.contains(&entry.path))
-            .collect();
-        let encoded = ZoneManifest::from_entries(kept)
-            .map_err(PostgresError::internal)?
-            .encode_canonical();
-        tx.execute_raw(statement(
-            "UPDATE scope_vcs_zone_manifests
-             SET manifest_id = $3, manifest_bytes = $4, updated_at_unix = $5
-             WHERE repo_id = $1 AND zone_id = $2",
-            vec![
-                repo_id.into(),
-                zone.as_str().into(),
-                ObjectId::hash(HashDomain::Manifest, &encoded)
-                    .to_hex()
-                    .into(),
-                encoded.into(),
-                occurred_at_unix.max(0).into(),
-            ],
-        ))
-        .await?;
-    }
+    let mut removed = raw;
+    removed.sort_unstable();
+    removed.dedup();
+    edit_manifest(
+        tx,
+        repo_id,
+        zone,
+        ManifestEdit::Remove(removed),
+        occurred_at_unix,
+    )
+    .await?;
     Ok(dropped.into_iter().collect())
 }
 
-async fn drop_unreferenced_objects(
+pub(super) async fn drop_unreferenced_objects(
     tx: &DatabaseTransaction,
     repo_id: &str,
     zone: &ZoneId,
     ids: Vec<String>,
-) -> Result<(), PostgresError> {
+) -> Result<u64, PostgresError> {
     if ids.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
-    tx.execute_raw(statement(
-        "DELETE FROM scope_vcs_objects
-         WHERE repo_id = $1 AND zone_id = $2 AND object_id = ANY($3::text[])
-           AND object_id NOT IN (
-             SELECT object_id FROM scope_vcs_path_versions
-             WHERE repo_id = $1 AND zone_id = $2 AND object_id = ANY($3::text[])
-           )",
-        vec![repo_id.into(), zone.as_str().into(), ids.into()],
-    ))
-    .await?;
-    Ok(())
+    Ok(tx
+        .execute_raw(statement(
+            "DELETE FROM scope_vcs_objects object
+             WHERE object.repo_id = $1 AND object.zone_id = $2
+               AND object.object_id = ANY($3::text[])
+               AND NOT EXISTS (
+                 SELECT 1 FROM scope_vcs_path_versions version
+                 WHERE version.repo_id = $1 AND version.zone_id = $2
+                   AND version.object_id = object.object_id
+               )",
+            vec![repo_id.into(), zone.as_str().into(), ids.into()],
+        ))
+        .await?
+        .rows_affected())
 }

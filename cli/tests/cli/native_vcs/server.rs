@@ -13,9 +13,10 @@ use scope_domain::{
 };
 use scope_vcs::{
     ApplyRequest, ApplyResponse, ChangeId, CommittedZone, DeltaOp, FileMode, HashDomain,
-    NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest, OpenResponse, PrepareRequest,
-    PrepareResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, WireObject, ZoneDelta,
-    ZoneFrontierSummary, ZoneManifest, blob_id, encode_object_frames,
+    ManifestChunkPage, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
+    OpenResponse, PrepareRequest, PrepareResponse, PublishedSlabDescriptor, SyncRequest,
+    SyncResponse, WireObject, ZoneDelta, ZoneFrontierSummary, ZoneManifest, blob_id,
+    chunked_manifest_root, encode_object_frames, manifest_id,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -67,6 +68,12 @@ pub(crate) struct FakeRepo {
     pub(crate) protocol_version: Option<u16>,
     pub(crate) always_send_slabs: bool,
     pub(crate) sync_page_limit: Option<usize>,
+    pub(crate) open_chunk_entries: Option<usize>,
+    pub(crate) open_conflicts: usize,
+    pub(crate) open_rejected: bool,
+    pub(crate) open_stalls: bool,
+    pub(crate) open_entries: Vec<Option<u32>>,
+    pub(crate) history_floor: u64,
     pub(crate) session_calls: usize,
 }
 
@@ -240,6 +247,20 @@ async fn open(
     let config = repo.config();
     let (view, zones) = view_of(&config, &view)?;
     repo.log.push(format!("open {view}"));
+    repo.open_entries.push(request.max_manifest_entries);
+    if repo.open_rejected {
+        return Err((
+            StatusCode::CONFLICT,
+            "owner/repo stores its history in Git; use Git to clone and push it".to_string(),
+        ));
+    }
+    if request.manifest_cursor.is_some() && repo.open_conflicts > 0 {
+        repo.open_conflicts -= 1;
+        return Err((
+            StatusCode::CONFLICT,
+            "the zone manifest changed while it was being read; open again".to_string(),
+        ));
+    }
     let views = config.views().clone();
     let mut summaries = Vec::new();
     let mut inline_manifests = BTreeMap::new();
@@ -277,6 +298,26 @@ async fn open(
     } else {
         Vec::new()
     };
+    let mut manifest_chunks = Vec::new();
+    let mut next_manifest_cursor = None;
+    if let (Some(chunk_entries), Some(_)) = (repo.open_chunk_entries, request.max_manifest_entries)
+    {
+        let pages = page_manifests(
+            &mut summaries,
+            std::mem::take(&mut inline_manifests),
+            chunk_entries,
+        );
+        let start = request
+            .manifest_cursor
+            .as_deref()
+            .map_or(0, |cursor| cursor.parse::<usize>().unwrap());
+        if repo.open_stalls && start > 0 {
+            next_manifest_cursor = Some(start.to_string());
+        } else {
+            manifest_chunks.extend(pages.get(start).cloned());
+            next_manifest_cursor = (start + 1 < pages.len()).then(|| (start + 1).to_string());
+        }
+    }
     Ok(Json(OpenResponse {
         protocol_version: repo.protocol_version.unwrap_or(NATIVE_PROTOCOL_VERSION),
         repo_id: REPO_ID.into(),
@@ -290,7 +331,44 @@ async fn open(
         zones: summaries,
         inline_manifests,
         published_slabs,
+        manifest_chunks,
+        next_manifest_cursor,
     }))
+}
+
+fn page_manifests(
+    summaries: &mut [ZoneFrontierSummary],
+    manifests: BTreeMap<ZoneId, Vec<u8>>,
+    chunk_entries: usize,
+) -> Vec<ManifestChunkPage> {
+    let mut pages = Vec::new();
+    for summary in summaries {
+        let Some(bytes) = manifests.get(&summary.zone) else {
+            continue;
+        };
+        let entries = ZoneManifest::decode_canonical(bytes)
+            .unwrap()
+            .into_entries();
+        let pieces = if entries.is_empty() {
+            vec![Vec::new()]
+        } else {
+            entries.chunks(chunk_entries).map(<[_]>::to_vec).collect()
+        };
+        let mut ids = Vec::new();
+        for (index, piece) in pieces.into_iter().enumerate() {
+            let bytes = ZoneManifest::from_entries(piece)
+                .unwrap()
+                .encode_canonical();
+            ids.push(manifest_id(&bytes));
+            pages.push(ManifestChunkPage {
+                zone: summary.zone.clone(),
+                index: index as u32,
+                bytes,
+            });
+        }
+        summary.manifest_id = Some(chunked_manifest_root(&ids));
+    }
+    pages
 }
 
 async fn sync(
@@ -310,6 +388,15 @@ async fn sync(
     for zone in &zones {
         let head = repo.head(zone);
         let known = request.frontier.get(zone).copied().unwrap_or(0);
+        if known > 0 && known <= repo.history_floor {
+            let message = format!(
+                "zone {zone} history through sequence {} was rebuilt or pruned; clone again with scope clone --native",
+                repo.history_floor
+            );
+            let body =
+                serde_json::json!({"code": "conflict", "message": message, "retryable": false});
+            return Err((StatusCode::CONFLICT, body.to_string()));
+        }
         if known >= head {
             frontier.insert(zone.clone(), head);
             continue;

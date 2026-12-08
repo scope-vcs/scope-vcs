@@ -141,7 +141,7 @@ impl BackgroundWork {
         self.start_clerk_user_deletion();
         self.start_git_segment_recovery();
         if self.state.native_vcs_enabled {
-            self.start_native_vcs_orphan_slab_sweep();
+            self.start_native_vcs_maintenance();
         }
         self.start_request_check_recovery();
         self.start_request_auto_merge();

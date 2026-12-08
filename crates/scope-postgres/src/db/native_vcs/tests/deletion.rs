@@ -36,6 +36,7 @@ async fn native_vcs_slab_ledger_survives_repository_deletion_for_reclamation() {
         size_bytes: 3,
         payload: NativeObjectPayload::Slab("live".into()),
     }];
+    stage_slab(&vcs, &pushed.slabs[0]).await;
     vcs.commit(pushed).await.unwrap();
     assert!(
         vcs.list_all_orphan_slabs(i64::MAX, 10)
