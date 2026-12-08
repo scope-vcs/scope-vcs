@@ -159,15 +159,7 @@ async fn native_vcs_first_native_push_initializes_an_awaiting_repository() {
     let native = native_with(true, RepoLifecycleState::AwaitingFirstPush).await;
     let readme = b"first\n".to_vec();
     let (status, _) = native
-        .post(
-            "open",
-            "public",
-            Some(&member()),
-            &OpenRequest {
-                ref_name: "main".into(),
-                include_history: false,
-            },
-        )
+        .post("open", "public", Some(&member()), &OpenRequest::head(false))
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let pushed = native
@@ -198,7 +190,7 @@ async fn native_vcs_first_native_push_initializes_an_awaiting_repository() {
             Some(&owner()),
             &OpenRequest {
                 ref_name: "feature".into(),
-                include_history: false,
+                ..OpenRequest::head(false)
             },
         )
         .await;
@@ -406,6 +398,19 @@ async fn native_vcs_orphan_slabs_are_reclaimed_with_their_stored_bytes() {
         .state
         .object_backend
         .put(&object_key, axum::body::Bytes::from_static(b"orphan bytes"))
+        .await
+        .unwrap();
+    native
+        .state
+        .metadata
+        .native_vcs()
+        .record_pending_slab(&scope_postgres::db::NativePendingSlab {
+            repo_id: TEST_REPO_ID.into(),
+            incarnation_id: incarnation.clone(),
+            zone: zone("public"),
+            slab_id: "orphan".into(),
+            object_key: object_key.clone(),
+        })
         .await
         .unwrap();
     native

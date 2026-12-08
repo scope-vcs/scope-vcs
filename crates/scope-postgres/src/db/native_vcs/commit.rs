@@ -1,4 +1,7 @@
-use super::rows::{mode_code, seq, seq_column};
+use super::{
+    manifests::{ManifestEdit, edit_manifest},
+    rows::{mode_code, seq, seq_column},
+};
 use crate::{
     db::{
         NativeVcsStore,
@@ -8,16 +11,17 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{repo_config::RepoConfig, views::ZoneId};
-use scope_vcs::{ChangeId, CommittedZone, DeltaOp, HashDomain, ObjectId, ZoneDelta, ZoneManifest};
+use scope_vcs::{ChangeId, CommittedZone, DeltaOp, ObjectId, ZoneDelta};
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait, Value,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeZoneCommit {
     pub zone: ZoneId,
     pub expected_head: u64,
+    pub history_base_seq: Option<u64>,
     pub ops: Vec<DeltaOp>,
 }
 
@@ -83,6 +87,7 @@ impl NativeVcsStore {
         reject_path_overlaps(&tx, &commit).await?;
         write_slabs(&tx, &commit, &heads).await?;
         write_objects(&tx, &commit.repo_id, &commit.objects).await?;
+        require_objects(&tx, &commit).await?;
         if !heads.is_empty() {
             tx.execute_raw(statement(
                 "UPDATE scope_repositories
@@ -262,23 +267,21 @@ async fn commit_zone(
     .await?;
     let row = tx
         .query_one_raw(statement(
-            "SELECT frontier.head_seq, frontier.history_floor_seq, manifest.manifest_bytes
-             FROM scope_vcs_zone_frontiers frontier
-             LEFT JOIN scope_vcs_zone_manifests manifest
-               ON manifest.repo_id = frontier.repo_id AND manifest.zone_id = frontier.zone_id
-             WHERE frontier.repo_id = $1 AND frontier.zone_id = $2",
+            "SELECT head_seq, history_floor_seq FROM scope_vcs_zone_frontiers
+             WHERE repo_id = $1 AND zone_id = $2",
             vec![repo_id.into(), zone.zone.as_str().into()],
         ))
         .await?
         .ok_or_else(|| PostgresError::internal_message("zone frontier disappeared"))?;
     let head = seq(row.try_get("", "head_seq")?)?;
     let floor = seq(row.try_get("", "history_floor_seq")?)?;
+    let pruned = |seq: u64| floor > 0 && seq <= floor;
+    if zone.history_base_seq.is_some_and(pruned) {
+        return Err(history_pruned(&zone.zone, floor));
+    }
     if head != zone.expected_head {
-        if floor > 0 && zone.expected_head <= floor {
-            return Err(PostgresError::conflict(format!(
-                "zone {} was rebuilt after a visibility change; clone again with scope clone --native",
-                zone.zone
-            )));
+        if pruned(zone.expected_head) {
+            return Err(history_pruned(&zone.zone, floor));
         }
         if zone.expected_head > head
             || paths_moved_since(tx, repo_id, zone, zone.expected_head).await?
@@ -289,10 +292,6 @@ async fn commit_zone(
             )));
         }
     }
-    let manifest = match row.try_get::<Option<Vec<u8>>>("", "manifest_bytes")? {
-        Some(bytes) => ZoneManifest::decode_canonical(&bytes).map_err(PostgresError::internal)?,
-        None => ZoneManifest::empty(),
-    };
     let delta = ZoneDelta {
         zone_seq: head + 1,
         change_id: commit.change_id,
@@ -302,15 +301,14 @@ async fn commit_zone(
         occurred_at_unix: commit.occurred_at_unix,
         ops: ZoneDelta::sorted_ops(zone.ops.clone()),
     };
-    let next = if delta.ops.is_empty() {
-        manifest
-    } else {
-        manifest
-            .apply_delta(&delta)
-            .map_err(PostgresError::invalid_input)?
-    };
-    let encoded = next.encode_canonical();
-    let manifest_id = ObjectId::hash(HashDomain::Manifest, &encoded);
+    edit_manifest(
+        tx,
+        repo_id,
+        &zone.zone,
+        ManifestEdit::Apply(delta.clone()),
+        commit.occurred_at_unix,
+    )
+    .await?;
     tx.execute_raw(statement(
         "INSERT INTO scope_vcs_delta_log (
             repo_id, zone_id, zone_seq, repo_seq, change_id, parent_seq, author_id, message,
@@ -348,26 +346,16 @@ async fn commit_zone(
         ],
     ))
     .await?;
-    tx.execute_raw(statement(
-        "INSERT INTO scope_vcs_zone_manifests (
-            repo_id, zone_id, manifest_id, manifest_bytes, updated_at_unix
-         ) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (repo_id, zone_id) DO UPDATE SET
-            manifest_id = EXCLUDED.manifest_id, manifest_bytes = EXCLUDED.manifest_bytes,
-            updated_at_unix = EXCLUDED.updated_at_unix",
-        vec![
-            repo_id.into(),
-            zone.zone.as_str().into(),
-            manifest_id.to_hex().into(),
-            encoded.into(),
-            commit.occurred_at_unix.max(0).into(),
-        ],
-    ))
-    .await?;
     Ok(CommittedZone {
         parent_seq: delta.parent_seq,
         zone_seq: delta.zone_seq,
     })
+}
+
+fn history_pruned(zone: &ZoneId, floor: u64) -> PostgresError {
+    PostgresError::conflict(format!(
+        "zone {zone} history through sequence {floor} was rebuilt or pruned; clone again with scope clone --native"
+    ))
 }
 
 fn ancestors(path: &str) -> Vec<String> {
@@ -422,48 +410,54 @@ async fn reject_path_overlaps(
     tx: &DatabaseTransaction,
     commit: &NativeCommit,
 ) -> Result<(), PostgresError> {
-    let mut upserted = (Vec::<String>::new(), Vec::<String>::new());
-    let mut prefixes = (Vec::<String>::new(), Vec::<String>::new());
+    let mut upserted = Vec::<String>::new();
+    let mut prefixes = (
+        Vec::<String>::new(),
+        Vec::<String>::new(),
+        Vec::<bool>::new(),
+    );
     for zone in &commit.zones {
         for op in &zone.ops {
             let DeltaOp::Upsert { path, .. } = op else {
                 continue;
             };
-            upserted.0.push(zone.zone.as_str().to_string());
-            upserted.1.push(path.as_str().to_string());
-            for candidate in ancestors(path.as_str())
+            upserted.push(path.as_str().to_string());
+            for (candidate, strict) in ancestors(path.as_str())
                 .into_iter()
-                .chain([path.as_str().to_string()])
+                .map(|ancestor| (ancestor, true))
+                .chain([(path.as_str().to_string(), false)])
             {
                 prefixes.0.push(zone.zone.as_str().to_string());
                 prefixes.1.push(candidate);
+                prefixes.2.push(strict);
             }
         }
     }
-    if upserted.1.is_empty() {
+    if upserted.is_empty() {
         return Ok(());
     }
     let overlap = tx
         .query_one_raw(statement(
             r#"SELECT 1 AS overlap
-             FROM unnest($4::text[], $5::text[]) AS c(zone_id, path)
+             FROM unnest($3::text[], $4::text[], $5::bool[]) AS c(zone_id, path, strict)
              JOIN scope_vcs_path_versions existing ON existing.repo_id = $1
                AND existing.path COLLATE "C" = c.path COLLATE "C"
-               AND existing.zone_id <> c.zone_id AND existing.is_latest AND NOT existing.deleted
+               AND (c.strict OR existing.zone_id <> c.zone_id)
+               AND existing.is_latest AND NOT existing.deleted
              UNION ALL
              SELECT 1 AS overlap
-             FROM unnest($2::text[], $3::text[]) AS u(zone_id, path)
+             FROM unnest($2::text[]) AS u(path)
              JOIN scope_vcs_path_versions existing ON existing.repo_id = $1
                AND existing.path COLLATE "C" >= (u.path || '/') COLLATE "C"
                AND existing.path COLLATE "C" < (u.path || '0') COLLATE "C"
-               AND existing.zone_id <> u.zone_id AND existing.is_latest AND NOT existing.deleted
+               AND existing.is_latest AND NOT existing.deleted
              LIMIT 1"#,
             vec![
                 commit.repo_id.as_str().into(),
-                upserted.0.into(),
-                upserted.1.into(),
+                upserted.into(),
                 prefixes.0.into(),
                 prefixes.1.into(),
+                prefixes.2.into(),
             ],
         ))
         .await?;
@@ -536,11 +530,42 @@ async fn record_path_states(
     Ok(())
 }
 
+pub(super) async fn clear_pending_slabs(
+    tx: &DatabaseTransaction,
+    object_keys: &[String],
+) -> Result<(), PostgresError> {
+    let unique = object_keys.iter().cloned().collect::<BTreeSet<_>>();
+    if unique.is_empty() {
+        return Ok(());
+    }
+    let expected = unique.len() as u64;
+    let cleared = tx
+        .execute_raw(statement(
+            "DELETE FROM scope_vcs_pending_slabs
+             WHERE object_key = ANY($1::text[]) AND NOT reclaiming",
+            vec![unique.into_iter().collect::<Vec<_>>().into()],
+        ))
+        .await?
+        .rows_affected();
+    if cleared != expected {
+        return Err(PostgresError::conflict(
+            "staged slab expired before commit; retry",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn write_slabs(
     tx: &DatabaseTransaction,
     commit: &NativeCommit,
     heads: &BTreeMap<ZoneId, CommittedZone>,
 ) -> Result<(), PostgresError> {
+    let keys = commit
+        .slabs
+        .iter()
+        .map(|slab| slab.object_key.clone())
+        .collect::<Vec<_>>();
+    clear_pending_slabs(tx, &keys).await?;
     for slab in &commit.slabs {
         let seq = seq_column(heads.get(&slab.zone).map_or(0, |head| head.zone_seq))?;
         let key_version = i16::try_from(slab.key_version)
@@ -564,6 +589,48 @@ pub(super) async fn write_slabs(
         .await?;
     }
     Ok(())
+}
+
+pub(super) async fn require_objects(
+    tx: &DatabaseTransaction,
+    commit: &NativeCommit,
+) -> Result<(), PostgresError> {
+    let (zones, ids): (Vec<String>, Vec<String>) = commit
+        .zones
+        .iter()
+        .flat_map(|zone| {
+            zone.ops.iter().filter_map(|op| match op {
+                DeltaOp::Upsert { object_id, .. } => {
+                    Some((zone.zone.as_str().to_string(), object_id.to_hex()))
+                }
+                DeltaOp::Delete { .. } => None,
+            })
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .unzip();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let missing = tx
+        .query_one_raw(statement(
+            "SELECT 1 AS missing
+             FROM unnest($2::text[], $3::text[]) AS wanted(zone_id, object_id)
+             WHERE NOT EXISTS (
+               SELECT 1 FROM scope_vcs_objects object
+               WHERE object.repo_id = $1 AND object.zone_id = wanted.zone_id
+                 AND object.object_id = wanted.object_id
+             )
+             LIMIT 1",
+            vec![commit.repo_id.as_str().into(), zones.into(), ids.into()],
+        ))
+        .await?;
+    match missing {
+        Some(_) => Err(PostgresError::conflict(
+            "an object this change reuses was pruned before it landed; retry",
+        )),
+        None => Ok(()),
+    }
 }
 
 pub(super) async fn write_objects(

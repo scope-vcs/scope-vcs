@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 
 import {
-  MAX_WANTED_OBJECTS, NATIVE_PROTOCOL_VERSION, blobId, encodeObjectFrames, manifestId,
+  MAX_WANTED_OBJECTS, NATIVE_PROTOCOL_VERSION, blobId, chunkedManifestRoot, encodeManifest, encodeObjectFrames,
+  manifestId,
 } from './native-vcs-objects.mjs';
 
 const INLINE_LIMIT = 262_144;
@@ -28,23 +29,6 @@ function hidesPrivateDescendant(path) {
   return '/secret/'.startsWith(`${path.toLowerCase()}/`);
 }
 
-export function encodeManifest(entries) {
-  const parts = [Buffer.from([1]), u64(entries.length)];
-  for (const entry of [...entries].sort((left, right) => (left.path < right.path ? -1 : 1))) {
-    const path = Buffer.from(entry.path);
-    const mode = Buffer.alloc(4);
-    mode.writeUInt32LE(entry.mode);
-    parts.push(u64(path.length), path, mode, Buffer.from(entry.objectId, 'hex'), u64(entry.sizeBytes));
-  }
-  return Buffer.concat(parts);
-}
-
-function u64(value) {
-  const out = Buffer.alloc(8);
-  out.writeBigUInt64LE(BigInt(value));
-  return out;
-}
-
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -57,6 +41,8 @@ export class NativeVcsStub {
     this.tickets = new Map();
     this.changes = [];
     this.requests = [];
+    this.openConflicts = options.openConflicts ?? 0;
+    this.openPageEntries = [];
     this.incarnationId = `inc_${randomBytes(8).toString('hex')}`;
   }
 
@@ -117,6 +103,7 @@ export class NativeVcsStub {
 
   open(view, input) {
     const zones = VIEWS[view].filter((zone) => this.zones[zone].seq > 0);
+    if (this.options.openChunkEntries && input.max_manifest_entries) return this.#openPage(view, zones, input);
     const manifests = Object.fromEntries(zones.map((zone) => [zone, encodeManifest([...this.zones[zone].files.values()])]));
     return {
       protocol_version: this.options.protocolVersion ?? NATIVE_PROTOCOL_VERSION, repo_id: 'stub', incarnation_id: this.incarnationId,
@@ -124,6 +111,35 @@ export class NativeVcsStub {
       zones: zones.map((zone) => ({ zone, head_seq: this.zones[zone].seq, manifest_id: manifestId(manifests[zone]) })),
       inline_manifests: Object.fromEntries(Object.entries(manifests).map(([zone, bytes]) => [zone, bytes.toString('base64')])),
       published_slabs: input.include_history ? this.#slabsIn(view) : [],
+    };
+  }
+
+  #openPage(view, zones, input) {
+    if (input.manifest_cursor && this.openConflicts > 0) {
+      this.openConflicts -= 1;
+      throw new HttpError(409, 'the zone manifest changed while it was being read; open again');
+    }
+    this.openPageEntries.push(input.max_manifest_entries);
+    const size = this.options.openChunkEntries;
+    const chunks = [];
+    const summaries = zones.map((zone) => {
+      const entries = [...this.zones[zone].files.values()].sort((left, right) => (left.path < right.path ? -1 : 1));
+      const ids = [];
+      for (let start = 0; start === 0 || start < entries.length; start += size) {
+        const bytes = encodeManifest(entries.slice(start, start + size));
+        ids.push(manifestId(bytes));
+        chunks.push({ zone, index: ids.length - 1, bytes: bytes.toString('base64') });
+      }
+      return { zone, head_seq: this.zones[zone].seq, manifest_id: chunkedManifestRoot(ids) };
+    });
+    const start = Number(input.manifest_cursor ?? 0);
+    const page = chunks.slice(start, start + 1);
+    return {
+      protocol_version: NATIVE_PROTOCOL_VERSION, repo_id: 'stub', incarnation_id: this.incarnationId,
+      view, change_id: this.latestChange(view), zones: summaries, inline_manifests: {},
+      published_slabs: input.include_history && start === 0 ? this.#slabsIn(view) : [],
+      manifest_chunks: page,
+      ...(start + 1 < chunks.length ? { next_manifest_cursor: String(start + 1) } : {}),
     };
   }
 

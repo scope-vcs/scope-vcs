@@ -1,12 +1,14 @@
 import { performance } from 'node:perf_hooks';
 
 import {
-  MAX_WANTED_OBJECTS, NATIVE_PROTOCOL_VERSION, decodeManifest, decodeObjectFrames, decodeWireObject, stageChanges,
-  uploadedObject,
+  MAX_WANTED_OBJECTS, NATIVE_PROTOCOL_VERSION, chunkedManifestRoot, decodeManifest, decodeObjectFrames,
+  decodeWireObject, encodeManifest, manifestId, stageChanges, uploadedObject,
 } from './native-vcs-objects.mjs';
 
 export const MAIN_REF = 'main';
 export const OBJECT_FETCH_BATCH_BYTES = 64 * 1024 * 1024;
+export const OPEN_PAGE_ENTRIES = 8192;
+const OPEN_ATTEMPTS = 3;
 
 export function nativeVcsPath(view, owner, repo, action) {
   return `/vcs/v1/${encodeURIComponent(view)}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${action}`;
@@ -56,11 +58,50 @@ export class NativeVcsClient {
     }
   }
 
-  async open({ includeHistory = false } = {}, started) {
-    const opened = await this.request('POST', 'open', { ref_name: MAIN_REF, include_history: includeHistory }, started);
+  async openPage(body, started) {
+    const opened = await this.request('POST', 'open', body, started);
     const version = opened.json?.protocol_version;
     if (!opened.ok || version === NATIVE_PROTOCOL_VERSION) return opened;
     return { ...opened, ok: false, error: `open: unsupported native protocol version ${version ?? 'missing'} (expected ${NATIVE_PROTOCOL_VERSION})` };
+  }
+
+  async open({ includeHistory = false, maxManifestEntries = OPEN_PAGE_ENTRIES } = {}, started = performance.now()) {
+    let bytes = 0;
+    let last = null;
+    let changed = null;
+    for (let attempt = 0; attempt < OPEN_ATTEMPTS; attempt += 1) {
+      const pages = [];
+      const seen = new Set();
+      let cursor = null;
+      for (;;) {
+        const body = { ref_name: MAIN_REF, include_history: includeHistory, max_manifest_entries: maxManifestEntries };
+        if (cursor) body.manifest_cursor = cursor;
+        last = await this.openPage(body, started);
+        bytes += last.bytes;
+        if (last.status === 409 && (cursor || /changed while it was being read/.test(last.text))) {
+          changed = last;
+          break;
+        }
+        if (!last.ok) return { ...last, bytes };
+        if (pages.length && !sameOpenFrontier(pages[0], last.json)) break;
+        cursor = last.json.next_manifest_cursor ?? null;
+        if (cursor && !(last.json.manifest_chunks || []).length) {
+          return { ...last, bytes, ok: false, error: 'open: Scope sent an empty native manifest page' };
+        }
+        if (cursor && seen.has(cursor)) return { ...last, bytes, ok: false, error: 'open: Scope repeated a native manifest page' };
+        if (cursor) seen.add(cursor);
+        pages.push(last.json);
+        if (!cursor) {
+          try {
+            return { ...last, bytes, pages: pages.length, json: assembleOpenPages(pages) };
+          } catch (error) {
+            return { ...last, bytes, ok: false, error: `open: ${error.message}` };
+          }
+        }
+      }
+    }
+    const cause = changed ? ` (${changed.error})` : '';
+    return { ...last, bytes, ok: false, error: `open: the repository kept changing while it was being opened${cause}` };
   }
 
   async requestFrames(method, action, body = undefined, started = performance.now()) {
@@ -263,8 +304,8 @@ export class NativeVcsClient {
     }, started);
   }
 
-  async clone(started = performance.now()) {
-    const opened = await this.open({ includeHistory: false }, started);
+  async clone(started = performance.now(), { maxManifestEntries } = {}) {
+    const opened = await this.open({ includeHistory: false, maxManifestEntries }, started);
     if (!opened.ok) return { ...opened, stage: 'open' };
     const totals = { bytes: opened.bytes, objects: 0, logicalBytes: 0, objectBatches: 0 };
     const fail = (stage, error, extra = {}) => ({ ...opened, ...extra, ...totals, ok: false, stage, error });
@@ -321,6 +362,38 @@ function uniqueUploads(staged) {
 export function frontierOf(response) {
   if (response?.frontier) return { ...response.frontier };
   return Object.fromEntries((response?.zones || []).map(({ zone, head_seq: headSeq }) => [zone, headSeq]));
+}
+
+function sameOpenFrontier(first, page) {
+  return first.incarnation_id === page.incarnation_id && JSON.stringify(first.zones) === JSON.stringify(page.zones);
+}
+
+export function assembleOpenPages(pages) {
+  const [first] = pages;
+  const chunks = new Map();
+  for (const page of pages) {
+    for (const chunk of page.manifest_chunks || []) {
+      const received = chunks.get(chunk.zone) || [];
+      if (chunk.index !== received.length) throw new Error(`zone ${chunk.zone} manifest chunk ${chunk.index} arrived out of order`);
+      received.push(Buffer.from(chunk.bytes, 'base64'));
+      chunks.set(chunk.zone, received);
+    }
+  }
+  const inline = { ...(first.inline_manifests || {}) };
+  const zones = first.zones.map((summary) => {
+    const received = chunks.get(summary.zone);
+    if (!received) return summary;
+    chunks.delete(summary.zone);
+    if (chunkedManifestRoot(received.map((bytes) => manifestId(bytes))) !== summary.manifest_id) {
+      throw new Error(`zone ${summary.zone} manifest chunks do not match the zone root`);
+    }
+    const encoded = encodeManifest(received.flatMap((bytes) => decodeManifest(bytes)));
+    inline[summary.zone] = encoded.toString('base64');
+    return { ...summary, manifest_id: manifestId(encoded) };
+  });
+  if (chunks.size) throw new Error(`manifest chunks arrived for unknown zone ${[...chunks.keys()][0]}`);
+  const { manifest_chunks: _chunks, next_manifest_cursor: _cursor, ...rest } = first;
+  return { ...rest, zones, inline_manifests: inline };
 }
 
 export function openPaths(openResponse) {

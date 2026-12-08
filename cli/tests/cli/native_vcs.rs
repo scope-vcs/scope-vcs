@@ -1,3 +1,4 @@
+mod large_scale;
 mod server;
 mod transport;
 mod workspace_safety;

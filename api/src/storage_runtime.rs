@@ -1,5 +1,8 @@
 use crate::{
-    config::{data_dir, git_cache_max_bytes_from_env, git_repo_root, native_vcs_enabled_from_env},
+    config::{
+        NativeHistoryWindow, data_dir, git_cache_max_bytes_from_env, git_repo_root,
+        native_vcs_enabled_from_env, native_vcs_history_window_from_env,
+    },
     git::repository_engine::RepositoryEngine,
     object_store_config::{encryption_key_from_env, s3_backend_from_env},
     persistence::ensure_private_dir,
@@ -18,14 +21,21 @@ pub(crate) struct NativeVcsRuntime {
     pub(crate) enabled: bool,
     pub(crate) master_key: Arc<MasterKey>,
     pub(crate) object_backend: Arc<dyn ObjectBackend>,
+    pub(crate) history_window: NativeHistoryWindow,
 }
 
 impl NativeVcsRuntime {
-    fn new(enabled: bool, raw_key: &[u8; 32], object_backend: Arc<dyn ObjectBackend>) -> Self {
+    fn new(
+        enabled: bool,
+        raw_key: &[u8; 32],
+        object_backend: Arc<dyn ObjectBackend>,
+        history_window: NativeHistoryWindow,
+    ) -> Self {
         Self {
             enabled,
             master_key: Arc::new(MasterKey::derive_from_root(raw_key, VCS_MASTER_KEY_VERSION)),
             object_backend,
+            history_window,
         }
     }
 }
@@ -69,8 +79,15 @@ impl StorageRuntime {
             key.clone(),
             scope_storage::GitSegmentStoreConfig::from_env(data_dir.join("git-segments"))?,
         )?;
-        let native_vcs =
-            NativeVcsRuntime::new(native_vcs_enabled_from_env(), &raw_key, backend.clone());
+        let enabled = native_vcs_enabled_from_env();
+        let history_window = if enabled {
+            native_vcs_history_window_from_env().map_err(|error| {
+                anyhow::anyhow!("native VCS history retention is invalid: {error}")
+            })?
+        } else {
+            NativeHistoryWindow::default()
+        };
+        let native_vcs = NativeVcsRuntime::new(enabled, &raw_key, backend.clone(), history_window);
         Self::new(
             data_dir,
             Arc::new(EncryptedObjectStore::new(backend, key)),
@@ -106,7 +123,12 @@ impl StorageRuntime {
             RuntimeBudgets::from_config(Default::default()),
             crate::config::DEFAULT_GIT_CACHE_MAX_BYTES,
             Arc::from(b"scope-test-push-intent-signing-key".as_slice()),
-            NativeVcsRuntime::new(false, &[7_u8; 32], object_backend.clone()),
+            NativeVcsRuntime::new(
+                false,
+                &[7_u8; 32],
+                object_backend.clone(),
+                NativeHistoryWindow::default(),
+            ),
         )
         .unwrap();
         storage.test_object_backend = object_backend;

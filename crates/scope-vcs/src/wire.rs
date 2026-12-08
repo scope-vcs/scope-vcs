@@ -16,6 +16,21 @@ pub struct OpenRequest {
     pub ref_name: String,
     #[serde(default)]
     pub include_history: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_manifest_entries: Option<u32>,
+}
+
+impl OpenRequest {
+    pub fn head(include_history: bool) -> Self {
+        Self {
+            ref_name: MAIN_REF.to_string(),
+            include_history,
+            manifest_cursor: None,
+            max_manifest_entries: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +61,18 @@ pub struct OpenResponse {
     #[serde(with = "base64_map")]
     pub inline_manifests: BTreeMap<ZoneId, Vec<u8>>,
     pub published_slabs: Vec<PublishedSlabDescriptor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manifest_chunks: Vec<ManifestChunkPage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_manifest_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestChunkPage {
+    pub zone: ZoneId,
+    pub index: u32,
+    #[serde(with = "base64_bytes")]
+    pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

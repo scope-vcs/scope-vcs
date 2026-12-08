@@ -1,13 +1,14 @@
-use super::{access::NativeRepo, rebuild::ensure_current_policy, storage};
+use super::{access::NativeRepo, manifest_pages, rebuild::ensure_current_policy, storage};
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
 use scope_postgres::db::{
     NativeDeltaPageLimit, NativeObjectLocation, NativeSlabRecord, NativeZoneFrontier,
+    NativeZoneHead,
 };
 use scope_vcs::{
-    DeltaOp, HashDomain, MAIN_REF, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
+    DeltaOp, MAIN_REF, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
     OpenResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, WireObject, ZoneDelta,
-    ZoneFrontierSummary, ZoneManifest, encode_object_frames,
+    ZoneFrontierSummary, encode_object_frames,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,6 +29,20 @@ const DEFAULT_SYNC_LIMITS: SyncLimits = SyncLimits {
     max_bytes: 8 * 1024 * 1024,
     max_inline_bytes: 16 * 1024 * 1024,
 };
+
+pub(super) fn ensure_after_floor(
+    zone: &ZoneId,
+    seq: u64,
+    head: &NativeZoneHead,
+) -> Result<(), ApiError> {
+    let floor = head.history_floor_seq;
+    if floor > 0 && seq <= floor {
+        return Err(ApiError::conflict(format!(
+            "zone {zone} history through sequence {floor} was rebuilt or pruned; clone again with scope clone --native"
+        )));
+    }
+    Ok(())
+}
 
 pub(super) fn ensure_main(ref_name: &str) -> Result<(), ApiError> {
     if ref_name == MAIN_REF {
@@ -53,32 +68,16 @@ fn visible_manifest(
     repo: &NativeRepo,
     frontier: &NativeZoneFrontier,
 ) -> Result<Option<(ObjectId, Vec<u8>)>, ApiError> {
-    let (Some(id), Some(bytes)) = (frontier.manifest_id, frontier.manifest.as_ref()) else {
+    let Some(bytes) = frontier.manifest.as_ref() else {
         return Ok(None);
     };
-    let manifest = ZoneManifest::decode_canonical(bytes).map_err(|error| {
-        ApiError::internal_message(format!("stored zone manifest is unreadable: {error}"))
-    })?;
-    let views = repo.repo_config.views();
-    let entries = manifest.entries();
-    if entries
-        .iter()
-        .all(|entry| views.shows(&repo.view, &entry.path, &frontier.zone))
-    {
-        return Ok(Some((id, bytes.clone())));
-    }
-    let shown = entries
-        .iter()
-        .filter(|entry| views.shows(&repo.view, &entry.path, &frontier.zone))
-        .cloned()
-        .collect();
-    let filtered = ZoneManifest::from_entries(shown)
-        .map_err(|error| ApiError::internal_message(error.to_string()))?
-        .encode_canonical();
-    Ok(Some((
-        ObjectId::hash(HashDomain::Manifest, &filtered),
-        filtered,
-    )))
+    manifest_pages::visible_bytes(
+        repo.repo_config.views(),
+        &repo.view,
+        &frontier.zone,
+        bytes.clone(),
+    )
+    .map(Some)
 }
 
 pub(super) async fn open(
@@ -87,23 +86,26 @@ pub(super) async fn open(
     request: OpenRequest,
 ) -> Result<OpenResponse, ApiError> {
     ensure_main(&request.ref_name)?;
+    if request.manifest_cursor.is_some() && request.max_manifest_entries.is_none() {
+        return Err(ApiError::bad_request(
+            "a native manifest cursor requires max_manifest_entries",
+        ));
+    }
     ensure_current_policy(state, &repo).await?;
     let store = state.metadata.native_vcs();
-    let frontiers = store.zone_frontiers(&repo.repo_id, &repo.zones).await?;
-    let mut zones = Vec::with_capacity(frontiers.len());
-    let mut inline_manifests = BTreeMap::new();
-    for frontier in frontiers.values() {
-        let manifest = visible_manifest(&repo, frontier)?;
-        zones.push(ZoneFrontierSummary {
-            zone: frontier.zone.clone(),
-            head_seq: frontier.head_seq,
-            manifest_id: manifest.as_ref().map(|(id, _)| *id),
-        });
-        if let Some((_, bytes)) = manifest {
-            inline_manifests.insert(frontier.zone.clone(), bytes);
+    let page = match request.max_manifest_entries {
+        Some(max_entries) => {
+            manifest_pages::page(
+                state,
+                &repo,
+                request.manifest_cursor.as_deref(),
+                max_entries,
+            )
+            .await?
         }
-    }
-    let published_slabs = if request.include_history {
+        None => inline_manifests(state, &repo).await?,
+    };
+    let published_slabs = if request.include_history && request.manifest_cursor.is_none() {
         store
             .published_slabs(&repo.repo_id, &repo.incarnation_id, &repo.zones, None)
             .await?
@@ -119,10 +121,36 @@ pub(super) async fn open(
         repo_id: repo.repo_id,
         incarnation_id: Some(repo.incarnation_id),
         view: repo.view,
-        zones,
-        inline_manifests,
+        zones: page.zones,
+        inline_manifests: page.inline,
         published_slabs,
+        manifest_chunks: page.chunks,
+        next_manifest_cursor: page.next_cursor,
     })
+}
+
+async fn inline_manifests(
+    state: &AppState,
+    repo: &NativeRepo,
+) -> Result<manifest_pages::ManifestPage, ApiError> {
+    let frontiers = state
+        .metadata
+        .native_vcs()
+        .zone_frontiers(&repo.repo_id, &repo.zones)
+        .await?;
+    let mut page = manifest_pages::ManifestPage::default();
+    for frontier in frontiers.values() {
+        let manifest = visible_manifest(repo, frontier)?;
+        page.zones.push(ZoneFrontierSummary {
+            zone: frontier.zone.clone(),
+            head_seq: frontier.head_seq,
+            manifest_id: manifest.as_ref().map(|(id, _)| *id),
+        });
+        if let Some((_, bytes)) = manifest {
+            page.inline.insert(frontier.zone.clone(), bytes);
+        }
+    }
+    Ok(page)
 }
 
 pub(super) async fn sync(
@@ -162,11 +190,7 @@ pub(super) async fn sync_with_limits(
                 "client frontier for zone {zone} is ahead of the server"
             )));
         }
-        if current.history_floor_seq > 0 && known <= current.history_floor_seq {
-            return Err(ApiError::conflict(format!(
-                "zone {zone} was rebuilt after a visibility change; clone again with scope clone --native"
-            )));
-        }
+        ensure_after_floor(&zone, known, &current)?;
         if known == current.head_seq {
             frontier.insert(zone, current.head_seq);
             continue;
@@ -191,6 +215,23 @@ pub(super) async fn sync_with_limits(
                 },
             )
             .await?;
+        ensure_after_floor(
+            &zone,
+            known,
+            &NativeZoneHead {
+                history_floor_seq: page.history_floor_seq,
+                ..current
+            },
+        )?;
+        if page
+            .deltas
+            .first()
+            .is_some_and(|delta| delta.parent_seq != known)
+        {
+            return Err(ApiError::conflict(format!(
+                "zone {zone} history through sequence {known} was rebuilt or pruned; clone again with scope clone --native"
+            )));
+        }
         let delivered_seq = page.deltas.last().map_or(known, |delta| delta.zone_seq);
         frontier.insert(zone.clone(), delivered_seq);
         if delivered_seq < current.head_seq {

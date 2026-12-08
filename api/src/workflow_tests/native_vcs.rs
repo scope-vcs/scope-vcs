@@ -9,6 +9,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 mod backends;
 mod backfill;
+mod large_scale;
 mod merges;
 mod policy;
 mod public;
@@ -219,10 +220,7 @@ impl Native {
     }
 
     async fn open(&self, view: &str, bearer: &str) -> OpenResponse {
-        let request = OpenRequest {
-            ref_name: "main".into(),
-            include_history: true,
-        };
+        let request = OpenRequest::head(true);
         self.ok("open", view, bearer, &request).await
     }
 
@@ -257,10 +255,7 @@ fn manifest_paths(open: &OpenResponse, zone_name: &str) -> Vec<String> {
 #[tokio::test]
 async fn native_vcs_routes_are_not_found_while_the_flag_is_off() {
     let native = native_with(false, RepoLifecycleState::Ready).await;
-    let open = OpenRequest {
-        ref_name: "main".into(),
-        include_history: false,
-    };
+    let open = OpenRequest::head(false);
     for action in ["open", "sync", "prepare", "apply", "merge", "objects"] {
         let (status, _) = native.post(action, "private", Some(&owner()), &open).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
@@ -359,10 +354,7 @@ async fn native_vcs_pushes_and_syncs_each_view_through_only_its_zones() {
             "open",
             "private",
             Some(&member()),
-            &OpenRequest {
-                ref_name: "main".into(),
-                include_history: false,
-            },
+            &OpenRequest::head(false),
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
