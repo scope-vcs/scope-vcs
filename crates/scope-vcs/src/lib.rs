@@ -17,6 +17,7 @@ mod slab;
 mod slab_format;
 mod slab_reader;
 mod union;
+mod upload;
 mod wire;
 
 pub use authorize::{PathRejection, PathRejectionReason, authorize_op, authorize_path};
@@ -25,7 +26,9 @@ pub use delta::{
 };
 pub use error::VcsError;
 pub use frames::{
-    OBJECT_FRAMES_MAGIC, OBJECT_FRAMES_VERSION, decode_object_frames, encode_object_frames,
+    OBJECT_FRAMES_CONTENT_TYPE, OBJECT_FRAMES_MAGIC, OBJECT_FRAMES_VERSION,
+    OBJECT_FRAMES_VERSION_HEADER, OBJECT_FRAMES_VERSION_V2, ObjectFrameEncoder,
+    decode_object_frames, encode_object_frames, object_frames_header,
 };
 pub use id::{ChangeId, FileMode, HashDomain, ObjectId, blob_id};
 pub use inline::{Incarnation, open_inline_object, seal_inline_object};
@@ -43,6 +46,9 @@ pub use policy::policy_digest;
 pub use slab::{SealedSlab, SlabWriter};
 pub use slab_reader::SlabReader;
 pub use union::{UnionEntry, union_view_manifests};
+pub use upload::{
+    UPLOAD_CONTENT_TYPE, UPLOAD_MAGIC, UPLOAD_VERSION, UploadRequest, decode_upload, encode_upload,
+};
 pub use wire::{
     ApplyRequest, ApplyResponse, CommittedZone, INLINE_UPLOAD_LIMIT_BYTES, MAIN_REF,
     ManifestChunkPage, MergeRequest, MergeResponse, NATIVE_PROTOCOL_VERSION, ObjectsRequest,

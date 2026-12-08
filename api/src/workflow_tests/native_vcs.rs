@@ -3,7 +3,8 @@ use scope_api_contract::routes;
 use scope_domain::repo_config::RepoConfigFileRule;
 use scope_vcs::{
     ApplyRequest, ApplyResponse, DeltaOp, FileMode, OpenRequest, OpenResponse, PrepareRequest,
-    PrepareResponse, SyncRequest, SyncResponse, UploadedObject, ZoneManifest, blob_id,
+    PrepareResponse, SyncRequest, SyncResponse, UPLOAD_CONTENT_TYPE, UploadRequest, UploadedObject,
+    ZoneManifest, blob_id, encode_upload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -139,16 +140,60 @@ impl Native {
         bearer: Option<&str>,
         body: &T,
     ) -> (StatusCode, Vec<u8>) {
-        let uri = match action {
-            "open" => routes::vcs_open(view, TEST_REPO_OWNER, TEST_REPO_NAME),
-            "sync" => routes::vcs_sync(view, TEST_REPO_OWNER, TEST_REPO_NAME),
-            "prepare" => routes::vcs_prepare(view, TEST_REPO_OWNER, TEST_REPO_NAME),
-            "apply" => routes::vcs_apply(view, TEST_REPO_OWNER, TEST_REPO_NAME),
-            "merge" => routes::vcs_merge(view, TEST_REPO_OWNER, TEST_REPO_NAME),
-            _ => routes::vcs_objects(view, TEST_REPO_OWNER, TEST_REPO_NAME),
-        };
         let body = serde_json::to_string(body).unwrap();
-        self.call("POST", &uri, bearer, Some(body)).await
+        self.call("POST", &action_uri(action, view), bearer, Some(body))
+            .await
+    }
+
+    async fn send(
+        &self,
+        request: axum::http::request::Builder,
+        bearer: Option<&str>,
+        body: Vec<u8>,
+    ) -> (StatusCode, Vec<u8>) {
+        let mut request = request.header(
+            scope_api_contract::CLI_PROTOCOL_HEADER,
+            scope_api_contract::CLI_PROTOCOL_VERSION,
+        );
+        if let Some(bearer) = bearer {
+            request = request.header(AUTHORIZATION, bearer);
+        }
+        let response = self
+            .app
+            .clone()
+            .oneshot(request.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 64 * 1024 * 1024)
+            .await
+            .unwrap();
+        (status, body.to_vec())
+    }
+
+    async fn post_binary(
+        &self,
+        action: &str,
+        view: &str,
+        bearer: Option<&str>,
+        body: Vec<u8>,
+    ) -> (StatusCode, Vec<u8>) {
+        let request = Request::builder()
+            .method("POST")
+            .uri(action_uri(action, view))
+            .header(CONTENT_TYPE, UPLOAD_CONTENT_TYPE);
+        self.send(request, bearer, body).await
+    }
+
+    async fn post_upload<T: UploadRequest>(
+        &self,
+        action: &str,
+        view: &str,
+        bearer: &str,
+        request: T,
+    ) -> (StatusCode, Vec<u8>) {
+        self.post_binary(action, view, Some(bearer), encode_upload(request).unwrap())
+            .await
     }
 
     async fn ok<T: Serialize, R: DeserializeOwned>(
@@ -238,6 +283,17 @@ impl Native {
     }
 }
 
+fn action_uri(action: &str, view: &str) -> String {
+    match action {
+        "open" => routes::vcs_open(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+        "sync" => routes::vcs_sync(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+        "prepare" => routes::vcs_prepare(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+        "apply" => routes::vcs_apply(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+        "merge" => routes::vcs_merge(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+        _ => routes::vcs_objects(view, TEST_REPO_OWNER, TEST_REPO_NAME),
+    }
+}
+
 fn manifest_paths(open: &OpenResponse, zone_name: &str) -> Vec<String> {
     open.inline_manifests
         .get(&zone(zone_name))
@@ -290,6 +346,79 @@ async fn native_vcs_authenticates_before_reading_large_or_invalid_bodies() {
         .call("POST", &open, Some(&owner()), Some(oversized_meta))
         .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+fn apply_request(ticket_id: String, ops: &[DeltaOp], uploads: Vec<UploadedObject>) -> ApplyRequest {
+    ApplyRequest {
+        ticket_id,
+        message: "binary change".into(),
+        ops: ops.to_vec(),
+        uploaded_objects: uploads,
+    }
+}
+
+#[tokio::test]
+async fn native_vcs_binary_uploads_apply_after_auth_and_reject_bad_envelopes() {
+    let native = native().await;
+    let (status, _) = native
+        .post_binary("apply", "private", None, b"SVUP garbage".to_vec())
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let source = b"pub fn binary() {}\n".repeat(256);
+    let ops = [upsert("/src/lib.rs", &source)];
+    let ticket = native.prepare("private", &owner(), &ops).await;
+    let request = apply_request(ticket.ticket_id.clone(), &ops, vec![upload(&source)]);
+    let encoded = encode_upload(request.clone()).unwrap();
+    assert!(encoded.len() * 10 < serde_json::to_vec(&request).unwrap().len());
+
+    let mut tampered = encoded.clone();
+    *tampered.last_mut().unwrap() ^= 1;
+    let forged = encode_upload(apply_request(
+        ticket.ticket_id.clone(),
+        &ops,
+        vec![UploadedObject {
+            object_id: blob_id(&source),
+            bytes: b"forged".to_vec(),
+        }],
+    ))
+    .unwrap();
+    let mut oversized = encoded.clone();
+    let metadata_len = u32::from_le_bytes(oversized[6..10].try_into().unwrap()) as usize;
+    let raw_len = 10 + metadata_len + 10 + 40 + 1;
+    oversized[raw_len..raw_len + 8].copy_from_slice(&(48_u64 * 1024 * 1024 + 1).to_le_bytes());
+    for (body, expected) in [
+        (tampered, StatusCode::BAD_REQUEST),
+        (forged, StatusCode::BAD_REQUEST),
+        (b"not an upload".to_vec(), StatusCode::BAD_REQUEST),
+        (
+            encoded[..encoded.len() - 1].to_vec(),
+            StatusCode::BAD_REQUEST,
+        ),
+        (oversized, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let (status, body) = native
+            .post_binary("apply", "private", Some(&owner()), body)
+            .await;
+        assert_eq!(status, expected, "{}", String::from_utf8_lossy(&body));
+    }
+
+    let (status, body) = native
+        .post_binary("apply", "private", Some(&owner()), encoded)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let applied: ApplyResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(applied.merged_paths, 1);
+    let synced = native.sync("public", &member(), true).await;
+    assert_eq!(synced.objects.len(), 1);
+    assert_eq!(synced.objects[0].bytes, source);
+
+    let json_source = b"json still works\n".to_vec();
+    let json_ops = [upsert("/json.txt", &json_source)];
+    let pushed = native
+        .push("private", &owner(), &json_ops, vec![upload(&json_source)])
+        .await;
+    assert_eq!(pushed.merged_paths, 1);
 }
 
 #[tokio::test]

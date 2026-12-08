@@ -2,9 +2,11 @@ use super::*;
 use crate::vcs::compaction::{
     CompactionReport, compact_inline_objects, reclaim_all_orphan_slabs, reclaim_orphan_slabs,
 };
-use axum::http::header::CONTENT_TYPE;
 use scope_postgres::db::{NativeCommit, NativeSlabWrite};
-use scope_vcs::{ChangeId, ObjectId, ObjectsRequest, decode_object_frames, slab_storage_key};
+use scope_vcs::{
+    ChangeId, OBJECT_FRAMES_VERSION, OBJECT_FRAMES_VERSION_HEADER, OBJECT_FRAMES_VERSION_V2,
+    ObjectId, ObjectsRequest, decode_object_frames, slab_storage_key,
+};
 
 pub(super) type Frames = Vec<(ObjectId, Vec<u8>)>;
 
@@ -20,25 +22,40 @@ impl Native {
         method: &str,
         uri: &str,
         bearer: &str,
+        version: u16,
         body: Option<String>,
     ) -> (StatusCode, Vec<u8>) {
-        let response =
-            api_request(self.app.clone(), method, uri, Some(bearer), body.as_deref()).await;
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(CONTENT_TYPE, "application/json")
+            .header(OBJECT_FRAMES_VERSION_HEADER, version.to_string())
+            .header(AUTHORIZATION, bearer)
+            .body(Body::from(body.unwrap_or_default().into_bytes()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
-        let content_type = response.headers().get(CONTENT_TYPE).cloned();
-        let body = to_bytes(response.into_body(), 64 * 1024 * 1024)
+        let vary = response.headers().get(axum::http::header::VARY).cloned();
+        let body = to_bytes(response.into_body(), 10 * 1024 * 1024)
             .await
             .unwrap()
             .to_vec();
         if status == StatusCode::OK {
-            assert_eq!(content_type.unwrap(), "application/octet-stream");
+            assert_eq!(
+                vary.as_ref().and_then(|value| value.to_str().ok()),
+                Some(OBJECT_FRAMES_VERSION_HEADER)
+            );
+            assert_eq!(&body[..4], b"SVOF");
+            assert_eq!(&body[4..6], &version.to_le_bytes());
         }
         (status, body)
     }
 
     async fn slab(&self, view: &str, bearer: &str, zone: &str, slab_id: &str) -> StatusCode {
         let uri = routes::vcs_slab(view, TEST_REPO_OWNER, TEST_REPO_NAME, zone, slab_id);
-        self.framed("GET", &uri, bearer, None).await.0
+        self.framed("GET", &uri, bearer, OBJECT_FRAMES_VERSION_V2, None)
+            .await
+            .0
     }
 
     pub(super) async fn slab_objects(
@@ -49,9 +66,11 @@ impl Native {
         slab_id: &str,
     ) -> Frames {
         let uri = routes::vcs_slab(view, TEST_REPO_OWNER, TEST_REPO_NAME, zone, slab_id);
-        let (status, body) = self.framed("GET", &uri, bearer, None).await;
+        let (status, body) = self
+            .framed("GET", &uri, bearer, OBJECT_FRAMES_VERSION_V2, None)
+            .await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-        decode_object_frames(&body).unwrap()
+        decode_object_frames(&body, u64::MAX).unwrap()
     }
 
     async fn objects_raw(
@@ -62,13 +81,14 @@ impl Native {
     ) -> (StatusCode, Vec<u8>) {
         let uri = routes::vcs_objects(view, TEST_REPO_OWNER, TEST_REPO_NAME);
         let body = serde_json::to_string(&ObjectsRequest { object_ids: ids }).unwrap();
-        self.framed("POST", &uri, bearer, Some(body)).await
+        self.framed("POST", &uri, bearer, OBJECT_FRAMES_VERSION, Some(body))
+            .await
     }
 
     pub(super) async fn objects(&self, view: &str, bearer: &str, ids: Vec<ObjectId>) -> Frames {
         let (status, body) = self.objects_raw(view, bearer, ids).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-        decode_object_frames(&body).unwrap()
+        decode_object_frames(&body, u64::MAX).unwrap()
     }
 }
 
@@ -300,7 +320,11 @@ async fn native_vcs_object_fetches_return_inline_and_slab_objects_in_one_call() 
     let missing = native.objects_raw("public", &member(), vec![unknown]).await;
     assert_eq!(hidden.0, StatusCode::OK);
     assert_eq!(hidden, missing);
-    assert!(decode_object_frames(&hidden.1).unwrap().is_empty());
+    assert!(
+        decode_object_frames(&hidden.1, u64::MAX)
+            .unwrap()
+            .is_empty()
+    );
 
     let too_many = (0..=4096_u32)
         .map(|index| blob_id(&index.to_le_bytes()))

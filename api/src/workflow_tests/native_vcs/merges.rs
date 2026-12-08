@@ -397,3 +397,48 @@ async fn native_vcs_merge_rejects_a_stale_repository_incarnation() {
         ["/README.md"]
     );
 }
+
+#[tokio::test]
+async fn native_vcs_binary_merge_uploads_land_conflict_and_reject_tampering() {
+    let native = native().await;
+    seed_moved_main(&native, &owner(), "private").await;
+    let request_a = b"line one\nline two\nLINE THREE\n".to_vec();
+    let request = merge_request(
+        1,
+        vec![upsert("/docs/a.txt", &request_a)],
+        vec![upload(&request_a)],
+    );
+    let mut tampered = encode_upload(request.clone()).unwrap();
+    *tampered.last_mut().unwrap() ^= 1;
+    let (status, _) = native
+        .post_binary("merge", "public", Some(&member()), tampered)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = native
+        .post_upload("merge", "public", &member(), request)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let merged: MergeResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(merged.merged_paths, 1);
+    let clean = b"LINE ONE\nline two\nLINE THREE\n".to_vec();
+    let synced = native.sync("public", &member(), true).await;
+    assert!(synced.objects.iter().any(|object| object.bytes == clean));
+
+    let conflicting = b"OTHER ONE\nline two\nline three\n".to_vec();
+    let (status, body) = native
+        .post_upload(
+            "merge",
+            "public",
+            &member(),
+            merge_request(
+                1,
+                vec![upsert("/docs/a.txt", &conflicting)],
+                vec![upload(&conflicting)],
+            ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let refused: MergeResponse = serde_json::from_slice(&body).unwrap();
+    assert_eq!(refused.conflicts.len(), 1);
+}

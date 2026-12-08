@@ -1,4 +1,5 @@
 use crate::error::VcsError;
+use std::io::Read as _;
 
 pub(crate) const ZSTD_LEVEL: i32 = 2;
 
@@ -25,6 +26,20 @@ impl FrameEncoding {
     }
 }
 
+pub(crate) fn new_compressor() -> Result<zstd::bulk::Compressor<'static>, VcsError> {
+    zstd::bulk::Compressor::new(ZSTD_LEVEL)
+        .map_err(|error| VcsError::Compression(error.to_string()))
+}
+
+pub(crate) fn compress_with(
+    compressor: &mut zstd::bulk::Compressor<'_>,
+    raw: &[u8],
+) -> Result<Vec<u8>, VcsError> {
+    compressor
+        .compress(raw)
+        .map_err(|error| VcsError::Compression(error.to_string()))
+}
+
 pub(crate) fn compress_or_raw(raw: &[u8]) -> Result<(FrameEncoding, Vec<u8>), VcsError> {
     let compressed = compress(raw)?;
     if compressed.len() >= raw.len() {
@@ -39,7 +54,17 @@ pub(crate) fn compress(raw: &[u8]) -> Result<Vec<u8>, VcsError> {
 }
 
 pub(crate) fn decompress(stored: &[u8], raw_len: usize) -> Result<Vec<u8>, VcsError> {
-    let raw = zstd::bulk::decompress(stored, raw_len)
+    if stored.is_empty() {
+        return Err(VcsError::Compression("empty zstd frame".to_string()));
+    }
+    let mut decoder = zstd::stream::Decoder::new(stored)
+        .map_err(|error| VcsError::Compression(error.to_string()))?;
+    let initial_cap = raw_len.min(stored.len().saturating_mul(16).max(4096));
+    let mut raw = Vec::with_capacity(initial_cap);
+    decoder
+        .by_ref()
+        .take((raw_len as u64).saturating_add(1))
+        .read_to_end(&mut raw)
         .map_err(|error| VcsError::Compression(error.to_string()))?;
     if raw.len() != raw_len {
         return Err(VcsError::Integrity("decompressed length"));

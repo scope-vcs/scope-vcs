@@ -1,8 +1,9 @@
 import { performance } from 'node:perf_hooks';
 
 import {
-  MAX_WANTED_OBJECTS, NATIVE_PROTOCOL_VERSION, chunkedManifestRoot, decodeManifest, decodeObjectFrames,
-  decodeWireObject, encodeManifest, manifestId, stageChanges, uploadedObject,
+  MAX_WANTED_OBJECTS, NATIVE_PROTOCOL_VERSION, OBJECT_FRAMES_VERSION_HEADER, OBJECT_FRAMES_VERSION_V2,
+  UPLOAD_CONTENT_TYPE, chunkedManifestRoot, decodeManifest, decodeObjectFrames, decodeWireObject,
+  encodeManifest, encodeUpload, manifestId, stageChanges,
 } from './native-vcs-objects.mjs';
 
 export const MAIN_REF = 'main';
@@ -32,8 +33,9 @@ export class NativeVcsClient {
     const path = this.path(action);
     const headers = { accept: 'application/json' };
     if (this.token) headers.authorization = `Bearer ${this.token}`;
-    const payload = body === undefined ? undefined : JSON.stringify(body);
-    if (payload !== undefined) headers['content-type'] = 'application/json';
+    const binary = Buffer.isBuffer(body);
+    const payload = body === undefined || binary ? body : JSON.stringify(body);
+    if (payload !== undefined) headers['content-type'] = binary ? UPLOAD_CONTENT_TYPE : 'application/json';
     try {
       const response = await this.fetchImpl(`${this.apiUrl}${path}`, {
         method, headers, body: payload, signal: AbortSignal.timeout(Math.max(1, Math.ceil(this.timeoutMs))),
@@ -106,7 +108,7 @@ export class NativeVcsClient {
 
   async requestFrames(method, action, body = undefined, started = performance.now()) {
     const path = this.path(action);
-    const headers = { accept: 'application/octet-stream' };
+    const headers = { accept: 'application/octet-stream', [OBJECT_FRAMES_VERSION_HEADER]: String(OBJECT_FRAMES_VERSION_V2) };
     if (this.token) headers.authorization = `Bearer ${this.token}`;
     const payload = body === undefined ? undefined : JSON.stringify(body);
     if (payload !== undefined) headers['content-type'] = 'application/json';
@@ -148,10 +150,7 @@ export class NativeVcsClient {
   }
 
   apply({ ticketId, ops, message, uploads = [] }, started) {
-    return this.request('POST', 'apply', {
-      ticket_id: ticketId, message, ops,
-      uploaded_objects: uploads.map(({ objectId, bytes }) => uploadedObject(bytes, objectId)),
-    }, started);
+    return this.request('POST', 'apply', encodeUpload({ ticket_id: ticketId, message, ops }, uploads), started);
   }
 
   getSlab(zone, slabId, started) {
@@ -274,11 +273,7 @@ export class NativeVcsClient {
   }
 
   merge({ requestOps, message, baseZoneSeqs = {}, uploads = [] }, started) {
-    return this.request('POST', 'merge', {
-      base_zone_seqs: baseZoneSeqs, request_ops: requestOps,
-      uploaded_objects: uploads.map(({ objectId, bytes }) => uploadedObject(bytes, objectId)),
-      message,
-    }, started);
+    return this.request('POST', 'merge', encodeUpload({ base_zone_seqs: baseZoneSeqs, request_ops: requestOps, message }, uploads), started);
   }
 
   async push({ changes, message, expectedZoneSeqs = {} }, started = performance.now()) {

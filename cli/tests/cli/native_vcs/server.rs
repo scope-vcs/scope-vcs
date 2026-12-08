@@ -1,7 +1,8 @@
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Path, State},
-    http::{StatusCode, header::CONTENT_TYPE},
+    http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
     response::IntoResponse,
     routing::{get, post},
 };
@@ -13,10 +14,11 @@ use scope_domain::{
 };
 use scope_vcs::{
     ApplyRequest, ApplyResponse, ChangeId, CommittedZone, DeltaOp, FileMode, HashDomain,
-    ManifestChunkPage, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
-    OpenResponse, PrepareRequest, PrepareResponse, PublishedSlabDescriptor, SyncRequest,
-    SyncResponse, WireObject, ZoneDelta, ZoneFrontierSummary, ZoneManifest, blob_id,
-    chunked_manifest_root, encode_object_frames, manifest_id,
+    ManifestChunkPage, NATIVE_PROTOCOL_VERSION, OBJECT_FRAMES_VERSION,
+    OBJECT_FRAMES_VERSION_HEADER, ObjectId, ObjectsRequest, OpenRequest, OpenResponse,
+    PrepareRequest, PrepareResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse,
+    UPLOAD_CONTENT_TYPE, WireObject, ZoneDelta, ZoneFrontierSummary, ZoneManifest, blob_id,
+    chunked_manifest_root, decode_upload, encode_object_frames, manifest_id,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -464,20 +466,25 @@ async fn sync(
     }))
 }
 
-fn frames(repo: &FakeRepo, ids: impl IntoIterator<Item = ObjectId>) -> Frames {
+fn frames(repo: &FakeRepo, headers: &HeaderMap, ids: impl IntoIterator<Item = ObjectId>) -> Frames {
+    let version = headers
+        .get(OBJECT_FRAMES_VERSION_HEADER)
+        .and_then(|value| value.to_str().ok()?.parse().ok())
+        .unwrap_or(OBJECT_FRAMES_VERSION);
     let objects = ids
         .into_iter()
         .map(|id| (id, repo.objects[&id].as_slice()))
         .collect::<Vec<_>>();
     (
-        [(CONTENT_TYPE, "application/octet-stream")],
-        encode_object_frames(&objects),
+        [(CONTENT_TYPE, UPLOAD_CONTENT_TYPE)],
+        encode_object_frames(version, &objects).unwrap(),
     )
 }
 
 async fn slab(
     State(shared): State<Shared>,
     Path((view, _, _, zone_raw, slab_id)): Path<(String, String, String, String, String)>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
     let mut repo = shared.lock().unwrap();
     let config = repo.config();
@@ -493,12 +500,13 @@ async fn slab(
         .filter(|(_, (slab_zone, id))| slab_zone == &zone && id == &slab_id)
         .map(|(id, _)| *id)
         .collect::<Vec<_>>();
-    Ok(frames(&repo, ids))
+    Ok(frames(&repo, &headers, ids))
 }
 
 async fn objects(
     State(shared): State<Shared>,
     Path((view, _, _)): Path<(String, String, String)>,
+    headers: HeaderMap,
     Json(request): Json<ObjectsRequest>,
 ) -> impl IntoResponse {
     let mut repo = shared.lock().unwrap();
@@ -519,7 +527,7 @@ async fn objects(
                 .is_some_and(|owners| owners.iter().any(|zone| zones.contains(zone)))
         })
         .collect::<Vec<_>>();
-    Ok::<_, (StatusCode, String)>(frames(&repo, readable))
+    Ok::<_, (StatusCode, String)>(frames(&repo, &headers, readable))
 }
 
 async fn prepare(
@@ -577,8 +585,17 @@ async fn prepare(
 async fn apply(
     State(shared): State<Shared>,
     Path((view, _, _)): Path<(String, String, String)>,
-    Json(request): Json<ApplyRequest>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Reply<ApplyResponse> {
+    if headers
+        .get(CONTENT_TYPE)
+        .is_none_or(|value| value != UPLOAD_CONTENT_TYPE)
+    {
+        return Err((StatusCode::BAD_REQUEST, "expected a binary upload".into()));
+    }
+    let request: ApplyRequest = decode_upload(&body, usize::MAX, u64::MAX)
+        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
     let mut repo = shared.lock().unwrap();
     let config = repo.config();
     let (view, zones) = view_of(&config, &view)?;

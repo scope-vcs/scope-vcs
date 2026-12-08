@@ -2,18 +2,21 @@ use crate::api::{ApiSession, decode_json_response, http_client_builder, successf
 use anyhow::Context;
 use reqwest::{
     Method, StatusCode,
-    blocking::{Client, Response},
+    blocking::{Client, RequestBuilder, Response},
+    header::CONTENT_TYPE,
 };
 use scope_api_contract::routes;
 use scope_domain::views::{ViewId, ZoneId};
 use scope_vcs::{
-    ApplyRequest, ApplyResponse, DEFAULT_OPEN_PAGE_ENTRIES, NATIVE_PROTOCOL_VERSION, ObjectId,
-    ObjectsRequest, OpenPage, OpenPages, OpenRequest, OpenResponse, PrepareRequest,
-    PrepareResponse, SyncRequest, SyncResponse, decode_object_frames,
+    ApplyRequest, ApplyResponse, DEFAULT_OPEN_PAGE_ENTRIES, NATIVE_PROTOCOL_VERSION,
+    OBJECT_FRAMES_VERSION_HEADER, OBJECT_FRAMES_VERSION_V2, ObjectId, ObjectsRequest, OpenPage,
+    OpenPages, OpenRequest, OpenResponse, PrepareRequest, PrepareResponse, SyncRequest,
+    SyncResponse, UPLOAD_CONTENT_TYPE, decode_object_frames, encode_upload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::HashSet,
+    io::Read as _,
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
@@ -21,6 +24,7 @@ use std::{
 const NATIVE_TIMEOUT: Duration = Duration::from_secs(300);
 const OPEN_ATTEMPTS: usize = 3;
 const MANIFEST_CHANGED: &str = "changed while it was being read";
+const MAX_FRAMES_RAW_BYTES: u64 = 1 << 30;
 
 pub fn native_http_client() -> anyhow::Result<Client> {
     http_client_builder()
@@ -50,6 +54,15 @@ impl<'a> NativeRemote<'a> {
         self.round_trips.load(Ordering::Relaxed)
     }
 
+    fn request(&self, method: Method, path: String) -> anyhow::Result<RequestBuilder> {
+        self.round_trips.fetch_add(1, Ordering::Relaxed);
+        Ok(self
+            .api
+            .client
+            .request(method, format!("{}{}", self.api.base_url, path))
+            .bearer_auth(self.api.bearer.current()?))
+    }
+
     fn send<B: Serialize>(
         &self,
         method: Method,
@@ -57,12 +70,7 @@ impl<'a> NativeRemote<'a> {
         body: Option<&B>,
         context: &str,
     ) -> anyhow::Result<Response> {
-        self.round_trips.fetch_add(1, Ordering::Relaxed);
-        let mut request = self
-            .api
-            .client
-            .request(method, format!("{}{}", self.api.base_url, path))
-            .bearer_auth(self.api.bearer.current()?);
+        let mut request = self.request(method, path)?;
         if let Some(body) = body {
             request = request.json(body);
         }
@@ -86,11 +94,26 @@ impl<'a> NativeRemote<'a> {
         body: Option<&B>,
         context: &str,
     ) -> anyhow::Result<Vec<(ObjectId, Vec<u8>)>> {
-        let response = successful_response(self.send(method, path, body, context)?, context)?;
-        let bytes = response
-            .bytes()
+        let mut request = self.request(method, path)?.header(
+            OBJECT_FRAMES_VERSION_HEADER,
+            OBJECT_FRAMES_VERSION_V2.to_string(),
+        );
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request.send().with_context(|| context.to_string())?;
+        let mut response = successful_response(response, context)?;
+        let mut bytes = Vec::new();
+        response
+            .by_ref()
+            .take(MAX_FRAMES_RAW_BYTES + 1)
+            .read_to_end(&mut bytes)
             .with_context(|| format!("read {context} response"))?;
-        decode_object_frames(&bytes).with_context(|| format!("decode {context} response"))
+        if bytes.len() as u64 > MAX_FRAMES_RAW_BYTES {
+            anyhow::bail!("{context} response exceeds {MAX_FRAMES_RAW_BYTES} bytes");
+        }
+        decode_object_frames(&bytes, MAX_FRAMES_RAW_BYTES)
+            .with_context(|| format!("decode {context} response"))
     }
 
     pub fn open(&self, view: &ViewId, request: &OpenRequest) -> anyhow::Result<OpenResponse> {
@@ -191,13 +214,19 @@ impl<'a> NativeRemote<'a> {
         )
     }
 
-    pub fn apply(&self, view: &ViewId, request: &ApplyRequest) -> anyhow::Result<ApplyResponse> {
-        self.call(
-            Method::POST,
-            routes::vcs_apply(view.as_str(), &self.owner, &self.repo),
-            Some(request),
-            "apply native push",
-        )
+    pub fn apply(&self, view: &ViewId, request: ApplyRequest) -> anyhow::Result<ApplyResponse> {
+        let context = "apply native push";
+        let body = encode_upload(request).context("encode native push upload")?;
+        let response = self
+            .request(
+                Method::POST,
+                routes::vcs_apply(view.as_str(), &self.owner, &self.repo),
+            )?
+            .header(CONTENT_TYPE, UPLOAD_CONTENT_TYPE)
+            .body(body)
+            .send()
+            .with_context(|| context.to_string())?;
+        decode_json_response(response, context)
     }
 
     pub fn slab(

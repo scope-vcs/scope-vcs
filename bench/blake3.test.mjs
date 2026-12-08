@@ -3,7 +3,8 @@ import test from 'node:test';
 
 import { blake3, deriveKey } from './blake3.mjs';
 import {
-  blobId, decodeManifest, decodeObjectFrames, decodeWireObject, encodeObjectFrames, manifestId, stageChanges,
+  OBJECT_FRAMES_VERSION_V2, blobId, decodeManifest, decodeObjectFrames, decodeUpload, decodeWireObject, encodeObjectFrames,
+  encodeUpload, manifestId, stageChanges,
 } from './native-vcs-objects.mjs';
 
 const CONTEXTS = {
@@ -122,7 +123,42 @@ test('object frames reject tampered payloads, ids, magic, and versions', () => {
   assert.throws(() => decodeObjectFrames(tamper(50, 0x62)), /does not match its content/);
   assert.throws(() => decodeObjectFrames(tamper(10, encoded[10] ^ 1)), /does not match its content/);
   assert.throws(() => decodeObjectFrames(tamper(0, 0x58)), /bad magic/);
-  assert.throws(() => decodeObjectFrames(tamper(4, 2)), /unsupported object frames version 2/);
+  assert.throws(() => decodeObjectFrames(tamper(4, 3)), /unsupported object frames version 3/);
+});
+
+test('v2 object frames compress per frame, keep tiny frames raw, and reject tampering', () => {
+  const big = Buffer.from('export const value = 1;\n'.repeat(512));
+  const objects = [{ id: A_BLOB_ID, bytes: Buffer.from('a') }, { id: blobId(big), bytes: big }];
+  const encoded = encodeObjectFrames(objects, OBJECT_FRAMES_VERSION_V2);
+  assert.equal(encoded.readUInt16LE(4), 2);
+  assert.equal(encoded[50], 0);
+  assert.equal(encoded[10 + 40 + 9 + 1 + 40], 1);
+  assert.ok(encoded.length * 10 < encodeObjectFrames(objects).length);
+  assert.deepEqual(decodeObjectFrames(encoded).map(({ bytes }) => bytes.length), [1, big.length]);
+  const flag = Buffer.from(encoded);
+  flag[50] = 7;
+  assert.throws(() => decodeObjectFrames(flag), /compression flag 7/);
+  const forged = encodeObjectFrames([{ id: A_BLOB_ID, bytes: big }], OBJECT_FRAMES_VERSION_V2);
+  assert.throws(() => decodeObjectFrames(forged), /does not match its content/);
+});
+
+test('binary uploads carry JSON metadata and v2 frames, far smaller than base64 JSON', () => {
+  const bytes = Buffer.from('fn main() {}\n'.repeat(512));
+  const metadata = { ticket_id: 't', message: 'm', ops: [] };
+  const encoded = encodeUpload(metadata, [{ objectId: blobId(bytes), bytes }]);
+  assert.equal(encoded.subarray(0, 6).toString('hex'), '535655500100');
+  const json = JSON.stringify({ ...metadata, uploaded_objects: [{ object_id: blobId(bytes), bytes: bytes.toString('base64') }] });
+  assert.ok(encoded.length * 10 < json.length, `${encoded.length} vs ${json.length}`);
+  const decoded = decodeUpload(encoded);
+  assert.deepEqual(decoded.metadata, metadata);
+  assert.ok(decoded.objects[0].bytes.equals(bytes));
+  const tampered = Buffer.from(encoded);
+  tampered[tampered.length - 1] ^= 1;
+  assert.throws(() => decodeUpload(tampered));
+  assert.throws(() => decodeUpload(Buffer.from('SVUPxx')), /bad magic/);
+  const truncated = Buffer.from(encoded);
+  truncated.writeUInt32LE(0xffffffff, 6);
+  assert.throws(() => decodeUpload(truncated), /truncated/);
 });
 
 test('object frames reject truncation, inflated counts and lengths, and trailing bytes', () => {

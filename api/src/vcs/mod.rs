@@ -11,24 +11,32 @@ mod storage;
 pub(crate) mod web;
 mod write;
 
-use crate::{error::ApiError, http::request_limits, state::AppState};
+use crate::{
+    error::ApiError, http::request_limits, runtime_budgets::RuntimePermit, state::AppState,
+};
 use access::{NativeRepo, NativeWriter, read_access, write_access};
 use axum::{
     Json, Router,
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
-        header::{CONTENT_LENGTH, CONTENT_TYPE},
+        header::{CONTENT_LENGTH, CONTENT_TYPE, VARY},
     },
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use futures_util::TryStreamExt as _;
+use futures_util::{TryStreamExt as _, stream};
 use scope_api_contract::routes;
 use scope_domain::views::ViewId;
+use scope_vcs::{
+    OBJECT_FRAMES_CONTENT_TYPE, OBJECT_FRAMES_VERSION, OBJECT_FRAMES_VERSION_HEADER,
+    OBJECT_FRAMES_VERSION_V2, ObjectFrameEncoder, ObjectId, UPLOAD_CONTENT_TYPE, UploadRequest,
+    VcsError, decode_upload, object_frames_header,
+};
 use serde::{Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 
 const MAX_NATIVE_VCS_METADATA_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_NATIVE_VCS_BODY_BYTES: usize = 96 * 1024 * 1024;
@@ -117,11 +125,7 @@ async fn writer(
     write_access(state, headers, &owner, &repo, &view).await
 }
 
-async fn read_json_body<T: DeserializeOwned>(
-    headers: &HeaderMap,
-    body: Body,
-    max_bytes: usize,
-) -> Result<T, ApiError> {
+async fn read_body(headers: &HeaderMap, body: Body, max_bytes: usize) -> Result<Vec<u8>, ApiError> {
     if let Some(content_length) = headers
         .get(CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -144,8 +148,56 @@ async fn read_json_body<T: DeserializeOwned>(
         }
         bytes.extend_from_slice(&chunk);
     }
+    Ok(bytes)
+}
+
+async fn read_json_body<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    body: Body,
+    max_bytes: usize,
+) -> Result<T, ApiError> {
+    let bytes = read_body(headers, body, max_bytes).await?;
     serde_json::from_slice(&bytes)
         .map_err(|error| ApiError::bad_request(format!("invalid native VCS request: {error}")))
+}
+
+fn is_binary_upload(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case(UPLOAD_CONTENT_TYPE))
+}
+
+async fn read_upload_body<T: UploadRequest + Send + 'static>(
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<T, ApiError> {
+    let binary = is_binary_upload(headers);
+    let bytes = read_body(headers, body, MAX_NATIVE_VCS_BODY_BYTES).await?;
+    tokio::task::spawn_blocking(move || {
+        if !binary {
+            return serde_json::from_slice(&bytes).map_err(|error| {
+                ApiError::bad_request(format!("invalid native VCS request: {error}"))
+            });
+        }
+        decode_upload::<T>(
+            &bytes,
+            MAX_NATIVE_VCS_METADATA_BODY_BYTES,
+            objects::MAX_UPLOAD_BYTES,
+        )
+        .map_err(|error| {
+            if let VcsError::OutputLimitExceeded { limit } = error {
+                ApiError::payload_too_large(format!(
+                    "a native push can upload at most {limit} bytes"
+                ))
+            } else {
+                ApiError::bad_request(format!("invalid native VCS request: {error}"))
+            }
+        })
+    })
+    .await
+    .map_err(ApiError::internal)?
 }
 
 fn respond<T: Serialize>(result: Result<T, ApiError>) -> Response {
@@ -155,18 +207,60 @@ fn respond<T: Serialize>(result: Result<T, ApiError>) -> Response {
     }
 }
 
-fn respond_frames(result: Result<Vec<u8>, ApiError>) -> Response {
-    match result {
-        Ok(frames) => {
-            let mut response = frames.into_response();
-            response.headers_mut().insert(
-                CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
-            );
-            response
-        }
-        Err(error) => error.into_response(),
+fn frames_version(headers: &HeaderMap) -> u16 {
+    match headers.get(OBJECT_FRAMES_VERSION_HEADER) {
+        Some(value) if value.as_bytes() == b"2" => OBJECT_FRAMES_VERSION_V2,
+        _ => OBJECT_FRAMES_VERSION,
     }
+}
+
+fn respond_frames(
+    version: u16,
+    result: Result<(BTreeMap<ObjectId, Vec<u8>>, RuntimePermit), ApiError>,
+) -> Response {
+    let (objects, permit) = match result {
+        Ok(value) => value,
+        Err(error) => return error.into_response(),
+    };
+    let header = match object_frames_header(version, objects.len()) {
+        Ok(header) => Bytes::copy_from_slice(&header),
+        Err(error) => return ApiError::internal(error).into_response(),
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, VcsError>>(4);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if tx.blocking_send(Ok(header)).is_err() {
+            return;
+        }
+        let mut encoder = match ObjectFrameEncoder::new(version) {
+            Ok(encoder) => encoder,
+            Err(error) => {
+                drop(tx.blocking_send(Err(error)));
+                return;
+            }
+        };
+        for (id, bytes) in objects {
+            let frame = encoder.encode(&id, &bytes).map(Bytes::from);
+            let failed = frame.is_err();
+            if tx.blocking_send(frame).is_err() || failed {
+                return;
+            }
+        }
+    });
+    let body = Body::from_stream(stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    }));
+    (
+        [
+            (
+                CONTENT_TYPE,
+                HeaderValue::from_static(OBJECT_FRAMES_CONTENT_TYPE),
+            ),
+            (VARY, HeaderValue::from_static(OBJECT_FRAMES_VERSION_HEADER)),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 async fn open(
@@ -209,10 +303,12 @@ async fn slab(
     headers: HeaderMap,
 ) -> Response {
     respond_frames(
+        frames_version(&headers),
         async {
             let repo = reader(&state, &headers, (view, owner, repo)).await?;
-            let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
-            read::slab(&state, repo, &zone, &slab_id).await
+            let permit = state.runtime_budgets.admit_native_vcs_read().await?;
+            let objects = read::slab(&state, repo, &zone, &slab_id).await?;
+            Ok((objects, permit))
         }
         .await,
     )
@@ -225,12 +321,14 @@ async fn objects(
     body: Body,
 ) -> Response {
     respond_frames(
+        frames_version(&headers),
         async {
             let repo = reader(&state, &headers, target).await?;
-            let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
+            let permit = state.runtime_budgets.admit_native_vcs_read().await?;
             let request =
                 read_json_body(&headers, body, MAX_NATIVE_VCS_METADATA_BODY_BYTES).await?;
-            read::objects(&state, repo, request).await
+            let objects = read::objects(&state, repo, request).await?;
+            Ok((objects, permit))
         }
         .await,
     )
@@ -263,7 +361,7 @@ async fn apply(
         async {
             let writer = writer(&state, &headers, target).await?;
             let _permit = state.runtime_budgets.admit_native_vcs_write().await?;
-            let request = read_json_body(&headers, body, MAX_NATIVE_VCS_BODY_BYTES).await?;
+            let request = read_upload_body(&headers, body).await?;
             write::apply(&state, writer, request).await
         }
         .await,
@@ -279,7 +377,7 @@ async fn merge(
     let result = async {
         let writer = writer(&state, &headers, target).await?;
         let _permit = state.runtime_budgets.admit_native_vcs_write().await?;
-        let request = read_json_body(&headers, body, MAX_NATIVE_VCS_BODY_BYTES).await?;
+        let request = read_upload_body(&headers, body).await?;
         merge::merge(&state, writer, request).await
     }
     .await;
