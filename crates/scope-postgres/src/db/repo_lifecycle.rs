@@ -19,7 +19,7 @@ use crate::error::PostgresError;
 use scope_domain::{
     repo_actions::{create_repo as create_repo_command, delete_repo as delete_repo_command},
     repository::credentials::{FirstPushToken, GitPushToken},
-    repository::{Repository, RepositoryIncarnation, repo_id},
+    repository::{Repository, RepositoryIncarnation, VcsBackend, repo_id},
     views::ZoneId,
 };
 use sea_orm::{
@@ -46,6 +46,7 @@ pub struct CreateRepositoryCommand {
     pub owner_user_id: String,
     pub name: String,
     pub default_zone: ZoneId,
+    pub vcs_backend: VcsBackend,
     pub init_tokens: (FirstPushToken, GitPushToken),
     pub now_unix: u64,
 }
@@ -67,6 +68,7 @@ impl RepositoryStore {
             owner_user_id,
             name,
             default_zone,
+            vcs_backend,
             init_tokens: (first_push_token, git_push_token),
             now_unix,
         } = command;
@@ -77,7 +79,7 @@ impl RepositoryStore {
             .ok_or_else(|| PostgresError::internal_message("signed-in user was not persisted"))?
             .into_domain();
         let incarnation_id = generate_id(GeneratedIdKind::RepositoryIncarnation)?;
-        let repo = create_repo_command(
+        let mut repo = create_repo_command(
             &owner,
             &name,
             default_zone,
@@ -86,6 +88,7 @@ impl RepositoryStore {
             incarnation_id,
         )
         .map_err(PostgresError::from)?;
+        repo.record.vcs_backend = vcs_backend;
         let repo_id = repo.record.id.clone();
         self.with_repo_storage_lock(&repo_id, move || async move {
             let claim_tx = self.db.begin().await.map_err(PostgresError::internal)?;
@@ -316,6 +319,7 @@ mod tests {
                         owner_user_id: "user_owner".to_string(),
                         name: "repo".to_string(),
                         default_zone: ZoneId::parse("private").unwrap(),
+                        vcs_backend: VcsBackend::Git,
                         init_tokens: (first_push_token, git_push_token),
                         now_unix: 1_700_000_000,
                     },
@@ -347,6 +351,7 @@ mod tests {
                         owner_user_id: "user_owner".to_string(),
                         name: "repo".to_string(),
                         default_zone: ZoneId::parse("private").unwrap(),
+                        vcs_backend: VcsBackend::Git,
                         init_tokens: (first_push_token, git_push_token),
                         now_unix: 1_700_000_000,
                     },

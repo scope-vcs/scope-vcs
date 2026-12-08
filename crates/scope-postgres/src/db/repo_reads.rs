@@ -28,7 +28,7 @@ use {
             RepositoryAccess, RepositoryActor, can_read_repository, repository_access_for_user_id,
         },
         repository::collaboration::RepositoryMemberPermissions,
-        repository::{RepoLifecycleState, Repository, repo_id},
+        repository::{RepoLifecycleState, Repository, VcsBackend, repo_id},
         views::{ViewId, Views},
     },
 };
@@ -42,6 +42,7 @@ pub struct RepoSummaryRead {
     pub description: Option<String>,
     pub website_url: Option<String>,
     pub lifecycle_state: RepoLifecycleState,
+    pub vcs_backend: VcsBackend,
     pub change_version: u64,
     pub content_version: u64,
     pub access: RepositoryAccess,
@@ -69,6 +70,7 @@ struct RepoReadRow {
     website_url: Option<String>,
     owner_user_id: String,
     publication_state: String,
+    vcs_backend: String,
     change_version: i64,
     content_version: i64,
     repo_config: serde_json::Value,
@@ -381,6 +383,7 @@ fn repo_read_query() -> sea_orm::Select<entities::repository::Entity> {
         .column(entities::repository::Column::WebsiteUrl)
         .column(entities::repository::Column::OwnerUserId)
         .column(entities::repository::Column::PublicationState)
+        .column(entities::repository::Column::VcsBackend)
         .column(entities::repository::Column::ChangeVersion)
         .column(entities::repository::Column::ContentVersion)
         .column(entities::repository::Column::RepoConfig)
@@ -498,6 +501,7 @@ fn summary_from_row(
     access: RepositoryAccess,
 ) -> Result<RepoSummaryRead, PostgresError> {
     let lifecycle_state = row.publication_state()?;
+    let vcs_backend = entities::decode_enum(row.vcs_backend.clone())?;
     let change_version = access.visible_version(row.change_version()?);
     let content_version = access.visible_version(row.content_version()?);
     let views = row.views()?;
@@ -509,6 +513,7 @@ fn summary_from_row(
         description: row.description,
         website_url: row.website_url,
         lifecycle_state,
+        vcs_backend,
         change_version,
         content_version,
         views,

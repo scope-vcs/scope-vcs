@@ -7,9 +7,11 @@ use scope_vcs::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 
+mod backends;
 mod merges;
 mod policy;
 mod public;
+mod rebuild;
 mod slabs;
 
 const MEMBER_SUBJECT: &str = "user_native_member";
@@ -64,8 +66,12 @@ async fn native_with(enabled: bool, lifecycle: RepoLifecycleState) -> Native {
         })
         .await
         .unwrap();
-    let app = router(state.clone());
-    Native { state, app }
+    let native = Native {
+        app: router(state.clone()),
+        state,
+    };
+    native.set_backend("native").await;
+    native
 }
 
 async fn native() -> Native {
@@ -97,6 +103,17 @@ fn upload(contents: &[u8]) -> UploadedObject {
 }
 
 impl Native {
+    async fn set_backend(&self, backend: &str) {
+        self.state
+            .metadata
+            .admin()
+            .execute_for_tests(&format!(
+                "UPDATE scope_repositories SET vcs_backend = '{backend}' WHERE id = '{TEST_REPO_ID}'"
+            ))
+            .await
+            .unwrap();
+    }
+
     async fn call(
         &self,
         method: &str,

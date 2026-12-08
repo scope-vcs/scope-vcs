@@ -319,6 +319,7 @@ pub fn create_repo(api: ApiSession<'_>, name: String) -> anyhow::Result<CreateRe
     let request = CreateRepoRequest {
         name,
         file_default_zone: None,
+        vcs_backend: None,
     };
     execute(
         api.request(reqwest::Method::POST, routes::REPOS)

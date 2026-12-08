@@ -20,6 +20,8 @@ export type RepositoryInviteState = "Pending" | "Accepted" | "Revoked" | "Expire
 
 export type RepoLifecycleState = "AwaitingFirstPush" | "Ready";
 
+export type VcsBackend = "git" | "native";
+
 export type RepoChangeEvent = { repo_id: string, incarnation_id: string, version: number, kind: RepoChangeKind, };
 
 export type RepositoryDependencyCheckStatus = "Pending" | "Ready" | "Updating" | "Failed" | "Unsupported";
@@ -214,11 +216,11 @@ export type CliSessionsResponse = { sessions: Array<CliSessionResponse>, };
 
 export type CliSessionResponse = { id: string, label: string, created_at_unix: number, last_used_at_unix: number | null, expires_at_unix: number, };
 
-export type RepoSummaryResponse = { description: string | null, website_url: string | null, id: string, owner_handle: string, name: string, git_remote_url: string, lifecycle_state: RepoLifecycleState, change_version: number, content_version: number, access: RepositoryAccessResponse, zones: Array<ZoneId>, views: Array<ViewDefinition>, open_request_count: number, };
+export type RepoSummaryResponse = { description: string | null, website_url: string | null, id: string, owner_handle: string, name: string, git_remote_url: string, lifecycle_state: RepoLifecycleState, vcs_backend: VcsBackend, change_version: number, content_version: number, access: RepositoryAccessResponse, zones: Array<ZoneId>, views: Array<ViewDefinition>, open_request_count: number, };
 
 export type OwnerProfileResponse = { handle: string, repositories: Array<RepoSummaryResponse>, };
 
-export type CreateRepoRequest = { name: string, file_default_zone: ZoneId | null, };
+export type CreateRepoRequest = { name: string, file_default_zone: ZoneId | null, vcs_backend: VcsBackend | null, };
 
 export type UpdateRepoMetadataRequest = { description: string | null, website_url: string | null, };
 

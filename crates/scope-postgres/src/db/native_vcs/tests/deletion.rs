@@ -7,9 +7,9 @@ async fn recreate_repository(store: &MetadataStore, incarnation: &str) {
         .execute_unprepared(&format!(
             "INSERT INTO scope_repositories (
                 id, owner_handle, name, owner_user_id, publication_state, change_version,
-                content_version, repo_config, policy, incarnation_id
+                content_version, repo_config, policy, incarnation_id, vcs_backend
              ) VALUES ('owner/repo', 'owner', 'repo', 'owner', 'Ready', 1, 1, '{config}', '{{}}',
-                '{incarnation}');"
+                '{incarnation}', 'native');"
         ))
         .await
         .unwrap();

@@ -4,6 +4,7 @@ mod merge;
 mod objects;
 mod paths;
 mod read;
+mod rebuild;
 mod storage;
 mod write;
 
@@ -185,6 +186,7 @@ async fn slab(
     respond_frames(
         async {
             let repo = reader(&state, &headers, (view, owner, repo)).await?;
+            let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
             read::slab(&state, repo, &zone, &slab_id).await
         }
         .await,
@@ -200,6 +202,7 @@ async fn objects(
     respond_frames(
         async {
             let repo = reader(&state, &headers, target).await?;
+            let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
             let request =
                 read_json_body(&headers, body, MAX_NATIVE_VCS_METADATA_BODY_BYTES).await?;
             read::objects(&state, repo, request).await
@@ -234,6 +237,7 @@ async fn apply(
     respond(
         async {
             let writer = writer(&state, &headers, target).await?;
+            let _permit = state.runtime_budgets.admit_native_vcs_write().await?;
             let request = read_json_body(&headers, body, MAX_NATIVE_VCS_BODY_BYTES).await?;
             write::apply(&state, writer, request).await
         }
@@ -249,6 +253,7 @@ async fn merge(
 ) -> Response {
     let result = async {
         let writer = writer(&state, &headers, target).await?;
+        let _permit = state.runtime_budgets.admit_native_vcs_write().await?;
         let request = read_json_body(&headers, body, MAX_NATIVE_VCS_BODY_BYTES).await?;
         merge::merge(&state, writer, request).await
     }

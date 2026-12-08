@@ -33,7 +33,7 @@ use scope_domain::{
     repo_config::RepoConfig,
     repository::collaboration::{RepositoryInvite, RepositoryMember, RepositoryMemberPermissions},
     repository::credentials::GitPushToken,
-    repository::{RepoLifecycleState, RepoRecord, Repository},
+    repository::{RepoLifecycleState, RepoRecord, Repository, VcsBackend},
     reviewed_updates::content::ReviewedContentChange,
 };
 use scope_git::DEFAULT_GIT_BRANCH;
@@ -661,6 +661,7 @@ fn test_repo(owner_id: &str) -> Repository {
             description: None,
             website_url: None,
             lifecycle_state: RepoLifecycleState::Ready,
+            vcs_backend: VcsBackend::Git,
             change_version: 1,
             content_version: 1,
         },

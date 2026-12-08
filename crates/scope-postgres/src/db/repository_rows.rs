@@ -81,6 +81,11 @@ where
             "repository mutation cannot change repository incarnation",
         ));
     }
+    if before.record.vcs_backend != after.record.vcs_backend {
+        return Err(PostgresError::internal_message(
+            "repository mutation cannot change the repository VCS backend",
+        ));
+    }
     let before_row = entities::repository::Model::from_domain(before)?;
     let row = entities::repository::Model::from_domain(after)?;
     let mut active = row.clone().into_active_model();
@@ -313,24 +318,32 @@ pub(crate) async fn reconcile_drifted_visibility_labels<C>(
 where
     C: ConnectionTrait,
 {
-    let candidates = entities::repository::Entity::find()
+    use entities::repository::{Column, Entity};
+    let candidates = Entity::find()
+        .select_only()
+        .columns([Column::Id, Column::RepoConfig, Column::Policy])
         .filter(sea_orm::sea_query::Expr::cust(
             "jsonb_typeof(repo_config->'files'->'rules') = 'array' AND jsonb_array_length(repo_config->'files'->'rules') > 0",
         ))
-        .order_by_asc(entities::repository::Column::Id)
+        .order_by_asc(Column::Id)
+        .into_tuple::<(String, serde_json::Value, serde_json::Value)>()
         .all(conn)
         .await?;
     let now_u64 = u64::try_from(now_unix)
         .map_err(|_| PostgresError::internal_message("migration timestamp cannot be negative"))?;
-    for row in candidates {
+    for (repo_id, repo_config, policy) in candidates {
         let config: scope_domain::repo_config::RepoConfig =
-            serde_json::from_value(row.repo_config.clone()).map_err(PostgresError::internal)?;
+            serde_json::from_value(repo_config).map_err(PostgresError::internal)?;
         config.validate().map_err(PostgresError::internal)?;
-        if !super::git_push_reads::live_file_labels_drifted(conn, &row.id, &row.policy, &config)
+        if !super::git_push_reads::live_file_labels_drifted(conn, &repo_id, &policy, &config)
             .await?
         {
             continue;
         }
+        let row = Entity::find_by_id(repo_id)
+            .one(conn)
+            .await?
+            .ok_or_else(|| PostgresError::internal_message("drifted repository disappeared"))?;
         let mut repo = repository_from_model(conn, row).await?;
         let before = repo.clone();
         let author_id = repo.record.owner_user_id.clone();

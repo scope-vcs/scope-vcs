@@ -2,13 +2,13 @@ use scope_domain::{
     account::SessionIdentity as DomainSessionIdentity,
     github::account::GitHubAccountType as DomainGitHubAccountType,
     history::{FileChangeKind as DomainFileChangeKind, HistoryEntryKind as DomainHistoryEntryKind},
-    repository::RepoLifecycleState as DomainRepoLifecycleState,
     repository::access::RepositoryActor as DomainRepositoryActor,
     repository::collaboration::{
         RepositoryInviteState as DomainRepositoryInviteState,
         RepositoryMemberPermissions as DomainRepositoryMemberPermissions,
     },
     repository::credentials::FirstPushTokenStatus as DomainFirstPushTokenStatus,
+    repository::{RepoLifecycleState as DomainRepoLifecycleState, VcsBackend as DomainVcsBackend},
     requests::{
         GitHubReviewBotState as DomainGitHubReviewBotState,
         RequestActorRole as DomainRequestActorRole,
@@ -137,6 +137,17 @@ wire_enum!(RepositoryInviteState => DomainRepositoryInviteState {
     Expired,
 });
 wire_enum!(RepoLifecycleState => DomainRepoLifecycleState { AwaitingFirstPush, Ready });
+wire_enum!(
+    #[serde(rename_all = "snake_case")]
+    #[cfg_attr(feature = "ts", ts(rename_all = "snake_case"))]
+    VcsBackend => DomainVcsBackend { Git, Native }
+);
+
+impl Default for VcsBackend {
+    fn default() -> Self {
+        DomainVcsBackend::default().into()
+    }
+}
 wire_enum!(FirstPushTokenStatus => DomainFirstPushTokenStatus { Active, Expired, Used });
 wire_enum!(FileChangeKind => DomainFileChangeKind { Added, Modified, Deleted, Renamed });
 wire_enum!(

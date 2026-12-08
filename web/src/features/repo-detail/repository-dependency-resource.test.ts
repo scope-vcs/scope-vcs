@@ -34,6 +34,7 @@ function repo(actor: RepositoryActor): RepoSummaryResponse {
     git_remote_url: 'https://example.com/acme/repo.git',
     id: 'repo-1',
     lifecycle_state: 'Ready',
+    vcs_backend: 'git',
     name: 'repo',
     open_request_count: 0,
     owner_handle: 'acme',

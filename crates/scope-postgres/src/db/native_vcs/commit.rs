@@ -79,22 +79,7 @@ impl NativeVcsStore {
             Some(&commit.repo_config),
         )
         .await?;
-        let repo_seq = seq(tx
-            .query_one_raw(statement(
-                "SELECT COALESCE(MAX(last_repo_seq), 0) + 1 AS next
-                 FROM scope_vcs_zone_frontiers WHERE repo_id = $1",
-                vec![commit.repo_id.as_str().into()],
-            ))
-            .await?
-            .ok_or_else(|| PostgresError::internal_message("repository sequence is missing"))?
-            .try_get("", "next")?)?;
-        let mut zones = commit.zones.iter().collect::<Vec<_>>();
-        zones.sort_by(|left, right| left.zone.cmp(&right.zone));
-        let mut heads = BTreeMap::new();
-        for zone in zones {
-            let next = commit_zone(&tx, &commit, zone, repo_seq).await?;
-            heads.insert(zone.zone.clone(), next);
-        }
+        let heads = commit_zones(&tx, &commit).await?;
         reject_path_overlaps(&tx, &commit).await?;
         write_slabs(&tx, &commit, &heads).await?;
         write_objects(&tx, &commit.repo_id, &commit.objects).await?;
@@ -141,6 +126,29 @@ impl NativeVcsStore {
     }
 }
 
+pub(super) async fn commit_zones(
+    tx: &DatabaseTransaction,
+    commit: &NativeCommit,
+) -> Result<BTreeMap<ZoneId, CommittedZone>, PostgresError> {
+    let repo_seq = seq(tx
+        .query_one_raw(statement(
+            "SELECT COALESCE(MAX(last_repo_seq), 0) + 1 AS next
+             FROM scope_vcs_zone_frontiers WHERE repo_id = $1",
+            vec![commit.repo_id.as_str().into()],
+        ))
+        .await?
+        .ok_or_else(|| PostgresError::internal_message("repository sequence is missing"))?
+        .try_get("", "next")?)?;
+    let mut zones = commit.zones.iter().collect::<Vec<_>>();
+    zones.sort_by(|left, right| left.zone.cmp(&right.zone));
+    let mut heads = BTreeMap::new();
+    for zone in zones {
+        let next = commit_zone(tx, commit, zone, repo_seq).await?;
+        heads.insert(zone.zone.clone(), next);
+    }
+    Ok(heads)
+}
+
 pub(super) async fn fence_repository(
     tx: &DatabaseTransaction,
     repo_id: &str,
@@ -149,7 +157,7 @@ pub(super) async fn fence_repository(
 ) -> Result<(), PostgresError> {
     let row = tx
         .query_one_raw(statement(
-            "SELECT incarnation_id, repo_config FROM scope_repositories
+            "SELECT incarnation_id, vcs_backend, repo_config FROM scope_repositories
              WHERE id = $1 FOR SHARE",
             vec![repo_id.into()],
         ))
@@ -159,6 +167,11 @@ pub(super) async fn fence_repository(
     };
     if row.try_get::<String>("", "incarnation_id")? != incarnation_id {
         return Err(PostgresError::not_found("repository not found"));
+    }
+    if row.try_get::<String>("", "vcs_backend")? != "native" {
+        return Err(PostgresError::conflict(
+            "repository does not use native Scope VCS",
+        ));
     }
     let Some(expected) = expected_policy else {
         return Ok(());
@@ -263,9 +276,13 @@ async fn commit_zone(
         occurred_at_unix: commit.occurred_at_unix,
         ops: ZoneDelta::sorted_ops(zone.ops.clone()),
     };
-    let next = manifest
-        .apply_delta(&delta)
-        .map_err(PostgresError::invalid_input)?;
+    let next = if delta.ops.is_empty() {
+        manifest
+    } else {
+        manifest
+            .apply_delta(&delta)
+            .map_err(PostgresError::invalid_input)?
+    };
     let encoded = next.encode_canonical();
     let manifest_id = ObjectId::hash(HashDomain::Manifest, &encoded);
     tx.execute_raw(statement(
@@ -493,7 +510,7 @@ async fn record_path_states(
     Ok(())
 }
 
-async fn write_slabs(
+pub(super) async fn write_slabs(
     tx: &DatabaseTransaction,
     commit: &NativeCommit,
     heads: &BTreeMap<ZoneId, CommittedZone>,
@@ -523,7 +540,7 @@ async fn write_slabs(
     Ok(())
 }
 
-async fn write_objects(
+pub(super) async fn write_objects(
     tx: &DatabaseTransaction,
     repo_id: &str,
     objects: &[NativeObjectWrite],

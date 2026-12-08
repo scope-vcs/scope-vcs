@@ -295,19 +295,22 @@ async fn native_vcs_committed_merges_keep_their_merged_slabs() {
 }
 
 #[tokio::test]
-async fn native_vcs_merge_fails_closed_for_configured_history_redactions() {
+async fn native_vcs_merge_conflicts_never_cite_redacted_history() {
     use scope_domain::repo_config::{HistoryRewriteAction, HistoryRewriteRequest};
 
     let native = native().await;
     let secret = b"redacted historical public content\n".to_vec();
-    native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/docs/leaked.txt", &secret)],
-            vec![upload(&secret)],
-        )
-        .await;
+    let current = b"current public content\n".to_vec();
+    for contents in [&secret, &current] {
+        native
+            .push(
+                "private",
+                &owner(),
+                &[upsert("/docs/leaked.txt", contents)],
+                vec![upload(contents)],
+            )
+            .await;
+    }
     native
         .state
         .metadata
@@ -336,7 +339,7 @@ async fn native_vcs_merge_fails_closed_for_configured_history_redactions() {
         .await;
     let text = String::from_utf8_lossy(&body);
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
-    assert!(text.contains("native zone rebuild required"), "{text}");
+    assert!(text.contains(&blob_id(&current).to_hex()), "{text}");
     assert!(!text.contains(&blob_id(&secret).to_hex()), "{text}");
 }
 

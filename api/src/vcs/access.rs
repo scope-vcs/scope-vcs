@@ -3,13 +3,14 @@ use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
     repo_config::RepoConfig,
     repository::{
-        RepoLifecycleState,
+        RepoLifecycleState, VcsBackend,
         access::{MainPushMode, RepositoryAccessContext, RepositoryActor},
     },
     views::{ViewId, ZoneId},
 };
 use scope_vcs::policy_digest;
 
+#[derive(Clone)]
 pub(super) struct NativeRepo {
     pub(super) repo_id: String,
     pub(super) incarnation_id: String,
@@ -92,6 +93,11 @@ async fn read_access_for_user(
         source.public_files_visible || native_public_files_visible(state, context).await?;
     let repository_readable = context.can_read(public_files_visible);
     match (repository_readable, context.can_read_view(view), anonymous) {
+        (true, true, _) if context.record.vcs_backend != VcsBackend::Native => {
+            Err(ApiError::conflict(format!(
+                "{owner}/{repo_name} stores its history in Git; use Git to clone and push it"
+            )))
+        }
         (true, true, _) => Ok(NativeRepo::new(
             context.record.id.clone(),
             context.record.incarnation_id.clone(),

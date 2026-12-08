@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeZoneHead {
     pub head_seq: u64,
+    pub history_floor_seq: u64,
     pub policy_digest: String,
 }
 
@@ -104,7 +105,8 @@ impl NativeVcsStore {
         for row in self
             .db
             .query_all_raw(statement(
-                "SELECT zone_id, head_seq, policy_digest FROM scope_vcs_zone_frontiers
+                "SELECT zone_id, head_seq, history_floor_seq, policy_digest
+                 FROM scope_vcs_zone_frontiers
                  WHERE repo_id = $1 AND zone_id = ANY($2::text[])",
                 vec![repo_id.into(), zone_ids(zones).into()],
             ))
@@ -114,6 +116,7 @@ impl NativeVcsStore {
                 zone(row.try_get("", "zone_id")?)?,
                 NativeZoneHead {
                     head_seq: seq(row.try_get("", "head_seq")?)?,
+                    history_floor_seq: seq(row.try_get("", "history_floor_seq")?)?,
                     policy_digest: row.try_get("", "policy_digest")?,
                 },
             );
@@ -322,6 +325,26 @@ impl NativeVcsStore {
             .await?
             .iter()
             .map(stored_object)
+            .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_slab_object_ids"))]
+    pub async fn slab_object_ids(
+        &self,
+        repo_id: &str,
+        zone: &ZoneId,
+        slab_id: &str,
+    ) -> Result<Vec<ObjectId>, PostgresError> {
+        self.db
+            .query_all_raw(statement(
+                "SELECT object_id FROM scope_vcs_objects
+                 WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3
+                 ORDER BY object_id",
+                vec![repo_id.into(), zone.as_str().into(), slab_id.into()],
+            ))
+            .await?
+            .into_iter()
+            .map(|row| object_id(&row.try_get::<String>("", "object_id")?))
             .collect()
     }
 

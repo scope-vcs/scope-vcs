@@ -10,9 +10,10 @@ use scope_postgres::{
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_storage::BackendErrorKind;
+pub(super) use scope_vcs::Incarnation;
 use scope_vcs::{
     INLINE_UPLOAD_LIMIT_BYTES, ObjectId, SealedSlab, SlabReader, SlabWriter, VcsError, ZoneKek,
-    blob_id, derive_zone_kek, slab_storage_key,
+    blob_id, derive_zone_kek, open_inline_object, seal_inline_object, slab_storage_key,
 };
 use std::collections::{BTreeMap, btree_map::Entry};
 use tokio::io::AsyncReadExt as _;
@@ -31,12 +32,6 @@ pub(super) fn vcs_error(error: VcsError) -> ApiError {
 
 fn backend_error(error: impl std::fmt::Display) -> ApiError {
     ApiError::infrastructure_unavailable(format!("native VCS object storage failed: {error}"))
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Incarnation<'a> {
-    pub(super) repo_id: &'a str,
-    pub(super) incarnation_id: &'a str,
 }
 
 impl NativeRepo {
@@ -80,6 +75,28 @@ impl Located {
     }
 }
 
+fn seal_inline(
+    kek: &ZoneKek,
+    repo: Incarnation<'_>,
+    id: &ObjectId,
+    bytes: &[u8],
+) -> Result<Vec<u8>, ApiError> {
+    seal_inline_object(kek, repo, id, bytes).map_err(vcs_error)
+}
+
+pub(super) fn open_inline(
+    kek: &ZoneKek,
+    repo: Incarnation<'_>,
+    id: &ObjectId,
+    sealed: &[u8],
+) -> Result<Vec<u8>, ApiError> {
+    let payload = open_inline_object(kek, repo, id, sealed).map_err(vcs_error)?;
+    if blob_id(&payload) != *id {
+        return Err(vcs_error(VcsError::Integrity("inline blob")));
+    }
+    Ok(payload)
+}
+
 pub(super) fn zone_kek(state: &AppState, repo: Incarnation<'_>, zone: &ZoneId) -> ZoneKek {
     derive_zone_kek(
         &state.vcs_master_key,
@@ -100,19 +117,20 @@ pub(super) async fn stage(
         .map(|bytes| bytes.len() as u64)
         .sum::<u64>();
     if total <= INLINE_UPLOAD_LIMIT_BYTES {
-        let objects = blobs
-            .into_iter()
-            .flat_map(|(zone, objects)| {
-                objects
-                    .into_iter()
-                    .map(move |(object_id, bytes)| NativeObjectWrite {
-                        zone: zone.clone(),
-                        object_id,
-                        size_bytes: bytes.len() as u64,
-                        payload: NativeObjectPayload::Inline(bytes),
-                    })
-            })
-            .collect();
+        let mut objects = Vec::new();
+        for (zone, blobs) in blobs {
+            let kek = zone_kek(state, repo, &zone);
+            for (object_id, bytes) in blobs {
+                objects.push(NativeObjectWrite {
+                    zone: zone.clone(),
+                    object_id,
+                    size_bytes: bytes.len() as u64,
+                    payload: NativeObjectPayload::Inline(seal_inline(
+                        &kek, repo, &object_id, &bytes,
+                    )?),
+                });
+            }
+        }
         return Ok(StagedObjects {
             slabs: Vec::new(),
             objects,
@@ -272,15 +290,14 @@ pub(super) async fn open_slab(
     state: &AppState,
     repo: &NativeRepo,
     slab: &SlabRef,
-    wanted: Option<Vec<ObjectId>>,
+    wanted: Vec<ObjectId>,
 ) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let bytes = read_slab_bytes(state, &slab.object_key).await?;
     let kek = zone_kek(state, repo.incarnation(), &slab.zone);
     tokio::task::spawn_blocking(move || {
         let reader = SlabReader::open(bytes.as_slice(), &kek)?;
-        let ids = wanted.unwrap_or_else(|| reader.objects().map(|(id, _)| *id).collect());
         let mut objects = BTreeMap::new();
-        for (id, payload) in reader.read_objects(&ids)? {
+        for (id, payload) in reader.read_objects(&wanted)? {
             if blob_id(&payload) != id {
                 return Err(VcsError::Integrity("slab blob"));
             }
@@ -295,9 +312,10 @@ pub(super) async fn open_slab(
 
 pub(super) async fn locate(
     state: &AppState,
-    repo_id: &str,
+    repo: Incarnation<'_>,
     stored: Vec<NativeStoredObject>,
 ) -> Result<Located, ApiError> {
+    let repo_id = repo.repo_id;
     let mut located = Located::default();
     let mut inline = Vec::new();
     for object in stored {
@@ -308,15 +326,18 @@ pub(super) async fn locate(
     let store = state.metadata.native_vcs();
     let mut bytes = store.inline_object_bytes(repo_id, &inline).await?;
     let mut moved = BTreeMap::<ZoneId, Vec<ObjectId>>::new();
+    let mut keks = BTreeMap::new();
     for (zone, id) in inline {
-        let Some(payload) = bytes.remove(&(zone.clone(), id)) else {
+        let Some(sealed) = bytes.remove(&(zone.clone(), id)) else {
             moved.entry(zone).or_default().push(id);
             continue;
         };
-        if blob_id(&payload) != id {
-            return Err(vcs_error(VcsError::Integrity("inline blob")));
-        }
-        located.inline.insert(id, payload);
+        let kek = keks
+            .entry(zone.clone())
+            .or_insert_with(|| zone_kek(state, repo, &zone));
+        located
+            .inline
+            .insert(id, open_inline(kek, repo, &id, &sealed)?);
     }
     for (zone, ids) in moved {
         for object in store
@@ -366,10 +387,10 @@ pub(super) async fn load_objects(
             "a native object fetch can return at most {max_bytes} bytes; request fewer objects"
         )));
     }
-    let located = locate(state, &repo.repo_id, chosen.into_values().collect()).await?;
+    let located = locate(state, repo.incarnation(), chosen.into_values().collect()).await?;
     let mut loaded = located.inline;
     for (slab, wanted) in located.slabs {
-        loaded.extend(open_slab(state, repo, &slab, Some(wanted)).await?);
+        loaded.extend(open_slab(state, repo, &slab, wanted).await?);
     }
     Ok(loaded)
 }

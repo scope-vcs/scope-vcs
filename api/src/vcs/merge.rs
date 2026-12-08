@@ -3,7 +3,7 @@ use super::{
     compaction,
     objects::{self, Uploads, ZoneObjects},
     paths::{self, ZoneOps},
-    read,
+    rebuild,
     storage::{self, StagedObjects},
     write::{current_frontier, random_change_id, unix_now, validate_message},
 };
@@ -359,8 +359,7 @@ pub(super) async fn merge(
     }
     validate_message(&request.message)?;
     let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.request_ops)?;
-    let touched = zone_ops.keys().cloned().collect::<Vec<_>>();
-    read::ensure_current_policy(state, repo, &touched).await?;
+    rebuild::ensure_current_policy(state, repo).await?;
     let uploads = Uploads::verify(request.uploaded_objects)?;
     let uploaded = objects::verify_possession(state, &repo.repo_id, &zone_ops, &uploads).await?;
     let staged = storage::stage(state, repo.incarnation(), uploaded).await?;
@@ -394,7 +393,7 @@ async fn merge_zones(
 ) -> Result<BTreeMap<ZoneId, ZoneMerge>, ApiError> {
     let repo = &input.writer.repo;
     let touched = input.zone_ops.keys().cloned().collect::<Vec<_>>();
-    read::ensure_current_policy(state, repo, &touched).await?;
+    rebuild::ensure_current_policy(state, repo).await?;
     let heads = state
         .metadata
         .native_vcs()

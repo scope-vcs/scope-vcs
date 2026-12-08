@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 mod deletion;
 mod fences;
 mod rebase;
+mod rebuild;
 
 const REPO: &str = "owner/repo";
 
@@ -40,9 +41,9 @@ async fn store_with_repo() -> MetadataStore {
                 VALUES ('owner', 'owner', 'owner@example.test', TRUE);
              INSERT INTO scope_repositories (
                 id, owner_handle, name, owner_user_id, publication_state, change_version,
-                content_version, repo_config, policy, incarnation_id
+                content_version, repo_config, policy, incarnation_id, vcs_backend
              ) VALUES ('owner/repo', 'owner', 'repo', 'owner', 'Ready', 1, 1, '{config}', '{{}}',
-                '{INCARNATION}');"
+                '{INCARNATION}', 'native');"
         ))
         .await
         .unwrap();

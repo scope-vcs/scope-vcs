@@ -29,6 +29,14 @@ pub enum RepoLifecycleState {
     Ready,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VcsBackend {
+    #[default]
+    Git,
+    Native,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RepositoryIncarnation {
     repository_id: String,
@@ -77,6 +85,8 @@ pub struct RepoRecord {
     pub description: Option<String>,
     pub website_url: Option<String>,
     pub lifecycle_state: RepoLifecycleState,
+    #[serde(default)]
+    pub vcs_backend: VcsBackend,
     pub change_version: u64,
     pub content_version: u64,
 }
@@ -118,6 +128,7 @@ impl Repository {
                 description: None,
                 website_url: None,
                 lifecycle_state: RepoLifecycleState::AwaitingFirstPush,
+                vcs_backend: VcsBackend::Git,
                 change_version: 1,
                 content_version: 1,
             },

@@ -12,8 +12,8 @@ pub use request_stacks::*;
 use crate::{
     FileChangeKind, FirstPushTokenStatus, GitOid, RepoConfig, RepoLifecycleState, RepositoryActor,
     RequestActorRole, RequestCloseReason, RequestDiscussionStatus, RequestEventKind,
-    RequestEventPayload, RequestMergeabilityStatus, RequestState, SessionIdentity, ViewDefinition,
-    ViewId, ZoneId,
+    RequestEventPayload, RequestMergeabilityStatus, RequestState, SessionIdentity, VcsBackend,
+    ViewDefinition, ViewId, ZoneId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -113,6 +113,7 @@ pub struct CliSessionStatusResponse {
 pub struct CreateRepoRequest {
     pub name: String,
     pub file_default_zone: Option<ZoneId>,
+    pub vcs_backend: Option<VcsBackend>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -139,6 +140,8 @@ pub struct RepoSummaryResponse {
     pub name: String,
     pub git_remote_url: String,
     pub lifecycle_state: RepoLifecycleState,
+    #[serde(default)]
+    pub vcs_backend: VcsBackend,
     pub change_version: u64,
     pub content_version: u64,
     pub access: RepositoryAccessResponse,

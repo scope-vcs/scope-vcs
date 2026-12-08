@@ -27,6 +27,7 @@ struct AccessRow {
     description: Option<String>,
     website_url: Option<String>,
     publication_state: String,
+    vcs_backend: String,
     change_version: i64,
     content_version: i64,
 }
@@ -402,7 +403,7 @@ fn access_context(
     })
 }
 
-fn access_columns() -> [entities::repository::Column; 10] {
+fn access_columns() -> [entities::repository::Column; 11] {
     use entities::repository::Column;
     [
         Column::Id,
@@ -413,6 +414,7 @@ fn access_columns() -> [entities::repository::Column; 10] {
         Column::Description,
         Column::WebsiteUrl,
         Column::PublicationState,
+        Column::VcsBackend,
         Column::ChangeVersion,
         Column::ContentVersion,
     ]
@@ -517,6 +519,7 @@ impl AccessRow {
             description: self.description,
             website_url: self.website_url,
             lifecycle_state: entities::decode_enum(self.publication_state)?,
+            vcs_backend: entities::decode_enum(self.vcs_backend)?,
             change_version: integer_columns::i64_to_u64(
                 self.change_version,
                 "repository change version",

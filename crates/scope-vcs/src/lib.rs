@@ -5,6 +5,7 @@ mod delta;
 mod error;
 mod frames;
 mod id;
+mod inline;
 mod keys;
 mod line_merge;
 mod manifest;
@@ -25,6 +26,7 @@ pub use frames::{
     OBJECT_FRAMES_MAGIC, OBJECT_FRAMES_VERSION, decode_object_frames, encode_object_frames,
 };
 pub use id::{ChangeId, FileMode, HashDomain, ObjectId, blob_id};
+pub use inline::{Incarnation, open_inline_object, seal_inline_object};
 pub use keys::{MasterKey, ZoneKek, derive_zone_kek, slab_storage_key};
 pub use manifest::{ZoneEntry, ZoneManifest};
 pub use merge::{
