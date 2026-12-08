@@ -296,7 +296,7 @@ pub fn push_workspace(
         .collect::<anyhow::Result<Vec<_>>>()?;
     let applied = remote.apply(
         &view,
-        &ApplyRequest {
+        ApplyRequest {
             ticket_id: prepared.ticket_id,
             message: message.to_string(),
             ops: staged.ops.clone(),

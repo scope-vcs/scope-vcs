@@ -8,7 +8,7 @@ use scope_postgres::db::{
 use scope_vcs::{
     DeltaOp, MAIN_REF, NATIVE_PROTOCOL_VERSION, ObjectId, ObjectsRequest, OpenRequest,
     OpenResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, WireObject, ZoneDelta,
-    ZoneFrontierSummary, encode_object_frames,
+    ZoneFrontierSummary,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -330,20 +330,12 @@ pub(super) async fn sync_with_limits(
     })
 }
 
-fn frames(objects: &BTreeMap<ObjectId, Vec<u8>>) -> Vec<u8> {
-    let framed = objects
-        .iter()
-        .map(|(id, bytes)| (*id, bytes.as_slice()))
-        .collect::<Vec<_>>();
-    encode_object_frames(&framed)
-}
-
 pub(super) async fn slab(
     state: &AppState,
     repo: NativeRepo,
     zone: &str,
     slab_id: &str,
-) -> Result<Vec<u8>, ApiError> {
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let not_found = || ApiError::not_found("slab not found");
     let zone = ZoneId::parse(zone).map_err(|_| not_found())?;
     if !repo.reads_zone(&zone) {
@@ -366,15 +358,14 @@ pub(super) async fn slab(
         slab_id: record.slab_id,
         object_key: record.object_key,
     };
-    let objects = storage::open_slab(state, &repo, &slab, referenced).await?;
-    Ok(frames(&objects))
+    storage::open_slab(state, &repo, &slab, referenced).await
 }
 
 pub(super) async fn objects(
     state: &AppState,
     repo: NativeRepo,
     request: ObjectsRequest,
-) -> Result<Vec<u8>, ApiError> {
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let wanted = request.object_ids.into_iter().collect::<BTreeSet<_>>();
     if wanted.len() > MAX_WANTED_OBJECTS {
         return Err(ApiError::bad_request(format!(
@@ -383,6 +374,5 @@ pub(super) async fn objects(
     }
     ensure_current_policy(state, &repo).await?;
     let wanted = wanted.into_iter().collect::<Vec<_>>();
-    let objects = storage::load_objects(state, &repo, &wanted, MAX_FETCH_BYTES).await?;
-    Ok(frames(&objects))
+    storage::load_objects(state, &repo, &wanted, MAX_FETCH_BYTES).await
 }

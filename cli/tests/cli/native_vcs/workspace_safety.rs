@@ -1,6 +1,10 @@
 use super::{Harness, paths, read};
 use serde_json::{Value, json};
-use std::fs;
+use std::{fs, path::Path};
+
+fn stored_object(path: &Path) -> String {
+    String::from_utf8(zstd::decode_all(fs::read(path).unwrap().as_slice()).unwrap()).unwrap()
+}
 
 fn failure(harness: &Harness, cwd: &std::path::Path, args: &[&str]) -> String {
     let output = harness.output(cwd, args);
@@ -780,7 +784,7 @@ fn corrupt_cached_objects_are_caught_and_refetched() {
         read(harness.dir("public-again").join("README.md")),
         "hello\n"
     );
-    assert_eq!(read(object.clone()), "hello\n");
+    assert_eq!(stored_object(&object), "hello\n");
 
     tamper();
     harness
@@ -791,7 +795,7 @@ fn corrupt_cached_objects_are_caught_and_refetched() {
     let synced = harness.run(&private, &["workspace", "sync"]);
     assert_eq!(paths(&synced["written"]), ["/docs/copy.md"], "{synced}");
     assert_eq!(read(private.join("docs/copy.md")), "hello\n");
-    assert_eq!(read(object), "hello\n");
+    assert_eq!(stored_object(&object), "hello\n");
 }
 
 #[test]

@@ -15,7 +15,7 @@ import {
   seedNativeFixture,
 } from './native-load.mjs';
 import { NativeVcsClient, objectBatches } from './native-vcs-client.mjs';
-import { blobId, decodeObjectFrames, encodeObjectFrames } from './native-vcs-objects.mjs';
+import { OBJECT_FRAMES_VERSION_V2, blobId, decodeObjectFrames, encodeObjectFrames } from './native-vcs-objects.mjs';
 import { NativeVcsStub } from './native-vcs-stub.mjs';
 import { apiReadPath } from './railway-load.mjs';
 
@@ -229,7 +229,7 @@ test('native clone fetches inline-only objects and fails when a manifest object 
   assert.match(incomplete.error, /did not provide object [0-9a-f]{64} for \/note\.txt/);
 });
 
-test('native clone and fetch read binary frames with exact raw byte accounting', async (context) => {
+test('native clone and fetch read compressed v2 frames with exact wire byte accounting', async (context) => {
   const stub = new NativeVcsStub();
   const apiUrl = await stub.listen();
   context.after(() => stub.close());
@@ -242,11 +242,11 @@ test('native clone and fetch read binary frames with exact raw byte accounting',
   const fetched = await client.getSlab(slab.zone, slab.slab_id);
   assert.equal(fetched.ok, true, fetched.error);
   assert.equal(fetched.bytes, fetched.body.byteLength);
-  assert.equal(fetched.bytes, encodeObjectFrames([{ id: blobId(big), bytes: big }]).length);
+  assert.equal(fetched.bytes, encodeObjectFrames([{ id: blobId(big), bytes: big }], OBJECT_FRAMES_VERSION_V2).length);
   const cloned = await client.withView('public').clone();
   assert.equal(cloned.ok, true, cloned.error);
   assert.equal(cloned.logicalBytes, big.length);
-  assert.ok(cloned.bytes >= big.length && cloned.bytes < big.length + 4096);
+  assert.ok(cloned.bytes < big.length / 10, String(cloned.bytes));
   const hidden = await client.withView('public').getObjects([blobId('k'), blobId(big)]);
   assert.deepEqual(hidden.objects.map(({ id }) => id), [blobId(big)]);
 });

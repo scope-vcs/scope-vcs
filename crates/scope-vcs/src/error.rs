@@ -24,7 +24,7 @@ pub enum VcsError {
     OverlappingPath(ScopePath),
     #[error("view {0} is not defined")]
     UnknownView(String),
-    #[error("merge output exceeds {limit} bytes")]
+    #[error("output exceeds {limit} bytes")]
     OutputLimitExceeded { limit: u64 },
 }
 

@@ -283,7 +283,7 @@ pub(super) async fn assert_public_reads_hide(
         let uri = routes::vcs_slab("public", TEST_REPO_OWNER, TEST_REPO_NAME, "public", slab_id);
         let (status, body) = native.call("GET", &uri, Some(&member()), None).await;
         if status == StatusCode::OK {
-            let frames = scope_vcs::decode_object_frames(&body).unwrap();
+            let frames = scope_vcs::decode_object_frames(&body, u64::MAX).unwrap();
             assert!(
                 frames
                     .iter()

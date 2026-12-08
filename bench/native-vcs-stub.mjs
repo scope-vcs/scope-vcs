@@ -2,8 +2,9 @@ import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 
 import {
-  MAX_WANTED_OBJECTS, NATIVE_PROTOCOL_VERSION, blobId, chunkedManifestRoot, encodeManifest, encodeObjectFrames,
-  manifestId,
+  MAX_WANTED_OBJECTS, NATIVE_PROTOCOL_VERSION, OBJECT_FRAMES_VERSION_HEADER, OBJECT_FRAMES_VERSION_V2,
+  UPLOAD_CONTENT_TYPE, blobId, chunkedManifestRoot, decodeObjectFrames, decodeUpload, encodeManifest,
+  encodeObjectFrames, manifestId,
 } from './native-vcs-objects.mjs';
 
 const INLINE_LIMIT = 262_144;
@@ -14,6 +15,17 @@ const USERS = {
 };
 const ANONYMOUS = { id: 'anonymous', main: [] };
 const ANONYMOUS_READS = new Set(['open', 'sync', 'objects', 'slabs']);
+
+function parseInput(contentType, bytes) {
+  if (!contentType?.startsWith(UPLOAD_CONTENT_TYPE)) return JSON.parse(bytes.toString());
+  try {
+    const { metadata, objects } = decodeUpload(bytes);
+    const uploaded = objects.map(({ id, bytes: raw }) => ({ object_id: id, bytes: raw.toString('base64') }));
+    return { ...metadata, uploaded_objects: [...(metadata.uploaded_objects || []), ...uploaded] };
+  } catch (error) {
+    throw new HttpError(400, `invalid native VCS request: ${error.message}`);
+  }
+}
 
 export function stubZone(path) {
   return path.startsWith('/secret/') ? 'private' : 'public';
@@ -70,7 +82,7 @@ export class NativeVcsStub {
         ?? (view === 'public' && ANONYMOUS_READS.has(action) ? ANONYMOUS : null);
       if (!user) throw new HttpError(401, 'Scope credentials required');
       if (user.id !== 'owner' && view !== 'public') throw new HttpError(404, 'view not found');
-      const input = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
+      const input = chunks.length ? parseInput(request.headers['content-type'], Buffer.concat(chunks)) : null;
       this.requests.push({ action, view, user: user.id });
       if (action === 'open') body = this.open(view, input);
       else if (action === 'sync') body = this.sync(view, input);
@@ -85,8 +97,9 @@ export class NativeVcsStub {
       body = { error: error.message };
     }
     if (Buffer.isBuffer(body)) {
+      const v2 = request.headers[OBJECT_FRAMES_VERSION_HEADER] === String(OBJECT_FRAMES_VERSION_V2);
       response.writeHead(status, { 'content-type': 'application/octet-stream' });
-      response.end(body);
+      response.end(v2 ? encodeObjectFrames(decodeObjectFrames(body), OBJECT_FRAMES_VERSION_V2) : body);
       return;
     }
     response.writeHead(status, { 'content-type': 'application/json' });
