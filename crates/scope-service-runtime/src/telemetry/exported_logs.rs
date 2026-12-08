@@ -2,10 +2,12 @@ use opentelemetry::{
     Key,
     logs::{AnyValue, LogRecord as _, Logger as _, LoggerProvider as _, Severity},
 };
-use opentelemetry_sdk::logs::{SdkLogRecord, SdkLogger, SdkLoggerProvider};
-use std::fmt;
-use tracing::{Event, Level, Subscriber, field::Field};
+use opentelemetry_sdk::logs::{SdkLogger, SdkLoggerProvider};
+use serde_json::Value;
+use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::{Layer, layer::Context};
+
+use super::stdout_format::event_fields;
 
 const OPAQUE_TEXT_FIELDS: [&str; 14] = [
     "attachment_id",
@@ -44,7 +46,24 @@ impl<S: Subscriber> Layer<S> for ExportedLogs {
         record.set_event_name(metadata.name());
         record.set_severity_number(severity(*metadata.level()));
         record.set_severity_text(metadata.level().as_str());
-        event.record(&mut ExportedFields(&mut record));
+        for (name, value) in event_fields(event) {
+            let value = match value {
+                Value::String(text) if name == "message" => {
+                    record.set_body(text.into());
+                    continue;
+                }
+                Value::String(text) if OPAQUE_TEXT_FIELDS.contains(&name.as_str()) => {
+                    AnyValue::from(text)
+                }
+                Value::Bool(flag) => AnyValue::from(flag),
+                Value::Number(number) => match number.as_i64() {
+                    Some(integer) => AnyValue::from(integer),
+                    None => AnyValue::from(number.as_f64().unwrap_or_default()),
+                },
+                Value::Null | Value::String(_) | Value::Array(_) | Value::Object(_) => continue,
+            };
+            record.add_attribute(Key::new(name), value);
+        }
         self.logger.emit(record);
     }
 }
@@ -56,56 +75,5 @@ fn severity(level: Level) -> Severity {
         Level::INFO => Severity::Info,
         Level::WARN => Severity::Warn,
         Level::ERROR => Severity::Error,
-    }
-}
-
-struct ExportedFields<'record>(&'record mut SdkLogRecord);
-
-impl ExportedFields<'_> {
-    fn text(&mut self, field: &Field, value: String) {
-        if field.name() == "message" {
-            self.0.set_body(value.into());
-        } else if OPAQUE_TEXT_FIELDS.contains(&field.name()) {
-            self.0
-                .add_attribute(Key::from_static_str(field.name()), value);
-        }
-    }
-
-    fn value(&mut self, field: &Field, value: impl Into<AnyValue>) {
-        self.0
-            .add_attribute(Key::from_static_str(field.name()), value);
-    }
-}
-
-impl tracing::field::Visit for ExportedFields<'_> {
-    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        self.text(field, format!("{value:?}"));
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        self.text(field, value.to_owned());
-    }
-
-    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
-        self.text(field, value.to_string());
-    }
-
-    fn record_bool(&mut self, field: &Field, value: bool) {
-        self.value(field, value);
-    }
-
-    fn record_i64(&mut self, field: &Field, value: i64) {
-        self.value(field, value);
-    }
-
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        match i64::try_from(value) {
-            Ok(value) => self.value(field, value),
-            Err(_) => self.value(field, value.to_string()),
-        }
-    }
-
-    fn record_f64(&mut self, field: &Field, value: f64) {
-        self.value(field, value);
     }
 }

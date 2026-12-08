@@ -66,8 +66,7 @@ where
     N: for<'writer> FormatFields<'writer> + 'static,
 {
     let metadata = event.metadata();
-    let mut fields = JsonFields::default();
-    event.record(&mut fields);
+    let mut fields = event_fields(event);
     let mut timestamp = String::new();
     SystemTime.format_time(&mut Writer::new(&mut timestamp))?;
 
@@ -77,11 +76,7 @@ where
         "level".into(),
         metadata.level().as_str().to_ascii_lowercase().into(),
     );
-    let target = fields
-        .0
-        .remove("log.target")
-        .unwrap_or_else(|| metadata.target().into());
-    line.insert("target".into(), target);
+    line.insert("target".into(), metadata.target().into());
     if let Some(span) = span_path(context) {
         line.insert("span".into(), span.into());
     }
@@ -90,12 +85,9 @@ where
     }
     line.insert(
         "message".into(),
-        fields.0.remove("message").unwrap_or_else(|| "".into()),
+        fields.remove("message").unwrap_or_else(|| "".into()),
     );
-    for (name, value) in fields.0 {
-        if name.starts_with("log.") {
-            continue;
-        }
+    for (name, value) in fields {
         let key = if RESERVED_KEYS.contains(&name.as_str()) {
             format!("field.{name}")
         } else {
@@ -123,6 +115,12 @@ where
         })
         .collect();
     (!spans.is_empty()).then(|| spans.join(":"))
+}
+
+pub(super) fn event_fields(event: &Event<'_>) -> Map<String, Value> {
+    let mut fields = JsonFields::default();
+    event.record(&mut fields);
+    fields.0
 }
 
 #[derive(Default)]
@@ -157,6 +155,20 @@ impl tracing::field::Visit for JsonFields {
 
     fn record_u64(&mut self, field: &Field, value: u64) {
         self.insert(field, value);
+    }
+
+    fn record_u128(&mut self, field: &Field, value: u128) {
+        match u64::try_from(value) {
+            Ok(value) => self.insert(field, value),
+            Err(_) => self.insert(field, value.to_string()),
+        }
+    }
+
+    fn record_i128(&mut self, field: &Field, value: i128) {
+        match i64::try_from(value) {
+            Ok(value) => self.insert(field, value),
+            Err(_) => self.insert(field, value.to_string()),
+        }
     }
 
     fn record_f64(&mut self, field: &Field, value: f64) {

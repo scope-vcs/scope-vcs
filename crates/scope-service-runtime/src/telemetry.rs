@@ -462,7 +462,7 @@ mod tests {
         let trace_id = tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!(target: "scope_test", "request", repo = "acme/app");
             let _entered = span.enter();
-            tracing::warn!(target: "scope_test", elapsed_us = 7_u64, success = false, level = "x", "slow");
+            tracing::warn!(target: "scope_test", elapsed_us = 7_u128, success = false, level = "x", "slow");
             current_trace_id().unwrap()
         });
         let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
