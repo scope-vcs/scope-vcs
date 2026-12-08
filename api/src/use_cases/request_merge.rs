@@ -129,6 +129,21 @@ async fn merge_authorized(
     .with_source(command.source);
     let merged_event_id = crate::persistence_ids::generate_prefixed_id("event_request_merged")
         .map_err(RequestMergeFailure::Other)?;
+    if context.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
+        let merged = crate::vcs::request_merge::merge_request(
+            state,
+            &context,
+            crate::vcs::request_merge::NativeMergeCommand {
+                request: &request,
+                actor_user_id: &command.actor_user_id,
+                expected_auto_merge: command.expected_auto_merge.clone(),
+                merged_event_id,
+                analytics_event,
+            },
+        )
+        .await?;
+        return merged_result(state, command, merged, None).await;
+    }
     let incarnation = context.incarnation();
     let landed = MergeCommitter::submit(
         state,
@@ -142,6 +157,21 @@ async fn merge_authorized(
     )
     .await?;
 
+    merged_result(
+        state,
+        command,
+        landed.request,
+        Some((&incarnation, landed.main_oid)),
+    )
+    .await
+}
+
+async fn merged_result(
+    state: &AppState,
+    command: &MergeRequestCommand,
+    request: Request,
+    git_main: Option<(&RepositoryIncarnation, String)>,
+) -> Result<MergeRequestResult, RequestMergeFailure> {
     let reader = crate::repo_access::find_read_access(
         state,
         &command.owner,
@@ -149,24 +179,32 @@ async fn merge_authorized(
         Some(&command.actor_user_id),
     )
     .await?;
-    let access = reader.access;
-    let main_oid = if access.reads_full_view(&reader.views) {
-        Some(landed.main_oid)
-    } else {
-        RepositoryGit::load(state, &incarnation)
-            .await?
-            .view_head(
-                state,
-                access.required_reader_view().map_err(ApiError::from)?,
-            )
-            .await?
+    let access = reader.access.clone();
+    let main_oid = match git_main {
+        Some((_, main_oid)) if access.reads_full_view(&reader.views) => Some(main_oid),
+        Some((incarnation, _)) => {
+            RepositoryGit::load(state, incarnation)
+                .await?
+                .view_head(
+                    state,
+                    access.required_reader_view().map_err(ApiError::from)?,
+                )
+                .await?
+        }
+        None => {
+            state
+                .metadata
+                .repositories()
+                .repository_main_oid(&reader)
+                .await?
+        }
     };
     Ok(MergeRequestResult {
         main_oid,
         access,
         views: reader.views,
         actor_user_id: command.actor_user_id.clone(),
-        request: landed.request,
+        request,
     })
 }
 

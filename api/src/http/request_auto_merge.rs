@@ -39,7 +39,6 @@ pub(crate) async fn authorize(
 ) -> Result<Json<RequestAutoMergeResponse>, ApiError> {
     let (user, repo, request) =
         actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
-    crate::http::requests::ensure_requests_supported(&repo.record)?;
     request_auto_merge::authorize(
         &state,
         &request.id,

@@ -11,6 +11,7 @@ mod line_merge;
 mod manifest;
 mod manifest_chunks;
 mod merge;
+mod oid;
 mod open_pages;
 mod policy;
 mod slab;
@@ -33,6 +34,7 @@ pub use frames::{
 pub use id::{ChangeId, FileMode, HashDomain, ObjectId, blob_id};
 pub use inline::{Incarnation, open_inline_object, seal_inline_object};
 pub use keys::{MasterKey, ZoneKek, derive_zone_kek, slab_storage_key};
+pub use line_merge::line_changes;
 pub use manifest::{ZoneEntry, ZoneManifest};
 pub use manifest_chunks::{
     ManifestChunk, ManifestChunking, chunked_manifest_root, concat_chunks, group_ops_by_chunk,
@@ -41,6 +43,7 @@ pub use manifest_chunks::{
 pub use merge::{
     MainHistory, MergeConflict, MergeConflictKind, VersionSide, ZoneMergeOutcome, merge_zone_deltas,
 };
+pub use oid::{native_main_oid, native_revision_oid};
 pub use open_pages::{DEFAULT_OPEN_PAGE_ENTRIES, OpenPage, OpenPages};
 pub use policy::policy_digest;
 pub use slab::{SealedSlab, SlabWriter};
@@ -51,7 +54,8 @@ pub use upload::{
 };
 pub use wire::{
     ApplyRequest, ApplyResponse, CommittedZone, INLINE_UPLOAD_LIMIT_BYTES, MAIN_REF,
-    ManifestChunkPage, MergeRequest, MergeResponse, NATIVE_PROTOCOL_VERSION, ObjectsRequest,
-    OpenRequest, OpenResponse, PrepareRequest, PrepareResponse, PublishedSlabDescriptor,
-    SyncRequest, SyncResponse, UploadedObject, WireObject, ZoneFrontierSummary,
+    ManifestChunkPage, MergeRequest, MergeResponse, NATIVE_PROTOCOL_VERSION,
+    NativeRequestRevisionRequest, NativeRequestRevisionResponse, ObjectsRequest, OpenRequest,
+    OpenResponse, PrepareRequest, PrepareResponse, PublishedSlabDescriptor, SyncRequest,
+    SyncResponse, UploadedObject, WireObject, ZoneFrontierSummary,
 };

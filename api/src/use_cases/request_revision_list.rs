@@ -384,7 +384,7 @@ struct InspectedRequestCommits {
     inspection: RequestRevisionInspectionState,
 }
 
-fn request_file_response(change: InspectedRequestChange) -> CommitFileResponse {
+pub(crate) fn request_file_response(change: InspectedRequestChange) -> CommitFileResponse {
     let InspectedRequestChange { file, lines } = change;
     CommitFileResponse {
         path: file.path,

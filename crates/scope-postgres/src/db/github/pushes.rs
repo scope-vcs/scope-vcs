@@ -480,6 +480,9 @@ pub(in crate::db) async fn queue_main_publication(
     main_oid: &str,
     now_unix: u64,
 ) -> Result<bool, PostgresError> {
+    if crate::db::native_vcs::is_native(conn, repo_id).await? {
+        return Ok(false);
+    }
     let Some(destination) = super::connections::repository_github_connection(conn, repo_id)
         .await?
         .as_ref()

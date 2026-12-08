@@ -34,6 +34,10 @@ impl Uploads {
     pub(super) fn get(&self, id: &ObjectId) -> Option<&Vec<u8>> {
         self.0.get(id)
     }
+
+    pub(super) fn blobs(&self) -> &BTreeMap<ObjectId, Vec<u8>> {
+        &self.0
+    }
 }
 
 pub(super) type ZoneObjects = BTreeMap<ZoneId, BTreeMap<ObjectId, Vec<u8>>>;

@@ -519,7 +519,7 @@ impl NativeVcsStore {
                 &format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs
                      WHERE repo_id = $1 AND incarnation_id = $2
-                       AND zone_id = ANY($3::text[]) {filter}
+                       AND zone_id = ANY($3::text[]) {filter} AND max_seq > 0
                        AND EXISTS (
                          SELECT 1 FROM scope_vcs_objects object
                          WHERE object.repo_id = scope_vcs_slabs.repo_id

@@ -99,12 +99,6 @@ impl RequestStore {
         let tx = self.db.begin().await?;
         lock_repository(&tx, &input.repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "request-start", &input.repo_id).await?;
-        super::native_vcs::reject_native_backend(
-            &tx,
-            &input.repo_id,
-            super::native_vcs::NATIVE_REQUESTS_UNAVAILABLE,
-        )
-        .await?;
         let mut graph_ids = super::request_stack::ancestry(&tx, &input.base)
             .await?
             .into_iter()
@@ -239,7 +233,32 @@ impl RequestStore {
             facts,
             children,
             None,
-            Some(objects),
+            Some(RevisionObjects::Git(Box::new(objects))),
+        )
+        .await
+    }
+
+    pub async fn record_native_request_revision(
+        &self,
+        input: RecordRequestRevisionInput,
+        observed: &Request,
+        stack: (
+            Option<super::RequestBasePublicationFacts>,
+            Vec<super::RequestStackChildFacts>,
+        ),
+        upload: super::NativeRequestUpload,
+    ) -> Result<RequestRevisionMutation, PostgresError> {
+        let (facts, children) = stack;
+        self.publish_request_revision(
+            input,
+            ObservedRevisionBase {
+                repo_id: &observed.repo_id,
+                base_version: observed.change()?.base_version,
+            },
+            facts,
+            children,
+            None,
+            Some(RevisionObjects::Native(Box::new(upload))),
         )
         .await
     }
@@ -279,7 +298,7 @@ impl RequestStore {
         facts: Option<super::RequestBasePublicationFacts>,
         children: Vec<super::RequestStackChildFacts>,
         context: Option<super::RequestRevisionContextPublication>,
-        pushed: Option<PushedRevisionObjects>,
+        pushed: Option<RevisionObjects>,
     ) -> Result<RequestRevisionMutation, PostgresError> {
         let expected_base_version = observed.base_version;
         let tx = self.db.begin().await.map_err(PostgresError::internal)?;
@@ -289,7 +308,7 @@ impl RequestStore {
             .filter(|request| request.repo_id == observed.repo_id)
             .ok_or_else(|| PostgresError::not_found("request not found"))?;
         let repo = repo_by_id(&tx, &request.repo_id, &input.actor_user_id).await?;
-        if let Some(pushed) = &pushed {
+        if let Some(RevisionObjects::Git(pushed)) = &pushed {
             ensure_object_generation(&tx, &request.repo_id, pushed).await?;
         }
         let request =
@@ -358,7 +377,7 @@ impl RequestStore {
         insert_request_event_row(&tx, &mutation.event).await?;
         insert_revision(&tx, &mutation.revision).await?;
         let compaction = match &pushed {
-            Some(objects) => {
+            Some(RevisionObjects::Git(objects)) => {
                 super::git_segments::register_request_pool_pack(
                     &tx,
                     &mutation.request,
@@ -366,6 +385,16 @@ impl RequestStore {
                     now_unix,
                 )
                 .await?
+            }
+            Some(RevisionObjects::Native(upload)) => {
+                super::native_vcs::record_request_revision(
+                    &tx,
+                    &mutation.request.repo_id,
+                    &mutation.revision,
+                    upload,
+                )
+                .await?;
+                super::git_segments::RequestPackCompactionDue::none()
             }
             None => super::git_segments::RequestPackCompactionDue::none(),
         };
@@ -410,6 +439,11 @@ impl RequestStore {
         compaction.commit(tx, now_unix).await?;
         Ok(mutation)
     }
+}
+
+enum RevisionObjects {
+    Git(Box<PushedRevisionObjects>),
+    Native(Box<super::NativeRequestUpload>),
 }
 
 #[derive(Clone, Debug)]

@@ -10,7 +10,10 @@ use super::{
 use crate::{error::ApiError, repo_events::RepoChangeReason, state::AppState};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_postgres::{
-    db::{NativeCommit, NativePathState, NativeZoneCommit, NativeZoneHead},
+    db::{
+        NativeCommit, NativeObjectWrite, NativePathState, NativeSlabWrite, NativeZoneCommit,
+        NativeZoneHead,
+    },
     error::{PostgresError, PostgresErrorKind},
 };
 use scope_vcs::{
@@ -19,7 +22,7 @@ use scope_vcs::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-const MERGE_ATTEMPTS: usize = 3;
+pub(super) const MERGE_ATTEMPTS: usize = 3;
 
 const MAX_MERGE_INPUT_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -332,13 +335,13 @@ fn committed_response(
     }
 }
 
-struct MergeInput<'a> {
-    writer: &'a NativeWriter,
-    zone_ops: &'a ZoneOps,
-    uploads: &'a Uploads,
-    staged: &'a StagedObjects,
-    base_zone_seqs: &'a BTreeMap<ZoneId, u64>,
-    message: &'a str,
+pub(super) struct MergeInput<'a> {
+    pub(super) writer: &'a NativeWriter,
+    pub(super) zone_ops: &'a ZoneOps,
+    pub(super) uploads: &'a Uploads,
+    pub(super) staged: &'a StagedObjects,
+    pub(super) base_zone_seqs: &'a BTreeMap<ZoneId, u64>,
+    pub(super) message: &'a str,
 }
 
 pub(super) async fn merge(
@@ -416,62 +419,121 @@ async fn merge_zones(
     run_merges(plans, blobs).await
 }
 
+pub(super) enum Planned {
+    Conflicted(Vec<MergeConflict>),
+    Unchanged,
+    Ready(Box<ReadyCommit>),
+}
+
+pub(super) struct ReadyCommit {
+    pub(super) commit: NativeCommit,
+    pub(super) merged_slabs: Vec<NativeSlabWrite>,
+    pub(super) merged_paths: usize,
+}
+
+pub(super) fn native_commit(
+    input: &MergeInput<'_>,
+    zones: Vec<NativeZoneCommit>,
+    (slabs, objects): (Vec<NativeSlabWrite>, Vec<NativeObjectWrite>),
+) -> Result<NativeCommit, ApiError> {
+    let repo = &input.writer.repo;
+    Ok(NativeCommit {
+        repo_id: repo.repo_id.clone(),
+        incarnation_id: repo.incarnation_id.clone(),
+        repo_config: repo.repo_config.clone(),
+        change_id: random_change_id()?,
+        author_id: input.writer.author_id.clone(),
+        message: input.message.to_string(),
+        occurred_at_unix: unix_now()?,
+        policy_digest: repo.policy_digest.clone(),
+        zones,
+        slabs: [&input.staged.slabs[..], &slabs[..]].concat(),
+        objects: [&input.staged.objects[..], &objects[..]].concat(),
+        consume_ticket: None,
+    })
+}
+
+pub(super) async fn plan_commit(
+    state: &AppState,
+    input: &MergeInput<'_>,
+) -> Result<Planned, ApiError> {
+    let repo = &input.writer.repo;
+    let merges = merge_zones(state, input).await?;
+    let conflicts = merges
+        .values()
+        .flat_map(|merge| merge.conflicts.iter().cloned())
+        .collect::<Vec<_>>();
+    if !conflicts.is_empty() {
+        return Ok(Planned::Conflicted(conflicts));
+    }
+    let merged_paths = merges.values().map(|merge| merge.ops.len()).sum::<usize>();
+    if merged_paths == 0 {
+        return Ok(Planned::Unchanged);
+    }
+    let needed = merged_objects(state, &repo.repo_id, &merges, input.staged).await?;
+    let merged = storage::stage(state, repo.incarnation(), needed).await?;
+    let zones = merges
+        .into_iter()
+        .filter(|(_, merge)| !merge.ops.is_empty())
+        .map(|(zone, merge)| NativeZoneCommit {
+            zone,
+            expected_head: merge.head,
+            history_base_seq: Some(merge.base_seq),
+            ops: merge.ops,
+        })
+        .collect();
+    let merged_slabs = merged.slabs.clone();
+    match native_commit(input, zones, (merged.slabs, merged.objects)) {
+        Ok(commit) => Ok(Planned::Ready(Box::new(ReadyCommit {
+            commit,
+            merged_slabs,
+            merged_paths,
+        }))),
+        Err(error) => {
+            storage::discard(state, &merged_slabs).await;
+            Err(error)
+        }
+    }
+}
+
+pub(super) fn retries(error: &PostgresError, attempt: usize) -> bool {
+    error.kind == PostgresErrorKind::Conflict && attempt < MERGE_ATTEMPTS
+}
+
+async fn not_committed(
+    state: &AppState,
+    repo: &NativeRepo,
+    conflicts: Vec<MergeConflict>,
+) -> Result<Landing, Abort> {
+    let response = MergeResponse {
+        change_id: None,
+        frontier: current_frontier(state, repo).await?,
+        merged_paths: 0,
+        conflicts,
+    };
+    Ok(Landing::NotCommitted(if response.conflicts.is_empty() {
+        MergeOutcome::Landed(response)
+    } else {
+        MergeOutcome::Conflicted(response)
+    }))
+}
+
 async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<Landing, Abort> {
     let repo = &input.writer.repo;
     for attempt in 1..=MERGE_ATTEMPTS {
-        let merges = merge_zones(state, input).await?;
-        let conflicts = merges
-            .values()
-            .flat_map(|merge| merge.conflicts.iter().cloned())
-            .collect::<Vec<_>>();
-        let merged_paths = merges.values().map(|merge| merge.ops.len()).sum::<usize>();
-        if !conflicts.is_empty() || merged_paths == 0 {
-            let response = MergeResponse {
-                change_id: None,
-                frontier: current_frontier(state, repo).await?,
-                merged_paths: 0,
-                conflicts,
-            };
-            return Ok(Landing::NotCommitted(if response.conflicts.is_empty() {
-                MergeOutcome::Landed(response)
-            } else {
-                MergeOutcome::Conflicted(response)
-            }));
-        }
-        let needed = merged_objects(state, &repo.repo_id, &merges, input.staged).await?;
-        let change_id = random_change_id()?;
-        let occurred_at_unix = unix_now()?;
+        let ready = match plan_commit(state, input).await? {
+            Planned::Ready(ready) => ready,
+            Planned::Conflicted(conflicts) => return not_committed(state, repo, conflicts).await,
+            Planned::Unchanged => return not_committed(state, repo, Vec::new()).await,
+        };
+        let ReadyCommit {
+            commit,
+            merged_slabs,
+            merged_paths,
+        } = *ready;
+        let change_id = commit.change_id;
         let frontier = current_frontier(state, repo).await?;
-        let merged = storage::stage(state, repo.incarnation(), needed).await?;
-        let zones = merges
-            .into_iter()
-            .filter(|(_, merge)| !merge.ops.is_empty())
-            .map(|(zone, merge)| NativeZoneCommit {
-                zone,
-                expected_head: merge.head,
-                history_base_seq: Some(merge.base_seq),
-                ops: merge.ops,
-            })
-            .collect();
-        let committed = state
-            .metadata
-            .native_vcs()
-            .commit(NativeCommit {
-                repo_id: repo.repo_id.clone(),
-                incarnation_id: repo.incarnation_id.clone(),
-                repo_config: repo.repo_config.clone(),
-                change_id,
-                author_id: input.writer.author_id.clone(),
-                message: input.message.to_string(),
-                occurred_at_unix,
-                policy_digest: repo.policy_digest.clone(),
-                zones,
-                slabs: [&input.staged.slabs[..], &merged.slabs[..]].concat(),
-                objects: [&input.staged.objects[..], &merged.objects[..]].concat(),
-                consume_ticket: None,
-            })
-            .await;
-        match committed {
+        match state.metadata.native_vcs().commit(commit).await {
             Ok(committed_zones) => {
                 notify_repo_change(state, repo, RepoChangeReason::PushReceived).await;
                 compaction::schedule(state, repo, &committed_zones);
@@ -483,8 +545,8 @@ async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<Landing, Abort
                 )));
             }
             Err(error) => {
-                storage::discard_unless_ambiguous(state, &merged.slabs, &error).await;
-                if error.kind != PostgresErrorKind::Conflict || attempt == MERGE_ATTEMPTS {
+                storage::discard_unless_ambiguous(state, &merged_slabs, &error).await;
+                if !retries(&error, attempt) {
                     return Err(Abort::Commit(error));
                 }
                 tracing::debug!(%error, attempt, "native merge raced another push; retrying");

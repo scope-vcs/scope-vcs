@@ -46,30 +46,7 @@ impl RequestStore {
         stat: &RevisionDiffStat,
     ) -> Result<bool, PostgresError> {
         let tx = self.db.begin().await?;
-        let totals = stat.totals();
-        let inserted = tx
-            .execute_raw(Statement::from_sql_and_values(
-                DatabaseBackend::Postgres,
-                "INSERT INTO scope_request_revision_diff_stats
-                     (revision_id, additions, deletions, changed_files, files_listed)
-                 SELECT id, $2, $3, $4, $5 FROM scope_request_revisions WHERE id = $1
-                 ON CONFLICT (revision_id) DO NOTHING",
-                [
-                    revision_id.into(),
-                    u64_to_i64(totals.additions, "diff additions")?.into(),
-                    u64_to_i64(totals.deletions, "diff deletions")?.into(),
-                    u64_to_i64(totals.changed_files, "diff changed files")?.into(),
-                    stat.files().is_some().into(),
-                ],
-            ))
-            .await?
-            .rows_affected()
-            == 1;
-        if inserted {
-            for files in stat.files().unwrap_or_default().chunks(FILE_INSERT_BATCH) {
-                insert_files(&tx, revision_id, files).await?;
-            }
-        }
+        let inserted = insert_diff_stat(&tx, revision_id, stat).await?;
         tx.commit().await?;
         Ok(inserted)
     }
@@ -196,6 +173,38 @@ impl RequestStore {
 }
 
 const FILE_COLUMNS: usize = 7;
+
+pub(super) async fn insert_diff_stat<C: ConnectionTrait>(
+    conn: &C,
+    revision_id: &str,
+    stat: &RevisionDiffStat,
+) -> Result<bool, PostgresError> {
+    let totals = stat.totals();
+    let inserted = conn
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO scope_request_revision_diff_stats
+                 (revision_id, additions, deletions, changed_files, files_listed)
+             SELECT id, $2, $3, $4, $5 FROM scope_request_revisions WHERE id = $1
+             ON CONFLICT (revision_id) DO NOTHING",
+            [
+                revision_id.into(),
+                u64_to_i64(totals.additions, "diff additions")?.into(),
+                u64_to_i64(totals.deletions, "diff deletions")?.into(),
+                u64_to_i64(totals.changed_files, "diff changed files")?.into(),
+                stat.files().is_some().into(),
+            ],
+        ))
+        .await?
+        .rows_affected()
+        == 1;
+    if inserted {
+        for files in stat.files().unwrap_or_default().chunks(FILE_INSERT_BATCH) {
+            insert_files(conn, revision_id, files).await?;
+        }
+    }
+    Ok(inserted)
+}
 
 async fn insert_files<C: ConnectionTrait>(
     conn: &C,

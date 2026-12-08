@@ -30,6 +30,7 @@ use scope_api_contract::{
 };
 use scope_domain::{
     policy::ScopePath,
+    repository::VcsBackend,
     requests::{Request, RequestRevision},
 };
 use scope_postgres::db::RepositoryReadPolicy;
@@ -60,17 +61,16 @@ pub(crate) async fn list_request_revisions(
         &request_id,
     )
     .await?;
-    let listed = request_revision_list::list_request_revisions(
-        &state,
-        repo,
-        &request,
-        RequestRevisionSelection {
-            comparison: input.comparison,
-            revision: input.revision,
-            commit: input.commit,
-        },
-    )
-    .await?;
+    let selection = RequestRevisionSelection {
+        comparison: input.comparison,
+        revision: input.revision,
+        commit: input.commit,
+    };
+    let listed = if repo.context.record.vcs_backend == VcsBackend::Native {
+        crate::vcs::request_reads::list_revisions(&state, &repo, &request, selection).await?
+    } else {
+        request_revision_list::list_request_revisions(&state, repo, &request, selection).await?
+    };
     let users = state
         .metadata
         .auth()
@@ -156,6 +156,10 @@ async fn request_diff_file_response(
     range: RequestDiffRange,
     path: ScopePath,
 ) -> Result<ReviewFileDiffResponse, ApiError> {
+    if repo.context.record.vcs_backend == VcsBackend::Native {
+        return crate::vcs::request_reads::diff_file(state, &repo, request, revision, range, &path)
+            .await;
+    }
     let incarnation = repo.context.incarnation();
     let inspection_state = state.clone();
     let inspected_path = path.clone();

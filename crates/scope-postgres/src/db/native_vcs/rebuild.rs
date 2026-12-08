@@ -1,9 +1,7 @@
 use super::{
-    commit::{
-        NativeCommit, commit_zones, fence_repository, lock_repository, require_objects,
-        write_objects, write_slabs,
-    },
+    commit::{NativeCommit, commit_zones, fence_repository, lock_repository, write_slabs},
     manifests::{ManifestEdit, edit_manifest},
+    object_rows::{require_objects, write_objects},
     rows::seq,
 };
 use crate::{db::NativeVcsStore, error::PostgresError};
@@ -170,6 +168,11 @@ pub(super) async fn drop_unreferenced_objects(
                  SELECT 1 FROM scope_vcs_path_versions version
                  WHERE version.repo_id = $1 AND version.zone_id = $2
                    AND version.object_id = object.object_id
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM scope_vcs_request_objects requested
+                 WHERE requested.repo_id = $1 AND requested.zone_id = $2
+                   AND requested.object_id = object.object_id
                )",
             vec![repo_id.into(), zone.as_str().into(), ids.into()],
         ))

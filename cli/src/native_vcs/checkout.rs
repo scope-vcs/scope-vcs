@@ -228,6 +228,7 @@ pub fn add_workspace(
         change_id: None,
         frontier: BTreeMap::new(),
         files: Vec::new(),
+        request: None,
         ..source.marker.clone()
     };
     if let Some(context) = &context

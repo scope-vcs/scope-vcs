@@ -411,6 +411,9 @@ pub(super) async fn queue_tested_commit_push(
     tested_oid: &str,
     now_unix: u64,
 ) -> Result<bool, PostgresError> {
+    if super::native_vcs::is_native(tx, &request.repo_id).await? {
+        return Ok(false);
+    }
     let Some(connection) = repository_github_connection(tx, &request.repo_id).await? else {
         return Ok(false);
     };

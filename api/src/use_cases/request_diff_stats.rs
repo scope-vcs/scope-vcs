@@ -59,6 +59,15 @@ pub(crate) async fn readable_request_diff_stats(
         .collect::<Vec<_>>();
     let repositories = state.metadata.repositories();
     let read_policy = repositories.repository_policy_config(repository).await?;
+    let reader = repository.access.required_reader_view()?;
+    if repository.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
+        let config = &read_policy.repo_config;
+        return Ok(readable(recorded, |path| {
+            repository
+                .views
+                .shows(reader, path, &config.label_for_path(path))
+        }));
+    }
     let history = repositories
         .repository_path_history(
             &repository.incarnation(),
@@ -66,19 +75,23 @@ pub(crate) async fn readable_request_diff_stats(
             &paths,
         )
         .await?;
-    let reader = repository.access.required_reader_view()?;
     let policy =
         read_policy
             .policy
             .for_request_paths(&read_policy.repo_config, &history, reader, &paths);
-    Ok(recorded
+    Ok(readable(recorded, |path| {
+        policy.can_read(path, reader, &repository.views)
+    }))
+}
+
+fn readable(
+    recorded: BTreeMap<String, RevisionDiffStat>,
+    can_read: impl Fn(&ScopePath) -> bool,
+) -> BTreeMap<String, DiffStat> {
+    recorded
         .into_iter()
-        .filter_map(|(request_id, stat)| {
-            let readable =
-                stat.readable_by(|path| policy.can_read(path, reader, &repository.views))?;
-            Some((request_id, readable))
-        })
-        .collect())
+        .filter_map(|(request_id, stat)| Some((request_id, stat.readable_by(&can_read)?)))
+        .collect()
 }
 
 pub(crate) async fn record_published_revision_diff_stat(

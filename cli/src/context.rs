@@ -39,10 +39,14 @@ pub fn api_url(default: &str) -> anyhow::Result<String> {
         .or_else(|| env::var("SCOPE_API_PUBLIC_URL").ok());
     let endpoint = match explicit {
         Some(endpoint) => endpoint,
-        None => scope_api_url_from_git_config(
-            &env::current_dir().context("inspect current directory")?,
-        )?
-        .unwrap_or_else(|| default.to_string()),
+        None => {
+            let cwd = env::current_dir().context("inspect current directory")?;
+            match scope_api_url_from_git_config(&cwd)? {
+                Some(endpoint) => endpoint,
+                None => crate::native_vcs::workspace_marker(&cwd)
+                    .map_or_else(|| default.to_string(), |marker| marker.api_url),
+            }
+        }
     };
     Ok(endpoint.trim_end_matches('/').to_string())
 }
@@ -77,16 +81,25 @@ fn discover_at(cwd: &std::path::Path) -> anyhow::Result<Option<GitRepo>> {
     }))
 }
 
+fn native_workspace_repository() -> Option<String> {
+    let marker = crate::native_vcs::workspace_marker(&env::current_dir().ok()?)?;
+    Some(format!("{}/{}", marker.owner, marker.repo))
+}
+
 pub fn resolve_repository(
     checkout: Option<&GitSnapshot>,
     api_url: &str,
     explicit_remote: Option<&str>,
 ) -> anyhow::Result<ScopeRemote> {
+    let native = checkout
+        .is_none()
+        .then(native_workspace_repository)
+        .flatten();
     resolve(
         checkout,
         api_url,
         explicit_remote,
-        explicit_repository(),
+        explicit_repository().or(native.as_deref()),
         None,
     )
 }

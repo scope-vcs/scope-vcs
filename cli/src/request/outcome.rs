@@ -50,6 +50,17 @@ pub(super) enum RequestCommandResult {
     DiscussionList(DiscussionListResult),
     Rating(TargetResponse<RequestRatingResponse>),
     Attention(TargetResponse<RequestAttentionMutationResponse>),
+    NativeRevision(NativeRevisionResult),
+}
+
+#[derive(Serialize)]
+pub(super) struct NativeRevisionResult {
+    pub(super) repository: String,
+    pub(super) request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) request: Option<RequestSummaryResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) revision: Option<scope_vcs::NativeRequestRevisionResponse>,
 }
 
 #[derive(Serialize)]

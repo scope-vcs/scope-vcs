@@ -238,6 +238,9 @@ pub(super) async fn request_view_mains<C>(
 where
     C: ConnectionTrait,
 {
+    if super::native_vcs::is_native(conn, repo_id).await? {
+        return super::native_vcs::view_mains(conn, repo_id, views).await;
+    }
     let rows = entities::projection_read_model::Entity::find()
         .filter(entities::projection_read_model::Column::RepoId.eq(repo_id.to_string()))
         .all(conn)

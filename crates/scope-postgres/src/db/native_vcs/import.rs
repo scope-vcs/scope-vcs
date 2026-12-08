@@ -1,4 +1,7 @@
-use super::commit::{NativeCommit, commit_zones, lock_repository, write_objects, write_slabs};
+use super::{
+    commit::{NativeCommit, commit_zones, lock_repository, write_slabs},
+    object_rows::write_objects,
+};
 use crate::{
     db::{
         NativeVcsStore,
@@ -52,8 +55,6 @@ pub(in crate::db) async fn reject_native_backend(
     }
     Ok(())
 }
-
-pub(in crate::db) const NATIVE_REQUESTS_UNAVAILABLE: &str = "requests are not available yet for repositories on native Scope VCS; push changes with scope workspace push";
 
 async fn fence_git_repository(
     tx: &DatabaseTransaction,

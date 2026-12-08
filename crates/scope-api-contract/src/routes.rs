@@ -282,6 +282,8 @@ routes! {
             vcs_objects(view: &str, owner: &str, repo: &str);
         VCS_MERGE = "/vcs/v1/{view}/{owner}/{repo}/merge",
             vcs_merge(view: &str, owner: &str, repo: &str);
+        VCS_REQUEST_REVISIONS = "/vcs/v1/{view}/{owner}/{repo}/requests/{request_id}/revisions",
+            vcs_request_revisions(view: &str, owner: &str, repo: &str, request_id: &str);
         DEV_BENCH_CLI_SESSION = "/v1/dev/bench/cli-session";
         DEV_CLI_SESSION = "/v1/dev/cli-session/{handle}";
     }

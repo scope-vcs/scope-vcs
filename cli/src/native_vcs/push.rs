@@ -38,8 +38,8 @@ pub struct PushReport {
     pub round_trips: usize,
 }
 
-struct Staged {
-    ops: Vec<DeltaOp>,
+pub(super) struct Staged {
+    pub(super) ops: Vec<DeltaOp>,
     zones: BTreeMap<ScopePath, ZoneId>,
     files: BTreeMap<ScopePath, Option<CachedFile>>,
 }
@@ -72,7 +72,7 @@ fn policy_rejection(workspace: &Workspace, change: &LocalChange) -> Option<PathR
     })
 }
 
-fn enforce_policy(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Result<()> {
+pub(super) fn enforce_policy(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Result<()> {
     let rejections = changes
         .iter()
         .filter_map(|change| policy_rejection(workspace, change))
@@ -98,7 +98,7 @@ fn enforce_policy(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Res
     Err(CliError::usage(message).into())
 }
 
-fn stage(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Result<Staged> {
+pub(super) fn stage(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Result<Staged> {
     let mut ops = Vec::with_capacity(changes.len());
     let mut zones = BTreeMap::new();
     let mut files = BTreeMap::new();

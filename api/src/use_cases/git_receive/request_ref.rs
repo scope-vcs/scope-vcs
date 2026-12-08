@@ -578,7 +578,7 @@ async fn ensure_request_ref_update_allowed(
     Ok((context, request))
 }
 
-fn request_actor_can_edit_ref(
+pub(crate) fn request_actor_can_edit_ref(
     request: &Request,
     actor_user_id: &str,
     access: RepositoryAccess,

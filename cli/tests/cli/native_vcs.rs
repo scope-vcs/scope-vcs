@@ -1,4 +1,5 @@
 mod large_scale;
+mod requests;
 mod server;
 mod store;
 mod transport;
@@ -20,6 +21,7 @@ const APP: &str = "export const app = 1;\n";
 pub(crate) struct Harness {
     server: TestServer,
     pub(crate) repo: Shared,
+    pub(crate) requests: requests::SharedRequests,
     pub(crate) home: TempDir,
     pub(crate) work: TempDir,
 }
@@ -45,6 +47,7 @@ impl Harness {
             true,
         );
         let repo = Arc::new(Mutex::new(fake));
+        let requests = requests::SharedRequests::default();
         let view_name = view.to_string();
         let summary_repo = repo.clone();
         let summary_view = view_name.clone();
@@ -98,10 +101,12 @@ impl Harness {
                     async { Json(response) }
                 }),
             )
-            .merge(server::router(repo.clone()));
+            .merge(server::router(repo.clone()))
+            .merge(requests::router(requests.clone()));
         Self {
             server: TestServer::new(app),
             repo,
+            requests,
             home: TempDir::new("native-home"),
             work: TempDir::new("native-work"),
         }

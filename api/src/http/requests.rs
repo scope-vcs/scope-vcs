@@ -45,9 +45,8 @@ mod summary;
 mod work;
 use access::current_main_oid_for_view;
 pub(crate) use access::{
-    actor_request, current_main_oid_for_context, ensure_requests_supported,
-    repo_metadata_and_access, request_invitee_response, request_viewer, visible_request,
-    visible_request_change,
+    actor_request, current_main_oid_for_context, repo_metadata_and_access,
+    request_invitee_response, request_viewer, visible_request, visible_request_change,
 };
 pub(crate) use asks::open_request_ask;
 pub(crate) use list_reads::RequestListReads;
@@ -164,7 +163,6 @@ pub(crate) async fn submit_request(
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let (user, repo, request) =
         actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
-    access::ensure_requests_supported(&repo.record)?;
     let mutation = request_submit::submit_request(
         &state,
         &repo,
@@ -183,7 +181,6 @@ pub(crate) async fn reopen_request(
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let (user, repo, request) =
         actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
-    access::ensure_requests_supported(&repo.record)?;
     let mutation = crate::use_cases::request_reopen::reopen_request(
         &state,
         &repo,

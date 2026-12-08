@@ -7,6 +7,10 @@ mod objects;
 mod paths;
 mod read;
 mod rebuild;
+pub(crate) mod request_merge;
+pub(crate) mod request_reads;
+mod requests;
+mod revisions;
 mod storage;
 pub(crate) mod web;
 mod write;
@@ -14,7 +18,7 @@ mod write;
 use crate::{
     error::ApiError, http::request_limits, runtime_budgets::RuntimePermit, state::AppState,
 };
-use access::{NativeRepo, NativeWriter, read_access, write_access};
+use access::{NativeRepo, NativeWriter, read_access, request_write_access, write_access};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
@@ -52,6 +56,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(routes::VCS_SLAB, get(slab))
         .route(routes::VCS_OBJECTS, post(objects))
         .route(routes::VCS_MERGE, post(merge))
+        .route(routes::VCS_REQUEST_REVISIONS, post(request_revision))
         .layer(middleware::from_fn(request_limits::enforce_default_timeout))
 }
 
@@ -388,4 +393,29 @@ async fn merge(
         }
         Err(error) => error.into_response(),
     }
+}
+
+async fn request_revision(
+    State(state): State<AppState>,
+    Path((view, owner, repo, request_id)): Path<(String, String, String, String)>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    respond(
+        async {
+            let view = target_view(&state, &view)?;
+            let author =
+                request_write_access(&state, &headers, (&owner, &repo, &view), &request_id).await?;
+            let _permit = state.runtime_budgets.admit_native_vcs_write().await?;
+            let request = read_upload_body(&headers, body).await?;
+            requests::upload_revision(
+                &state,
+                author,
+                request,
+                crate::auth::scope::caller_event_source(&headers),
+            )
+            .await
+        }
+        .await,
+    )
 }
