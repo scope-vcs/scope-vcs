@@ -1,0 +1,165 @@
+use serde_json::{Map, Value};
+use std::{fmt, io::IsTerminal as _};
+use tracing::{Event, Subscriber, field::Field};
+use tracing_subscriber::{
+    fmt::{
+        FmtContext, FormatEvent, FormatFields, FormattedFields,
+        format::{self, Writer},
+        time::{FormatTime as _, SystemTime},
+    },
+    registry::LookupSpan,
+};
+
+use super::current_trace_id;
+
+const RESERVED_KEYS: [&str; 6] = [
+    "level",
+    "message",
+    "span",
+    "target",
+    "timestamp",
+    "trace_id",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum StdoutFormat {
+    Text,
+    Json,
+}
+
+impl StdoutFormat {
+    pub(super) fn detect() -> Self {
+        if std::io::stdout().is_terminal() {
+            Self::Text
+        } else {
+            Self::Json
+        }
+    }
+}
+
+impl<S, N> FormatEvent<S, N> for StdoutFormat
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+    N: for<'writer> FormatFields<'writer> + 'static,
+{
+    fn format_event(
+        &self,
+        context: &FmtContext<'_, S, N>,
+        mut writer: Writer<'_>,
+        event: &Event<'_>,
+    ) -> fmt::Result {
+        match self {
+            Self::Text => {
+                if let Some(trace_id) = current_trace_id() {
+                    write!(writer, "trace_id={trace_id} ")?;
+                }
+                format::Format::default().format_event(context, writer, event)
+            }
+            Self::Json => writeln!(writer, "{}", json_line(context, event)?),
+        }
+    }
+}
+
+fn json_line<S, N>(context: &FmtContext<'_, S, N>, event: &Event<'_>) -> Result<Value, fmt::Error>
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+    N: for<'writer> FormatFields<'writer> + 'static,
+{
+    let metadata = event.metadata();
+    let mut fields = JsonFields::default();
+    event.record(&mut fields);
+    let mut timestamp = String::new();
+    SystemTime.format_time(&mut Writer::new(&mut timestamp))?;
+
+    let mut line = Map::new();
+    line.insert("timestamp".into(), timestamp.into());
+    line.insert(
+        "level".into(),
+        metadata.level().as_str().to_ascii_lowercase().into(),
+    );
+    let target = fields
+        .0
+        .remove("log.target")
+        .unwrap_or_else(|| metadata.target().into());
+    line.insert("target".into(), target);
+    if let Some(span) = span_path(context) {
+        line.insert("span".into(), span.into());
+    }
+    if let Some(trace_id) = current_trace_id() {
+        line.insert("trace_id".into(), trace_id.into());
+    }
+    line.insert(
+        "message".into(),
+        fields.0.remove("message").unwrap_or_else(|| "".into()),
+    );
+    for (name, value) in fields.0 {
+        if name.starts_with("log.") {
+            continue;
+        }
+        let key = if RESERVED_KEYS.contains(&name.as_str()) {
+            format!("field.{name}")
+        } else {
+            name
+        };
+        line.insert(key, value);
+    }
+    Ok(Value::Object(line))
+}
+
+fn span_path<S, N>(context: &FmtContext<'_, S, N>) -> Option<String>
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+    N: for<'writer> FormatFields<'writer> + 'static,
+{
+    let spans: Vec<String> = context
+        .event_scope()?
+        .from_root()
+        .map(|span| {
+            let extensions = span.extensions();
+            match extensions.get::<FormattedFields<N>>() {
+                Some(fields) if !fields.is_empty() => format!("{}{{{fields}}}", span.name()),
+                _ => span.name().to_owned(),
+            }
+        })
+        .collect();
+    (!spans.is_empty()).then(|| spans.join(":"))
+}
+
+#[derive(Default)]
+struct JsonFields(Map<String, Value>);
+
+impl JsonFields {
+    fn insert(&mut self, field: &Field, value: impl Into<Value>) {
+        self.0.insert(field.name().to_owned(), value.into());
+    }
+}
+
+impl tracing::field::Visit for JsonFields {
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.insert(field, format!("{value:?}"));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.insert(field, value);
+    }
+
+    fn record_error(&mut self, field: &Field, value: &(dyn std::error::Error + 'static)) {
+        self.insert(field, value.to_string());
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.insert(field, value);
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.insert(field, value);
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.insert(field, value);
+    }
+
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.insert(field, value);
+    }
+}

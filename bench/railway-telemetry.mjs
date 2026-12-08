@@ -46,34 +46,34 @@ async function main() {
     const gitLogs = [restoreLogs, contentLogs, materializationLogs].flat();
     const segmentLogs = [segmentIngestLogs, segmentRestoreLogs].flat();
     const compactions = logs.flatMap((entry) => {
-      const message = stripAnsi(entry.message || '');
+      const message = logText(entry);
       if (!message.includes('Git compaction attempt completed')) return [];
       return [{ timestamp: entry.timestamp, ...compactionFields(message) }];
     });
     const objectStoreOperations = logs.flatMap((entry) => {
-      const message = stripAnsi(entry.message || '');
+      const message = logText(entry);
       if (!message.includes('object store operation timing')) return [];
       return [{ timestamp: entry.timestamp, ...objectStoreFields(message) }];
     });
     const gitOperations = gitLogs.flatMap((entry) => {
-      const message = stripAnsi(entry.message || '');
+      const message = logText(entry);
       if (!message.includes('Git restore operation completed')
         && !message.includes('Git content read completed')
         && !message.includes('repository Git replica materialization completed')) return [];
       return [{ timestamp: entry.timestamp, ...gitOperationFields(message) }];
     });
     const gitSegmentTelemetry = segmentLogs.flatMap((entry) => {
-      const event = gitSegmentTelemetryFields(stripAnsi(entry.message || ''));
+      const event = gitSegmentTelemetryFields(logText(entry));
       return event ? [{ timestamp: entry.timestamp, ...event }] : [];
     });
     const errors = logs.flatMap((entry) => {
-      const message = stripAnsi(entry.message || '');
+      const message = logText(entry);
       return /Resource temporarily unavailable|capacity is exhausted|failed to spawn|panicked/i.test(message)
         ? [{ timestamp: entry.timestamp, message }]
         : [];
     });
     const capacityRejections = logs.flatMap((entry) => {
-      const rejection = capacityRejectionFields(stripAnsi(entry.message || ''));
+      const rejection = capacityRejectionFields(logText(entry));
       return rejection ? [{ timestamp: entry.timestamp, ...rejection }] : [];
     });
     const metrics = JSON.parse(await railway(railwayMetricArgs(service, environment, since, until)));
@@ -150,6 +150,16 @@ function command(program, args, env) {
       else rejectCommand(new Error(Buffer.concat(stderr).toString('utf8') || `${program} exited ${code}`));
     });
   });
+}
+
+const RAILWAY_ENTRY_KEYS = new Set(['attributes', 'level', 'message', 'severity', 'tags', 'timestamp']);
+
+export function logText(entry) {
+  const fields = { ...entry.attributes, ...entry };
+  const pairs = Object.entries(fields)
+    .filter(([key, value]) => !RAILWAY_ENTRY_KEYS.has(key) && value !== null && typeof value !== 'object')
+    .map(([key, value]) => `${key}=${typeof value === 'string' && /\s/.test(value) ? JSON.stringify(value) : value}`);
+  return [stripAnsi(entry.message || ''), ...pairs].join(' ');
 }
 
 export function stripAnsi(value) {

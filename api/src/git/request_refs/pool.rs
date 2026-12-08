@@ -164,13 +164,15 @@ pub(crate) async fn install_request_pool_packs(
     };
     match restore.boxed().await {
         Ok((installed, leases)) => {
-            tracing::info!(
-                repository_id = install.incarnation.repository_id(),
-                requests = missing.len(),
-                installed,
-                duration_ms = started.elapsed().as_millis(),
-                "request pool packs installed"
-            );
+            if installed > 0 {
+                tracing::info!(
+                    repository_id = install.incarnation.repository_id(),
+                    requests = missing.len(),
+                    installed,
+                    duration_ms = started.elapsed().as_millis(),
+                    "request pool packs installed"
+                );
+            }
             leases
         }
         Err(error) => {

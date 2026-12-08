@@ -7,7 +7,6 @@ use opentelemetry::{
     KeyValue, global,
     trace::{TraceContextExt as _, TracerProvider as _},
 };
-use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
 use opentelemetry_otlp::{WithExportConfig as _, WithHttpConfig as _};
 use opentelemetry_sdk::{
     Resource,
@@ -19,19 +18,23 @@ use opentelemetry_sdk::{
         SpanEvents, SpanExporter,
     },
 };
-use std::{collections::HashMap, fmt, time::Duration};
-use tracing::{Event, Subscriber};
+use std::{collections::HashMap, time::Duration};
+use tracing::Subscriber;
 use tracing_subscriber::{
     EnvFilter, Layer as _,
     filter::{FilterExt as _, filter_fn},
-    fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter, format::Writer},
+    fmt::MakeWriter,
     layer::SubscriberExt as _,
-    registry::LookupSpan,
 };
 
+mod exported_logs;
 #[cfg(feature = "postgres")]
 mod job_trace;
 mod log_writer;
+mod stdout_format;
+
+use exported_logs::ExportedLogs;
+use stdout_format::StdoutFormat;
 
 const EXPORTED_SPANS: &str =
     "off,otel::tracing=trace,api=info,worker=info,scope_=info,aws_sdk_s3::operation=debug";
@@ -105,7 +108,12 @@ pub fn init_telemetry(service: &'static str, log_filter: &str) -> anyhow::Result
     };
     let stdout = log_writer::QueuedLogWriter::stdout()?;
     let stdout_flush = stdout.flusher();
-    install(subscriber(log_filter, exporters.as_ref(), stdout))?;
+    install(subscriber(
+        log_filter,
+        exporters.as_ref(),
+        stdout,
+        StdoutFormat::detect(),
+    ))?;
     if let Err(InjectedExporterHeaders(variable)) = destination {
         eprintln!(
             "PostHog telemetry export disabled because Railway still injects {variable}; disable Railway tracing for this service"
@@ -127,6 +135,7 @@ fn subscriber<W>(
     log_filter: EnvFilter,
     exporters: Option<&Exporters>,
     writer: W,
+    format: StdoutFormat,
 ) -> impl Subscriber + Send + Sync
 where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
@@ -134,7 +143,8 @@ where
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
-                .event_format(WithTraceId(tracing_subscriber::fmt::format()))
+                .event_format(format)
+                .with_ansi(format == StdoutFormat::Text)
                 .with_writer(writer)
                 .with_filter(log_filter.clone()),
         )
@@ -144,13 +154,13 @@ where
                 .with_filter(EnvFilter::new(EXPORTED_SPANS))
         }))
         .with(exporters.map(|exporters| {
-            OpenTelemetryTracingBridge::new(&exporters.logger).with_filter(log_filter.and(
-                filter_fn(|metadata| {
+            ExportedLogs::new(&exporters.logger).with_filter(log_filter.and(filter_fn(
+                |metadata| {
                     !UNEXPORTED_LOG_TARGETS
                         .iter()
                         .any(|target| metadata.target().starts_with(target))
-                }),
-            ))
+                },
+            )))
         }))
 }
 
@@ -317,27 +327,6 @@ fn keep_allowed_attributes(span: &mut SpanData) {
     }
 }
 
-struct WithTraceId<F>(F);
-
-impl<S, N, F> FormatEvent<S, N> for WithTraceId<F>
-where
-    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
-    N: for<'writer> FormatFields<'writer> + 'static,
-    F: FormatEvent<S, N>,
-{
-    fn format_event(
-        &self,
-        context: &FmtContext<'_, S, N>,
-        mut writer: Writer<'_>,
-        event: &Event<'_>,
-    ) -> fmt::Result {
-        if let Some(trace_id) = current_trace_id() {
-            write!(writer, "trace_id={trace_id} ")?;
-        }
-        self.0.format_event(context, writer, event)
-    }
-}
-
 fn current_trace_id() -> Option<String> {
     let context = opentelemetry::Context::current();
     let span = context.span();
@@ -352,6 +341,7 @@ mod tests {
     use super::*;
     use opentelemetry::{
         InstrumentationScope,
+        logs::{AnyValue, Severity},
         trace::{Event, SpanContext, SpanId, SpanKind, TraceFlags, TraceId, TraceState},
     };
     use opentelemetry_sdk::{logs::InMemoryLogExporter, trace::SpanLinks};
@@ -395,7 +385,12 @@ mod tests {
 
     fn logged_inside_span(exporters: Option<&Exporters>) -> String {
         let captured = Captured::default();
-        let subscriber = subscriber(EnvFilter::new("info"), exporters, captured.clone());
+        let subscriber = subscriber(
+            EnvFilter::new("info"),
+            exporters,
+            captured.clone(),
+            StdoutFormat::Text,
+        );
         tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!(target: "scope_test", "request");
             let _entered = span.enter();
@@ -408,7 +403,8 @@ mod tests {
     fn an_invalid_log_filter_keeps_the_service_default() {
         let captured = Captured::default();
         let filter = service_log_filter(Some("scope_test=invalid".to_owned()), "scope_test=info");
-        tracing::subscriber::with_default(subscriber(filter, None, captured.clone()), || {
+        let subscriber = subscriber(filter, None, captured.clone(), StdoutFormat::Text);
+        tracing::subscriber::with_default(subscriber, || {
             tracing::info!(target: "scope_test", "handled");
         });
         let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
@@ -441,6 +437,7 @@ mod tests {
             EnvFilter::new("scope_test=info"),
             Some(&exporters),
             captured.clone(),
+            StdoutFormat::Text,
         ))
         .unwrap();
         for pass in 0..3 {
@@ -453,18 +450,56 @@ mod tests {
     }
 
     #[test]
-    fn exported_logs_join_their_request_trace_without_exporter_internals() {
+    fn json_lines_carry_level_span_fields_and_trace_id() {
+        let captured = Captured::default();
+        let exporters = exporters(&InMemoryLogExporter::default());
+        let subscriber = subscriber(
+            EnvFilter::new("info"),
+            Some(&exporters),
+            captured.clone(),
+            StdoutFormat::Json,
+        );
+        let trace_id = tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!(target: "scope_test", "request", repo = "acme/app");
+            let _entered = span.enter();
+            tracing::warn!(target: "scope_test", elapsed_us = 7_u64, success = false, level = "x", "slow");
+            current_trace_id().unwrap()
+        });
+        let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(logged.lines().count(), 1, "{logged}");
+        let line: serde_json::Value = serde_json::from_str(&logged).unwrap();
+        assert_eq!(line["level"], "warn");
+        assert_eq!(line["message"], "slow");
+        assert_eq!(line["target"], "scope_test");
+        assert_eq!(line["span"], "request{repo=\"acme/app\"}");
+        assert_eq!(line["trace_id"], trace_id);
+        assert_eq!(line["elapsed_us"], 7);
+        assert_eq!(line["success"], false);
+        assert_eq!(line["field.level"], "x");
+        assert!(!logged.contains('\u{1b}'), "{logged}");
+    }
+
+    #[test]
+    fn exported_logs_join_their_request_trace_without_exporter_internals_or_text_fields() {
         let logs = InMemoryLogExporter::default();
         let exporters = exporters(&logs);
         let subscriber = subscriber(
             EnvFilter::new("info,reqwest::connect=debug,opentelemetry_sdk=debug"),
             Some(&exporters),
             Captured::default(),
+            StdoutFormat::Text,
         );
         let trace_id = tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!(target: "scope_test", "request", otel.kind = "server");
             let _entered = span.enter();
-            tracing::info!(target: "scope_test", "handled");
+            tracing::error!(
+                target: "scope_test",
+                repo_id = "acme/private-app",
+                diagnostic = "reading /data/acme/private-app failed",
+                error_reference = "err_1",
+                elapsed_us = 5,
+                "handled"
+            );
             tracing::debug!(target: "reqwest::connect", "connecting");
             tracing::debug!(target: "opentelemetry_sdk", "exporting");
             current_trace_id().unwrap()
@@ -482,6 +517,24 @@ mod tests {
             })
             .collect();
         assert_eq!(exported, [(Some("scope_test".to_owned()), Some(trace_id))]);
+        let record = &emitted[0].record;
+        assert_eq!(record.body(), Some(&AnyValue::from("handled".to_owned())));
+        assert_eq!(record.severity_number(), Some(Severity::Error));
+        let mut attributes: Vec<_> = record
+            .attributes_iter()
+            .map(|(key, value)| (key.as_str().to_owned(), value.clone()))
+            .collect();
+        attributes.sort_by(|left, right| left.0.cmp(&right.0));
+        assert_eq!(
+            attributes,
+            [
+                ("elapsed_us".to_owned(), AnyValue::Int(5)),
+                (
+                    "error_reference".to_owned(),
+                    AnyValue::from("err_1".to_owned())
+                ),
+            ]
+        );
     }
 
     #[test]

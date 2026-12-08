@@ -13,7 +13,7 @@ export function serverLog(
   message: string,
   attributes: AnyValueMap = {},
 ) {
-  console[level](message, attributes)
+  console[level](JSON.stringify({ ...attributes, level, message, timestamp: new Date().toISOString() }))
   logger.emit({
     attributes,
     body: message,
