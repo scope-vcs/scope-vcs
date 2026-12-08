@@ -1,3 +1,4 @@
+import { frontendErrorFrames, frontendErrorName } from './error-location'
 import { analyticsRouteForPathname } from './routes'
 
 type FrontendErrorKind =
@@ -20,6 +21,8 @@ type FrontendErrorOrigin =
 type FrontendErrorReport = {
   kind: FrontendErrorKind
   origin: FrontendErrorOrigin
+  name: string | null
+  frames: string | null
   occurredAt: string
   routeName: string | null
   release: string | null | undefined
@@ -72,6 +75,8 @@ export function reportFrontendError(
   const report: FrontendErrorReport = {
     kind: classifyFrontendError(error),
     origin,
+    name: frontendErrorName(error),
+    frames: typeof location === 'undefined' ? null : frontendErrorFrames(error, location.origin),
     occurredAt: new Date().toISOString(),
     routeName: installation ? installation.routeName : documentRouteName(),
     release: installation ? installation.release : documentRelease,
@@ -132,6 +137,8 @@ function captureError(installation: DiagnosticInstallation, report: FrontendErro
   return installation.capture('diagnostics:frontend_error', {
     error_kind: report.kind,
     error_origin: report.origin,
+    ...report.name && { error_name: report.name },
+    ...report.frames && { error_frames: report.frames },
     release: report.release === undefined ? documentRelease ?? null : report.release,
     route_name: report.routeName,
   }, report.occurredAt) !== false

@@ -1,3 +1,4 @@
+import { safeFrontendErrorFrames, safeFrontendErrorName } from './error-location'
 import type { CaptureResult, Properties, Property } from './types'
 import {
   analyticsRouteForName,
@@ -166,10 +167,14 @@ function sanitizeFrontendError(capture: CaptureResult) {
     return null
   }
 
+  const errorName = safeFrontendErrorName(capture.properties.error_name)
+  const errorFrames = safeFrontendErrorFrames(capture.properties.error_frames)
   return withoutPersonMutations(capture, {
     ...transportProperties(capture.properties),
     error_kind: errorKind,
     error_origin: errorOrigin,
+    ...errorName && { error_name: errorName },
+    ...errorFrames && { error_frames: errorFrames },
     route_name: route.name,
   })
 }

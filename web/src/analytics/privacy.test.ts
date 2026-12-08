@@ -76,7 +76,7 @@ test('privacy boundary rejects every browser event outside the contract', () => 
   }
 })
 
-test('frontend errors retain only fixed classification and deployment context', () => {
+test('frontend errors retain only fixed classification, safe code locations, and deployment context', () => {
   const capture: CaptureResult = {
     event: 'diagnostics:frontend_error',
     properties: {
@@ -84,6 +84,8 @@ test('frontend errors retain only fixed classification and deployment context', 
       environment: 'test',
       error_kind: 'type_error',
       error_origin: 'route',
+      error_frames: 'index-AbC123.js:1:2345 vendor-9z.js:3:44',
+      error_name: 'HttpError',
       error_operation: 'private-operation',
       exception_message: 'private repository failed at /adam/secret',
       exception_stack: 'private repository stack',
@@ -104,7 +106,9 @@ test('frontend errors retain only fixed classification and deployment context', 
       $process_person_profile: false,
       distinct_id: 'scope_usr_123',
       environment: 'test',
+      error_frames: 'index-AbC123.js:1:2345 vendor-9z.js:3:44',
       error_kind: 'type_error',
+      error_name: 'HttpError',
       error_origin: 'route',
       release: 'web-abc123',
       route_name: 'request_changes',
@@ -113,6 +117,19 @@ test('frontend errors retain only fixed classification and deployment context', 
     uuid: 'event-id',
     timestamp: '2026-10-08T18:00:00.000Z',
   })
+
+  for (const [errorFrames, errorName] of [
+    ['https://scopevcs.com/assets/index-AbC123.js:1:2', 'acme private-repo'],
+    ['adam/secret.js:1:2', 'Error'],
+    ['a.js:1:1 b.js:1:1 c.js:1:1 d.js:1:1 e.js:1:1 f.js:1:1', 'x'],
+  ] as const) {
+    const unsafe = sanitizeCapture({
+      ...capture,
+      properties: { ...capture.properties, error_frames: errorFrames, error_name: errorName },
+    }, siteOrigin)
+    assert.equal(unsafe?.properties.error_frames, undefined, errorFrames)
+    assert.equal(unsafe?.properties.error_name, undefined, errorName)
+  }
 })
 
 test('web vitals require a known metric, finite value, and safe route alias', () => {
