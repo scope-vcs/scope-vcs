@@ -37,6 +37,7 @@ node --test \
   bench/*.test.mjs \
   deploy/scripts/railway-service-health.test.mjs \
   deploy/scripts/deploy-railway.test.mjs \
+  deploy/scripts/deploy-preview-railway.test.mjs \
   deploy/scripts/deploy-production-railway.test.mjs \
   deploy/scripts/railway-artifact.test.mjs \
   deploy/scripts/railway-read.test.mjs \

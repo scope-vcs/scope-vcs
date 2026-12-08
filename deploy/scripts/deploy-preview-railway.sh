@@ -27,15 +27,28 @@ node deploy/scripts/railway-artifact.mjs validate "$prepared_release" "$source_s
   media-api media-worker api web >/dev/null
 node deploy/scripts/railway-artifact.mjs verify-maintenance "$prepared_release" "$maintenance_binary" >/dev/null
 
+evidence_dir="$(mktemp -d)"
+plan_stderr="$(mktemp)"
+trap 'rm -rf "$evidence_dir" "$plan_stderr"' EXIT
+
 run_maintenance() {
   bash deploy/scripts/railway-private-maintenance.sh "$preview_environment_id" "$1"
 }
-run_maintenance plan >/dev/null
+plan_status=0
+run_maintenance plan >/dev/null 2>"$plan_stderr" || plan_status=$?
+cat "$plan_stderr" >&2
+if [[ "$plan_status" != 0 ]]; then
+  if grep -Fq 'Scope metadata migration ledger is not a canonical prefix:' "$plan_stderr"; then
+    echo "Preview migration ledger diverged from this branch; resetting disposable preview schema." >&2
+    run_maintenance reset-preview
+    run_maintenance plan >/dev/null
+  else
+    exit "$plan_status"
+  fi
+fi
 run_maintenance apply
 run_maintenance verify
 
-evidence_dir="$(mktemp -d)"
-trap 'rm -rf "$evidence_dir"' EXIT
 export RAILWAY_PROJECT_ID="$project_id"
 export SCOPE_RAILWAY_ENVIRONMENT_ID="$preview_environment_id"
 

@@ -230,6 +230,31 @@ test('preview apply refreshes grants from the prepared preview policy only in th
   assert.equal(readFileSync(f.env.TEST_ATTEMPTS, 'utf8'), attempts);
 });
 
+test('reset-preview recreates the public schema only for a named preview with a preview token', t => {
+  const f = fixture(t);
+  const preview = '55555555-5555-4555-8555-555555555555';
+  for (const [args, overrides] of [
+    [[preview, 'reset-preview'], { RAILWAY_TOKEN: 'preview-token', RAILWAY_API_TOKEN: '' }],
+    [[production, 'reset-preview'], { SCOPE_RAILWAY_PREVIEW_ENVIRONMENT_ID: preview, RAILWAY_TOKEN: 'preview-token', RAILWAY_API_TOKEN: '' }],
+    [[production, 'reset-preview'], { SCOPE_RAILWAY_PREVIEW_ENVIRONMENT_ID: production, RAILWAY_TOKEN: 'preview-token', RAILWAY_API_TOKEN: '' }],
+    [[staging, 'reset-preview'], { SCOPE_RAILWAY_PREVIEW_ENVIRONMENT_ID: staging, RAILWAY_TOKEN: 'preview-token', RAILWAY_API_TOKEN: '' }],
+    [[preview, 'reset-preview'], { SCOPE_RAILWAY_PREVIEW_ENVIRONMENT_ID: preview, RAILWAY_TOKEN: '', RAILWAY_API_TOKEN: 'account-token' }],
+    [[preview, 'reset-preview'], { SCOPE_RAILWAY_PREVIEW_ENVIRONMENT_ID: preview, RAILWAY_TOKEN: 'preview-token', RAILWAY_API_TOKEN: 'account-token' }],
+  ]) {
+    assert.notEqual(f.run(args, overrides).status, 0);
+  }
+  assert.equal(existsSync(f.env.TEST_CALLED), false);
+  const result = f.run([preview, 'reset-preview'], {
+    SCOPE_RAILWAY_PREVIEW_ENVIRONMENT_ID: preview,
+    RAILWAY_TOKEN: 'preview-token',
+    RAILWAY_API_TOKEN: '',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const sql = readFileSync(f.env.TEST_GRANTS, 'utf8');
+  assert.match(sql, /DROP SCHEMA public CASCADE;/);
+  assert.match(sql, /CREATE SCHEMA public;/);
+});
+
 test('maintenance image pins PostgreSQL clients and runs only the non-root maintenance server', () => {
   const dockerfile = readFileSync(new URL('../../deploy/railway/maintenance.Dockerfile', import.meta.url), 'utf8');
   assert.match(dockerfile, /^FROM postgres:18\.[0-9]+@sha256:[a-f0-9]{64}$/m);

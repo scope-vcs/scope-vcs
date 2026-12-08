@@ -6,9 +6,23 @@ command="${2:?Maintenance command is required}"
 [[ "$#" == 2 ]]
 case "$command" in
   plan|verify) private_command=railway_private_read ;;
-  apply) private_command=railway_private_write ;;
+  apply|reset-preview) private_command=railway_private_write ;;
   *) echo 'Unsupported private maintenance command.' >&2; exit 2 ;;
 esac
+if [[ "$command" == reset-preview ]]; then
+  [[ -n "${SCOPE_RAILWAY_PREVIEW_ENVIRONMENT_ID:-}" && "$environment" == "$SCOPE_RAILWAY_PREVIEW_ENVIRONMENT_ID" ]] || {
+    echo 'Preview database reset applies only to the preview environment.' >&2; exit 2; }
+  [[ -n "${RAILWAY_TOKEN:-}" && -z "${RAILWAY_API_TOKEN:-}" ]] || {
+    echo 'Preview database reset requires only a preview-scoped RAILWAY_TOKEN.' >&2; exit 2; }
+  printf '%s\n' \
+    'BEGIN;' \
+    "SET LOCAL lock_timeout = '15s';" \
+    "SET LOCAL statement_timeout = '120s';" \
+    'DROP SCHEMA public CASCADE;' \
+    'CREATE SCHEMA public;' \
+    'COMMIT;' | "$private_command" "$environment" sh -ceu 'exec psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1' >/dev/null
+  exit 0
+fi
 if [[ -n "${SCOPE_ROLE_GRANTS_SQL:-}" ]]; then
   [[ -n "${SCOPE_RAILWAY_PREVIEW_ENVIRONMENT_ID:-}" && "$environment" == "$SCOPE_RAILWAY_PREVIEW_ENVIRONMENT_ID" ]] || {
     echo 'Prepared role grants apply only to the preview environment.' >&2; exit 2; }
