@@ -171,30 +171,38 @@ impl NativeVcsStore {
         zone_id: &ZoneId,
         at_seq: u64,
     ) -> Result<Vec<ZoneEntry>, PostgresError> {
-        let mut entries = Vec::new();
-        for row in self
-            .db
-            .query_all_raw(statement(
-                "SELECT path, mode, object_id, size_bytes, deleted
-                 FROM (
-                   SELECT DISTINCT ON (path) path, mode, object_id, size_bytes, deleted
-                   FROM scope_vcs_path_versions
-                   WHERE repo_id = $1 AND zone_id = $2 AND zone_seq <= $3
-                   ORDER BY path, zone_seq DESC
-                 ) AS version
-                 WHERE NOT deleted",
-                vec![
-                    repo_id.into(),
-                    zone_id.as_str().into(),
-                    seq_column(at_seq)?.into(),
-                ],
-            ))
-            .await?
-        {
-            if let Some(entry) = path_entry(stored_path(&row)?, &row)? {
-                entries.push(entry);
-            }
-        }
-        Ok(entries)
+        zone_entries_at(self.db.as_ref(), repo_id, zone_id, at_seq).await
     }
+}
+
+pub(super) async fn zone_entries_at(
+    conn: &impl ConnectionTrait,
+    repo_id: &str,
+    zone_id: &ZoneId,
+    at_seq: u64,
+) -> Result<Vec<ZoneEntry>, PostgresError> {
+    let mut entries = Vec::new();
+    for row in conn
+        .query_all_raw(statement(
+            "SELECT path, mode, object_id, size_bytes, deleted
+             FROM (
+               SELECT DISTINCT ON (path) path, mode, object_id, size_bytes, deleted
+               FROM scope_vcs_path_versions
+               WHERE repo_id = $1 AND zone_id = $2 AND zone_seq <= $3
+               ORDER BY path, zone_seq DESC
+             ) AS version
+             WHERE NOT deleted",
+            vec![
+                repo_id.into(),
+                zone_id.as_str().into(),
+                seq_column(at_seq)?.into(),
+            ],
+        ))
+        .await?
+    {
+        if let Some(entry) = path_entry(stored_path(&row)?, &row)? {
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
 }

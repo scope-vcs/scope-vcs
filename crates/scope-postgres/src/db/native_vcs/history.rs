@@ -49,10 +49,10 @@ pub struct NativeChangeQuery<'a> {
     pub limit: usize,
 }
 
-const CHANGE_COLUMNS: &str =
+pub(super) const CHANGE_COLUMNS: &str =
     "zone_id, zone_seq, repo_seq, change_id, author_id, message, occurred_at_unix, ops_json";
 
-fn group(rows: Vec<QueryResult>) -> Result<BTreeMap<u64, NativeChange>, PostgresError> {
+pub(super) fn group(rows: Vec<QueryResult>) -> Result<BTreeMap<u64, NativeChange>, PostgresError> {
     let mut changes = BTreeMap::<u64, NativeChange>::new();
     for row in rows {
         let repo_seq = seq(row.try_get("", "repo_seq")?)?;

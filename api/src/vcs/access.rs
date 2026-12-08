@@ -79,7 +79,7 @@ pub(super) async fn read_access(
     read_access_for_user(state, viewer_user_id.as_deref(), owner, repo_name, view).await
 }
 
-async fn read_access_for_user(
+pub(super) async fn read_access_for_user(
     state: &AppState,
     viewer_user_id: Option<&str>,
     owner: &str,
@@ -191,11 +191,21 @@ pub(super) async fn write_access(
     view: &ViewId,
 ) -> Result<NativeWriter, ApiError> {
     let user = git_read_scope_user(state, headers).await?;
-    let repo = read_access_for_user(state, Some(&user.id), owner, repo_name, view).await?;
+    writer_for_user(state, user.id, owner, repo_name, view).await
+}
+
+pub(super) async fn writer_for_user(
+    state: &AppState,
+    user_id: String,
+    owner: &str,
+    repo_name: &str,
+    view: &ViewId,
+) -> Result<NativeWriter, ApiError> {
+    let repo = read_access_for_user(state, Some(&user_id), owner, repo_name, view).await?;
     let context = state
         .metadata
         .repositories()
-        .git_push_state(owner, repo_name, &user.id)
+        .git_push_state(owner, repo_name, &user_id)
         .await?
         .filter(|context| {
             context.repo_id == repo.repo_id
@@ -225,7 +235,7 @@ pub(super) async fn write_access(
             context.repo_config.clone(),
             view,
         ),
-        author_id: user.id,
+        author_id: user_id,
     })
 }
 
@@ -236,11 +246,20 @@ pub(super) async fn request_write_access(
     request_ref: &str,
 ) -> Result<NativeRequestAuthor, ApiError> {
     let user = git_read_scope_user(state, headers).await?;
-    let repo = read_access_for_user(state, Some(&user.id), owner, repo_name, view).await?;
+    request_author_for_user(state, user.id, (owner, repo_name, view), request_ref).await
+}
+
+pub(super) async fn request_author_for_user(
+    state: &AppState,
+    user_id: String,
+    (owner, repo_name, view): (&str, &str, &ViewId),
+    request_ref: &str,
+) -> Result<NativeRequestAuthor, ApiError> {
+    let repo = read_access_for_user(state, Some(&user_id), owner, repo_name, view).await?;
     let context = state
         .metadata
         .repositories()
-        .git_push_state(owner, repo_name, &user.id)
+        .git_push_state(owner, repo_name, &user_id)
         .await?
         .filter(|context| {
             context.repo_id == repo.repo_id
@@ -255,10 +274,10 @@ pub(super) async fn request_write_access(
     .filter(|request| request.repo_id == repo.repo_id);
     let not_found = || ApiError::not_found("request not found");
     let request = request.ok_or_else(not_found)?;
-    let is_invitee = requests.request_is_invitee(&request.id, &user.id).await?;
+    let is_invitee = requests.request_is_invitee(&request.id, &user_id).await?;
     if !request_actor_can_edit_ref(
         &request,
-        &user.id,
+        &user_id,
         context.access.clone(),
         is_invitee,
         context.repo_config.views(),
@@ -273,7 +292,7 @@ pub(super) async fn request_write_access(
             context.repo_config.clone(),
             &request.view,
         ),
-        author_id: user.id,
+        author_id: user_id,
         request,
     })
 }

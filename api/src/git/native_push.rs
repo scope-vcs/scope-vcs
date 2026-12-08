@@ -1,0 +1,512 @@
+use crate::{
+    error::ApiError,
+    git::{
+        command::{git_command_output_with_timeout, git_process_output},
+        upload::{pkt_line, pkt_line_length},
+    },
+    vcs::git_bridge::GitPushChange,
+};
+use axum::body::{Body, Bytes};
+use futures_util::{StreamExt, stream};
+use scope_domain::policy::ScopePath;
+use scope_git_process::ProcessLimits;
+use scope_vcs::{DeltaOp, FileMode, UploadedObject, blob_id};
+use std::{collections::BTreeMap, path::Path, process::Command, time::Duration};
+
+const MAX_COMMAND_BYTES: usize = 1024 * 1024;
+const MAX_PUSH_BLOB_BYTES: usize = 48 * 1024 * 1024;
+const ZERO_OID: &str = "0000000000000000000000000000000000000000";
+const DEFAULT_MESSAGE: &str = "Push from Git";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RefUpdate {
+    pub(super) old: Option<String>,
+    pub(super) new: Option<String>,
+    pub(super) refname: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ClientReport {
+    report_status: bool,
+    side_band_bytes: Option<usize>,
+}
+
+pub(super) struct PushCommands {
+    pub(super) updates: Vec<RefUpdate>,
+    pub(super) client: ClientReport,
+    pub(super) body: Body,
+    consumed: u64,
+    rewritten: u64,
+}
+
+impl PushCommands {
+    pub(super) fn content_length(&self, original: Option<u64>) -> Option<u64> {
+        original?
+            .checked_sub(self.consumed)?
+            .checked_add(self.rewritten)
+    }
+}
+
+fn oid(raw: &str) -> Option<String> {
+    (raw != ZERO_OID).then(|| raw.to_string())
+}
+
+fn rewrite_capabilities(capabilities: &str) -> (String, ClientReport) {
+    let mut client = ClientReport::default();
+    let mut kept = vec!["report-status".to_string()];
+    for capability in capabilities.split(' ').filter(|value| !value.is_empty()) {
+        match capability {
+            "report-status" | "report-status-v2" => client.report_status = true,
+            "side-band-64k" => client.side_band_bytes = Some(65_515),
+            "side-band" => {
+                client.side_band_bytes = client.side_band_bytes.or(Some(995));
+            }
+            other => kept.push(other.to_string()),
+        }
+    }
+    (kept.join(" "), client)
+}
+
+struct ParsedCommands {
+    updates: Vec<RefUpdate>,
+    client: ClientReport,
+    rewritten: Vec<u8>,
+    consumed: usize,
+}
+
+fn parse_commands(buffer: &[u8]) -> Result<Option<ParsedCommands>, ApiError> {
+    let invalid = || ApiError::bad_request("invalid Git receive-pack command");
+    let mut updates = Vec::new();
+    let mut client = None;
+    let mut rewritten = Vec::new();
+    let mut offset = 0;
+    loop {
+        let Some(header) = buffer.get(offset..offset + 4) else {
+            return Ok(None);
+        };
+        let length = pkt_line_length(header).ok_or_else(invalid)?;
+        if length == 0 {
+            rewritten.extend_from_slice(b"0000");
+            let client = client.ok_or_else(invalid)?;
+            return Ok(Some(ParsedCommands {
+                updates,
+                client,
+                rewritten,
+                consumed: offset + 4,
+            }));
+        }
+        let payload = match buffer.get(offset + 4..offset + length) {
+            Some(payload) if length > 4 => payload,
+            Some(_) => return Err(invalid()),
+            None => return Ok(None),
+        };
+        offset += length;
+        let line = payload.strip_suffix(b"\n").unwrap_or(payload);
+        if line.starts_with(b"shallow ") {
+            rewritten.extend(pkt_line(payload));
+            continue;
+        }
+        let (command, capabilities) = match line.iter().position(|byte| *byte == 0) {
+            Some(nul) => (&line[..nul], Some(&line[nul + 1..])),
+            None => (line, None),
+        };
+        let command = std::str::from_utf8(command).map_err(|_| invalid())?;
+        let mut fields = command.splitn(3, ' ');
+        let (Some(old), Some(new), Some(refname)) = (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(invalid());
+        };
+        updates.push(RefUpdate {
+            old: oid(old),
+            new: oid(new),
+            refname: refname.to_string(),
+        });
+        let mut line = command.as_bytes().to_vec();
+        if client.is_none() {
+            let capabilities =
+                std::str::from_utf8(capabilities.unwrap_or_default()).map_err(|_| invalid())?;
+            let (capabilities, report) = rewrite_capabilities(capabilities);
+            client = Some(report);
+            line.push(0);
+            line.extend(capabilities.bytes());
+        }
+        line.push(b'\n');
+        rewritten.extend(pkt_line(&line));
+    }
+}
+
+pub(super) async fn read_push_commands(
+    body: Body,
+    deadline: Duration,
+) -> Result<PushCommands, ApiError> {
+    let deadline = tokio::time::Instant::now() + deadline;
+    let mut chunks = body.into_data_stream();
+    let mut buffered = Vec::new();
+    loop {
+        if let Some(ParsedCommands {
+            updates,
+            client,
+            rewritten,
+            consumed,
+        }) = parse_commands(&buffered)?
+        {
+            let lengths = (consumed as u64, rewritten.len() as u64);
+            let mut prefix = rewritten;
+            prefix.extend_from_slice(&buffered[consumed..]);
+            let prefix = Bytes::from(prefix);
+            let replay = stream::once(async move { Ok::<_, axum::Error>(prefix) }).chain(chunks);
+            return Ok(PushCommands {
+                updates,
+                client,
+                body: Body::from_stream(replay),
+                consumed: lengths.0,
+                rewritten: lengths.1,
+            });
+        }
+        if buffered.len() > MAX_COMMAND_BYTES {
+            return Err(ApiError::payload_too_large(
+                "git receive-pack commands are too large",
+            ));
+        }
+        match tokio::time::timeout_at(deadline, chunks.next()).await {
+            Err(_) => {
+                return Err(ApiError::infrastructure_unavailable(
+                    "git request upload timed out",
+                ));
+            }
+            Ok(Some(Ok(chunk))) => buffered.extend_from_slice(&chunk),
+            Ok(Some(Err(error))) => {
+                return Err(ApiError::bad_request(format!(
+                    "invalid Git receive-pack body: {error}"
+                )));
+            }
+            Ok(None) => {
+                return Err(ApiError::bad_request(
+                    "git receive-pack body ended before its commands",
+                ));
+            }
+        }
+    }
+}
+
+pub(super) struct GitReport {
+    pub(super) unpack: String,
+    pub(super) refs: BTreeMap<String, Result<(), String>>,
+}
+
+pub(super) fn parse_report(body: &[u8]) -> Option<GitReport> {
+    let mut report = GitReport {
+        unpack: String::new(),
+        refs: BTreeMap::new(),
+    };
+    let mut offset = 0;
+    while let Some(header) = body.get(offset..offset + 4) {
+        let length = pkt_line_length(header)?;
+        if length == 0 {
+            return (!report.unpack.is_empty()).then_some(report);
+        }
+        let line = std::str::from_utf8(body.get(offset + 4..offset + length)?).ok()?;
+        offset += length;
+        let line = line.trim_end_matches('\n');
+        if let Some(unpack) = line.strip_prefix("unpack ") {
+            report.unpack = unpack.to_string();
+        } else if let Some(refname) = line.strip_prefix("ok ") {
+            report.refs.insert(refname.to_string(), Ok(()));
+        } else if let Some(rest) = line.strip_prefix("ng ") {
+            let (refname, reason) = rest.split_once(' ').unwrap_or((rest, "rejected"));
+            report
+                .refs
+                .insert(refname.to_string(), Err(reason.to_string()));
+        }
+    }
+    None
+}
+
+pub(super) fn report_body(
+    client: ClientReport,
+    unpack: &str,
+    refs: &[(String, Result<(), String>)],
+) -> Vec<u8> {
+    if !client.report_status {
+        return Vec::new();
+    }
+    let mut report = pkt_line(format!("unpack {unpack}\n").as_bytes());
+    for (refname, status) in refs {
+        let line = match status {
+            Ok(()) => format!("ok {refname}\n"),
+            Err(reason) => format!("ng {refname} {}\n", reason.replace(['\n', '\r'], " ")),
+        };
+        report.extend(pkt_line(line.as_bytes()));
+    }
+    report.extend_from_slice(b"0000");
+    let Some(max) = client.side_band_bytes else {
+        return report;
+    };
+    let mut banded = Vec::with_capacity(report.len() + 16);
+    for chunk in report.chunks(max) {
+        let mut packet = Vec::with_capacity(chunk.len() + 1);
+        packet.push(1);
+        packet.extend_from_slice(chunk);
+        banded.extend(pkt_line(&packet));
+    }
+    banded.extend_from_slice(b"0000");
+    banded
+}
+
+fn git(repo: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("--git-dir").arg(repo);
+    command
+}
+
+fn text(output: Vec<u8>) -> Result<String, ApiError> {
+    String::from_utf8(output).map_err(|_| ApiError::bad_request("Git output is not UTF-8"))
+}
+
+pub(super) fn is_ancestor(
+    repo: &Path,
+    old: &str,
+    new: &str,
+    timeout: Duration,
+) -> Result<bool, ApiError> {
+    let output = git_process_output(
+        git(repo).args(["merge-base", "--is-ancestor", old, new]),
+        None,
+        ProcessLimits::new(timeout),
+    )?;
+    Ok(output.status.success())
+}
+
+pub(super) fn merge_base(
+    repo: &Path,
+    left: &str,
+    right: &str,
+    timeout: Duration,
+) -> Result<Option<String>, ApiError> {
+    let output = git_process_output(
+        git(repo).args(["merge-base", left, right]),
+        None,
+        ProcessLimits::new(timeout),
+    )?;
+    Ok(output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|oid| !oid.is_empty()))
+}
+
+fn file_mode(raw: &str, path: &ScopePath) -> Result<FileMode, ApiError> {
+    match raw {
+        "100644" => Ok(FileMode::Regular),
+        "100755" => Ok(FileMode::Executable),
+        "120000" => Ok(FileMode::Symlink),
+        "160000" => Err(ApiError::bad_request(format!(
+            "submodule {path} cannot be stored in native Scope VCS"
+        ))),
+        other => Err(ApiError::bad_request(format!(
+            "{path} has Git mode {other}, which native Scope VCS cannot store"
+        ))),
+    }
+}
+
+fn read_blobs(
+    repo: &Path,
+    oids: &[String],
+    timeout: Duration,
+) -> Result<BTreeMap<String, Vec<u8>>, ApiError> {
+    if oids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let input = oids
+        .iter()
+        .map(|oid| format!("{oid}\n"))
+        .collect::<String>();
+    let limits = ProcessLimits::new(timeout)
+        .with_max_stdout_bytes(MAX_PUSH_BLOB_BYTES.saturating_add(oids.len() * 128));
+    let output = git_process_output(
+        git(repo).args(["cat-file", "--batch"]),
+        Some(input.into_bytes()),
+        limits,
+    )?;
+    let malformed = || ApiError::internal_message("git cat-file returned malformed output");
+    let mut blobs = BTreeMap::new();
+    let mut rest = output.stdout.as_slice();
+    for oid in oids {
+        let newline = rest
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .ok_or_else(malformed)?;
+        let header = std::str::from_utf8(&rest[..newline]).map_err(|_| malformed())?;
+        let size = match header.split(' ').collect::<Vec<_>>().as_slice() {
+            [_, "blob", size] => size.parse::<usize>().map_err(|_| malformed())?,
+            _ => return Err(malformed()),
+        };
+        let content = rest
+            .get(newline + 1..newline + 1 + size)
+            .ok_or_else(malformed)?;
+        blobs.insert(oid.clone(), content.to_vec());
+        rest = rest.get(newline + 2 + size..).unwrap_or_default();
+    }
+    Ok(blobs)
+}
+
+pub(super) fn read_change(
+    repo: &Path,
+    old: Option<&str>,
+    new: &str,
+    timeout: Duration,
+) -> Result<GitPushChange, ApiError> {
+    let empty_tree;
+    let old = match old {
+        Some(old) => old,
+        None => {
+            empty_tree = text(git_command_output_with_timeout(
+                git(repo).arg("mktree"),
+                Some(Vec::new()),
+                timeout,
+            )?)?;
+            empty_tree.trim()
+        }
+    };
+    let raw = git_command_output_with_timeout(
+        git(repo).args(["diff-tree", "-r", "-z", "--no-renames", old, new]),
+        None,
+        timeout,
+    )?;
+    let malformed = || ApiError::internal_message("git diff-tree returned malformed output");
+    let mut fields = raw
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty());
+    let mut deletes = Vec::new();
+    let mut upserts = Vec::new();
+    while let Some(meta) = fields.next() {
+        let meta = std::str::from_utf8(meta).map_err(|_| malformed())?;
+        let path = fields.next().ok_or_else(malformed)?;
+        let path = std::str::from_utf8(path)
+            .ok()
+            .and_then(|path| ScopePath::parse(format!("/{path}")).ok())
+            .ok_or_else(|| ApiError::bad_request("a pushed path is not a valid repository path"))?;
+        let parts = meta.trim_start_matches(':').split(' ').collect::<Vec<_>>();
+        let [_, new_mode, _, new_oid, status] = parts.as_slice() else {
+            return Err(malformed());
+        };
+        if status.starts_with('D') {
+            deletes.push(DeltaOp::Delete { path });
+        } else {
+            upserts.push((
+                path.clone(),
+                file_mode(new_mode, &path)?,
+                new_oid.to_string(),
+            ));
+        }
+    }
+    let mut oids = upserts
+        .iter()
+        .map(|(_, _, oid)| oid.clone())
+        .collect::<Vec<_>>();
+    oids.sort_unstable();
+    oids.dedup();
+    let blobs = read_blobs(repo, &oids, timeout)?;
+    let mut uploads = BTreeMap::new();
+    let mut ops = deletes;
+    for (path, mode, oid) in upserts {
+        let bytes = blobs.get(&oid).ok_or_else(malformed)?;
+        let object_id = blob_id(bytes);
+        ops.push(DeltaOp::Upsert {
+            path,
+            mode,
+            object_id,
+            size_bytes: bytes.len() as u64,
+        });
+        uploads.entry(object_id).or_insert_with(|| bytes.clone());
+    }
+    let message = text(git_command_output_with_timeout(
+        git(repo).args(["show", "-s", "--format=%B", new]),
+        None,
+        timeout,
+    )?)?;
+    let message = message.trim_end();
+    Ok(GitPushChange {
+        ops,
+        uploads: uploads
+            .into_iter()
+            .map(|(object_id, bytes)| UploadedObject { object_id, bytes })
+            .collect(),
+        message: if message.is_empty() {
+            DEFAULT_MESSAGE.to_string()
+        } else {
+            message.to_string()
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn command_block(capabilities: &str) -> Vec<u8> {
+        let mut line = format!("{ZERO_OID} {} refs/heads/main", "a".repeat(40)).into_bytes();
+        line.push(0);
+        line.extend(capabilities.bytes());
+        line.push(b'\n');
+        let mut block = pkt_line(&line);
+        block.extend_from_slice(b"0000PACK");
+        block
+    }
+
+    #[test]
+    fn side_band_and_report_status_v2_are_stripped_for_git_but_remembered() {
+        let body =
+            command_block("report-status-v2 side-band-64k quiet object-format=sha1 agent=git/2");
+        let ParsedCommands {
+            updates,
+            client,
+            rewritten,
+            consumed,
+        } = parse_commands(&body).unwrap().unwrap();
+        assert_eq!(&body[consumed..], b"PACK");
+        assert_eq!(updates[0].old, None);
+        assert_eq!(updates[0].refname, "refs/heads/main");
+        assert!(client.report_status);
+        assert_eq!(client.side_band_bytes, Some(65_515));
+        let text = String::from_utf8_lossy(&rewritten);
+        assert!(
+            text.contains("report-status quiet object-format=sha1 agent=git/2\n"),
+            "{text}"
+        );
+        assert!(!text.contains("side-band"), "{text}");
+    }
+
+    #[test]
+    fn reports_wrap_in_side_band_and_round_trip() {
+        let refs = [(
+            "refs/heads/main".to_string(),
+            Err("view\nrejected".to_string()),
+        )];
+        let plain = report_body(
+            ClientReport {
+                report_status: true,
+                side_band_bytes: None,
+            },
+            "ok",
+            &refs,
+        );
+        let parsed = parse_report(&plain).unwrap();
+        assert_eq!(parsed.unpack, "ok");
+        assert_eq!(
+            parsed.refs["refs/heads/main"],
+            Err("view rejected".to_string())
+        );
+        let banded = report_body(
+            ClientReport {
+                report_status: true,
+                side_band_bytes: Some(995),
+            },
+            "ok",
+            &refs,
+        );
+        assert_eq!(banded[4], 1);
+        assert_eq!(&banded[5..banded.len() - 4], plain.as_slice());
+        assert!(report_body(ClientReport::default(), "ok", &refs).is_empty());
+    }
+}

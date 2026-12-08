@@ -163,12 +163,13 @@ pub use merge_preparation::{MergeLiveFiles, MergeProjection, StoredProjection};
 pub use merge_turns::RepositoryMergeTurn;
 pub use native_vcs::{
     NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
-    NativeCommit, NativeDeltaPage, NativeDeltaPageLimit, NativeGitImport, NativeHistoryPrune,
-    NativeHistoryRetention, NativeManifestChunkMeta, NativeManifestIndex, NativeMergeHistory,
-    NativeObjectLocation, NativeObjectPayload, NativeObjectWrite, NativePathState,
-    NativePendingSlab, NativePolicyRules, NativeRequestRevision, NativeRequestUpload,
-    NativeSlabRecord, NativeSlabWrite, NativeStoredObject, NativeUploadTicket, NativeZoneCommit,
-    NativeZoneFrontier, NativeZoneHead, NativeZoneOps, compose_ops, ops_contain,
+    NativeCommit, NativeDeltaPage, NativeDeltaPageLimit, NativeExportSnapshot, NativeExportZone,
+    NativeGitImport, NativeHistoryPrune, NativeHistoryRetention, NativeManifestChunkMeta,
+    NativeManifestIndex, NativeMergeHistory, NativeObjectLocation, NativeObjectPayload,
+    NativeObjectWrite, NativePathState, NativePendingSlab, NativePolicyRules,
+    NativeRequestRevision, NativeRequestUpload, NativeSlabRecord, NativeSlabWrite,
+    NativeStoredObject, NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier, NativeZoneHead,
+    NativeZoneOps, compose_ops, ops_contain,
 };
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{

@@ -1,4 +1,5 @@
 use super::*;
+use crate::git::cache::GitRepoHandle;
 use crate::git::command::{git_stdout_text, run_git};
 use crate::runtime_budgets::RuntimeBudgets;
 

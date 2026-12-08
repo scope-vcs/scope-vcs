@@ -1,4 +1,5 @@
 mod commit;
+mod git_export;
 mod history;
 mod import;
 mod maintenance;
@@ -18,6 +19,7 @@ pub(super) use commit::commit_in;
 pub use commit::{
     NativeCommit, NativeObjectPayload, NativeObjectWrite, NativeSlabWrite, NativeZoneCommit,
 };
+pub use git_export::{NativeExportSnapshot, NativeExportZone};
 pub use history::{
     NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
 };

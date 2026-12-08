@@ -7,6 +7,8 @@ pub(crate) mod content;
 mod credentials;
 pub(crate) mod http_backend;
 pub(crate) mod import;
+mod native;
+mod native_push;
 pub(crate) mod pool_install;
 pub(crate) mod pool_pack;
 pub(crate) mod projection_repo;
@@ -146,6 +148,11 @@ pub(crate) async fn git_info_refs(
     };
     match query.service.as_deref() {
         Some(GIT_RECEIVE_PACK) => {
+            match crate::vcs::git_bridge::pusher(&state, &headers, &org, &repo, &view).await {
+                Ok(Some(pusher)) => return native::receive_advertisement(state, pusher).await,
+                Ok(None) => {}
+                Err(error) => return git_error_response(error),
+            }
             let access = match receive_pack_access(&state, &headers, &org, &repo, &view).await {
                 Ok(access) => access,
                 Err(error) => return git_error_response(error),
@@ -176,13 +183,18 @@ pub(crate) async fn git_info_refs(
                 Ok(permit) => permit,
                 Err(error) => return git_advertisement_error(error.into_public_message()),
             };
-            let folder = async {
-                let read = authorized_git_read(&state, &headers, &org, &repo, &view).await?;
-                upload::fetch_folder::prepare(&state, read, &view, &GitFetchAsk::Advertisement)
-                    .await
-                    .map(|folder| folder.repo)
-            }
-            .await;
+            let folder = match authorized_git_read(&state, &headers, &org, &repo, &view).await {
+                Ok(read) if read.source.context.record.vcs_backend == VcsBackend::Native => {
+                    return native::upload_advertisement(&state, read, &view, protocol, permit)
+                        .await;
+                }
+                Ok(read) => {
+                    upload::fetch_folder::prepare(&state, read, &view, &GitFetchAsk::Advertisement)
+                        .await
+                        .map(|folder| folder.repo)
+                }
+                Err(error) => Err(error),
+            };
             match folder {
                 Ok(repo_path) => {
                     let timeout = state.runtime_budgets.git_command_timeout();
@@ -266,6 +278,11 @@ pub(crate) async fn git_receive_pack(
         Err(error) => return git_error_response(error),
     };
     let headers = request.headers().clone();
+    match crate::vcs::git_bridge::pusher(&state, &headers, &org, &repo, &view).await {
+        Ok(Some(pusher)) => return native::receive(state, pusher, request).await,
+        Ok(None) => {}
+        Err(error) => return git_error_response(error),
+    }
     let access = match receive_pack_access(&state, &headers, &org, &repo, &view).await {
         Ok(access) => access,
         Err(error) => return git_error_response(error),
@@ -431,6 +448,9 @@ pub(crate) async fn git_upload_pack_rpc(
     };
 
     let protocol = GitProtocol::of(&headers);
+    if read.source.context.record.vcs_backend == VcsBackend::Native {
+        return native::upload_pack(&state, read, &view, (body, protocol), permit).await;
+    }
     let ask = match protocol.upload_pack_ask(&body) {
         Ok(ask) => ask,
         Err(error) => return git_upload_pack_error(error.into_public_message()),
