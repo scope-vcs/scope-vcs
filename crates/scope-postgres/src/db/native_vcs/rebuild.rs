@@ -71,6 +71,16 @@ impl NativeVcsStore {
             ],
         ))
         .await?;
+        if !heads.is_empty() {
+            tx.execute_raw(statement(
+                "UPDATE scope_repositories
+                 SET change_version = change_version + 1,
+                     content_version = change_version + 1
+                 WHERE id = $1",
+                vec![rebuild.repo_id.as_str().into()],
+            ))
+            .await?;
+        }
         tx.commit().await?;
         Ok(heads)
     }

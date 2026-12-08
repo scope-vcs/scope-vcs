@@ -5,9 +5,9 @@ use super::{
     paths::{self, ZoneOps},
     rebuild,
     storage::{self, StagedObjects},
-    write::{current_frontier, random_change_id, unix_now, validate_message},
+    write::{current_frontier, notify_repo_change, random_change_id, unix_now, validate_message},
 };
-use crate::{error::ApiError, state::AppState};
+use crate::{error::ApiError, repo_events::RepoChangeReason, state::AppState};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_postgres::{
     db::{NativeCommit, NativePathState, NativeZoneCommit},
@@ -478,6 +478,7 @@ async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<Landing, Abort
             .await;
         match committed {
             Ok(committed_zones) => {
+                notify_repo_change(state, repo, RepoChangeReason::PushReceived).await;
                 compaction::schedule(state, repo, &committed_zones);
                 return Ok(Landing::Committed(committed_response(
                     frontier,

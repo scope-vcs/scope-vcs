@@ -3,7 +3,10 @@ use super::{
     storage::{self, Incarnation, StagedObjects},
     write::{random_change_id, unix_now},
 };
-use crate::{error::ApiError, git::content::source_content_bytes, state::AppState};
+use crate::{
+    after_commit::AfterCommit, error::ApiError, git::content::source_content_bytes,
+    repo_events::RepoChangeReason, state::AppState,
+};
 use scope_domain::{
     content::{SYMLINK_GIT_FILE_MODE, SourceBlob},
     policy::ScopePath,
@@ -242,6 +245,18 @@ pub(crate) async fn backfill(
             return Err(error.into());
         }
     };
+    if let Ok(Some(version)) = state
+        .metadata
+        .native_vcs()
+        .repository_change_version(&repo.record.id)
+        .await
+    {
+        state.after_commit([AfterCommit::repo_change(
+            &repo.incarnation(),
+            version,
+            RepoChangeReason::ConfigApplied,
+        )]);
+    }
     if !heads.is_empty() {
         report.change_id = Some(change_id.to_hex());
     }

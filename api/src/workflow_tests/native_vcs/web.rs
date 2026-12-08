@@ -585,3 +585,38 @@ async fn native_repositories_refuse_request_asks_with_a_clear_conflict() {
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert!(text.contains("native Scope VCS"), "{text}");
 }
+
+#[tokio::test]
+async fn native_pushes_advance_repository_versions_and_notify_web_subscribers() {
+    let native = native().await;
+    let summary_uri = routes::repo(TEST_REPO_OWNER, TEST_REPO_NAME);
+    let (status, before) = native.get_json(&summary_uri, Some(&owner())).await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    let before_change = before["change_version"].as_u64().unwrap();
+    let before_content = before["content_version"].as_u64().unwrap();
+
+    let mut events = native.state.repo_events.subscribe(TEST_REPO_ID);
+    let content = b"updated content\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/README.md", &content)],
+            vec![upload(&content)],
+        )
+        .await;
+
+    let (status, after) = native.get_json(&summary_uri, Some(&owner())).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    let after_change = after["change_version"].as_u64().unwrap();
+    let after_content = after["content_version"].as_u64().unwrap();
+    assert!(after_change > before_change, "{before} -> {after}");
+    assert!(after_content > before_content, "{before} -> {after}");
+
+    let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.event.repo_id, TEST_REPO_ID);
+    assert_eq!(event.event.version, after_change);
+}
