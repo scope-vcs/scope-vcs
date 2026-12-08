@@ -17,6 +17,7 @@ import { RequestAuthorRecord } from '../detail/request-author-record'
 import { authorRecordTokens } from '../detail/request-author-record-model'
 import { RequestStatusGlyph } from '../detail/request-status-glyph'
 import { RequestSnoozeMenu } from './request-snooze-menu'
+import { RequestTitleTooltip } from './request-title-tooltip'
 import {
   REQUEST_NEXT_STEP_ACTIONS,
   requestAgeLabel,
@@ -57,7 +58,7 @@ export type RequestWorkspaceListProps = {
   pendingId: string | null
   selectedId?: string
   rail?: boolean
-  statusHints: boolean
+  hints: boolean
   foldedStacks: ReadonlySet<string>
   onFoldStack: (requestId: string, folded: boolean) => void
 }
@@ -201,8 +202,8 @@ function RequestWorkspaceRow({
   revealOrder,
   railRow,
   stackOpen,
-  statusHints,
-}: Pick<RequestWorkspaceListProps, 'onAction' | 'onCustomSnooze' | 'params' | 'pendingId' | 'rail' | 'selectedId' | 'statusHints'> & {
+  hints,
+}: Pick<RequestWorkspaceListProps, 'hints' | 'onAction' | 'onCustomSnooze' | 'params' | 'pendingId' | 'rail' | 'selectedId'> & {
   item: RequestQueueItemResponse
   section: RequestQueueSection
   placement: RequestStackPlacement
@@ -275,7 +276,7 @@ function RequestWorkspaceRow({
       }
     >
       <RequestStackLines placement={{ ...placement, children: placement.children && stackOpen }} />
-      <Tooltip open={statusHints ? undefined : false}>
+      <Tooltip open={hints ? undefined : false}>
         <TooltipTrigger asChild>
           <Link
             {...link}
@@ -294,22 +295,26 @@ function RequestWorkspaceRow({
       </Tooltip>
       <div className="request-workspace-row-body">
         <div className="request-workspace-row-heading">
-          <Link
-            {...link}
-            aria-current={selected ? 'page' : undefined}
-            className={cn(
-              'request-workspace-row-link text-[13px] leading-[1.35] tracking-[-0.01em]',
-              hot || selected ? 'font-medium text-foreground' : 'text-muted-foreground',
-              unread && 'font-semibold',
+          <RequestTitleTooltip disabled={!hints} title={request.title}>
+            {(titleRef) => (
+              <Link
+                {...link}
+                aria-current={selected ? 'page' : undefined}
+                className={cn(
+                  'request-workspace-row-link text-[13px] leading-[1.35] tracking-[-0.01em]',
+                  hot || selected ? 'font-medium text-foreground' : 'text-muted-foreground',
+                  unread && 'font-semibold',
+                )}
+              >
+                <span className="request-workspace-row-title" ref={titleRef}>
+                  {request.title}
+                </span>
+                <span className="sr-only" suppressHydrationWarning>
+                  {[handle, ...recordTokens.map(({ tip }) => tip), status, action, stackParent].filter(Boolean).map((detail) => `, ${detail}`)}
+                </span>
+              </Link>
             )}
-          >
-            <span className="request-workspace-row-title" title={request.title}>
-              {request.title}
-            </span>
-            <span className="sr-only" suppressHydrationWarning>
-              {[handle, ...recordTokens.map(({ tip }) => tip), status, action, stackParent].filter(Boolean).map((detail) => `, ${detail}`)}
-            </span>
-          </Link>
+          </RequestTitleTooltip>
           <time
             className="request-workspace-row-age"
             data-stale={(hot && requestAttentionStale(item.attention_at_unix, nowUnix)) || undefined}

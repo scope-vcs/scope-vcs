@@ -34,13 +34,12 @@ test('request rows exchange age and actions and restore the selected view across
   assert.equal(await railLeft('.request-workspace-shell'), await railLeft('.application-topbar > *'))
   assert(await railLeft('.request-workspace-shell') > 0)
   await page.setViewportSize({ width: 1280, height: 900 })
-  const title = row.locator('[title]').first()
+  const title = row.locator('.request-workspace-row-title')
   assert.deepEqual(await title.evaluate((node) => ({
     nowrap: getComputedStyle(node).whiteSpace,
     overflow: getComputedStyle(node).textOverflow,
     truncated: node.scrollWidth > node.clientWidth,
-    fullTitle: node.title === node.textContent,
-  })), { nowrap: 'nowrap', overflow: 'ellipsis', truncated: true, fullTitle: true })
+  })), { nowrap: 'nowrap', overflow: 'ellipsis', truncated: true })
   assert.equal(await page.locator('.request-workspace-disclosures').evaluate((node) =>
     getComputedStyle(node).borderTopWidth), '0px')
   await waitOpacity(age, '1')
@@ -559,8 +558,9 @@ test('the collapsed rail shows a request\'s whole stack on hover while the stack
   const { page, base, errors, railClosed } = await workspacePage(t)
   await page.goto(new URL('/adam/demo/requests', base).href)
   const node = { id: 'base', handle: 'base', title: 'Stacked base', state: 'Open', stack_status: 'main', stack_depth: 1, head_oid: 'head', current_revision_id: 'revision' }
+  const title = (id) => `Stacked ${id}${['first', 'ready'].includes(id) ? ' lets an invite carry many links and tells each visitor where they stand' : ''}`
   const row = (id, parent, extra = {}) => ({
-    request: { id, title: `Stacked ${id}`, stack_parent: parent && { kind: 'available', request: { ...node, id: parent, title: `Stacked ${parent}` } }, mergeability: mergeability(extra.next_step === 'merge' ? 'Ready' : 'ChecksPending') },
+    request: { id, title: title(id), stack_parent: parent && { kind: 'available', request: { ...node, id: parent, title: title(parent) } }, mergeability: mergeability(extra.next_step === 'merge' ? 'Ready' : 'ChecksPending') },
     author: { handle: 'adam' },
     attention: { group: 'needs_you', stack_group: 'needs_you', reason: 'authored', can_set_aside: true },
     attention_at_unix: 1790000000,
@@ -571,6 +571,11 @@ test('the collapsed rail shows a request\'s whole stack on hover while the stack
   const requests = [row('base', null), row('first', 'base'), row('ready', 'first', { next_step: 'merge' }), row('plain', null)]
   await page.evaluate((pages) => window.setQueue({ pages, maintainer: true, loading: false }), { active: { ...empty, requests }, unclaimed: empty, set_aside: empty, done: empty })
   await page.locator('[data-request-id="ready"]').waitFor()
+  const tooltip = page.locator('[data-slot="tooltip-content"]')
+  await page.locator('[data-request-id="first"] .request-workspace-row-link').hover()
+  await tooltip.getByText(title('first'), { exact: true }).waitFor()
+  await page.locator('[data-request-id="base"] .request-workspace-row-link').hover()
+  await tooltip.waitFor({ state: 'detached' })
   await page.keyboard.press('[')
   await railClosed()
   await page.waitForFunction(() => document.querySelector('.request-workspace-sidebar').getBoundingClientRect().width === 88)
@@ -586,12 +591,14 @@ test('the collapsed rail shows a request\'s whole stack on hover while the stack
   const hint = page.locator('.request-workspace-rail-hint')
   assert.deepEqual(await stackHintItems(hint), [
     ['Stacked base', 'review', 'Waiting for CI', null, 0, false],
-    ['Stacked first', 'review', 'Waiting for CI', null, 1, false],
-    ['Stacked ready', 'merge', 'Ready to merge', 'Sep 21', 2, true],
+    [title('first'), 'review', 'Waiting for CI', null, 1, false],
+    [title('ready'), 'merge', 'Ready to merge', 'Sep 21', 2, true],
   ])
-  const title = await hint.locator('li[data-hovered] .request-workspace-rail-hint-title').boundingBox()
+  const hoveredTitle = hint.locator('li[data-hovered] .request-workspace-rail-hint-title')
+  assert(await hoveredTitle.evaluate((node) => node.scrollWidth <= node.clientWidth && node.clientHeight > 20), 'the hovered request wraps its whole title')
+  const firstLine = await hint.locator('li[data-hovered] .request-workspace-rail-hint-step-slot').boundingBox()
   const target = await avatar.boundingBox()
-  assert(Math.abs(title.y + title.height / 2 - (target.y + target.height / 2)) < 1, 'the hovered request lines up with its avatar')
+  assert(Math.abs(firstLine.y + firstLine.height / 2 - (target.y + target.height / 2)) < 1, 'the hovered request lines up with its avatar')
   if (process.env.SCOPE_COMPONENT_SCREENSHOT) await page.screenshot({ path: `${process.env.SCOPE_COMPONENT_SCREENSHOT}.stack-rail-expanded-hint.png` })
   const baseLink = hint.getByRole('link', { name: /^Stacked base/, includeHidden: true })
   const destination = await baseLink.boundingBox()
@@ -613,7 +620,7 @@ test('the collapsed rail shows a request\'s whole stack on hover while the stack
   assert.deepEqual(path.map(({ region }) => region), ['rail', 'handle', 'hint'], 'the path to the hint crosses the resize handle')
   assert(Math.abs(path[1].x - handle.x) < 8)
   await page.mouse.move(destination.x + 20, destination.y + destination.height / 2, { steps: 12 })
-  assert.equal(await hint.locator('li[data-hovered] .request-workspace-rail-hint-title').textContent(), 'Stacked ready')
+  assert.equal(await hoveredTitle.textContent(), title('ready'))
   await page.mouse.down()
   await page.mouse.up()
   await page.waitForURL(/\/requests\/base$/)
@@ -622,6 +629,9 @@ test('the collapsed rail shows a request\'s whole stack on hover while the stack
   assert.equal(await page.locator('[data-request-id="base"] .request-workspace-row-link').getAttribute('aria-current'), 'page')
 
   await avatar.hover()
+  const firstLink = await hint.getByRole('link', { name: /^Stacked first/, includeHidden: true }).boundingBox()
+  await page.mouse.move(firstLink.x + 20, firstLink.y + firstLink.height / 2, { steps: 12 })
+  await tooltip.getByText(title('first'), { exact: true }).waitFor()
   await page.mouse.move(700, 400, { steps: 8 })
   await hint.waitFor({ state: 'detached' })
   await page.locator('[data-request-id="plain"] .request-workspace-row-mark').hover()

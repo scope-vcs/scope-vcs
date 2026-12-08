@@ -224,7 +224,7 @@ export function RequestWorkspaceSidebar({
     params,
     pendingId,
     selectedId,
-    statusHints: state !== 'closed',
+    hints: state !== 'closed',
     foldedStacks,
     onFoldStack: (requestId: string, folded: boolean) =>
       setFoldedStacks((current) => {
@@ -335,9 +335,6 @@ export function RequestWorkspaceSidebar({
       onPointerOver={showHint}
       ref={aside}
     >
-      {hint && hinted && (
-        <RequestRailHint hint={hinted} key={hint.key} left={hint.left} params={params} top={hint.top} />
-      )}
       <div className="request-workspace-sidebar-inner">
         <div className="request-workspace-sidebar-tools">
           <Button
@@ -358,6 +355,9 @@ export function RequestWorkspaceSidebar({
           </p>
         )}
         <TooltipProvider disableHoverableContent>
+          {hint && hinted && (
+            <RequestRailHint hint={hinted} key={hint.key} left={hint.left} params={params} top={hint.top} />
+          )}
           <div aria-busy={loading} className="request-workspace-scroll">
             {maintainer === null ? (
               <section className="request-workspace-needs-you">
