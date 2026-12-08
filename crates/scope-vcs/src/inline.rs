@@ -35,8 +35,9 @@ pub fn seal_inline_object(
     let nonce = random_bytes::<NONCE_BYTES>()?;
     let aad = aad(kek, repo, object_id);
     let ciphertext = seal(kek.key(), nonce, &aad, plaintext, "inline object")?;
-    let mut sealed = Vec::with_capacity(1 + NONCE_BYTES + ciphertext.len());
+    let mut sealed = Vec::with_capacity(1 + 4 + NONCE_BYTES + ciphertext.len());
     sealed.push(INLINE_OBJECT_VERSION);
+    sealed.extend_from_slice(&kek.key_version().to_be_bytes());
     sealed.extend_from_slice(&nonce);
     sealed.extend_from_slice(&ciphertext);
     Ok(sealed)
@@ -53,6 +54,12 @@ pub fn open_inline_object(
         .ok_or(VcsError::Malformed("inline object"))?;
     if version != INLINE_OBJECT_VERSION {
         return Err(VcsError::UnsupportedVersion(u16::from(version)));
+    }
+    let (key_version, rest) = rest
+        .split_first_chunk::<4>()
+        .ok_or(VcsError::Malformed("inline object"))?;
+    if u32::from_be_bytes(*key_version) != kek.key_version() {
+        return Err(VcsError::Authentication("inline object"));
     }
     let (nonce, ciphertext) = rest
         .split_first_chunk::<NONCE_BYTES>()

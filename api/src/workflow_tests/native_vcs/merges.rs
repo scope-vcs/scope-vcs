@@ -329,8 +329,31 @@ async fn native_vcs_merge_conflicts_never_cite_redacted_history() {
         .unwrap();
 
     let probe = b"public probe\n".to_vec();
-    let request = merge_request(
+    let stale_request = merge_request(
         0,
+        vec![upsert("/docs/leaked.txt", &probe)],
+        vec![upload(&probe)],
+    );
+    let (status, body) = native
+        .post("merge", "public", Some(&member()), &stale_request)
+        .await;
+    let text = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("was rebuilt"), "{text}");
+    assert!(!text.contains(&blob_id(&secret).to_hex()), "{text}");
+
+    let rebuilt = native.frontier().await[&zone("public")];
+    let updated = b"updated public content\n".to_vec();
+    native
+        .push(
+            "private",
+            &owner(),
+            &[upsert("/docs/leaked.txt", &updated)],
+            vec![upload(&updated)],
+        )
+        .await;
+    let request = merge_request(
+        rebuilt,
         vec![upsert("/docs/leaked.txt", &probe)],
         vec![upload(&probe)],
     );
@@ -339,7 +362,7 @@ async fn native_vcs_merge_conflicts_never_cite_redacted_history() {
         .await;
     let text = String::from_utf8_lossy(&body);
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
-    assert!(text.contains(&blob_id(&current).to_hex()), "{text}");
+    assert!(text.contains(&blob_id(&updated).to_hex()), "{text}");
     assert!(!text.contains(&blob_id(&secret).to_hex()), "{text}");
 }
 

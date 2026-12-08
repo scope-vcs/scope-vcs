@@ -83,6 +83,62 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
     assert!(text.contains("was rebuilt"), "{text}");
     assert!(!text.contains("now private"), "{text}");
 
+    let (status, body) = native
+        .post(
+            "prepare",
+            "public",
+            Some(&member()),
+            &PrepareRequest {
+                expected_zone_seqs: before.frontier.clone(),
+                ops: vec![upsert("/README.md", b"stale prepare\n")],
+                expected_incarnation_id: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let (status, body) = native
+        .post(
+            "merge",
+            "public",
+            Some(&member()),
+            &MergeRequest {
+                base_zone_seqs: before.frontier.clone(),
+                request_ops: vec![upsert("/README.md", b"stale merge\n")],
+                uploaded_objects: vec![upload(b"stale merge\n")],
+                message: "stale merge".into(),
+                expected_incarnation_id: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let public_history: OpenResponse = native
+        .ok(
+            "open",
+            "public",
+            &member(),
+            &OpenRequest {
+                ref_name: "main".into(),
+                include_history: true,
+            },
+        )
+        .await;
+    assert!(
+        public_history
+            .published_slabs
+            .iter()
+            .all(|slab| slab.slab_id != slab_id)
+    );
+
     let rebuilt = native.frontier().await;
     native.open("public", &member()).await;
     assert_eq!(native.frontier().await, rebuilt);

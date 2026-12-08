@@ -109,6 +109,27 @@ async fn git_receive_pack_refuses_native_repositories() {
             .contains("uses native Scope VCS"),
         "{body}"
     );
+    let upload_pack = native
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/git/private/owner/repo/info/refs?service=git-upload-pack")
+                .header(AUTHORIZATION, owner())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let upload_body = to_bytes(upload_pack.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let upload_text = String::from_utf8_lossy(&upload_body);
+    assert!(
+        upload_text.contains("ERR ") && upload_text.contains("uses native Scope VCS"),
+        "{upload_text}"
+    );
 }
 
 #[tokio::test]

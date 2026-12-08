@@ -105,14 +105,21 @@ async fn compact_inline_objects_with_limits(
         return Ok(CompactionReport::default());
     }
     let kek = storage::zone_kek(state, repo, zone);
-    let mut objects = BTreeMap::<ObjectId, Vec<u8>>::new();
-    for (id, sealed) in inline {
-        objects.insert(id, storage::open_inline(&kek, repo, &id, &sealed)?);
-    }
-    let sealed = tokio::task::spawn_blocking(move || storage::seal_slabs(&kek, objects))
-        .await
-        .map_err(|error| ApiError::internal_message(format!("slab task failed: {error}")))?
-        .map_err(storage::vcs_error)?;
+    let owned_repo_id = repo_id.to_string();
+    let owned_incarnation_id = incarnation_id.to_string();
+    let sealed = tokio::task::spawn_blocking(move || {
+        let repo = Incarnation {
+            repo_id: &owned_repo_id,
+            incarnation_id: &owned_incarnation_id,
+        };
+        let mut objects = BTreeMap::<ObjectId, Vec<u8>>::new();
+        for (id, sealed) in inline {
+            objects.insert(id, storage::open_inline(&kek, repo, &id, &sealed)?);
+        }
+        storage::seal_slabs(&kek, objects).map_err(storage::vcs_error)
+    })
+    .await
+    .map_err(|error| ApiError::internal_message(format!("slab task failed: {error}")))??;
     let mut report = CompactionReport::default();
     for (slab, ids) in sealed {
         let write = storage::upload_slab(state, repo, zone, slab).await?;

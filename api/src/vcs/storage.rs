@@ -327,17 +327,44 @@ pub(super) async fn locate(
     let mut bytes = store.inline_object_bytes(repo_id, &inline).await?;
     let mut moved = BTreeMap::<ZoneId, Vec<ObjectId>>::new();
     let mut keks = BTreeMap::new();
+    let mut sealed_items = Vec::new();
+    let mut sealed_bytes = 0_usize;
     for (zone, id) in inline {
         let Some(sealed) = bytes.remove(&(zone.clone(), id)) else {
             moved.entry(zone).or_default().push(id);
             continue;
         };
-        let kek = keks
-            .entry(zone.clone())
+        keks.entry(zone.clone())
             .or_insert_with(|| zone_kek(state, repo, &zone));
-        located
-            .inline
-            .insert(id, open_inline(kek, repo, &id, &sealed)?);
+        sealed_bytes = sealed_bytes.saturating_add(sealed.len());
+        sealed_items.push((zone, id, sealed));
+    }
+    if sealed_bytes > 256 * 1024 {
+        let owned_repo_id = repo.repo_id.to_string();
+        let owned_incarnation_id = repo.incarnation_id.to_string();
+        let opened = tokio::task::spawn_blocking(move || {
+            let repo = Incarnation {
+                repo_id: &owned_repo_id,
+                incarnation_id: &owned_incarnation_id,
+            };
+            let mut opened = Vec::with_capacity(sealed_items.len());
+            for (zone, id, sealed) in sealed_items {
+                let kek = &keks[&zone];
+                opened.push((id, open_inline(kek, repo, &id, &sealed)?));
+            }
+            Ok::<_, ApiError>(opened)
+        })
+        .await
+        .map_err(|error| {
+            ApiError::internal_message(format!("inline decrypt task failed: {error}"))
+        })??;
+        located.inline.extend(opened);
+    } else {
+        for (zone, id, sealed) in sealed_items {
+            located
+                .inline
+                .insert(id, open_inline(&keks[&zone], repo, &id, &sealed)?);
+        }
     }
     for (zone, ids) in moved {
         for object in store

@@ -6,14 +6,21 @@ use super::{
 };
 use crate::{error::ApiError, state::AppState};
 use scope_domain::{policy::ScopePath, views::ZoneId};
-use scope_postgres::db::{NativeCommit, NativePolicyRules, NativeZoneCommit};
+use scope_postgres::{
+    db::{NativeCommit, NativePolicyRules, NativeZoneCommit},
+    error::{PostgresError, PostgresErrorKind},
+};
 use scope_vcs::{DeltaOp, ObjectId, ZoneManifest};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Arc, OnceLock, Weak},
+};
 use tokio::sync::Mutex;
 
 const REBUILD_AUTHOR: &str = "scope";
 const REBUILD_MESSAGE: &str = "Rebuild zones after a visibility policy change";
 const REBUILD_BATCH_BYTES: u64 = 64 * 1024 * 1024;
+const REBUILD_ATTEMPTS: usize = 3;
 
 type Misplaced = BTreeMap<ZoneId, BTreeSet<ScopePath>>;
 
@@ -24,7 +31,41 @@ impl NativeRepo {
     }
 }
 
-static REBUILDS: Mutex<()> = Mutex::const_new(());
+fn repo_rebuild_lock(repo_id: &str) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(existing) = locks.get(repo_id).and_then(Weak::upgrade) {
+        return existing;
+    }
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(repo_id.to_string(), Arc::downgrade(&lock));
+    lock
+}
+
+enum RebuildError {
+    Conflict(PostgresError),
+    Api(ApiError),
+}
+
+impl From<ApiError> for RebuildError {
+    fn from(error: ApiError) -> Self {
+        Self::Api(error)
+    }
+}
+
+impl From<PostgresError> for RebuildError {
+    fn from(error: PostgresError) -> Self {
+        if error.kind == PostgresErrorKind::Conflict {
+            Self::Conflict(error)
+        } else {
+            Self::Api(error.into())
+        }
+    }
+}
 
 pub(super) async fn ensure_current_policy(
     state: &AppState,
@@ -36,12 +77,25 @@ pub(super) async fn ensure_current_policy(
     let state = state.clone();
     let repo = repo.clone();
     tokio::spawn(async move {
-        let _rebuilding = REBUILDS.lock().await;
-        let misplaced = misplaced_paths(&state, &repo).await?;
-        if misplaced.is_empty() {
-            return Ok(());
+        let lock = repo_rebuild_lock(&repo.repo_id);
+        let _rebuilding = lock.lock().await;
+        for attempt in 1..=REBUILD_ATTEMPTS {
+            let misplaced = misplaced_paths(&state, &repo).await?;
+            if misplaced.is_empty() {
+                return Ok(());
+            }
+            match rebuild(&state, &repo, misplaced).await {
+                Ok(()) => return Ok(()),
+                Err(RebuildError::Conflict(error)) if attempt == REBUILD_ATTEMPTS => {
+                    return Err(error.into());
+                }
+                Err(RebuildError::Conflict(error)) => {
+                    tracing::debug!(%error, attempt, "native zone rebuild raced another change; retrying");
+                }
+                Err(RebuildError::Api(error)) => return Err(error),
+            }
         }
-        rebuild(&state, &repo, misplaced).await
+        Ok(())
     })
     .await
     .map_err(|error| ApiError::internal_message(format!("native zone rebuild failed: {error}")))?
@@ -51,43 +105,61 @@ async fn misplaced_paths(state: &AppState, repo: &NativeRepo) -> Result<Misplace
     let store = state.metadata.native_vcs();
     let config = &repo.repo_config;
     let views = config.views();
+    let configured_zones = repo.all_zones();
+    let configured_set = configured_zones.iter().cloned().collect::<BTreeSet<_>>();
     let mut misplaced = Misplaced::new();
-    for (zone, head) in store.zone_heads(&repo.repo_id, &repo.all_zones()).await? {
+    for (zone, head) in store
+        .all_zone_heads(&repo.repo_id, &configured_zones)
+        .await?
+    {
         if head.head_seq == 0
             || (!repo.policy_digest.is_empty() && head.policy_digest == repo.policy_digest)
         {
             continue;
         }
-        let mut rules = NativePolicyRules::default();
-        for rule in &config.files.rules {
-            let (base, recursive) = match rule.path.strip_suffix("/**") {
-                Some(base) => (base.to_string(), true),
-                None => (rule.path.clone(), false),
-            };
-            match (rule.zone == zone, recursive) {
-                (true, true) => rules.recursive_own.push(base),
-                (true, false) => rules.exact_own.push(base),
-                (false, _) => rules.foreign.push(base),
-            }
-        }
-        for rewrite in &config.history.rewrites {
-            if rewrite.action.redacted_zone(views, views, &zone) != zone {
-                let base = rewrite.path.strip_suffix("/**").unwrap_or(&rewrite.path);
-                rules.foreign.push(base.to_string());
-            }
-        }
-        let paths = if config.files.default != zone || !rules.foreign.is_empty() {
+        let paths = if !configured_set.contains(&zone) {
             store
-                .zone_policy_candidates(&repo.repo_id, &zone, &rules, config.files.default != zone)
+                .zone_policy_candidates(&repo.repo_id, &zone, &NativePolicyRules::default(), true)
                 .await?
                 .into_iter()
-                .filter(|path| {
-                    config.label_for_path(path) != zone
-                        || config.history_redacted_zone(path, &zone) != zone
-                })
                 .collect::<BTreeSet<_>>()
         } else {
-            BTreeSet::new()
+            let mut rules = NativePolicyRules::default();
+            for rule in &config.files.rules {
+                let (base, recursive) = match rule.path.strip_suffix("/**") {
+                    Some(base) => (base.to_string(), true),
+                    None => (rule.path.clone(), false),
+                };
+                match (rule.zone == zone, recursive) {
+                    (true, true) => rules.recursive_own.push(base),
+                    (true, false) => rules.exact_own.push(base),
+                    (false, _) => rules.foreign.push(base),
+                }
+            }
+            for rewrite in &config.history.rewrites {
+                if rewrite.action.redacted_zone(views, views, &zone) != zone {
+                    let base = rewrite.path.strip_suffix("/**").unwrap_or(&rewrite.path);
+                    rules.foreign.push(base.to_string());
+                }
+            }
+            if config.files.default != zone || !rules.foreign.is_empty() {
+                store
+                    .zone_policy_candidates(
+                        &repo.repo_id,
+                        &zone,
+                        &rules,
+                        config.files.default != zone,
+                    )
+                    .await?
+                    .into_iter()
+                    .filter(|path| {
+                        config.label_for_path(path) != zone
+                            || config.history_redacted_zone(path, &zone) != zone
+                    })
+                    .collect::<BTreeSet<_>>()
+            } else {
+                BTreeSet::new()
+            }
         };
         if !paths.is_empty() {
             misplaced.insert(zone, paths);
@@ -106,11 +178,12 @@ async fn rebuild(
     state: &AppState,
     repo: &NativeRepo,
     misplaced: Misplaced,
-) -> Result<(), ApiError> {
+) -> Result<(), RebuildError> {
     let store = state.metadata.native_vcs();
     let frontiers = store
-        .zone_frontiers(&repo.repo_id, &repo.all_zones())
+        .all_zone_frontiers(&repo.repo_id, &repo.all_zones())
         .await?;
+    let source_zones = frontiers.keys().cloned().collect::<Vec<_>>();
     let mut ops = BTreeMap::<ZoneId, Vec<DeltaOp>>::new();
     let mut moved = References::new();
     for (zone, paths) in &misplaced {
@@ -143,7 +216,7 @@ async fn rebuild(
             });
         }
     }
-    let staged = stage_moved(state, repo, moved).await?;
+    let staged = stage_moved(state, repo, moved, source_zones).await?;
     let slabs = staged.slabs.clone();
     let zones = ops
         .into_iter()
@@ -186,6 +259,7 @@ async fn stage_moved(
     state: &AppState,
     repo: &NativeRepo,
     moved: References,
+    source_zones: Vec<ZoneId>,
 ) -> Result<StagedObjects, ApiError> {
     let targets = moved.keys().cloned().collect::<Vec<_>>();
     let ids = moved
@@ -219,7 +293,7 @@ async fn stage_moved(
         batches.push(batch);
     }
     let source = NativeRepo {
-        zones: repo.all_zones(),
+        zones: source_zones,
         ..repo.clone()
     };
     let mut staged = StagedObjects::default();

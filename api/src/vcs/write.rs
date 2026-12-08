@@ -75,11 +75,17 @@ pub(super) async fn prepare(
     let heads = store.zone_heads(&repo.repo_id, &touched).await?;
     let mut expected_zone_seqs = BTreeMap::new();
     for (zone, head) in heads {
+        let floor = head.history_floor_seq;
         let head = head.head_seq;
         let expected = match request.expected_zone_seqs.get(&zone) {
             Some(claimed) if *claimed > head => {
                 return Err(ApiError::conflict(format!(
                     "zone {zone} is at sequence {head}, not {claimed}; sync and retry"
+                )));
+            }
+            Some(claimed) if floor > 0 && *claimed <= floor => {
+                return Err(ApiError::conflict(format!(
+                    "zone {zone} was rebuilt after a visibility change; clone again with scope clone --native"
                 )));
             }
             Some(claimed) => *claimed,

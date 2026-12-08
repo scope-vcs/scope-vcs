@@ -116,7 +116,8 @@ async fn native_public_files_visible(
     state: &AppState,
     context: &RepositoryAccessContext,
 ) -> Result<bool, ApiError> {
-    if context.access.actor != RepositoryActor::Public
+    if context.record.vcs_backend != VcsBackend::Native
+        || context.access.actor != RepositoryActor::Public
         || context.record.lifecycle_state != RepoLifecycleState::Ready
     {
         return Ok(false);

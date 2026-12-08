@@ -317,6 +317,9 @@ pub(super) async fn slab(
     let referenced = store
         .slab_object_ids(&repo.repo_id, &zone, &record.slab_id)
         .await?;
+    if referenced.is_empty() {
+        return Err(not_found());
+    }
     let slab = storage::SlabRef {
         zone,
         slab_id: record.slab_id,

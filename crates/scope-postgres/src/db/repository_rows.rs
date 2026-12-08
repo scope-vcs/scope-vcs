@@ -86,6 +86,13 @@ where
             "repository mutation cannot change the repository VCS backend",
         ));
     }
+    if after.record.vcs_backend == scope_domain::repository::VcsBackend::Native
+        && after.git_head.is_some()
+    {
+        return Err(PostgresError::conflict(
+            "repository uses native Scope VCS and cannot store Git heads",
+        ));
+    }
     let before_row = entities::repository::Model::from_domain(before)?;
     let row = entities::repository::Model::from_domain(after)?;
     let mut active = row.clone().into_active_model();
@@ -121,11 +128,16 @@ where
     set_if_changed!(repo_config, before_row.repo_config, row.repo_config);
     set_if_changed!(policy, before_row.policy, row.policy);
     if row_changed {
-        entities::repository::Entity::update_many()
+        let updated = entities::repository::Entity::update_many()
             .set(active)
             .filter(entities::repository::Column::Id.eq(row.id.clone()))
             .exec(conn)
             .await?;
+        if updated.rows_affected != 1 {
+            return Err(PostgresError::internal_message(
+                "repository row disappeared during update",
+            ));
+        }
     }
     if before.repo_config.views() != after.repo_config.views() {
         super::request_rows::sync_open_audience(conn, &after.record.id, after.repo_config.views())

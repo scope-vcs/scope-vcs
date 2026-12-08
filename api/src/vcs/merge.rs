@@ -402,11 +402,18 @@ async fn merge_zones(
     let mut plans = Vec::with_capacity(input.zone_ops.len());
     let mut wanted = BTreeSet::new();
     for (zone, ops) in input.zone_ops {
-        let head = heads.get(zone).map_or(0, |head| head.head_seq);
+        let zone_head = heads.get(zone);
+        let head = zone_head.map_or(0, |head| head.head_seq);
+        let floor = zone_head.map_or(0, |head| head.history_floor_seq);
         let base_seq = input.base_zone_seqs.get(zone).copied().unwrap_or(0);
         if base_seq > head {
             return Err(ApiError::bad_request(format!(
                 "base sequence {base_seq} for zone {zone} is ahead of main"
+            )));
+        }
+        if floor > 0 && base_seq <= floor {
+            return Err(ApiError::conflict(format!(
+                "zone {zone} was rebuilt after a visibility change; clone again with scope clone --native"
             )));
         }
         plans.push(plan_zone(state, repo, zone, (base_seq, head), ops, &mut wanted).await?);

@@ -244,7 +244,7 @@ async fn commit_zone(
     .await?;
     let row = tx
         .query_one_raw(statement(
-            "SELECT frontier.head_seq, manifest.manifest_bytes
+            "SELECT frontier.head_seq, frontier.history_floor_seq, manifest.manifest_bytes
              FROM scope_vcs_zone_frontiers frontier
              LEFT JOIN scope_vcs_zone_manifests manifest
                ON manifest.repo_id = frontier.repo_id AND manifest.zone_id = frontier.zone_id
@@ -254,14 +254,22 @@ async fn commit_zone(
         .await?
         .ok_or_else(|| PostgresError::internal_message("zone frontier disappeared"))?;
     let head = seq(row.try_get("", "head_seq")?)?;
-    if head != zone.expected_head
-        && (zone.expected_head > head
-            || paths_moved_since(tx, repo_id, zone, zone.expected_head).await?)
-    {
-        return Err(PostgresError::conflict(format!(
-            "zone {} moved to sequence {head}; sync and retry",
-            zone.zone
-        )));
+    let floor = seq(row.try_get("", "history_floor_seq")?)?;
+    if head != zone.expected_head {
+        if floor > 0 && zone.expected_head <= floor {
+            return Err(PostgresError::conflict(format!(
+                "zone {} was rebuilt after a visibility change; clone again with scope clone --native",
+                zone.zone
+            )));
+        }
+        if zone.expected_head > head
+            || paths_moved_since(tx, repo_id, zone, zone.expected_head).await?
+        {
+            return Err(PostgresError::conflict(format!(
+                "zone {} moved to sequence {head}; sync and retry",
+                zone.zone
+            )));
+        }
     }
     let manifest = match row.try_get::<Option<Vec<u8>>>("", "manifest_bytes")? {
         Some(bytes) => ZoneManifest::decode_canonical(&bytes).map_err(PostgresError::internal)?,
