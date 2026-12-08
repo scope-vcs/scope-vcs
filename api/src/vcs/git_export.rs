@@ -1,14 +1,19 @@
 use super::{access::NativeRepo, rebuild::ensure_current_policy, storage};
-use crate::{error::ApiError, git::command::git_command_output_with_timeout, state::AppState};
-use scope_domain::{policy::ScopePath, views::ZoneId};
-use scope_postgres::db::{NativeExportSnapshot, NativeRequestRevision, NativeZoneOps};
+use crate::{error::ApiError, state::AppState};
+use fast_import::{FastImport, materialize};
+use scope_domain::{
+    policy::ScopePath,
+    repo_config::RepoConfig,
+    views::{ViewId, ZoneId},
+};
+use scope_postgres::db::{NativeExportSnapshot, NativeRequestRevision};
 use scope_vcs::{DeltaOp, ObjectId, ZoneEntry};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
 };
+
+mod fast_import;
 
 const MAX_EXPORT_CHANGES: usize = 256;
 pub(crate) const MAIN_GIT_REF: &str = "refs/heads/main";
@@ -21,11 +26,38 @@ const BARE_REPO: &str = "repo.git";
 pub(crate) type ZoneSeqs = BTreeMap<ZoneId, u64>;
 type Tree = BTreeMap<ScopePath, ZoneEntry>;
 type Edit = (ScopePath, Option<ZoneEntry>);
+type Blobs = BTreeMap<ObjectId, Vec<u8>>;
 
 pub(crate) struct RequestTip {
-    pub(crate) branch: String,
-    pub(crate) author_id: String,
-    pub(crate) revision: NativeRequestRevision,
+    git_ref: String,
+    author_id: String,
+    revision: NativeRequestRevision,
+}
+
+impl RequestTip {
+    pub(crate) fn new(
+        git_ref: String,
+        author_id: String,
+        revision: NativeRequestRevision,
+    ) -> Option<Self> {
+        (git_ref != MAIN_GIT_REF && valid_git_ref(&git_ref)).then_some(Self {
+            git_ref,
+            author_id,
+            revision,
+        })
+    }
+
+    pub(crate) fn for_branch(
+        branch: &str,
+        author_id: String,
+        revision: NativeRequestRevision,
+    ) -> Option<Self> {
+        Self::new(
+            format!("{REQUEST_GIT_REF_PREFIX}{branch}"),
+            author_id,
+            revision,
+        )
+    }
 }
 
 pub(crate) struct ExportedRepo {
@@ -48,22 +80,45 @@ impl AsRef<Path> for ExportedRepo {
     }
 }
 
-fn request_git_ref(branch: &str) -> Option<String> {
-    let valid = branch.split('/').all(|part| {
-        !part.is_empty()
-            && !part.starts_with('.')
-            && !part.ends_with(".lock")
-            && !part.contains("..")
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-    });
-    valid.then(|| format!("{REQUEST_GIT_REF_PREFIX}{branch}"))
+fn valid_git_ref(git_ref: &str) -> bool {
+    git_ref.strip_prefix("refs/").is_some_and(|name| {
+        name.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !part.ends_with('.')
+                && !part.ends_with(".lock")
+                && !part.contains("..")
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+        })
+    })
+}
+
+fn refs_conflict(left: &str, right: &str) -> bool {
+    let nested = |outer: &str, inner: &str| {
+        inner
+            .strip_prefix(outer)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    left == right || nested(left, right) || nested(right, left)
 }
 
 enum Content {
     Full(Tree),
     Edits(Vec<Edit>),
+}
+
+impl Content {
+    fn entries(&self) -> Vec<&ZoneEntry> {
+        match self {
+            Content::Full(tree) => tree.values().collect(),
+            Content::Edits(edits) => edits
+                .iter()
+                .filter_map(|(_, entry)| entry.as_ref())
+                .collect(),
+        }
+    }
 }
 
 struct Planned {
@@ -81,27 +136,10 @@ struct Plan {
     main_tip: Option<usize>,
     states: Vec<(ZoneSeqs, Option<usize>)>,
     request_tips: Vec<(String, usize)>,
-    published: BTreeMap<ObjectId, u64>,
-    drafts: BTreeMap<ObjectId, u64>,
 }
 
 impl Plan {
     fn push(&mut self, commit: Planned) -> usize {
-        let blobs = match &commit.content {
-            Content::Full(tree) => tree.values().collect::<Vec<_>>(),
-            Content::Edits(edits) => edits
-                .iter()
-                .filter_map(|(_, entry)| entry.as_ref())
-                .collect(),
-        };
-        let target = if commit.git_ref == MAIN_GIT_REF {
-            &mut self.published
-        } else {
-            &mut self.drafts
-        };
-        for entry in blobs {
-            target.insert(entry.object_id, entry.size_bytes);
-        }
         self.commits.push(commit);
         self.commits.len() - 1
     }
@@ -112,6 +150,41 @@ impl Plan {
             .rev()
             .find(|(state, _)| state == base)
             .map(|(_, tip)| *tip)
+    }
+
+    fn sizes(&self) -> BTreeMap<ObjectId, u64> {
+        self.commits
+            .iter()
+            .flat_map(|commit| commit.content.entries())
+            .map(|entry| (entry.object_id, entry.size_bytes))
+            .collect()
+    }
+}
+
+struct PlannedRequest {
+    git_ref: String,
+    base: Result<Option<usize>, Planned>,
+    tip: Planned,
+}
+
+impl PlannedRequest {
+    fn sizes(&self) -> BTreeMap<ObjectId, u64> {
+        let snapshot = self.base.as_ref().err().map(|base| base.content.entries());
+        snapshot
+            .into_iter()
+            .flatten()
+            .chain(self.tip.content.entries())
+            .map(|entry| (entry.object_id, entry.size_bytes))
+            .collect()
+    }
+
+    fn append_to(self, plan: &mut Plan) {
+        let parent = match self.base {
+            Ok(parent) => parent,
+            Err(snapshot) => Some(plan.push(snapshot)),
+        };
+        let index = plan.push(Planned { parent, ..self.tip });
+        plan.request_tips.push((self.git_ref, index));
     }
 }
 
@@ -143,9 +216,23 @@ fn edit(op: &DeltaOp) -> Edit {
     }
 }
 
+fn visible_edits<'a>(
+    repo: &NativeRepo,
+    zones: impl IntoIterator<Item = (&'a ZoneId, &'a Vec<DeltaOp>)>,
+) -> Vec<Edit> {
+    zones
+        .into_iter()
+        .flat_map(|(zone, ops)| {
+            ops.iter()
+                .filter(move |op| visible(repo, zone, op.path()))
+                .map(edit)
+        })
+        .collect()
+}
+
 fn visible_tree<'a>(
     repo: &NativeRepo,
-    zones: impl IntoIterator<Item = (&'a ZoneId, &'a [ZoneEntry])>,
+    zones: impl IntoIterator<Item = (&'a ZoneId, &'a Vec<ZoneEntry>)>,
 ) -> Tree {
     zones
         .into_iter()
@@ -177,27 +264,22 @@ fn plan_main(repo: &NativeRepo, snapshot: &NativeExportSnapshot) -> Plan {
         .map(|(zone, export)| (zone.clone(), export.base_seq))
         .collect::<ZoneSeqs>();
     if seqs.values().any(|seq| *seq > 0) {
-        let tree = visible_tree(
-            repo,
-            snapshot
-                .zones
-                .iter()
-                .map(|(zone, export)| (zone, export.base_entries.as_slice())),
-        );
+        let entries = snapshot
+            .zones
+            .iter()
+            .map(|(zone, export)| (zone, &export.base_entries));
+        let tree = visible_tree(repo, entries);
         plan.main_tip = Some(plan.push(snapshot_commit(MAIN_GIT_REF, tree)));
     }
     plan.states.push((seqs.clone(), plan.main_tip));
     for change in &snapshot.changes {
-        let mut edits = Vec::new();
         for zone in &change.zones {
             seqs.insert(zone.zone.clone(), zone.zone_seq);
-            edits.extend(
-                zone.ops
-                    .iter()
-                    .filter(|op| visible(repo, &zone.zone, op.path()))
-                    .map(edit),
-            );
         }
+        let edits = visible_edits(
+            repo,
+            change.zones.iter().map(|zone| (&zone.zone, &zone.ops)),
+        );
         if !edits.is_empty() {
             let commit = Planned {
                 git_ref: MAIN_GIT_REF.to_string(),
@@ -214,25 +296,13 @@ fn plan_main(repo: &NativeRepo, snapshot: &NativeExportSnapshot) -> Plan {
     plan
 }
 
-fn request_edits(repo: &NativeRepo, ops: &NativeZoneOps) -> Vec<Edit> {
-    ops.iter()
-        .flat_map(|(zone, ops)| {
-            ops.iter()
-                .filter(move |op| visible(repo, zone, op.path()))
-                .map(edit)
-        })
-        .collect()
-}
-
 async fn plan_request(
     state: &AppState,
     repo: &NativeRepo,
-    plan: &mut Plan,
+    (plan, snapshot): (&Plan, &NativeExportSnapshot),
     tip: &RequestTip,
-) -> Result<(), ApiError> {
-    let Some(git_ref) = request_git_ref(&tip.branch) else {
-        return Ok(());
-    };
+) -> Result<Option<PlannedRequest>, ApiError> {
+    let git_ref = &tip.git_ref;
     let base = repo
         .zones
         .iter()
@@ -241,69 +311,73 @@ async fn plan_request(
             (zone.clone(), seq.unwrap_or(0))
         })
         .collect::<ZoneSeqs>();
-    let parent = match plan.base_of(&base) {
-        Some(parent) => parent,
+    let base = match plan.base_of(&base) {
+        Some(parent) => Ok(parent),
         None => {
+            let floor = |zone: &ZoneId| {
+                snapshot
+                    .zones
+                    .get(zone)
+                    .map_or(0, |export| export.head.history_floor_seq)
+            };
+            if let Some((zone, seq)) = base
+                .iter()
+                .find(|(zone, seq)| **seq > 0 && **seq < floor(zone))
+            {
+                tracing::warn!(git_ref, %zone, seq, "skipping a Git request ref whose base history was pruned");
+                return Ok(None);
+            }
             let store = state.metadata.native_vcs();
             let mut entries = BTreeMap::new();
             for (zone, seq) in base.iter().filter(|(_, seq)| **seq > 0) {
                 let at = store.zone_entries_at(&repo.repo_id, zone, *seq).await?;
                 entries.insert(zone.clone(), at);
             }
-            let tree = visible_tree(repo, entries.iter().map(|(z, e)| (z, e.as_slice())));
-            Some(plan.push(snapshot_commit(&git_ref, tree)))
+            Err(snapshot_commit(git_ref, visible_tree(repo, &entries)))
         }
     };
-    let commit = Planned {
+    let tree_ops = tip.revision.tree_ops();
+    Ok(Some(PlannedRequest {
         git_ref: git_ref.clone(),
-        parent,
-        author: tip.author_id.clone(),
-        time: i64::try_from(tip.revision.created_at_unix).unwrap_or(i64::MAX),
-        message: tip.revision.message.clone(),
-        content: Content::Edits(request_edits(repo, &tip.revision.tree_ops())),
-    };
-    let index = plan.push(commit);
-    plan.request_tips.push((git_ref, index));
-    Ok(())
+        base,
+        tip: Planned {
+            git_ref: git_ref.clone(),
+            parent: None,
+            author: tip.author_id.clone(),
+            time: i64::try_from(tip.revision.created_at_unix).unwrap_or(i64::MAX),
+            message: tip.revision.message.clone(),
+            content: Content::Edits(visible_edits(repo, &tree_ops)),
+        },
+    }))
 }
 
-async fn load_blobs(
+fn too_large() -> ApiError {
+    ApiError::payload_too_large(format!(
+        "this view holds more than {MAX_EXPORT_BYTES} bytes, too much to serve over Git; use scope clone --native"
+    ))
+}
+
+fn total_bytes<'a>(sizes: impl IntoIterator<Item = &'a u64>) -> u64 {
+    sizes
+        .into_iter()
+        .fold(0_u64, |total, size| total.saturating_add(*size))
+}
+
+async fn load_main_blobs(
     state: &AppState,
     repo: &NativeRepo,
     plan: &Plan,
-) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
-    let drafts = plan
-        .drafts
-        .iter()
-        .filter(|(id, _)| !plan.published.contains_key(id))
-        .collect::<BTreeMap<_, _>>();
-    let total = plan
-        .published
-        .values()
-        .chain(drafts.values().copied())
-        .fold(0_u64, |total, size| total.saturating_add(*size));
-    if total > MAX_EXPORT_BYTES {
-        return Err(ApiError::payload_too_large(format!(
-            "this view holds more than {MAX_EXPORT_BYTES} bytes, too much to serve over Git; use scope clone --native"
-        )));
+) -> Result<Blobs, ApiError> {
+    let sizes = plan.sizes();
+    if total_bytes(sizes.values()) > MAX_EXPORT_BYTES {
+        return Err(too_large());
     }
-    let mut blobs = BTreeMap::new();
-    for (ids, published_only) in [
-        (plan.published.keys().copied().collect::<Vec<_>>(), true),
-        (drafts.keys().map(|id| **id).collect(), false),
-    ] {
-        if !ids.is_empty() {
-            let loaded =
-                storage::load_objects(state, repo, &ids, MAX_EXPORT_BYTES, published_only).await?;
-            blobs.extend(loaded);
-        }
+    let ids = sizes.keys().copied().collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Ok(Blobs::new());
     }
-    if let Some(missing) = plan
-        .published
-        .keys()
-        .chain(drafts.keys().copied())
-        .find(|id| !blobs.contains_key(id))
-    {
+    let blobs = storage::load_objects(state, repo, &ids, MAX_EXPORT_BYTES, true).await?;
+    if let Some(missing) = ids.iter().find(|id| !blobs.contains_key(id)) {
         return Err(ApiError::internal_message(format!(
             "native object {missing} is missing from storage"
         )));
@@ -311,143 +385,43 @@ async fn load_blobs(
     Ok(blobs)
 }
 
-fn quote_path(path: &ScopePath) -> String {
-    let mut quoted = String::from("\"");
-    for character in path.as_str().trim_start_matches('/').chars() {
-        match character {
-            '"' => quoted.push_str("\\\""),
-            '\\' => quoted.push_str("\\\\"),
-            '\n' => quoted.push_str("\\n"),
-            control if control.is_control() => {
-                let mut buffer = [0_u8; 4];
-                for byte in control.encode_utf8(&mut buffer).bytes() {
-                    quoted.push_str(&format!("\\{byte:03o}"));
-                }
-            }
-            other => quoted.push(other),
-        }
-    }
-    quoted.push('"');
-    quoted
-}
-
-pub(crate) fn git_identity(author_id: &str) -> String {
-    let name = author_id
-        .chars()
-        .filter(|character| !matches!(character, '<' | '>') && !character.is_control())
-        .collect::<String>();
-    let name = name.trim();
-    let name = if name.is_empty() { "scope" } else { name };
-    let email = name.to_ascii_lowercase().replace(char::is_whitespace, "-");
-    format!("{name} <{email}@scope.invalid>")
-}
-
-fn fast_import_stream(plan: &Plan, blobs: &BTreeMap<ObjectId, Vec<u8>>) -> Vec<u8> {
-    let capacity = blobs.values().map(|bytes| bytes.len() + 64).sum::<usize>();
-    let mut stream = Vec::with_capacity(capacity + plan.commits.len() * 256);
-    let mut marks = BTreeMap::new();
-    for (index, (id, bytes)) in blobs.iter().enumerate() {
-        marks.insert(*id, index + 1);
-        stream.extend(format!("blob\nmark :{}\ndata {}\n", index + 1, bytes.len()).bytes());
-        stream.extend_from_slice(bytes);
-        stream.push(b'\n');
-    }
-    let commit_mark = |index: usize| blobs.len() + 1 + index;
-    for (index, commit) in plan.commits.iter().enumerate() {
-        let identity = git_identity(&commit.author);
-        let time = commit.time.max(0);
-        let mut message = commit.message.clone();
-        if !message.ends_with('\n') {
-            message.push('\n');
-        }
-        let mut header = format!(
-            "commit {}\nmark :{}\nauthor {identity} {time} +0000\ncommitter {identity} {time} +0000\ndata {}\n{message}",
-            commit.git_ref,
-            commit_mark(index),
-            message.len(),
-        );
-        if let Some(parent) = commit.parent {
-            header.push_str(&format!("from :{}\n", commit_mark(parent)));
-        }
-        let mut modify = |path: &ScopePath, entry: Option<&ZoneEntry>| match entry {
-            Some(entry) => {
-                let mark = marks.get(&entry.object_id).copied().unwrap_or_default();
-                let mode = entry.mode.bits();
-                header.push_str(&format!("M {mode:o} :{mark} {}\n", quote_path(path)));
-            }
-            None => {
-                header.push_str(&format!("D {}\n", quote_path(path)));
-            }
-        };
-        match &commit.content {
-            Content::Full(tree) => {
-                for (path, entry) in tree {
-                    modify(path, Some(entry));
-                }
-            }
-            Content::Edits(edits) => {
-                for (path, entry) in edits {
-                    modify(path, entry.as_ref());
-                }
-            }
-        }
-        header.push('\n');
-        stream.extend(header.bytes());
-    }
-    stream.extend_from_slice(b"done\n");
-    stream
-}
-
-fn materialize(
-    root: &Path,
-    stream: Vec<u8>,
-    timeout: Duration,
-) -> Result<BTreeMap<usize, String>, ApiError> {
-    let repo = root.join(BARE_REPO);
-    git_command_output_with_timeout(
-        Command::new("git")
-            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
-            .arg(&repo),
-        None,
-        timeout,
-    )?;
-    let marks_file = root.join("marks");
-    git_command_output_with_timeout(
-        Command::new("git")
-            .arg("--git-dir")
-            .arg(&repo)
-            .args(["fast-import", "--quiet", "--done"])
-            .arg(format!("--export-marks={}", marks_file.display())),
-        Some(stream),
-        timeout,
-    )?;
-    let marks = match std::fs::read_to_string(&marks_file) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        read => read.map_err(ApiError::internal)?,
-    };
-    marks
-        .lines()
-        .map(|line| {
-            let (mark, oid) = line
-                .strip_prefix(':')
-                .and_then(|line| line.split_once(' '))
-                .ok_or_else(|| {
-                    ApiError::internal_message("git fast-import wrote malformed marks")
-                })?;
-            let mark = mark
-                .parse::<usize>()
-                .map_err(|_| ApiError::internal_message("git fast-import wrote malformed marks"))?;
-            Ok((mark, oid.to_string()))
-        })
-        .collect()
-}
-
-pub(super) async fn export(
+async fn load_request_blobs(
     state: &AppState,
     repo: &NativeRepo,
+    request: &PlannedRequest,
+    blobs: &Blobs,
+) -> Result<Blobs, String> {
+    let sizes = request.sizes();
+    let wanted = sizes
+        .iter()
+        .filter(|(id, _)| !blobs.contains_key(*id))
+        .collect::<BTreeMap<_, _>>();
+    let loaded_bytes = blobs.values().map(|bytes| bytes.len() as u64).sum::<u64>();
+    if loaded_bytes.saturating_add(total_bytes(wanted.values().copied())) > MAX_EXPORT_BYTES {
+        return Err("the request would exceed the Git export size limit".to_string());
+    }
+    let ids = wanted.keys().map(|id| **id).collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Ok(Blobs::new());
+    }
+    let loaded = storage::load_objects(state, repo, &ids, MAX_EXPORT_BYTES, false)
+        .await
+        .map_err(|error| error.operator_diagnostic().to_string())?;
+    match ids.iter().find(|id| !loaded.contains_key(id)) {
+        Some(missing) => Err(format!("native object {missing} is missing from storage")),
+        None => Ok(loaded),
+    }
+}
+
+pub(crate) async fn export_view(
+    state: &AppState,
+    (repo_id, incarnation_id): (String, String),
+    repo_config: RepoConfig,
+    view: &ViewId,
     requests: &[RequestTip],
 ) -> Result<ExportedRepo, ApiError> {
-    ensure_current_policy(state, repo).await?;
+    let repo = NativeRepo::new(repo_id, incarnation_id, repo_config, view);
+    ensure_current_policy(state, &repo).await?;
     let snapshot = state
         .metadata
         .native_vcs()
@@ -458,22 +432,47 @@ pub(super) async fn export(
         .iter()
         .map(|(zone, export)| (zone.clone(), export.head.head_seq))
         .collect::<ZoneSeqs>();
-    let mut plan = plan_main(repo, &snapshot);
-    for tip in requests {
-        plan_request(state, repo, &mut plan, tip).await?;
+    let mut plan = plan_main(&repo, &snapshot);
+    let mut blobs = load_main_blobs(state, &repo, &plan).await?;
+    let mut tips = requests.iter().collect::<Vec<_>>();
+    tips.sort_by(|left, right| left.git_ref.cmp(&right.git_ref));
+    let mut refs = BTreeSet::from([MAIN_GIT_REF]);
+    let mut requests = Vec::new();
+    for tip in tips {
+        let git_ref = tip.git_ref.as_str();
+        if refs.iter().any(|kept| refs_conflict(kept, git_ref)) {
+            tracing::warn!(
+                git_ref,
+                "skipping a Git request ref that collides with another ref"
+            );
+            continue;
+        }
+        let Some(request) = plan_request(state, &repo, (&plan, &snapshot), tip).await? else {
+            continue;
+        };
+        match load_request_blobs(state, &repo, &request, &blobs).await {
+            Ok(loaded) => {
+                blobs.extend(loaded);
+                refs.insert(git_ref);
+                requests.push(request);
+            }
+            Err(reason) => {
+                tracing::warn!(git_ref, %reason, "skipping a Git request ref that cannot be exported");
+            }
+        }
     }
-    let blobs = load_blobs(state, repo, &plan).await?;
+    for request in requests {
+        request.append_to(&mut plan);
+    }
     let blob_count = blobs.len();
     let dir = tempfile::Builder::new()
         .prefix("scope-native-git-")
-        .tempdir()
+        .tempdir_in(state.repository_engine.cache_root())
         .map_err(ApiError::internal)?;
     let root = dir.path().to_path_buf();
     let timeout = state.runtime_budgets.git_command_timeout();
     let (plan, marks) = crate::git::blocking::run(move || {
-        let stream = fast_import_stream(&plan, &blobs);
-        drop(blobs);
-        let marks = materialize(&root, stream, timeout)?;
+        let marks = materialize(&root, FastImport::new(&plan, blobs), timeout)?;
         Ok((plan, marks))
     })
     .await?;
@@ -506,29 +505,4 @@ pub(super) async fn export(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn request_refs_reject_unsafe_branch_names() {
-        assert_eq!(
-            request_git_ref("feature/login").as_deref(),
-            Some("refs/requests/feature/login")
-        );
-        for unsafe_name in ["", "a..b", ".hidden", "x.lock", "a b", "a//b", "a/"] {
-            assert_eq!(request_git_ref(unsafe_name), None, "{unsafe_name}");
-        }
-    }
-
-    #[test]
-    fn paths_are_quoted_for_fast_import() {
-        let path = ScopePath::parse("/dir/we\"ird\\name").unwrap();
-        assert_eq!(quote_path(&path), "\"dir/we\\\"ird\\\\name\"");
-    }
-
-    #[test]
-    fn identities_strip_angle_brackets() {
-        assert_eq!(git_identity("user_<1>"), "user_1 <user_1@scope.invalid>");
-        assert_eq!(git_identity("<>"), "scope <scope@scope.invalid>");
-    }
-}
+mod tests;

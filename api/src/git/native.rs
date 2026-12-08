@@ -1,18 +1,19 @@
 use super::{
-    GitRequestEncoding, ReceivePackProbe, answer_receive_pack_probe, git_error_response,
-    git_request_encoding,
+    ReceivePackBody, ReceivePackProbe, answer_receive_pack_probe,
     native_push::{self, RefUpdate},
     receive_pack::{self, ReceivePackRun},
+    spawn_git_work,
 };
 use crate::{
     config::MAX_RECEIVE_PACK_BYTES,
     error::ApiError,
     git::{
         blocking,
+        command::git_is_ancestor,
         http_backend::git_receive_pack_advertisement,
         upload::{
             AuthorizedGitRead, GitProtocol, git_advertisement_error, git_response,
-            git_upload_pack_advertisement, git_upload_pack_error, git_upload_pack_response,
+            git_upload_pack_advertisement, git_upload_pack_error, reachable_upload_pack_response,
         },
     },
     runtime_budgets::RuntimePermit,
@@ -21,14 +22,9 @@ use crate::{
         self, ExportedRepo, MAIN_GIT_REF, NativeGitPusher, NativeGitReader, REQUEST_GIT_REF_PREFIX,
     },
 };
-use axum::{
-    extract::Request,
-    http::header::{CONTENT_LENGTH, CONTENT_TYPE},
-    response::Response,
-};
+use axum::{extract::Request, response::Response};
 use scope_domain::views::ViewId;
 use std::path::Path;
-use tracing::Instrument as _;
 
 const RECEIVE_RESULT: &str = "application/x-git-receive-pack-result";
 
@@ -93,7 +89,7 @@ pub(super) async fn upload_pack(
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
     let limits = state.runtime_budgets.git_transfer_limits();
-    git_upload_pack_response(held, &body, protocol, limits, permit)
+    reachable_upload_pack_response(held, &body, protocol, limits, permit)
         .await
         .unwrap_or_else(|error| git_upload_pack_error(error.into_public_message()))
 }
@@ -111,13 +107,7 @@ pub(super) async fn receive_advertisement(state: AppState, pusher: NativeGitPush
         })
         .await
     };
-    match tokio::spawn(work.in_current_span()).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => git_error_response(error),
-        Err(error) => git_error_response(ApiError::internal_message(format!(
-            "Git receive advertisement failed: {error}"
-        ))),
-    }
+    spawn_git_work(work, "Git receive advertisement failed").await
 }
 
 pub(super) async fn receive(
@@ -131,13 +121,7 @@ pub(super) async fn receive(
         ReceivePackProbe::Upload(request) => request,
     };
     let work = async move { receive_push(&state, &pusher, request).await };
-    match tokio::spawn(work.in_current_span()).await {
-        Ok(Ok(response)) => response,
-        Ok(Err(error)) => git_error_response(error),
-        Err(error) => git_error_response(ApiError::internal_message(format!(
-            "Git receive operation failed: {error}"
-        ))),
-    }
+    spawn_git_work(work, "Git receive operation failed").await
 }
 
 async fn receive_push(
@@ -147,40 +131,32 @@ async fn receive_push(
 ) -> Result<Response, ApiError> {
     let _receive = state.runtime_budgets.admit_receive_pack().await?;
     let _write = state.runtime_budgets.admit_native_vcs_write().await?;
-    let headers = request.headers().clone();
-    if git_request_encoding(&headers)? == GitRequestEncoding::Gzip {
-        return Err(ApiError::bad_request(
-            "gzip-encoded git receive-pack bodies are unsupported",
-        ));
-    }
-    let header = |name| {
-        headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string)
-    };
-    let content_length = header(CONTENT_LENGTH).and_then(|value| value.trim().parse::<u64>().ok());
+    let input = ReceivePackBody::of(request)?;
     let timeout = state.runtime_budgets.git_command_timeout();
-    let commands = native_push::read_push_commands(request.into_body(), timeout).await?;
+    let commands = native_push::read_push_commands(input.body, timeout).await?;
+    if commands.updates.is_empty() {
+        return Ok(git_response(RECEIVE_RESULT, Vec::new()));
+    }
     let exported = git_bridge::export_for_push(state, pusher).await?;
-    let content_length = commands.content_length(content_length);
     let cgi = receive_pack::receive_pack(
         state,
         ReceivePackRun {
             staging_repo: exported.as_ref(),
-            content_length,
+            content_length: commands.content_length(input.content_length),
             max_bytes: MAX_RECEIVE_PACK_BYTES,
-            content_type: header(CONTENT_TYPE),
+            content_type: input.content_type,
             remote_user: pusher.user_id(),
         },
         commands.body,
         None,
     )
     .await?;
-    let Some(report) = native_push::parse_report(&cgi.body).filter(|_| cgi.status.is_success())
-    else {
+    if !cgi.status.is_success() {
         return Ok(cgi.into_response());
-    };
+    }
+    let report = native_push::parse_report(&cgi.body).ok_or_else(|| {
+        ApiError::infrastructure_unavailable("git receive-pack returned an unreadable report")
+    })?;
     let mut statuses = Vec::with_capacity(commands.updates.len());
     for update in &commands.updates {
         let landed = report.refs.get(&update.refname).cloned();
@@ -196,6 +172,11 @@ async fn receive_push(
                 .map_err(|error| error.into_public_message()),
         };
         statuses.push((update.refname.clone(), status));
+    }
+    if !commands.client.report_status
+        && let Some((refname, Err(reason))) = statuses.iter().find(|(_, status)| status.is_err())
+    {
+        return Err(ApiError::conflict(format!("{refname} rejected: {reason}")));
     }
     Ok(git_response(
         RECEIVE_RESULT,
@@ -218,8 +199,9 @@ async fn settle(
     if update.refname == MAIN_GIT_REF {
         let old = update.old.clone();
         let change = blocking::run(move || {
+            native_push::ensure_commit(&repo, &new)?;
             if let Some(old) = &old
-                && !native_push::is_ancestor(&repo, old, &new, timeout)?
+                && !git_is_ancestor(&repo, old, &new, "check a Git fast-forward")?
             {
                 return Err(ApiError::conflict(
                     "refs/heads/main only accepts fast-forward pushes; pull --rebase and push again",
@@ -243,6 +225,7 @@ async fn settle(
         ApiError::conflict("fetch refs/heads/main before pushing a request branch")
     })?;
     let (base, change) = blocking::run(move || {
+        native_push::ensure_commit(&repo, &new)?;
         let base = native_push::merge_base(&repo, &main, &new, timeout)?.ok_or_else(|| {
             ApiError::conflict("request branches must be based on refs/heads/main")
         })?;

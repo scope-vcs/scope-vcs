@@ -6,7 +6,7 @@ use scope_domain::{
 use scope_vcs::{DeltaOp, ZoneDelta, authorize_op};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) const MAX_OPS: usize = 100_000;
+pub(crate) const MAX_OPS: usize = 100_000;
 
 pub(super) type ZoneOps = BTreeMap<ZoneId, Vec<DeltaOp>>;
 

@@ -8,9 +8,9 @@ use crate::{
     error::ApiError, git::git_read_scope_user, state::AppState,
     use_cases::git_receive::request_ref::request_actor_can_edit_ref,
 };
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
-    repository::{access::RepositoryAccess, repo_id},
+    repository::{VcsBackend, access::RepositoryAccess},
     requests::{Request, RequestBase},
     views::ViewId,
 };
@@ -18,6 +18,7 @@ use scope_postgres::db::GitReadSource;
 use scope_product_analytics::EventSource;
 use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, UploadedObject};
 
+pub(crate) use super::{paths::MAX_OPS, write::MAX_MESSAGE_BYTES};
 pub(crate) use git_export::{ExportedRepo, MAIN_GIT_REF, REQUEST_GIT_REF_PREFIX, ZoneSeqs};
 
 const NATIVE_DISABLED: &str = "native Scope VCS is not enabled on this server";
@@ -83,23 +84,40 @@ pub(crate) async fn pusher(
     repo_name: &str,
     view: &ViewId,
 ) -> Result<Option<NativeGitPusher>, ApiError> {
-    let native = state.metadata.native_vcs();
-    if !native.is_native(&repo_id(owner, repo_name)).await? {
+    let user = if headers.contains_key(AUTHORIZATION) {
+        git_read_scope_user(state, headers).await
+    } else {
+        Err(ApiError::unauthorized("Git push credentials required"))
+    };
+    let user_id = user.as_ref().ok().map(|user| user.id.as_str());
+    let Some(source) = state
+        .metadata
+        .repositories()
+        .git_read_source(owner, repo_name, user_id)
+        .await?
+        .filter(|source| source.context.record.vcs_backend == VcsBackend::Native)
+    else {
         return Ok(None);
-    }
+    };
+    let user = user?;
+    let access = source.context.access.clone();
+    let lifecycle_state = source.context.record.lifecycle_state;
+    let repo =
+        access::native_repo_for_source(state, source, view, (owner, repo_name, false)).await?;
     if !state.native_vcs_enabled {
         return Err(native_disabled(owner, repo_name));
     }
-    let user = git_read_scope_user(state, headers).await?;
-    let repo = access::read_access_for_user(state, Some(&user.id), owner, repo_name, view).await?;
-    let access = state
-        .metadata
-        .repositories()
-        .repository_access(owner, repo_name, Some(&user.id))
-        .await?
-        .filter(|context| context.record.incarnation_id == repo.incarnation_id)
-        .ok_or_else(|| ApiError::not_found(format!("repo {owner}/{repo_name} not found")))?
-        .access;
+    let views = repo.repo_config.views();
+    if !access::may_push_main(&access, lifecycle_state, views, view)
+        && editable_requests(state, &repo, &access, &user.id)
+            .await?
+            .is_empty()
+    {
+        return Err(ApiError::forbidden(format!(
+            "this account cannot push through the {} view",
+            views.display_name(view)
+        )));
+    }
     Ok(Some(NativeGitPusher {
         repo,
         access,
@@ -151,16 +169,27 @@ async fn export_with_requests(
             let Some(change) = request.change.as_ref() else {
                 continue;
             };
-            if let Some(revision) = store.latest_request_revision(&request.id).await? {
-                tips.push(RequestTip {
-                    branch: change.branch_name.clone(),
-                    author_id: request.author_user_id.clone().unwrap_or_default(),
-                    revision,
-                });
+            let Some(revision) = store.latest_request_revision(&request.id).await? else {
+                continue;
+            };
+            let author_id = request.author_user_id.clone().unwrap_or_default();
+            match RequestTip::for_branch(&change.branch_name, author_id, revision) {
+                Some(tip) => tips.push(tip),
+                None => tracing::warn!(
+                    request_id = %request.id,
+                    "skipping a request whose branch is not a valid Git ref"
+                ),
             }
         }
     }
-    git_export::export(state, repo, &tips).await
+    git_export::export_view(
+        state,
+        (repo.repo_id.clone(), repo.incarnation_id.clone()),
+        repo.repo_config.clone(),
+        &repo.view,
+        &tips,
+    )
+    .await
 }
 
 pub(crate) async fn export_for_read(
@@ -206,7 +235,6 @@ pub(crate) async fn push_main(
         &exported.zone_heads,
     )
     .await
-    .map(drop)
 }
 
 pub(crate) async fn push_request(

@@ -87,9 +87,26 @@ impl GitBridge {
             .await;
     }
 
+    async fn clone_ok(&self, view: &str, bearer: Option<&str>, dir: &str) {
+        let cloned = self.clone(view, bearer, dir).await;
+        assert!(cloned.status.success(), "{}", text(&cloned));
+    }
+
     async fn push(&self, dir: &str, bearer: &str, view: &str, refspec: &str) -> Output {
         let url = self.url(view);
         self.git(dir, Some(bearer), &["push", &url, refspec]).await
+    }
+
+    async fn push_ok(&self, dir: &str, bearer: &str, view: &str, refspec: &str) {
+        let pushed = self.push(dir, bearer, view, refspec).await;
+        assert!(pushed.status.success(), "{}", text(&pushed));
+    }
+
+    async fn push_err(&self, (dir, bearer, view): (&str, &str, &str), refspec: &str, reason: &str) {
+        let pushed = self.push(dir, bearer, view, refspec).await;
+        let output = text(&pushed);
+        assert!(!pushed.status.success(), "{output}");
+        assert!(output.contains(reason), "{output}");
     }
 
     fn read(&self, dir: &str, path: &str) -> Option<String> {
@@ -117,10 +134,9 @@ async fn git_first_push_initializes_native_repo_and_clones_respect_views() {
         ("secret/key.txt", "private key material\n"),
     ];
     bridge.commit("seed", &files, "Initial import").await;
-    let pushed = bridge
-        .push("seed", &owner(), "private", "HEAD:refs/heads/main")
+    bridge
+        .push_ok("seed", &owner(), "private", "HEAD:refs/heads/main")
         .await;
-    assert!(pushed.status.success(), "{}", text(&pushed));
 
     let opened = bridge.native.open("private", &owner()).await;
     assert_eq!(
@@ -129,8 +145,7 @@ async fn git_first_push_initializes_native_repo_and_clones_respect_views() {
     );
     assert_eq!(manifest_paths(&opened, "private"), ["/secret/key.txt"]);
 
-    let private = bridge.clone("private", Some(&owner()), "private").await;
-    assert!(private.status.success(), "{}", text(&private));
+    bridge.clone_ok("private", Some(&owner()), "private").await;
     assert_eq!(
         bridge.read("private", "secret/key.txt").as_deref(),
         Some(files[2].1)
@@ -140,8 +155,7 @@ async fn git_first_push_initializes_native_repo_and_clones_respect_views() {
         .await;
     assert_eq!(log, format!("{}|Initial import", test_owner_id()));
 
-    let public = bridge.clone("public", None, "public").await;
-    assert!(public.status.success(), "{}", text(&public));
+    bridge.clone_ok("public", None, "public").await;
     assert_eq!(
         bridge.read("public", "README.md").as_deref(),
         Some(files[0].1)
@@ -190,13 +204,7 @@ async fn git_push_and_pull_fast_forward_across_native_writes() {
             vec![upload(&readme)],
         )
         .await;
-    assert!(
-        bridge
-            .clone("private", Some(&owner()), "a")
-            .await
-            .status
-            .success()
-    );
+    bridge.clone_ok("private", Some(&owner()), "a").await;
     let first = bridge.ok("a", None, &["rev-parse", "HEAD"]).await;
     let remote = bridge.url("private");
     let listed = bridge
@@ -235,10 +243,9 @@ async fn git_push_and_pull_fast_forward_across_native_writes() {
             "Edit readme over Git",
         )
         .await;
-    let pushed = bridge
-        .push("a", &owner(), "private", "HEAD:refs/heads/main")
+    bridge
+        .push_ok("a", &owner(), "private", "HEAD:refs/heads/main")
         .await;
-    assert!(pushed.status.success(), "{}", text(&pushed));
     let synced = bridge.native.sync("private", &owner(), true).await;
     assert!(
         synced
@@ -260,13 +267,7 @@ async fn git_push_and_pull_fast_forward_across_native_writes() {
         "{history}"
     );
 
-    assert!(
-        bridge
-            .clone("private", Some(&owner()), "b")
-            .await
-            .status
-            .success()
-    );
+    bridge.clone_ok("private", Some(&owner()), "b").await;
     assert_eq!(
         bridge.read("b", "README.md").as_deref(),
         Some("version two\n")
@@ -280,10 +281,9 @@ async fn git_push_and_pull_fast_forward_across_native_writes() {
     bridge
         .commit("a", &[("notes.txt", "from a\n")], "Add notes")
         .await;
-    let pushed = bridge
-        .push("a", &owner(), "private", "HEAD:refs/heads/main")
+    bridge
+        .push_ok("a", &owner(), "private", "HEAD:refs/heads/main")
         .await;
-    assert!(pushed.status.success(), "{}", text(&pushed));
     bridge
         .ok("b", Some(&owner()), &["pull", "--quiet", "--ff-only"])
         .await;
@@ -296,20 +296,22 @@ async fn git_push_and_pull_fast_forward_across_native_writes() {
         .commit("b", &[("stale.txt", "behind\n")], "Stale")
         .await;
     let before = bridge.frontier().await;
-    let forced = bridge
-        .push("b", &owner(), "private", "+HEAD:refs/heads/main")
+    bridge
+        .push_err(
+            ("b", &owner(), "private"),
+            "+HEAD:refs/heads/main",
+            "fast-forward",
+        )
         .await;
-    assert!(!forced.status.success(), "{}", text(&forced));
-    assert!(text(&forced).contains("fast-forward"), "{}", text(&forced));
     assert_eq!(bridge.frontier().await, before);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restricted_git_pushes_cannot_touch_private_or_control_paths() {
     let bridge = GitBridge::start(native().await).await;
+    let member = member();
     bridge.native.seed_main().await;
-    let cloned = bridge.clone("public", Some(&member()), "member").await;
-    assert!(cloned.status.success(), "{}", text(&cloned));
+    bridge.clone_ok("public", Some(&member), "member").await;
     assert_eq!(bridge.read("member", "secret/key.txt"), None);
     let before = bridge.frontier().await;
     for (path, reason) in [
@@ -323,15 +325,10 @@ async fn restricted_git_pushes_cannot_touch_private_or_control_paths() {
         ),
     ] {
         bridge.commit("member", &[(path, "nope\n")], "Sneak").await;
-        let pushed = bridge
-            .push("member", &member(), "public", "HEAD:refs/heads/main")
+        let member_push = ("member", member.as_str(), "public");
+        bridge
+            .push_err(member_push, "HEAD:refs/heads/main", reason)
             .await;
-        let output = text(&pushed);
-        assert!(!pushed.status.success(), "{output}");
-        assert!(
-            output.contains("[remote rejected]") && output.contains(reason),
-            "{output}"
-        );
         assert_eq!(bridge.frontier().await, before);
         bridge
             .ok(
@@ -341,25 +338,21 @@ async fn restricted_git_pushes_cannot_touch_private_or_control_paths() {
             )
             .await;
     }
-    let to_tags = bridge
-        .push("member", &member(), "public", "HEAD:refs/tags/v1")
+    bridge
+        .push_err(
+            ("member", &member, "public"),
+            "HEAD:refs/tags/v1",
+            "refs/requests/<branch> only",
+        )
         .await;
-    assert!(!to_tags.status.success(), "{}", text(&to_tags));
-    assert!(
-        text(&to_tags).contains("refs/requests/<branch> only"),
-        "{}",
-        text(&to_tags)
-    );
 
     bridge
         .commit("member", &[("README.md", "member edit\n")], "Member edit")
         .await;
-    let pushed = bridge
-        .push("member", &member(), "public", "HEAD:refs/heads/main")
+    bridge
+        .push_ok("member", &member, "public", "HEAD:refs/heads/main")
         .await;
-    assert!(pushed.status.success(), "{}", text(&pushed));
-    let private = bridge.clone("private", Some(&owner()), "owner").await;
-    assert!(private.status.success(), "{}", text(&private));
+    bridge.clone_ok("private", Some(&owner()), "owner").await;
     assert_eq!(
         bridge.read("owner", "README.md").as_deref(),
         Some("member edit\n")
@@ -381,13 +374,7 @@ async fn git_pushes_to_request_refs_record_mergeable_native_revisions() {
         .native
         .start_request_id(&owner(), "git-feature", "private")
         .await;
-    assert!(
-        bridge
-            .clone("private", Some(&owner()), "work")
-            .await
-            .status
-            .success()
-    );
+    bridge.clone_ok("private", Some(&owner()), "work").await;
     bridge
         .ok("work", None, &["checkout", "--quiet", "-b", "feature"])
         .await;
@@ -398,15 +385,14 @@ async fn git_pushes_to_request_refs_record_mergeable_native_revisions() {
             "Add feature",
         )
         .await;
-    let pushed = bridge
-        .push(
+    bridge
+        .push_ok(
             "work",
             &owner(),
             "private",
             "HEAD:refs/requests/git-feature",
         )
         .await;
-    assert!(pushed.status.success(), "{}", text(&pushed));
 
     let changes = bridge.native.changes(&owner(), &request_id, "").await;
     assert_eq!(requests::changed_paths(&changes), ["feature.txt"]);
@@ -447,15 +433,13 @@ async fn git_pushes_to_request_refs_record_mergeable_native_revisions() {
         .await;
     assert_eq!(fetched, "feature over git");
 
-    let missing = bridge
-        .push("work", &owner(), "private", "HEAD:refs/requests/nope")
+    bridge
+        .push_err(
+            ("work", &owner(), "private"),
+            "HEAD:refs/requests/nope",
+            "no open request named nope",
+        )
         .await;
-    assert!(!missing.status.success(), "{}", text(&missing));
-    assert!(
-        text(&missing).contains("no open request named nope"),
-        "{}",
-        text(&missing)
-    );
 
     let (status, merged) = bridge.native.submit_and_merge(&request_id).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
@@ -468,5 +452,231 @@ async fn git_pushes_to_request_refs_record_mergeable_native_revisions() {
     assert_eq!(
         bridge.read("work", "feature.txt").as_deref(),
         Some("feature over git\n")
+    );
+}
+
+fn git_uri(view: &str, service: &str) -> String {
+    format!("/git/{view}/{TEST_REPO_OWNER}/{TEST_REPO_NAME}/{service}")
+}
+
+async fn receive_status(native: &Native, view: &str, bearer: Option<&str>) -> [StatusCode; 2] {
+    let advertise = Request::builder()
+        .method("GET")
+        .uri(git_uri(view, "info/refs?service=git-receive-pack"));
+    let upload = Request::builder()
+        .method("POST")
+        .uri(git_uri(view, "git-receive-pack"))
+        .header(CONTENT_TYPE, "application/x-git-receive-pack-request");
+    [
+        native.send(advertise, bearer, Vec::new()).await.0,
+        native.send(upload, bearer, b"0000".to_vec()).await.0,
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_receive_pack_checks_access_before_state_or_work() {
+    let stranger = bearer_header_for("user_native_stranger", "native-stranger@example.com");
+    let disabled = native_with(false, RepoLifecycleState::Ready).await;
+    for (view, bearer, expected) in [
+        ("private", None, StatusCode::UNAUTHORIZED),
+        ("private", Some(stranger.as_str()), StatusCode::NOT_FOUND),
+        ("public", None, StatusCode::UNAUTHORIZED),
+        (
+            "private",
+            Some("Bearer not-a-token"),
+            StatusCode::UNAUTHORIZED,
+        ),
+    ] {
+        let statuses = receive_status(&disabled, view, bearer).await;
+        assert_eq!(statuses, [expected; 2], "{view} {bearer:?}");
+    }
+    assert_eq!(
+        receive_status(&disabled, "private", Some(&owner())).await,
+        [StatusCode::SERVICE_UNAVAILABLE; 2]
+    );
+
+    let enabled = native().await;
+    enabled.seed_main().await;
+    let before = enabled.sync("private", &owner(), false).await.frontier;
+    assert_eq!(
+        receive_status(&enabled, "public", Some(&stranger)).await,
+        [StatusCode::FORBIDDEN; 2]
+    );
+    assert_eq!(
+        receive_status(&enabled, "public", Some(&member())).await,
+        [StatusCode::OK; 2]
+    );
+    let upload = Request::builder()
+        .method("POST")
+        .uri(git_uri("private", "git-receive-pack"))
+        .header(CONTENT_TYPE, "application/x-git-receive-pack-request");
+    let (status, body) = enabled.send(upload, Some(&owner()), b"0000".to_vec()).await;
+    assert_eq!((status, body.len()), (StatusCode::OK, 0));
+    assert_eq!(
+        enabled.sync("private", &owner(), false).await.frontier,
+        before
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn broken_request_refs_never_block_clone_fetch_or_push() {
+    let bridge = GitBridge::start(native().await).await;
+    let native = &bridge.native;
+    native.seed_main().await;
+    let bearer = owner();
+    let request = |name: &'static str| async move {
+        let id = native.start_request_id(&owner(), name, "private").await;
+        let file = format!("/{name}.txt");
+        let bytes = format!("{name}\n").into_bytes();
+        native
+            .revise_files(("private", &owner()), &id, &[(&file, &bytes)])
+            .await;
+        (id, bytes)
+    };
+    request("stale").await;
+    for bytes in [b"later one\n".as_slice(), b"later two\n"] {
+        native
+            .push(
+                "public",
+                &member(),
+                &[upsert("/later.txt", bytes)],
+                vec![upload(bytes)],
+            )
+            .await;
+    }
+    native.prune_public().await;
+    request("good").await;
+    request("feat").await;
+    let (nested, _) = request("nested").await;
+    let (dotted, _) = request("dotted").await;
+    let (purged, purged_bytes) = request("purged").await;
+    let admin = native.state.metadata.admin();
+    for sql in [
+        "ALTER TABLE scope_requests DROP CONSTRAINT scope_request_identity_values".to_string(),
+        format!("UPDATE scope_requests SET name = 'feat/sub' WHERE id = '{nested}'"),
+        format!("UPDATE scope_requests SET name = 'dotted.' WHERE id = '{dotted}'"),
+        format!(
+            "DELETE FROM scope_vcs_objects WHERE object_id = '{}'",
+            blob_id(&purged_bytes).to_hex()
+        ),
+    ] {
+        admin.execute_for_tests(&sql).await.unwrap();
+    }
+    assert!(!purged.is_empty());
+
+    bridge.clone_ok("private", Some(&bearer), "work").await;
+    let remote = bridge.url("private");
+    let listed = bridge
+        .ok(
+            "work",
+            Some(&bearer),
+            &["ls-remote", &remote, "refs/requests/*"],
+        )
+        .await;
+    let refs = listed
+        .lines()
+        .filter_map(|line| line.split('\t').nth(1))
+        .collect::<Vec<_>>();
+    assert_eq!(refs, ["refs/requests/feat", "refs/requests/good"]);
+    bridge
+        .commit(
+            "work",
+            &[("after.txt", "after\n")],
+            "Push past broken requests",
+        )
+        .await;
+    bridge
+        .push_ok("work", &bearer, "private", "HEAD:refs/heads/main")
+        .await;
+    bridge
+        .ok(
+            "work",
+            Some(&bearer),
+            &["fetch", "--quiet", &remote, "refs/requests/good"],
+        )
+        .await;
+    assert_eq!(
+        bridge
+            .ok("work", None, &["show", "FETCH_HEAD:good.txt"])
+            .await,
+        "good"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_refs_only_accept_commits() {
+    let bridge = GitBridge::start(native().await).await;
+    bridge.native.seed_main().await;
+    bridge
+        .native
+        .start_request_id(&owner(), "objects", "private")
+        .await;
+    bridge.clone_ok("private", Some(&owner()), "work").await;
+    bridge
+        .commit("work", &[("tagged.txt", "tagged\n")], "Tagged")
+        .await;
+    bridge
+        .ok("work", None, &["tag", "-a", "v1", "-m", "annotated"])
+        .await;
+    let tree = bridge.ok("work", None, &["rev-parse", "HEAD^{tree}"]).await;
+    let target = ("work", owner(), "private");
+    for source in ["v1", tree.as_str()] {
+        bridge
+            .push_err(
+                (target.0, &target.1, target.2),
+                &format!("{source}:refs/requests/objects"),
+                "only accepts commits",
+            )
+            .await;
+    }
+    bridge
+        .push_ok("work", &owner(), "private", "HEAD:refs/requests/objects")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn git_commit_ids_stay_stable_past_the_export_window() {
+    let bridge = GitBridge::start(native().await).await;
+    let native = &bridge.native;
+    let commit = |index: usize| async move {
+        let bytes = format!("revision {index}\n").into_bytes();
+        native
+            .push(
+                "private",
+                &owner(),
+                &[upsert("/counter.txt", &bytes)],
+                vec![upload(&bytes)],
+            )
+            .await;
+    };
+    for index in 0..300 {
+        commit(index).await;
+    }
+    bridge.clone_ok("private", Some(&owner()), "work").await;
+    let head = bridge.ok("work", None, &["rev-parse", "HEAD"]).await;
+    let root = bridge
+        .ok("work", None, &["rev-list", "--max-parents=0", "HEAD"])
+        .await;
+    let depth = bridge
+        .ok("work", None, &["rev-list", "--count", "HEAD"])
+        .await;
+    assert!(depth.parse::<usize>().unwrap() <= 256, "{depth}");
+    commit(300).await;
+    bridge
+        .ok("work", Some(&owner()), &["pull", "--quiet", "--ff-only"])
+        .await;
+    assert_eq!(
+        bridge.ok("work", None, &["rev-parse", "HEAD~1"]).await,
+        head
+    );
+    assert_eq!(
+        bridge
+            .ok("work", None, &["rev-list", "--max-parents=0", "HEAD"])
+            .await,
+        root
+    );
+    assert_eq!(
+        bridge.read("work", "counter.txt").as_deref(),
+        Some("revision 300\n")
     );
 }

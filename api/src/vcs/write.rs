@@ -16,7 +16,7 @@ use std::{
 };
 
 const TICKET_TTL_SECONDS: i64 = 15 * 60;
-const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 pub(super) fn unix_now() -> Result<i64, ApiError> {
     SystemTime::now()
@@ -195,14 +195,16 @@ pub(super) async fn apply(
             ops,
         });
     }
-    commit_zones(
+    let mut response = commit_zones(
         state,
         &writer,
         (request.message, unix_now()?),
         (zones, to_store),
         Some(ticket.ticket_id),
     )
-    .await
+    .await?;
+    response.frontier = current_frontier(state, repo).await?;
+    Ok(response)
 }
 
 pub(super) async fn commit_git_push(
@@ -211,7 +213,7 @@ pub(super) async fn commit_git_push(
     message: String,
     (ops, uploads): (Vec<DeltaOp>, Uploads),
     expected_heads: &BTreeMap<ZoneId, u64>,
-) -> Result<ApplyResponse, ApiError> {
+) -> Result<(), ApiError> {
     let repo = &writer.repo;
     validate_message(&message)?;
     let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &ops)?;
@@ -234,6 +236,7 @@ pub(super) async fn commit_git_push(
         None,
     )
     .await
+    .map(drop)
 }
 
 async fn commit_zones(
@@ -277,7 +280,7 @@ async fn commit_zones(
     compaction::schedule(state, repo, &committed_zones);
     Ok(ApplyResponse {
         change_id,
-        frontier: current_frontier(state, repo).await?,
+        frontier: BTreeMap::new(),
         committed_zones,
         merged_paths,
         policy_digest: repo.policy_digest.clone(),

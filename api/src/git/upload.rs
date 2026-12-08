@@ -123,6 +123,26 @@ pub(crate) async fn git_upload_pack_response(
     limits: GitTransferLimits,
     permit: RuntimePermit,
 ) -> Result<Response, ApiError> {
+    upload_pack_response(repo, request, (protocol, false), limits, permit).await
+}
+
+pub(crate) async fn reachable_upload_pack_response(
+    repo: impl AsRef<FsPath> + Send + 'static,
+    request: &[u8],
+    protocol: GitProtocol,
+    limits: GitTransferLimits,
+    permit: RuntimePermit,
+) -> Result<Response, ApiError> {
+    upload_pack_response(repo, request, (protocol, true), limits, permit).await
+}
+
+async fn upload_pack_response(
+    repo: impl AsRef<FsPath> + Send + 'static,
+    request: &[u8],
+    (protocol, reachable_wants): (GitProtocol, bool),
+    limits: GitTransferLimits,
+    permit: RuntimePermit,
+) -> Result<Response, ApiError> {
     let repo_path = repo.as_ref().to_path_buf();
     let mut request = request.to_vec();
     if repo_path.join("objects/info/alternates").is_file() {
@@ -137,7 +157,7 @@ pub(crate) async fn git_upload_pack_response(
             ApiError::internal_message(format!("Git upload-pack validation task failed: {error}"))
         })??;
     }
-    let mut command = git_upload_pack_command(protocol);
+    let mut command = upload_pack_command(protocol, reachable_wants);
     command.arg("--stateless-rpc").arg(repo_path);
     let git_span = prepare_git_subprocess(&mut command)?;
     let (sender, receiver) = tokio::sync::mpsc::channel(2);
@@ -437,17 +457,18 @@ pub(crate) fn git_upload_pack_advertisement(
 }
 
 fn git_upload_pack_command(protocol: GitProtocol) -> Command {
+    upload_pack_command(protocol, false)
+}
+
+fn upload_pack_command(protocol: GitProtocol, reachable_wants: bool) -> Command {
     let mut command = Command::new("git");
     protocol.configure(&mut command);
-    command.args([
-        "-c",
-        "uploadpack.allowAnySHA1InWant=false",
-        "-c",
-        "uploadpack.allowReachableSHA1InWant=false",
-        "-c",
-        "uploadpack.allowTipSHA1InWant=false",
-        "upload-pack",
-    ]);
+    command
+        .args(["-c", "uploadpack.allowAnySHA1InWant=false", "-c"])
+        .arg(format!(
+            "uploadpack.allowReachableSHA1InWant={reachable_wants}"
+        ))
+        .args(["-c", "uploadpack.allowTipSHA1InWant=false", "upload-pack"]);
     command
 }
 

@@ -2,7 +2,7 @@ use crate::{
     error::ApiError,
     git::upload::{pkt_line, pkt_line_length},
 };
-use axum::body::{Body, Bytes};
+use axum::body::{Body, BodyDataStream, Bytes};
 use futures_util::{StreamExt, stream};
 use std::time::Duration;
 
@@ -19,17 +19,29 @@ pub(crate) async fn read_receive_pack_commands(
     body: Body,
     deadline: Duration,
 ) -> Result<ReceivePackCommands, ApiError> {
+    let (refs, buffered, rest) = read_command_prefix(body, deadline, command_refs).await?;
+    Ok(ReceivePackCommands {
+        refs,
+        body: replay(buffered, rest),
+    })
+}
+
+pub(crate) fn replay(prefix: Vec<u8>, rest: BodyDataStream) -> Body {
+    let prefix = Bytes::from(prefix);
+    Body::from_stream(stream::once(async move { Ok::<_, axum::Error>(prefix) }).chain(rest))
+}
+
+pub(crate) async fn read_command_prefix<T>(
+    body: Body,
+    deadline: Duration,
+    parse: impl Fn(&[u8]) -> Result<Option<T>, ApiError>,
+) -> Result<(T, Vec<u8>, BodyDataStream), ApiError> {
     let deadline = tokio::time::Instant::now() + deadline;
     let mut chunks = body.into_data_stream();
     let mut buffered = Vec::new();
     loop {
-        if let Some(refs) = command_refs(&buffered)? {
-            let prefix = Bytes::from(buffered);
-            let replay = stream::once(async move { Ok::<_, axum::Error>(prefix) }).chain(chunks);
-            return Ok(ReceivePackCommands {
-                refs,
-                body: Body::from_stream(replay),
-            });
+        if let Some(parsed) = parse(&buffered)? {
+            return Ok((parsed, buffered, chunks));
         }
         if buffered.len() > MAX_COMMAND_BYTES {
             return Err(ApiError::payload_too_large(

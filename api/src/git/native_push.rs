@@ -1,21 +1,28 @@
 use crate::{
     error::ApiError,
     git::{
-        command::{git_command_output_with_timeout, git_process_output},
+        command::{git_process_output, git_stdout_text, truncated_git_stderr},
+        receive_protocol::{read_command_prefix, replay},
         upload::{pkt_line, pkt_line_length},
     },
-    vcs::git_bridge::GitPushChange,
+    vcs::git_bridge::{GitPushChange, MAX_MESSAGE_BYTES, MAX_OPS},
 };
-use axum::body::{Body, Bytes};
-use futures_util::{StreamExt, stream};
+use axum::body::Body;
 use scope_domain::policy::ScopePath;
 use scope_git_process::ProcessLimits;
 use scope_vcs::{DeltaOp, FileMode, UploadedObject, blob_id};
-use std::{collections::BTreeMap, path::Path, process::Command, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    process::{Command, Output},
+    time::Duration,
+};
 
-const MAX_COMMAND_BYTES: usize = 1024 * 1024;
 const MAX_PUSH_BLOB_BYTES: usize = 48 * 1024 * 1024;
+const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
+const MAX_OID_BYTES: usize = 1024;
 const ZERO_OID: &str = "0000000000000000000000000000000000000000";
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const DEFAULT_MESSAGE: &str = "Push from Git";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,8 +34,8 @@ pub(super) struct RefUpdate {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct ClientReport {
-    report_status: bool,
-    side_band_bytes: Option<usize>,
+    pub(super) report_status: bool,
+    pub(super) side_band_bytes: Option<usize>,
 }
 
 pub(super) struct PushCommands {
@@ -87,7 +94,11 @@ fn parse_commands(buffer: &[u8]) -> Result<Option<ParsedCommands>, ApiError> {
         let length = pkt_line_length(header).ok_or_else(invalid)?;
         if length == 0 {
             rewritten.extend_from_slice(b"0000");
-            let client = client.ok_or_else(invalid)?;
+            let client = match client {
+                Some(client) => client,
+                None if updates.is_empty() => ClientReport::default(),
+                None => return Err(invalid()),
+            };
             return Ok(Some(ParsedCommands {
                 updates,
                 client,
@@ -139,54 +150,22 @@ pub(super) async fn read_push_commands(
     body: Body,
     deadline: Duration,
 ) -> Result<PushCommands, ApiError> {
-    let deadline = tokio::time::Instant::now() + deadline;
-    let mut chunks = body.into_data_stream();
-    let mut buffered = Vec::new();
-    loop {
-        if let Some(ParsedCommands {
-            updates,
-            client,
-            rewritten,
-            consumed,
-        }) = parse_commands(&buffered)?
-        {
-            let lengths = (consumed as u64, rewritten.len() as u64);
-            let mut prefix = rewritten;
-            prefix.extend_from_slice(&buffered[consumed..]);
-            let prefix = Bytes::from(prefix);
-            let replay = stream::once(async move { Ok::<_, axum::Error>(prefix) }).chain(chunks);
-            return Ok(PushCommands {
-                updates,
-                client,
-                body: Body::from_stream(replay),
-                consumed: lengths.0,
-                rewritten: lengths.1,
-            });
-        }
-        if buffered.len() > MAX_COMMAND_BYTES {
-            return Err(ApiError::payload_too_large(
-                "git receive-pack commands are too large",
-            ));
-        }
-        match tokio::time::timeout_at(deadline, chunks.next()).await {
-            Err(_) => {
-                return Err(ApiError::infrastructure_unavailable(
-                    "git request upload timed out",
-                ));
-            }
-            Ok(Some(Ok(chunk))) => buffered.extend_from_slice(&chunk),
-            Ok(Some(Err(error))) => {
-                return Err(ApiError::bad_request(format!(
-                    "invalid Git receive-pack body: {error}"
-                )));
-            }
-            Ok(None) => {
-                return Err(ApiError::bad_request(
-                    "git receive-pack body ended before its commands",
-                ));
-            }
-        }
-    }
+    let (parsed, buffered, rest) = read_command_prefix(body, deadline, parse_commands).await?;
+    let ParsedCommands {
+        updates,
+        client,
+        mut rewritten,
+        consumed,
+    } = parsed;
+    let lengths = (consumed as u64, rewritten.len() as u64);
+    rewritten.extend_from_slice(&buffered[consumed..]);
+    Ok(PushCommands {
+        updates,
+        client,
+        body: replay(rewritten, rest),
+        consumed: lengths.0,
+        rewritten: lengths.1,
+    })
 }
 
 pub(super) struct GitReport {
@@ -259,22 +238,38 @@ fn git(repo: &Path) -> Command {
     command
 }
 
+fn bounded(
+    repo: &Path,
+    args: &[&str],
+    (stdin, max_stdout): (Option<Vec<u8>>, usize),
+    timeout: Duration,
+) -> Result<Output, ApiError> {
+    let limits = ProcessLimits::new(timeout).with_max_stdout_bytes(max_stdout);
+    git_process_output(git(repo).args(args), stdin, limits)
+}
+
+fn succeeded(output: Output) -> Result<Vec<u8>, ApiError> {
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    Err(ApiError::infrastructure_unavailable(
+        truncated_git_stderr(&output.stderr).trim(),
+    ))
+}
+
 fn text(output: Vec<u8>) -> Result<String, ApiError> {
     String::from_utf8(output).map_err(|_| ApiError::bad_request("Git output is not UTF-8"))
 }
 
-pub(super) fn is_ancestor(
-    repo: &Path,
-    old: &str,
-    new: &str,
-    timeout: Duration,
-) -> Result<bool, ApiError> {
-    let output = git_process_output(
-        git(repo).args(["merge-base", "--is-ancestor", old, new]),
-        None,
-        ProcessLimits::new(timeout),
-    )?;
-    Ok(output.status.success())
+pub(super) fn ensure_commit(repo: &Path, oid: &str) -> Result<(), ApiError> {
+    let kind = git_stdout_text(repo, &["cat-file", "-t", oid], "inspect a pushed object")?;
+    if kind.trim() != "commit" {
+        return Err(ApiError::bad_request(format!(
+            "native Scope VCS only accepts commits on refs, not a {}",
+            kind.trim()
+        )));
+    }
+    Ok(())
 }
 
 pub(super) fn merge_base(
@@ -283,16 +278,17 @@ pub(super) fn merge_base(
     right: &str,
     timeout: Duration,
 ) -> Result<Option<String>, ApiError> {
-    let output = git_process_output(
-        git(repo).args(["merge-base", left, right]),
-        None,
-        ProcessLimits::new(timeout),
+    let output = bounded(
+        repo,
+        &["merge-base", left, right],
+        (None, MAX_OID_BYTES),
+        timeout,
     )?;
-    Ok(output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|oid| !oid.is_empty()))
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let oid = text(succeeded(output)?)?;
+    Ok(Some(oid.trim().to_string()).filter(|oid| !oid.is_empty()))
 }
 
 fn file_mode(raw: &str, path: &ScopePath) -> Result<FileMode, ApiError> {
@@ -317,20 +313,25 @@ fn read_blobs(
     if oids.is_empty() {
         return Ok(BTreeMap::new());
     }
+    if oids.len() > MAX_OPS {
+        return Err(ApiError::payload_too_large(format!(
+            "a Git push can change at most {MAX_OPS} files"
+        )));
+    }
     let input = oids
         .iter()
         .map(|oid| format!("{oid}\n"))
         .collect::<String>();
-    let limits = ProcessLimits::new(timeout)
-        .with_max_stdout_bytes(MAX_PUSH_BLOB_BYTES.saturating_add(oids.len() * 128));
-    let output = git_process_output(
-        git(repo).args(["cat-file", "--batch"]),
-        Some(input.into_bytes()),
-        limits,
-    )?;
+    let max_stdout = MAX_PUSH_BLOB_BYTES.saturating_add(oids.len() * 128);
+    let output = succeeded(bounded(
+        repo,
+        &["cat-file", "--batch"],
+        (Some(input.into_bytes()), max_stdout),
+        timeout,
+    )?)?;
     let malformed = || ApiError::internal_message("git cat-file returned malformed output");
     let mut blobs = BTreeMap::new();
-    let mut rest = output.stdout.as_slice();
+    let mut rest = output.as_slice();
     for oid in oids {
         let newline = rest
             .iter()
@@ -356,23 +357,13 @@ pub(super) fn read_change(
     new: &str,
     timeout: Duration,
 ) -> Result<GitPushChange, ApiError> {
-    let empty_tree;
-    let old = match old {
-        Some(old) => old,
-        None => {
-            empty_tree = text(git_command_output_with_timeout(
-                git(repo).arg("mktree"),
-                Some(Vec::new()),
-                timeout,
-            )?)?;
-            empty_tree.trim()
-        }
-    };
-    let raw = git_command_output_with_timeout(
-        git(repo).args(["diff-tree", "-r", "-z", "--no-renames", old, new]),
-        None,
+    let old = old.unwrap_or(EMPTY_TREE);
+    let raw = succeeded(bounded(
+        repo,
+        &["diff-tree", "-r", "-z", "--no-renames", old, new],
+        (None, MAX_DIFF_BYTES),
         timeout,
-    )?;
+    )?)?;
     let malformed = || ApiError::internal_message("git diff-tree returned malformed output");
     let mut fields = raw
         .split(|byte| *byte == 0)
@@ -420,11 +411,12 @@ pub(super) fn read_change(
         });
         uploads.entry(object_id).or_insert_with(|| bytes.clone());
     }
-    let message = text(git_command_output_with_timeout(
-        git(repo).args(["show", "-s", "--format=%B", new]),
-        None,
+    let message = text(succeeded(bounded(
+        repo,
+        &["show", "-s", "--format=%B", new],
+        (None, MAX_MESSAGE_BYTES + MAX_OID_BYTES),
         timeout,
-    )?)?;
+    )?)?)?;
     let message = message.trim_end();
     Ok(GitPushChange {
         ops,
@@ -475,6 +467,26 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("side-band"), "{text}");
+    }
+
+    #[test]
+    fn a_flush_only_body_parses_as_no_updates() {
+        let parsed = parse_commands(b"0000").unwrap().unwrap();
+        assert!(parsed.updates.is_empty());
+        assert_eq!(parsed.consumed, 4);
+        assert!(!parsed.client.report_status);
+        let shallow_only = [
+            pkt_line(format!("shallow {}\n", "a".repeat(40)).as_bytes()),
+            b"0000".to_vec(),
+        ]
+        .concat();
+        assert!(
+            parse_commands(&shallow_only)
+                .unwrap()
+                .unwrap()
+                .updates
+                .is_empty()
+        );
     }
 
     #[test]
