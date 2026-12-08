@@ -178,6 +178,34 @@ pub struct MergeResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeRequestRevisionRequest {
+    #[serde(default)]
+    pub base_zone_seqs: BTreeMap<ZoneId, u64>,
+    pub ops: Vec<DeltaOp>,
+    #[serde(default)]
+    pub uploaded_objects: Vec<UploadedObject>,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_incarnation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_base_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_revision_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeRequestRevisionResponse {
+    pub request_id: String,
+    pub revision_id: String,
+    pub head_oid: String,
+    pub base_zone_seqs: BTreeMap<ZoneId, u64>,
+    pub changed_files: u64,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ObjectsRequest {
     pub object_ids: Vec<ObjectId>,
 }

@@ -289,9 +289,7 @@ async fn native_vcs_committed_merges_keep_their_merged_slabs() {
             vec![blob_id(&merged), blob_id(&request)],
         )
         .await;
-    assert_eq!(fetched.len(), 2);
-    assert!(fetched.contains(&(blob_id(&merged), merged)));
-    assert!(fetched.contains(&(blob_id(&request), request)));
+    assert_eq!(fetched, vec![(blob_id(&merged), merged)]);
 }
 
 #[tokio::test]

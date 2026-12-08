@@ -8,7 +8,7 @@ use crate::{
     use_cases::view_check_commits::view_tested_commit,
 };
 use scope_domain::{
-    repository::{RepoRecord, RepositoryIncarnation},
+    repository::{RepoRecord, RepositoryIncarnation, VcsBackend},
     requests::{
         GitHubCheckTarget, GitHubRequestChecks, GitHubTestedCommit, Request, RequestCheckContext,
         RequestCheckEvaluation, RequestCheckPlan, RequestCheckResults, RequestCheckReviewer,
@@ -48,6 +48,7 @@ pub(crate) async fn checks_view(
     let view = recorded_checks_view(state, request).await?;
     if let Some(evaluation) = view.evaluation.as_ref().filter(|evaluation| {
         !request.is_terminal()
+            && repo.vcs_backend != VcsBackend::Native
             && evaluation.needs_new_check_commit(view.results.canonical_main_oid.as_deref())
     }) {
         let git = RepositoryGit::load(state, &repo.incarnation()).await?;
@@ -131,6 +132,28 @@ async fn evaluate_saved_head(
     let reviewing_pusher = pusher_access
         .as_ref()
         .and_then(|context| RequestCheckReviewer::for_actor(&context.access, &context.views));
+    if repo.vcs_backend == VcsBackend::Native {
+        let unavailable = async { Err(ApiError::conflict("native requests have no check commit")) };
+        let views = state
+            .metadata
+            .repositories()
+            .repository_views(&repo.incarnation(), repo.content_version)
+            .await?;
+        return Box::pin(evaluate_request_checks(
+            state,
+            &repo.incarnation(),
+            RequestCheckSource {
+                request,
+                revision: &revision,
+                staging_repo: None,
+            },
+            &views,
+            reviewing_pusher,
+            unavailable,
+        ))
+        .await
+        .map(Some);
+    }
     let git = RepositoryGit::load(state, &repo.incarnation()).await?;
     let views = &git.views(state).await?;
     let check_commit = Box::pin(view_tested_commit(state, &git, request, &revision));
@@ -305,6 +328,9 @@ pub(crate) fn renew_stale_check_commits_in_background(state: &AppState, owner: &
                 .await?
                 .ok_or_else(|| ApiError::not_found(format!("repo {owner}/{name} not found")))?
                 .record;
+            if repo.vcs_backend == VcsBackend::Native {
+                return Ok(());
+            }
             let requests = state
                 .metadata
                 .requests()
@@ -382,7 +408,10 @@ async fn evaluate_request_checks(
         .repository_record(&request.repo_id)
         .await?
         .ok_or_else(|| ApiError::not_found("repo not found"))?;
-    let connection = repositories.github_connection(&request.repo_id).await?;
+    let connection = match repo.vcs_backend {
+        VcsBackend::Native => None,
+        _ => repositories.github_connection(&request.repo_id).await?,
+    };
     if repo.incarnation() != *incarnation {
         return Err(ApiError::conflict("repository changed while evaluating CI"));
     }

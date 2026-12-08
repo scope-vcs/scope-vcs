@@ -112,14 +112,10 @@ impl RequestStore {
                     .await?
                     .ok_or_else(|| PostgresError::not_found("repo not found"))?;
             let reader_view = read.context.access.reader_view().cloned();
-            let projection = reader_view
-                .as_ref()
-                .and_then(|view| read.projection(view))
-                .cloned();
-            let view_mains = read.request_view_mains();
+            let (reader_main, view_mains) = read.reader_main(&tx, reader_view.as_ref()).await?;
             let repository = read.context;
             if let Some(view) = reader_view.as_ref()
-                && projection.is_none()
+                && reader_main.is_none()
                 && repository.record.lifecycle_state == RepoLifecycleState::Ready
                 && repository.can_read_view(view)
             {
@@ -135,7 +131,7 @@ impl RequestStore {
             return read_request_state(
                 tx,
                 repository,
-                (projection, view_mains),
+                (reader_main, view_mains),
                 request_id,
                 viewer_user_id,
                 children_after_id,
@@ -152,8 +148,8 @@ impl RequestStore {
 async fn read_request_state(
     tx: DatabaseTransaction,
     repository: RepositoryAccessContext,
-    (projection, view_mains): (
-        Option<entities::projection_read_model::Model>,
+    (reader_main, view_mains): (
+        Option<super::repository_access::ReaderMain>,
         scope_domain::requests::RequestViewMains,
     ),
     request_id: &str,
@@ -162,9 +158,9 @@ async fn read_request_state(
     children_limit: usize,
 ) -> Result<RequestStateSnapshot, PostgresError> {
     if !repository.can_read(
-        projection
+        reader_main
             .as_ref()
-            .is_some_and(|projection| projection.visible_files),
+            .is_some_and(|reader_main| reader_main.visible_files),
     ) {
         return Err(PostgresError::not_found("repo not found"));
     }
@@ -314,9 +310,9 @@ async fn read_request_state(
     };
     let current_main_oid = if repository.reads_full_view() {
         row.canonical_main_oid()?
-            .or_else(|| projection.and_then(|projection| projection.head_oid))
+            .or_else(|| reader_main.and_then(|reader_main| reader_main.head_oid))
     } else {
-        projection.and_then(|projection| projection.head_oid)
+        reader_main.and_then(|reader_main| reader_main.head_oid)
     };
     let (stack_navigation, children) = if reads_change {
         super::request_navigation::navigation(

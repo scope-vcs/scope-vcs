@@ -1,7 +1,7 @@
 use crate::{
     error::VcsError,
     frames::{Cursor, OBJECT_FRAMES_VERSION_V2, decode_object_frames, encode_object_frames},
-    wire::{ApplyRequest, MergeRequest, UploadedObject},
+    wire::{ApplyRequest, MergeRequest, NativeRequestRevisionRequest, UploadedObject},
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -20,6 +20,12 @@ impl UploadRequest for ApplyRequest {
 }
 
 impl UploadRequest for MergeRequest {
+    fn uploads_mut(&mut self) -> &mut Vec<UploadedObject> {
+        &mut self.uploaded_objects
+    }
+}
+
+impl UploadRequest for NativeRequestRevisionRequest {
     fn uploads_mut(&mut self) -> &mut Vec<UploadedObject> {
         &mut self.uploaded_objects
     }

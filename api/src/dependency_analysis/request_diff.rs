@@ -26,6 +26,8 @@ use std::{path::Path, sync::Arc};
 
 const TERMINAL_FAILURE: &str = "Dependency diff cannot analyze this request.";
 const RETRYABLE_FAILURE: &str = "Dependency diff could not finish. Try again later.";
+const NATIVE_UNAVAILABLE: &str =
+    "Dependency diffs are not available for native Scope VCS requests yet.";
 const UNRECORDED_LANDING: &str = "Dependency diff is unavailable because Scope did not record which main commit this request landed onto.";
 
 pub(crate) enum RequestDependencyDiff {
@@ -77,6 +79,14 @@ pub(crate) async fn request_dependency_diff(
     repo_config: &RepoConfig,
     main_graph: Option<&DependencyGraphCacheKey>,
 ) -> Result<RequestDependencyDiff, ApiError> {
+    if state
+        .metadata
+        .native_vcs()
+        .is_native(incarnation.repository_id())
+        .await?
+    {
+        return Ok(RequestDependencyDiff::Failed(NATIVE_UNAVAILABLE));
+    }
     let Some(revision) = state
         .metadata
         .requests()

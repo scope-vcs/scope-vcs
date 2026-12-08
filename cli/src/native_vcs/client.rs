@@ -9,9 +9,10 @@ use scope_api_contract::routes;
 use scope_domain::views::{ViewId, ZoneId};
 use scope_vcs::{
     ApplyRequest, ApplyResponse, DEFAULT_OPEN_PAGE_ENTRIES, NATIVE_PROTOCOL_VERSION,
-    OBJECT_FRAMES_VERSION_HEADER, OBJECT_FRAMES_VERSION_V2, ObjectId, ObjectsRequest, OpenPage,
-    OpenPages, OpenRequest, OpenResponse, PrepareRequest, PrepareResponse, SyncRequest,
-    SyncResponse, UPLOAD_CONTENT_TYPE, decode_object_frames, encode_upload,
+    NativeRequestRevisionRequest, NativeRequestRevisionResponse, OBJECT_FRAMES_VERSION_HEADER,
+    OBJECT_FRAMES_VERSION_V2, ObjectId, ObjectsRequest, OpenPage, OpenPages, OpenRequest,
+    OpenResponse, PrepareRequest, PrepareResponse, SyncRequest, SyncResponse, UPLOAD_CONTENT_TYPE,
+    UploadRequest, decode_object_frames, encode_upload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -214,19 +215,41 @@ impl<'a> NativeRemote<'a> {
         )
     }
 
-    pub fn apply(&self, view: &ViewId, request: ApplyRequest) -> anyhow::Result<ApplyResponse> {
-        let context = "apply native push";
-        let body = encode_upload(request).context("encode native push upload")?;
+    fn upload<T: UploadRequest, R: DeserializeOwned>(
+        &self,
+        path: String,
+        request: T,
+        context: &str,
+    ) -> anyhow::Result<R> {
+        let body = encode_upload(request).with_context(|| format!("encode {context}"))?;
         let response = self
-            .request(
-                Method::POST,
-                routes::vcs_apply(view.as_str(), &self.owner, &self.repo),
-            )?
+            .request(Method::POST, path)?
             .header(CONTENT_TYPE, UPLOAD_CONTENT_TYPE)
             .body(body)
             .send()
             .with_context(|| context.to_string())?;
         decode_json_response(response, context)
+    }
+
+    pub fn apply(&self, view: &ViewId, request: ApplyRequest) -> anyhow::Result<ApplyResponse> {
+        self.upload(
+            routes::vcs_apply(view.as_str(), &self.owner, &self.repo),
+            request,
+            "apply native push",
+        )
+    }
+
+    pub fn request_revision(
+        &self,
+        view: &ViewId,
+        request_id: &str,
+        request: NativeRequestRevisionRequest,
+    ) -> anyhow::Result<NativeRequestRevisionResponse> {
+        self.upload(
+            routes::vcs_request_revisions(view.as_str(), &self.owner, &self.repo, request_id),
+            request,
+            "push native request revision",
+        )
     }
 
     pub fn slab(

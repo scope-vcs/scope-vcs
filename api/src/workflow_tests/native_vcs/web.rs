@@ -353,19 +353,6 @@ async fn native_history_pages_with_cursors_bound_to_the_view() {
 }
 
 #[tokio::test]
-async fn native_repositories_refuse_git_requests_with_a_clear_conflict() {
-    let native = native().await;
-    native.seed_web_files().await;
-    let body = serde_json::json!({"name": "native-change", "view": "private"}).to_string();
-    let (status, bytes) = native
-        .call("POST", &repo_uri("requests"), Some(&owner()), Some(body))
-        .await;
-    let text = String::from_utf8_lossy(&bytes);
-    assert_eq!(status, StatusCode::CONFLICT, "{text}");
-    assert!(text.contains("native Scope VCS"), "{text}");
-}
-
-#[tokio::test]
 async fn native_web_reads_resolve_update_versions_through_the_view() {
     let native = native().await;
     let first = native
@@ -569,7 +556,7 @@ async fn native_web_reads_fail_closed_when_native_vcs_is_disabled() {
 }
 
 #[tokio::test]
-async fn native_repositories_refuse_request_asks_with_a_clear_conflict() {
+async fn native_repositories_open_request_asks() {
     let native = native().await;
     native.seed_web_files().await;
     let body = serde_json::json!({"title": "native ask", "text_markdown": "please"}).to_string();
@@ -582,8 +569,8 @@ async fn native_repositories_refuse_request_asks_with_a_clear_conflict() {
         )
         .await;
     let text = String::from_utf8_lossy(&bytes);
-    assert_eq!(status, StatusCode::CONFLICT, "{text}");
-    assert!(text.contains("native Scope VCS"), "{text}");
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("native ask"), "{text}");
 }
 
 #[tokio::test]

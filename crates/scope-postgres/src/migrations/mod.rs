@@ -96,6 +96,7 @@ mod m0136_request_merged_onto_main;
 mod m0137_native_vcs_zone_store;
 mod m0138_native_vcs_backend;
 mod m0139_native_vcs_large_scale;
+mod m0140_native_vcs_requests;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -188,6 +189,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0137_native_vcs_zone_store::Migration),
         Box::new(m0138_native_vcs_backend::Migration),
         Box::new(m0139_native_vcs_large_scale::Migration),
+        Box::new(m0140_native_vcs_requests::Migration),
     ]
 }
 

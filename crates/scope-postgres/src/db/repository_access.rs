@@ -226,6 +226,16 @@ impl RepositoryStore {
                     "repository view requires access",
                 ));
             }
+            if current.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
+                let oid =
+                    super::native_vcs::view_main_oid(&tx, &context.record.id, &current.views, view)
+                        .await?
+                        .unwrap_or_else(|| {
+                            scope_vcs::native_empty_main_oid(&current.record.incarnation_id)
+                        });
+                tx.commit().await?;
+                return Ok(Some(oid));
+            }
             if view == current.views.full()
                 && let Some(head) = entities::git_head::Entity::find_by_id(&context.record.id)
                     .one(&tx)
@@ -272,7 +282,48 @@ pub(super) struct RepositoryAccessRead {
     repo_config: scope_domain::repo_config::RepoConfig,
 }
 
+pub(super) struct ReaderMain {
+    pub(super) visible_files: bool,
+    pub(super) head_oid: Option<String>,
+}
+
 impl RepositoryAccessRead {
+    pub(super) async fn reader_main(
+        &self,
+        conn: &impl ConnectionTrait,
+        reader_view: Option<&ViewId>,
+    ) -> Result<(Option<ReaderMain>, scope_domain::requests::RequestViewMains), PostgresError> {
+        let record = &self.context.record;
+        if record.vcs_backend != scope_domain::repository::VcsBackend::Native {
+            let reader_main =
+                reader_view
+                    .and_then(|view| self.projection(view))
+                    .map(|projection| ReaderMain {
+                        visible_files: projection.visible_files,
+                        head_oid: projection.head_oid.clone(),
+                    });
+            return Ok((reader_main, self.request_view_mains()));
+        }
+        let views = &self.context.views;
+        let reader_main = match reader_view {
+            Some(view) => Some(ReaderMain {
+                visible_files: super::native_vcs::view_files_visible(
+                    conn,
+                    &record.id,
+                    &self.repo_config,
+                    view,
+                )
+                .await?,
+                head_oid: super::native_vcs::view_main_oid(conn, &record.id, views, view).await?,
+            }),
+            None => None,
+        };
+        Ok((
+            reader_main,
+            super::native_vcs::view_mains(conn, &record.id, views).await?,
+        ))
+    }
+
     pub(super) fn request_view_mains(&self) -> scope_domain::requests::RequestViewMains {
         super::projection_read_models::live_request_view_mains(
             &self.projections,

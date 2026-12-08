@@ -1,22 +1,14 @@
 use super::{
-    commit::{
-        NativeCommit, commit_zones, fence_repository, lock_repository, require_objects,
-        write_objects, write_slabs,
-    },
+    commit::{NativeCommit, commit_zones, fence_repository, lock_repository, write_slab_rows},
     manifests::{ManifestEdit, edit_manifest},
-    rows::seq,
+    object_rows::{commit_ops, require_zone_objects, write_objects},
+    rows::{seq, statement},
 };
 use crate::{db::NativeVcsStore, error::PostgresError};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::CommittedZone;
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait, Value,
-};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use std::collections::{BTreeMap, BTreeSet};
-
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
-}
 
 impl NativeVcsStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_rebuild_zones"))]
@@ -51,11 +43,17 @@ impl NativeVcsStore {
             );
         }
         let heads = commit_zones(&tx, &rebuild).await?;
-        write_slabs(&tx, &rebuild, &heads).await?;
+        write_slab_rows(
+            &tx,
+            (&rebuild.repo_id, &rebuild.incarnation_id),
+            &rebuild.slabs,
+            &heads,
+        )
+        .await?;
         write_objects(&tx, &rebuild.repo_id, &rebuild.objects).await?;
-        require_objects(&tx, &rebuild).await?;
+        require_zone_objects(&tx, &rebuild.repo_id, commit_ops(&rebuild)).await?;
         for (zone, ids) in dropped {
-            drop_unreferenced_objects(&tx, &rebuild.repo_id, zone, ids).await?;
+            drop_unreferenced_objects(&tx, (&rebuild.repo_id, zone), ids, false).await?;
         }
         let purged_zones = purged
             .keys()
@@ -154,25 +152,79 @@ async fn purge_paths(
 
 pub(super) async fn drop_unreferenced_objects(
     tx: &DatabaseTransaction,
-    repo_id: &str,
-    zone: &ZoneId,
+    (repo_id, zone): (&str, &ZoneId),
     ids: Vec<String>,
+    keep_open_requests: bool,
 ) -> Result<u64, PostgresError> {
     if ids.is_empty() {
         return Ok(0);
     }
-    Ok(tx
-        .execute_raw(statement(
-            "DELETE FROM scope_vcs_objects object
-             WHERE object.repo_id = $1 AND object.zone_id = $2
-               AND object.object_id = ANY($3::text[])
-               AND NOT EXISTS (
-                 SELECT 1 FROM scope_vcs_path_versions version
-                 WHERE version.repo_id = $1 AND version.zone_id = $2
-                   AND version.object_id = object.object_id
-               )",
-            vec![repo_id.into(), zone.as_str().into(), ids.into()],
+    let dropped = tx
+        .query_one_raw(statement(
+            "WITH dropped AS (
+               DELETE FROM scope_vcs_objects object
+               WHERE object.repo_id = $1 AND object.zone_id = $2
+                 AND object.object_id = ANY($3::text[])
+                 AND NOT EXISTS (
+                   SELECT 1 FROM scope_vcs_path_versions version
+                   WHERE version.repo_id = $1 AND version.zone_id = $2
+                     AND version.object_id = object.object_id
+                 )
+                 AND NOT ($4 AND EXISTS (
+                   SELECT 1 FROM scope_vcs_request_objects requested
+                   JOIN scope_vcs_request_revisions revision
+                     ON revision.revision_id = requested.revision_id
+                   JOIN scope_requests request ON request.id = revision.request_id
+                   WHERE requested.repo_id = $1 AND requested.zone_id = $2
+                     AND requested.object_id = object.object_id
+                     AND request.merged_at_unix IS NULL AND request.closed_at_unix IS NULL
+                 ))
+               RETURNING object.object_id
+             ),
+             unpinned AS (
+               DELETE FROM scope_vcs_request_objects requested USING dropped
+               WHERE requested.repo_id = $1 AND requested.zone_id = $2
+                 AND requested.object_id = dropped.object_id
+             )
+             SELECT count(*) AS dropped FROM dropped",
+            vec![
+                repo_id.into(),
+                zone.as_str().into(),
+                ids.into(),
+                keep_open_requests.into(),
+            ],
         ))
         .await?
-        .rows_affected())
+        .ok_or_else(|| PostgresError::internal_message("object drop returned no count"))?
+        .try_get::<i64>("", "dropped")?;
+    Ok(u64::try_from(dropped).unwrap_or_default())
+}
+
+pub(in crate::db) async fn release_request_objects(
+    tx: &DatabaseTransaction,
+    request: (&str, &str),
+) -> Result<(), PostgresError> {
+    let (repo_id, request_id) = request;
+    lock_repository(tx, repo_id).await?;
+    let mut released = BTreeMap::<String, Vec<String>>::new();
+    for row in tx
+        .query_all_raw(statement(
+            "DELETE FROM scope_vcs_request_objects requested
+             USING scope_vcs_request_revisions revision
+             WHERE revision.revision_id = requested.revision_id AND revision.request_id = $1
+             RETURNING requested.zone_id, requested.object_id",
+            vec![request_id.into()],
+        ))
+        .await?
+    {
+        released
+            .entry(row.try_get("", "zone_id")?)
+            .or_default()
+            .push(row.try_get("", "object_id")?);
+    }
+    for (zone, ids) in released {
+        let zone = ZoneId::parse(&zone).map_err(PostgresError::from)?;
+        drop_unreferenced_objects(tx, (repo_id, &zone), ids, true).await?;
+    }
+    Ok(())
 }

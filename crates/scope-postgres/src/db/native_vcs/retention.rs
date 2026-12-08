@@ -2,14 +2,14 @@ use super::{
     commit::lock_repository,
     reads::NativePathState,
     rebuild::drop_unreferenced_objects,
-    rows::{path_entry, seq, seq_column, zone},
+    rows::{path_entry, seq, seq_column, statement, zone},
 };
 use crate::{
     db::{NativeVcsStore, begin_metadata_read_snapshot, integer_columns::u64_to_i64},
     error::PostgresError,
 };
 use scope_domain::{policy::ScopePath, views::ZoneId};
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait, Value};
+use sea_orm::{ConnectionTrait, TransactionTrait, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,10 +31,6 @@ pub struct NativeMergeHistory {
     pub history_floor_seq: u64,
     pub current: BTreeMap<ScopePath, NativePathState>,
     pub base: BTreeMap<ScopePath, NativePathState>,
-}
-
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
 }
 
 impl NativeVcsStore {
@@ -149,13 +145,30 @@ impl NativeVcsStore {
             ))
             .await?;
         let path_versions = dropped.len() as u64;
+        let released = tx
+            .query_all_raw(statement(
+                "DELETE FROM scope_vcs_request_objects requested
+                 USING scope_vcs_request_revisions revision, scope_requests request
+                 WHERE requested.repo_id = $1 AND requested.zone_id = $2
+                   AND revision.revision_id = requested.revision_id
+                   AND request.id = revision.request_id
+                   AND (request.merged_at_unix IS NOT NULL OR request.closed_at_unix IS NOT NULL)
+                 RETURNING requested.object_id",
+                vec![repo_id.into(), zone.as_str().into()],
+            ))
+            .await?;
         let dropped_ids = dropped
             .into_iter()
+            .chain(released)
             .filter_map(|row| row.try_get::<Option<String>>("", "object_id").transpose())
             .collect::<Result<BTreeSet<_>, _>>()?;
-        let objects =
-            drop_unreferenced_objects(&tx, repo_id, zone, dropped_ids.into_iter().collect())
-                .await?;
+        let objects = drop_unreferenced_objects(
+            &tx,
+            (repo_id, zone),
+            dropped_ids.into_iter().collect(),
+            true,
+        )
+        .await?;
         let deltas = tx
             .execute_raw(statement(
                 "DELETE FROM scope_vcs_delta_log

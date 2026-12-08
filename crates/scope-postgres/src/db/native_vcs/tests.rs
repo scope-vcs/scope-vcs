@@ -238,7 +238,12 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
     );
 
     let present = vcs
-        .published_objects_in(REPO, &[zone("public")], &[blob_id(b"a1"), blob_id(b"s1")])
+        .published_objects_in(
+            REPO,
+            &[zone("public")],
+            &[blob_id(b"a1"), blob_id(b"s1")],
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(

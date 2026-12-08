@@ -291,7 +291,14 @@ pub(super) fn maybe_request_id_for_context(
             checkout.branch_config_value(branch, "merge"),
         )
     } else {
-        return Ok(None);
+        return Ok(crate::native_vcs::workspace_marker(
+            &std::env::current_dir().context("inspect current directory")?,
+        )
+        .filter(|marker| {
+            (marker.owner.as_str(), marker.repo.as_str())
+                == (context.target.owner.as_str(), context.target.repo.as_str())
+        })
+        .and_then(|marker| marker.request));
     };
     Ok(request_named(
         api,

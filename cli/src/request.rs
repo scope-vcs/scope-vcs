@@ -41,6 +41,7 @@ use discussion::{DiscussionMutation, discussion_mutation, list_request_discussio
 mod inspect;
 mod line_counts;
 mod local;
+mod native;
 pub(crate) use local::{RequestComparison, RequestContext, resolve_request_comparison_ref};
 mod outcome;
 mod queue;
@@ -82,11 +83,22 @@ static CLIENT_MUTATION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub struct PreparedRequestCommand {
     args: RequestArgs,
     git_repo: Option<GitRepo>,
+    native: Option<std::path::PathBuf>,
 }
 
 pub fn prepare_request_command(args: RequestArgs) -> anyhow::Result<PreparedRequestCommand> {
     if let Some(repository) = crate::context::explicit_repository() {
         crate::clone::parse_repo_spec(repository)?;
+    }
+    let cwd = std::env::current_dir().context("inspect current directory")?;
+    if let Some(native_root) = crate::native_vcs::workspace_root(&cwd)
+        && crate::context::discover_optional()?.is_none_or(|git| native_root.starts_with(&git.root))
+    {
+        return Ok(PreparedRequestCommand {
+            args,
+            git_repo: None,
+            native: Some(cwd),
+        });
     }
     let local_command = match &args.command {
         RequestCommand::Start(_) => Some(("scope request start", true)),
@@ -132,16 +144,42 @@ pub fn prepare_request_command(args: RequestArgs) -> anyhow::Result<PreparedRequ
         }
         repo
     };
-    Ok(PreparedRequestCommand { args, git_repo })
+    Ok(PreparedRequestCommand {
+        args,
+        git_repo,
+        native: None,
+    })
 }
 
 pub fn run_request_command(
     command: PreparedRequestCommand,
     api: ApiSession<'_>,
 ) -> anyhow::Result<RequestCommandOutcome> {
-    let PreparedRequestCommand { args, git_repo } = command;
+    let PreparedRequestCommand {
+        args,
+        git_repo,
+        native,
+    } = command;
     let git_repo = git_repo.as_ref();
-    match args.command {
+    match (args.command, native) {
+        (RequestCommand::Start(args), Some(root)) => native::start(&root, api, args),
+        (RequestCommand::Push(args), Some(root)) => native::push(&root, api, args),
+        (RequestCommand::Checkout(_) | RequestCommand::Restack(_), Some(_)) => {
+            Err(crate::error::CliError::usage(
+                "checkout and restack need a Git checkout; native workspaces push revisions with scope request push",
+            )
+            .into())
+        }
+        (command, _) => run_git_request_command(command, git_repo, api),
+    }
+}
+
+fn run_git_request_command(
+    command: RequestCommand,
+    git_repo: Option<&GitRepo>,
+    api: ApiSession<'_>,
+) -> anyhow::Result<RequestCommandOutcome> {
+    match command {
         RequestCommand::Ask(args) => ask_for_change(git_repo, api, args),
         #[expect(clippy::expect_used)]
         RequestCommand::Start(args) => start_request_branch(

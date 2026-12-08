@@ -34,7 +34,7 @@ async fn native_vcs_commits_reject_a_stale_incarnation_or_policy_without_writing
         0
     );
     assert!(
-        vcs.published_objects_in(REPO, &[zone("public")], &[blob_id(b"a1")])
+        vcs.published_objects_in(REPO, &[zone("public")], &[blob_id(b"a1")], None)
             .await
             .unwrap()
             .is_empty()

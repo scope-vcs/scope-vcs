@@ -121,7 +121,7 @@ pub(super) async fn prepare(
         .into_iter()
         .collect::<Vec<_>>();
     let stored = store
-        .published_objects_in(&repo.repo_id, &touched, &ids)
+        .published_objects_in(&repo.repo_id, &touched, &ids, None)
         .await?;
     let mut missing = BTreeSet::new();
     for (zone, ids) in &references {
@@ -181,7 +181,8 @@ pub(super) async fn apply(
     if ticket.expires_at_unix < unix_now()? {
         return Err(ApiError::conflict("upload ticket expired; prepare again"));
     }
-    let to_store = objects::verify_possession(state, &repo.repo_id, &zone_ops, &uploads).await?;
+    let to_store =
+        objects::verify_possession(state, (&repo.repo_id, None), &zone_ops, &uploads).await?;
     let mut zones = Vec::with_capacity(zone_ops.len());
     for (zone, ops) in zone_ops {
         let expected_head = *ticket.expected_zone_seqs.get(&zone).ok_or_else(|| {

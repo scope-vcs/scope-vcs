@@ -54,5 +54,6 @@
   "m0136_request_merged_onto_main.rs": "38e0733c5f843dd8ba059eae76c51f869bf09eb752c9d08caadf852826be0516",
   "m0137_native_vcs_zone_store.rs": "8a1c79e2827b88a341bf1f7a6d405cdc73340a8a8014ac449fc3502dc2ccc6ca",
   "m0138_native_vcs_backend.rs": "180cc45a0ce0405964c82b1244177dda484e637492b819069f40986f4ac68930",
-  "m0139_native_vcs_large_scale.rs": "97b95d1da83657ac9b54f8fd8623730441e1825e07e4bcbf3fec5a430bb2b4e8"
+  "m0139_native_vcs_large_scale.rs": "97b95d1da83657ac9b54f8fd8623730441e1825e07e4bcbf3fec5a430bb2b4e8",
+  "m0140_native_vcs_requests.rs": "0e0d4262dcbcbf34e21c42b6365e8b6c9861b232ecf7310de8f78161a8b233c8"
 }

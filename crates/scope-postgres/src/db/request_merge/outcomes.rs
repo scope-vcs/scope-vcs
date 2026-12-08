@@ -2,9 +2,10 @@ use super::{MergeRequestContentMutation, evidence};
 use crate::error::PostgresError;
 use scope_domain::requests::StoppedAutoMergeIntent;
 
-pub(super) struct RejectedMerge {
-    pub(super) error: PostgresError,
-    pub(super) auto_merge_stop: Option<StoppedAutoMergeIntent>,
+#[derive(Debug)]
+pub struct RejectedMerge {
+    pub error: PostgresError,
+    pub auto_merge_stop: Option<StoppedAutoMergeIntent>,
 }
 
 pub(super) struct LandedMerge {

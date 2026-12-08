@@ -48,6 +48,8 @@ pub struct WorkspaceMarker {
     pub change_id: Option<ChangeId>,
     pub frontier: BTreeMap<ZoneId, u64>,
     pub files: Vec<CachedFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 pub struct WorkspaceIdentity {
@@ -73,6 +75,7 @@ impl WorkspaceMarker {
             change_id: None,
             frontier: BTreeMap::new(),
             files: Vec::new(),
+            request: None,
         }
     }
 
@@ -110,6 +113,14 @@ impl WorkspaceMarker {
             },
         )
     }
+}
+
+pub fn workspace_marker(start: &Path) -> Option<WorkspaceMarker> {
+    WorkspaceMarker::load(&find_workspace_root(start).ok()?).ok()
+}
+
+pub fn workspace_root(start: &Path) -> Option<PathBuf> {
+    find_workspace_root(start).ok()
 }
 
 pub(super) fn find_workspace_root(start: &Path) -> anyhow::Result<PathBuf> {

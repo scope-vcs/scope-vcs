@@ -195,6 +195,16 @@ pub(super) async fn accepted_main_oid<C: ConnectionTrait>(
     repo: &RepositoryAccessContext,
     view: &ViewId,
 ) -> Result<String, PostgresError> {
+    if repo.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
+        return Ok(super::super::native_vcs::view_main_oid(
+            conn,
+            &repo.record.id,
+            &repo.views,
+            view,
+        )
+        .await?
+        .unwrap_or_else(|| scope_vcs::native_empty_main_oid(&repo.record.incarnation_id)));
+    }
     if view == repo.views.full() {
         return entities::git_head::Entity::find_by_id(&repo.record.id)
             .one(conn)

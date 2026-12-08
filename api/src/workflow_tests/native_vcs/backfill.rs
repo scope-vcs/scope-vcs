@@ -342,6 +342,6 @@ async fn backfill_native_requires_the_flag_and_closed_requests_before_staging() 
         )
         .await;
     let text = String::from_utf8_lossy(&bytes);
-    assert_eq!(code, StatusCode::CONFLICT, "{text}");
-    assert!(text.contains("native Scope VCS"), "{text}");
+    assert_eq!(code, StatusCode::OK, "{text}");
+    assert!(text.contains("\"state\":\"Asked\""), "{text}");
 }

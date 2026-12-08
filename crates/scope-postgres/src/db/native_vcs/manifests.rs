@@ -1,4 +1,4 @@
-use super::rows::{object_id, seq, zone, zone_ids};
+use super::rows::{object_id, seq, statement, zone, zone_ids};
 use crate::{
     db::{
         NativeVcsStore,
@@ -11,7 +11,7 @@ use scope_vcs::{
     ManifestChunk, ManifestChunking, ObjectId, ZoneDelta, ZoneManifest, chunked_manifest_root,
     concat_chunks, group_ops_by_chunk, manifest_id, owning_chunk, remove_paths,
 };
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, Value};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::{BTreeMap, BTreeSet};
 
 const CHUNKED: &str = "chunked";
@@ -75,10 +75,6 @@ impl ManifestEdit {
             }
         }
     }
-}
-
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
 }
 
 fn count(value: usize) -> Result<i64, PostgresError> {

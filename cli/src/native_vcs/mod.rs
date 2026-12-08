@@ -8,6 +8,7 @@ mod materialize;
 mod paths;
 mod push;
 mod registry;
+mod request;
 mod scan;
 mod status;
 mod store;
@@ -18,7 +19,9 @@ pub use checkout::{
 };
 pub use client::{NativeRemote, native_http_client};
 pub use fetch::ViewDefinitionsChanged;
+pub use marker::{workspace_marker, workspace_root};
 pub use paths::{store_base, store_root};
 pub use push::{LocalPolicyBlocked, push_workspace};
+pub use request::push_request_revision;
 pub use status::{list_workspaces, status_lines, workspace_status};
 pub use sync::sync_workspace;

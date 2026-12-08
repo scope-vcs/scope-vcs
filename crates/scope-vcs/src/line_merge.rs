@@ -44,6 +44,25 @@ fn take_overlapping(hunks: &[Hunk], cursor: &mut usize, end: &mut u32) -> bool {
     grew
 }
 
+pub fn line_changes(before: &[u8], after: &[u8]) -> Option<(u64, u64)> {
+    if looks_binary(before) || looks_binary(after) {
+        return None;
+    }
+    let mut interner = Interner::new(before.len() / 32 + after.len() / 32 + 16);
+    let before_tokens = intern_lines(&mut interner, before);
+    let after_tokens = intern_lines(&mut interner, after);
+    Some(
+        hunks(&before_tokens, &after_tokens, interner.num_tokens())
+            .iter()
+            .fold((0, 0), |(additions, deletions), hunk| {
+                (
+                    additions + u64::from(hunk.after.end - hunk.after.start),
+                    deletions + u64::from(hunk.before.end - hunk.before.start),
+                )
+            }),
+    )
+}
+
 pub(crate) fn merge_lines(base: &[u8], ours: &[u8], theirs: &[u8]) -> LineMerge {
     let mut interner = Interner::new(base.len() / 32 + ours.len() / 32 + theirs.len() / 32 + 16);
     let base_tokens = intern_lines(&mut interner, base);

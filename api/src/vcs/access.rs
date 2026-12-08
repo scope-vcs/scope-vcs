@@ -1,5 +1,8 @@
 use super::rebuild::ensure_current_policy;
-use crate::{error::ApiError, git::git_read_scope_user, state::AppState};
+use crate::{
+    error::ApiError, git::git_read_scope_user, state::AppState,
+    use_cases::git_receive::request_ref::request_actor_can_edit_ref,
+};
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
     repo_config::RepoConfig,
@@ -7,6 +10,7 @@ use scope_domain::{
         RepoLifecycleState, VcsBackend,
         access::{MainPushMode, RepositoryActor},
     },
+    requests::Request,
     views::{ViewId, ZoneId},
 };
 use scope_postgres::db::GitReadSource;
@@ -23,7 +27,7 @@ pub(super) struct NativeRepo {
 }
 
 impl NativeRepo {
-    fn new(
+    pub(super) fn new(
         repo_id: String,
         incarnation_id: String,
         repo_config: RepoConfig,
@@ -43,6 +47,12 @@ impl NativeRepo {
     pub(super) fn reads_zone(&self, zone: &ZoneId) -> bool {
         self.repo_config.views().reads_zone(&self.view, zone)
     }
+}
+
+pub(super) struct NativeRequestAuthor {
+    pub(super) repo: NativeRepo,
+    pub(super) author_id: String,
+    pub(super) request: Request,
 }
 
 pub(super) struct NativeWriter {
@@ -216,5 +226,54 @@ pub(super) async fn write_access(
             view,
         ),
         author_id: user.id,
+    })
+}
+
+pub(super) async fn request_write_access(
+    state: &AppState,
+    headers: &HeaderMap,
+    (owner, repo_name, view): (&str, &str, &ViewId),
+    request_ref: &str,
+) -> Result<NativeRequestAuthor, ApiError> {
+    let user = git_read_scope_user(state, headers).await?;
+    let repo = read_access_for_user(state, Some(&user.id), owner, repo_name, view).await?;
+    let context = state
+        .metadata
+        .repositories()
+        .git_push_state(owner, repo_name, &user.id)
+        .await?
+        .filter(|context| {
+            context.repo_id == repo.repo_id
+                && context.incarnation.incarnation_id() == repo.incarnation_id
+        })
+        .ok_or_else(|| repo_not_found(owner, repo_name))?;
+    let requests = state.metadata.requests();
+    let request = match requests.request_by_id(request_ref).await? {
+        Some(request) => Some(request),
+        None => requests.request_by_name(&repo.repo_id, request_ref).await?,
+    }
+    .filter(|request| request.repo_id == repo.repo_id);
+    let not_found = || ApiError::not_found("request not found");
+    let request = request.ok_or_else(not_found)?;
+    let is_invitee = requests.request_is_invitee(&request.id, &user.id).await?;
+    if !request_actor_can_edit_ref(
+        &request,
+        &user.id,
+        context.access.clone(),
+        is_invitee,
+        context.repo_config.views(),
+        view,
+    ) {
+        return Err(not_found());
+    }
+    Ok(NativeRequestAuthor {
+        repo: NativeRepo::new(
+            repo.repo_id,
+            repo.incarnation_id,
+            context.repo_config.clone(),
+            &request.view,
+        ),
+        author_id: user.id,
+        request,
     })
 }

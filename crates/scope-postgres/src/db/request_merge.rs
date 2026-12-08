@@ -1,15 +1,7 @@
 use super::{
-    MergeRequestContentCommand, RepositoryMergeTurn, RequestStore,
-    content_push_transactions::accept_and_persist_request_merge,
-    entities,
-    integer_columns::i64_to_u64,
-    repository_access::repository_access,
-    request_auto_merge::{
-        StoredIntent, lock_active_intent_for_request, persist_existing_auto_merge_mutation,
-    },
-    request_lifecycle_effects::persist_lifecycle_mutation,
-    request_revision_rows::latest_revision_for_request,
-    request_rows::request_by_id,
+    ExpectedRequestAutoMerge, ExpectedRequestMergeEvidence, MergeRequestContentCommand,
+    RepositoryMergeTurn, RequestStore, content_push_transactions::accept_and_persist_request_merge,
+    entities, integer_columns::i64_to_u64,
 };
 use crate::db::{
     git_compaction::commit_scheduling_git_compaction,
@@ -21,10 +13,7 @@ use {
     scope_domain::{
         repository::git::GitHead,
         requests::{
-            ExpectedAutoMergeClaim, MainAdvanceKind, MergeAutoMerge, MergeCommitFacts,
-            MergeDecision, MergeFacts, MergeGitHead, MergeReadinessFacts, MergeRefusal, MergeStep,
-            RequestActor, RequestLifecycleMutation, RequestViewMains, StoppedAutoMergeIntent,
-            StoredAutoMergeClaim, decide_merge, request_checks_outcome,
+            MergeGitHead, RequestLifecycleMutation, RequestViewMains, StoppedAutoMergeIntent,
         },
     },
 };
@@ -44,7 +33,8 @@ pub struct MergeRequestContentsOutcome {
 }
 
 mod outcomes;
-use outcomes::{LandedMerge, RejectedMerge};
+use outcomes::LandedMerge;
+pub use outcomes::RejectedMerge;
 
 impl RequestStore {
     pub async fn merge_request_content(
@@ -106,7 +96,7 @@ impl RequestStore {
         super::native_vcs::reject_native_backend(
             &tx,
             &repo_id,
-            super::native_vcs::NATIVE_REQUESTS_UNAVAILABLE,
+            "native Scope VCS requests merge through the native merge path",
         )
         .await?;
         turn.fence(&tx, &repo_id).await?;
@@ -240,8 +230,6 @@ async fn merge_one_request(
 ) -> Result<LandedMerge, RejectedMerge> {
     let MergeRequestContentCommand {
         stack_children,
-        owner,
-        name,
         request_id,
         actor_user_id,
         merged_event_id,
@@ -254,165 +242,55 @@ async fn merge_one_request(
         landing_file_mutation,
         origin,
         now_unix,
+        ..
     } = command;
-
-    let observed = request_by_id(tx, &request_id)
-        .await?
-        .filter(|request| request.repo_id == repo_id)
-        .ok_or_else(|| PostgresError::not_found("request not found"))?;
-    let request = super::request_stack::lock_graph(tx, &observed, None).await?;
-    if request.repo_id != repo_id {
-        return Err(PostgresError::not_found("request not found").into());
-    }
-    let locked_auto_merge = match &expected_auto_merge {
-        Some(expected) => {
-            entities::request_auto_merge_intent::Entity::find_by_id(&expected.intent_id)
-                .lock_exclusive()
-                .one(tx)
-                .await?
-                .map(StoredIntent::from_model)
-                .transpose()?
-        }
-        None => lock_active_intent_for_request(tx, &request.id).await?,
+    let claim = MergeClaim {
+        request_id: &request_id,
+        actor_user_id: &actor_user_id,
+        expected_auto_merge: expected_auto_merge.as_ref(),
+        expected_merge_evidence: &expected_merge_evidence,
+        checked_at_unix: now_unix.saturating_add(elapsed_secs()),
     };
-    let latest_revision = latest_revision_for_request(tx, &request.id).await?;
-    let actor_exists = entities::user::Entity::find_by_id(&actor_user_id)
-        .one(tx)
-        .await?
-        .is_some();
-    let repo_row = entities::repository::Entity::find_by_id(repo_id)
-        .one(tx)
-        .await?
-        .ok_or_else(|| PostgresError::not_found(format!("repo {owner}/{name} not found")))?;
-    let context = repository_access(tx, repo_id, Some(&actor_user_id))
-        .await?
-        .ok_or_else(|| PostgresError::not_found(format!("repo {owner}/{name} not found")))?;
+    let mut locked = LockedMerge::lock(tx, repo_id, &claim).await?;
     let git_head = entities::git_head::Entity::find_by_id(repo_id)
         .one(tx)
         .await?
         .map(|head| head.try_into_domain())
         .transpose()?;
-    let checks = evidence::locked_merge_checks(
-        tx,
-        &request,
-        &expected_merge_evidence,
-        now_unix.saturating_add(elapsed_secs()),
-    )
-    .await;
-    let view_mains = if checks.is_ok() && request.reads_view_main(&context.views) {
+    let view_mains = if locked.reads_view_main() {
         projections.refresh(tx, repo_id).await?;
         super::projection_read_models::request_view_mains(
             tx,
-            &request.repo_id,
-            context.record.content_version,
-            &context.views,
+            repo_id,
+            locked.context.record.content_version,
+            &locked.context.views,
         )
         .await?
     } else {
         RequestViewMains::default()
     };
-    let readiness = match &checks {
-        Ok(checks) => Some((
-            view_mains,
-            request_checks_outcome(
-                &request.id,
-                &request.change()?.head_oid,
-                checks.evaluation.as_ref(),
-                &checks.results,
-            ),
-            super::github::review_bot_statuses::reviews_outcome(tx, &request, &context.views)
-                .await?,
-        )),
-        Err(_) => None,
-    };
-    let decision = decide_merge(
-        MergeFacts {
-            request: &request,
-            repository_id: repo_id,
-            repository_lifecycle: context.record.lifecycle_state,
-            actor: RequestActor {
-                access: &context.access,
-                is_invitee: false,
-                views: &context.views,
+    let decided = locked
+        .decide(
+            tx,
+            &claim,
+            &view_mains,
+            MergeLanding {
+                git_head: MergeGitHead::observed(git_head.as_ref(), &expected_git_frontier),
+                prepared_request_head_oid: &expected_request_head_oid,
+                prepared_repository_change_version: expected_repo_change_version,
+                merged_main_oid: &update.git_head.head_oid,
+                merged_event_id,
+                now_unix,
             },
-            actor_user_id: &actor_user_id,
-        },
-        MergeStep::Commit(Box::new(MergeCommitFacts {
-            latest_revision: latest_revision.as_ref(),
-            auto_merge: match (&expected_auto_merge, &locked_auto_merge) {
-                (Some(expected), stored) => MergeAutoMerge::Claimed {
-                    expected: ExpectedAutoMergeClaim {
-                        revision_id: &expected.revision_id,
-                        head_oid: &expected.head_oid,
-                        claim_token: &expected.claim_token,
-                        fulfilled_event_id: &expected.fulfilled_event_id,
-                    },
-                    stored: stored.as_ref().map(|stored| StoredAutoMergeClaim {
-                        intent: &stored.intent,
-                        claim_token: stored.model.claim_token.as_deref(),
-                        claim_expires_at_unix: stored
-                            .model
-                            .claim_expires_at_unix
-                            .and_then(|expires| u64::try_from(expires).ok()),
-                    }),
-                },
-                (None, Some(stored)) => MergeAutoMerge::Active(&stored.intent),
-                (None, None) => MergeAutoMerge::None,
-            },
-            actor_exists,
-            repository_incarnation_id: &repo_row.incarnation_id,
-            repository_change_version: context.record.change_version,
-            git_head: MergeGitHead::observed(git_head.as_ref(), &expected_git_frontier),
-            readiness: readiness.as_ref().map(|(view_mains, checks, reviews)| {
-                MergeReadinessFacts {
-                    view_mains,
-                    checks: *checks,
-                    reviews: *reviews,
-                }
-            }),
-            prepared_request_head_oid: &expected_request_head_oid,
-            prepared_repository_change_version: expected_repo_change_version,
-            merged_main_oid: &update.git_head.head_oid,
-            merged_event_id,
-            now_unix,
-        })),
-    );
-    let outcome = match decision {
-        Ok(MergeDecision::Merge(outcome)) => *outcome,
-        Ok(MergeDecision::Proceed) => {
-            return Err(PostgresError::internal_message("merge commit was not decided").into());
-        }
-        Err(MergeRefusal::Rejected(error)) => return Err(PostgresError::from(error).into()),
-        Err(MergeRefusal::RepositoryMoved) => {
-            return Err(PostgresError::repository_moved(
-                "repo changed since merge was prepared; retry merge",
-            )
-            .into());
-        }
-        Err(MergeRefusal::ReadinessUnavailable) => {
-            return Err(checks
-                .err()
-                .unwrap_or_else(|| {
-                    PostgresError::internal_message("merge readiness was not loaded")
-                })
-                .into());
-        }
-        Err(MergeRefusal::AutoMergeStopped { error, stop }) => {
-            let locked = locked_auto_merge.ok_or_else(|| {
-                PostgresError::internal_message("stopped an auto-merge that was not locked")
-            })?;
-            persist_existing_auto_merge_mutation(tx, locked.model, &stop).await?;
-            let stopped = stop.stopped().ok_or_else(|| {
-                PostgresError::internal_message("a stopped auto-merge has no reason")
-            })?;
-            return Err(RejectedMerge::after_auto_merge_stop(error.into(), stopped));
-        }
+        )
+        .await;
+    let outcome = match decided {
+        Ok(outcome) => outcome,
+        Err(refusal) => return Err(locked.refuse(tx, refusal).await),
     };
-    let checks = checks?;
-
     let persisted = accept_and_persist_request_merge(
         tx,
-        repo_row,
+        locked.repo_row.clone(),
         update,
         landing_file_mutation,
         origin,
@@ -420,73 +298,44 @@ async fn merge_one_request(
     )
     .await?;
     projections.landed();
-    let git_head = persisted.git_head;
-
-    persist_lifecycle_mutation(tx, &outcome.request.request, &outcome.request.events).await?;
-    super::request_links::close_requests_resolved_by_merge(
-        tx,
-        &outcome.request.request,
-        &context.views,
-        now_unix,
-    )
-    .await?;
-    record_main_advance(
-        tx,
-        repo_id,
-        &actor_user_id,
-        MainAdvanceKind::NativeMerge,
-        now_unix,
-    )
-    .await?;
-    let fulfilled = outcome.fulfill_auto_merge(&git_head.head_oid, now_unix)?;
-    let request_mutation = match (fulfilled, locked_auto_merge) {
-        (Some(fulfilled), Some(locked)) => {
-            persist_existing_auto_merge_mutation(tx, locked.model, &fulfilled).await?;
-            RequestLifecycleMutation {
-                request: fulfilled.request,
-                events: outcome
-                    .request
-                    .events
-                    .into_iter()
-                    .chain(std::iter::once(fulfilled.event))
-                    .collect(),
-            }
-        }
-        _ => outcome.request,
-    };
-    let mut stopped_auto_merges = Vec::new();
     if !stack_children.is_empty() {
         projections.refresh(tx, repo_id).await?;
     }
-    super::request_stack::retarget_children(
-        tx,
-        &request_mutation.request,
-        &stack_children,
-        &context.views,
-        now_unix,
-        &mut stopped_auto_merges,
-    )
-    .await?;
-    checks.ensure_fresh(now_unix.saturating_add(elapsed_secs()))?;
+    let git_head = persisted.git_head;
+    let finished = locked
+        .finish(
+            tx,
+            outcome,
+            &actor_user_id,
+            &git_head.head_oid,
+            (&stack_children, now_unix),
+        )
+        .await?;
+    finished
+        .checks
+        .ensure_fresh(now_unix.saturating_add(elapsed_secs()))?;
     Ok(LandedMerge {
         mutation: MergeRequestContentMutation {
-            request: request_mutation,
+            request: finished.request,
             git_head,
             queued_main_publication: persisted.queued_main_publication,
         },
-        checks,
-        stopped_auto_merges,
+        checks: finished.checks,
+        stopped_auto_merges: finished.stopped_auto_merges,
     })
 }
 
 mod evidence;
 mod landed;
+mod native;
+mod steps;
+pub use native::{NativeRequestMergeCommand, NativeRequestMergeMutation};
+use steps::{LockedMerge, MergeClaim, MergeLanding};
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 pub(super) use landed::complete_landed_requests;
-use landed::record_main_advance;
 pub use landed::{LandedRequestCandidate, LandedRequestCompletion, MainContains};
 pub(super) use landed::{complete_main_push, land_request_merged_on_github, latest_main_advance};
