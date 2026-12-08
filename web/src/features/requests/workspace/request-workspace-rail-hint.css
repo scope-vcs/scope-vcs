@@ -74,8 +74,13 @@
   z-index: 1;
 }
 
+.request-workspace-rail-hint-requests > li[data-hovered] > * {
+  align-items: start;
+}
+
 .request-workspace-rail-hint-step-slot {
   display: grid;
+  height: 1lh;
   place-items: center;
 }
 
@@ -83,6 +88,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.request-workspace-rail-hint-requests > li[data-hovered] .request-workspace-rail-hint-title {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .request-workspace-rail-hint-age {

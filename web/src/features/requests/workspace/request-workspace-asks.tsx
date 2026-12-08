@@ -9,6 +9,7 @@ import { LoaderCircle, MessageCircleQuestion } from 'lucide-react'
 import { useState } from 'react'
 import { requestAsksShown } from '../backlog/request-backlog-model'
 import { requestAskerName, requestAskOriginLabel } from '../detail/request-detail-model'
+import { RequestTitleTooltip } from './request-title-tooltip'
 import { requestAgeLabel } from './request-workspace-model'
 
 export function RequestWorkspaceAsks({
@@ -102,19 +103,23 @@ function RequestWorkspaceAsk({
       </Link>
       <div className="request-workspace-row-body">
         <div className="request-workspace-row-heading">
-          <Link
-            {...link}
-            aria-current={selected ? 'page' : undefined}
-            className={cn(
-              'request-workspace-row-link text-[13px] leading-[1.35] tracking-[-0.01em]',
-              selected ? 'font-medium text-foreground' : 'text-muted-foreground',
+          <RequestTitleTooltip title={item.title}>
+            {(titleRef) => (
+              <Link
+                {...link}
+                aria-current={selected ? 'page' : undefined}
+                className={cn(
+                  'request-workspace-row-link text-[13px] leading-[1.35] tracking-[-0.01em]',
+                  selected ? 'font-medium text-foreground' : 'text-muted-foreground',
+                )}
+              >
+                <span className="request-workspace-row-title" ref={titleRef}>
+                  {item.title}
+                </span>
+                <span className="sr-only">{[`ask ${item.handle}`, worker ?? from].filter(Boolean).map((detail) => `, ${detail}`)}</span>
+              </Link>
             )}
-          >
-            <span className="request-workspace-row-title" title={item.title}>
-              {item.title}
-            </span>
-            <span className="sr-only">{[`ask ${item.handle}`, worker ?? from].filter(Boolean).map((detail) => `, ${detail}`)}</span>
-          </Link>
+          </RequestTitleTooltip>
           <time
             className="request-workspace-row-age"
             dateTime={new Date(item.asked_at_unix * 1_000).toISOString()}

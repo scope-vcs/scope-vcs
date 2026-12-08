@@ -1,9 +1,10 @@
 import type { RepoParams } from '@/api/types'
 import type { RequestQueueNextStep, RequestState } from '@/api/types.generated'
 import { Link } from '@tanstack/react-router'
-import type { CSSProperties } from 'react'
+import type { CSSProperties, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { RequestStatusGlyph } from '../detail/request-status-glyph'
+import { RequestTitleTooltip } from './request-title-tooltip'
 import './request-workspace-rail-hint.css'
 
 const RAIL_HINT_VIEWPORT_MARGIN = 8
@@ -51,15 +52,19 @@ export function RequestRailHint({
               style={{ '--stack-depth': request.depth } as CSSProperties}
             >
               {hint.stack ? (
-                <Link
-                  params={{ ...params, requestId: request.id }}
-                  preload="intent"
-                  search={(current) => ({ view: current.view })}
-                  tabIndex={-1}
-                  to="/$owner/$repo/requests/$requestId"
-                >
-                  <RailHintRequestLine request={request} />
-                </Link>
+                <RequestTitleTooltip side="right" title={request.title}>
+                  {(titleRef) => (
+                    <Link
+                      params={{ ...params, requestId: request.id }}
+                      preload="intent"
+                      search={(current) => ({ view: current.view })}
+                      tabIndex={-1}
+                      to="/$owner/$repo/requests/$requestId"
+                    >
+                      <RailHintRequestLine request={request} titleRef={titleRef} />
+                    </Link>
+                  )}
+                </RequestTitleTooltip>
               ) : (
                 <span>
                   <RailHintRequestLine request={request} />
@@ -83,22 +88,24 @@ export function RequestRailHint({
   )
 }
 
-function RailHintRequestLine({ request }: { request: RailHintRequest }) {
+function RailHintRequestLine({ request, titleRef }: { request: RailHintRequest; titleRef?: Ref<HTMLSpanElement> }) {
   return (
     <>
       <span className="request-workspace-rail-hint-step-slot" title={request.status}>
         <RequestStatusGlyph className="request-status-glyph" nextStep={request.nextStep} state={request.state} />
       </span>
-      <span className="request-workspace-rail-hint-title">{request.title}</span>
+      <span className="request-workspace-rail-hint-title" ref={titleRef}>
+        {request.title}
+      </span>
       {request.age && <span className="request-workspace-rail-hint-age">{request.age}</span>}
     </>
   )
 }
 
 function alignHoveredRequest(hint: HTMLDivElement | null) {
-  const title = hint?.querySelector('[data-hovered] .request-workspace-rail-hint-title')
-  if (!hint || !title) return
-  const line = title.getBoundingClientRect()
+  const firstLine = hint?.querySelector('[data-hovered] .request-workspace-rail-hint-step-slot')
+  if (!hint || !firstLine) return
+  const line = firstLine.getBoundingClientRect()
   const hovered = line.top - hint.getBoundingClientRect().top + line.height / 2
   const anchor = hint.offsetTop
   const highest = RAIL_HINT_VIEWPORT_MARGIN - anchor
