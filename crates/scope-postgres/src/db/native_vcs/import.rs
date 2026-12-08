@@ -1,6 +1,7 @@
 use super::{
-    commit::{NativeCommit, commit_zones, lock_repository, write_slabs},
+    commit::{NativeCommit, commit_zones, lock_repository, write_slab_rows},
     object_rows::write_objects,
+    rows::statement,
 };
 use crate::{
     db::{
@@ -12,9 +13,7 @@ use crate::{
 };
 use scope_domain::{repo_config::RepoConfig, views::ZoneId};
 use scope_vcs::CommittedZone;
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, TransactionTrait, Value,
-};
+use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,10 +21,6 @@ pub struct NativeGitImport {
     pub commit: NativeCommit,
     pub git_head_oid: Option<String>,
     pub content_version: u64,
-}
-
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
 }
 
 async fn exists(
@@ -155,7 +150,13 @@ impl NativeVcsStore {
         lock_repository(&tx, &commit.repo_id).await?;
         fence_git_repository(&tx, &import).await?;
         let heads = commit_zones(&tx, commit).await?;
-        write_slabs(&tx, commit, &heads).await?;
+        write_slab_rows(
+            &tx,
+            (&commit.repo_id, &commit.incarnation_id),
+            &commit.slabs,
+            &heads,
+        )
+        .await?;
         write_objects(&tx, &commit.repo_id, &commit.objects).await?;
         tx.execute_raw(statement(
             "UPDATE scope_repositories

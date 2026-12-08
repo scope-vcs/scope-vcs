@@ -63,6 +63,18 @@ pub(crate) fn routes() -> Router<AppState> {
 #[cfg(test)]
 pub(crate) use read::SyncLimits;
 
+pub(crate) fn reject_native(
+    record: &scope_domain::repository::RepoRecord,
+    feature: &str,
+) -> Result<(), crate::error::ApiError> {
+    if record.vcs_backend == scope_domain::repository::VcsBackend::Native {
+        return Err(crate::error::ApiError::conflict(format!(
+            "{feature} is not available for native Scope VCS repositories yet"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) async fn sync_for_tests(
     state: &AppState,

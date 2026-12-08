@@ -51,7 +51,13 @@ impl Native {
         (status, body)
     }
 
-    async fn slab(&self, view: &str, bearer: &str, zone: &str, slab_id: &str) -> StatusCode {
+    pub(super) async fn slab(
+        &self,
+        view: &str,
+        bearer: &str,
+        zone: &str,
+        slab_id: &str,
+    ) -> StatusCode {
         let uri = routes::vcs_slab(view, TEST_REPO_OWNER, TEST_REPO_NAME, zone, slab_id);
         self.framed("GET", &uri, bearer, OBJECT_FRAMES_VERSION_V2, None)
             .await

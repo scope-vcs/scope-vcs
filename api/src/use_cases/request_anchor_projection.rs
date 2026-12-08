@@ -73,6 +73,12 @@ pub(crate) async fn project_anchors<'a>(
     if anchored.is_empty() {
         return AnchorProjections::new();
     }
+    if repo.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
+        return anchored
+            .into_iter()
+            .map(|(id, _)| (id.to_string(), AnchorProjection::HIDDEN))
+            .collect();
+    }
     let visible_commits = visible_commits(
         state,
         repo,

@@ -91,8 +91,8 @@ pub fn prepare_request_command(args: RequestArgs) -> anyhow::Result<PreparedRequ
         crate::clone::parse_repo_spec(repository)?;
     }
     let cwd = std::env::current_dir().context("inspect current directory")?;
-    if crate::native_vcs::workspace_marker(&cwd).is_some()
-        && crate::context::discover_optional()?.is_none()
+    if let Some(native_root) = crate::native_vcs::workspace_root(&cwd)
+        && crate::context::discover_optional()?.is_none_or(|git| native_root.starts_with(&git.root))
     {
         return Ok(PreparedRequestCommand {
             args,

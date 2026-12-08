@@ -75,6 +75,10 @@ pub(super) async fn ensure_target(
     if anchor.commit_oid.is_none() && anchor.path.is_none() {
         return Ok(());
     }
+    crate::vcs::reject_native(
+        &repo_context.record,
+        "Anchoring a discussion to a file or commit",
+    )?;
     let repo = state
         .metadata
         .repositories()

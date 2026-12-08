@@ -15,7 +15,7 @@ use scope_vcs::{
     INLINE_UPLOAD_LIMIT_BYTES, ObjectId, SealedSlab, SlabReader, SlabWriter, VcsError, ZoneKek,
     blob_id, derive_zone_kek, open_inline_object, seal_inline_object, slab_storage_key,
 };
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use tokio::io::AsyncReadExt as _;
 
 const MAX_SLAB_READ_BYTES: u64 = 256 * 1024 * 1024;
@@ -338,6 +338,7 @@ pub(super) async fn locate(
     state: &AppState,
     repo: Incarnation<'_>,
     stored: Vec<NativeStoredObject>,
+    published_only: bool,
 ) -> Result<Located, ApiError> {
     let repo_id = repo.repo_id;
     let mut located = Located::default();
@@ -392,7 +393,7 @@ pub(super) async fn locate(
     }
     for (zone, ids) in moved {
         for object in store
-            .published_objects(repo_id, std::slice::from_ref(&zone), &ids)
+            .stored_objects(repo_id, std::slice::from_ref(&zone), &ids, published_only)
             .await?
         {
             if located.add_slab(object).is_err() {
@@ -405,16 +406,46 @@ pub(super) async fn locate(
     Ok(located)
 }
 
+pub(super) async fn load_blobs(
+    state: &AppState,
+    repo: &NativeRepo,
+    ids: BTreeSet<ObjectId>,
+    uploaded: &BTreeMap<ObjectId, Vec<u8>>,
+    max_bytes: u64,
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
+    let (known, stored): (Vec<_>, Vec<_>) =
+        ids.into_iter().partition(|id| uploaded.contains_key(id));
+    let mut blobs = known
+        .into_iter()
+        .map(|id| (id, uploaded[&id].clone()))
+        .collect::<BTreeMap<_, _>>();
+    let uploaded_bytes = blobs.values().map(|bytes| bytes.len() as u64).sum::<u64>();
+    let budget = max_bytes
+        .checked_sub(uploaded_bytes)
+        .ok_or_else(|| too_large(max_bytes))?;
+    if !stored.is_empty() {
+        blobs.extend(load_objects(state, repo, &stored, budget, false).await?);
+    }
+    Ok(blobs)
+}
+
+fn too_large(max_bytes: u64) -> ApiError {
+    ApiError::payload_too_large(format!(
+        "a native object fetch can return at most {max_bytes} bytes; request fewer objects"
+    ))
+}
+
 pub(super) async fn load_objects(
     state: &AppState,
     repo: &NativeRepo,
     ids: &[ObjectId],
     max_bytes: u64,
+    published_only: bool,
 ) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let stored = state
         .metadata
         .native_vcs()
-        .published_objects(&repo.repo_id, &repo.zones, ids)
+        .stored_objects(&repo.repo_id, &repo.zones, ids, published_only)
         .await?;
     let mut chosen = BTreeMap::new();
     for object in stored {
@@ -434,11 +465,15 @@ pub(super) async fn load_objects(
         .map(|object: &NativeStoredObject| object.size_bytes)
         .fold(0_u64, u64::saturating_add);
     if total > max_bytes {
-        return Err(ApiError::payload_too_large(format!(
-            "a native object fetch can return at most {max_bytes} bytes; request fewer objects"
-        )));
+        return Err(too_large(max_bytes));
     }
-    let located = locate(state, repo.incarnation(), chosen.into_values().collect()).await?;
+    let located = locate(
+        state,
+        repo.incarnation(),
+        chosen.into_values().collect(),
+        published_only,
+    )
+    .await?;
     let mut loaded = located.inline;
     for (slab, wanted) in located.slabs {
         loaded.extend(open_slab(state, repo, &slab, wanted).await?);

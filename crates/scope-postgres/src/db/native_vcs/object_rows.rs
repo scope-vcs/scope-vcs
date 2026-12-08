@@ -1,27 +1,18 @@
-use super::commit::{NativeCommit, NativeObjectPayload, NativeObjectWrite};
+use super::{
+    commit::{NativeCommit, NativeObjectPayload, NativeObjectWrite},
+    rows::statement,
+};
 use crate::{db::integer_columns::u64_to_i64, error::PostgresError};
 use scope_domain::views::ZoneId;
 use scope_vcs::DeltaOp;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, Value};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::BTreeSet;
 
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
-}
-
-pub(super) async fn require_objects(
-    tx: &DatabaseTransaction,
-    commit: &NativeCommit,
-) -> Result<(), PostgresError> {
-    require_zone_objects(
-        tx,
-        &commit.repo_id,
-        commit
-            .zones
-            .iter()
-            .map(|zone| (&zone.zone, zone.ops.as_slice())),
-    )
-    .await
+pub(super) fn commit_ops(commit: &NativeCommit) -> impl Iterator<Item = (&ZoneId, &[DeltaOp])> {
+    commit
+        .zones
+        .iter()
+        .map(|zone| (&zone.zone, zone.ops.as_slice()))
 }
 
 pub(super) fn upserted_objects<'a>(

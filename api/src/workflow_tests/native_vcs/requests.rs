@@ -2,17 +2,20 @@ use super::*;
 use scope_vcs::{NativeRequestRevisionRequest, NativeRequestRevisionResponse};
 use serde_json::{Value, json};
 
-const README: &[u8] = b"one\ntwo\nthree\n";
-const KEY: &[u8] = b"private key material\n";
+pub(super) const README: &[u8] = b"one\ntwo\nthree\n";
+pub(super) const KEY: &[u8] = b"private key material\n";
 
-fn request_uri(request_id: &str, suffix: &str) -> String {
+pub(super) fn request_uri(request_id: &str, suffix: &str) -> String {
     format!(
         "{}{suffix}",
         routes::repo_request(TEST_REPO_OWNER, TEST_REPO_NAME, request_id)
     )
 }
 
-fn revision(ops: Vec<DeltaOp>, uploads: Vec<UploadedObject>) -> NativeRequestRevisionRequest {
+pub(super) fn revision(
+    ops: Vec<DeltaOp>,
+    uploads: Vec<UploadedObject>,
+) -> NativeRequestRevisionRequest {
     NativeRequestRevisionRequest {
         base_zone_seqs: BTreeMap::new(),
         ops,
@@ -24,8 +27,19 @@ fn revision(ops: Vec<DeltaOp>, uploads: Vec<UploadedObject>) -> NativeRequestRev
     }
 }
 
+pub(super) fn changed_paths(changes: &Value) -> Vec<String> {
+    let mut paths = changes["comparison"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    paths
+}
+
 impl Native {
-    async fn json(
+    pub(super) async fn json(
         &self,
         method: &str,
         uri: &str,
@@ -41,19 +55,30 @@ impl Native {
         )
     }
 
-    async fn json_ok(&self, method: &str, uri: &str, bearer: &str, body: Option<Value>) -> Value {
+    pub(super) async fn json_ok(
+        &self,
+        method: &str,
+        uri: &str,
+        bearer: &str,
+        body: Option<Value>,
+    ) -> Value {
         let (status, body) = self.json(method, uri, bearer, body).await;
         assert_eq!(status, StatusCode::OK, "{method} {uri}: {body}");
         body
     }
 
-    async fn start_request(&self, bearer: &str, name: &str, view: &str) -> Value {
-        let uri = routes::repo_requests(TEST_REPO_OWNER, TEST_REPO_NAME);
-        let body = json!({"name": name, "view": view});
-        self.json_ok("POST", &uri, bearer, Some(body)).await["request"].clone()
+    pub(super) async fn start_request_id(&self, bearer: &str, name: &str, view: &str) -> String {
+        self.start_with(bearer, json!({"name": name, "view": view}))
+            .await
     }
 
-    async fn upload_revision(
+    pub(super) async fn start_with(&self, bearer: &str, body: Value) -> String {
+        let uri = routes::repo_requests(TEST_REPO_OWNER, TEST_REPO_NAME);
+        let started = self.json_ok("POST", &uri, bearer, Some(body)).await;
+        started["request"]["id"].as_str().unwrap().to_string()
+    }
+
+    pub(super) async fn upload_revision(
         &self,
         view: &str,
         bearer: &str,
@@ -65,7 +90,7 @@ impl Native {
         self.call("POST", &uri, Some(bearer), Some(body)).await
     }
 
-    async fn revise(
+    pub(super) async fn revise(
         &self,
         view: &str,
         bearer: &str,
@@ -82,19 +107,89 @@ impl Native {
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    async fn submit_and_merge(&self, request_id: &str) -> (StatusCode, Value) {
-        self.json_ok(
-            "POST",
-            &request_uri(request_id, "/submit"),
-            &owner(),
-            Some(json!({})),
-        )
-        .await;
+    pub(super) async fn revise_files(
+        &self,
+        (view, bearer): (&str, &str),
+        request_id: &str,
+        files: &[(&str, &[u8])],
+    ) -> NativeRequestRevisionResponse {
+        let ops = files
+            .iter()
+            .map(|(path, bytes)| upsert(path, bytes))
+            .collect();
+        let uploads = files.iter().map(|(_, bytes)| upload(bytes)).collect();
+        self.revise(view, bearer, request_id, &revision(ops, uploads))
+            .await
+    }
+
+    pub(super) async fn submit(&self, bearer: &str, request_id: &str) {
+        let uri = request_uri(request_id, "/submit");
+        self.json_ok("POST", &uri, bearer, Some(json!({}))).await;
+    }
+
+    pub(super) async fn merge_request(&self, request_id: &str) -> (StatusCode, Value) {
         self.json("POST", &request_uri(request_id, "/merge"), &owner(), None)
             .await
     }
 
-    async fn seed_main(&self) {
+    pub(super) async fn submit_and_merge(&self, request_id: &str) -> (StatusCode, Value) {
+        self.submit(&owner(), request_id).await;
+        self.merge_request(request_id).await
+    }
+
+    pub(super) async fn changes(&self, bearer: &str, request_id: &str, query: &str) -> Value {
+        let uri = format!("{}{query}", request_uri(request_id, "/changes"));
+        self.json_ok("GET", &uri, bearer, None).await
+    }
+
+    pub(super) async fn file_diff(
+        &self,
+        bearer: &str,
+        request_id: &str,
+        revision_id: &str,
+        path: &str,
+    ) -> (StatusCode, Value) {
+        let suffix = format!("/changes/{revision_id}/file-diff");
+        let uri = format!("{}?path={path}", request_uri(request_id, &suffix));
+        self.json("GET", &uri, bearer, None).await
+    }
+
+    pub(super) async fn start_stacked(
+        &self,
+        parent_id: &str,
+        parent: &NativeRequestRevisionResponse,
+        name: &str,
+    ) -> String {
+        let base = json!({
+            "kind": "request",
+            "request_id": parent_id,
+            "revision_id": parent.revision_id,
+            "head_oid": parent.head_oid,
+        });
+        self.start_with(
+            &owner(),
+            json!({"name": name, "view": "private", "base": base}),
+        )
+        .await
+    }
+
+    pub(super) async fn prune_public(&self) -> scope_postgres::db::NativeHistoryPrune {
+        let window = crate::config::NativeHistoryWindow {
+            keep_seqs: 1,
+            keep_seconds: -3600,
+        };
+        crate::vcs::compaction::prune_zone_history(
+            &self.state,
+            TEST_REPO_ID,
+            &zone("public"),
+            window,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    }
+
+    pub(super) async fn seed_main(&self) {
         self.push(
             "private",
             &owner(),
@@ -104,7 +199,7 @@ impl Native {
         .await;
     }
 
-    async fn main_file(&self, path: &str) -> Option<Vec<u8>> {
+    pub(super) async fn main_file(&self, path: &str) -> Option<Vec<u8>> {
         let open = self.open("private", &owner()).await;
         let zone_name = if path.starts_with("/secret/") {
             "private"
@@ -144,30 +239,25 @@ fn is_oid(value: &Value) -> bool {
 async fn native_requests_start_revise_review_and_merge_onto_main() {
     let native = native().await;
     native.seed_main().await;
-    let request = native
-        .start_request(&owner(), "native-change", "private")
+    let request_id = native
+        .start_request_id(&owner(), "native-change", "private")
         .await;
-    let request_id = request["id"].as_str().unwrap().to_string();
-    assert!(is_oid(&request["change"]["head_oid"]), "{request}");
-    let main_before = request["change"]["head_oid"].clone();
+    let request = native
+        .json_ok("GET", &request_uri(&request_id, ""), &owner(), None)
+        .await;
+    let main_before = request["request"]["change"]["head_oid"].clone();
+    assert!(is_oid(&main_before), "{request}");
 
     let edited = b"one\nTWO\nthree\nfour\n".to_vec();
     let notes = b"fresh notes\n".to_vec();
     let rotated = b"rotated key\n".to_vec();
+    let files = [
+        ("/README.md", &edited[..]),
+        ("/docs/notes.md", &notes[..]),
+        ("/secret/key.txt", &rotated[..]),
+    ];
     let revised = native
-        .revise(
-            "private",
-            &owner(),
-            &request_id,
-            &revision(
-                vec![
-                    upsert("/README.md", &edited),
-                    upsert("/docs/notes.md", &notes),
-                    upsert("/secret/key.txt", &rotated),
-                ],
-                vec![upload(&edited), upload(&notes), upload(&rotated)],
-            ),
-        )
+        .revise_files(("private", &owner()), &request_id, &files)
         .await;
     assert_eq!(revised.head_oid.len(), 40);
     assert_eq!(
@@ -175,34 +265,18 @@ async fn native_requests_start_revise_review_and_merge_onto_main() {
         (3, 4, 2)
     );
 
-    let changes = native
-        .json_ok("GET", &request_uri(&request_id, "/changes"), &owner(), None)
-        .await;
-    let files = changes["comparison"]["files"].as_array().unwrap();
-    let mut paths = files
-        .iter()
-        .map(|file| file["path"].as_str().unwrap())
-        .collect::<Vec<_>>();
-    paths.sort_unstable();
-    assert_eq!(paths, ["README.md", "docs/notes.md", "secret/key.txt"]);
+    let changes = native.changes(&owner(), &request_id, "").await;
+    assert_eq!(
+        changed_paths(&changes),
+        ["README.md", "docs/notes.md", "secret/key.txt"]
+    );
     assert_eq!(changes["comparison"]["head_oid"], json!(revised.head_oid));
     assert_eq!(
         changes["revisions"][0]["commits"][0]["oid"],
         json!(revised.head_oid)
     );
-    let diff = native
-        .json_ok(
-            "GET",
-            &format!(
-                "{}?path=README.md",
-                request_uri(
-                    &request_id,
-                    &format!("/changes/{}/file-diff", revised.revision_id)
-                )
-            ),
-            &owner(),
-            None,
-        )
+    let (_, diff) = native
+        .file_diff(&owner(), &request_id, &revised.revision_id, "README.md")
         .await;
     assert_eq!(diff["kind"], "Modified", "{diff}");
     assert_eq!(diff["old_content"]["text"], "one\ntwo\nthree\n");
@@ -213,42 +287,35 @@ async fn native_requests_start_revise_review_and_merge_onto_main() {
     assert_eq!(merged["request"]["state"], "Merged", "{merged}");
     assert!(is_oid(&merged["request"]["merged_main_oid"]), "{merged}");
     assert_ne!(merged["request"]["merged_main_oid"], main_before);
-    assert_eq!(native.main_file("/README.md").await.unwrap(), edited);
-    assert_eq!(native.main_file("/docs/notes.md").await.unwrap(), notes);
-    assert_eq!(native.main_file("/secret/key.txt").await.unwrap(), rotated);
+    for (path, bytes) in files {
+        assert_eq!(native.main_file(path).await.unwrap(), bytes);
+    }
 }
 
 #[tokio::test]
 async fn native_request_merges_three_way_with_main_and_refuse_conflicts() {
     let native = native().await;
     native.seed_main().await;
-    let clean = native
-        .start_request(&owner(), "native-clean", "private")
+    let clean_id = native
+        .start_request_id(&owner(), "native-clean", "private")
         .await;
-    let clean_id = clean["id"].as_str().unwrap().to_string();
-    let clashing = native
-        .start_request(&owner(), "native-clash", "private")
+    let clashing_id = native
+        .start_request_id(&owner(), "native-clash", "private")
         .await;
-    let clashing_id = clashing["id"].as_str().unwrap().to_string();
-    let request_side = b"one\ntwo\nthree\nREQUEST\n".to_vec();
-    let clash = b"ONE-REQUEST\ntwo\nthree\n".to_vec();
+    let owner_bearer = owner();
+    let author = ("private", owner_bearer.as_str());
     native
-        .revise(
-            "private",
-            &owner(),
+        .revise_files(
+            author,
             &clean_id,
-            &revision(
-                vec![upsert("/README.md", &request_side)],
-                vec![upload(&request_side)],
-            ),
+            &[("/README.md", b"one\ntwo\nthree\nREQUEST\n")],
         )
         .await;
     native
-        .revise(
-            "private",
-            &owner(),
+        .revise_files(
+            author,
             &clashing_id,
-            &revision(vec![upsert("/README.md", &clash)], vec![upload(&clash)]),
+            &[("/README.md", b"ONE-REQUEST\ntwo\nthree\n")],
         )
         .await;
     let main_side = b"ONE\ntwo\nthree\n".to_vec();
@@ -280,25 +347,19 @@ async fn native_request_merges_three_way_with_main_and_refuse_conflicts() {
 async fn native_request_revisions_respect_views_and_request_access() {
     let native = native().await;
     native.seed_main().await;
-    let owned = native
-        .start_request(&owner(), "owner-private", "private")
+    let owned_id = native
+        .start_request_id(&owner(), "owner-private", "private")
         .await;
-    let owned_id = owned["id"].as_str().unwrap().to_string();
     let docs = b"docs\n".to_vec();
+    let docs_revision = || revision(vec![upsert("/docs/a.md", &docs)], vec![upload(&docs)]);
     let (status, _) = native
-        .upload_revision(
-            "public",
-            &member(),
-            &owned_id,
-            &revision(vec![upsert("/docs/a.md", &docs)], vec![upload(&docs)]),
-        )
+        .upload_revision("public", &member(), &owned_id, &docs_revision())
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let public = native
-        .start_request(&member(), "member-public", "public")
+    let public_id = native
+        .start_request_id(&member(), "member-public", "public")
         .await;
-    let public_id = public["id"].as_str().unwrap().to_string();
     for path in ["/secret/new.txt", "/.scope/RULES.md"] {
         let (status, body) = native
             .upload_revision(
@@ -315,133 +376,63 @@ async fn native_request_revisions_respect_views_and_request_access() {
             String::from_utf8_lossy(&body)
         );
     }
+    let ahead = NativeRequestRevisionRequest {
+        base_zone_seqs: BTreeMap::from([(zone("public"), 9)]),
+        ..docs_revision()
+    };
     let (status, _) = native
-        .upload_revision(
-            "public",
-            &member(),
-            &public_id,
-            &NativeRequestRevisionRequest {
-                base_zone_seqs: BTreeMap::from([(zone("public"), 9)]),
-                ..revision(vec![upsert("/docs/a.md", &docs)], vec![upload(&docs)])
-            },
-        )
+        .upload_revision("public", &member(), &public_id, &ahead)
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
     let revised = native
-        .revise(
-            "public",
-            &member(),
-            &public_id,
-            &revision(vec![upsert("/docs/a.md", &docs)], vec![upload(&docs)]),
-        )
+        .revise("public", &member(), &public_id, &docs_revision())
         .await;
     assert_eq!(revised.changed_files, 1);
-    let changes = native
-        .json_ok("GET", &request_uri(&public_id, "/changes"), &member(), None)
-        .await;
-    assert_eq!(
-        changes["comparison"]["files"][0]["path"], "docs/a.md",
-        "{changes}"
-    );
+    let changes = native.changes(&member(), &public_id, "").await;
+    assert_eq!(changed_paths(&changes), ["docs/a.md"], "{changes}");
     let (status, _) = native
-        .json(
-            "GET",
-            &format!(
-                "{}?path=secret/key.txt",
-                request_uri(
-                    &public_id,
-                    &format!("/changes/{}/file-diff", revised.revision_id)
-                )
-            ),
+        .file_diff(
             &member(),
-            None,
+            &public_id,
+            &revised.revision_id,
+            "secret/key.txt",
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-fn changed_paths(changes: &Value) -> Vec<String> {
-    let mut paths = changes["comparison"]["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|file| file["path"].as_str().unwrap().to_string())
-        .collect::<Vec<_>>();
-    paths.sort_unstable();
-    paths
 }
 
 #[tokio::test]
 async fn native_stacked_requests_review_against_their_parent_and_retarget_on_merge() {
     let native = native().await;
     native.seed_main().await;
-    let parent = native
-        .start_request(&owner(), "native-parent", "private")
+    let owner_bearer = owner();
+    let author = ("private", owner_bearer.as_str());
+    let parent_id = native
+        .start_request_id(&owner(), "native-parent", "private")
         .await;
-    let parent_id = parent["id"].as_str().unwrap().to_string();
     let parent_doc = b"parent\n".to_vec();
     let parent_revision = native
-        .revise(
-            "private",
-            &owner(),
-            &parent_id,
-            &revision(
-                vec![upsert("/docs/parent.md", &parent_doc)],
-                vec![upload(&parent_doc)],
-            ),
-        )
+        .revise_files(author, &parent_id, &[("/docs/parent.md", &parent_doc)])
         .await;
-    native
-        .json_ok(
-            "POST",
-            &request_uri(&parent_id, "/submit"),
-            &owner(),
-            Some(json!({})),
-        )
+    native.submit(&owner(), &parent_id).await;
+    let child_id = native
+        .start_stacked(&parent_id, &parent_revision, "native-child")
         .await;
-    let uri = routes::repo_requests(TEST_REPO_OWNER, TEST_REPO_NAME);
-    let child = native
-        .json_ok(
-            "POST",
-            &uri,
-            &owner(),
-            Some(json!({
-                "name": "native-child",
-                "view": "private",
-                "base": {
-                    "kind": "request",
-                    "request_id": parent_id,
-                    "revision_id": parent_revision.revision_id,
-                    "head_oid": parent_revision.head_oid,
-                },
-            })),
-        )
-        .await["request"]
-        .clone();
-    let child_id = child["id"].as_str().unwrap().to_string();
     let child_doc = b"child\n".to_vec();
     native
-        .revise(
-            "private",
-            &owner(),
+        .revise_files(
+            author,
             &child_id,
-            &revision(
-                vec![
-                    upsert("/docs/parent.md", &parent_doc),
-                    upsert("/docs/child.md", &child_doc),
-                ],
-                vec![upload(&parent_doc), upload(&child_doc)],
-            ),
+            &[
+                ("/docs/parent.md", &parent_doc),
+                ("/docs/child.md", &child_doc),
+            ],
         )
         .await;
-    let changes = native
-        .json_ok("GET", &request_uri(&child_id, "/changes"), &owner(), None)
-        .await;
+    let changes = native.changes(&owner(), &child_id, "").await;
     assert_eq!(changed_paths(&changes), ["docs/child.md"], "{changes}");
 
-    let (status, merged) = native
-        .json("POST", &request_uri(&parent_id, "/merge"), &owner(), None)
-        .await;
+    let (status, merged) = native.merge_request(&parent_id).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
     let retargeted = native
         .json_ok("GET", &request_uri(&child_id, ""), &owner(), None)
@@ -453,23 +444,10 @@ async fn native_stacked_requests_review_against_their_parent_and_retarget_on_mer
 
     let child_edit = b"child edited\n".to_vec();
     native
-        .revise(
-            "private",
-            &owner(),
-            &child_id,
-            &revision(
-                vec![upsert("/docs/child.md", &child_edit)],
-                vec![upload(&child_edit)],
-            ),
-        )
+        .revise_files(author, &child_id, &[("/docs/child.md", &child_edit)])
         .await;
     let pushed = native
-        .json_ok(
-            "GET",
-            &format!("{}?comparison=push", request_uri(&child_id, "/changes")),
-            &owner(),
-            None,
-        )
+        .changes(&owner(), &child_id, "?comparison=push")
         .await;
     assert_eq!(changed_paths(&pushed), ["docs/child.md"], "{pushed}");
     let (status, merged) = native.submit_and_merge(&child_id).await;
@@ -488,27 +466,18 @@ async fn native_stacked_requests_review_against_their_parent_and_retarget_on_mer
 async fn native_restricted_view_requests_merge_and_report_readable_diff_stats() {
     let native = native().await;
     native.seed_main().await;
-    let request = native
-        .start_request(&member(), "member-docs", "public")
+    let request_id = native
+        .start_request_id(&member(), "member-docs", "public")
         .await;
-    let request_id = request["id"].as_str().unwrap().to_string();
     let readme = b"one\ntwo\nthree\nmember\n".to_vec();
     native
-        .revise(
-            "public",
-            &member(),
+        .revise_files(
+            ("public", &member()),
             &request_id,
-            &revision(vec![upsert("/README.md", &readme)], vec![upload(&readme)]),
+            &[("/README.md", &readme)],
         )
         .await;
-    native
-        .json_ok(
-            "POST",
-            &request_uri(&request_id, "/submit"),
-            &member(),
-            Some(json!({})),
-        )
-        .await;
+    native.submit(&member(), &request_id).await;
     let listed = native
         .json_ok(
             "GET",
@@ -518,9 +487,7 @@ async fn native_restricted_view_requests_merge_and_report_readable_diff_stats() 
         )
         .await;
     assert!(listed.to_string().contains("\"additions\":1"), "{listed}");
-    let (status, merged) = native
-        .json("POST", &request_uri(&request_id, "/merge"), &owner(), None)
-        .await;
+    let (status, merged) = native.merge_request(&request_id).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
     assert_eq!(native.main_file("/README.md").await.unwrap(), readme);
     assert_eq!(native.main_file("/secret/key.txt").await.unwrap(), KEY);
@@ -530,27 +497,18 @@ async fn native_restricted_view_requests_merge_and_report_readable_diff_stats() 
 async fn native_request_auto_merge_lands_the_authorized_revision() {
     let native = native().await;
     native.seed_main().await;
-    let request = native
-        .start_request(&owner(), "native-auto", "private")
+    let request_id = native
+        .start_request_id(&owner(), "native-auto", "private")
         .await;
-    let request_id = request["id"].as_str().unwrap().to_string();
     let notes = b"auto merged\n".to_vec();
     let revised = native
-        .revise(
-            "private",
-            &owner(),
+        .revise_files(
+            ("private", &owner()),
             &request_id,
-            &revision(vec![upsert("/docs/auto.md", &notes)], vec![upload(&notes)]),
+            &[("/docs/auto.md", &notes)],
         )
         .await;
-    native
-        .json_ok(
-            "POST",
-            &request_uri(&request_id, "/submit"),
-            &owner(),
-            Some(json!({})),
-        )
-        .await;
+    native.submit(&owner(), &request_id).await;
     let auto_merge = request_uri(&request_id, "/auto-merge");
     let ready = native.json_ok("GET", &auto_merge, &owner(), None).await;
     assert_eq!(ready["head_oid"], json!(revised.head_oid), "{ready}");
@@ -573,8 +531,6 @@ async fn native_request_auto_merge_lands_the_authorized_revision() {
 
 #[tokio::test]
 async fn native_history_pruning_keeps_objects_that_open_requests_still_reference() {
-    use crate::{config::NativeHistoryWindow, vcs::compaction::prune_zone_history};
-
     let native = native().await;
     let first = b"first\n".to_vec();
     native
@@ -585,17 +541,12 @@ async fn native_history_pruning_keeps_objects_that_open_requests_still_reference
             vec![upload(&first)],
         )
         .await;
-    let request = native
-        .start_request(&owner(), "keeps-objects", "private")
+    let request_id = native
+        .start_request_id(&owner(), "keeps-objects", "private")
         .await;
-    let request_id = request["id"].as_str().unwrap().to_string();
+    let reuse = || revision(vec![upsert("/b.txt", &first)], Vec::new());
     native
-        .revise(
-            "private",
-            &owner(),
-            &request_id,
-            &revision(vec![upsert("/b.txt", &first)], Vec::new()),
-        )
+        .revise("private", &owner(), &request_id, &reuse())
         .await;
     for version in [&b"second\n"[..], b"third\n"] {
         native
@@ -607,26 +558,10 @@ async fn native_history_pruning_keeps_objects_that_open_requests_still_reference
             )
             .await;
     }
-    let pruned = prune_zone_history(
-        &native.state,
-        TEST_REPO_ID,
-        &zone("public"),
-        NativeHistoryWindow {
-            keep_seqs: 1,
-            keep_seconds: -3600,
-        },
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let pruned = native.prune_public().await;
     assert_eq!((pruned.floor_seq, pruned.objects), (2, 0));
     native
-        .revise(
-            "private",
-            &owner(),
-            &request_id,
-            &revision(vec![upsert("/b.txt", &first)], Vec::new()),
-        )
+        .revise("private", &owner(), &request_id, &reuse())
         .await;
     let (status, merged) = native.submit_and_merge(&request_id).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
@@ -637,15 +572,14 @@ async fn native_history_pruning_keeps_objects_that_open_requests_still_reference
 async fn native_request_merges_refuse_revisions_pushed_under_an_older_visibility_policy() {
     let native = native().await;
     native.seed_main().await;
-    let request = native.start_request(&owner(), "relabeled", "private").await;
-    let request_id = request["id"].as_str().unwrap().to_string();
-    let plan = b"launch plan\n".to_vec();
+    let request_id = native
+        .start_request_id(&owner(), "relabeled", "private")
+        .await;
     native
-        .revise(
-            "private",
-            &owner(),
+        .revise_files(
+            ("private", &owner()),
             &request_id,
-            &revision(vec![upsert("/plans/launch.md", &plan)], vec![upload(&plan)]),
+            &[("/plans/launch.md", b"launch plan\n")],
         )
         .await;
     native

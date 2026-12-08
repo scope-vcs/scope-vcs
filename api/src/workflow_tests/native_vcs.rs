@@ -15,6 +15,7 @@ mod merges;
 mod policy;
 mod public;
 mod rebuild;
+mod request_hardening;
 mod requests;
 mod slabs;
 mod web;

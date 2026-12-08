@@ -273,7 +273,7 @@ async fn stage_moved(
     let present = state
         .metadata
         .native_vcs()
-        .published_objects_in(&repo.repo_id, &targets, &ids)
+        .published_objects_in(&repo.repo_id, &targets, &ids, None)
         .await?;
     let mut batches = Vec::new();
     let mut batch = Vec::new();
@@ -325,7 +325,7 @@ async fn stage_batch(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let loaded = storage::load_objects(state, source, &ids, u64::MAX).await?;
+    let loaded = storage::load_objects(state, source, &ids, u64::MAX, true).await?;
     let mut objects = ZoneObjects::new();
     for (zone, id) in batch {
         let bytes = loaded.get(&id).ok_or_else(|| {

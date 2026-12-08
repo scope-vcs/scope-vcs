@@ -15,14 +15,14 @@ use scope_domain::{
 };
 use scope_postgres::db::{
     NativeRequestRevision, NativeRequestUpload, NativeZoneOps, RequestBasePublicationFacts,
-    RequestParentPublicationFacts, RequestStackChildFacts,
+    RequestParentPublicationFacts, RequestStackChildFacts, compose_ops, ops_contain,
 };
 use scope_product_analytics::{EventSource, ProductEvent, RequestRevisionKind};
 use scope_vcs::{NativeRequestRevisionRequest, NativeRequestRevisionResponse, native_revision_oid};
 
 const MAX_REVISION_MESSAGE_BYTES: usize = 64 * 1024;
 
-pub(super) async fn parent_revision(
+async fn parent_revision(
     state: &AppState,
     request: &Request,
 ) -> Result<Option<NativeRequestRevision>, ApiError> {
@@ -36,13 +36,39 @@ pub(super) async fn parent_revision(
         .await?)
 }
 
+async fn pinned_tree(state: &AppState, request: &Request) -> Result<NativeZoneOps, ApiError> {
+    let store = state.metadata.native_vcs();
+    if let Some(revision) = store.latest_request_revision(&request.id).await? {
+        return Ok(revision.base_ops);
+    }
+    let RequestBase::Request {
+        request_id,
+        revision_id,
+        ..
+    } = &request.change()?.base
+    else {
+        return Ok(NativeZoneOps::new());
+    };
+    Ok(store
+        .request_revision(request_id, revision_id)
+        .await?
+        .map(|pinned| pinned.tree_ops())
+        .unwrap_or_default())
+}
+
 async fn parent_facts(
     state: &AppState,
     repo: &NativeRepo,
     request: &Request,
     parent_revision: Option<&NativeRequestRevision>,
+    (base, repinned): (&BaseSeqs, bool),
 ) -> Result<Option<RequestBasePublicationFacts>, ApiError> {
-    let RequestBase::Request { request_id, .. } = &request.change()?.base else {
+    let RequestBase::Request {
+        request_id,
+        revision_id,
+        ..
+    } = &request.change()?.base
+    else {
         return Ok(None);
     };
     let unavailable = || ApiError::conflict("the parent request has no pushed revision");
@@ -54,14 +80,21 @@ async fn parent_facts(
         .ok_or_else(unavailable)?;
     let revision = parent_revision.ok_or_else(unavailable)?;
     let change = parent.change()?;
+    let parent_contains_pin = repinned
+        || revision.revision_id == *revision_id
+        || ops_contain(&revision.tree_ops(), &pinned_tree(state, request).await?);
+    let child_contains_pin = revision
+        .base_zone_seqs
+        .iter()
+        .all(|(zone, seq)| base.get(zone).is_some_and(|child| child >= seq));
     Ok(Some(RequestBasePublicationFacts::Request(
         RequestParentPublicationFacts {
             request_id: parent.id.clone(),
             revision_id: revision.revision_id.clone(),
             head_oid: change.head_oid.clone(),
             base_version: change.base_version,
-            parent_contains_pin: true,
-            child_contains_pin: true,
+            parent_contains_pin,
+            child_contains_pin,
             expected_repo_change_version: state
                 .metadata
                 .native_vcs()
@@ -107,30 +140,29 @@ async fn base_seqs(
 async fn child_facts(
     state: &AppState,
     request: &Request,
-    head_oid: &str,
+    (head_oid, tree): (&str, &NativeZoneOps),
 ) -> Result<Vec<RequestStackChildFacts>, ApiError> {
     let children = state
         .metadata
         .requests()
         .request_stack_children(&request.id)
         .await?;
-    children
-        .into_iter()
-        .map(|child| {
-            let change = child.change()?;
-            Ok(RequestStackChildFacts {
-                parent_head_oid: head_oid.to_string(),
-                request_id: child.id.clone(),
-                head_oid: change.head_oid.clone(),
-                base_version: change.base_version,
-                parent_contains_pin: true,
-                main_contains_pin: false,
-                contained_main_oid: None,
-                accepted_view_main_oid: None,
-                contained_main_descends_from_ancestor: false,
-            })
-        })
-        .collect()
+    let mut facts = Vec::with_capacity(children.len());
+    for child in children {
+        let change = child.change()?;
+        facts.push(RequestStackChildFacts {
+            parent_head_oid: head_oid.to_string(),
+            request_id: child.id.clone(),
+            head_oid: change.head_oid.clone(),
+            base_version: change.base_version,
+            parent_contains_pin: ops_contain(tree, &pinned_tree(state, &child).await?),
+            main_contains_pin: false,
+            contained_main_oid: None,
+            accepted_view_main_oid: None,
+            contained_main_descends_from_ancestor: false,
+        });
+    }
+    Ok(facts)
 }
 
 pub(super) async fn upload_revision(
@@ -178,8 +210,18 @@ pub(super) async fn upload_revision(
             "the parent request has a newer revision; push again",
         ));
     }
+    let base_ops = parent
+        .as_ref()
+        .map(NativeRequestRevision::tree_ops)
+        .unwrap_or_default();
     let uploads = Uploads::verify(body.uploaded_objects)?;
-    let to_store = objects::verify_possession(state, &repo.repo_id, &zone_ops, &uploads).await?;
+    let to_store = objects::verify_possession(
+        state,
+        (&repo.repo_id, Some(&request.id)),
+        &zone_ops,
+        &uploads,
+    )
+    .await?;
     let head_oid = native_revision_oid(
         &repo.incarnation_id,
         &request.id,
@@ -187,7 +229,7 @@ pub(super) async fn upload_revision(
         &body.ops,
         &body.message,
     );
-    let overlay = parent.as_ref().map(|parent| &parent.zone_ops);
+    let overlay = Some(&base_ops);
     let changed = revisions::changes(
         state,
         &repo.repo_id,
@@ -216,9 +258,11 @@ pub(super) async fn upload_revision(
     } else {
         None
     };
+    let repinned = body.base_revision_id.is_some();
+    let tree = compose_ops(&[&base_ops, &zone_ops]);
     let stack = (
-        parent_facts(state, &repo, &request, parent.as_ref()).await?,
-        child_facts(state, &request, &head_oid).await?,
+        parent_facts(state, &repo, &request, parent.as_ref(), (&base, repinned)).await?,
+        child_facts(state, &request, (&head_oid, &tree)).await?,
     );
     let staged = storage::stage(state, repo.incarnation(), to_store).await?;
     let slabs = staged.slabs.clone();
@@ -249,6 +293,7 @@ pub(super) async fn upload_revision(
                 incarnation_id: repo.incarnation_id.clone(),
                 repo_config: repo.repo_config.clone(),
                 base_zone_seqs: base.clone(),
+                base_ops,
                 zone_ops,
                 message: body.message,
                 slabs: staged.slabs,

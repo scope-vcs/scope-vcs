@@ -236,7 +236,7 @@ async fn native_vcs_inline_objects_move_into_slabs_and_orphan_slabs_are_reclaime
         vcs.slab(REPO, INCARNATION, &zone("public"), "orphan")
             .await
             .unwrap()
-            .is_some()
+            .is_none()
     );
     assert!(vcs.delete_orphan_slab_row(&orphans[0]).await.unwrap());
     assert!(!vcs.delete_orphan_slab_row(&orphans[0]).await.unwrap());

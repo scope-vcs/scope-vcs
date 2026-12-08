@@ -175,7 +175,7 @@ async fn rendered(
         zones: vec![zone.clone()],
         ..repo.clone()
     };
-    let bytes = storage::load_objects(state, &source, &[entry.object_id], entry.size_bytes)
+    let bytes = storage::load_objects(state, &source, &[entry.object_id], entry.size_bytes, true)
         .await?
         .remove(&entry.object_id)
         .ok_or_else(|| {

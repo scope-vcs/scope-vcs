@@ -168,7 +168,7 @@ pub use native_vcs::{
     NativeObjectLocation, NativeObjectPayload, NativeObjectWrite, NativePathState,
     NativePendingSlab, NativePolicyRules, NativeRequestRevision, NativeRequestUpload,
     NativeSlabRecord, NativeSlabWrite, NativeStoredObject, NativeUploadTicket, NativeZoneCommit,
-    NativeZoneFrontier, NativeZoneHead, NativeZoneOps,
+    NativeZoneFrontier, NativeZoneHead, NativeZoneOps, compose_ops, ops_contain,
 };
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{
@@ -220,7 +220,7 @@ pub use request_media::{
 pub use request_merge::{
     LandedRequestCandidate, LandedRequestCompletion, MainContains, MergeRequestContentMutation,
     MergeRequestContentsOutcome, NativeRequestMergeCommand, NativeRequestMergeMutation,
-    NativeRequestMergeRejection,
+    RejectedMerge,
 };
 pub use request_queue::{
     RequestQueueCursor, RequestQueuePage, RequestQueuePageQuery, RequestQueueRow,

@@ -98,6 +98,8 @@ pub(super) async fn persist_deleted_draft(
                     .await?;
             }
             DeletedDraftEffect::DeleteRequestRows => {
+                super::native_vcs::release_request_objects(tx, (&request.repo_id, &request.id))
+                    .await?;
                 delete_request_rows(tx, &request.id).await?;
             }
         }

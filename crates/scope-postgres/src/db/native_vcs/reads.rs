@@ -1,7 +1,10 @@
 use super::{
     manifests::assembled_manifest,
     retention,
-    rows::{NativeSlabRecord, SLAB_COLUMNS, change_id, object_id, seq, seq_column, zone, zone_ids},
+    rows::{
+        NativeSlabRecord, SLAB_COLUMNS, change_id, object_id, seq, seq_column, statement, zone,
+        zone_ids,
+    },
 };
 use crate::{
     db::{
@@ -12,7 +15,7 @@ use crate::{
 };
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_vcs::{ChangeId, ObjectId, ZoneDelta, ZoneEntry};
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, Value};
+use sea_orm::ConnectionTrait;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -88,9 +91,11 @@ fn sql_limit(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
-}
+pub(super) const PUBLISHED: &str = "EXISTS (
+    SELECT 1 FROM scope_vcs_path_versions version
+    WHERE version.repo_id = object.repo_id AND version.zone_id = object.zone_id
+      AND version.object_id = object.object_id
+)";
 
 fn hex_ids(ids: &[ObjectId]) -> Vec<String> {
     ids.iter().map(ObjectId::to_hex).collect()
@@ -350,16 +355,34 @@ impl NativeVcsStore {
         repo_id: &str,
         zones: &[ZoneId],
         ids: &[ObjectId],
+        request_id: Option<&str>,
     ) -> Result<BTreeMap<(ZoneId, ObjectId), u64>, PostgresError> {
         if zones.is_empty() || ids.is_empty() {
             return Ok(BTreeMap::new());
         }
         self.db
             .query_all_raw(statement(
-                "SELECT zone_id, object_id, size_bytes FROM scope_vcs_objects
-                 WHERE repo_id = $1 AND zone_id = ANY($2::text[])
-                   AND object_id = ANY($3::text[])",
-                vec![repo_id.into(), zone_ids(zones).into(), hex_ids(ids).into()],
+                &format!(
+                    "SELECT object.zone_id, object.object_id, object.size_bytes
+                     FROM scope_vcs_objects object
+                     WHERE object.repo_id = $1 AND object.zone_id = ANY($2::text[])
+                       AND object.object_id = ANY($3::text[])
+                       AND ({PUBLISHED} OR EXISTS (
+                         SELECT 1 FROM scope_vcs_request_objects requested
+                         JOIN scope_vcs_request_revisions revision
+                           ON revision.revision_id = requested.revision_id
+                         WHERE requested.repo_id = object.repo_id
+                           AND requested.zone_id = object.zone_id
+                           AND requested.object_id = object.object_id
+                           AND revision.request_id = $4
+                       ))"
+                ),
+                vec![
+                    repo_id.into(),
+                    zone_ids(zones).into(),
+                    hex_ids(ids).into(),
+                    request_id.map(str::to_string).into(),
+                ],
             ))
             .await?
             .into_iter()
@@ -382,20 +405,38 @@ impl NativeVcsStore {
         zones: &[ZoneId],
         ids: &[ObjectId],
     ) -> Result<Vec<NativeStoredObject>, PostgresError> {
+        self.stored_objects(repo_id, zones, ids, true).await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_stored_object_reads"))]
+    pub async fn stored_objects(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+        ids: &[ObjectId],
+        published_only: bool,
+    ) -> Result<Vec<NativeStoredObject>, PostgresError> {
         if zones.is_empty() || ids.is_empty() {
             return Ok(Vec::new());
         }
         self.db
             .query_all_raw(statement(
-                "SELECT object.zone_id, object.object_id, object.slab_id, object.storage_kind,
-                        object.size_bytes, slab.object_key
-                 FROM scope_vcs_objects object
-                 LEFT JOIN scope_vcs_slabs slab ON slab.repo_id = object.repo_id
-                   AND slab.zone_id = object.zone_id AND slab.slab_id = object.slab_id
-                 WHERE object.repo_id = $1 AND object.zone_id = ANY($2::text[])
-                   AND object.object_id = ANY($3::text[])
-                 ORDER BY object.zone_id, object.object_id",
-                vec![repo_id.into(), zone_ids(zones).into(), hex_ids(ids).into()],
+                &format!(
+                    "SELECT object.zone_id, object.object_id, object.slab_id, object.storage_kind,
+                            object.size_bytes, slab.object_key
+                     FROM scope_vcs_objects object
+                     LEFT JOIN scope_vcs_slabs slab ON slab.repo_id = object.repo_id
+                       AND slab.zone_id = object.zone_id AND slab.slab_id = object.slab_id
+                     WHERE object.repo_id = $1 AND object.zone_id = ANY($2::text[])
+                       AND object.object_id = ANY($3::text[]) AND (NOT $4 OR {PUBLISHED})
+                     ORDER BY object.zone_id, object.object_id"
+                ),
+                vec![
+                    repo_id.into(),
+                    zone_ids(zones).into(),
+                    hex_ids(ids).into(),
+                    published_only.into(),
+                ],
             ))
             .await?
             .iter()
@@ -412,9 +453,12 @@ impl NativeVcsStore {
     ) -> Result<Vec<ObjectId>, PostgresError> {
         self.db
             .query_all_raw(statement(
-                "SELECT object_id FROM scope_vcs_objects
-                 WHERE repo_id = $1 AND zone_id = $2 AND slab_id = $3
-                 ORDER BY object_id",
+                &format!(
+                    "SELECT object.object_id FROM scope_vcs_objects object
+                     WHERE object.repo_id = $1 AND object.zone_id = $2 AND object.slab_id = $3
+                       AND {PUBLISHED}
+                     ORDER BY object.object_id"
+                ),
                 vec![repo_id.into(), zone.as_str().into(), slab_id.into()],
             ))
             .await?
@@ -461,15 +505,7 @@ impl NativeVcsStore {
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_is_native"))]
     pub async fn is_native(&self, repo_id: &str) -> Result<bool, PostgresError> {
-        Ok(self
-            .db
-            .query_one_raw(statement(
-                "SELECT 1 AS present FROM scope_repositories
-                 WHERE id = $1 AND vcs_backend = 'native'",
-                vec![repo_id.into()],
-            ))
-            .await?
-            .is_some())
+        super::requests::is_native(self.db.as_ref(), repo_id).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_has_live_files"))]
@@ -524,7 +560,7 @@ impl NativeVcsStore {
                          SELECT 1 FROM scope_vcs_objects object
                          WHERE object.repo_id = scope_vcs_slabs.repo_id
                            AND object.zone_id = scope_vcs_slabs.zone_id
-                           AND object.slab_id = scope_vcs_slabs.slab_id
+                           AND object.slab_id = scope_vcs_slabs.slab_id AND {PUBLISHED}
                        )
                      ORDER BY zone_id, min_seq, slab_id"
                 ),
@@ -549,7 +585,7 @@ impl NativeVcsStore {
                 &format!(
                     "SELECT {SLAB_COLUMNS} FROM scope_vcs_slabs
                      WHERE repo_id = $1 AND incarnation_id = $2 AND zone_id = $3
-                       AND slab_id = $4"
+                       AND slab_id = $4 AND max_seq > 0"
                 ),
                 vec![
                     repo_id.into(),

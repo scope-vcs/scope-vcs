@@ -119,6 +119,10 @@ pub fn workspace_marker(start: &Path) -> Option<WorkspaceMarker> {
     WorkspaceMarker::load(&find_workspace_root(start).ok()?).ok()
 }
 
+pub fn workspace_root(start: &Path) -> Option<PathBuf> {
+    find_workspace_root(start).ok()
+}
+
 pub(super) fn find_workspace_root(start: &Path) -> anyhow::Result<PathBuf> {
     let mut current = Some(start);
     while let Some(dir) = current {

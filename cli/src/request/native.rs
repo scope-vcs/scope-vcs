@@ -7,7 +7,7 @@ use crate::{
     api::{ApiSession, RequestTarget, StartRequestParams, get_request, start_request},
     display::short_oid,
     error::CliError,
-    native_vcs::{NativeRemote, Workspace, has_local_edits, push_request_revision, store_base},
+    native_vcs::{NativeRemote, Workspace, push_request_revision, store_base},
 };
 use anyhow::Context;
 use scope_api_contract::ViewId;
@@ -67,6 +67,8 @@ pub(super) fn start(
         None => ViewId::parse(workspace.marker.view.as_str())
             .map_err(|error| CliError::usage(error.message))?,
     };
+    let policy_view = scope_domain::views::ViewId::parse(view.as_str())
+        .map_err(|error| CliError::usage(error.message))?;
     let (owner, repo) = (
         workspace.marker.owner.clone(),
         workspace.marker.repo.clone(),
@@ -84,23 +86,20 @@ pub(super) fn start(
         },
     )?;
     let request_id = started.request.id.clone();
-    let revision = if has_local_edits(&workspace)? {
-        let remote = NativeRemote::new(api, &owner, &repo);
-        let message = args.title.unwrap_or(name);
-        Some(
-            push_request_revision(&remote, &mut workspace, &request_id, &message).with_context(
-                || {
-                    format!(
-                        "request {request_id} was started, but its first revision did not upload; run scope request push --request {request_id}"
-                    )
-                },
-            )?,
+    let remote = NativeRemote::new(api, &owner, &repo);
+    let message = args.title.unwrap_or(name);
+    let revision = push_request_revision(
+        &remote,
+        &mut workspace,
+        (&request_id, &policy_view),
+        &message,
+        true,
+    )
+    .with_context(|| {
+        format!(
+            "request {request_id} was started, but its first revision did not upload; run scope request push --request {request_id}"
         )
-    } else {
-        workspace.marker.request = Some(request_id.clone());
-        workspace.marker.save(&workspace.root, &workspace.store)?;
-        None
-    };
+    })?;
     let lines = vec![format!(
         "Started request {} ({request_id}) in {owner}/{repo}",
         started.request.handle
@@ -154,12 +153,13 @@ pub(super) fn push(
         .id
     };
     let remote = NativeRemote::new(api, &owner, &repo);
-    let revision = push_request_revision(&remote, &mut workspace, &request_id, "")?;
+    let view = workspace.marker.view.clone();
+    let revision = push_request_revision(&remote, &mut workspace, (&request_id, &view), "", false)?;
     let result = NativeRevisionResult {
         repository: format!("{owner}/{repo}"),
         request_id,
         request: None,
-        revision: Some(revision),
+        revision,
     };
     Ok(outcome("request.push", &workspace, result, Vec::new()))
 }

@@ -82,7 +82,7 @@ async fn native_vcs_rebuild_purges_moved_history_and_records_the_new_policy() {
     assert_eq!(public_paths, BTreeSet::from(["/keep.txt".to_string()]));
     let ids = [blob_id(b"a1"), blob_id(b"a2"), blob_id(b"k")];
     assert_eq!(
-        vcs.published_objects_in(REPO, &both, &ids)
+        vcs.published_objects_in(REPO, &both, &ids, None)
             .await
             .unwrap()
             .into_keys()

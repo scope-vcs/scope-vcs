@@ -29,24 +29,18 @@ pub(super) struct RevisionSide<'a> {
 }
 
 impl<'a> RevisionSide<'a> {
-    pub(super) fn base_of(
-        revision: &'a NativeRequestRevision,
-        parent: Option<&'a NativeRequestRevision>,
-    ) -> Self {
+    pub(super) fn base_of(revision: &'a NativeRequestRevision) -> Self {
         Self {
             base: &revision.base_zone_seqs,
-            overlay: parent.map(|parent| &parent.zone_ops),
+            overlay: Some(&revision.base_ops),
             ops: None,
         }
     }
 
-    pub(super) fn head_of(
-        revision: &'a NativeRequestRevision,
-        parent: Option<&'a NativeRequestRevision>,
-    ) -> Self {
+    pub(super) fn head_of(revision: &'a NativeRequestRevision) -> Self {
         Self {
             ops: Some(&revision.zone_ops),
-            ..Self::base_of(revision, parent)
+            ..Self::base_of(revision)
         }
     }
 
@@ -143,29 +137,6 @@ pub(super) async fn changes(
         .collect())
 }
 
-pub(super) async fn load_blobs(
-    state: &AppState,
-    repo: &NativeRepo,
-    ids: BTreeSet<ObjectId>,
-    uploaded: &BTreeMap<ObjectId, Vec<u8>>,
-    max_bytes: u64,
-) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
-    let mut blobs = BTreeMap::new();
-    let mut stored = Vec::new();
-    for id in ids {
-        match uploaded.get(&id) {
-            Some(bytes) => {
-                blobs.insert(id, bytes.clone());
-            }
-            None => stored.push(id),
-        }
-    }
-    if !stored.is_empty() {
-        blobs.extend(storage::load_objects(state, repo, &stored, max_bytes).await?);
-    }
-    Ok(blobs)
-}
-
 fn counted(change: &RevisionChange) -> bool {
     let size = |entry: &Option<ZoneEntry>| entry.as_ref().map_or(0, |entry| entry.size_bytes);
     size(&change.old).saturating_add(size(&change.new)) <= MAX_COUNTED_FILE_BYTES
@@ -184,7 +155,7 @@ pub(super) async fn line_counts(
         .flatten()
         .map(|entry| entry.object_id)
         .collect();
-    let blobs = load_blobs(state, repo, ids, uploaded, MAX_COUNTED_BYTES).await?;
+    let blobs = storage::load_blobs(state, repo, ids, uploaded, MAX_COUNTED_BYTES).await?;
     let bytes = |entry: &Option<ZoneEntry>| match entry {
         Some(entry) => blobs.get(&entry.object_id).map(Vec::as_slice),
         None => Some(&[][..]),

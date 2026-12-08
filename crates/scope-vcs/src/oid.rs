@@ -54,6 +54,13 @@ pub fn native_main_oid<'a>(
     Some(hasher.finish())
 }
 
+pub fn native_empty_main_oid(incarnation_id: &str) -> String {
+    OidHasher::new(MAIN_OID_CONTEXT)
+        .bytes(incarnation_id.as_bytes())
+        .number(0)
+        .finish()
+}
+
 pub fn native_revision_oid(
     incarnation_id: &str,
     request_id: &str,

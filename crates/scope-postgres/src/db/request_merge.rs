@@ -33,7 +33,8 @@ pub struct MergeRequestContentsOutcome {
 }
 
 mod outcomes;
-use outcomes::{LandedMerge, RejectedMerge};
+use outcomes::LandedMerge;
+pub use outcomes::RejectedMerge;
 
 impl RequestStore {
     pub async fn merge_request_content(
@@ -328,9 +329,7 @@ mod evidence;
 mod landed;
 mod native;
 mod steps;
-pub use native::{
-    NativeRequestMergeCommand, NativeRequestMergeMutation, NativeRequestMergeRejection,
-};
+pub use native::{NativeRequestMergeCommand, NativeRequestMergeMutation};
 use steps::{LockedMerge, MergeClaim, MergeLanding};
 
 #[cfg(test)]

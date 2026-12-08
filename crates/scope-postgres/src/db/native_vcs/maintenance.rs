@@ -1,6 +1,7 @@
 use super::{
     commit::{NativeSlabWrite, clear_pending_slabs, fence_repository, lock_repository},
-    rows::{NativeSlabRecord, SLAB_COLUMNS, object_id, zone},
+    reads::PUBLISHED,
+    rows::{NativeSlabRecord, SLAB_COLUMNS, object_id, statement, zone},
 };
 use crate::{
     db::{NativeVcsStore, integer_columns::u64_to_i64},
@@ -8,7 +9,7 @@ use crate::{
 };
 use scope_domain::views::ZoneId;
 use scope_vcs::ObjectId;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait, Value};
+use sea_orm::{ConnectionTrait, TransactionTrait};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativePendingSlab {
@@ -17,10 +18,6 @@ pub struct NativePendingSlab {
     pub zone: ZoneId,
     pub slab_id: String,
     pub object_key: String,
-}
-
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
 }
 
 impl NativeVcsStore {
@@ -34,19 +31,22 @@ impl NativeVcsStore {
     ) -> Result<Vec<(ObjectId, Vec<u8>)>, PostgresError> {
         self.db
             .query_all_raw(statement(
-                "SELECT object_id, inline_bytes FROM (
+                &format!(
+                    "SELECT object_id, inline_bytes FROM (
                    SELECT object_id, inline_bytes,
                           sum(octet_length(inline_bytes)) OVER (ORDER BY object_id) AS running,
                           row_number() OVER (ORDER BY object_id) AS position
                    FROM (
-                     SELECT object_id, inline_bytes FROM scope_vcs_objects
-                     WHERE repo_id = $1 AND zone_id = $2 AND storage_kind = 'inline'
-                     ORDER BY object_id
+                     SELECT object.object_id, object.inline_bytes FROM scope_vcs_objects object
+                     WHERE object.repo_id = $1 AND object.zone_id = $2
+                       AND object.storage_kind = 'inline' AND {PUBLISHED}
+                     ORDER BY object.object_id
                      LIMIT $3
                    ) AS candidate
                  ) AS batch
                  WHERE running <= $4 OR position = 1
-                 ORDER BY object_id",
+                 ORDER BY object_id"
+                ),
                 vec![
                     repo_id.into(),
                     zone.as_str().into(),

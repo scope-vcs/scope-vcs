@@ -3,7 +3,7 @@ use super::{
         NativeObjectWrite, NativeSlabWrite, fence_repository, lock_repository, write_slab_rows,
     },
     object_rows::{require_zone_objects, upserted_objects, write_objects},
-    rows::{object_id, seq, zone, zone_ids},
+    rows::{object_id, seq, statement, zone, zone_ids},
 };
 use crate::{
     db::{
@@ -15,12 +15,13 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{
+    policy::ScopePath,
     repo_config::RepoConfig,
     requests::{RequestRevision, RequestViewMains, RevisionDiffStat},
     views::{ViewId, Views, ZoneId},
 };
-use scope_vcs::{DeltaOp, native_main_oid};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, Statement, Value};
+use scope_vcs::{DeltaOp, ObjectId, native_main_oid};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::BTreeMap;
 
 pub type NativeZoneOps = BTreeMap<ZoneId, Vec<DeltaOp>>;
@@ -31,6 +32,7 @@ pub struct NativeRequestRevision {
     pub request_id: String,
     pub head_oid: String,
     pub base_zone_seqs: BTreeMap<ZoneId, u64>,
+    pub base_ops: NativeZoneOps,
     pub zone_ops: NativeZoneOps,
     pub message: String,
     pub created_at_unix: u64,
@@ -41,6 +43,7 @@ pub struct NativeRequestUpload {
     pub incarnation_id: String,
     pub repo_config: RepoConfig,
     pub base_zone_seqs: BTreeMap<ZoneId, u64>,
+    pub base_ops: NativeZoneOps,
     pub zone_ops: NativeZoneOps,
     pub message: String,
     pub slabs: Vec<NativeSlabWrite>,
@@ -48,12 +51,34 @@ pub struct NativeRequestUpload {
     pub diff_stat: RevisionDiffStat,
 }
 
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
+const REVISION_COLUMNS: &str = "revision_id, request_id, head_oid, base_zone_seqs_json, \
+     base_ops_json, ops_json, message, created_at_unix";
+
+pub fn compose_ops(layers: &[&NativeZoneOps]) -> NativeZoneOps {
+    let mut tree = BTreeMap::<ZoneId, BTreeMap<ScopePath, DeltaOp>>::new();
+    for (zone, ops) in layers.iter().flat_map(|layer| layer.iter()) {
+        let paths = tree.entry(zone.clone()).or_default();
+        for op in ops {
+            paths.insert(op.path().clone(), op.clone());
+        }
+    }
+    tree.into_iter()
+        .map(|(zone, ops)| (zone, ops.into_values().collect()))
+        .collect()
 }
 
-const REVISION_COLUMNS: &str = "revision_id, request_id, head_oid, base_zone_seqs_json, ops_json, \
-     message, created_at_unix";
+pub fn ops_contain(tree: &NativeZoneOps, pinned: &NativeZoneOps) -> bool {
+    pinned.iter().all(|(zone, ops)| {
+        ops.iter()
+            .all(|op| tree.get(zone).is_some_and(|tree| tree.contains(op)))
+    })
+}
+
+impl NativeRequestRevision {
+    pub fn tree_ops(&self) -> NativeZoneOps {
+        compose_ops(&[&self.base_ops, &self.zone_ops])
+    }
+}
 
 fn revision_row(row: &sea_orm::QueryResult) -> Result<NativeRequestRevision, PostgresError> {
     Ok(NativeRequestRevision {
@@ -61,17 +86,20 @@ fn revision_row(row: &sea_orm::QueryResult) -> Result<NativeRequestRevision, Pos
         request_id: row.try_get("", "request_id")?,
         head_oid: row.try_get("", "head_oid")?,
         base_zone_seqs: decode_json(row.try_get("", "base_zone_seqs_json")?)?,
+        base_ops: decode_json(row.try_get("", "base_ops_json")?)?,
         zone_ops: decode_json(row.try_get("", "ops_json")?)?,
         message: row.try_get("", "message")?,
         created_at_unix: i64_to_u64(row.try_get("", "created_at_unix")?, "revision time")?,
     })
 }
 
-pub(in crate::db) async fn main_oid<C: ConnectionTrait>(
+type Frontier = (ZoneId, u64, Option<ObjectId>);
+
+async fn frontiers<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
     zones: Option<&[ZoneId]>,
-) -> Result<Option<String>, PostgresError> {
+) -> Result<(String, Vec<Frontier>), PostgresError> {
     let rows = conn
         .query_all_raw(statement(
             "SELECT repo.incarnation_id, frontier.zone_id, frontier.head_seq, manifest.manifest_id
@@ -96,12 +124,28 @@ pub(in crate::db) async fn main_oid<C: ConnectionTrait>(
                 .transpose()?,
         ));
     }
-    Ok(native_main_oid(
-        &incarnation,
+    Ok((incarnation, frontiers))
+}
+
+fn frontier_oid<'a>(
+    incarnation: &str,
+    frontiers: impl IntoIterator<Item = &'a Frontier>,
+) -> Option<String> {
+    native_main_oid(
+        incarnation,
         frontiers
-            .iter()
+            .into_iter()
             .map(|(zone, head, manifest)| (zone, *head, manifest.as_ref())),
-    ))
+    )
+}
+
+pub(in crate::db) async fn main_oid<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    zones: Option<&[ZoneId]>,
+) -> Result<Option<String>, PostgresError> {
+    let (incarnation, frontiers) = frontiers(conn, repo_id, zones).await?;
+    Ok(frontier_oid(&incarnation, &frontiers))
 }
 
 pub(in crate::db) async fn view_main_oid<C: ConnectionTrait>(
@@ -119,12 +163,19 @@ pub(in crate::db) async fn view_mains<C: ConnectionTrait>(
     repo_id: &str,
     views: &Views,
 ) -> Result<RequestViewMains, PostgresError> {
-    let mut mains = Vec::new();
-    for definition in views.iter().filter(|view| !views.is_full(&view.id)) {
-        if let Some(oid) = view_main_oid(conn, repo_id, views, &definition.id).await? {
-            mains.push((definition.id.clone(), oid));
-        }
-    }
+    let (incarnation, frontiers) = frontiers(conn, repo_id, None).await?;
+    let mains = views
+        .iter()
+        .filter(|view| !views.is_full(&view.id))
+        .filter_map(|view| {
+            let zones = views.view_zones(&view.id);
+            let oid = frontier_oid(
+                &incarnation,
+                frontiers.iter().filter(|(zone, ..)| zones.contains(zone)),
+            )?;
+            Some((view.id.clone(), oid))
+        })
+        .collect::<Vec<_>>();
     Ok(RequestViewMains::new(views, mains))
 }
 
@@ -173,8 +224,8 @@ pub(in crate::db) async fn record_request_revision(
     tx.execute_raw(statement(
         "INSERT INTO scope_vcs_request_revisions (
             revision_id, repo_id, request_id, head_oid, base_zone_seqs_json, ops_json, message,
-            created_at_unix
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            created_at_unix, base_ops_json
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         vec![
             revision.id.as_str().into(),
             repo_id.into(),
@@ -184,6 +235,7 @@ pub(in crate::db) async fn record_request_revision(
             encode_json(&upload.zone_ops)?.into(),
             upload.message.as_str().into(),
             u64_to_i64(revision.created_at_unix, "revision time")?.into(),
+            encode_json(&upload.base_ops)?.into(),
         ],
     ))
     .await?;

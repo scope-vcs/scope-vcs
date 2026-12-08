@@ -12,10 +12,10 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{
-    requests::{MergeGitHead, RequestLifecycleMutation, StoppedAutoMergeIntent},
+    requests::{MergeGitHead, RequestBase, RequestLifecycleMutation, StoppedAutoMergeIntent},
     views::ZoneId,
 };
-use scope_vcs::CommittedZone;
+use scope_vcs::{CommittedZone, native_empty_main_oid};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use std::collections::BTreeMap;
 
@@ -27,6 +27,7 @@ pub struct NativeRequestMergeCommand {
     pub expected_request_head_oid: String,
     pub expected_auto_merge: Option<ExpectedRequestAutoMerge>,
     pub expected_merge_evidence: ExpectedRequestMergeEvidence,
+    pub prepared_repository_change_version: u64,
     pub commit: NativeCommit,
     pub now_unix: u64,
 }
@@ -39,30 +40,6 @@ pub struct NativeRequestMergeMutation {
     pub stopped_auto_merges: Vec<StoppedAutoMergeIntent>,
 }
 
-#[derive(Debug)]
-pub struct NativeRequestMergeRejection {
-    pub error: PostgresError,
-    pub stopped_auto_merge: Option<StoppedAutoMergeIntent>,
-}
-
-impl From<PostgresError> for NativeRequestMergeRejection {
-    fn from(error: PostgresError) -> Self {
-        Self {
-            error,
-            stopped_auto_merge: None,
-        }
-    }
-}
-
-impl From<RejectedMerge> for NativeRequestMergeRejection {
-    fn from(rejected: RejectedMerge) -> Self {
-        Self {
-            error: rejected.error,
-            stopped_auto_merge: rejected.auto_merge_stop,
-        }
-    }
-}
-
 const SAVEPOINT: &str = "native_request_merge";
 
 impl RequestStore {
@@ -70,7 +47,7 @@ impl RequestStore {
     pub async fn merge_native_request(
         &self,
         command: NativeRequestMergeCommand,
-    ) -> Result<NativeRequestMergeMutation, NativeRequestMergeRejection> {
+    ) -> Result<NativeRequestMergeMutation, RejectedMerge> {
         let repo_id = command.commit.repo_id.clone();
         let tx = self.db.begin().await.map_err(PostgresError::from)?;
         lock_repository(&tx, &repo_id, RepositoryLock::MainWrite).await?;
@@ -82,9 +59,9 @@ impl RequestStore {
             }
             Err(rejected) if rejected.auto_merge_stop.is_some() => {
                 tx.commit().await.map_err(PostgresError::from)?;
-                Err(rejected.into())
+                Err(rejected)
             }
-            Err(rejected) => Err(rejected.into()),
+            Err(rejected) => Err(rejected),
         }
     }
 }
@@ -102,7 +79,9 @@ async fn merge_in(
         checked_at_unix: command.now_unix,
     };
     let mut locked = LockedMerge::lock(tx, repo_id, &claim).await?;
-    let onto = native_vcs::main_oid(tx, repo_id, None).await?;
+    let onto = native_vcs::main_oid(tx, repo_id, None)
+        .await?
+        .unwrap_or_else(|| native_empty_main_oid(&locked.context.record.incarnation_id));
     let view_mains = if locked.reads_view_main() {
         native_vcs::view_mains(tx, repo_id, &locked.context.views).await?
     } else {
@@ -121,11 +100,9 @@ async fn merge_in(
             &claim,
             &view_mains,
             MergeLanding {
-                git_head: onto.as_deref().map_or(MergeGitHead::Missing, |main_oid| {
-                    MergeGitHead::AsPrepared { main_oid }
-                }),
+                git_head: MergeGitHead::AsPrepared { main_oid: &onto },
                 prepared_request_head_oid: &command.expected_request_head_oid,
-                prepared_repository_change_version: locked.context.record.change_version,
+                prepared_repository_change_version: command.prepared_repository_change_version,
                 merged_main_oid: &main_oid,
                 merged_event_id: command.merged_event_id.clone(),
                 now_unix: command.now_unix,
@@ -165,26 +142,31 @@ async fn retargeted_children(
     locked: &LockedMerge,
     merged_head_oid: &str,
 ) -> Result<Vec<RequestStackChildFacts>, PostgresError> {
+    let repo_id = &locked.context.record.id;
+    let merged = native_vcs::latest_request_revision(tx, &locked.request.id)
+        .await?
+        .ok_or_else(|| PostgresError::conflict("merged request has no native revision"))?;
     let mut facts = Vec::new();
     for child in children(tx, &locked.request.id).await? {
         let change = child.change()?;
-        let view_main = native_vcs::view_main_oid(
-            tx,
-            &locked.context.record.id,
-            &locked.context.views,
-            &child.view,
-        )
-        .await?;
+        let parent_contains_pin = match native_vcs::latest_request_revision(tx, &child.id).await? {
+            Some(revision) => native_vcs::ops_contain(&merged.tree_ops(), &revision.base_ops),
+            None => {
+                matches!(&change.base, RequestBase::Request { revision_id, .. } if *revision_id == merged.revision_id)
+            }
+        };
+        let view_main =
+            native_vcs::view_main_oid(tx, repo_id, &locked.context.views, &child.view).await?;
         facts.push(RequestStackChildFacts {
             parent_head_oid: merged_head_oid.to_string(),
             request_id: child.id.clone(),
             head_oid: change.head_oid.clone(),
             base_version: change.base_version,
-            parent_contains_pin: true,
-            main_contains_pin: true,
+            parent_contains_pin,
+            main_contains_pin: parent_contains_pin,
             contained_main_oid: view_main.clone(),
             accepted_view_main_oid: view_main,
-            contained_main_descends_from_ancestor: true,
+            contained_main_descends_from_ancestor: parent_contains_pin,
         });
     }
     Ok(facts)

@@ -1,7 +1,7 @@
 use super::{
     access::{NativeRepo, NativeWriter},
     compaction,
-    merge::{MERGE_ATTEMPTS, MergeInput, Planned, native_commit, plan_commit, retries},
+    merge::{MERGE_ATTEMPTS, MergeInput, Planned, native_commit, plan_commit},
     objects::Uploads,
     paths, rebuild, storage,
     write::notify_repo_change,
@@ -11,7 +11,10 @@ use crate::{
     use_cases::request_merge::RequestMergeFailure,
 };
 use scope_domain::{repository::access::RepositoryAccessContext, requests::Request};
-use scope_postgres::db::{ExpectedRequestAutoMerge, NativeRequestMergeCommand};
+use scope_postgres::{
+    db::{ExpectedRequestAutoMerge, NativeRequestMergeCommand},
+    error::{PostgresError, PostgresErrorKind},
+};
 use scope_product_analytics::ProductEvent;
 use scope_vcs::MergeConflict;
 
@@ -94,9 +97,11 @@ pub(crate) async fn merge_request(
         uploads: &uploads,
         staged: &staged,
         base_zone_seqs: &revision.base_zone_seqs,
+        base_overlay: Some(&revision.base_ops),
         message: &message,
     };
     for attempt in 1..=MERGE_ATTEMPTS {
+        let prepared = change_version(state, &writer.repo.repo_id).await?;
         let (commit, merged_slabs) = match plan_commit(state, &input).await? {
             Planned::Conflicted(conflicts) => return Err(conflict(&conflicts)),
             Planned::Unchanged => (
@@ -115,6 +120,7 @@ pub(crate) async fn merge_request(
                 expected_request_head_oid: change.head_oid.clone(),
                 expected_auto_merge: command.expected_auto_merge.clone(),
                 expected_merge_evidence: evidence.clone(),
+                prepared_repository_change_version: prepared,
                 commit,
                 now_unix: crate::persistence::unix_now()?,
             })
@@ -139,15 +145,38 @@ pub(crate) async fn merge_request(
             Err(rejection) => rejection,
         };
         storage::discard_unless_ambiguous(state, &merged_slabs, &rejection.error).await;
-        let stopped = rejection.stopped_auto_merge.is_some();
+        let stopped = rejection.auto_merge_stop.is_some();
         crate::use_cases::request_auto_merge::after_auto_merges_stopped(
             state,
-            rejection.stopped_auto_merge,
+            rejection.auto_merge_stop,
         );
-        if stopped || !retries(&rejection.error, attempt) {
+        if stopped
+            || attempt == MERGE_ATTEMPTS
+            || !main_moved(state, &writer.repo.repo_id, prepared, &rejection.error).await?
+        {
             return Err(rejection.error.into());
         }
         tracing::debug!(error = %rejection.error, attempt, "native request merge raced main; retrying");
     }
     Err(ApiError::conflict("main kept moving during the merge; retry").into())
+}
+
+async fn change_version(state: &AppState, repo_id: &str) -> Result<u64, ApiError> {
+    state
+        .metadata
+        .native_vcs()
+        .repository_change_version(repo_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("repository not found"))
+}
+
+async fn main_moved(
+    state: &AppState,
+    repo_id: &str,
+    prepared: u64,
+    error: &PostgresError,
+) -> Result<bool, ApiError> {
+    Ok(error.kind == PostgresErrorKind::RepositoryMoved
+        || (error.kind == PostgresErrorKind::Conflict
+            && change_version(state, repo_id).await? != prepared))
 }

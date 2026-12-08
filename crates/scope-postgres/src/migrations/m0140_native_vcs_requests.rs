@@ -24,6 +24,7 @@ impl MigrationTrait for Migration {
                     head_oid TEXT NOT NULL CHECK (char_length(head_oid) = 40),
                     base_zone_seqs_json JSONB NOT NULL,
                     ops_json JSONB NOT NULL,
+                    base_ops_json JSONB NOT NULL DEFAULT '{}'::jsonb,
                     message TEXT NOT NULL DEFAULT '',
                     created_at_unix BIGINT NOT NULL CHECK (created_at_unix >= 0)
                 );

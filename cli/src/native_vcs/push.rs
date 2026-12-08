@@ -10,7 +10,10 @@ use super::{
     store::ZoneState,
 };
 use crate::error::CliError;
-use scope_domain::{policy::ScopePath, views::ZoneId};
+use scope_domain::{
+    policy::ScopePath,
+    views::{ViewId, ZoneId},
+};
 use scope_vcs::{
     ApplyRequest, ChangeId, CommittedZone, DeltaOp, ObjectId, PathRejection, PathRejectionReason,
     PrepareRequest, UploadedObject, ZoneDelta, authorize_path, blob_id, policy_digest,
@@ -44,11 +47,15 @@ pub(super) struct Staged {
     files: BTreeMap<ScopePath, Option<CachedFile>>,
 }
 
-fn policy_rejection(workspace: &Workspace, change: &LocalChange) -> Option<PathRejection> {
+fn policy_rejection(
+    workspace: &Workspace,
+    view: &ViewId,
+    change: &LocalChange,
+) -> Option<PathRejection> {
     if workspace.labels_authoritative {
         return authorize_path(
             &workspace.config,
-            &workspace.marker.view,
+            view,
             &change.path,
             change.status != ChangeKind::Deleted,
         )
@@ -57,10 +64,7 @@ fn policy_rejection(workspace: &Workspace, change: &LocalChange) -> Option<PathR
     let reason = if change.protected {
         PathRejectionReason::ProtectedPath
     } else if change.status != ChangeKind::Added
-        && !workspace
-            .config
-            .views()
-            .reads_zone(&workspace.marker.view, &change.zone)
+        && !workspace.config.views().reads_zone(view, &change.zone)
     {
         PathRejectionReason::OutsideView
     } else {
@@ -72,10 +76,14 @@ fn policy_rejection(workspace: &Workspace, change: &LocalChange) -> Option<PathR
     })
 }
 
-pub(super) fn enforce_policy(workspace: &Workspace, changes: &[LocalChange]) -> anyhow::Result<()> {
+pub(super) fn enforce_policy(
+    workspace: &Workspace,
+    view: &ViewId,
+    changes: &[LocalChange],
+) -> anyhow::Result<()> {
     let rejections = changes
         .iter()
-        .filter_map(|change| policy_rejection(workspace, change))
+        .filter_map(|change| policy_rejection(workspace, view, change))
         .collect::<Vec<_>>();
     if rejections.is_empty() {
         return Ok(());
@@ -273,7 +281,7 @@ pub fn push_workspace(
     if scanned.changes.is_empty() {
         return Err(CliError::usage("nothing to push; the workspace is clean").into());
     }
-    enforce_policy(workspace, &scanned.changes)?;
+    enforce_policy(workspace, &workspace.marker.view, &scanned.changes)?;
     let staged = stage(workspace, &scanned.changes)?;
     let view = workspace.marker.view.clone();
     let prepared = remote.prepare(

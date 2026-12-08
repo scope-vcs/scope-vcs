@@ -229,9 +229,12 @@ impl RepositoryStore {
             if current.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
                 let oid =
                     super::native_vcs::view_main_oid(&tx, &context.record.id, &current.views, view)
-                        .await?;
+                        .await?
+                        .unwrap_or_else(|| {
+                            scope_vcs::native_empty_main_oid(&current.record.incarnation_id)
+                        });
                 tx.commit().await?;
-                return Ok(oid);
+                return Ok(Some(oid));
             }
             if view == current.views.full()
                 && let Some(head) = entities::git_head::Entity::find_by_id(&context.record.id)
@@ -304,10 +307,11 @@ impl RepositoryAccessRead {
         let views = &self.context.views;
         let reader_main = match reader_view {
             Some(view) => Some(ReaderMain {
-                visible_files: super::native_vcs::public_files_visible(
+                visible_files: super::native_vcs::view_files_visible(
                     conn,
                     &record.id,
                     &self.repo_config,
+                    view,
                 )
                 .await?,
                 head_oid: super::native_vcs::view_main_oid(conn, &record.id, views, view).await?,

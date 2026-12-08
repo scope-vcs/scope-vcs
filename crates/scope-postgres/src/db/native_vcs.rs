@@ -29,11 +29,15 @@ pub use reads::{
     NativeDeltaPage, NativeDeltaPageLimit, NativeObjectLocation, NativePathState,
     NativePolicyRules, NativeStoredObject, NativeZoneFrontier, NativeZoneHead,
 };
-pub use requests::{NativeRequestRevision, NativeRequestUpload, NativeZoneOps};
+pub(super) use rebuild::release_request_objects;
+pub use requests::{
+    NativeRequestRevision, NativeRequestUpload, NativeZoneOps, compose_ops, ops_contain,
+};
 pub(super) use requests::{
-    is_native, main_oid, record_request_revision, view_main_oid, view_mains,
+    is_native, latest_request_revision, main_oid, record_request_revision, view_main_oid,
+    view_mains,
 };
 pub use retention::{NativeHistoryPrune, NativeHistoryRetention, NativeMergeHistory};
 pub use rows::NativeSlabRecord;
 pub use tickets::NativeUploadTicket;
-pub(super) use web_reads::public_files_visible;
+pub(super) use web_reads::{public_files_visible, view_files_visible};

@@ -43,7 +43,7 @@ pub use manifest_chunks::{
 pub use merge::{
     MainHistory, MergeConflict, MergeConflictKind, VersionSide, ZoneMergeOutcome, merge_zone_deltas,
 };
-pub use oid::{native_main_oid, native_revision_oid};
+pub use oid::{native_empty_main_oid, native_main_oid, native_revision_oid};
 pub use open_pages::{DEFAULT_OPEN_PAGE_ENTRIES, OpenPage, OpenPages};
 pub use policy::policy_digest;
 pub use slab::{SealedSlab, SlabWriter};

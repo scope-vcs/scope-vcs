@@ -1,7 +1,7 @@
 use super::{
     access::NativeRepo,
-    requests::parent_revision,
     revisions::{self, RevisionChange, RevisionSide},
+    storage,
 };
 use crate::{
     error::ApiError,
@@ -37,11 +37,10 @@ struct Reader<'a> {
     repo: NativeRepo,
     policy: &'a RepositoryReadPolicy,
     request: &'a Request,
-    parent: Option<NativeRequestRevision>,
 }
 
 impl<'a> Reader<'a> {
-    async fn open(
+    fn open(
         state: &'a AppState,
         policy: &'a RepositoryReadPolicy,
         request: &'a Request,
@@ -53,20 +52,22 @@ impl<'a> Reader<'a> {
                 record.id.clone(),
                 record.incarnation_id.clone(),
                 policy.repo_config.clone(),
-                &request.view,
+                policy.context.access.required_reader_view()?,
             ),
             policy,
             request,
-            parent: parent_revision(state, request).await?,
         })
     }
 
-    async fn revision(&self, head_oid: &str) -> Result<Option<NativeRequestRevision>, ApiError> {
+    async fn revision(
+        &self,
+        revision: &RequestRevision,
+    ) -> Result<Option<NativeRequestRevision>, ApiError> {
         Ok(self
             .state
             .metadata
             .native_vcs()
-            .request_revision_at_head(&self.request.id, head_oid)
+            .request_revision(&self.request.id, &revision.id)
             .await?)
     }
 
@@ -76,33 +77,41 @@ impl<'a> Reader<'a> {
         native: &NativeRequestRevision,
         mode: RequestComparisonMode,
     ) -> Result<Vec<RevisionChange>, ApiError> {
-        let parent = self.parent.as_ref();
         let previous = match mode {
-            RequestComparisonMode::Push => self.revision(&revision.old_head_oid).await?,
+            RequestComparisonMode::Push => {
+                self.state
+                    .metadata
+                    .native_vcs()
+                    .request_revision_at_head(&self.request.id, &revision.old_head_oid)
+                    .await?
+            }
             RequestComparisonMode::Request | RequestComparisonMode::Commit => None,
         };
         let (old, touched) = match &previous {
             Some(previous) => (
-                RevisionSide::head_of(previous, parent),
+                RevisionSide::head_of(previous),
                 revisions::touched(&[&previous.zone_ops, &native.zone_ops]),
             ),
             None => (
-                RevisionSide::base_of(native, parent),
+                RevisionSide::base_of(native),
                 revisions::touched(&[&native.zone_ops]),
             ),
         };
         let changes = revisions::changes(
             self.state,
             &self.repo.repo_id,
-            (old, RevisionSide::head_of(native, parent)),
+            (old, RevisionSide::head_of(native)),
             &touched,
         )
         .await?;
         let views = &self.policy.context.views;
-        let reader = self.policy.context.access.required_reader_view()?;
+        let reader = &self.repo.view;
+        let config = &self.policy.repo_config;
         Ok(changes
             .into_iter()
-            .filter(|change| views.shows(reader, &change.path, &change.zone))
+            .filter(|change| {
+                views.shows(reader, &change.path, &config.label_for_path(&change.path))
+            })
             .collect())
     }
 
@@ -161,6 +170,11 @@ pub(crate) async fn list_revisions(
     request: &Request,
     selection: RequestRevisionSelection,
 ) -> Result<RequestRevisionList, ApiError> {
+    if selection.commit.is_some() && selection.revision.is_none() {
+        return Err(ApiError::bad_request(
+            "a request commit selection also needs its revision",
+        ));
+    }
     let mode = selected_mode(selection.comparison, selection.commit.is_some())?;
     let window = state
         .metadata
@@ -174,21 +188,22 @@ pub(crate) async fn list_revisions(
     let review_revision_id =
         select_request_review_revision(&window.revisions, selection.revision.as_deref())?
             .map(|revision| revision.id.clone());
-    let reader = Reader::open(state, policy, request).await?;
+    let reader = Reader::open(state, policy, request)?;
     let reads_full = policy.context.access.reads_full_view(&policy.context.views);
     let mut comparison = None;
     let mut revisions = Vec::with_capacity(window.revisions.len());
     for revision in window.revisions {
-        let Some(native) = reader.revision(&revision.new_head_oid).await? else {
+        let Some(native) = reader.revision(&revision).await? else {
             revisions.push(listed(revision, Vec::new(), (reads_full, false)));
             continue;
         };
         let changes = reader
             .changes(&revision, &native, RequestComparisonMode::Request)
             .await?;
+        let visible = reads_full || !changes.is_empty();
         if review_revision_id.as_deref() == Some(revision.id.as_str()) {
             if let Some(commit) = selection.commit.as_deref()
-                && commit != native.head_oid
+                && (!visible || commit != native.head_oid)
             {
                 return Err(ApiError::not_found("request revision commit not found"));
             }
@@ -196,17 +211,23 @@ pub(crate) async fn list_revisions(
                 RequestComparisonMode::Push => reader.changes(&revision, &native, mode).await?,
                 RequestComparisonMode::Request | RequestComparisonMode::Commit => changes.clone(),
             };
+            let base_oid = match mode {
+                RequestComparisonMode::Push => revision.old_head_oid.as_str(),
+                RequestComparisonMode::Request | RequestComparisonMode::Commit => {
+                    revision.base.review_base_oid()
+                }
+            };
+            let shown = |oid: &str| visible.then(|| git_oid(oid)).transpose();
             comparison = Some(RequestComparisonResponse {
                 revision_id: revision.id.clone(),
                 mode,
-                base_oid: Some(git_oid(&revision.old_head_oid)?),
-                head_oid: Some(git_oid(&native.head_oid)?),
+                base_oid: shown(base_oid)?,
+                head_oid: shown(&native.head_oid)?,
                 files: reader.files(&compared).await?,
                 inspection: RequestRevisionInspectionState::Complete,
             });
         }
-        let visible = !changes.is_empty();
-        let commits = if visible || reads_full {
+        let commits = if visible {
             vec![RequestRevisionCommitResponse {
                 oid: native.head_oid.clone(),
                 parent_oids: vec![revision.base.review_base_oid().to_string()],
@@ -258,11 +279,8 @@ pub(crate) async fn diff_file(
     path: &ScopePath,
 ) -> Result<ReviewFileDiffResponse, ApiError> {
     let not_found = || ApiError::not_found("request revision file not found");
-    let reader = Reader::open(state, policy, request).await?;
-    let native = reader
-        .revision(&revision.new_head_oid)
-        .await?
-        .ok_or_else(not_found)?;
+    let reader = Reader::open(state, policy, request)?;
+    let native = reader.revision(revision).await?.ok_or_else(not_found)?;
     let mode = match range {
         RequestDiffRange::Request => RequestComparisonMode::Request,
         RequestDiffRange::Push => RequestComparisonMode::Push,
@@ -285,7 +303,7 @@ pub(crate) async fn diff_file(
         .filter(|entry| entry.size_bytes <= MAX_RENDERED_TEXT_BYTES as u64)
         .map(|entry| entry.object_id)
         .collect::<BTreeSet<_>>();
-    let blobs = revisions::load_blobs(
+    let blobs = storage::load_blobs(
         state,
         &reader.repo,
         ids,

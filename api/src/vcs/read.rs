@@ -283,7 +283,7 @@ pub(super) async fn sync_with_limits(
                     true
                 })
                 .collect();
-            let located = storage::locate(state, repo.incarnation(), stored).await?;
+            let located = storage::locate(state, repo.incarnation(), stored, true).await?;
             objects.extend(located.inline.into_iter().map(|(id, bytes)| WireObject {
                 zone: zone.clone(),
                 id,
@@ -374,5 +374,5 @@ pub(super) async fn objects(
     }
     ensure_current_policy(state, &repo).await?;
     let wanted = wanted.into_iter().collect::<Vec<_>>();
-    storage::load_objects(state, &repo, &wanted, MAX_FETCH_BYTES).await
+    storage::load_objects(state, &repo, &wanted, MAX_FETCH_BYTES, true).await
 }

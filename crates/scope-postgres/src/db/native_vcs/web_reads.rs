@@ -1,15 +1,15 @@
-use super::rows::{path_entry, seq, seq_column, zone, zone_ids};
+use super::rows::{path_entry, seq, seq_column, statement, zone, zone_ids};
 use crate::{db::NativeVcsStore, error::PostgresError};
-use scope_domain::{policy::ScopePath, repo_config::RepoConfig, views::ZoneId};
+use scope_domain::{
+    policy::ScopePath,
+    repo_config::RepoConfig,
+    views::{ViewId, ZoneId},
+};
 use scope_vcs::{ZoneEntry, policy_digest};
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, QueryResult};
 use std::collections::BTreeMap;
 
 const PUBLIC_SCAN_BATCH: i64 = 1000;
-
-fn statement(sql: &str, values: Vec<Value>) -> Statement {
-    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
-}
 
 fn stored_path(row: &QueryResult) -> Result<ScopePath, PostgresError> {
     ScopePath::parse(&row.try_get::<String>("", "path")?).map_err(PostgresError::internal)
@@ -20,10 +20,19 @@ pub(in crate::db) async fn public_files_visible(
     repo_id: &str,
     config: &RepoConfig,
 ) -> Result<bool, PostgresError> {
+    match config.views().anyone() {
+        Some(anyone) => view_files_visible(conn, repo_id, config, anyone).await,
+        None => Ok(false),
+    }
+}
+
+pub(in crate::db) async fn view_files_visible(
+    conn: &impl ConnectionTrait,
+    repo_id: &str,
+    config: &RepoConfig,
+    view: &ViewId,
+) -> Result<bool, PostgresError> {
     let views = config.views();
-    let Some(anyone) = views.anyone() else {
-        return Ok(false);
-    };
     let stale = conn
         .query_one_raw(statement(
             "SELECT 1 AS present FROM scope_vcs_zone_frontiers
@@ -34,7 +43,7 @@ pub(in crate::db) async fn public_files_visible(
         .await?
         .is_some();
     if !stale {
-        let zones = views.view_zones(anyone).into_iter().collect::<Vec<_>>();
+        let zones = views.view_zones(view).into_iter().collect::<Vec<_>>();
         return Ok(conn
             .query_one_raw(statement(
                 "SELECT 1 AS present FROM scope_vcs_path_versions
@@ -66,7 +75,7 @@ pub(in crate::db) async fn public_files_visible(
         let exhausted = (rows.len() as i64) < PUBLIC_SCAN_BATCH;
         for row in &rows {
             let path = stored_path(row)?;
-            if views.shows(anyone, &path, &config.label_for_path(&path)) {
+            if views.shows(view, &path, &config.label_for_path(&path)) {
                 return Ok(true);
             }
             after = path.as_str().to_string();

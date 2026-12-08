@@ -16,6 +16,7 @@ impl RequestStore {
              LEFT JOIN scope_git_heads head ON head.repo_id = request.repo_id
              WHERE request.merged_at_unix IS NULL AND request.closed_at_unix IS NULL
                AND ($1::text IS NULL OR request.id > $1)
+               AND NOT EXISTS (SELECT 1 FROM scope_repositories repo WHERE repo.id = request.repo_id AND repo.vcs_backend = 'native')
                AND EXISTS (SELECT 1 FROM scope_request_revisions revision WHERE revision.request_id = request.id AND revision.new_head_oid = request.head_oid)
                AND (evaluation.request_id IS NULL
                     OR (evaluation.state = 'started' AND evaluation.check_private_main_oid IS NOT NULL AND evaluation.check_private_main_oid IS DISTINCT FROM head.head_oid)

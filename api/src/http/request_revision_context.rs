@@ -48,6 +48,7 @@ pub(crate) async fn publish(
     };
     let snapshot =
         super::request_state::load(&state, &viewer, &owner, &repo_name, &request_id).await?;
+    crate::vcs::reject_native(&snapshot.repository.record, "Updating a request base")?;
     let request = &snapshot.request;
     let change = request.change()?;
     let incarnation = snapshot.repository.incarnation();

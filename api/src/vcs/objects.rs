@@ -86,7 +86,7 @@ pub(super) fn is_stored(
 
 pub(super) async fn verify_possession(
     state: &AppState,
-    repo_id: &str,
+    (repo_id, request_id): (&str, Option<&str>),
     zone_ops: &ZoneOps,
     uploads: &Uploads,
 ) -> Result<ZoneObjects, ApiError> {
@@ -117,7 +117,7 @@ pub(super) async fn verify_possession(
     let stored = state
         .metadata
         .native_vcs()
-        .published_objects_in(repo_id, &zones, &ids)
+        .published_objects_in(repo_id, &zones, &ids, request_id)
         .await?;
     let mut to_store = ZoneObjects::new();
     let mut expanded_bytes = 0_u64;

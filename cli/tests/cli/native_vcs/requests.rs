@@ -171,3 +171,42 @@ fn native_request_start_uploads_workspace_edits_and_push_sends_new_revisions() {
 fn marker_frontier(marker: &Value) -> std::collections::BTreeMap<scope_domain::views::ZoneId, u64> {
     serde_json::from_value(marker["frontier"].clone()).unwrap()
 }
+
+#[test]
+fn native_workspaces_inside_a_parent_git_checkout_start_native_requests() {
+    let harness = Harness::new();
+    let workspace = harness.clone_private();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(harness.work.path())
+        .status()
+        .unwrap();
+    assert!(init.success());
+    fs::write(workspace.join("README.md"), "nested\n").unwrap();
+    let started = harness.run(&workspace, &["request", "start", "nested-change"]);
+    assert_eq!(started["request_id"], "req_native", "{started}");
+    assert_eq!(harness.requests.lock().unwrap().revisions.len(), 1);
+}
+
+#[test]
+fn native_request_start_enforces_local_policy_for_the_selected_view() {
+    let harness = Harness::new();
+    let workspace = harness.clone_private();
+    fs::write(
+        workspace.join("internal/secret.ts"),
+        "export const secret = 3;\n",
+    )
+    .unwrap();
+    let refused = harness.output(
+        &workspace,
+        &["request", "start", "public-change", "--view", "public"],
+    );
+    assert!(!refused.status.success());
+    let message = [&refused.stdout[..], &refused.stderr[..]].concat();
+    assert!(
+        String::from_utf8_lossy(&message).contains("local policy blocks"),
+        "{}",
+        String::from_utf8_lossy(&message)
+    );
+    assert!(harness.requests.lock().unwrap().revisions.is_empty());
+}

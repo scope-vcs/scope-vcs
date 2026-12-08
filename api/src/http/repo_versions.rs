@@ -153,6 +153,7 @@ async fn request_reader(
 ) -> Result<RequestReader, ApiError> {
     let (repo, viewer_user_id) =
         repo_and_access(read.state, read.viewer, read.owner, read.repo).await?;
+    crate::vcs::reject_native(&repo.context.record, "Browsing request files")?;
     let access = repo.context.access.clone();
     let reader = match read.view.clone() {
         Some(view) => view,

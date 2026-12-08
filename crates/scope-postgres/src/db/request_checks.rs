@@ -84,9 +84,14 @@ impl RequestStore {
                 "request changed while evaluating CI",
             ));
         }
-        let github_repository_id = repository_github_connection(&tx, &request.repo_id)
-            .await?
-            .map(|connection| connection.github_repository_id);
+        let github_repository_id = match repo.vcs_backend {
+            scope_domain::repository::VcsBackend::Native => None,
+            scope_domain::repository::VcsBackend::Git => {
+                repository_github_connection(&tx, &request.repo_id)
+                    .await?
+                    .map(|connection| connection.github_repository_id)
+            }
+        };
         if github_repository_id != command.evaluation.github_repository_id {
             return Err(PostgresError::conflict(
                 "request check provider changed while evaluating CI",

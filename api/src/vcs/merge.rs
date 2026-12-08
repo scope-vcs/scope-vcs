@@ -31,6 +31,7 @@ const MAX_MERGE_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
 struct PathHistory {
     current: BTreeMap<ScopePath, NativePathState>,
     base: BTreeMap<ScopePath, NativePathState>,
+    overlay: BTreeMap<ScopePath, Option<VersionSide>>,
 }
 
 impl MainHistory for PathHistory {
@@ -39,10 +40,14 @@ impl MainHistory for PathHistory {
     }
 
     fn base_entry(&self, path: &ScopePath) -> Option<VersionSide> {
-        self.base
-            .get(path)
-            .and_then(|state| state.entry.as_ref())
-            .map(VersionSide::from)
+        match self.overlay.get(path) {
+            Some(side) => *side,
+            None => self
+                .base
+                .get(path)
+                .and_then(|state| state.entry.as_ref())
+                .map(VersionSide::from),
+        }
     }
 
     fn head_entry(&self, path: &ScopePath) -> Option<VersionSide> {
@@ -107,7 +112,7 @@ async fn plan_zone(
     repo: &NativeRepo,
     zone: &ZoneId,
     (base_seq, head): (u64, u64),
-    ops: &[DeltaOp],
+    (ops, overlay): (&[DeltaOp], &[DeltaOp]),
     wanted: &mut BTreeSet<ObjectId>,
 ) -> Result<ZonePlan, ApiError> {
     let paths = ops.iter().map(|op| op.path().clone()).collect::<Vec<_>>();
@@ -127,6 +132,10 @@ async fn plan_zone(
     let history = PathHistory {
         current: snapshot.current,
         base: snapshot.base,
+        overlay: overlay
+            .iter()
+            .map(|op| (op.path().clone(), VersionSide::of_op(op)))
+            .collect(),
     };
     for op in ops {
         let path = op.path();
@@ -152,33 +161,6 @@ async fn plan_zone(
         history,
         ops: ops.to_vec(),
     })
-}
-
-async fn merge_inputs(
-    state: &AppState,
-    repo: &NativeRepo,
-    wanted: BTreeSet<ObjectId>,
-    uploads: &Uploads,
-) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
-    let mut blobs = BTreeMap::new();
-    let mut stored_ids = Vec::new();
-    let mut uploaded_bytes = 0_u64;
-    for id in wanted {
-        match uploads.get(&id) {
-            Some(bytes) => {
-                uploaded_bytes = uploaded_bytes.saturating_add(bytes.len() as u64);
-                blobs.insert(id, bytes.clone());
-            }
-            None => stored_ids.push(id),
-        }
-    }
-    let Some(budget) = MAX_MERGE_INPUT_BYTES.checked_sub(uploaded_bytes) else {
-        return Err(too_large("read", MAX_MERGE_INPUT_BYTES));
-    };
-    if !stored_ids.is_empty() {
-        blobs.extend(storage::load_objects(state, repo, &stored_ids, budget).await?);
-    }
-    Ok(blobs)
 }
 
 fn merge_plans(
@@ -257,7 +239,7 @@ async fn merged_objects(
     let published = state
         .metadata
         .native_vcs()
-        .published_objects_in(repo_id, &zones, &ids)
+        .published_objects_in(repo_id, &zones, &ids, None)
         .await?;
     let mut needed = ZoneObjects::new();
     for (zone, merge) in merges {
@@ -341,6 +323,7 @@ pub(super) struct MergeInput<'a> {
     pub(super) uploads: &'a Uploads,
     pub(super) staged: &'a StagedObjects,
     pub(super) base_zone_seqs: &'a BTreeMap<ZoneId, u64>,
+    pub(super) base_overlay: Option<&'a ZoneOps>,
     pub(super) message: &'a str,
 }
 
@@ -363,7 +346,8 @@ pub(super) async fn merge(
     let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.request_ops)?;
     rebuild::ensure_current_policy(state, repo).await?;
     let uploads = Uploads::verify(request.uploaded_objects)?;
-    let uploaded = objects::verify_possession(state, &repo.repo_id, &zone_ops, &uploads).await?;
+    let uploaded =
+        objects::verify_possession(state, (&repo.repo_id, None), &zone_ops, &uploads).await?;
     let staged = storage::stage(state, repo.incarnation(), uploaded).await?;
     let input = MergeInput {
         writer: &writer,
@@ -371,6 +355,7 @@ pub(super) async fn merge(
         uploads: &uploads,
         staged: &staged,
         base_zone_seqs: &request.base_zone_seqs,
+        base_overlay: None,
         message: &request.message,
     };
     let result = land(state, &input).await;
@@ -413,9 +398,30 @@ async fn merge_zones(
             )));
         }
         read::ensure_after_floor(zone, base_seq, &current)?;
-        plans.push(plan_zone(state, repo, zone, (base_seq, head), ops, &mut wanted).await?);
+        let overlay = input
+            .base_overlay
+            .and_then(|overlay| overlay.get(zone))
+            .map_or(&[][..], Vec::as_slice);
+        plans.push(
+            plan_zone(
+                state,
+                repo,
+                zone,
+                (base_seq, head),
+                (ops, overlay),
+                &mut wanted,
+            )
+            .await?,
+        );
     }
-    let blobs = merge_inputs(state, repo, wanted, input.uploads).await?;
+    let blobs = storage::load_blobs(
+        state,
+        repo,
+        wanted,
+        input.uploads.blobs(),
+        MAX_MERGE_INPUT_BYTES,
+    )
+    .await?;
     run_merges(plans, blobs).await
 }
 
@@ -496,10 +502,6 @@ pub(super) async fn plan_commit(
     }
 }
 
-pub(super) fn retries(error: &PostgresError, attempt: usize) -> bool {
-    error.kind == PostgresErrorKind::Conflict && attempt < MERGE_ATTEMPTS
-}
-
 async fn not_committed(
     state: &AppState,
     repo: &NativeRepo,
@@ -546,7 +548,7 @@ async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<Landing, Abort
             }
             Err(error) => {
                 storage::discard_unless_ambiguous(state, &merged_slabs, &error).await;
-                if !retries(&error, attempt) {
+                if error.kind != PostgresErrorKind::Conflict || attempt == MERGE_ATTEMPTS {
                     return Err(Abort::Commit(error));
                 }
                 tracing::debug!(%error, attempt, "native merge raced another push; retrying");
@@ -653,6 +655,7 @@ mod tests {
                             entry: Some(entry(base)),
                         },
                     )]),
+                    overlay: BTreeMap::new(),
                 },
                 ops: vec![DeltaOp::Upsert {
                     path,
