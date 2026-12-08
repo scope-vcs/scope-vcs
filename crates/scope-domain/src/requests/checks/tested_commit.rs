@@ -44,6 +44,7 @@ impl CheckCommitBase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitHubTestedCommit {
     Head,
+    Export { oid: String },
     CheckCommit { oid: String, base: CheckCommitBase },
     Conflict,
 }
@@ -51,7 +52,7 @@ pub enum GitHubTestedCommit {
 impl GitHubTestedCommit {
     pub fn target(&self) -> GitHubCheckTarget {
         match self {
-            Self::Head => GitHubCheckTarget::Head,
+            Self::Head | Self::Export { .. } => GitHubCheckTarget::Head,
             Self::CheckCommit { .. } | Self::Conflict => GitHubCheckTarget::CheckCommit,
         }
     }

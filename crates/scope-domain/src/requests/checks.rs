@@ -189,6 +189,12 @@ impl RequestCheckEvaluation {
         }
     }
 
+    fn test_export(&mut self, oid: String) -> Result<(), DomainError> {
+        validate_git_oid("request export", &oid)?;
+        self.tested_oid = oid;
+        Ok(())
+    }
+
     fn test_check_commit(&mut self, oid: String, base: CheckCommitBase) -> Result<(), DomainError> {
         validate_git_oid("request check commit", &oid)?;
         if oid == self.head_oid {

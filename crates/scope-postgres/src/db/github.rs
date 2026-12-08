@@ -16,3 +16,14 @@ pub(super) mod workflow_job_log_reads;
 pub(super) mod workflow_jobs;
 pub(super) mod workflow_retention;
 pub(super) mod workflow_runs;
+
+async fn forget_github_link(
+    tx: &sea_orm::DatabaseTransaction,
+    repo_id: &str,
+) -> Result<(), crate::error::PostgresError> {
+    super::native_vcs::clear_github_commits(tx, repo_id).await?;
+    run_imports::delete_github_run_import(tx, repo_id).await?;
+    issue_imports::delete_github_issue_import(tx, repo_id).await?;
+    review_bots::delete_review_bots(tx, repo_id).await?;
+    review_imports::delete_review_imports(tx, repo_id).await
+}

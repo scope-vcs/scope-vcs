@@ -6,7 +6,10 @@ use super::{
 use crate::{
     use_cases::request_checks::checks_view,
     vcs::compaction::compact_inline_objects,
-    workflow_tests::git_request_refs::github_checks::{REQUIRED_CHECK, connect_github},
+    workflow_tests::{
+        fake_github::{GITHUB_REPOSITORY_ID, check_run, deliver_event},
+        git_request_refs::github_checks::{REQUIRED_CHECK, connect_github},
+    },
 };
 use scope_postgres::db::NativeObjectLocation;
 use serde_json::{Value, json};
@@ -251,16 +254,16 @@ async fn native_history_pruning_reclaims_objects_of_closed_and_merged_requests()
     assert_eq!(stored(released).await, 0);
 }
 
-#[tokio::test]
-async fn native_requests_with_a_github_connection_check_without_github_and_merge() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_requests_with_a_github_connection_wait_for_github_checks_before_merging() {
     let mut native = native().await;
-    let _github = connect_github(&mut native.state, &[REQUIRED_CHECK]).await;
+    let github = connect_github(&mut native.state, &[REQUIRED_CHECK]).await;
     native.app = router(native.state.clone());
     native.seed_main().await;
     let request_id = native
         .start_request_id(&owner(), "connected", "private")
         .await;
-    native
+    let revised = native
         .revise_files(
             ("private", &owner()),
             &request_id,
@@ -268,6 +271,7 @@ async fn native_requests_with_a_github_connection_check_without_github_and_merge
         )
         .await;
     native.submit(&owner(), &request_id).await;
+    native.state.check_refreshes.settled().await;
     let recovering = native
         .state
         .metadata
@@ -294,7 +298,24 @@ async fn native_requests_with_a_github_connection_check_without_github_and_merge
         .unwrap();
     let view = checks_view(&native.state, &repo, &request).await.unwrap();
     let evaluation = view.evaluation.unwrap();
-    assert!(!evaluation.asks_github(), "{evaluation:?}");
+    assert!(evaluation.asks_github(), "{evaluation:?}");
+    assert_ne!(evaluation.tested_oid, revised.head_oid);
+    let pending = tokio::time::timeout(Duration::from_secs(60), native.merge_request(&request_id))
+        .await
+        .unwrap();
+    assert_ne!(pending.0, StatusCode::OK, "{}", pending.1);
+    let tested = evaluation.tested_oid.clone();
+    let run = check_run(1, REQUIRED_CHECK, &tested, Some("success"));
+    github.report_check_runs(&tested, vec![run]);
+    let subject = json!({ "id": 1, "head_sha": tested });
+    deliver_event(
+        &native.state,
+        "check_run",
+        "completed",
+        GITHUB_REPOSITORY_ID,
+        subject,
+    )
+    .await;
     let merged = tokio::time::timeout(Duration::from_secs(60), native.merge_request(&request_id))
         .await
         .unwrap();

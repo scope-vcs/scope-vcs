@@ -18,9 +18,9 @@ const repositoryTables = names(`file_changes git_compaction_jobs git_fetch_adver
   github_workflow_runs github_workflow_run_reads github_run_import_counts
   github_run_imports github_issue_imports github_workflow_jobs github_workflow_job_logs github_workflow_job_reads github_workflow_job_log_reads
   github_webhook_deliveries
-  vcs_delta_log vcs_manifest_chunks vcs_objects vcs_path_versions vcs_pending_slabs
-  vcs_request_objects vcs_request_revisions vcs_slabs vcs_upload_tickets vcs_zone_frontiers
-  vcs_zone_manifests`);
+  vcs_delta_log vcs_github_commits vcs_main_states vcs_manifest_chunks vcs_objects
+  vcs_path_versions vcs_pending_slabs vcs_request_objects vcs_request_revisions vcs_slabs
+  vcs_upload_tickets vcs_zone_frontiers vcs_zone_manifests`);
 const collaborationTables = names(`request_discussion_read_states request_discussion_replies
   request_discussions request_events request_invitees request_links request_ratings request_revisions
   requests

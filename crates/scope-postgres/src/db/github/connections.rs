@@ -1,8 +1,8 @@
 use super::super::{
     RepositoryStore, acquire_aggregate_lock,
-    entities::{self, decode_enum, encode_enum},
+    entities::{decode_enum, encode_enum},
     github::issue_imports::delete_github_issue_import,
-    github::pushes::queue_main_publication,
+    github::pushes::queue_current_main_publication,
     github::run_imports::{
         delete_github_run_import, queue_github_run_import, save_run_import_count,
     },
@@ -11,8 +11,12 @@ use super::super::{
 };
 use super::review_bots::delete_review_bots;
 use super::review_imports::delete_review_imports;
-use crate::db::locks::{RepositoryLock, lock_repository};
+use crate::db::{
+    locks::{RepositoryLock, lock_repository},
+    native_vcs::clear_github_commits,
+};
 use crate::error::PostgresError;
+use evaluations::{invalidate_request_check_destinations, requeue_started_github_evaluations};
 use scope_domain::github::review_bots::github_review_bots_survive;
 use scope_domain::{
     github::connection::{
@@ -24,11 +28,10 @@ use scope_domain::{
     },
     github::run_import::GitHubRunImport,
     repository::{RepositoryIncarnation, access::RepositoryAccessContext},
-    requests::{GitHubBranch, GitHubPushDestination},
 };
 use sea_orm::{
-    ConnectionTrait, DatabaseBackend, DatabaseTransaction, DbErr, EntityTrait, FromQueryResult,
-    Statement, TransactionTrait, Value,
+    ConnectionTrait, DatabaseBackend, DatabaseTransaction, DbErr, FromQueryResult, Statement,
+    TransactionTrait, Value,
 };
 
 const BY_REPO: &str = "WHERE connection.repo_id = $1";
@@ -162,6 +165,12 @@ impl RepositoryStore {
                 "this GitHub repository is already connected to another Scope repository",
             )
         })?;
+        if !current
+            .as_ref()
+            .is_some_and(|current| current.is_connected_to(connection.github_repository_id))
+        {
+            clear_github_commits(&tx, &connection.repository_id).await?;
+        }
         if !github_review_bots_survive(current.as_ref(), &connection) {
             delete_review_bots(&tx, &connection.repository_id).await?;
         }
@@ -249,16 +258,7 @@ impl RepositoryStore {
             [repo_id.into(), connection.publishes_main.into()],
         ))
         .await?;
-        let main_oid = entities::git_head::Entity::find_by_id(repo_id)
-            .one(&tx)
-            .await?
-            .map(entities::git_head::Model::try_into_domain)
-            .transpose()?
-            .map(|head| head.head_oid);
-        let queued = match main_oid {
-            Some(main_oid) => queue_main_publication(&tx, repo_id, &main_oid, now_unix).await?,
-            None => false,
-        };
+        let queued = queue_current_main_publication(&tx, repo_id, now_unix).await?;
         tx.commit().await?;
         Ok((context.incarnation(), queued))
     }
@@ -280,10 +280,7 @@ impl RepositoryStore {
             [repo_id.into()],
         ))
         .await?;
-        delete_github_run_import(&tx, repo_id).await?;
-        delete_github_issue_import(&tx, repo_id).await?;
-        delete_review_bots(&tx, repo_id).await?;
-        delete_review_imports(&tx, repo_id).await?;
+        super::forget_github_link(&tx, repo_id).await?;
         tx.commit().await?;
         Ok(context.incarnation())
     }
@@ -346,10 +343,7 @@ impl RepositoryStore {
             ))
             .await
             .map_err(PostgresError::internal)?;
-            delete_github_run_import(&tx, &connection.repository_id).await?;
-            delete_github_issue_import(&tx, &connection.repository_id).await?;
-            delete_review_bots(&tx, &connection.repository_id).await?;
-            delete_review_imports(&tx, &connection.repository_id).await?;
+            super::forget_github_link(&tx, &connection.repository_id).await?;
             if let Some(record) = load_repo_record(&tx, &connection.repository_id).await? {
                 changed.push(record.incarnation());
             }
@@ -427,72 +421,6 @@ impl RepositoryStore {
             .ok_or_else(|| PostgresError::not_found("repo not found"))?;
         Ok((tx, context))
     }
-}
-
-async fn invalidate_request_check_destinations<C: ConnectionTrait>(
-    conn: &C,
-    connection: &GitHubConnection,
-) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        "UPDATE scope_requests request SET current_check_evaluation_id = NULL
-         FROM scope_request_check_evaluations evaluation
-         WHERE request.repo_id = $1
-           AND request.current_check_evaluation_id = evaluation.id
-           AND request.merged_at_unix IS NULL AND request.closed_at_unix IS NULL
-           AND evaluation.github_repository_id IS DISTINCT FROM $2",
-        [
-            connection.repository_id.clone().into(),
-            u64_to_i64(connection.github_repository_id, "GitHub repository id")?.into(),
-        ],
-    ))
-    .await
-    .map_err(PostgresError::internal)?;
-    Ok(())
-}
-
-async fn requeue_started_github_evaluations(
-    conn: &DatabaseTransaction,
-    connection: &GitHubConnection,
-) -> Result<(), PostgresError> {
-    let rows = conn
-        .query_all_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            r#"
-            SELECT evaluation.request_id, evaluation.tested_oid
-              FROM scope_request_check_evaluations evaluation
-              JOIN scope_requests request
-                ON request.id = evaluation.request_id
-               AND request.current_check_evaluation_id = evaluation.id
-             WHERE request.repo_id = $1
-               AND request.merged_at_unix IS NULL
-               AND request.closed_at_unix IS NULL
-               AND evaluation.state = 'started'
-               AND evaluation.github_repository_id = $2
-               AND jsonb_array_length(evaluation.checks) > 0
-             ORDER BY evaluation.request_id
-            "#,
-            [
-                connection.repository_id.clone().into(),
-                u64_to_i64(connection.github_repository_id, "GitHub repository id")?.into(),
-            ],
-        ))
-        .await?;
-    let destination = GitHubPushDestination::of(connection);
-    for row in rows {
-        let request_id: String = row.try_get("", "request_id")?;
-        let tested_oid: String = row.try_get("", "tested_oid")?;
-        super::pushes::queue_github_push(
-            conn,
-            &connection.repository_id,
-            &GitHubBranch::Request(request_id),
-            Some(&tested_oid),
-            &destination,
-            connection.connected_at_unix,
-        )
-        .await?;
-    }
-    Ok(())
 }
 
 async fn save_visibility<C: ConnectionTrait>(
@@ -693,5 +621,6 @@ fn unique_conflict(error: DbErr, message: &str) -> PostgresError {
     }
 }
 
+mod evaluations;
 #[cfg(test)]
 mod tests;

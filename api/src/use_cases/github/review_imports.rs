@@ -482,15 +482,22 @@ async fn revisions_for_commits<'a>(
     request: &Request,
     commits: impl Iterator<Item = &'a str>,
 ) -> Result<Vec<RequestRevision>, ApiError> {
+    let requests = state.metadata.requests();
     let mut revisions = Vec::new();
     for commit_oid in commits.collect::<BTreeSet<_>>() {
-        if let Some(revision) = state
-            .metadata
-            .requests()
-            .request_revision_with_head(&request.id, commit_oid)
+        let head_oid = requests
+            .request_check_evaluation_testing(&request.id, commit_oid)
+            .await?
+            .filter(|evaluation| !evaluation.tests_check_commit())
+            .map_or_else(|| commit_oid.to_string(), |evaluation| evaluation.head_oid);
+        if let Some(revision) = requests
+            .request_revision_with_head(&request.id, &head_oid)
             .await?
         {
-            revisions.push(revision);
+            revisions.push(RequestRevision {
+                new_head_oid: commit_oid.to_string(),
+                ..revision
+            });
         }
     }
     Ok(revisions)

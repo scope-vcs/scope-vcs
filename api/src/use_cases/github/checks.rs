@@ -2,6 +2,7 @@ use crate::{
     error::ApiError,
     git::command::{run_git_output, successful_git_output},
     state::AppState,
+    vcs::github_export,
 };
 use scope_domain::{
     github::check_catalog::{
@@ -9,6 +10,7 @@ use scope_domain::{
         github_check_catalog,
     },
     github::connection::GitHubConnection,
+    repository::VcsBackend,
     requests::GitHubBranch,
 };
 use std::{collections::HashMap, path::Path};
@@ -58,15 +60,24 @@ async fn main_workflow_files(
     state: &AppState,
     repo_id: &str,
 ) -> Result<Vec<GitHubWorkflowFile>, ApiError> {
-    let Some(incarnation) = state.repository_incarnation(repo_id).await? else {
+    let repositories = state.metadata.repositories();
+    let Some(record) = repositories.repository_record(repo_id).await? else {
         return Ok(Vec::new());
     };
-    let Some(head) = state
-        .metadata
-        .repositories()
-        .repository_content_source(&incarnation)
-        .await?
-    else {
+    if record.vcs_backend == VcsBackend::Native {
+        let files = github_export::main_workflow_files(state, &record, MAX_WORKFLOW_BYTES).await?;
+        return Ok(files
+            .into_iter()
+            .map(|(path, content)| GitHubWorkflowFile {
+                document: content
+                    .map_err(|_| "The file is larger than 512 KiB.".to_string())
+                    .and_then(|bytes| parse_workflow(&bytes)),
+                path,
+            })
+            .collect());
+    }
+    let incarnation = record.incarnation();
+    let Some(head) = repositories.repository_content_source(&incarnation).await? else {
         return Ok(Vec::new());
     };
     let repo = state

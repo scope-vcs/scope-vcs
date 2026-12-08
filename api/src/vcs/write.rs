@@ -5,7 +5,10 @@ use super::{
     paths, read, rebuild, storage,
 };
 use crate::{
-    after_commit::AfterCommit, error::ApiError, repo_events::RepoChangeReason, state::AppState,
+    after_commit::{AfterCommit, Wakeup},
+    error::ApiError,
+    repo_events::RepoChangeReason,
+    state::AppState,
 };
 use scope_domain::{repository::RepositoryIncarnation, views::ZoneId};
 use scope_postgres::db::{NativeCommit, NativeUploadTicket, NativeZoneCommit};
@@ -59,7 +62,22 @@ pub(super) async fn notify_repo_change(
     else {
         return;
     };
-    state.after_commit([AfterCommit::repo_change(&incarnation, version, reason)]);
+    state.after_commit([
+        AfterCommit::repo_change(&incarnation, version, reason),
+        AfterCommit::Wake(Wakeup::GitHubPushes),
+    ]);
+    if let Ok(Some(record)) = state
+        .metadata
+        .repositories()
+        .repository_record(&repo.repo_id)
+        .await
+    {
+        crate::use_cases::request_checks::renew_stale_check_commits_in_background(
+            state,
+            &record.owner_handle,
+            &record.name,
+        );
+    }
 }
 
 pub(super) async fn current_frontier(

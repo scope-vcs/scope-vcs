@@ -25,6 +25,7 @@ pub struct AppState {
     pub(crate) runtime_role: RuntimeRole,
     pub(crate) wakeups: Arc<BackgroundWakeups>,
     pub(crate) merge_committer: Arc<crate::use_cases::request_merge::MergeCommitter>,
+    pub(crate) check_refreshes: Arc<crate::use_cases::request_checks::CheckRefreshes>,
     pub(crate) clerk_backend: ClerkBackend,
     pub(crate) github: Option<Arc<GitHubApp>>,
     pub(crate) invite_mailer: InviteMailer,
@@ -168,6 +169,7 @@ impl AppState {
             runtime_role,
             wakeups: Arc::default(),
             merge_committer: Arc::default(),
+            check_refreshes: Arc::default(),
             clerk_backend: integrations.clerk_backend,
             github: integrations.github,
             invite_mailer: integrations.invite_mailer,
@@ -250,6 +252,7 @@ impl AppState {
         Self {
             wakeups: Arc::default(),
             merge_committer: Arc::default(),
+            check_refreshes: Arc::default(),
             auth_cache: AuthCache::default(),
             repo_events: RepoChangeBus::default(),
             dependency_graphs: Arc::default(),

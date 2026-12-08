@@ -36,6 +36,22 @@ impl RequestStore {
         &self,
         command: RebuildCheckCommitCommand,
     ) -> Result<Option<RequestChecksMutation>, PostgresError> {
+        self.replace_tested_commit(command, false).await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "retarget_request_tested_commit"))]
+    pub async fn retarget_request_tested_commit(
+        &self,
+        command: RebuildCheckCommitCommand,
+    ) -> Result<Option<RequestChecksMutation>, PostgresError> {
+        self.replace_tested_commit(command, true).await
+    }
+
+    async fn replace_tested_commit(
+        &self,
+        command: RebuildCheckCommitCommand,
+        retarget: bool,
+    ) -> Result<Option<RequestChecksMutation>, PostgresError> {
         let tx = self.db.begin().await?;
         lock_repository(
             &tx,
@@ -73,7 +89,7 @@ impl RequestStore {
             || request.change()?.head_oid != command.head_oid
             || evaluation.id != command.expected_evaluation_id
             || evaluation.tested_oid != command.replaced_tested_oid
-            || !evaluation.needs_new_check_commit(canonical_main.as_deref())
+            || !(retarget || evaluation.needs_new_check_commit(canonical_main.as_deref()))
         {
             return Ok(None);
         }
@@ -101,6 +117,23 @@ impl RequestStore {
         }))
     }
 
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "forget_request_check_evaluation"))]
+    pub async fn forget_request_check_evaluation(
+        &self,
+        request_id: &str,
+        evaluation_id: &str,
+    ) -> Result<(), PostgresError> {
+        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "UPDATE scope_requests SET current_check_evaluation_id = NULL
+                  WHERE id = $1 AND current_check_evaluation_id = $2",
+                [request_id.into(), evaluation_id.into()],
+            ))
+            .await?;
+        Ok(())
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "requests_needing_new_check_commit"))]
     pub async fn requests_needing_new_check_commit(
         &self,
@@ -114,16 +147,18 @@ impl RequestStore {
                   JOIN scope_requests request
                     ON request.id = evaluation.request_id
                    AND request.current_check_evaluation_id = evaluation.id
-                  JOIN scope_git_heads head ON head.repo_id = request.repo_id
                  WHERE request.repo_id = $1
                    AND request.merged_at_unix IS NULL
                    AND request.closed_at_unix IS NULL
                    AND evaluation.state = 'started'
                    AND evaluation.check_private_main_oid IS NOT NULL
-                   AND evaluation.check_private_main_oid <> head.head_oid
+                   AND evaluation.check_private_main_oid IS DISTINCT FROM $2
                  ORDER BY request.id
                 "#,
-            [repo_id.into()],
+            [
+                repo_id.into(),
+                canonical_main_oid(self.db.as_ref(), repo_id).await?.into(),
+            ],
         ))
         .all(self.db.as_ref())
         .await?
@@ -137,6 +172,9 @@ pub(super) async fn canonical_main_oid<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<Option<String>, PostgresError> {
+    if super::native_vcs::is_native(conn, repo_id).await? {
+        return super::native_vcs::main_oid(conn, repo_id, None).await;
+    }
     Ok(entities::git_head::Entity::find_by_id(repo_id.to_string())
         .one(conn)
         .await?

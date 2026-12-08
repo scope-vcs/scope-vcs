@@ -34,8 +34,6 @@ async fn only_an_evaluation_that_tests_a_check_commit_names_what_it_merges() {
 
     for invalid in [
         "UPDATE scope_request_check_evaluations SET check_public_base_oid = NULL",
-        "UPDATE scope_request_check_evaluations
-            SET check_private_main_oid = NULL, check_public_base_oid = NULL",
         "UPDATE scope_request_check_evaluations SET tested_oid = head_oid",
         "UPDATE scope_request_check_evaluations SET check_private_main_oid = 'short'",
     ] {
@@ -43,10 +41,12 @@ async fn only_an_evaluation_that_tests_a_check_commit_names_what_it_merges() {
     }
     db.execute_unprepared(
         "UPDATE scope_request_check_evaluations
-            SET tested_oid = head_oid, check_private_main_oid = NULL,
-                check_public_base_oid = NULL",
+            SET check_private_main_oid = NULL, check_public_base_oid = NULL",
     )
     .await
     .unwrap();
+    db.execute_unprepared("UPDATE scope_request_check_evaluations SET tested_oid = head_oid")
+        .await
+        .unwrap();
     migrations::assert_exact_state(db.as_ref()).await.unwrap();
 }

@@ -91,6 +91,9 @@ async fn merge_in(
         .await
         .map_err(PostgresError::from)?;
     let committed_zones = native_vcs::commit_in(tx, &command.commit).await?;
+    if committed_zones.is_empty() {
+        native_vcs::advance_main(tx, repo_id, command.now_unix).await?;
+    }
     let main_oid = native_vcs::main_oid(tx, repo_id, None)
         .await?
         .ok_or_else(|| PostgresError::conflict("native main is empty after the merge"))?;

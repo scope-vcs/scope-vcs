@@ -84,11 +84,16 @@ impl GitHubPushRemote {
             .arg("-C")
             .arg(repo)
             .args(args)
-            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_COUNT", "3")
             .env("GIT_CONFIG_KEY_0", "http.extraHeader")
             .env("GIT_CONFIG_VALUE_0", &self.authorization)
             .env("GIT_CONFIG_KEY_1", "credential.helper")
-            .env("GIT_CONFIG_VALUE_1", "");
+            .env("GIT_CONFIG_VALUE_1", "")
+            .env("GIT_CONFIG_KEY_2", "push.negotiate")
+            .env(
+                "GIT_CONFIG_VALUE_2",
+                repo.join("shallow").is_file().to_string(),
+            );
         let output = git_process_output(&mut command, None, ProcessLimits::new(PUSH_TIMEOUT))
             .map_err(ApiError::into_operator_diagnostic)?;
         if output.status.success() {
