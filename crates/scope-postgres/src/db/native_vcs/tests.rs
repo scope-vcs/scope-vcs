@@ -17,6 +17,7 @@ mod deletion;
 mod fences;
 mod rebase;
 mod rebuild;
+mod web_reads;
 
 const REPO: &str = "owner/repo";
 

@@ -1,4 +1,5 @@
 mod access;
+pub(crate) mod backfill;
 pub(crate) mod compaction;
 mod merge;
 mod objects;
@@ -6,6 +7,7 @@ mod paths;
 mod read;
 mod rebuild;
 mod storage;
+pub(crate) mod web;
 mod write;
 
 use crate::{error::ApiError, http::request_limits, state::AppState};

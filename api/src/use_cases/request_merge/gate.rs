@@ -52,6 +52,7 @@ pub(super) async fn authorize_merge(
         Some(&command.actor_user_id),
     )
     .await?;
+    crate::http::requests::ensure_requests_supported(&context.record)?;
     let request = state
         .metadata
         .requests()

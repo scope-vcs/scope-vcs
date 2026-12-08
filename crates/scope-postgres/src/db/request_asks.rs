@@ -97,6 +97,12 @@ impl RequestStore {
     ) -> Result<StartRequestMutation, PostgresError> {
         let tx = self.db.begin().await?;
         lock_repository(&tx, &command.repo_id, RepositoryLock::Work).await?;
+        super::native_vcs::reject_native_backend(
+            &tx,
+            &command.repo_id,
+            super::native_vcs::NATIVE_REQUESTS_UNAVAILABLE,
+        )
+        .await?;
         acquire_aggregate_lock(&tx, "request-start", &command.repo_id).await?;
         acquire_aggregate_lock(&tx, "request", &command.id).await?;
         let repo = repository_access(&tx, &command.repo_id, Some(&command.asker_user_id))

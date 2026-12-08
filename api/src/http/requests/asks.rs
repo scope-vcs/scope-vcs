@@ -21,6 +21,7 @@ pub(crate) async fn open_request_ask(
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
     let repo = read_policy(&state, &owner, &repo_name, Some(&user.id)).await?;
+    super::access::ensure_requests_supported(&repo.context.record)?;
     let access = repo.context.access.clone();
     let mutation = request_start::open_native_ask(
         &state,

@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-const REBUILD_AUTHOR: &str = "scope";
+pub(super) const REBUILD_AUTHOR: &str = "scope";
 const REBUILD_MESSAGE: &str = "Rebuild zones after a visibility policy change";
 const REBUILD_BATCH_BYTES: u64 = 64 * 1024 * 1024;
 const REBUILD_ATTEMPTS: usize = 3;

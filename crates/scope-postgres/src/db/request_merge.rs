@@ -103,6 +103,12 @@ impl RequestStore {
         let commit_unix = first.now_unix;
         let tx = self.db.begin().await?;
         lock_repository(&tx, &repo_id, RepositoryLock::MainWrite).await?;
+        super::native_vcs::reject_native_backend(
+            &tx,
+            &repo_id,
+            super::native_vcs::NATIVE_REQUESTS_UNAVAILABLE,
+        )
+        .await?;
         turn.fence(&tx, &repo_id).await?;
         let merging = commands
             .iter()

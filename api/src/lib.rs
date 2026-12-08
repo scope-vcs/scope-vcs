@@ -49,6 +49,7 @@ pub use app::{router, worker_router};
 pub use background_work::BackgroundWork;
 pub use runtime_role::RuntimeRole;
 pub use state::AppState;
+pub use vcs::backfill::{BackfillReport, backfill_native};
 
 #[cfg(feature = "type-export")]
 pub fn export_api_contract(output_path: &std::path::Path, schema_output_path: &std::path::Path) {

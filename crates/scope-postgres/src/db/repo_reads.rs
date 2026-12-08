@@ -551,7 +551,7 @@ where
     let lifecycle_state = row.publication_state()?;
     let public_files_visible = access.actor == RepositoryActor::Public
         && lifecycle_state == RepoLifecycleState::Ready
-        && public_repository_visible(conn, &row.id, row.content_version()?).await?;
+        && public_repository_visible(conn, row).await?;
     Ok(can_read_repository(
         lifecycle_state,
         access,
@@ -559,11 +559,16 @@ where
     ))
 }
 
-pub(super) async fn public_repository_visible<C: ConnectionTrait>(
+async fn public_repository_visible<C: ConnectionTrait>(
     conn: &C,
-    repo_id: &str,
-    content_version: u64,
+    row: &RepoReadRow,
 ) -> Result<bool, PostgresError> {
+    let repo_id = row.id.as_str();
+    let content_version = row.content_version()?;
+    if row.vcs_backend == "native" {
+        let config = super::decode_json(row.repo_config.clone())?;
+        return super::native_vcs::public_files_visible(conn, repo_id, &config).await;
+    }
     let views = super::projection_read_models::repository_views(conn, repo_id).await?;
     let Some(public_view) = views.anyone() else {
         return Ok(false);

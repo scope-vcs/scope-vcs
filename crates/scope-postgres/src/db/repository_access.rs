@@ -53,7 +53,7 @@ impl RepositoryStore {
             else {
                 return Ok(None);
             };
-            let public_files_visible = match read.public_files_visible() {
+            let public_files_visible = match read.public_files_visible(self.db.as_ref()).await? {
                 PublicFilesVisibility::Known(visible) => visible,
                 PublicFilesVisibility::ProjectionMissing(view) => {
                     self.ensure_live_projection_read_models(&read.context.incarnation(), view)
@@ -130,7 +130,7 @@ impl RepositoryStore {
                 tx.commit().await?;
                 return Ok(None);
             }
-            let public_files_visible = match read.public_files_visible() {
+            let public_files_visible = match read.public_files_visible(&tx).await? {
                 PublicFilesVisibility::Known(visible) => visible,
                 PublicFilesVisibility::ProjectionMissing(view) => {
                     tx.commit().await?;
@@ -269,6 +269,7 @@ pub(super) async fn repository_access<C: ConnectionTrait>(
 pub(super) struct RepositoryAccessRead {
     pub context: RepositoryAccessContext,
     projections: Vec<entities::projection_read_model::Model>,
+    repo_config: scope_domain::repo_config::RepoConfig,
 }
 
 impl RepositoryAccessRead {
@@ -291,20 +292,33 @@ impl RepositoryAccessRead {
         })
     }
 
-    fn public_files_visible(&self) -> PublicFilesVisibility<'_> {
+    async fn public_files_visible(
+        &self,
+        conn: &impl ConnectionTrait,
+    ) -> Result<PublicFilesVisibility<'_>, PostgresError> {
         if self.context.access.actor != scope_domain::repository::access::RepositoryActor::Public
             || self.context.record.lifecycle_state
                 != scope_domain::repository::RepoLifecycleState::Ready
         {
-            return PublicFilesVisibility::Known(false);
+            return Ok(PublicFilesVisibility::Known(false));
         }
         let Some(view) = self.context.views.anyone() else {
-            return PublicFilesVisibility::Known(false);
+            return Ok(PublicFilesVisibility::Known(false));
         };
-        self.projection(view).map_or(
+        if self.context.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
+            return Ok(PublicFilesVisibility::Known(
+                super::native_vcs::public_files_visible(
+                    conn,
+                    &self.context.record.id,
+                    &self.repo_config,
+                )
+                .await?,
+            ));
+        }
+        Ok(self.projection(view).map_or(
             PublicFilesVisibility::ProjectionMissing(view),
             |projection| PublicFilesVisibility::Known(projection.visible_files),
-        )
+        ))
     }
 }
 
@@ -344,6 +358,7 @@ pub(super) async fn load_access<C: ConnectionTrait>(
     Ok(Some(RepositoryAccessRead {
         context,
         projections,
+        repo_config: super::decode_json(row.try_get("", "repo_config")?)?,
     }))
 }
 

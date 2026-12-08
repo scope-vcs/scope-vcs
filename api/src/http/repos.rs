@@ -288,17 +288,23 @@ pub(crate) async fn get_files(
 ) -> Result<Json<Vec<RepoFileResponse>>, ApiError> {
     let version = RepoVersion::select(input.request, input.update)?;
     let viewer = Viewer::resolve(&state, &headers).await?;
+    let view = input.view.map(ViewId::from);
+    if let Some(repo) =
+        crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view.clone())
+            .await?
+    {
+        return Ok(Json(crate::vcs::web::files(&state, &repo, version).await?));
+    }
     if let Some(version) = version {
         let read = RepoVersionRead {
             state: &state,
             viewer: &viewer,
             owner: &owner,
             repo: &repo_name,
-            view: input.view.map(ViewId::from),
+            view,
         };
         return Ok(Json(repo_version_files(read, version).await?));
     }
-    let view = input.view.map(ViewId::from);
     let files = state
         .metadata
         .repositories()
@@ -317,6 +323,14 @@ pub(crate) async fn get_languages(
 ) -> Result<Json<Vec<RepoLanguageResponse>>, ApiError> {
     let viewer = Viewer::resolve(&state, &headers).await?;
     let view = input.view.map(ViewId::from);
+    if let Some(repo) =
+        crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view.clone())
+            .await?
+    {
+        return Ok(Json(language_responses(
+            &crate::vcs::web::file_sizes(&state, &repo).await?,
+        )));
+    }
     let files = state
         .metadata
         .repositories()
@@ -337,17 +351,26 @@ pub(crate) async fn get_file_content(
     if path == ScopePath::root() {
         return Err(ApiError::bad_request("file path is required"));
     }
-    if let Some(version) = RepoVersion::select(input.request, input.update)? {
+    let version = RepoVersion::select(input.request, input.update)?;
+    let view = input.view.map(ViewId::from);
+    if let Some(repo) =
+        crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view.clone())
+            .await?
+    {
+        return Ok(Json(
+            crate::vcs::web::file_content(&state, &repo, version, &path).await?,
+        ));
+    }
+    if let Some(version) = version {
         let read = RepoVersionRead {
             state: &state,
             viewer: &viewer,
             owner: &owner,
             repo: &repo_name,
-            view: input.view.map(ViewId::from),
+            view,
         };
         return Ok(Json(repo_version_file(read, version, path).await?));
     }
-    let view = input.view.map(ViewId::from);
     let projected = state
         .metadata
         .repositories()

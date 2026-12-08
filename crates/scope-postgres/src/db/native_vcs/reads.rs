@@ -465,6 +465,19 @@ impl NativeVcsStore {
             .collect()
     }
 
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_is_native"))]
+    pub async fn is_native(&self, repo_id: &str) -> Result<bool, PostgresError> {
+        Ok(self
+            .db
+            .query_one_raw(statement(
+                "SELECT 1 AS present FROM scope_repositories
+                 WHERE id = $1 AND vcs_backend = 'native'",
+                vec![repo_id.into()],
+            ))
+            .await?
+            .is_some())
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_has_live_files"))]
     pub async fn has_live_files(
         &self,

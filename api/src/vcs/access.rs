@@ -1,13 +1,15 @@
+use super::rebuild::ensure_current_policy;
 use crate::{error::ApiError, git::git_read_scope_user, state::AppState};
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
     repo_config::RepoConfig,
     repository::{
         RepoLifecycleState, VcsBackend,
-        access::{MainPushMode, RepositoryAccessContext, RepositoryActor},
+        access::{MainPushMode, RepositoryActor},
     },
     views::{ViewId, ZoneId},
 };
+use scope_postgres::db::GitReadSource;
 use scope_vcs::policy_digest;
 
 #[derive(Clone)]
@@ -88,9 +90,8 @@ async fn read_access_for_user(
             repo_not_found(owner, repo_name)
         });
     };
+    let public_files_visible = public_files_visible(state, &source).await?;
     let context = &source.context;
-    let public_files_visible =
-        source.public_files_visible || native_public_files_visible(state, context).await?;
     let repository_readable = context.can_read(public_files_visible);
     match (repository_readable, context.can_read_view(view), anonymous) {
         (true, true, _) if context.record.vcs_backend != VcsBackend::Native => {
@@ -112,12 +113,45 @@ async fn read_access_for_user(
     }
 }
 
-async fn native_public_files_visible(
+pub(super) async fn web_read_access(
     state: &AppState,
-    context: &RepositoryAccessContext,
-) -> Result<bool, ApiError> {
-    if context.record.vcs_backend != VcsBackend::Native
-        || context.access.actor != RepositoryActor::Public
+    viewer_user_id: Option<&str>,
+    owner: &str,
+    repo_name: &str,
+    view: Option<ViewId>,
+) -> Result<NativeRepo, ApiError> {
+    let source = state
+        .metadata
+        .repositories()
+        .git_read_source(owner, repo_name, viewer_user_id)
+        .await?
+        .ok_or_else(|| repo_not_found(owner, repo_name))?;
+    let public_files_visible = public_files_visible(state, &source).await?;
+    let context = &source.context;
+    if !context.can_read(public_files_visible) || context.record.vcs_backend != VcsBackend::Native {
+        return Err(repo_not_found(owner, repo_name));
+    }
+    let view = match view {
+        Some(view) => view,
+        None => context.access.required_reader_view()?.clone(),
+    };
+    if !context.can_read_view(&view) {
+        return Err(ApiError::forbidden("view access required"));
+    }
+    Ok(NativeRepo::new(
+        context.record.id.clone(),
+        context.record.incarnation_id.clone(),
+        source.repo_config,
+        &view,
+    ))
+}
+
+async fn public_files_visible(state: &AppState, source: &GitReadSource) -> Result<bool, ApiError> {
+    let context = &source.context;
+    if context.record.vcs_backend != VcsBackend::Native {
+        return Ok(source.public_files_visible);
+    }
+    if context.access.actor != RepositoryActor::Public
         || context.record.lifecycle_state != RepoLifecycleState::Ready
     {
         return Ok(false);
@@ -125,15 +159,17 @@ async fn native_public_files_visible(
     let Some(anyone) = context.views.anyone() else {
         return Ok(false);
     };
-    let zones = context
-        .views
-        .view_zones(anyone)
-        .into_iter()
-        .collect::<Vec<_>>();
+    let repo = NativeRepo::new(
+        context.record.id.clone(),
+        context.record.incarnation_id.clone(),
+        source.repo_config.clone(),
+        anyone,
+    );
+    ensure_current_policy(state, &repo).await?;
     Ok(state
         .metadata
         .native_vcs()
-        .has_live_files(&context.record.id, &zones)
+        .public_files_visible(&context.record.id, &source.repo_config)
         .await?)
 }
 

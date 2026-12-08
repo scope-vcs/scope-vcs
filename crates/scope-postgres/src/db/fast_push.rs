@@ -55,6 +55,12 @@ impl RepositoryStore {
         let repo_id = scope_domain::repository::repo_id(&owner, &name);
         let tx = self.db.begin().await?;
         lock_repository(&tx, &repo_id, RepositoryLock::MainWrite).await?;
+        super::native_vcs::reject_native_backend(
+            &tx,
+            &repo_id,
+            "repository moved to native Scope VCS; push changes with scope workspace push",
+        )
+        .await?;
         let repo_row = entities::repository::Entity::find_by_id(repo_id.clone())
             .one(&tx)
             .await?
