@@ -191,3 +191,98 @@ async fn reconciliation_repairs_drifted_visibility_labels_and_updates_projection
         .unwrap();
     assert_eq!(behind, 0);
 }
+
+#[tokio::test]
+async fn reconciliation_runs_before_m0138_adds_vcs_backend() {
+    let (_target, db, _lease) = isolated_database().await;
+    let steps_before_m0138 = migrations::Migrator::migrations()
+        .iter()
+        .position(|migration| migration.name() == "m0138_native_vcs_backend")
+        .unwrap() as u32;
+    migrations::Migrator::up(db.as_ref(), Some(steps_before_m0138))
+        .await
+        .unwrap();
+
+    let mut drifted_config = RepoConfig::with_default_zone(ZoneId::parse("public").unwrap());
+    drifted_config.files.rules = vec![RepoConfigFileRule {
+        path: "/secrets/**".to_string(),
+        zone: ZoneId::parse("private").unwrap(),
+    }];
+    let blob = SourceBlob {
+        content_ref: ContentRef::git_blob("1111111111111111111111111111111111111111"),
+        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+        git_oid: "1111111111111111111111111111111111111111".to_string(),
+        git_file_mode: DEFAULT_GIT_FILE_MODE.to_string(),
+        size_bytes: 6,
+    };
+    let blob_json = serde_json::to_string(&blob).unwrap();
+    let origin_json = serde_json::to_string(
+        &scope_domain::projection::LogicalCommitOrigin::CanonicalPush {
+            source_head_oid: "2222222222222222222222222222222222222222".to_string(),
+        },
+    )
+    .unwrap();
+
+    db.execute_unprepared(
+        "INSERT INTO scope_users (id, handle, email, email_verified)
+         VALUES ('upgrade-owner', 'upgrade-owner', 'upgrade@example.test', TRUE)",
+    )
+    .await
+    .unwrap();
+    db.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO scope_repositories (
+            id, owner_handle, name, owner_user_id, publication_state,
+            change_version, content_version, repo_config, policy, incarnation_id
+         ) VALUES (
+            'upgrade-owner/drifted', 'upgrade-owner', 'drifted', 'upgrade-owner', 'Ready', 1, 1, $1::jsonb,
+            '{\"default\":\"public\",\"rules\":[]}'::jsonb, 'repoi_upgrade_drifted'
+         )",
+        [serde_json::to_string(&drifted_config).unwrap().into()],
+    ))
+    .await
+    .unwrap();
+    db.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO scope_logical_commits (repo_id, id, ordinal, origin, author_id, message, occurred_at_unix)
+         VALUES ('upgrade-owner/drifted', 'rv_push_1', 0, $1::jsonb, 'upgrade-owner', 'initial', 10)",
+        [origin_json.into()],
+    ))
+    .await
+    .unwrap();
+    db.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO scope_file_changes (repo_id, commit_id, ordinal, path, old_content, new_content, visibility)
+         VALUES ('upgrade-owner/drifted', 'rv_push_1', 0, '/Secrets/key.txt', NULL, $1::jsonb, 'public')",
+        [blob_json.clone().into()],
+    ))
+    .await
+    .unwrap();
+    db.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO scope_live_files (repo_id, path, content, view)
+         VALUES ('upgrade-owner/drifted', '/Secrets/key.txt', $1::jsonb, 'public')",
+        [blob_json.into()],
+    ))
+    .await
+    .unwrap();
+
+    crate::db::repository_rows::reconcile_drifted_visibility_labels(db.as_ref(), 10)
+        .await
+        .unwrap();
+    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+
+    let row = db
+        .query_one_raw(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "SELECT repo.vcs_backend, live.view
+             FROM scope_repositories repo
+             JOIN scope_live_files live ON live.repo_id = repo.id
+             WHERE repo.id = 'upgrade-owner/drifted' AND live.path = '/Secrets/key.txt'",
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.try_get::<String>("", "vcs_backend").unwrap(), "git");
+    assert_eq!(row.try_get::<String>("", "view").unwrap(), "private");
+}

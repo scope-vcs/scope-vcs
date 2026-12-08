@@ -29,7 +29,12 @@ impl Native {
     }
 
     pub(super) async fn frontier(&self) -> BTreeMap<ZoneId, u64> {
-        self.sync("private", &owner(), false).await.frontier
+        self.open("private", &owner())
+            .await
+            .zones
+            .into_iter()
+            .map(|summary| (summary.zone, summary.head_seq))
+            .collect()
     }
 }
 
@@ -203,19 +208,66 @@ pub(super) async fn assert_public_reads_hide(
     let secret_id = blob_id(secret);
     let opened = native.open("public", &member()).await;
     assert!(!manifest_paths(&opened, "public").contains(&path.to_string()));
-    let synced = native.sync("public", &member(), true).await;
+    let (status, body) = native
+        .post(
+            "sync",
+            "public",
+            Some(&member()),
+            &SyncRequest {
+                ref_name: "main".into(),
+                frontier: BTreeMap::new(),
+                include_objects: true,
+            },
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let opened_frontier = opened
+        .zones
+        .iter()
+        .map(|summary| (summary.zone.clone(), summary.head_seq))
+        .collect::<BTreeMap<_, _>>();
+    let synced: SyncResponse = native
+        .ok(
+            "sync",
+            "public",
+            &member(),
+            &SyncRequest {
+                ref_name: "main".into(),
+                frontier: opened_frontier,
+                include_objects: true,
+            },
+        )
+        .await;
     assert!(
         synced
             .objects
             .iter()
             .all(|object| object.id != secret_id && object.bytes != secret)
     );
-    for op in synced
-        .deltas
-        .values()
-        .flatten()
-        .flat_map(|delta| &delta.ops)
-    {
+    let stored_deltas = native
+        .state
+        .metadata
+        .native_vcs()
+        .zone_deltas_after(
+            TEST_REPO_ID,
+            &zone("public"),
+            0,
+            i64::MAX as u64,
+            scope_postgres::db::NativeDeltaPageLimit {
+                max_deltas: 256,
+                max_ops: 8_192,
+                max_bytes: 8 * 1024 * 1024,
+                allow_first_oversized: true,
+            },
+        )
+        .await
+        .unwrap();
+    for op in stored_deltas.deltas.iter().flat_map(|delta| &delta.ops) {
         assert_ne!(op.path().as_str(), path);
         if let DeltaOp::Upsert { object_id, .. } = op {
             assert_ne!(*object_id, secret_id);
@@ -453,15 +505,46 @@ async fn native_vcs_rebuild_purges_redacted_history_but_keeps_the_current_file()
         manifest_paths(&opened, "public"),
         ["/assets/big.bin", "/docs/leaked.txt"]
     );
-    let synced = native.sync("public", &member(), true).await;
-    assert!(synced.objects.iter().any(|object| object.bytes == current));
-    assert!(synced.objects.iter().all(|object| object.bytes != secret));
+    let (status, _) = native
+        .post(
+            "sync",
+            "public",
+            Some(&member()),
+            &SyncRequest {
+                ref_name: "main".into(),
+                frontier: BTreeMap::new(),
+                include_objects: true,
+            },
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let fetched_current = native
+        .objects("public", &member(), vec![blob_id(&current)])
+        .await;
+    assert_eq!(fetched_current, [super::slabs::frame(&current)]);
     let secret_id = blob_id(&secret);
+    let stored_deltas = native
+        .state
+        .metadata
+        .native_vcs()
+        .zone_deltas_after(
+            TEST_REPO_ID,
+            &zone("public"),
+            0,
+            i64::MAX as u64,
+            scope_postgres::db::NativeDeltaPageLimit {
+                max_deltas: 256,
+                max_ops: 8_192,
+                max_bytes: 8 * 1024 * 1024,
+                allow_first_oversized: true,
+            },
+        )
+        .await
+        .unwrap();
     assert!(
-        synced
+        stored_deltas
             .deltas
-            .values()
-            .flatten()
+            .iter()
             .flat_map(|delta| &delta.ops)
             .all(|op| !matches!(op, DeltaOp::Upsert { object_id, .. } if *object_id == secret_id))
     );

@@ -54,9 +54,19 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
         .objects("private", &owner(), vec![blob_id(&secret), blob_id(&big)])
         .await;
     assert_eq!(sorted(moved), sorted(vec![frame(&secret), frame(&big)]));
-    let full_sync = native.sync("private", &owner(), true).await;
+    let full_open: OpenResponse = native
+        .ok(
+            "open",
+            "private",
+            &owner(),
+            &OpenRequest {
+                ref_name: "main".into(),
+                include_history: true,
+            },
+        )
+        .await;
     assert!(
-        full_sync
+        full_open
             .published_slabs
             .iter()
             .any(|slab| slab.zone == zone("private"))
@@ -104,7 +114,18 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let merged: MergeResponse = serde_json::from_slice(&body).unwrap();
     assert_eq!(merged.merged_paths, 1);
-    let synced = native.sync("public", &member(), true).await;
+    let synced: SyncResponse = native
+        .ok(
+            "sync",
+            "public",
+            &member(),
+            &SyncRequest {
+                ref_name: "main".into(),
+                frontier: BTreeMap::from([(zone("public"), rebuilt[&zone("public")])]),
+                include_objects: true,
+            },
+        )
+        .await;
     assert!(
         synced
             .objects

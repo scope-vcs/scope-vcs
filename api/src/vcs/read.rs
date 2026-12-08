@@ -162,7 +162,7 @@ pub(super) async fn sync_with_limits(
                 "client frontier for zone {zone} is ahead of the server"
             )));
         }
-        if known > 0 && known <= current.history_floor_seq {
+        if current.history_floor_seq > 0 && known <= current.history_floor_seq {
             return Err(ApiError::conflict(format!(
                 "zone {zone} was rebuilt after a visibility change; clone again with scope clone --native"
             )));
