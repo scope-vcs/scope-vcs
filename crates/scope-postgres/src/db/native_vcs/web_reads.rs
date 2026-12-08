@@ -1,0 +1,191 @@
+use super::rows::{path_entry, seq, seq_column, zone, zone_ids};
+use crate::{db::NativeVcsStore, error::PostgresError};
+use scope_domain::{policy::ScopePath, repo_config::RepoConfig, views::ZoneId};
+use scope_vcs::{ZoneEntry, policy_digest};
+use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, Value};
+use std::collections::BTreeMap;
+
+const PUBLIC_SCAN_BATCH: i64 = 1000;
+
+fn statement(sql: &str, values: Vec<Value>) -> Statement {
+    Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
+}
+
+fn stored_path(row: &QueryResult) -> Result<ScopePath, PostgresError> {
+    ScopePath::parse(&row.try_get::<String>("", "path")?).map_err(PostgresError::internal)
+}
+
+pub(in crate::db) async fn public_files_visible(
+    conn: &impl ConnectionTrait,
+    repo_id: &str,
+    config: &RepoConfig,
+) -> Result<bool, PostgresError> {
+    let views = config.views();
+    let Some(anyone) = views.anyone() else {
+        return Ok(false);
+    };
+    let stale = conn
+        .query_one_raw(statement(
+            "SELECT 1 AS present FROM scope_vcs_zone_frontiers
+             WHERE repo_id = $1 AND head_seq > 0 AND policy_digest <> $2
+             LIMIT 1",
+            vec![repo_id.into(), policy_digest(config).into()],
+        ))
+        .await?
+        .is_some();
+    if !stale {
+        let zones = views.view_zones(anyone).into_iter().collect::<Vec<_>>();
+        return Ok(conn
+            .query_one_raw(statement(
+                "SELECT 1 AS present FROM scope_vcs_path_versions
+                 WHERE repo_id = $1 AND zone_id = ANY($2::text[]) AND is_latest AND NOT deleted
+                   AND path <> '/.scope' AND NOT starts_with(path, '/.scope/')
+                 LIMIT 1",
+                vec![repo_id.into(), zone_ids(&zones).into()],
+            ))
+            .await?
+            .is_some());
+    }
+    let mut after = String::new();
+    loop {
+        let rows = conn
+            .query_all_raw(statement(
+                "SELECT path FROM scope_vcs_path_versions
+                 WHERE repo_id = $1 AND is_latest AND NOT deleted
+                   AND path COLLATE \"C\" > $2
+                   AND path <> '/.scope' AND NOT starts_with(path, '/.scope/')
+                 ORDER BY path COLLATE \"C\"
+                 LIMIT $3",
+                vec![
+                    repo_id.into(),
+                    after.clone().into(),
+                    PUBLIC_SCAN_BATCH.into(),
+                ],
+            ))
+            .await?;
+        let exhausted = (rows.len() as i64) < PUBLIC_SCAN_BATCH;
+        for row in &rows {
+            let path = stored_path(row)?;
+            if views.shows(anyone, &path, &config.label_for_path(&path)) {
+                return Ok(true);
+            }
+            after = path.as_str().to_string();
+        }
+        if exhausted {
+            return Ok(false);
+        }
+    }
+}
+
+impl NativeVcsStore {
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_public_files_visible"))]
+    pub async fn public_files_visible(
+        &self,
+        repo_id: &str,
+        config: &RepoConfig,
+    ) -> Result<bool, PostgresError> {
+        public_files_visible(self.db.as_ref(), repo_id, config).await
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_live_path"))]
+    pub async fn live_path(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+        path: &ScopePath,
+    ) -> Result<Vec<(ZoneId, ZoneEntry)>, PostgresError> {
+        if zones.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut found = Vec::new();
+        for row in self
+            .db
+            .query_all_raw(statement(
+                "SELECT zone_id, mode, object_id, size_bytes, deleted
+                 FROM scope_vcs_path_versions
+                 WHERE repo_id = $1 AND zone_id = ANY($2::text[]) AND path = $3
+                   AND is_latest AND NOT deleted
+                 ORDER BY zone_id",
+                vec![repo_id.into(), zone_ids(zones).into(), path.as_str().into()],
+            ))
+            .await?
+        {
+            if let Some(entry) = path_entry(path.clone(), &row)? {
+                found.push((zone(row.try_get("", "zone_id")?)?, entry));
+            }
+        }
+        Ok(found)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_zone_seqs_at"))]
+    pub async fn zone_seqs_at(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+        repo_seq: u64,
+    ) -> Result<BTreeMap<ZoneId, u64>, PostgresError> {
+        if zones.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut seqs = BTreeMap::new();
+        for row in self
+            .db
+            .query_all_raw(statement(
+                "SELECT wanted.zone_id, log.zone_seq
+                 FROM unnest($2::text[]) AS wanted(zone_id)
+                 CROSS JOIN LATERAL (
+                   SELECT zone_seq FROM scope_vcs_delta_log
+                   WHERE repo_id = $1 AND zone_id = wanted.zone_id AND repo_seq <= $3
+                   ORDER BY zone_seq DESC
+                   LIMIT 1
+                 ) AS log",
+                vec![
+                    repo_id.into(),
+                    zone_ids(zones).into(),
+                    seq_column(repo_seq)?.into(),
+                ],
+            ))
+            .await?
+        {
+            seqs.insert(
+                zone(row.try_get("", "zone_id")?)?,
+                seq(row.try_get("", "zone_seq")?)?,
+            );
+        }
+        Ok(seqs)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_zone_entries_at"))]
+    pub async fn zone_entries_at(
+        &self,
+        repo_id: &str,
+        zone_id: &ZoneId,
+        at_seq: u64,
+    ) -> Result<Vec<ZoneEntry>, PostgresError> {
+        let mut entries = Vec::new();
+        for row in self
+            .db
+            .query_all_raw(statement(
+                "SELECT path, mode, object_id, size_bytes, deleted
+                 FROM (
+                   SELECT DISTINCT ON (path) path, mode, object_id, size_bytes, deleted
+                   FROM scope_vcs_path_versions
+                   WHERE repo_id = $1 AND zone_id = $2 AND zone_seq <= $3
+                   ORDER BY path, zone_seq DESC
+                 ) AS version
+                 WHERE NOT deleted",
+                vec![
+                    repo_id.into(),
+                    zone_id.as_str().into(),
+                    seq_column(at_seq)?.into(),
+                ],
+            ))
+            .await?
+        {
+            if let Some(entry) = path_entry(stored_path(&row)?, &row)? {
+                entries.push(entry);
+            }
+        }
+        Ok(entries)
+    }
+}

@@ -2,9 +2,9 @@ use super::{
     access::NativeRepo,
     objects::{References, ZoneObjects},
     storage::{self, StagedObjects},
-    write::{random_change_id, unix_now},
+    write::{notify_repo_change, random_change_id, unix_now},
 };
-use crate::{error::ApiError, state::AppState};
+use crate::{error::ApiError, repo_events::RepoChangeReason, state::AppState};
 use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_postgres::{
     db::{NativeCommit, NativePolicyRules, NativeZoneCommit},
@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-const REBUILD_AUTHOR: &str = "scope";
+pub(super) const REBUILD_AUTHOR: &str = "scope";
 const REBUILD_MESSAGE: &str = "Rebuild zones after a visibility policy change";
 const REBUILD_BATCH_BYTES: u64 = 64 * 1024 * 1024;
 const REBUILD_ATTEMPTS: usize = 3;
@@ -252,6 +252,7 @@ async fn rebuild(
         storage::discard_unless_ambiguous(state, &slabs, &error).await;
         return Err(error.into());
     }
+    notify_repo_change(state, repo, RepoChangeReason::ConfigApplied).await;
     Ok(())
 }
 

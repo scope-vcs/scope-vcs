@@ -8,11 +8,13 @@ use scope_vcs::{
 use serde::{Serialize, de::DeserializeOwned};
 
 mod backends;
+mod backfill;
 mod merges;
 mod policy;
 mod public;
 mod rebuild;
 mod slabs;
+mod web;
 
 const MEMBER_SUBJECT: &str = "user_native_member";
 const MEMBER_EMAIL: &str = "native-member@example.com";

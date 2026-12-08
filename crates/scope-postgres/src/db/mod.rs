@@ -162,9 +162,11 @@ pub use maintenance::{
 pub use merge_preparation::{MergeLiveFiles, MergeProjection, StoredProjection};
 pub use merge_turns::RepositoryMergeTurn;
 pub use native_vcs::{
-    NativeCommit, NativeDeltaPage, NativeDeltaPageLimit, NativeObjectLocation, NativeObjectPayload,
-    NativeObjectWrite, NativePathState, NativePolicyRules, NativeSlabRecord, NativeSlabWrite,
-    NativeStoredObject, NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier, NativeZoneHead,
+    NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
+    NativeCommit, NativeDeltaPage, NativeDeltaPageLimit, NativeGitImport, NativeObjectLocation,
+    NativeObjectPayload, NativeObjectWrite, NativePathState, NativePolicyRules, NativeSlabRecord,
+    NativeSlabWrite, NativeStoredObject, NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier,
+    NativeZoneHead,
 };
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{

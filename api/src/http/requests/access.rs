@@ -65,6 +65,15 @@ pub(crate) async fn actor_request(
     Ok((user, repo, request))
 }
 
+pub(crate) fn ensure_requests_supported(
+    record: &scope_domain::repository::RepoRecord,
+) -> Result<(), ApiError> {
+    if record.vcs_backend == scope_domain::repository::VcsBackend::Native {
+        return Err(crate::vcs::web::requests_unavailable());
+    }
+    Ok(())
+}
+
 pub(super) async fn current_main_oid_for_view(
     state: &AppState,
     repo: &RepositoryReadPolicy,
@@ -73,6 +82,7 @@ pub(super) async fn current_main_oid_for_view(
     if !repo.context.can_read_view(&view) {
         return Err(ApiError::forbidden("view access required"));
     }
+    ensure_requests_supported(&repo.context.record)?;
     state
         .metadata
         .repositories()

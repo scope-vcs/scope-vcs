@@ -6,7 +6,7 @@ impl Native {
         self.set_policy("public", rules).await;
     }
 
-    async fn set_policy(&self, default_zone: &str, rules: &[(&str, &str)]) {
+    pub(super) async fn set_policy(&self, default_zone: &str, rules: &[(&str, &str)]) {
         let default_zone = zone(default_zone);
         let rules = rules
             .iter()

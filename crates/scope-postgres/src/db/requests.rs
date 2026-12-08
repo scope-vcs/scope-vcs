@@ -99,6 +99,12 @@ impl RequestStore {
         let tx = self.db.begin().await?;
         lock_repository(&tx, &input.repo_id, RepositoryLock::Work).await?;
         acquire_aggregate_lock(&tx, "request-start", &input.repo_id).await?;
+        super::native_vcs::reject_native_backend(
+            &tx,
+            &input.repo_id,
+            super::native_vcs::NATIVE_REQUESTS_UNAVAILABLE,
+        )
+        .await?;
         let mut graph_ids = super::request_stack::ancestry(&tx, &input.base)
             .await?
             .into_iter()

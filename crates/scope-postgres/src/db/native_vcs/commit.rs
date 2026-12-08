@@ -86,10 +86,13 @@ impl NativeVcsStore {
         if !heads.is_empty() {
             tx.execute_raw(statement(
                 "UPDATE scope_repositories
-                 SET publication_state = 'Ready',
+                 SET publication_state = CASE
+                         WHEN publication_state = 'AwaitingFirstPush' THEN 'Ready'
+                         ELSE publication_state
+                     END,
                      change_version = change_version + 1,
                      content_version = change_version + 1
-                 WHERE id = $1 AND publication_state = 'AwaitingFirstPush'",
+                 WHERE id = $1",
                 vec![commit.repo_id.as_str().into()],
             ))
             .await?;
@@ -99,6 +102,21 @@ impl NativeVcsStore {
         }
         tx.commit().await?;
         Ok(heads)
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_repository_change_version"))]
+    pub async fn repository_change_version(
+        &self,
+        repo_id: &str,
+    ) -> Result<Option<u64>, PostgresError> {
+        self.db
+            .query_one_raw(statement(
+                "SELECT change_version FROM scope_repositories WHERE id = $1",
+                vec![repo_id.into()],
+            ))
+            .await?
+            .map(|row| seq(row.try_get("", "change_version")?))
+            .transpose()
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_mark_policy"))]

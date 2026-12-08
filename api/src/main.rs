@@ -2,9 +2,17 @@ use anyhow::Context;
 use api::{AppState, RuntimeRole, router, worker_router};
 use scope_service_runtime::{init_telemetry, shutdown_signal};
 use std::{
+    ffi::OsStr,
     net::{Ipv6Addr, SocketAddr},
     process::ExitCode,
 };
+
+const BACKFILL_USAGE: &str = r#"usage: scope-vcs backfill-native <owner>/<repo> [--dry-run]
+
+Copies a ready Git repository's main tree into native Scope VCS and switches it to the
+native backend. --dry-run reads and classifies every file without writing anything.
+Needs the API runtime environment (database, object storage, VCS keys) and
+SCOPE_NATIVE_VCS enabled for a real run. Prints a JSON report on success."#;
 
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
@@ -12,6 +20,9 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 fn main() -> anyhow::Result<ExitCode> {
     if let Some(code) = scope_dependency_analyzer::run_requested_analysis(std::env::args_os()) {
         return Ok(code);
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("backfill-native")) {
+        return backfill_native(std::env::args().skip(2).collect()).map(|()| ExitCode::SUCCESS);
     }
     scope_git_process::install_pid1_reaper_if_needed()?;
     let telemetry = init_telemetry("api", "api=info,scope_postgres=info")?;
@@ -28,6 +39,28 @@ async fn run() -> anyhow::Result<()> {
     let state = app_state_from_env(role).await?;
 
     serve(addr, state, role).await
+}
+
+#[tokio::main]
+async fn backfill_native(args: Vec<String>) -> anyhow::Result<()> {
+    let (target, dry_run) = match args.as_slice() {
+        [target] if target != "--dry-run" => (target, false),
+        [target, flag] | [flag, target] if flag == "--dry-run" && target != "--dry-run" => {
+            (target, true)
+        }
+        _ => anyhow::bail!(BACKFILL_USAGE),
+    };
+    let (owner, repo) = target
+        .split_once('/')
+        .filter(|(owner, repo)| !owner.is_empty() && !repo.is_empty() && !repo.contains('/'))
+        .ok_or_else(|| {
+            anyhow::anyhow!("expected <owner>/<repo>, got {target}\n\n{BACKFILL_USAGE}")
+        })?;
+    let state = app_state_from_env(RuntimeRole::Api).await?;
+    let result = api::backfill_native(&state, owner, repo, dry_run).await;
+    state.shutdown().await;
+    println!("{}", serde_json::to_string(&result?)?);
+    Ok(())
 }
 
 async fn app_state_from_env(role: RuntimeRole) -> anyhow::Result<AppState> {

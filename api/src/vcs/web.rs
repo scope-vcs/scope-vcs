@@ -1,0 +1,672 @@
+use super::{
+    access::{NativeRepo, web_read_access},
+    rebuild::{REBUILD_AUTHOR, ensure_current_policy},
+    storage,
+};
+use crate::{
+    error::ApiError,
+    http::repo_versions::RepoVersion,
+    http::{
+        file_diffs::{binary_content_response, review_content_response_for_bytes},
+        responses::{
+            HistoryEntryDetailResponse, HistoryEntryFileResponse, HistoryEntrySummaryResponse,
+            HistoryFeed, HistoryPageResponse, HistoryVisibilitySummaryResponse,
+            RepoFileContentResponse, RepoFileResponse, ReviewFileContentResponse,
+            ReviewFileDiffResponse,
+        },
+    },
+    state::AppState,
+    use_cases::request_diff_file::MAX_RENDERED_TEXT_BYTES,
+};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use scope_domain::{
+    history::{FileChangeKind, HistoryEntryKind},
+    policy::ScopePath,
+    repository::repo_id,
+    views::{ViewId, ZoneId},
+};
+use scope_postgres::db::{
+    NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
+};
+use scope_vcs::{ChangeId, DeltaOp, FileMode, UnionEntry, ZoneEntry, ZoneManifest};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const HISTORY_PAGE_SIZE: usize = 50;
+const HISTORY_SCAN_BATCH: usize = 200;
+const HISTORY_CURSOR_VERSION: u8 = 1;
+const NATIVE_DISABLED: &str = "native Scope VCS is not enabled on this server";
+
+pub(crate) struct WebRepo(NativeRepo);
+
+pub(crate) async fn web_repo(
+    state: &AppState,
+    viewer_user_id: Option<&str>,
+    owner: &str,
+    repo_name: &str,
+    view: Option<ViewId>,
+) -> Result<Option<WebRepo>, ApiError> {
+    if !state
+        .metadata
+        .native_vcs()
+        .is_native(&repo_id(owner, repo_name))
+        .await?
+    {
+        return Ok(None);
+    }
+    if !state.native_vcs_enabled {
+        crate::repo_access::find_read_access(state, owner, repo_name, viewer_user_id).await?;
+        return Err(ApiError::upstream_unavailable(
+            NATIVE_DISABLED,
+            format!("{owner}/{repo_name} is on native Scope VCS but this server has it disabled"),
+        ));
+    }
+    let repo = web_read_access(state, viewer_user_id, owner, repo_name, view).await?;
+    ensure_current_policy(state, &repo).await?;
+    Ok(Some(WebRepo(repo)))
+}
+
+fn unreadable(error: impl std::fmt::Display) -> ApiError {
+    ApiError::internal_message(format!("stored zone manifest is unreadable: {error}"))
+}
+
+async fn tree(state: &AppState, repo: &NativeRepo) -> Result<Vec<UnionEntry>, ApiError> {
+    let mut manifests = BTreeMap::new();
+    for (zone, frontier) in state
+        .metadata
+        .native_vcs()
+        .zone_frontiers(&repo.repo_id, &repo.zones)
+        .await?
+    {
+        if let Some(bytes) = frontier.manifest {
+            manifests.insert(
+                zone,
+                ZoneManifest::decode_canonical(&bytes).map_err(unreadable)?,
+            );
+        }
+    }
+    scope_vcs::union_view_manifests(repo.repo_config.views(), &repo.view, &manifests)
+        .map_err(unreadable)
+}
+
+async fn tree_at(
+    state: &AppState,
+    repo: &NativeRepo,
+    update: &str,
+) -> Result<Vec<UnionEntry>, ApiError> {
+    let change = visible_change(state, repo, update).await?;
+    let store = state.metadata.native_vcs();
+    let mut manifests = BTreeMap::new();
+    for (zone, zone_seq) in store
+        .zone_seqs_at(&repo.repo_id, &repo.zones, change.change.repo_seq)
+        .await?
+    {
+        let entries = store
+            .zone_entries_at(&repo.repo_id, &zone, zone_seq)
+            .await?;
+        manifests.insert(
+            zone,
+            ZoneManifest::from_entries(entries).map_err(unreadable)?,
+        );
+    }
+    scope_vcs::union_view_manifests(repo.repo_config.views(), &repo.view, &manifests)
+        .map_err(unreadable)
+}
+
+fn file_responses(entries: Vec<UnionEntry>) -> Vec<RepoFileResponse> {
+    entries
+        .into_iter()
+        .map(|entry| RepoFileResponse {
+            path: entry.entry.path.as_str().to_string(),
+            oid: entry.entry.object_id.to_hex(),
+            tracked: true,
+            label: entry.zone.into(),
+        })
+        .collect()
+}
+
+pub(crate) fn requests_unavailable() -> ApiError {
+    ApiError::conflict(
+        "requests are not available yet for repositories on native Scope VCS; push changes with scope workspace push",
+    )
+}
+
+pub(crate) async fn files(
+    state: &AppState,
+    repo: &WebRepo,
+    version: Option<RepoVersion>,
+) -> Result<Vec<RepoFileResponse>, ApiError> {
+    let entries = match version {
+        None => tree(state, &repo.0).await?,
+        Some(RepoVersion::Update(update)) => tree_at(state, &repo.0, &update).await?,
+        Some(RepoVersion::Request(_)) => return Err(requests_unavailable()),
+    };
+    Ok(file_responses(entries))
+}
+
+pub(crate) async fn file_sizes(
+    state: &AppState,
+    repo: &WebRepo,
+) -> Result<Vec<(String, u64)>, ApiError> {
+    Ok(tree(state, &repo.0)
+        .await?
+        .into_iter()
+        .map(|entry| {
+            (
+                entry.entry.path.as_str().to_string(),
+                entry.entry.size_bytes,
+            )
+        })
+        .collect())
+}
+
+async fn rendered(
+    state: &AppState,
+    repo: &NativeRepo,
+    zone: &ZoneId,
+    entry: &ZoneEntry,
+) -> Result<ReviewFileContentResponse, ApiError> {
+    let oid = entry.object_id.to_hex();
+    if entry.size_bytes > MAX_RENDERED_TEXT_BYTES as u64 {
+        return Ok(binary_content_response(&oid, entry.size_bytes));
+    }
+    let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
+    let source = NativeRepo {
+        zones: vec![zone.clone()],
+        ..repo.clone()
+    };
+    let bytes = storage::load_objects(state, &source, &[entry.object_id], entry.size_bytes)
+        .await?
+        .remove(&entry.object_id)
+        .ok_or_else(|| {
+            ApiError::internal_message(format!("native object {oid} is missing from zone {zone}"))
+        })?;
+    Ok(review_content_response_for_bytes(&oid, &bytes))
+}
+
+async fn live_file(
+    state: &AppState,
+    repo: &NativeRepo,
+    path: &ScopePath,
+) -> Result<Option<(ZoneId, ZoneEntry)>, ApiError> {
+    let views = repo.repo_config.views();
+    let mut shown = state
+        .metadata
+        .native_vcs()
+        .live_path(&repo.repo_id, &repo.zones, path)
+        .await?
+        .into_iter()
+        .filter(|(zone, _)| views.shows(&repo.view, path, zone));
+    let found = shown.next();
+    if shown.next().is_some() {
+        return Err(unreadable(format!(
+            "{path} is stored in more than one zone"
+        )));
+    }
+    Ok(found)
+}
+
+pub(crate) async fn file_content(
+    state: &AppState,
+    repo: &WebRepo,
+    version: Option<RepoVersion>,
+    path: &ScopePath,
+) -> Result<RepoFileContentResponse, ApiError> {
+    let repo = &repo.0;
+    let found = match version {
+        None => live_file(state, repo, path).await?,
+        Some(RepoVersion::Update(update)) => tree_at(state, repo, &update)
+            .await?
+            .into_iter()
+            .find(|entry| entry.path() == path)
+            .map(|entry| (entry.zone, entry.entry)),
+        Some(RepoVersion::Request(_)) => return Err(requests_unavailable()),
+    };
+    let (zone, entry) = found.ok_or_else(|| ApiError::not_found("file not found"))?;
+    Ok(RepoFileContentResponse {
+        path: path.as_str().to_string(),
+        oid: entry.object_id.to_hex(),
+        content: rendered(state, repo, &zone, &entry).await?,
+        label: zone.into(),
+        size_bytes: entry.size_bytes,
+    })
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct HistoryCursor {
+    version: u8,
+    feed: HistoryFeed,
+    repo_id: String,
+    incarnation_id: String,
+    view: ViewId,
+    before: u64,
+}
+
+fn encode_cursor(repo: &NativeRepo, feed: HistoryFeed, before: u64) -> Result<String, ApiError> {
+    let cursor = HistoryCursor {
+        version: HISTORY_CURSOR_VERSION,
+        feed,
+        repo_id: repo.repo_id.clone(),
+        incarnation_id: repo.incarnation_id.clone(),
+        view: repo.view.clone(),
+        before,
+    };
+    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor).map_err(ApiError::internal)?))
+}
+
+fn parse_cursor(repo: &NativeRepo, feed: HistoryFeed, raw: &str) -> Result<u64, ApiError> {
+    let invalid = || ApiError::bad_request("invalid history cursor");
+    let decoded = URL_SAFE_NO_PAD.decode(raw).map_err(|_| invalid())?;
+    let cursor: HistoryCursor = serde_json::from_slice(&decoded).map_err(|_| invalid())?;
+    if cursor.version != HISTORY_CURSOR_VERSION {
+        return Err(invalid());
+    }
+    if cursor.repo_id != repo.repo_id
+        || cursor.incarnation_id != repo.incarnation_id
+        || cursor.view != repo.view
+        || cursor.feed != feed
+    {
+        return Err(ApiError::bad_request(
+            "history cursor does not match the repository, view and feed",
+        ));
+    }
+    Ok(cursor.before)
+}
+
+struct VisibleChange {
+    change: NativeChange,
+}
+
+impl VisibleChange {
+    fn of(repo: &NativeRepo, mut change: NativeChange) -> Option<Self> {
+        let views = repo.repo_config.views();
+        for zone in &mut change.zones {
+            zone.ops
+                .retain(|op| views.shows(&repo.view, op.path(), &zone.zone));
+        }
+        change.zones.retain(|zone| !zone.ops.is_empty());
+        (!change.zones.is_empty()).then_some(Self { change })
+    }
+
+    fn kind(&self) -> HistoryEntryKind {
+        if self.change.author_id == REBUILD_AUTHOR {
+            HistoryEntryKind::VisibilityChange
+        } else {
+            HistoryEntryKind::Push
+        }
+    }
+
+    fn file_count(&self) -> usize {
+        self.change.zones.iter().map(|zone| zone.ops.len()).sum()
+    }
+
+    fn id(&self) -> String {
+        self.change.change_id.to_hex()
+    }
+
+    fn author(&self) -> Option<&str> {
+        (self.change.author_id != REBUILD_AUTHOR).then_some(self.change.author_id.as_str())
+    }
+}
+
+async fn scan(
+    state: &AppState,
+    repo: &NativeRepo,
+    mut window: NativeChangeWindow,
+    search: Option<&str>,
+    feed: HistoryFeed,
+    wanted: usize,
+) -> Result<Vec<VisibleChange>, ApiError> {
+    let store = state.metadata.native_vcs();
+    let author = match feed {
+        HistoryFeed::All => NativeAuthorFilter::All,
+        HistoryFeed::Updates => NativeAuthorFilter::Exclude(REBUILD_AUTHOR),
+        HistoryFeed::Visibility => NativeAuthorFilter::Only(REBUILD_AUTHOR),
+    };
+    let mut found = Vec::new();
+    loop {
+        let batch = store
+            .changes(NativeChangeQuery {
+                repo_id: &repo.repo_id,
+                zones: &repo.zones,
+                window,
+                search,
+                author,
+                limit: HISTORY_SCAN_BATCH,
+            })
+            .await?;
+        let exhausted = batch.len() < HISTORY_SCAN_BATCH;
+        for change in batch {
+            window = match window {
+                NativeChangeWindow::Before(_) => NativeChangeWindow::Before(Some(change.repo_seq)),
+                NativeChangeWindow::After(_) => NativeChangeWindow::After(change.repo_seq),
+            };
+            if let Some(visible) = VisibleChange::of(repo, change) {
+                found.push(visible);
+                if found.len() == wanted {
+                    return Ok(found);
+                }
+            }
+        }
+        if exhausted {
+            return Ok(found);
+        }
+    }
+}
+
+async fn author_handles(
+    state: &AppState,
+    changes: &[VisibleChange],
+) -> Result<BTreeMap<String, String>, ApiError> {
+    Ok(state
+        .metadata
+        .auth()
+        .users_by_ids(
+            changes
+                .iter()
+                .filter_map(|change| change.author().map(str::to_string)),
+        )
+        .await?
+        .into_iter()
+        .map(|(id, user)| (id, user.handle))
+        .collect())
+}
+
+fn quiet_visibility() -> HistoryVisibilitySummaryResponse {
+    HistoryVisibilitySummaryResponse {
+        entered_count: 0,
+        left_count: 0,
+    }
+}
+
+pub(crate) async fn history_page(
+    state: &AppState,
+    repo: &WebRepo,
+    feed: HistoryFeed,
+    before: Option<&str>,
+    search: Option<&str>,
+) -> Result<HistoryPageResponse, ApiError> {
+    let repo = &repo.0;
+    let before = before
+        .map(|raw| parse_cursor(repo, feed, raw))
+        .transpose()?;
+    let search = search.map(str::trim).filter(|search| !search.is_empty());
+    let mut changes = scan(
+        state,
+        repo,
+        NativeChangeWindow::Before(before),
+        search,
+        feed,
+        HISTORY_PAGE_SIZE + 1,
+    )
+    .await?;
+    let next_cursor = if changes.len() > HISTORY_PAGE_SIZE {
+        changes.truncate(HISTORY_PAGE_SIZE);
+        changes
+            .last()
+            .map(|last| encode_cursor(repo, feed, last.change.repo_seq))
+            .transpose()?
+    } else {
+        None
+    };
+    let head_oid = if before.is_none() && search.is_none() && feed == HistoryFeed::All {
+        changes.first().map(VisibleChange::id)
+    } else {
+        scan(
+            state,
+            repo,
+            NativeChangeWindow::Before(None),
+            None,
+            HistoryFeed::All,
+            1,
+        )
+        .await?
+        .first()
+        .map(VisibleChange::id)
+    };
+    let handles = author_handles(state, &changes).await?;
+    Ok(HistoryPageResponse {
+        feed,
+        view: repo.view.clone().into(),
+        repo_id: repo.repo_id.clone(),
+        generation: repo.incarnation_id.clone(),
+        head_oid,
+        entries: changes
+            .iter()
+            .map(|change| HistoryEntrySummaryResponse {
+                occurred_at_unix: Some(change.change.occurred_at_unix),
+                id: change.id(),
+                source_id: change.id(),
+                parent_id: None,
+                kind: change.kind().into(),
+                author: change.author().and_then(|id| handles.get(id).cloned()),
+                message: change.change.message.clone(),
+                file_change_count: change.file_count(),
+                visibility_summary: quiet_visibility(),
+                views: None,
+            })
+            .collect(),
+        next_cursor,
+    })
+}
+
+struct FileChange {
+    zone: ZoneId,
+    path: ScopePath,
+    old: Option<ZoneEntry>,
+    new: Option<ZoneEntry>,
+}
+
+impl FileChange {
+    fn kind(&self) -> FileChangeKind {
+        match (&self.old, &self.new) {
+            (None, _) => FileChangeKind::Added,
+            (Some(_), None) => FileChangeKind::Deleted,
+            (Some(_), Some(_)) => FileChangeKind::Modified,
+        }
+    }
+}
+
+fn mode_name(mode: FileMode) -> String {
+    match mode {
+        FileMode::Regular => "100644",
+        FileMode::Executable => "100755",
+        FileMode::Symlink => "120000",
+    }
+    .to_string()
+}
+
+fn file_response(file: &FileChange) -> HistoryEntryFileResponse {
+    HistoryEntryFileResponse {
+        path: file.path.as_str().to_string(),
+        kind: file.kind().into(),
+        old_mode: file.old.as_ref().map(|entry| mode_name(entry.mode)),
+        new_mode: file.new.as_ref().map(|entry| mode_name(entry.mode)),
+        old_oid: file.old.as_ref().map(|entry| entry.object_id.to_hex()),
+        new_oid: file.new.as_ref().map(|entry| entry.object_id.to_hex()),
+        label: file.zone.clone().into(),
+    }
+}
+
+async fn file_changes(
+    state: &AppState,
+    repo: &NativeRepo,
+    change: &VisibleChange,
+) -> Result<Vec<FileChange>, ApiError> {
+    let mut files = Vec::new();
+    for zone in &change.change.zones {
+        let paths = zone
+            .ops
+            .iter()
+            .map(|op| op.path().clone())
+            .collect::<Vec<_>>();
+        let mut previous = previous_entries(state, repo, zone, &paths).await?;
+        for op in &zone.ops {
+            files.push(FileChange {
+                zone: zone.zone.clone(),
+                path: op.path().clone(),
+                old: previous.remove(op.path()),
+                new: op_entry(op),
+            });
+        }
+    }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(files)
+}
+
+fn op_entry(op: &DeltaOp) -> Option<ZoneEntry> {
+    match op {
+        DeltaOp::Upsert {
+            path,
+            mode,
+            object_id,
+            size_bytes,
+        } => Some(ZoneEntry {
+            path: path.clone(),
+            mode: *mode,
+            object_id: *object_id,
+            size_bytes: *size_bytes,
+        }),
+        DeltaOp::Delete { .. } => None,
+    }
+}
+
+async fn previous_entries(
+    state: &AppState,
+    repo: &NativeRepo,
+    zone: &NativeChangeZone,
+    paths: &[ScopePath],
+) -> Result<BTreeMap<ScopePath, ZoneEntry>, ApiError> {
+    if zone.zone_seq <= 1 {
+        return Ok(BTreeMap::new());
+    }
+    Ok(state
+        .metadata
+        .native_vcs()
+        .path_versions_at(&repo.repo_id, &zone.zone, paths, zone.zone_seq - 1)
+        .await?
+        .into_iter()
+        .filter_map(|(path, state)| state.entry.map(|entry| (path, entry)))
+        .collect())
+}
+
+async fn visible_change(
+    state: &AppState,
+    repo: &NativeRepo,
+    entry_id: &str,
+) -> Result<VisibleChange, ApiError> {
+    let not_found = || ApiError::not_found(format!("history entry {entry_id} not found"));
+    let change_id = ChangeId::from_hex(entry_id).map_err(|_| not_found())?;
+    state
+        .metadata
+        .native_vcs()
+        .change(&repo.repo_id, &repo.zones, &change_id)
+        .await?
+        .and_then(|change| VisibleChange::of(repo, change))
+        .ok_or_else(not_found)
+}
+
+pub(crate) async fn history_entry(
+    state: &AppState,
+    repo: &WebRepo,
+    entry_id: &str,
+) -> Result<HistoryEntryDetailResponse, ApiError> {
+    let repo = &repo.0;
+    let change = visible_change(state, repo, entry_id).await?;
+    let repo_seq = change.change.repo_seq;
+    let older = scan(
+        state,
+        repo,
+        NativeChangeWindow::Before(Some(repo_seq)),
+        None,
+        HistoryFeed::All,
+        1,
+    )
+    .await?;
+    let newer = scan(
+        state,
+        repo,
+        NativeChangeWindow::After(repo_seq),
+        None,
+        HistoryFeed::All,
+        1,
+    )
+    .await?;
+    let files = file_changes(state, repo, &change).await?;
+    let handles = author_handles(state, std::slice::from_ref(&change)).await?;
+    Ok(HistoryEntryDetailResponse {
+        native_commits: None,
+        view: repo.view.clone().into(),
+        repo_id: repo.repo_id.clone(),
+        occurred_at_unix: Some(change.change.occurred_at_unix),
+        id: change.id(),
+        source_id: change.id(),
+        older_source_id: older.first().map(VisibleChange::id),
+        newer_source_id: newer.first().map(VisibleChange::id),
+        kind: change.kind().into(),
+        author: change.author().and_then(|id| handles.get(id).cloned()),
+        message: change.change.message.clone(),
+        file_change_count: files.len(),
+        visibility_summary: quiet_visibility(),
+        files: files.iter().map(file_response).collect(),
+        visibility_changes: Vec::new(),
+        views: None,
+    })
+}
+
+async fn file_diff(
+    state: &AppState,
+    repo: &NativeRepo,
+    zone: &ZoneId,
+    path: &ScopePath,
+    (old, new): (Option<&ZoneEntry>, Option<&ZoneEntry>),
+) -> Result<ReviewFileDiffResponse, ApiError> {
+    let kind = match (old, new) {
+        (None, _) => FileChangeKind::Added,
+        (Some(_), None) => FileChangeKind::Deleted,
+        (Some(_), Some(_)) => FileChangeKind::Modified,
+    };
+    let old_content = match old {
+        Some(entry) => Some(rendered(state, repo, zone, entry).await?),
+        None => None,
+    };
+    let new_content = match new {
+        Some(entry) => Some(rendered(state, repo, zone, entry).await?),
+        None => None,
+    };
+    Ok(ReviewFileDiffResponse {
+        path: path.as_str().to_string(),
+        old_path: None,
+        kind: kind.into(),
+        old_mode: old.map(|entry| mode_name(entry.mode)),
+        new_mode: new.map(|entry| mode_name(entry.mode)),
+        old_content,
+        new_content,
+    })
+}
+
+pub(crate) async fn history_file_diff(
+    state: &AppState,
+    repo: &WebRepo,
+    entry_id: &str,
+    path: &ScopePath,
+) -> Result<ReviewFileDiffResponse, ApiError> {
+    let repo = &repo.0;
+    let change = visible_change(state, repo, entry_id).await?;
+    let (zone, op) = change
+        .change
+        .zones
+        .iter()
+        .find_map(|zone| {
+            zone.ops
+                .iter()
+                .find(|op| op.path() == path)
+                .map(|op| (zone, op))
+        })
+        .ok_or_else(|| ApiError::not_found(format!("file {path} not found")))?;
+    let old = previous_entries(state, repo, zone, std::slice::from_ref(path))
+        .await?
+        .remove(path);
+    let new = op_entry(op);
+    file_diff(state, repo, &zone.zone, path, (old.as_ref(), new.as_ref())).await
+}

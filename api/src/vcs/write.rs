@@ -4,8 +4,10 @@ use super::{
     objects::{self, Uploads},
     paths, rebuild, storage,
 };
-use crate::{error::ApiError, state::AppState};
-use scope_domain::views::ZoneId;
+use crate::{
+    after_commit::AfterCommit, error::ApiError, repo_events::RepoChangeReason, state::AppState,
+};
+use scope_domain::{repository::RepositoryIncarnation, views::ZoneId};
 use scope_postgres::db::{NativeCommit, NativeUploadTicket, NativeZoneCommit};
 use scope_vcs::{ApplyRequest, ApplyResponse, ChangeId, PrepareRequest, PrepareResponse};
 use std::{
@@ -37,6 +39,27 @@ pub(super) fn validate_message(message: &str) -> Result<(), ApiError> {
         )));
     }
     Ok(())
+}
+
+pub(super) async fn notify_repo_change(
+    state: &AppState,
+    repo: &NativeRepo,
+    reason: RepoChangeReason,
+) {
+    let Ok(incarnation) =
+        RepositoryIncarnation::new(repo.repo_id.clone(), repo.incarnation_id.clone())
+    else {
+        return;
+    };
+    let Ok(Some(version)) = state
+        .metadata
+        .native_vcs()
+        .repository_change_version(&repo.repo_id)
+        .await
+    else {
+        return;
+    };
+    state.after_commit([AfterCommit::repo_change(&incarnation, version, reason)]);
 }
 
 pub(super) async fn current_frontier(
@@ -200,6 +223,7 @@ pub(super) async fn apply(
             return Err(error.into());
         }
     };
+    notify_repo_change(state, repo, RepoChangeReason::PushReceived).await;
     compaction::schedule(state, repo, &committed_zones);
     Ok(ApplyResponse {
         change_id,

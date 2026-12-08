@@ -24,6 +24,7 @@ pub(crate) async fn start_request_work(
 ) -> Result<Json<RequestMutationResponse>, ApiError> {
     let (user, repo, request) =
         actor_request(&state, &headers, &owner, &repo_name, &request_id).await?;
+    super::access::ensure_requests_supported(&repo.record)?;
     let mutation = request_work::start_work(
         &state,
         &repo,

@@ -321,6 +321,12 @@ impl RequestTransaction {
         now_unix: u64,
     ) -> Result<(Request, Vec<StoppedAutoMergeIntent>), PostgresError> {
         let mut stopped = Vec::new();
+        super::native_vcs::reject_native_backend(
+            &self.tx,
+            &request.repo_id,
+            super::native_vcs::NATIVE_REQUESTS_UNAVAILABLE,
+        )
+        .await?;
         persist_lifecycle_mutation(&self.tx, &request, std::slice::from_ref(event)).await?;
         for effect in REOPENED_REQUEST_EFFECTS {
             match effect {

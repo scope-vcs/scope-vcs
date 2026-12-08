@@ -44,6 +44,26 @@ pub(crate) async fn get_history_page(
     Query(input): Query<HistoryPageRequest>,
     viewer: Viewer,
 ) -> Result<Json<crate::http::responses::HistoryPageResponse>, ApiError> {
+    if let Some(repo) = crate::vcs::web::web_repo(
+        &state,
+        viewer.user_id(),
+        &owner,
+        &repo_name,
+        input.view.clone().map(Into::into),
+    )
+    .await?
+    {
+        return Ok(Json(
+            crate::vcs::web::history_page(
+                &state,
+                &repo,
+                input.feed.unwrap_or_default(),
+                input.before.as_deref(),
+                input.search.as_deref(),
+            )
+            .await?,
+        ));
+    }
     let (repo, view) = repo_and_view(&state, &viewer, &owner, &repo_name, input.view).await?;
     let feed = input.feed.unwrap_or_default();
     let boundary = input
@@ -117,6 +137,19 @@ pub(crate) async fn get_history_entry(
     Query(input): Query<HistoryEntryRequest>,
     viewer: Viewer,
 ) -> Result<Json<crate::http::responses::HistoryEntryDetailResponse>, ApiError> {
+    if let Some(repo) = crate::vcs::web::web_repo(
+        &state,
+        viewer.user_id(),
+        &owner,
+        &repo_name,
+        input.view.clone().map(Into::into),
+    )
+    .await?
+    {
+        return Ok(Json(
+            crate::vcs::web::history_entry(&state, &repo, &entry_id).await?,
+        ));
+    }
     let (repo, view) = repo_and_view(&state, &viewer, &owner, &repo_name, input.view).await?;
     let page = history_entry_page(&state, &repo, &view, &entry_id).await?;
     let history = page.view;
@@ -156,6 +189,26 @@ pub(crate) async fn get_history_entry_file_diff(
     Query(input): Query<HistoryEntryFileDiffRequest>,
     viewer: Viewer,
 ) -> Result<Json<ReviewFileDiffResponse>, ApiError> {
+    if let Some(repo) = crate::vcs::web::web_repo(
+        &state,
+        viewer.user_id(),
+        &owner,
+        &repo_name,
+        input.view.clone().map(Into::into),
+    )
+    .await?
+    {
+        if input.commit_oid.is_some() || input.visibility_change.is_some() {
+            return Err(ApiError::not_found(format!(
+                "file {} not found",
+                input.path
+            )));
+        }
+        let path = repo_scope_path(&input.path)?;
+        return Ok(Json(
+            crate::vcs::web::history_file_diff(&state, &repo, &entry_id, &path).await?,
+        ));
+    }
     let (repo, view) = repo_and_view(&state, &viewer, &owner, &repo_name, input.view).await?;
     let page = history_entry_page(&state, &repo, &view, &entry_id).await?;
     let history = page.view;
