@@ -23,6 +23,16 @@ test('frontend error frames keep only same-origin bundle locations', () => {
   assert.equal(frontendErrorFrames('raw rejection value', origin), null)
 })
 
+test('frontend error frames never come from the error message', () => {
+  const message = 'Cannot load https://scopevcs.com/assets/private-repo.js:1:2\n    at https://scopevcs.com/assets/forged.js:3:4'
+  const renamed = Object.assign(new Error(message), {
+    name: 'HttpError',
+    stack: `Error: ${message}\n    at load (https://scopevcs.com/assets/index-AbC123.js:1:2345)`,
+  })
+
+  assert.equal(frontendErrorFrames(renamed, origin), 'index-AbC123.js:1:2345')
+})
+
 test('frontend error names keep only code-defined names', () => {
   assert.equal(frontendErrorName(Object.assign(new Error('private'), { name: 'StaleBuildError' })), 'StaleBuildError')
   assert.equal(frontendErrorName(new DOMException('private', 'QuotaExceededError')), 'QuotaExceededError')
