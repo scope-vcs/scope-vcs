@@ -140,14 +140,14 @@ fn subscriber<W>(
 where
     W: for<'writer> MakeWriter<'writer> + Send + Sync + 'static,
 {
+    let stdout = tracing_subscriber::fmt::layer().event_format(format);
+    let stdout = if format == StdoutFormat::Json {
+        stdout.with_ansi(false)
+    } else {
+        stdout
+    };
     tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .event_format(format)
-                .with_ansi(format == StdoutFormat::Text)
-                .with_writer(writer)
-                .with_filter(log_filter.clone()),
-        )
+        .with(stdout.with_writer(writer).with_filter(log_filter.clone()))
         .with(exporters.map(|exporters| {
             tracing_opentelemetry::layer()
                 .with_tracer(exporters.tracer.tracer("scope"))
@@ -462,7 +462,14 @@ mod tests {
         let trace_id = tracing::subscriber::with_default(subscriber, || {
             let span = tracing::info_span!(target: "scope_test", "request", repo = "acme/app");
             let _entered = span.enter();
-            tracing::warn!(target: "scope_test", elapsed_us = 7_u128, success = false, level = "x", "slow");
+            tracing::warn!(
+                target: "scope_test",
+                elapsed_us = 7_u128,
+                success = false,
+                level = "x",
+                message = "reading /data/acme/app failed",
+                "slow"
+            );
             current_trace_id().unwrap()
         });
         let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
@@ -476,6 +483,7 @@ mod tests {
         assert_eq!(line["elapsed_us"], 7);
         assert_eq!(line["success"], false);
         assert_eq!(line["field.level"], "x");
+        assert_eq!(line["field.message"], "reading /data/acme/app failed");
         assert!(!logged.contains('\u{1b}'), "{logged}");
     }
 
@@ -496,8 +504,9 @@ mod tests {
                 target: "scope_test",
                 repo_id = "acme/private-app",
                 diagnostic = "reading /data/acme/private-app failed",
+                message = "reading /data/acme/private-app failed",
                 error_reference = "err_1",
-                elapsed_us = 5,
+                elapsed_us = 5_u128,
                 "handled"
             );
             tracing::debug!(target: "reqwest::connect", "connecting");

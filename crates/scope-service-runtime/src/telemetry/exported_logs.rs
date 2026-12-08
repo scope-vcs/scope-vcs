@@ -41,10 +41,17 @@ impl ExportedLogs {
 impl<S: Subscriber> Layer<S> for ExportedLogs {
     fn on_event(&self, event: &Event<'_>, _context: Context<'_, S>) {
         let metadata = event.metadata();
+        let severity = severity(*metadata.level());
+        if !self
+            .logger
+            .event_enabled(severity, metadata.target(), Some(metadata.name()))
+        {
+            return;
+        }
         let mut record = self.logger.create_log_record();
         record.set_target(metadata.target());
         record.set_event_name(metadata.name());
-        record.set_severity_number(severity(*metadata.level()));
+        record.set_severity_number(severity);
         record.set_severity_text(metadata.level().as_str());
         for (name, value) in event_fields(event) {
             let value = match value {

@@ -155,11 +155,11 @@ function command(program, args, env) {
 const RAILWAY_ENTRY_KEYS = new Set(['attributes', 'level', 'message', 'severity', 'tags', 'timestamp']);
 
 export function logText(entry) {
-  const fields = { ...entry.attributes, ...entry };
+  const { span, ...fields } = { ...entry.attributes, ...entry };
   const pairs = Object.entries(fields)
     .filter(([key, value]) => !RAILWAY_ENTRY_KEYS.has(key) && value !== null && typeof value !== 'object')
     .map(([key, value]) => `${key}=${typeof value === 'string' && /\s/.test(value) ? JSON.stringify(value) : value}`);
-  return [stripAnsi(entry.message || ''), ...pairs].join(' ');
+  return [stripAnsi(entry.message || ''), ...pairs, ...typeof span === 'string' ? [span] : []].join(' ');
 }
 
 export function stripAnsi(value) {

@@ -12,14 +12,7 @@ use tracing_subscriber::{
 
 use super::current_trace_id;
 
-const RESERVED_KEYS: [&str; 6] = [
-    "level",
-    "message",
-    "span",
-    "target",
-    "timestamp",
-    "trace_id",
-];
+const RESERVED_KEYS: [&str; 5] = ["level", "span", "target", "timestamp", "trace_id"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum StdoutFormat {
@@ -128,7 +121,13 @@ struct JsonFields(Map<String, Value>);
 
 impl JsonFields {
     fn insert(&mut self, field: &Field, value: impl Into<Value>) {
-        self.0.insert(field.name().to_owned(), value.into());
+        let name = field.name();
+        let key = if self.0.contains_key(name) {
+            format!("field.{name}")
+        } else {
+            name.to_owned()
+        };
+        self.0.insert(key, value.into());
     }
 }
 

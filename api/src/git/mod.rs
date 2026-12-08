@@ -381,7 +381,7 @@ async fn receive_pack_request(
                 owner = org,
                 repo,
                 status = %error.status(),
-                message = error.operator_diagnostic(),
+                diagnostic = error.operator_diagnostic(),
                 "git receive-pack failed"
             );
             git_error_response(error)
@@ -632,7 +632,7 @@ async fn handle_git_receive_pack_body(
             owner,
             repo = repo_name,
             status = %error.status(),
-            message = error.operator_diagnostic(),
+            diagnostic = error.operator_diagnostic(),
             "git receive-pack failed"
         );
         let prefix = if matches!(cgi.body.get(4), Some(1..=3)) {
