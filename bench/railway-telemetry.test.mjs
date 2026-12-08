@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import {
   capacityRejectionFields, compactionFields, numericFields, objectStoreFields,
-  gitOperationFields, gitSegmentTelemetryFields, stripAnsi,
+  gitOperationFields, gitSegmentTelemetryFields, logText, stripAnsi,
   summarizeCapacityRejections, summarizeCompactions, summarizeGitOperations,
   summarizeGitSegmentTelemetry, summarizeMaterializations, summarizeObjectStore,
 } from './railway-telemetry.mjs';
@@ -41,10 +41,21 @@ test('Git segment telemetry parses ingest, restore, pressure, and cleanup fields
   assert.deepEqual(summary.orphanCount, { minimum: 0, maximum: 1, last: 1 });
 });
 
-test('log parsing strips tracing colors and reads numeric fields', () => {
+test('log parsing reads fields from colored text and structured entries', () => {
   const message = '\u001b[32mINFO\u001b[0m object store operation timing bytes=1024 elapsed_us=48';
   assert.equal(stripAnsi(message), 'INFO object store operation timing bytes=1024 elapsed_us=48');
   assert.deepEqual(numericFields(message, ['bytes', 'elapsed_us']), { bytes: 1024, elapsed_us: 48 });
+  const structured = logText({
+    timestamp: '2026-12-08T00:00:00Z', level: 'info', message: 'Git compaction attempt completed',
+    outcome: 'stale', repo_id: 'owner/repo', total_ms: 42, span: 'compact{outcome="span" phase="pack all"}',
+  });
+  assert.deepEqual(compactionFields(structured), { outcome: 'stale', repoId: 'owner/repo', total_ms: 42 });
+  const spanned = gitOperationFields(logText({
+    message: 'Git content read completed', elapsed_us: 9,
+    span: 'http_request{request_id="req_abc" replica_id="replica-a"}',
+  }));
+  assert.equal(spanned.requestId, 'req_abc');
+  assert.equal(spanned.replicaId, 'replica-a');
 });
 
 test('compaction outcomes are parsed without tracing quotes', () => {

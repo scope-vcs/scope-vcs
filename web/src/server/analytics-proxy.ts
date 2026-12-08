@@ -99,8 +99,8 @@ function observeDelivery(
   try {
     if (observer) {
       observer(observation)
-    } else {
-      serverLog('info', '[analytics-proxy] delivery', observation)
+    } else if (observation.status >= 500) {
+      serverLog('warn', '[analytics-proxy] delivery failed', observation)
     }
   } catch {}
 }
