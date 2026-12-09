@@ -1,6 +1,5 @@
 use super::*;
 use crate::api::Bearer;
-use crate::error::GitRetrySafety;
 use crate::progress::{CancellationToken, run_cancellable};
 use std::time::Duration;
 
@@ -10,33 +9,6 @@ use retry::with_git_retries;
 const GIT_OPERATION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MAX_GIT_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 const GIT_STALE_LEASE_STATUS: &str = "(stale info)";
-
-pub fn push_head_with_bearer(
-    destination: &str,
-    commit_oid: &str,
-    branch: &str,
-    bearer: Bearer<'_>,
-    push_intent_token: &str,
-    retry_safety: GitRetrySafety,
-) -> anyhow::Result<()> {
-    with_git_retries(retry_safety, || {
-        let plan = git_push_auth_plan(
-            destination,
-            commit_oid,
-            branch,
-            &bearer.current()?,
-            push_intent_token,
-            inherited_git_config_count(),
-        );
-        run_git_plan_output(
-            plan,
-            None,
-            "run authenticated Scope git push",
-            "git push to Scope failed",
-            retry_safety,
-        )
-    })
-}
 
 #[derive(Debug)]
 pub struct StaleRefLease;
@@ -57,7 +29,7 @@ pub fn push_head_to_ref_with_bearer(
     bearer: Bearer<'_>,
     extra_headers: &[String],
 ) -> anyhow::Result<()> {
-    with_git_retries(GitRetrySafety::Idempotent, || {
+    with_git_retries(|| {
         let plan = git_push_ref_auth_plan(
             destination,
             commit_oid,
@@ -75,11 +47,7 @@ pub fn push_head_to_ref_with_bearer(
         {
             return Err(StaleRefLease.into());
         }
-        finish_git_plan_output(
-            output,
-            "git push to Scope request ref failed",
-            GitRetrySafety::Idempotent,
-        )
+        finish_git_plan_output(output, "git push to Scope request ref failed")
     })
 }
 
@@ -99,7 +67,6 @@ pub fn clone_with_bearer(
         None,
         "run authenticated Scope git clone",
         "git clone from Scope failed",
-        GitRetrySafety::Idempotent,
     )
 }
 
@@ -109,7 +76,7 @@ pub fn fetch_scope_remote_refs_with_bearer(
     remote: &str,
     bearer: Bearer<'_>,
 ) -> anyhow::Result<()> {
-    with_git_retries(GitRetrySafety::Idempotent, || {
+    with_git_retries(|| {
         let plan = git_fetch_refs_auth_plan(
             destination,
             remote,
@@ -121,26 +88,8 @@ pub fn fetch_scope_remote_refs_with_bearer(
             Some(&repo.root),
             "fetch Scope refs",
             "git fetch from Scope failed",
-            GitRetrySafety::Idempotent,
         )
     })
-}
-
-pub fn fetch_scope_parent_with_bearer(
-    repo: &GitRepo,
-    destination: &str,
-    request_name: &str,
-    request_id: &str,
-    bearer: Bearer<'_>,
-) -> anyhow::Result<String> {
-    let parent_ref = format!("refs/scope/parents/{request_id}");
-    let refspec = format!("+refs/heads/{request_name}:{parent_ref}");
-    fetch_scope_refspecs_with_bearer(repo, destination, &[refspec], bearer)?;
-    let output = git_output_in_repo(repo, &["rev-parse", "--verify", &parent_ref])?;
-    if !output.status.success() {
-        anyhow::bail!("parent fetch did not produce its ref");
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
 fn fetch_refspecs_output(
@@ -166,13 +115,9 @@ pub fn fetch_scope_refspecs_with_bearer(
     refspecs: &[String],
     bearer: Bearer<'_>,
 ) -> anyhow::Result<()> {
-    with_git_retries(GitRetrySafety::Idempotent, || {
+    with_git_retries(|| {
         let output = fetch_refspecs_output(repo, destination, refspecs, bearer)?;
-        finish_git_plan_output(
-            output,
-            "git fetch from Scope failed",
-            GitRetrySafety::Idempotent,
-        )
+        finish_git_plan_output(output, "git fetch from Scope failed")
     })
 }
 
@@ -183,19 +128,14 @@ pub fn fetch_scope_ref_with_bearer(
     bearer: Bearer<'_>,
 ) -> anyhow::Result<Option<String>> {
     let refspecs = [format!("+{source}:{tracking}")];
-    let found = with_git_retries(GitRetrySafety::Idempotent, || {
+    let found = with_git_retries(|| {
         let output = fetch_refspecs_output(repo, destination, &refspecs, bearer)?;
         if !output.status.success()
             && String::from_utf8_lossy(&output.stderr).contains("couldn't find remote ref")
         {
             return Ok(false);
         }
-        finish_git_plan_output(
-            output,
-            "git fetch from Scope failed",
-            GitRetrySafety::Idempotent,
-        )
-        .map(|()| true)
+        finish_git_plan_output(output, "git fetch from Scope failed").map(|()| true)
     })?;
     if !found {
         git_output_in_repo(repo, &["update-ref", "-d", tracking])?;
@@ -217,7 +157,7 @@ pub fn fetch_scope_remote_with_bearer(
     cancellation: Option<&CancellationToken>,
     failure: &str,
 ) -> anyhow::Result<()> {
-    with_git_retries(GitRetrySafety::Idempotent, || {
+    with_git_retries(|| {
         let plan = git_fetch_auth_plan(
             destination,
             remote,
@@ -237,7 +177,7 @@ pub fn fetch_scope_remote_with_bearer(
             None => command.output().map_err(Into::into),
         }
         .context("refresh Scope Git remote before push review")?;
-        finish_git_plan_output(output, failure, GitRetrySafety::Idempotent)
+        finish_git_plan_output(output, failure)
     })
 }
 
@@ -281,31 +221,6 @@ pub fn git_clone_auth_plan(
         args,
         remote_url,
         &[format!("Authorization: Bearer {bearer_token}")],
-        inherited_config_count,
-    )
-}
-
-pub fn git_push_auth_plan(
-    destination: &str,
-    commit_oid: &str,
-    branch: &str,
-    bearer_token: &str,
-    push_intent_token: &str,
-    inherited_config_count: Option<usize>,
-) -> GitCommandPlan {
-    git_auth_plan(
-        vec![
-            "-c".to_string(),
-            "push.recurseSubmodules=no".to_string(),
-            "push".to_string(),
-            destination.to_string(),
-            format!("{commit_oid}:refs/heads/{branch}"),
-        ],
-        destination,
-        &[
-            format!("Authorization: Bearer {bearer_token}"),
-            format!("X-Scope-Push-Intent: {push_intent_token}"),
-        ],
         inherited_config_count,
     )
 }
@@ -415,23 +330,18 @@ fn run_git_plan_output(
     cwd: Option<&Path>,
     context: &str,
     failure: &str,
-    retry_safety: GitRetrySafety,
 ) -> anyhow::Result<()> {
     let output = git_command(plan, cwd)
         .output()
         .with_context(|| context.to_string())?;
-    finish_git_plan_output(output, failure, retry_safety)
+    finish_git_plan_output(output, failure)
 }
 
-fn finish_git_plan_output(
-    output: Output,
-    failure: &str,
-    retry_safety: GitRetrySafety,
-) -> anyhow::Result<()> {
+fn finish_git_plan_output(output: Output, failure: &str) -> anyhow::Result<()> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr.trim();
-        return Err(crate::error::CliError::git_failure(failure, stderr, retry_safety).into());
+        return Err(crate::error::CliError::git_failure(failure, stderr).into());
     }
     Ok(())
 }

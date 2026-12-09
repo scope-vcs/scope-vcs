@@ -5,7 +5,6 @@ use super::{
     },
     request_rows::{request_by_id, save_request_row},
 };
-use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::requests::{
     REQUEST_STACK_MAX_ANCESTORS, Request, RequestBase, RequestParentGitFacts,
@@ -92,52 +91,6 @@ impl RequestStore {
         parent_id: &str,
     ) -> Result<Vec<Request>, PostgresError> {
         children(self.db.as_ref(), parent_id).await
-    }
-
-    pub async fn mark_request_integration_conflict(
-        &self,
-        request_id: &str,
-        actor_user_id: &str,
-        expected_head_oid: &str,
-        expected_base_version: u64,
-        expected_main_oid: &str,
-        now_unix: u64,
-    ) -> Result<(Request, Vec<StoppedAutoMergeIntent>), PostgresError> {
-        let tx = self.db.begin().await.map_err(PostgresError::internal)?;
-        let observed = request_by_id(&tx, request_id)
-            .await?
-            .ok_or_else(|| PostgresError::not_found("request not found"))?;
-        lock_repository(&tx, &observed.repo_id, RepositoryLock::MainWrite).await?;
-        lock_graph(&tx, &observed, None).await?;
-        let (repo, request) =
-            super::request_access::lock_request_repository(&tx, request_id, actor_user_id).await?;
-        if !super::request_access::request_policy_for_user(&tx, &repo, &request, actor_user_id)
-            .await?
-            .branch_mutable
-        {
-            return Err(PostgresError::permission_denied(
-                "request branch edit permission required",
-            ));
-        }
-        let main = super::git_heads::legacy_git_head(&tx, &request.repo_id)
-            .await?
-            .ok_or_else(|| PostgresError::conflict("repository has no accepted main"))?;
-        if main.head_oid != expected_main_oid {
-            return Err(PostgresError::conflict(
-                "main changed while computing request integration",
-            ));
-        }
-        let mutation = scope_domain::requests::mark_request_integration_conflict(
-            request,
-            expected_head_oid,
-            expected_base_version,
-            now_unix,
-        )?;
-        let mut stopped = Vec::new();
-        let request = persist_refresh(&tx, mutation, now_unix, &mut stopped).await?;
-        refresh_descendants(&tx, &request, now_unix, &mut stopped).await?;
-        tx.commit().await.map_err(PostgresError::internal)?;
-        Ok((request, stopped))
     }
 }
 

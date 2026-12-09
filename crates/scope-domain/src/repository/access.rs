@@ -95,12 +95,6 @@ pub enum MainPushMode {
     ThroughView(ViewId),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RepositoryPushPolicy {
-    pub access: RepositoryAccess,
-    pub mode: MainPushMode,
-}
-
 impl RepositoryAccess {
     pub fn main_push_mode(
         &self,
@@ -222,24 +216,6 @@ pub fn repository_access_for_user_id(
     }
 }
 
-pub fn repository_push_policy_for_user_id(
-    owner_user_id: &str,
-    lifecycle_state: RepoLifecycleState,
-    member_permissions: Option<RepositoryMemberPermissions>,
-    user_id: &str,
-    views: &Views,
-) -> RepositoryPushPolicy {
-    let access = repository_access_for_user_id(
-        owner_user_id,
-        lifecycle_state,
-        member_permissions,
-        user_id,
-        views,
-    );
-    let mode = access.main_push_mode(lifecycle_state, views);
-    RepositoryPushPolicy { access, mode }
-}
-
 impl Repository {
     pub fn access_for_user_id(&self, user_id: &str) -> RepositoryAccess {
         repository_access_for_user_id(
@@ -254,17 +230,6 @@ impl Repository {
 
     pub fn can_read_view(&self, access: &RepositoryAccess, view: &ViewId) -> bool {
         access.can_read_view(self.repo_config.views(), view)
-    }
-
-    pub fn push_policy_for_user_id(&self, user_id: &str) -> RepositoryPushPolicy {
-        repository_push_policy_for_user_id(
-            &self.record.owner_user_id,
-            self.record.lifecycle_state,
-            self.member_for_user(user_id)
-                .map(|member| member.permissions.clone()),
-            user_id,
-            self.repo_config.views(),
-        )
     }
 }
 
@@ -380,83 +345,5 @@ mod tests {
             &public,
             true
         ));
-    }
-
-    #[test]
-    fn main_push_policy_keeps_first_push_owner_only_and_honors_member_permissions() {
-        let views = crate::requests::fixtures::views_with_agent();
-        let agent = crate::requests::fixtures::agent();
-        for (state, user, permissions, expected) in [
-            (
-                RepoLifecycleState::AwaitingFirstPush,
-                "owner",
-                None,
-                MainPushMode::FirstPush,
-            ),
-            (
-                RepoLifecycleState::Ready,
-                "owner",
-                None,
-                MainPushMode::Ready,
-            ),
-            (
-                RepoLifecycleState::AwaitingFirstPush,
-                "visitor",
-                None,
-                MainPushMode::Denied,
-            ),
-            (
-                RepoLifecycleState::Ready,
-                "visitor",
-                None,
-                MainPushMode::Denied,
-            ),
-            (
-                RepoLifecycleState::AwaitingFirstPush,
-                "member",
-                Some((true, ViewId::private())),
-                MainPushMode::Denied,
-            ),
-            (
-                RepoLifecycleState::Ready,
-                "member",
-                Some((true, ViewId::private())),
-                MainPushMode::Ready,
-            ),
-            (
-                RepoLifecycleState::Ready,
-                "member",
-                Some((false, ViewId::private())),
-                MainPushMode::Denied,
-            ),
-            (
-                RepoLifecycleState::AwaitingFirstPush,
-                "member",
-                Some((true, agent.clone())),
-                MainPushMode::Denied,
-            ),
-            (
-                RepoLifecycleState::Ready,
-                "member",
-                Some((true, agent.clone())),
-                MainPushMode::ThroughView(agent.clone()),
-            ),
-            (
-                RepoLifecycleState::Ready,
-                "member",
-                Some((false, agent)),
-                MainPushMode::Denied,
-            ),
-        ] {
-            let permissions = permissions.map(|(can_push, view)| RepositoryMemberPermissions {
-                can_push,
-                can_change_file_visibility: false,
-                view,
-            });
-            let policy =
-                repository_push_policy_for_user_id("owner", state, permissions, user, &views);
-            assert_eq!(policy.mode, expected, "{state:?} {user}");
-            assert_eq!(policy.access.main_push_mode(state, &views), expected);
-        }
     }
 }

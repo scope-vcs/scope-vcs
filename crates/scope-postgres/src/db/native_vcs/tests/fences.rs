@@ -136,30 +136,3 @@ async fn native_vcs_policy_candidates_include_history_and_keep_exact_rules_exact
     );
     assert!(candidates(rules(&[], &[], &[]), false).await.is_empty());
 }
-
-#[tokio::test]
-async fn native_vcs_live_file_probe_ignores_deleted_and_control_paths() {
-    let store = store_with_repo().await;
-    let vcs = store.native_vcs();
-    let public = [zone("public")];
-    assert!(!vcs.has_live_files(REPO, &public).await.unwrap());
-    vcs.commit(commit(
-        vec![zone_commit(
-            "public",
-            0,
-            vec![upsert("/.scope/rules.json", b"r"), upsert("/a.txt", b"a")],
-        )],
-        vec![inline("public", b"r"), inline("public", b"a")],
-    ))
-    .await
-    .unwrap();
-    assert!(vcs.has_live_files(REPO, &public).await.unwrap());
-    assert!(!vcs.has_live_files(REPO, &[zone("private")]).await.unwrap());
-    vcs.commit(commit(
-        vec![zone_commit("public", 1, vec![delete("/a.txt")])],
-        Vec::new(),
-    ))
-    .await
-    .unwrap();
-    assert!(!vcs.has_live_files(REPO, &public).await.unwrap());
-}

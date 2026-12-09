@@ -72,7 +72,6 @@ pub(super) async fn connect_postgres_store_with_options(
     }
     Ok(MetadataStore {
         db: Arc::new(db),
-        merge_turn_releases: Default::default(),
         direct_database_url: Some(Arc::from(
             config.direct_database_url.unwrap_or(config.database_url),
         )),

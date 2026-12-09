@@ -1,6 +1,6 @@
 use super::*;
+use crate::db::MetadataStore;
 use crate::db::locks::{RepositoryLock, lock_repository};
-use crate::db::{MetadataStore, RequestRevisionContextPublication};
 use scope_domain::{
     requests::{
         RecordRequestRevisionInput, RequestActorRole, RequestAutoMergeStopReason,
@@ -9,34 +9,6 @@ use scope_domain::{
     views::ViewId,
 };
 use sea_orm::TransactionTrait;
-
-fn advance_main(
-    repo: &mut scope_domain::repository::Repository,
-    head_oid: &str,
-) -> scope_domain::repository::git::GitPoolPack {
-    use scope_domain::repository::git::{
-        GitHead, GitPoolPack, GitPoolPackOwner, GitPoolPackStorage,
-    };
-    let previous = repo.git_head.take();
-    let sequence = previous.as_ref().map_or(1, |head| head.push_sequence + 1);
-    repo.git_head = Some(GitHead::new(
-        head_oid.to_string(),
-        sequence,
-        repo.record.change_version,
-    ));
-    GitPoolPack {
-        id: format!("main-pack-{head_oid}"),
-        owner: GitPoolPackOwner::Main {
-            first_sequence: sequence,
-            last_sequence: sequence,
-        },
-        head_oid: head_oid.to_string(),
-        prerequisites: previous.map(|head| head.head_oid).into_iter().collect(),
-        storage: GitPoolPackStorage::Inline {
-            sealed: head_oid.as_bytes().to_vec(),
-        },
-    }
-}
 
 async fn load(store: &MetadataStore, id: &str) -> Request {
     store.requests().request_by_id(id).await.unwrap().unwrap()
@@ -337,94 +309,6 @@ async fn parent_publication_requires_complete_child_evidence_and_preserves_exten
 }
 
 #[tokio::test]
-async fn committed_context_receipt_survives_parent_close_and_rejects_changed_payload() {
-    let store = super::super::requests::tests::postgres_store();
-    let parent = start(
-        &store,
-        "parent",
-        RequestBase::Main {
-            review_base_oid: "base".into(),
-        },
-        2,
-    )
-    .await;
-    let child = start(&store, "child", pin(&store, &parent).await, 6).await;
-    let publication = input(&parent, "parent_extended", "extend", 10);
-    let child_facts = vec![fact(&publication.new_head_oid, &child, true)];
-    let parent = store
-        .requests()
-        .record_request_revision_with_stack(
-            publication,
-            parent.change().unwrap().base_version,
-            None,
-            child_facts,
-        )
-        .await
-        .unwrap()
-        .request;
-    let revision = store
-        .requests()
-        .latest_request_revision(&child.id)
-        .await
-        .unwrap()
-        .unwrap();
-    let context = RequestRevisionContextPublication {
-        operation_key: "repin".into(),
-        expected_revision_id: revision.id,
-        expected_head_oid: child.change().unwrap().head_oid.clone(),
-        expected_base_version: child.change().unwrap().base_version,
-        base: pin(&store, &parent).await,
-        expected_parent_base_version: Some(parent.change().unwrap().base_version),
-    };
-    let mut publication = input(&child, &child.change().unwrap().head_oid, "repin_event", 11);
-    publication.new_base = Some(context.base.clone());
-    let accepted = store
-        .requests()
-        .record_request_revision_context(
-            publication.clone(),
-            context.clone(),
-            parent_facts(&store, &child).await,
-            Vec::new(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(accepted.revision.new_head_oid, revision.new_head_oid);
-    assert_ne!(accepted.revision.id, context.expected_revision_id);
-    crate::db::test_support::request_fixtures::closed(
-        &store.requests(),
-        scope_domain::requests::CloseRequestInput {
-            actor_is_maintainer: true,
-            reason: None,
-            request_id: parent.id.clone(),
-            actor_user_id: "user_owner".into(),
-            event_id: "close".into(),
-            now_unix: 12,
-        },
-    )
-    .await;
-    let receipt = store
-        .requests()
-        .request_revision_context_receipt(&child.id, "user_owner", &context)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(receipt.revision, accepted.revision);
-    assert_eq!(
-        receipt.request.change().unwrap().stack_status,
-        RequestStackStatus::ParentClosed
-    );
-    let mut changed = context;
-    changed.expected_parent_base_version =
-        changed.expected_parent_base_version.map(|value| value + 1);
-    let error = store
-        .requests()
-        .request_revision_context_receipt(&child.id, "user_owner", &changed)
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind, crate::error::PostgresErrorKind::Conflict);
-}
-
-#[tokio::test]
 async fn containing_merge_retargets_atomically_without_replacing_child_revision() {
     let store = super::super::requests::tests::postgres_store();
     let parent = start(
@@ -591,11 +475,9 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
 mod carrier_pull_requests;
 mod github_merge_landing;
 mod github_pushes;
-mod integration_conflict;
 mod lineage;
 
 mod auto_merge;
-mod carried;
 mod reparent;
 
 mod attention;

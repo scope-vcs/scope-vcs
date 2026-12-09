@@ -5,7 +5,6 @@ use super::connection::{MetadataPoolConfig, connect_postgres_store};
 use super::test_support::{self, TestDatabaseTarget};
 use super::{
     ContentRefFence, content_fences,
-    merge_turns::MergeTurnReleases,
     repo_change_notifications::{MetadataNotifiers, QueuedNotifier},
 };
 use crate::error::PostgresError;
@@ -18,7 +17,6 @@ pub struct MetadataStore {
     pub(super) db: Arc<DatabaseConnection>,
     pub(super) direct_database_url: Option<Arc<str>>,
     pub(super) notifiers: MetadataNotifiers,
-    pub(super) merge_turn_releases: MergeTurnReleases,
     #[cfg(any(test, feature = "test-support"))]
     pub(super) _test_schema: Option<Arc<test_support::TestSchemaLease>>,
 }
@@ -51,7 +49,6 @@ pub struct RepositoryStore {
     pub(super) db: Arc<DatabaseConnection>,
     pub(super) direct_database_url: Option<Arc<str>>,
     pub(super) repo_change_notifier: QueuedNotifier,
-    pub(super) merge_turn_releases: MergeTurnReleases,
 }
 
 #[derive(Clone)]
@@ -107,7 +104,6 @@ impl MetadataStore {
             db: Arc::clone(&self.db),
             direct_database_url: self.direct_database_url.clone(),
             repo_change_notifier: self.notifiers.repo_changes.clone(),
-            merge_turn_releases: self.merge_turn_releases.clone(),
         }
     }
 

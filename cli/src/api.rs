@@ -10,7 +10,7 @@ pub use scope_api_contract::routes::{
     cli_device_login_poll as cli_device_login_poll_path,
 };
 pub use scope_api_contract::*;
-use scope_domain::{repo_config::RepoConfig as DomainRepoConfig, views::ViewId as DomainViewId};
+use scope_domain::repo_config::RepoConfig as DomainRepoConfig;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
@@ -94,15 +94,6 @@ impl AuthenticatedRequest<'_> {
     fn send(self) -> anyhow::Result<Response> {
         Ok(self.builder.bearer_auth(self.bearer.current()?).send()?)
     }
-}
-
-pub struct CreatePushIntentParams<'a> {
-    pub owner: &'a str,
-    pub repo: &'a str,
-    pub head_oid: &'a str,
-    pub base_config_hash: Option<&'a str>,
-    pub config: Option<&'a DomainRepoConfig>,
-    pub view: &'a DomainViewId,
 }
 
 pub struct RepoConfigContext {
@@ -360,25 +351,6 @@ pub fn get_repo_config(
         head_oid: response.head_oid,
         vcs_backend: response.vcs_backend,
     })
-}
-
-pub fn create_push_intent(
-    api: ApiSession<'_>,
-    params: CreatePushIntentParams<'_>,
-) -> anyhow::Result<CreatePushIntentResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            routes::repo_push_intents(params.owner, params.repo),
-        )
-        .json(&CreatePushIntentRequest {
-            head_oid: params.head_oid.to_string(),
-            base_config_hash: params.base_config_hash.map(str::to_string),
-            config: params.config.cloned().map(Into::into),
-            view: params.view.clone().into(),
-        }),
-        format!("create push intent for {}/{}", params.owner, params.repo),
-    )
 }
 
 pub fn display_user(user: &UserResponse) -> String {

@@ -1,14 +1,14 @@
 use crate::policy::{ScopePath, without_hfs_ignored_characters};
 
 pub const REPO_CONTROL_ROOT: &str = "/.scope";
-pub const REPO_CONTROL_PREFIX: &str = "/.scope/";
-pub const LEGACY_REPO_RULES_PATH: &str = "/.scope/RULES.md";
+pub(crate) const REPO_CONTROL_PREFIX: &str = "/.scope/";
+pub(crate) const LEGACY_REPO_RULES_PATH: &str = "/.scope/RULES.md";
 
 pub fn is_repo_control_path(path: &ScopePath) -> bool {
     path.as_str() == REPO_CONTROL_ROOT || path.as_str().starts_with(REPO_CONTROL_PREFIX)
 }
 
-pub fn is_repo_rules_path(path: &ScopePath) -> bool {
+pub(crate) fn is_repo_rules_path(path: &ScopePath) -> bool {
     path.as_str() == LEGACY_REPO_RULES_PATH
 }
 
@@ -64,11 +64,11 @@ fn is_agent_context_path(path: &ScopePath) -> bool {
     })
 }
 
-pub fn is_private_control_path(path: &ScopePath) -> bool {
+pub(crate) fn is_private_control_path(path: &ScopePath) -> bool {
     is_repo_control_path(path) && !is_repo_rules_path(path)
 }
 
-pub fn is_repo_control_pattern(pattern: &str) -> bool {
+pub(crate) fn is_repo_control_pattern(pattern: &str) -> bool {
     let base = pattern.strip_suffix("/**").unwrap_or(pattern);
     base == "/.scope" || base.starts_with("/.scope/")
 }

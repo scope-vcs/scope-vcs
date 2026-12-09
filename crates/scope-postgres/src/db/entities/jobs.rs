@@ -1,31 +1,5 @@
 use super::*;
 
-pub(crate) mod git_compaction_job {
-    use super::*;
-
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_git_compaction_jobs")]
-    pub(crate) struct Model {
-        #[sea_orm(primary_key, auto_increment = false)]
-        pub repo_id: String,
-        pub generation: i64,
-        pub attempts: i32,
-        pub next_run_at_unix: i64,
-        pub lease_generation: Option<String>,
-        pub lease_owner: Option<String>,
-        pub lease_expires_at_unix: Option<i64>,
-        pub last_error: Option<String>,
-        pub created_at_unix: i64,
-        pub updated_at_unix: i64,
-        pub traceparent: Option<String>,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
-}
-
 pub(crate) mod repo_storage_cleanup_job {
     use super::*;
 

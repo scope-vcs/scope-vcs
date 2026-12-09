@@ -3,7 +3,6 @@ use crate::{
     content::SourceBlob,
     policy::ScopePath,
     projection::{ProjectedChange, Projection, ProjectionMaterialization},
-    reviewed_updates::content::source_content_matches,
     views::ZoneId,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -97,4 +96,17 @@ fn apply_change(
         new_content,
         label: change.label,
     })
+}
+
+fn source_content_matches(left: Option<&SourceBlob>, right: Option<&SourceBlob>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            left.sha256 == right.sha256
+                && left.git_oid == right.git_oid
+                && left.git_file_mode == right.git_file_mode
+                && left.size_bytes == right.size_bytes
+        }
+        (None, None) => true,
+        _ => false,
+    }
 }

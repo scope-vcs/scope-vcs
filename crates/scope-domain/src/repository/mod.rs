@@ -3,8 +3,6 @@ pub mod collaboration;
 pub mod credentials;
 pub mod git;
 pub mod git_compaction;
-pub mod main_tip;
-pub mod updates;
 
 use crate::{
     account::UserAccount,

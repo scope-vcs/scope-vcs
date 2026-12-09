@@ -29,10 +29,10 @@ function validMainMetadata() {
     packageFixture('scope-domain'),
     packageFixture('scope-git-process'),
     packageFixture('scope-api-contract', [dependency('scope-domain')]),
-    packageFixture('scope-content-lifecycle', [dependency('scope-domain')]),
+    packageFixture('scope-storage', [dependency('scope-domain')]),
     packageFixture('scope-dependency-analyzer', [dependency('scope-domain')]),
     packageFixture('scope-vcs', [dependency('scope-domain')]),
-    packageFixture('api', [dependency('scope-content-lifecycle'), dependency('scope-dependency-analyzer')]),
+    packageFixture('api', [dependency('scope-storage'), dependency('scope-dependency-analyzer')]),
   ])
 }
 
@@ -55,7 +55,7 @@ test('accepts domain leaves, narrow contracts, and standalone CLI', () => {
 test('rejects outward domain dependencies and reusable-to-application edges', () => {
   const main = validMainMetadata()
   main.packages.find(({ name }) => name === 'scope-domain').dependencies.push(dependency('scope-api-contract'))
-  main.packages.find(({ name }) => name === 'scope-content-lifecycle').dependencies.push(dependency('api'))
+  main.packages.find(({ name }) => name === 'scope-storage').dependencies.push(dependency('api'))
   const result = validateRustBoundaries(main, validCliMetadata(), cliRoot)
   assert.ok(result.errors.some((error) => error.includes('scope-domain: domain leaf')))
   assert.ok(result.errors.some((error) => error.includes('reusable package depends on application api')))
@@ -63,16 +63,16 @@ test('rejects outward domain dependencies and reusable-to-application edges', ()
 
 test('rejects broad contracts', () => {
   const main = validMainMetadata()
-  main.packages.find(({ name }) => name === 'scope-api-contract').dependencies.push(dependency('scope-content-lifecycle'))
+  main.packages.find(({ name }) => name === 'scope-api-contract').dependencies.push(dependency('scope-storage'))
   const result = validateRustBoundaries(main, validCliMetadata(), cliRoot)
   assert.ok(result.errors.some((error) => error.includes('scope-api-contract: contract depends on')))
 })
 
 test('keeps the VCS engine on the domain leaf only', () => {
   const main = validMainMetadata()
-  main.packages.find(({ name }) => name === 'scope-vcs').dependencies.push(dependency('scope-content-lifecycle'))
+  main.packages.find(({ name }) => name === 'scope-vcs').dependencies.push(dependency('scope-storage'))
   const result = validateRustBoundaries(main, validCliMetadata(), cliRoot)
-  assert.ok(result.errors.includes('scope-vcs: engine depends on scope-content-lifecycle'))
+  assert.ok(result.errors.includes('scope-vcs: engine depends on scope-storage'))
 
   const missing = metadata(validMainMetadata().packages.filter(({ name }) => name !== 'scope-vcs'))
   assert.ok(validateRustBoundaries(missing, validCliMetadata(), cliRoot).errors
@@ -99,7 +99,7 @@ test('ignores dev-only test support and protects CLI independence', () => {
   main.packages.find(({ name }) => name === 'scope-domain').dependencies.push(dependency('scope-api-contract', 'dev'))
   const cli = validCliMetadata()
   cli.workspace_root = '/repo'
-  cli.packages[0].dependencies.push(dependency('scope-content-lifecycle'))
+  cli.packages[0].dependencies.push(dependency('scope-storage'))
   const result = validateRustBoundaries(main, cli, cliRoot)
   assert.ok(!result.errors.some((error) => error.includes('scope-domain')))
   assert.ok(result.errors.some((error) => error.includes('workspace root')))

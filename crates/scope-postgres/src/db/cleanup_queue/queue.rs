@@ -1,21 +1,18 @@
 use crate::{
-    db::{
-        CleanupStore, GeneratedIdKind, entities, generated_ids::generate_id,
-        integer_columns::u64_to_i64,
-    },
+    db::{GeneratedIdKind, entities, generated_ids::generate_id, integer_columns::u64_to_i64},
     error::PostgresError,
 };
 use scope_domain::{content::SourceBlob, repo_actions::RepoStorageCleanup};
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter, Set, TransactionTrait,
+    ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter, Set,
     sea_query::{Expr, OnConflict},
 };
 
 pub(crate) const SOURCE_BLOB_DELETE_GRACE_SECONDS: u64 = 600;
 
-impl CleanupStore {
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "queue_pending_source_blob_deletions"))]
-    pub async fn queue_pending_source_blob_deletions(
+#[cfg(test)]
+impl crate::db::CleanupStore {
+    pub(crate) async fn queue_pending_source_blob_deletions(
         &self,
         blobs: Vec<SourceBlob>,
         now_unix: u64,
@@ -24,7 +21,7 @@ impl CleanupStore {
             return Ok(());
         }
 
-        let tx = self.db.begin().await?;
+        let tx = sea_orm::TransactionTrait::begin(self.db.as_ref()).await?;
         queue_pending_source_blob_deletion_rows(&tx, blobs, now_unix).await?;
         tx.commit().await?;
         Ok(())

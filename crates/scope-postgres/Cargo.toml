@@ -24,7 +24,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 scope_domain.workspace = true
-scope_git.workspace = true
 scope_vcs.workspace = true
 sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
 thiserror.workspace = true

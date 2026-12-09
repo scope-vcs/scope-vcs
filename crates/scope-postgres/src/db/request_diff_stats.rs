@@ -1,20 +1,15 @@
 use super::{
-    RequestStore, entities,
+    RequestStore,
     integer_columns::{i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u64_to_i64},
     request_revision_rows::current_revision_ids,
 };
 use crate::error::PostgresError;
 use scope_domain::{
     policy::ScopePath,
-    requests::{DiffStat, FileDiffStat, FileLineChanges, RenameSource, Request, RevisionDiffStat},
+    requests::{DiffStat, FileDiffStat, FileLineChanges, RenameSource, RevisionDiffStat},
 };
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait, Value,
-};
+use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, Value};
 use std::collections::BTreeMap;
-
-#[cfg(test)]
-mod tests;
 
 const FILE_INSERT_BATCH: usize = 1_000;
 
@@ -39,18 +34,6 @@ struct DiffFileRow {
 }
 
 impl RequestStore {
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "record_request_revision_diff_stat"))]
-    pub async fn record_request_revision_diff_stat(
-        &self,
-        revision_id: &str,
-        stat: &RevisionDiffStat,
-    ) -> Result<bool, PostgresError> {
-        let tx = self.db.begin().await?;
-        let inserted = insert_diff_stat(&tx, revision_id, stat).await?;
-        tx.commit().await?;
-        Ok(inserted)
-    }
-
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "current_request_diff_totals"))]
     pub async fn current_request_diff_totals(
         &self,
@@ -106,38 +89,6 @@ impl RequestStore {
                 ))
             })
             .collect()
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "requests_missing_current_diff_stat"))]
-    pub async fn requests_missing_current_diff_stat(
-        &self,
-        after_id: Option<&str>,
-        limit: u64,
-    ) -> Result<Vec<Request>, PostgresError> {
-        entities::request::Model::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT request.* FROM scope_requests request
-             CROSS JOIN LATERAL (
-                 SELECT revision.id FROM scope_request_revisions revision
-                 WHERE revision.request_id = request.id
-                 ORDER BY revision.position DESC, revision.id DESC LIMIT 1
-             ) current
-             WHERE ($1::text IS NULL OR request.id > $1)
-               AND NOT EXISTS (
-                   SELECT 1 FROM scope_request_revision_diff_stats stat
-                   WHERE stat.revision_id = current.id
-               )
-             ORDER BY request.id LIMIT $2",
-            [
-                after_id.map(str::to_string).into(),
-                u64_to_i64(limit, "diff stat backfill page size")?.into(),
-            ],
-        ))
-        .all(self.db.as_ref())
-        .await?
-        .into_iter()
-        .map(entities::request::Model::try_into_domain)
-        .collect()
     }
 
     async fn current_diff_stat_rows(

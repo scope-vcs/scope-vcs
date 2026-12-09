@@ -1,10 +1,9 @@
 use super::{
-    RepositoryStore, connection::session_database_url, entities,
-    object_references::encode_content_ref,
+    RepositoryStore, connection::session_database_url, object_references::encode_content_ref,
 };
 use crate::error::PostgresError;
 use scope_domain::content_ref::ContentRef;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sqlx::{Connection as _, PgConnection};
 use std::{future::Future, sync::Arc};
 
@@ -34,7 +33,11 @@ impl ContentRefFence {
 
 impl RepositoryStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "with_repo_storage_lock"))]
-    pub async fn with_repo_storage_lock<R, F, Fut, E>(&self, repo_id: &str, op: F) -> Result<R, E>
+    pub(crate) async fn with_repo_storage_lock<R, F, Fut, E>(
+        &self,
+        repo_id: &str,
+        op: F,
+    ) -> Result<R, E>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<R, E>>,
@@ -58,15 +61,6 @@ impl RepositoryStore {
             );
         }
         result
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository_exists"))]
-    pub async fn repository_exists(&self, repo_id: &str) -> Result<bool, PostgresError> {
-        entities::repository::Entity::find_by_id(repo_id.to_string())
-            .one(self.db.as_ref())
-            .await
-            .map(|row| row.is_some())
-            .map_err(PostgresError::internal)
     }
 }
 

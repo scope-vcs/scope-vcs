@@ -8,7 +8,7 @@ pub use source_blobs::{
 };
 
 use crate::{
-    EncryptionKey, GitStorageError, ObjectBackend, RemoteReader,
+    EncryptionKey, EnvelopeError, ObjectBackend, RemoteReader,
     envelope::{DecryptedFrame, EnvelopeReader, EnvelopeScope, crypto_task, seal},
 };
 use async_trait::async_trait;
@@ -156,27 +156,15 @@ async fn ensure_stream_ended(
     Ok(())
 }
 
-fn envelope_error(key: &str, error: GitStorageError) -> ObjectStoreError {
+fn envelope_error(key: &str, error: EnvelopeError) -> ObjectStoreError {
     match error {
-        GitStorageError::Backend(error) => error.into(),
-        GitStorageError::InvalidEnvelope(message) => {
+        EnvelopeError::Backend(error) => error.into(),
+        EnvelopeError::InvalidEnvelope(message) => {
             ObjectStoreError::integrity(format!("object {key} failed verification: {message}"))
         }
-        error @ GitStorageError::InvalidConfiguration(_)
-        | error @ GitStorageError::Input(_)
-        | error @ GitStorageError::PlaintextLimitExceeded { .. }
-        | error @ GitStorageError::Cancelled
-        | error @ GitStorageError::RemoteCleanupTimedOut { .. }
-        | error @ GitStorageError::Local(_)
-        | error @ GitStorageError::Encryption
-        | error @ GitStorageError::Output(_)
-        | error @ GitStorageError::VerifiedPackHydration(_)
-        | error @ GitStorageError::ChecksumMismatch { .. }
-        | error @ GitStorageError::SizeMismatch { .. }
-        | error @ GitStorageError::IncompleteIngest
-        | error @ GitStorageError::Task(_) => {
-            ObjectStoreError::internal(format!("object {key}: {error}"))
-        }
+        error @ (EnvelopeError::InvalidConfiguration(_)
+        | EnvelopeError::Encryption
+        | EnvelopeError::Task(_)) => ObjectStoreError::internal(format!("object {key}: {error}")),
     }
 }
 

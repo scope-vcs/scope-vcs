@@ -5,8 +5,8 @@ use scope_domain::{
     repository::{
         RepoLifecycleState::{AwaitingFirstPush, Ready},
         Repository, RepositoryIncarnation,
-        access::{MainPushMode, RepositoryAccess, RepositoryActor},
-        collaboration::{CollaborationState, RepositoryMember, RepositoryMemberPermissions},
+        access::{RepositoryAccess, RepositoryActor},
+        collaboration::{CollaborationState, RepositoryMemberPermissions},
         credentials::{FirstPushToken, FirstPushTokenStatus},
     },
     views::{Views, ZoneId},
@@ -27,19 +27,6 @@ fn test_repo(visibility: ZoneId) -> Repository {
     let mut repo = Repository::new(&test_owner(), "repo", visibility, "repoi_test").unwrap();
     repo.record.lifecycle_state = Ready;
     repo
-}
-
-fn add_pushing_member(repo: &mut Repository, user_id: &str) {
-    repo.collaboration.members.push(RepositoryMember {
-        repo_id: repo.record.id.clone(),
-        user_id: user_id.to_string(),
-        permissions: RepositoryMemberPermissions {
-            can_push: true,
-            ..RepositoryMemberPermissions::read_only(crate::support::private())
-        },
-        created_at_unix: 1,
-        updated_at_unix: 1,
-    });
 }
 
 #[test]
@@ -82,17 +69,6 @@ fn create_repository_makes_private_owner_repo_pending_first_push() {
 fn repository_incarnation_requires_both_durable_identity_parts() {
     assert!(RepositoryIncarnation::new("", "repoi_test").is_err());
     assert!(RepositoryIncarnation::new("owner/repo", " ").is_err());
-}
-
-#[test]
-fn published_push_policy_uses_repository_member_permissions() {
-    let mut repo = test_repo(crate::support::public_zone());
-    add_pushing_member(&mut repo, "user_member");
-
-    assert_eq!(
-        repo.push_policy_for_user_id("user_member").mode,
-        MainPushMode::Ready
-    );
 }
 
 #[test]

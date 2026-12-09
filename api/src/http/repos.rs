@@ -191,7 +191,7 @@ pub(crate) async fn get_repo_config(
             .map_err(ApiError::internal)?,
         lifecycle_state: repo.lifecycle_state.into(),
         access: repository_access_response(repo.access),
-        head_oid: repo.git_head.as_ref().map(|head| head.head_oid.clone()),
+        head_oid: None,
         vcs_backend: repo.vcs_backend.into(),
         config: repo.repo_config.into(),
     }))

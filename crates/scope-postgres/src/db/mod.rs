@@ -14,23 +14,17 @@ mod cli_sessions;
 mod collaboration_rows;
 mod connection;
 mod content_fences;
-mod content_push_transactions;
 #[cfg(test)]
 mod content_version_tests;
-mod dependency_analysis;
-mod entities;
+pub(crate) mod dependency_analysis;
+pub(crate) mod entities;
 #[cfg(test)]
 mod failure_kind_tests;
-mod fast_push;
 mod generated_ids;
-mod git_compaction;
-mod git_fetch_advertisements;
 mod git_heads;
-mod github;
-pub use git_fetch_advertisements::GitFetchReader;
 mod git_push_reads;
-mod git_segments;
 mod git_transport_reads;
+mod github;
 #[cfg(test)]
 mod transaction_cancellation_tests;
 pub use github::webhook_deliveries::GitHubWebhookDelivery;
@@ -40,17 +34,13 @@ mod history_rows;
 mod integer_columns;
 mod joined_rows;
 mod json;
-mod landing_files;
 mod locks;
-mod main_push_requests;
 mod maintenance;
-mod merge_preparation;
-mod merge_turns;
 #[cfg(test)]
 mod migration_tests;
 mod native_vcs;
 mod object_references;
-mod projection_read_models;
+pub(crate) mod projection_read_models;
 mod repo_change_notifications;
 mod repo_collaboration;
 #[cfg(test)]
@@ -60,7 +50,6 @@ mod repo_invite_emails;
 mod repo_invite_retention;
 mod repo_lifecycle;
 mod repo_metadata;
-mod repo_mutation;
 mod repo_reads;
 mod repository_access;
 pub(crate) mod repository_rows;
@@ -86,7 +75,6 @@ mod request_merge;
 mod request_navigation;
 mod request_queue;
 mod request_ratings;
-mod request_revision_context;
 mod request_revision_rows;
 mod request_rows;
 mod request_stack;
@@ -95,7 +83,6 @@ mod request_state;
 mod request_transaction;
 pub use request_transaction::{LockedAutoMerge, RequestCloseFacts, RequestTransaction};
 mod requests;
-pub use requests::PushedRevisionObjects;
 mod stores;
 #[cfg(any(test, feature = "seeding"))]
 mod test_support;
@@ -123,12 +110,9 @@ pub use dependency_analysis::{
     ViewDependencyProjectionRecord, ViewProjectionIdentity, ViewProjectionWriteInput,
     native_snapshot_files,
 };
-pub use fast_push::ApplyContentOnlyPushCommand;
 use generated_ids::GeneratedIdKind;
-pub use git_compaction::{GitCompactionCandidate, GitCompactionClaim};
-pub use git_push_reads::{GitPushCredentials, GitPushState};
-pub use git_segments::{ListedMainPoolPack, PooledRequest, PooledRequestPack};
-pub use git_transport_reads::{GitReadSource, RepositoryGitState};
+pub use git_push_reads::GitPushState;
+pub use git_transport_reads::GitReadSource;
 pub use github::check_runs::{GitHubCheckCommit, GitHubCheckRefreshCandidate};
 pub use github::connections::GitHubConnectionRead;
 pub use github::issue_imports::ImportGitHubIssueCommand;
@@ -150,29 +134,21 @@ pub use github::workflow_runs::{
     GitHubWorkflowRunCursor, GitHubWorkflowRunDetailRead, GitHubWorkflowRunPageQuery,
     GitHubWorkflowRunRead, GitHubWorkflowRunReadJob, GitHubWorkflowRunReference,
 };
-pub use history_reads::{
-    RepositoryHistoryBoundary, RepositoryHistoryNeighbors, RepositoryHistoryPage,
-    RepositoryHistoryQuery,
-};
-pub use history_rows::RepositoryProjectionSource;
 use json::{decode_json, encode_json};
 use locks::acquire_aggregate_lock;
 pub use maintenance::{
     apply_maintenance_migrations, migration_plan, migration_preflight, verify_schema,
 };
-pub use merge_preparation::{MergeLiveFiles, MergeProjection, StoredProjection};
-pub use merge_turns::RepositoryMergeTurn;
 pub use native_vcs::{
-    NativeAnchorQuery, NativeAnchorScope, NativeAnchorSeed, NativeAnchorTarget, NativeAuthorFilter,
-    NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone, NativeCommit,
-    NativeDeltaPage, NativeDeltaPageLimit, NativeDeltaSource, NativeExportSnapshot,
-    NativeExportZone, NativeGitAnchor, NativeGitAnchors, NativeGitImport, NativeHistoryPrune,
-    NativeHistoryRetention, NativeMainState, NativeManifestChunkMeta, NativeManifestIndex,
-    NativeMergeHistory, NativeObjectLocation, NativeObjectPayload, NativeObjectWrite,
-    NativePathState, NativePendingSlab, NativePolicyRules, NativeRequestRevision,
-    NativeRequestUpload, NativeSlabRecord, NativeSlabWrite, NativeStoredObject, NativeUploadTicket,
-    NativeZoneCommit, NativeZoneFrontier, NativeZoneHead, NativeZoneOps, NativeZoneSeqs,
-    compose_ops, native_state_key,
+    NativeAnchorQuery, NativeAnchorScope, NativeAnchorTarget, NativeAuthorFilter, NativeChange,
+    NativeChangeQuery, NativeChangeWindow, NativeChangeZone, NativeCommit, NativeDeltaPage,
+    NativeDeltaPageLimit, NativeDeltaSource, NativeExportSnapshot, NativeExportZone,
+    NativeGitAnchor, NativeGitAnchors, NativeHistoryPrune, NativeHistoryRetention, NativeMainState,
+    NativeManifestChunkMeta, NativeManifestIndex, NativeMergeHistory, NativeObjectLocation,
+    NativeObjectPayload, NativeObjectWrite, NativePathState, NativePendingSlab, NativePolicyRules,
+    NativeRequestRevision, NativeRequestUpload, NativeSlabRecord, NativeSlabWrite,
+    NativeStoredObject, NativeUploadTicket, NativeZoneCommit, NativeZoneFrontier, NativeZoneHead,
+    NativeZoneOps, NativeZoneSeqs, compose_ops, native_state_key,
 };
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{
@@ -183,10 +159,7 @@ pub use repo_collaboration::{
 pub use repo_invite_emails::{RepositoryInviteEmailDelivery, RequestRepositoryInviteEmailCommand};
 pub use repo_lifecycle::{CreateRepositoryCommand, RepositoryCreationError};
 pub use repo_metadata::RepositoryMetadataUpdate;
-pub use repo_mutation::{
-    RepositoryMutation, RepositoryMutationError, RepositoryMutationResult, RepositoryTransaction,
-};
-pub use repo_reads::{RepoLiveFileWithLandingContent, RepoSummaryRead};
+pub use repo_reads::RepoSummaryRead;
 pub use repository_access::RepositoryReadPolicy;
 use repository_rows::repository_from_model;
 pub use request_attention::{ApplyRequestAttentionCommand, RequestAttentionResult};
@@ -212,7 +185,7 @@ pub use request_invitees::{
 };
 pub use request_lifecycle_commands::{
     ExpectedGitHubCheckRead, ExpectedRequestAutoMerge, ExpectedRequestCheckEvaluation,
-    ExpectedRequestMergeEvidence, MergeRequestContentCommand,
+    ExpectedRequestMergeEvidence,
 };
 pub use request_media::{
     AttachmentUploadSession, CompleteRequestAttachmentProcessingCommand,
@@ -222,14 +195,12 @@ pub use request_media::{
     ValidateRequestAttachmentSourceCommand,
 };
 pub use request_merge::{
-    LandedRequestCandidate, LandedRequestCompletion, MainContains, MergeRequestContentMutation,
-    MergeRequestContentsOutcome, NativeRequestMergeCommand, NativeRequestMergeMutation,
-    RejectedMerge,
+    LandedRequestCandidate, LandedRequestCompletion, MainContains, NativeRequestMergeCommand,
+    NativeRequestMergeMutation, RejectedMerge,
 };
 pub use request_queue::{
     RequestQueueCursor, RequestQueuePage, RequestQueuePageQuery, RequestQueueRow,
 };
-pub use request_revision_context::RequestRevisionContextPublication;
 pub use request_rows::{RequestListPageQuery, RequestListRow};
 pub use request_stack::{
     RequestBasePublicationFacts, RequestParentPublicationFacts, RequestStackChildFacts,

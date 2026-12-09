@@ -19,14 +19,12 @@ pub enum PublishedMergeEffect {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeletedDraftEffect {
-    RetirePoolPacks,
     DeleteGitHubBranch,
     TombstoneAttachments,
     DeleteRequestRows,
 }
 
-pub const DELETED_DRAFT_EFFECTS: [DeletedDraftEffect; 4] = [
-    DeletedDraftEffect::RetirePoolPacks,
+pub const DELETED_DRAFT_EFFECTS: [DeletedDraftEffect; 3] = [
     DeletedDraftEffect::DeleteGitHubBranch,
     DeletedDraftEffect::TombstoneAttachments,
     DeletedDraftEffect::DeleteRequestRows,
@@ -34,14 +32,12 @@ pub const DELETED_DRAFT_EFFECTS: [DeletedDraftEffect; 4] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiscardedChangeEffect {
-    RetirePoolPacks,
     DeleteGitHubBranch,
     PurgeInvitees,
     DeleteChangeRows,
 }
 
-pub const DISCARDED_CHANGE_EFFECTS: [DiscardedChangeEffect; 4] = [
-    DiscardedChangeEffect::RetirePoolPacks,
+pub const DISCARDED_CHANGE_EFFECTS: [DiscardedChangeEffect; 3] = [
     DiscardedChangeEffect::DeleteGitHubBranch,
     DiscardedChangeEffect::PurgeInvitees,
     DiscardedChangeEffect::DeleteChangeRows,

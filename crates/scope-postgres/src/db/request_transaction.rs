@@ -243,7 +243,10 @@ impl RequestTransaction {
         super::request_links::resolves(&self.tx, &self.request.id).await
     }
 
-    pub async fn save_links(&self, mutation: &RequestLinksMutation) -> Result<(), PostgresError> {
+    pub(crate) async fn save_links(
+        &self,
+        mutation: &RequestLinksMutation,
+    ) -> Result<(), PostgresError> {
         super::request_links::save_links(&self.tx, mutation).await
     }
 

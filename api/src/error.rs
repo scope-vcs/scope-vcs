@@ -205,15 +205,6 @@ impl From<scope_postgres::db::AccountDeletionError> for ApiError {
     }
 }
 
-impl From<scope_postgres::db::RepositoryMutationError> for ApiError {
-    fn from(error: scope_postgres::db::RepositoryMutationError) -> Self {
-        match error {
-            scope_postgres::db::RepositoryMutationError::Behavior(error) => error.into(),
-            scope_postgres::db::RepositoryMutationError::Persistence(error) => error.into(),
-        }
-    }
-}
-
 impl From<scope_postgres::db::RepositoryCreationError<ApiError>> for ApiError {
     fn from(error: scope_postgres::db::RepositoryCreationError<ApiError>) -> Self {
         match error {

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const REQUEST_STACK_MAX_ANCESTORS: u32 = 32;
-pub const REQUEST_STACK_MAX_DEPTH: u32 = REQUEST_STACK_MAX_ANCESTORS + 1;
+pub(crate) const REQUEST_STACK_MAX_DEPTH: u32 = REQUEST_STACK_MAX_ANCESTORS + 1;
 
 macro_rules! request_stack_statuses {
     ($($status:ident),+ $(,)?) => {
@@ -54,21 +54,8 @@ impl RequestStackStatus {
         }
     }
 
-    pub fn depends_on_view_main(self, views: &Views, view: &ViewId) -> bool {
+    pub(crate) fn depends_on_view_main(self, views: &Views, view: &ViewId) -> bool {
         self == Self::Main && !views.is_full(view)
-    }
-
-    pub fn containing_view_main(
-        self,
-        views: &Views,
-        view: &ViewId,
-        contains_view_main: bool,
-    ) -> Self {
-        if self.depends_on_view_main(views, view) {
-            self.containing_restricted_main(contains_view_main)
-        } else {
-            self
-        }
     }
 
     fn containing_restricted_main(self, contains_view_main: bool) -> Self {
@@ -248,7 +235,7 @@ pub struct RequestParentGitFacts {
     pub integration_conflict: bool,
 }
 
-pub fn classify_request_stack(
+pub(crate) fn classify_request_stack(
     base: &RequestBase,
     parent: Option<&Request>,
     facts: RequestParentGitFacts,
@@ -293,36 +280,6 @@ pub struct RequestStackRefreshEffects {
 pub struct RequestStackRefreshMutation {
     pub request: Request,
     pub effects: RequestStackRefreshEffects,
-}
-
-pub fn mark_request_integration_conflict(
-    mut request: Request,
-    expected_head_oid: &str,
-    expected_base_version: u64,
-    now_unix: u64,
-) -> Result<RequestStackRefreshMutation, DomainError> {
-    let terminal = request.is_terminal();
-    let change = request.change_mut()?;
-    if terminal
-        || change.head_oid != expected_head_oid
-        || change.base_version != expected_base_version
-    {
-        return Err(DomainError::conflict("request integration context changed"));
-    }
-    let changed = change.stack_status != RequestStackStatus::IntegrationConflict;
-    change.stack_status = RequestStackStatus::IntegrationConflict;
-    request.updated_at_unix = request.updated_at_unix.max(now_unix);
-    if changed {
-        advance_request_activity(&mut request)?;
-    }
-    request.validate_facts()?;
-    Ok(RequestStackRefreshMutation {
-        request,
-        effects: RequestStackRefreshEffects {
-            stop_auto_merge: Some(super::RequestAutoMergeStopReason::MergeConflict),
-            reactivate_attention: changed,
-        },
-    })
 }
 
 pub fn refresh_request_stack(

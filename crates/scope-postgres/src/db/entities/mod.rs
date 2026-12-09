@@ -14,8 +14,8 @@ use scope_domain::{
         RepositoryCollaboration, RepositoryInvite, RepositoryMember, RepositoryMemberPermissions,
     },
     repository::credentials::{FirstPushToken, GitPushToken},
-    repository::git::{GitHead, GitSegmentUpload},
-    repository::{RepoLifecycleState, RepoRecord, Repository, main_tip::MainTip},
+    repository::git::GitHead,
+    repository::{RepoLifecycleState, RepoRecord, Repository},
 };
 use scope_domain::{
     policy::{Policy, ScopePath},
@@ -37,12 +37,6 @@ pub(super) fn encode_enum<T: serde::Serialize>(value: T) -> Result<String, Postg
     }
 }
 
-pub(super) fn decode_enum<T: serde::de::DeserializeOwned>(
-    value: String,
-) -> Result<T, PostgresError> {
-    serde_json::from_value(serde_json::Value::String(value)).map_err(PostgresError::internal)
-}
-
 #[derive(Default)]
 pub(super) struct RepositoryFacts {
     pub first_push_token: Option<FirstPushToken>,
@@ -60,6 +54,12 @@ mod repositories;
 mod request_auto_merge;
 mod requests;
 
+pub(super) fn decode_enum<T: serde::de::DeserializeOwned>(
+    value: String,
+) -> Result<T, PostgresError> {
+    serde_json::from_value(serde_json::Value::String(value)).map_err(PostgresError::internal)
+}
+
 pub(super) use auth::{
     auth_identity, clerk_user_deletion, cli_browser_login, cli_device_login, cli_exchange_grant,
     cli_session, cli_session_retired_token, user,
@@ -72,17 +72,15 @@ pub(super) use history::{
     file_change, live_file, logical_commit, object_reference, visibility_change,
     visibility_change_set,
 };
-pub(super) use jobs::{git_compaction_job, repo_storage_cleanup_job, source_blob_cleanup_job};
+pub(super) use jobs::{repo_storage_cleanup_job, source_blob_cleanup_job};
 pub(super) use read_models::{projection_file, projection_read_model, projection_tree};
-pub(super) use repositories::{
-    git_head, git_segment_upload, repository, repository_first_push_token,
-    repository_git_push_token, repository_landing_file,
-};
+pub(crate) use repositories::repository;
+pub(super) use repositories::{git_head, repository_first_push_token, repository_git_push_token};
 pub(super) use request_auto_merge::request_auto_merge_intent;
 pub(super) use requests::{
     request, request_attention_state, request_check_evaluation, request_claim, request_discussion,
     request_discussion_read_state, request_discussion_reply, request_event, request_invitee,
-    request_link, request_rating, request_revision, revision_context_receipt,
+    request_link, request_rating, request_revision,
 };
 
 #[cfg(test)]
@@ -168,38 +166,5 @@ mod tests {
         };
 
         assert!(repository_first_push_token::Model::from_domain("repo-1", &token).is_err());
-    }
-
-    #[test]
-    fn negative_persisted_values_are_rejected_instead_of_floored() {
-        let row = git_segment_upload::Model {
-            segment_id: "segment-1".to_string(),
-            repo_id: "repo-1".to_string(),
-            object_key: "git/segments/v2/repo-1/segment-1".to_string(),
-            state: "ready".to_string(),
-            sha256: Some("a".repeat(64)),
-            plaintext_bytes: Some(-1),
-            encrypted_bytes: Some(1),
-            encoding_version: 2,
-            created_at_unix: 1,
-            updated_at_unix: 2,
-        };
-
-        assert!(row.try_into_domain().is_err());
-    }
-
-    #[test]
-    fn repository_landing_file_rejects_corrupt_persisted_identity() {
-        let row = repository_landing_file::Model {
-            repo_id: "owner/repo".to_string(),
-            path: "/README.html".to_string(),
-            oid: "abc123".to_string(),
-            sha256: "0".repeat(64),
-            size_bytes: 1,
-            git_file_mode: DEFAULT_GIT_FILE_MODE.to_string(),
-            content_bytes: b"a".to_vec(),
-        };
-
-        assert!(row.try_into_domain().is_err());
     }
 }

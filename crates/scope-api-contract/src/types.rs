@@ -208,31 +208,6 @@ pub struct RepoConfigResponse {
     pub vcs_backend: VcsBackend,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct CreatePushIntentRequest {
-    pub head_oid: String,
-    #[serde(default)]
-    pub base_config_hash: Option<String>,
-    #[serde(default)]
-    pub config: Option<RepoConfig>,
-    pub view: ViewId,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct CreatePushIntentResponse {
-    pub token: String,
-    #[cfg_attr(
-        feature = "ts",
-        schemars(with = "Option<crate::git_oid::GitOidSchema>"),
-        ts(as = "Option<crate::git_oid::GitOidSchema>")
-    )]
-    pub base_head_oid: Option<GitOid>,
-    pub expires_at_unix: u64,
-    pub lands_as_request: bool,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RequestListResponse {

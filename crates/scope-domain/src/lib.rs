@@ -7,7 +7,6 @@ pub mod error;
 pub mod git_oid;
 pub mod github;
 pub mod history;
-pub mod landing_file;
 pub mod policy;
 pub mod projection;
 pub mod projection_views;

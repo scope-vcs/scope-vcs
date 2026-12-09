@@ -220,10 +220,6 @@ export type CreateRepoResponse = { repo: RepoSummaryResponse, init: RepoInitResp
 
 export type DeleteRepoResponse = { id: string, deleted: boolean, };
 
-export type CreatePushIntentRequest = { head_oid: string, base_config_hash: string | null, config: RepoConfig | null, view: ViewId, };
-
-export type CreatePushIntentResponse = { token: string, base_head_oid: GitOid | null, expires_at_unix: number, lands_as_request: boolean, };
-
 export type RepoInitResponse = { repo: RepoSummaryResponse, git_remote_url: string, remote_name: string, push_branch: string, token: FirstPushTokenResponse | null, push_token: GitPushTokenResponse | null, };
 
 export type RepoConfigResponse = { config: RepoConfig, config_hash: string, lifecycle_state: RepoLifecycleState, access: RepositoryAccessResponse, head_oid: string | null, vcs_backend: VcsBackend, };
@@ -453,10 +449,6 @@ export type RequestChildrenPageResponse = { requests: Array<RequestStackNodeResp
 export type RequestComparisonMode = "request" | "push" | "commit";
 
 export type RequestComparisonResponse = { revision_id: string, mode: RequestComparisonMode, base_oid: GitOid | null, head_oid: GitOid | null, files: Array<CommitFileResponse>, inspection: RequestRevisionInspectionState, };
-
-export type RequestRevisionContextRequest = { operation_key: string, base: RequestBase, expected_head_oid: GitOid, expected_revision_id: string, expected_base_version: number, expected_parent_base_version: number | null, };
-
-export type RequestRevisionContextResponse = { request: RequestSummaryResponse, revision_id: string, };
 
 export type RequestCloseReason = "completed" | "not_planned" | "duplicate";
 
@@ -705,7 +697,6 @@ export const ApiRouteTemplates = {
   repoMember: "/v1/repos/{owner}/{repo}/members/{member_user_id}",
   repositoryInvite: "/v1/repository-invites/{token}",
   repositoryInviteAccept: "/v1/repository-invites/{token}/accept",
-  repoProjectionPreview: "/v1/repos/{owner}/{repo}/projection-preview",
   gitRepo: "/git/{view}/{org}/{repo}",
 } as const;
 

@@ -468,6 +468,11 @@ async fn projected_view_state_reads_only_the_viewers_own_view() {
         .replace_repository_for_tests(repository)
         .await
         .unwrap();
+    store
+        .admin()
+        .seed_native_live_path_for_tests(REPO_ID, "public", "/public.ts")
+        .await
+        .unwrap();
     let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     assert_eq!(claim.files.len(), 1);
     store

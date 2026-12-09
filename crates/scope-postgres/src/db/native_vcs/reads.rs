@@ -380,33 +380,6 @@ impl NativeVcsStore {
             .collect()
     }
 
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_is_native"))]
-    pub async fn is_native(&self, repo_id: &str) -> Result<bool, PostgresError> {
-        super::requests::is_native(self.db.as_ref(), repo_id).await
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_has_live_files"))]
-    pub async fn has_live_files(
-        &self,
-        repo_id: &str,
-        zones: &[ZoneId],
-    ) -> Result<bool, PostgresError> {
-        if zones.is_empty() {
-            return Ok(false);
-        }
-        Ok(self
-            .db
-            .query_one_raw(statement(
-                "SELECT 1 AS present FROM scope_vcs_path_versions
-                 WHERE repo_id = $1 AND zone_id = ANY($2::text[]) AND is_latest AND NOT deleted
-                   AND path <> '/.scope' AND NOT starts_with(path, '/.scope/')
-                 LIMIT 1",
-                vec![repo_id.into(), zone_ids(zones).into()],
-            ))
-            .await?
-            .is_some())
-    }
-
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_published_slabs"))]
     pub async fn published_slabs(
         &self,

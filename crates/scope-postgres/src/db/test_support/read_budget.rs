@@ -62,11 +62,6 @@ pub(crate) async fn assert_round_trips<T>(
     result
 }
 
-pub(crate) async fn round_trips<T>(read: impl Future<Output = T>) -> (usize, T) {
-    let (round_trips, _, result) = measure(read).await;
-    (round_trips, result)
-}
-
 async fn measure<T>(read: impl Future<Output = T>) -> (usize, Vec<&'static str>, T) {
     static SUBSCRIBER: Once = Once::new();
     SUBSCRIBER.call_once(|| {

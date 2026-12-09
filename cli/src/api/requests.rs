@@ -298,21 +298,6 @@ pub fn attach_request_change(
     )
 }
 
-pub fn request_revision_context(
-    api: ApiSession<'_>,
-    target: RequestTarget<'_>,
-    body: &RequestRevisionContextRequest,
-) -> anyhow::Result<RequestRevisionContextResponse> {
-    execute(
-        api.request(
-            reqwest::Method::POST,
-            routes::repo_request_revision_context(target.owner, target.repo, target.request_id),
-        )
-        .json(body),
-        format!("publish review context for request {}", target.request_id),
-    )
-}
-
 pub fn submit_request(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,

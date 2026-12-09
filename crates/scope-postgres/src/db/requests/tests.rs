@@ -12,7 +12,7 @@ use scope_domain::{
     repository::{RepoLifecycleState, Repository},
     requests::{
         CloseRequestMutation, RecordRequestRevisionInput, RequestActorRole,
-        RequestDiscussionAnchor, RequestRevisionGitFacts, RequestState,
+        RequestRevisionGitFacts, RequestState,
     },
     views::{ViewId, ZoneId},
 };
@@ -219,147 +219,6 @@ async fn discussion_replies_are_read_as_flat_chronological_pages() {
 }
 
 #[tokio::test]
-async fn close_draft_request_deletes_request_and_events() {
-    let store = postgres_store();
-    start_public_request(&store).await;
-    let pool_segment = scope_domain::repository::git::GitSegmentRef {
-        segment_id: "pool-draft".to_string(),
-        sha256: "e".repeat(64),
-        plaintext_bytes: 10,
-        encoding_version: 2,
-    };
-    let pool_pack = scope_domain::repository::git::GitPoolPack {
-        id: "pool-draft".to_string(),
-        owner: scope_domain::repository::git::GitPoolPackOwner::Request {
-            scope: scope_domain::repository::git::RequestPackScope::Full,
-            request_id: "req_1".to_string(),
-            earlier_heads: Vec::new(),
-        },
-        head_oid: "head-2".to_string(),
-        prerequisites: vec!["head".to_string()],
-        storage: scope_domain::repository::git::GitPoolPackStorage::Segment(pool_segment.clone()),
-    };
-    store
-        .repositories()
-        .begin_git_segment_upload("owner/repo", "pool-draft", "git/pool-draft", 2, 3)
-        .await
-        .unwrap();
-    store
-        .repositories()
-        .mark_git_segment_upload_ready(&pool_segment, 12, 3)
-        .await
-        .unwrap();
-    store
-        .requests()
-        .record_pushed_request_revision(
-            RecordRequestRevisionInput {
-                new_base: None,
-                new_base_stack_depth: None,
-                request_id: "req_1".to_string(),
-                actor_user_id: "user_public".to_string(),
-                expected_old_head_oid: Some("head".to_string()),
-                new_head_oid: "head-2".to_string(),
-                git_facts: RequestRevisionGitFacts {
-                    contains_old_head: true,
-                    contained_main_oid: None,
-                    contained_main_descends_from_base: false,
-                },
-                event_id: "event_revision".to_string(),
-                body: None,
-                now_unix: 4,
-            },
-            &store
-                .requests()
-                .request_for_tests("req_1")
-                .await
-                .unwrap()
-                .unwrap(),
-            None,
-            Vec::new(),
-            super::PushedRevisionObjects {
-                object_generation: store
-                    .repositories()
-                    .repository_for_tests("owner/repo")
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .repo_config
-                    .object_generation_for_view(
-                        &scope_domain::views::ViewId::parse("private").unwrap(),
-                    ),
-                pool_pack: pool_pack.clone(),
-            },
-        )
-        .await
-        .unwrap();
-    crate::db::test_support::request_fixtures::discussion_created(
-        &store.requests(),
-        scope_domain::requests::CreateRequestDiscussionInput {
-            request_id: "req_1".to_string(),
-            id: "discussion_revision".to_string(),
-            actor_user_id: "user_public".to_string(),
-            client_discussion_id: "client_revision".to_string(),
-            body_markdown: "Review this revision".to_string(),
-            anchor: Some(RequestDiscussionAnchor {
-                revision_id: "event_revision".to_string(),
-                commit_oid: None,
-                path: None,
-                lines: None,
-            }),
-            now_unix: 5,
-        },
-    )
-    .await;
-
-    let mutation = crate::db::test_support::request_fixtures::closed(
-        &store.requests(),
-        scope_domain::requests::CloseRequestInput {
-            actor_is_maintainer: true,
-            reason: None,
-            request_id: "req_1".to_string(),
-            actor_user_id: "user_public".to_string(),
-            event_id: "event_closed".to_string(),
-            now_unix: 6,
-        },
-    )
-    .await;
-
-    assert!(matches!(
-        mutation,
-        CloseRequestMutation::DeletedDraft { .. }
-    ));
-    assert!(
-        store
-            .requests()
-            .request_for_tests("req_1")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        store
-            .requests()
-            .request_events_for_tests()
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    let pool_upload_state = sea_orm::ConnectionTrait::query_one_raw(
-        store.db.as_ref(),
-        sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            "SELECT state FROM scope_git_segment_uploads WHERE segment_id = 'pool-draft'",
-        ),
-    )
-    .await
-    .unwrap()
-    .unwrap()
-    .try_get::<String>("", "state")
-    .unwrap();
-    assert_eq!(pool_upload_state, "deleting");
-}
-
-#[tokio::test]
 async fn close_open_request_persists_exact_closer() {
     let store = postgres_store();
     let mut request = store
@@ -522,6 +381,5 @@ mod authorization_locks;
 
 mod draft_count;
 mod main_locks;
-mod open_counts;
 mod revision_locks;
 mod start_locks;

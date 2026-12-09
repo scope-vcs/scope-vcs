@@ -47,28 +47,16 @@ impl RepositoryStore {
         name: &str,
         viewer_user_id: Option<&str>,
     ) -> Result<Option<RepositoryAccessContext>, PostgresError> {
-        for _ in 0..3 {
-            let Some(read) =
-                load_access(self.db.as_ref(), &repo_id(owner, name), viewer_user_id).await?
-            else {
-                return Ok(None);
-            };
-            let public_files_visible = match read.public_files_visible(self.db.as_ref()).await? {
-                PublicFilesVisibility::Known(visible) => visible,
-                PublicFilesVisibility::ProjectionMissing(view) => {
-                    self.ensure_live_projection_read_models(&read.context.incarnation(), view)
-                        .await?;
-                    continue;
-                }
-            };
-            return Ok(read
-                .context
-                .can_read(public_files_visible)
-                .then_some(read.context));
-        }
-        Err(PostgresError::conflict(
-            "repository kept changing while reading access; retry",
-        ))
+        let Some(read) =
+            load_access(self.db.as_ref(), &repo_id(owner, name), viewer_user_id).await?
+        else {
+            return Ok(None);
+        };
+        let public_files_visible = read.public_files_visible(self.db.as_ref()).await?;
+        Ok(read
+            .context
+            .can_read(public_files_visible)
+            .then_some(read.context))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository_read_policy"))]
@@ -115,36 +103,21 @@ impl RepositoryStore {
         repo_id: &str,
         viewer_user_id: Option<&str>,
     ) -> Result<Option<(DatabaseTransaction, RepositoryAccessContext, bool)>, PostgresError> {
-        for _ in 0..3 {
-            let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-            let Some(read) = load_access(&tx, repo_id, viewer_user_id).await? else {
-                tx.commit().await?;
-                return Ok(None);
-            };
-            if read.context.access.actor
-                == scope_domain::repository::access::RepositoryActor::Public
-                && read.context.record.lifecycle_state
-                    == scope_domain::repository::RepoLifecycleState::Ready
-                && read.context.views.anyone().is_none()
-            {
-                tx.commit().await?;
-                return Ok(None);
-            }
-            let public_files_visible = match read.public_files_visible(&tx).await? {
-                PublicFilesVisibility::Known(visible) => visible,
-                PublicFilesVisibility::ProjectionMissing(view) => {
-                    tx.commit().await?;
-                    self.ensure_live_projection_read_models(&read.context.incarnation(), view)
-                        .await?;
-                    continue;
-                }
-            };
-            let context = read.context;
-            return Ok(Some((tx, context, public_files_visible)));
+        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let Some(read) = load_access(&tx, repo_id, viewer_user_id).await? else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        if read.context.access.actor == scope_domain::repository::access::RepositoryActor::Public
+            && read.context.record.lifecycle_state
+                == scope_domain::repository::RepoLifecycleState::Ready
+            && read.context.views.anyone().is_none()
+        {
+            tx.commit().await?;
+            return Ok(None);
         }
-        Err(PostgresError::conflict(
-            "repository kept changing while reading access; retry",
-        ))
+        let public_files_visible = read.public_files_visible(&tx).await?;
+        Ok(Some((tx, read.context, public_files_visible)))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository_access"))]
@@ -163,22 +136,6 @@ impl RepositoryStore {
         repo_id: &str,
     ) -> Result<Option<RepoRecord>, PostgresError> {
         load_repo_record(self.db.as_ref(), repo_id).await
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository_content_source"))]
-    pub async fn repository_content_source(
-        &self,
-        incarnation: &scope_domain::repository::RepositoryIncarnation,
-    ) -> Result<Option<scope_domain::repository::git::GitHead>, PostgresError> {
-        Ok(self.repository_git_state(incarnation).await?.git_head)
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository_policy"))]
-    pub async fn repository_policy(
-        &self,
-        context: &RepositoryAccessContext,
-    ) -> Result<scope_domain::policy::Policy, PostgresError> {
-        Ok(self.repository_policy_config(context).await?.policy)
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository_policy_config"))]
@@ -215,52 +172,21 @@ impl RepositoryStore {
         context: &RepositoryAccessContext,
         view: &ViewId,
     ) -> Result<Option<String>, PostgresError> {
-        for _ in 0..2 {
-            let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-            let current = repository_access(&tx, &context.record.id, None)
-                .await?
-                .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-            ensure_current_context(context, &current)?;
-            if !context.access.can_read_view(&current.views, view) {
-                return Err(PostgresError::permission_denied(
-                    "repository view requires access",
-                ));
-            }
-            if current.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
-                let oid =
-                    super::native_vcs::view_main_oid(&tx, &context.record.id, &current.views, view)
-                        .await?
-                        .unwrap_or_else(|| {
-                            scope_vcs::native_empty_main_oid(&current.record.incarnation_id)
-                        });
-                tx.commit().await?;
-                return Ok(Some(oid));
-            }
-            if view == current.views.full()
-                && let Some(head) = entities::git_head::Entity::find_by_id(&context.record.id)
-                    .one(&tx)
-                    .await?
-            {
-                tx.commit().await?;
-                return Ok(Some(head.head_oid));
-            }
-            let metadata = super::projection_read_models::live_projection_read_model(
-                &tx,
-                &context.record.id,
-                context.record.content_version,
-                view,
-            )
-            .await?;
-            tx.commit().await?;
-            if let Some(view) = metadata {
-                return Ok(view.head_oid);
-            }
-            self.ensure_live_projection_read_models(&context.incarnation(), view)
-                .await?;
+        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let current = repository_access(&tx, &context.record.id, None)
+            .await?
+            .ok_or_else(|| PostgresError::not_found("repo not found"))?;
+        ensure_current_context(context, &current)?;
+        if !context.access.can_read_view(&current.views, view) {
+            return Err(PostgresError::permission_denied(
+                "repository view requires access",
+            ));
         }
-        Err(PostgresError::conflict(
-            "repository changed while reading its head; retry",
-        ))
+        let oid = super::native_vcs::view_main_oid(&tx, &context.record.id, &current.views, view)
+            .await?
+            .unwrap_or_else(|| scope_vcs::native_empty_main_oid(&current.record.incarnation_id));
+        tx.commit().await?;
+        Ok(Some(oid))
     }
 }
 
@@ -269,7 +195,7 @@ pub(super) async fn repository_access<C: ConnectionTrait>(
     repo_id: &str,
     viewer_user_id: Option<&str>,
 ) -> Result<Option<RepositoryAccessContext>, PostgresError> {
-    query_access(conn, AccessQuery::Membership, repo_id, viewer_user_id)
+    query_access(conn, repo_id, viewer_user_id)
         .await?
         .first()
         .map(|row| access_context(row, viewer_user_id))
@@ -278,7 +204,6 @@ pub(super) async fn repository_access<C: ConnectionTrait>(
 
 pub(super) struct RepositoryAccessRead {
     pub context: RepositoryAccessContext,
-    projections: Vec<entities::projection_read_model::Model>,
     repo_config: scope_domain::repo_config::RepoConfig,
 }
 
@@ -294,16 +219,6 @@ impl RepositoryAccessRead {
         reader_view: Option<&ViewId>,
     ) -> Result<(Option<ReaderMain>, scope_domain::requests::RequestViewMains), PostgresError> {
         let record = &self.context.record;
-        if record.vcs_backend != scope_domain::repository::VcsBackend::Native {
-            let reader_main =
-                reader_view
-                    .and_then(|view| self.projection(view))
-                    .map(|projection| ReaderMain {
-                        visible_files: projection.visible_files,
-                        head_oid: projection.head_oid.clone(),
-                    });
-            return Ok((reader_main, self.request_view_mains()));
-        }
         let views = &self.context.views;
         let reader_main = match reader_view {
             Some(view) => Some(ReaderMain {
@@ -324,58 +239,20 @@ impl RepositoryAccessRead {
         ))
     }
 
-    pub(super) fn request_view_mains(&self) -> scope_domain::requests::RequestViewMains {
-        super::projection_read_models::live_request_view_mains(
-            &self.projections,
-            self.context.record.content_version,
-            &self.context.views,
-        )
-    }
-
-    pub(super) fn projection(
-        &self,
-        view: &ViewId,
-    ) -> Option<&entities::projection_read_model::Model> {
-        self.projections.iter().find(|row| {
-            row.audience == view.as_str()
-                && row.current()
-                && u64::try_from(row.repo_version).ok() == Some(self.context.record.content_version)
-        })
-    }
-
     async fn public_files_visible(
         &self,
         conn: &impl ConnectionTrait,
-    ) -> Result<PublicFilesVisibility<'_>, PostgresError> {
+    ) -> Result<bool, PostgresError> {
         if self.context.access.actor != scope_domain::repository::access::RepositoryActor::Public
             || self.context.record.lifecycle_state
                 != scope_domain::repository::RepoLifecycleState::Ready
+            || self.context.views.anyone().is_none()
         {
-            return Ok(PublicFilesVisibility::Known(false));
+            return Ok(false);
         }
-        let Some(view) = self.context.views.anyone() else {
-            return Ok(PublicFilesVisibility::Known(false));
-        };
-        if self.context.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
-            return Ok(PublicFilesVisibility::Known(
-                super::native_vcs::public_files_visible(
-                    conn,
-                    &self.context.record.id,
-                    &self.repo_config,
-                )
-                .await?,
-            ));
-        }
-        Ok(self.projection(view).map_or(
-            PublicFilesVisibility::ProjectionMissing(view),
-            |projection| PublicFilesVisibility::Known(projection.visible_files),
-        ))
+        super::native_vcs::public_files_visible(conn, &self.context.record.id, &self.repo_config)
+            .await
     }
-}
-
-enum PublicFilesVisibility<'a> {
-    Known(bool),
-    ProjectionMissing(&'a ViewId),
 }
 
 #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "load_access"))]
@@ -384,51 +261,26 @@ pub(super) async fn load_access<C: ConnectionTrait>(
     repo_id: &str,
     viewer_user_id: Option<&str>,
 ) -> Result<Option<RepositoryAccessRead>, PostgresError> {
-    let rows = query_access(
-        conn,
-        AccessQuery::MembershipAndProjections,
-        repo_id,
-        viewer_user_id,
-    )
-    .await?;
+    let rows = query_access(conn, repo_id, viewer_user_id).await?;
     let Some(row) = rows.first() else {
         return Ok(None);
     };
     let context = access_context(row, viewer_user_id)?;
-    let projections = rows
-        .iter()
-        .filter_map(|row| match joined(row, "p_repo_id") {
-            Ok(true) => Some(
-                entities::projection_read_model::Model::from_query_result(row, "p_")
-                    .map_err(PostgresError::from),
-            ),
-            Ok(false) => None,
-            Err(error) => Some(Err(error)),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(RepositoryAccessRead {
         context,
-        projections,
         repo_config: super::decode_json(row.try_get("", "repo_config")?)?,
     }))
 }
 
-#[derive(Clone, Copy)]
-enum AccessQuery {
-    Membership,
-    MembershipAndProjections,
-}
-
 async fn query_access<C: ConnectionTrait>(
     conn: &C,
-    query: AccessQuery,
     repo_id: &str,
     viewer_user_id: Option<&str>,
 ) -> Result<Vec<QueryResult>, PostgresError> {
     Ok(conn
         .query_all_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            access_sql(query),
+            access_sql(),
             [repo_id.into(), viewer_user_id.into()],
         ))
         .await?)
@@ -486,10 +338,9 @@ fn access_columns() -> [entities::repository::Column; 11] {
     ]
 }
 
-fn access_sql(query: AccessQuery) -> &'static str {
+fn access_sql() -> &'static str {
     static MEMBERSHIP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    static MEMBERSHIP_AND_PROJECTIONS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let render = |projections: bool| {
+    MEMBERSHIP.get_or_init(|| {
         let membership = format!(
             "SELECT {}, repo.repo_config, {}",
             access_columns()
@@ -499,32 +350,14 @@ fn access_sql(query: AccessQuery) -> &'static str {
                 .join(", "),
             prefixed_columns::<entities::repository_member::Column>("member", "m_"),
         );
-        let (projection_columns, projection_join) = if projections {
-            (
-                format!(
-                    ", {}",
-                    prefixed_columns::<entities::projection_read_model::Column>("projection", "p_")
-                ),
-                "LEFT JOIN scope_projection_read_models projection ON projection.repo_id = repo.id",
-            )
-        } else {
-            (String::new(), "")
-        };
         format!(
-            "{membership}{projection_columns}
+            "{membership}
              FROM scope_repositories repo
              LEFT JOIN scope_repository_members member
                ON member.repo_id = repo.id AND member.user_id = $2 AND member.user_id <> repo.owner_user_id
-             {projection_join}
              WHERE repo.id = $1"
         )
-    };
-    match query {
-        AccessQuery::Membership => MEMBERSHIP.get_or_init(|| render(false)),
-        AccessQuery::MembershipAndProjections => {
-            MEMBERSHIP_AND_PROJECTIONS.get_or_init(|| render(true))
-        }
-    }
+    })
 }
 
 async fn load_policy_config<C: ConnectionTrait>(

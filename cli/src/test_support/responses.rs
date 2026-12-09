@@ -12,7 +12,7 @@ pub(crate) fn repository_response(overrides: Value) -> Value {
         name: "repo".into(),
         git_remote_url: "https://scope.example/git/public/owner/repo".into(),
         lifecycle_state: RepoLifecycleState::Ready,
-        vcs_backend: VcsBackend::Git,
+        vcs_backend: VcsBackend::Native,
         change_version: 1,
         content_version: 1,
         access: RepositoryAccessResponse {

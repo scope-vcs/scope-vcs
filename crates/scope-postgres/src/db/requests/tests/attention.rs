@@ -5,6 +5,7 @@ use crate::db::{
 use scope_domain::requests::{
     RequestAttentionAction, RequestAttentionReason, RequestAttentionState, RequestQueueSection,
 };
+use sea_orm::EntityTrait;
 
 #[tokio::test]
 async fn a_member_cannot_set_attention_on_a_request_outside_their_view() {

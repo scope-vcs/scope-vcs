@@ -22,10 +22,7 @@ use scope_domain::{
     repository::{Repository, RepositoryIncarnation, VcsBackend, repo_id},
     views::ZoneId,
 };
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseTransaction, EntityTrait, QueryFilter,
-    Statement, TransactionTrait,
-};
+use sea_orm::{ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, TransactionTrait};
 
 #[cfg(test)]
 use super::MetadataStore;
@@ -176,29 +173,6 @@ pub(super) async fn delete_locked_repository(
         .filter(entities::repository_member::Column::RepoId.eq(repo_id.clone()))
         .exec(tx)
         .await?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        "DELETE FROM scope_git_pool_packs WHERE repo_id = $1",
-        [repo_id.clone().into()],
-    ))
-    .await?;
-    tx.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        "UPDATE scope_git_segment_uploads
-         SET state = 'deleting', updated_at_unix = GREATEST(updated_at_unix, $2)
-         WHERE repo_id = $1 AND state IN ('uploading', 'ready', 'published')",
-        [
-            repo_id.clone().into(),
-            i64::try_from(now_unix)
-                .map_err(|_| {
-                    PostgresError::internal_message(
-                        "repository deletion time exceeds database bigint",
-                    )
-                })?
-                .into(),
-        ],
-    ))
-    .await?;
     super::github::pushes::queue_github_branch_deletions_for_repository(tx, &repo_id, now_unix)
         .await?;
     entities::repository::Entity::delete_by_id(repo_id.clone())

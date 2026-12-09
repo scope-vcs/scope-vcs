@@ -12,15 +12,14 @@ use crate::{
     },
     git_repo::{
         GitRepo, current_branch, ensure_clean_working_tree, ensure_git_repo_ready, head_oid,
-        request_side_changed_file_paths, run_git_in_repo, try_run_git_in_repo,
-        warn_if_dirty_working_tree,
+        run_git_in_repo, try_run_git_in_repo, warn_if_dirty_working_tree,
     },
 };
 use anyhow::{Context, bail};
 use scope_api_contract::{
     ErrorCode, ErrorResponse, RequestDiscussionAnchorInput, RequestDiscussionLineRange, ViewId,
 };
-use scope_domain::{policy::ScopePath, repo_control::is_request_protected_path, views::Views};
+use scope_domain::views::Views;
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -34,7 +33,6 @@ mod change;
 mod confirm;
 mod diff;
 mod discussion;
-mod publication;
 mod restack;
 mod stack;
 use discussion::{DiscussionMutation, discussion_mutation, list_request_discussions_command};
@@ -63,10 +61,8 @@ use branches::*;
 use confirm::require_confirmation;
 pub(crate) use local::REQUEST_REMOTE_KEY;
 use local::{
-    last_seen_request_head, load_context, load_context_and_request_id,
-    maybe_request_id_for_context, push_request_head, refresh_main_projection,
-    request_id_for_context, store_request_metadata, track_request_branch_ref,
-    update_request_remote_ref,
+    load_context, load_context_and_request_id, maybe_request_id_for_context,
+    refresh_main_projection, request_id_for_context, store_request_metadata,
 };
 use outcome::*;
 use queue::{AttentionCommand, change_attention, list_request_queue, queue_outcome};

@@ -14,12 +14,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 mod feed;
 mod generation;
 mod projection_history;
-mod tree;
 
 pub use feed::HistoryFeed;
 use generation::{history_generation_after, history_generation_start};
 use projection_history::{ProjectedAction, ProjectionHistory};
-pub use tree::{HistoryTreeFile, history_tree};
 
 pub const HISTORY_GENERATION_VERSION: &str = "v11";
 
@@ -54,24 +52,7 @@ pub struct HistoryEntry {
     pub views: Option<ViewsTransition>,
 }
 
-impl HistoryEntry {
-    pub fn message_in(&self, views: &Views, view: &ViewId) -> String {
-        match self.kind {
-            HistoryEntryKind::VisibilityChange => {
-                let reference = visibility_reference_view(views, view);
-                visibility_change_message(
-                    &self.visibility_changes,
-                    views,
-                    reference,
-                    reference.map_or("", |reference| views.display_name(reference)),
-                )
-            }
-            HistoryEntryKind::Push
-            | HistoryEntryKind::MergedRequest
-            | HistoryEntryKind::ViewsChange => self.message.clone(),
-        }
-    }
-}
+impl HistoryEntry {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryNativeCommits {
@@ -112,6 +93,24 @@ pub struct HistoryVisibilitySummary {
 }
 
 impl HistoryEntry {
+    #[cfg(test)]
+    pub(crate) fn message_in(&self, views: &Views, view: &ViewId) -> String {
+        match self.kind {
+            HistoryEntryKind::VisibilityChange => {
+                let reference = visibility_reference_view(views, view);
+                visibility_change_message(
+                    &self.visibility_changes,
+                    views,
+                    reference,
+                    reference.map_or("", |reference| views.display_name(reference)),
+                )
+            }
+            HistoryEntryKind::Push
+            | HistoryEntryKind::MergedRequest
+            | HistoryEntryKind::ViewsChange => self.message.clone(),
+        }
+    }
+
     pub fn visibility_summary(&self, views: &Views, view: &ViewId) -> HistoryVisibilitySummary {
         let Some(measured) = visibility_reference_view(views, view) else {
             return HistoryVisibilitySummary::default();

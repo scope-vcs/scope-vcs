@@ -81,26 +81,6 @@ where
     Ok(live_files)
 }
 
-pub(crate) async fn load_live_files_at<C>(
-    conn: &C,
-    repo_id: &str,
-    paths: impl IntoIterator<Item = &ScopePath>,
-) -> Result<LiveFiles, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    let mut live_files = LiveFiles::default();
-    for row in live_file::Entity::find()
-        .filter(live_file::Column::RepoId.eq(repo_id))
-        .filter(live_file::Column::Path.is_in(paths.into_iter().map(ScopePath::as_str)))
-        .all(conn)
-        .await?
-    {
-        live_files.insert(row)?;
-    }
-    Ok(live_files)
-}
-
 pub(crate) async fn load_live_file_rules<C>(
     conn: &C,
     repo_id: &str,

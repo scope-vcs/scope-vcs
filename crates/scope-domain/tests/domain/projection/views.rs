@@ -3,8 +3,6 @@ use crate::support::public_rule;
 use scope_domain::{
     error::DomainErrorKind,
     projection::ProjectedCommit,
-    projection_views::projected_files,
-    repository::collaboration::{RepositoryMember, RepositoryMemberPermissions},
     views::{ViewDefinition, ViewReaders, ViewZones, ViewsTransition},
 };
 
@@ -78,20 +76,6 @@ fn refusal(result: Result<bool, ReviewedUpdateError>) -> String {
     }
 }
 
-fn member(view: &str) -> RepositoryMember {
-    RepositoryMember {
-        repo_id: "owner/repo".to_string(),
-        user_id: "member".to_string(),
-        permissions: RepositoryMemberPermissions {
-            can_push: false,
-            can_change_file_visibility: false,
-            view: view_id(view),
-        },
-        created_at_unix: 1,
-        updated_at_unix: 1,
-    }
-}
-
 fn repo_with_files() -> Repository {
     let mut repo = published_test_repo(private_zone());
     let mut initial = commit(
@@ -118,18 +102,6 @@ fn repo_with_files() -> Repository {
         .add_rule(public_rule(path("/README.md")), &Views::builtin())
         .unwrap();
     repo
-}
-
-fn member_paths(repo: &Repository) -> Vec<String> {
-    let access = repo.access_for_user_id("member");
-    projected_files(
-        repo,
-        repo.repo_config.views(),
-        access.view.as_ref().unwrap(),
-    )
-    .into_iter()
-    .map(|file| file.path.as_str().to_string())
-    .collect()
 }
 
 fn agent_projection(repo: &Repository) -> Vec<ProjectedCommit> {
@@ -215,43 +187,6 @@ fn a_view_that_starts_including_another_gets_one_boundary_of_the_entering_files(
 }
 
 #[test]
-fn an_agent_member_reads_exactly_the_public_and_agent_files() {
-    let mut repo = repo_with_files();
-    let agent_views = views_with(&[("agent", "Agent", &["public"])]);
-    assert!(
-        update(
-            &mut repo,
-            config_with(
-                agent_views.clone(),
-                &[("/README.md", "public"), ("/src/**", "agent")]
-            )
-        )
-        .unwrap()
-    );
-    let set = repo.visibility_change_sets.last().unwrap();
-    assert_eq!(set.views.as_ref().unwrap().after, agent_views);
-    assert_eq!(set.changes.len(), 1);
-    assert_eq!(set.changes[0].new_label, zone("agent"));
-
-    let assigned = member("agent");
-    assigned.permissions.validate(&agent_views).unwrap();
-    let mut pushing = assigned.permissions.clone();
-    pushing.can_push = true;
-    pushing.validate(&agent_views).unwrap();
-    let mut relabelling = assigned.permissions.clone();
-    relabelling.can_change_file_visibility = true;
-    assert!(relabelling.validate(&agent_views).is_err());
-    repo.collaboration.members.push(assigned);
-
-    let access = repo.access_for_user_id("member");
-    assert_eq!(access.view, Some(view_id("agent")));
-    assert!(repo.can_read_view(&access, &public()));
-    assert!(repo.can_read_view(&access, &view_id("agent")));
-    assert!(!repo.can_read_view(&access, &private()));
-    assert_eq!(member_paths(&repo), ["/README.md", "/src/main.rs"]);
-}
-
-#[test]
 fn renaming_a_view_records_no_change_and_keeps_every_projected_commit() {
     let mut repo = repo_with_files();
     update(
@@ -329,77 +264,6 @@ fn including_a_new_view_appends_one_boundary_commit() {
             .collect::<Vec<_>>(),
         ["/notes.md"]
     );
-}
-
-#[test]
-fn removing_a_view_or_zone_waits_until_nothing_depends_on_it() {
-    let mut repo = repo_with_files();
-    let agent_views = views_with(&[("agent", "Agent", &["public"])]);
-    update(
-        &mut repo,
-        config_with(
-            agent_views,
-            &[("/README.md", "public"), ("/src/**", "agent")],
-        ),
-    )
-    .unwrap();
-    repo.collaboration.members.push(member("agent"));
-    let without_view = |rules: &[(&str, &str)]| {
-        config_with(
-            builtin_views_with(&["public", "agent", "private"], Vec::new()),
-            rules,
-        )
-    };
-    let removed = config_with(Views::builtin(), &[("/README.md", "public")]);
-
-    assert_eq!(
-        refusal(update(
-            &mut repo,
-            without_view(&[("/README.md", "public"), ("/src/**", "agent")])
-        )),
-        "view Agent cannot be removed because members are still assigned to it"
-    );
-    repo.collaboration.members[0].permissions.view = public();
-    assert!(
-        update(
-            &mut repo,
-            without_view(&[("/README.md", "public"), ("/src/**", "agent")])
-        )
-        .unwrap()
-    );
-    assert_eq!(
-        refusal(update(&mut repo, removed.clone())),
-        "zone agent cannot be removed because files are still labelled with it"
-    );
-    update(&mut repo, without_view(&[("/README.md", "public")])).unwrap();
-
-    let mut still_named = removed.clone();
-    still_named.files.rules.push(RepoConfigFileRule {
-        path: "/docs/**".to_string(),
-        zone: zone("agent"),
-    });
-    let mut still_default = removed.clone();
-    still_default.files.default = zone("agent");
-    let mut still_redacted = removed.clone();
-    still_redacted.history.rewrites.push(HistoryRewriteRequest {
-        path: "/notes.md".into(),
-        action: HistoryRewriteAction::RedactHistory { to: zone("agent") },
-    });
-    for (config, reason) in [
-        (still_named, "a file rule still names it"),
-        (still_default, "it is still the default zone for new files"),
-        (still_redacted, "a history rewrite still targets it"),
-    ] {
-        assert_eq!(
-            refusal(update(&mut repo, config)),
-            format!("zone agent cannot be removed because {reason}")
-        );
-    }
-
-    assert!(update(&mut repo, removed).unwrap());
-    let set = repo.visibility_change_sets.last().unwrap();
-    assert_eq!(set.views.as_ref().unwrap().after, Views::builtin());
-    assert_eq!(member_paths(&repo), ["/README.md"]);
 }
 
 #[test]

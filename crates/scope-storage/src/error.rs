@@ -1,36 +1,16 @@
 use std::{error::Error, fmt, io};
 
 #[derive(Debug, thiserror::Error)]
-pub enum GitStorageError {
-    #[error("invalid Git segment storage configuration: {0}")]
+pub enum EnvelopeError {
+    #[error("invalid object encryption configuration: {0}")]
     InvalidConfiguration(String),
-    #[error("Git segment input failed: {0}")]
-    Input(#[source] io::Error),
-    #[error("Git segment plaintext exceeds {max_bytes} bytes")]
-    PlaintextLimitExceeded { max_bytes: u64 },
-    #[error("Git segment ingest was cancelled")]
-    Cancelled,
-    #[error("Git segment remote cleanup exceeded {timeout_ms} ms")]
-    RemoteCleanupTimedOut { timeout_ms: u128 },
-    #[error("Git segment local storage failed: {0}")]
-    Local(#[source] io::Error),
-    #[error("Git segment encryption failed")]
+    #[error("object encryption failed")]
     Encryption,
-    #[error("Git segment envelope is invalid: {0}")]
+    #[error("object envelope is invalid: {0}")]
     InvalidEnvelope(String),
-    #[error("Git segment storage failed: {0}")]
+    #[error("object storage failed: {0}")]
     Backend(#[from] BackendError),
-    #[error("Git segment output failed: {0}")]
-    Output(#[source] io::Error),
-    #[error("verified Git pack hydration failed: {0}")]
-    VerifiedPackHydration(#[source] std::sync::Arc<GitStorageError>),
-    #[error("Git segment checksum does not match: expected {expected}, got {actual}")]
-    ChecksumMismatch { expected: String, actual: String },
-    #[error("Git segment size does not match: expected {expected}, got {actual}")]
-    SizeMismatch { expected: u64, actual: u64 },
-    #[error("Git segment stream ended before both storage destinations finished")]
-    IncompleteIngest,
-    #[error("Git segment task failed: {0}")]
+    #[error("object encryption task failed: {0}")]
     Task(String),
 }
 

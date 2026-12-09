@@ -4,7 +4,6 @@ mod deltas;
 mod git_export;
 mod github;
 mod history;
-mod import;
 mod maintenance;
 mod manifests;
 mod object_rows;
@@ -19,8 +18,8 @@ mod tickets;
 mod web_reads;
 
 pub use anchors::{
-    NativeAnchorQuery, NativeAnchorScope, NativeAnchorSeed, NativeAnchorTarget, NativeGitAnchor,
-    NativeGitAnchors, NativeZoneSeqs, native_state_key,
+    NativeAnchorQuery, NativeAnchorScope, NativeAnchorTarget, NativeGitAnchor, NativeGitAnchors,
+    NativeZoneSeqs, native_state_key,
 };
 pub(super) use commit::commit_in;
 pub use commit::{
@@ -33,8 +32,6 @@ pub(super) use github::{advance_main, clear_github_commits};
 pub use history::{
     NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
 };
-pub use import::NativeGitImport;
-pub(super) use import::reject_native_backend;
 pub use maintenance::NativePendingSlab;
 pub use manifests::{NativeManifestChunkMeta, NativeManifestIndex};
 pub use reads::{
