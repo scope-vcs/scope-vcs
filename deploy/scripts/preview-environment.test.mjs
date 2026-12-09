@@ -1,6 +1,5 @@
 import { previewEnvironmentName } from './preview-environment-identity.mjs';
 import assert from 'node:assert/strict';
-import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { serviceIds } from './deployment-components.mjs';
@@ -20,7 +19,7 @@ const registryCredentials = { username: 'registry-user', password: 'registry-pas
 
 function stagingCopy() {
   const services = Object.fromEntries(Object.values(ids).map((id) => [id, {}]));
-  for (const component of ['api', 'web', 'media-api']) {
+  for (const component of ['api', 'web']) {
     services[ids[component]] = { networking: { serviceDomains: { [`${manifest.services[component].name}-pr-7.up.railway.app`]: {} } } };
   }
   const variables = Object.fromEntries(Object.values(ids).map((id) => [id, {}]));
@@ -31,7 +30,6 @@ function stagingCopy() {
     SCOPE_GIT_COMMAND_TIMEOUT_SECS: '60',
   });
   Object.assign(variables[ids.web], { PAGENT_SOURCE_TOKEN: 'pagent-staging-token', PAGENT_ENABLED: 'false' });
-  Object.assign(variables[ids['media-api']], { SCOPE_MEDIA_GRANT_PUBLIC_KEY: 'staging-public-key' });
   Object.assign(variables[ids.maintenance], { SCOPE_BUCKET_NAME: 'scope-blobs-staging' });
   return { services, variables };
 }
@@ -131,17 +129,13 @@ test('generated secrets have the formats the services parse', () => {
   const secrets = generatePreviewSecrets();
   assert.equal(Buffer.from(secrets.objectEncryptionKey, 'base64').length, 32);
   assert.equal(Buffer.from(secrets.mediaEncryptionKey, 'base64').length, 32);
-  for (const pair of [secrets.mediaGrant]) {
-    assert.equal(createPrivateKey(pair.privateKey).asymmetricKeyType, 'ed25519');
-    assert.equal(createPublicKey(pair.privateKey).export({ type: 'spki', format: 'pem' }), pair.publicKey);
-  }
   assert.deepEqual(Object.keys(secrets.rolePasswords).sort(), Object.keys(RUNTIME_ROLES).sort());
   assert.notEqual(generatePreviewSecrets().objectEncryptionKey, secrets.objectEncryptionKey);
 });
 
 test('first provisioning points every service at preview domains, buckets, and fresh keys', () => {
   const secrets = generatePreviewSecrets();
-  const domains = { api: 'a.up.railway.app', web: 'w.up.railway.app', 'media-api': 'm.up.railway.app' };
+  const domains = { api: 'a.up.railway.app', web: 'w.up.railway.app' };
   const variables = previewVariables({ manifest, domains, current: stagingCopy().variables, secrets, clerk });
   assert.equal(variables[ids.api].SCOPE_APP_ORIGIN, 'https://w.up.railway.app');
   assert.equal(variables[ids.api].CLERK_AUTHORIZED_PARTIES, 'https://w.up.railway.app');
@@ -151,10 +145,10 @@ test('first provisioning points every service at preview domains, buckets, and f
   assert.equal(variables[ids.api].CLERK_ISSUER, 'https://happy-otter-12.clerk.accounts.dev');
   assert.equal(variables[ids.api].CLERK_JWKS_URL, 'https://happy-otter-12.clerk.accounts.dev/.well-known/jwks.json');
   assert.equal(variables[ids.web].SCOPE_API_HOST, 'a.up.railway.app');
-  assert.equal(variables[ids['media-api']].SCOPE_MEDIA_ALLOWED_ORIGIN, 'https://w.up.railway.app');
   assert.equal(variables[ids.maintenance].SCOPE_BUCKET_NAME, '${{scope-blobs.BUCKET}}');
   assert.equal(variables[ids.maintenance].DATABASE_URL, '${{scope-postgres.DATABASE_URL}}');
-  assert.equal(variables[ids['media-api']].SCOPE_MEDIA_GRANT_PUBLIC_KEY, secrets.mediaGrant.publicKey);
+  assert.equal(variables[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY, secrets.mediaEncryptionKey);
+  assert.equal(variables[ids.api].SCOPE_MEDIA_ENCRYPTION_KEY, '${{scope-media-worker.SCOPE_MEDIA_ENCRYPTION_KEY}}');
   for (const component of ['api', 'maintenance']) {
     assert.equal(variables[ids[component]].SCOPE_OBJECT_ENCRYPTION_KEY, secrets.objectEncryptionKey);
   }
@@ -170,7 +164,7 @@ test('first provisioning points every service at preview domains, buckets, and f
 });
 
 test('later provisioning keeps keys and passwords that already protect preview data', () => {
-  const domains = { api: 'a', web: 'w', 'media-api': 'm' };
+  const domains = { api: 'a', web: 'w' };
   const first = previewVariables({ manifest, domains, current: stagingCopy().variables, secrets: generatePreviewSecrets(), clerk });
   const current = Object.fromEntries(Object.values(ids).map((id) => [id, { ...stagingCopy().variables[id], ...first[id] }]));
   const second = previewVariables({ manifest, domains, current, secrets: generatePreviewSecrets(), clerk });
@@ -240,7 +234,7 @@ test('deletes only the pull request preview and tolerates an absent one', () => 
 });
 
 test('previews keep only reviewed staging settings and their own variables', () => {
-  const managed = previewVariables({ manifest, domains: { api: 'a', web: 'w', 'media-api': 'm' },
+  const managed = previewVariables({ manifest, domains: { api: 'a', web: 'w' },
     current: {}, secrets: generatePreviewSecrets(), clerk });
   const current = stagingCopy().variables;
   current[ids.api].SCOPE_FUTURE_SETTING = 'unreviewed';
@@ -262,17 +256,31 @@ test('stops provisioning when Railway cannot list a service variables', () => {
 });
 
 test('repairing a partial secret group reuses the value services still hold', () => {
-  const domains = { api: 'a', web: 'w', 'media-api': 'm' };
+  const domains = { api: 'a', web: 'w' };
   const original = generatePreviewSecrets();
   const first = previewVariables({ manifest, domains, current: stagingCopy().variables, secrets: original, clerk });
   const current = Object.fromEntries(Object.values(ids).map((id) => [id, { ...stagingCopy().variables[id], ...first[id] }]));
   delete current[ids.maintenance].SCOPE_OBJECT_ENCRYPTION_KEY;
-  current[ids['media-api']].SCOPE_MEDIA_GRANT_PUBLIC_KEY = 'stale';
+  current[ids.api].SCOPE_MEDIA_ENCRYPTION_KEY = original.mediaEncryptionKey;
+  delete current[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY;
   const repaired = changedVariables(previewVariables({ manifest, domains, current, secrets: generatePreviewSecrets(), clerk }), current);
   assert.deepEqual(repaired, {
+    [ids.api]: { SCOPE_MEDIA_ENCRYPTION_KEY: '${{scope-media-worker.SCOPE_MEDIA_ENCRYPTION_KEY}}' },
     [ids.maintenance]: { SCOPE_OBJECT_ENCRYPTION_KEY: original.objectEncryptionKey },
-    [ids['media-api']]: { SCOPE_MEDIA_GRANT_PUBLIC_KEY: original.mediaGrant.publicKey },
+    [ids['media-worker']]: { SCOPE_MEDIA_ENCRYPTION_KEY: original.mediaEncryptionKey },
   });
+
+  const reconciledStaging = stagingCopy().variables;
+  reconciledStaging[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY = original.mediaEncryptionKey;
+  reconciledStaging[ids.api].SCOPE_MEDIA_ENCRYPTION_KEY = '${{scope-media-worker.SCOPE_MEDIA_ENCRYPTION_KEY}}';
+  const fromReconciled = previewVariables({ manifest, domains, current: reconciledStaging, secrets: generatePreviewSecrets(), clerk });
+  assert.equal(fromReconciled[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY, original.mediaEncryptionKey);
+  assert.equal(fromReconciled[ids.api].SCOPE_MEDIA_ENCRYPTION_KEY, '${{scope-media-worker.SCOPE_MEDIA_ENCRYPTION_KEY}}');
+
+  current[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY = generatePreviewSecrets().mediaEncryptionKey;
+  assert.throws(() => previewVariables({ manifest, domains, current, secrets: generatePreviewSecrets(), clerk }),
+    /SCOPE_MEDIA_ENCRYPTION_KEY differs between services/);
+  current[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY = original.mediaEncryptionKey;
 
   current[ids.maintenance].SCOPE_OBJECT_ENCRYPTION_KEY = generatePreviewSecrets().objectEncryptionKey;
   assert.throws(() => previewVariables({ manifest, domains, current, secrets: generatePreviewSecrets(), clerk }),

@@ -168,22 +168,6 @@ test('runtime roles enforce service boundaries on PostgreSQL', { skip: localClus
       query('SELECT * FROM scope_request_revision_context_receipts;', role, false);
       query('INSERT INTO scope_request_revision_context_receipts SELECT * FROM scope_request_revision_context_receipts WHERE false;', role, false);
     }
-    const roleUrl = (role) => `postgres://${role}@localhost/postgres?host=${encodeURIComponent(dir)}`;
-    function runRoleTest(name, env) {
-      const result = spawnSync('cargo', ['test', '-p', 'scope-postgres', '--lib', name, '--', '--exact', '--nocapture'], {
-        cwd: repositoryRoot,
-        env: { ...process.env, ...env },
-        encoding: 'utf8', timeout: 600_000, maxBuffer: 10 * 1024 * 1024,
-      });
-      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-      assert.match(result.stdout, new RegExp(`test ${name} \\.\\.\\. ok`));
-    }
-    runRoleTest('db::request_media::tests::media_api_role::media_api_role_authorizes_stores_and_serves_an_upload', {
-      SCOPE_MEDIA_ROLE_TEST_ADMIN_URL: roleUrl('postgres'),
-      SCOPE_MEDIA_ROLE_TEST_MEDIA_API_URL: roleUrl('scope_media_api'),
-    });
-    query("SELECT 1 AS present FROM scope_request_discussions WHERE id = 'missing' AND request_id = 'missing';", 'scope_media_api');
-    query('SELECT * FROM scope_auth_identities;', 'scope_media_api', false);
     query("BEGIN; SELECT pg_advisory_xact_lock_shared(hashtextextended(current_schema() || ':repository:role-canary', 0)); COMMIT;", 'scope_media_worker');
     const restoredSchema = execFileSync(join(pgBin, 'pg_dump'), ['-h', dir, '-U', 'postgres', '-d', 'postgres', '--schema-only', '--no-owner', '--no-acl'], { encoding: 'utf8' });
     query(`DROP SCHEMA public CASCADE; CREATE SCHEMA public; ${restoredSchema}`, 'scope_migrator');

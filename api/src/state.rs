@@ -8,7 +8,7 @@ use crate::{
     git::repository_engine::RepositoryEngine,
     github::GitHubApp,
     invite_mailer::InviteMailer,
-    media_grants::{MediaGrantIssuer, MediaTokenSigner},
+    media_grants::MediaTokenSigner,
     repo_events::RepoChangeBus,
     runtime_budgets::RuntimeBudgets,
     runtime_role::RuntimeRole,
@@ -37,7 +37,6 @@ pub struct AppState {
     pub(crate) auth_cache: AuthCache,
     pub(crate) object_store: Arc<dyn ObjectStore>,
     pub(crate) git_segment_store: Arc<GitSegmentStore>,
-    pub(crate) media_grants: MediaGrantIssuer,
     pub(crate) media_storage: MediaStorage,
     pub(crate) media_tokens: MediaTokenSigner,
     pub(crate) media_upload_slots: Arc<Semaphore>,
@@ -63,7 +62,6 @@ pub struct AppState {
 pub(crate) struct AppServices {
     pub(crate) storage: StorageRuntime,
     pub(crate) metadata: MetadataStore,
-    pub(crate) media_grants: MediaGrantIssuer,
     pub(crate) product_analytics: ProductAnalytics,
     pub(crate) git_public_url: String,
 }
@@ -113,7 +111,6 @@ impl AppState {
             AppServices {
                 storage,
                 metadata,
-                media_grants: MediaGrantIssuer::from_env()?,
                 product_analytics: ProductAnalytics::from_env(EventSource::Api)?,
                 git_public_url,
             },
@@ -167,7 +164,6 @@ impl AppState {
         let AppServices {
             storage,
             metadata,
-            media_grants,
             product_analytics,
             git_public_url,
         } = services;
@@ -185,7 +181,6 @@ impl AppState {
             auth_cache: AuthCache::default(),
             object_store: storage.object_store,
             git_segment_store: storage.git_segment_store,
-            media_grants,
             media_storage: storage.media.storage,
             media_tokens: storage.media.tokens,
             media_upload_slots: storage.media.upload_slots,
@@ -233,7 +228,6 @@ impl AppState {
             AppServices {
                 storage: StorageRuntime::for_tests(),
                 metadata: MetadataStore::connect_fresh_for_tests(&target).unwrap(),
-                media_grants: MediaGrantIssuer::test(),
                 product_analytics: ProductAnalytics::disabled(),
                 git_public_url: crate::config::LOCAL_API_ORIGIN.to_string(),
             },

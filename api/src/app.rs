@@ -371,10 +371,6 @@ pub fn router(state: AppState) -> Router {
             post(http::request_attachments::retry),
         )
         .route(
-            routes::REPO_REQUEST_ATTACHMENT_MEDIA_GRANT,
-            post(http::request_attachments::media_grant),
-        )
-        .route(
             routes::REPO_REQUEST_DISCUSSIONS,
             get(http::request_discussions::list_discussions)
                 .post(http::request_discussions::create_discussion),

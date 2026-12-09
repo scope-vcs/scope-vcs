@@ -19,9 +19,9 @@ spec.loader.exec_module(local_process)
 
 BUILD_FILE = "build.json"
 SOURCE_FILE = "build-source.json"
-SERVICES = ("api", "media", "media-worker", "web")
-PROBES = {"api": "/readyz", "media": "/healthz", "media-worker": "/readyz", "web": "/"}
-PRIVATE_PROBES = {"web": "/", "api": "/readyz", "media": "/healthz"}
+SERVICES = ("api", "media-worker", "web")
+PROBES = {"api": "/readyz", "media-worker": "/readyz", "web": "/"}
+PRIVATE_PROBES = {"web": "/", "api": "/readyz"}
 
 
 def git(root, *args, env=None):

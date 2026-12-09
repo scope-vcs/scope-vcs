@@ -14,7 +14,6 @@ use_slot() {
   local offset=$((SLOT * 10))
   WEB_PORT=$((3000 + offset))
   API_PORT=$((8080 + offset))
-  MEDIA_PORT=$((8083 + offset))
   MEDIA_WORKER_PORT=$((8084 + offset))
   LOCAL_WEB_ORIGIN="http://localhost:$WEB_PORT"
   LOCAL_API_ORIGIN="http://localhost:$API_PORT"
@@ -37,16 +36,13 @@ slot_served_ports() {
     echo "$WEB_PORT"
   fi
   echo "$API_PORT"
-  if (( WITH_MEDIA )); then
-    echo "$MEDIA_PORT"
-  fi
 }
 
 serve_slot_tailnet() {
   local host port
   host="$(tailnet_host)"
   [[ -n "$host" ]] || return 0
-  for port in "$WEB_PORT" "$API_PORT" "$MEDIA_PORT"; do
+  for port in "$WEB_PORT" "$API_PORT"; do
     tailscale serve --https="$((TAILNET_PORT_OFFSET + port))" off >/dev/null 2>&1 || true
   done
   printf '%s\n' "$host" > "$TAILNET_FILE"
@@ -151,7 +147,7 @@ claim_is_live() {
 slot_ports_free() {
   local port ports=("$API_PORT")
   if (( WITH_MEDIA )); then
-    ports+=("$MEDIA_PORT" "$MEDIA_WORKER_PORT")
+    ports+=("$MEDIA_WORKER_PORT")
   fi
   if [[ "${SCOPE_DEV_HEADLESS_E2E:-0}" != "1" ]]; then
     ports+=("$WEB_PORT")

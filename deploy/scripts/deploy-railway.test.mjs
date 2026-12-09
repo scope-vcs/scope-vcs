@@ -15,8 +15,8 @@ function providerStatus(activeDeployments) {
       id: "staging-id",
       name: "staging",
       serviceInstances: { edges: [{ node: {
-        serviceId: "media-id",
-        serviceName: "scope-media-api",
+        serviceId: "api-id",
+        serviceName: "scope-api",
         latestDeployment: { id: "stale-failed", status: "FAILED" },
         activeDeployments,
       } }] },
@@ -24,7 +24,7 @@ function providerStatus(activeDeployments) {
   };
 }
 
-function deploy(t, status, predecessors = [], failedPolls = [], component = "media-api", { crashesAfterFirstHealthCheck = false, teardownTimeoutSeconds = "600" } = {}) {
+function deploy(t, status, predecessors = [], failedPolls = [], component = "api", { crashesAfterFirstHealthCheck = false, teardownTimeoutSeconds = "600" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "scope-railway-teardown-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const scripts = join(root, "deploy/scripts");
@@ -50,7 +50,7 @@ function deploy(t, status, predecessors = [], failedPolls = [], component = "med
   Object.assign(crashed.environments.edges[0].node.serviceInstances.edges[0].node.activeDeployments[0], { status: "CRASHED", instances: [{ status: "CRASHED" }] });
   writeFileSync(join(root, "crashed.json"), JSON.stringify(crashed));
   writeFileSync(join(root, "prepared.json"), JSON.stringify({
-    components: { [component]: { serviceId: "media-id" } },
+    components: { [component]: { serviceId: "api-id" } },
   }));
   writeFileSync(join(scripts, "railway-artifact.mjs"), `
     import { appendFileSync } from "node:fs";
@@ -63,7 +63,7 @@ function deploy(t, status, predecessors = [], failedPolls = [], component = "med
     const command = process.argv.slice(2, 4).join(" ");
     appendFileSync("events", command + "\\n");
     if (command === "service list") {
-      console.log(JSON.stringify([{ id: "media-id", deploymentId: "stale-failed", status: "FAILED" }]));
+      console.log(JSON.stringify([{ id: "api-id", deploymentId: "stale-failed", status: "FAILED" }]));
     } else if (process.argv[2] === "status") {
       const activated = readFileSync("events", "utf8").split("\\n").includes("activate");
       const healthReads = activated ? (existsSync("health-reads") ? Number(readFileSync("health-reads", "utf8")) : 0) + 1 : 0;
@@ -89,7 +89,7 @@ function deploy(t, status, predecessors = [], failedPolls = [], component = "med
     } else { process.exit(1); }
   `, { mode: 0o755 });
   writeFileSync(join(bin, "sleep"), "#!/bin/sh\nprintf 'sleep\\n' >> events\n", { mode: 0o755 });
-  const result = spawnSync("bash", [deployScript, "media-id"], {
+  const result = spawnSync("bash", [deployScript, "api-id"], {
     cwd: root,
     encoding: "utf8",
     timeout: 60_000,
@@ -144,11 +144,11 @@ test("a deployment is recorded only after its predecessor is gone and it is stil
   assert.equal(finished.status, 0, finished.stderr);
   assert.deepEqual(finished.recorded, ["new-media"]);
 
-  const stuckPredecessor = deploy(t, old, [], [], "media-api", { teardownTimeoutSeconds: "0" });
+  const stuckPredecessor = deploy(t, old, [], [], "api", { teardownTimeoutSeconds: "0" });
   assert.notEqual(stuckPredecessor.status, 0);
   assert.deepEqual(stuckPredecessor.recorded, []);
 
-  const crashedDuringTeardown = deploy(t, old, ["old-media"], [], "media-api", { crashesAfterFirstHealthCheck: true });
+  const crashedDuringTeardown = deploy(t, old, ["old-media"], [], "api", { crashesAfterFirstHealthCheck: true });
   assert.notEqual(crashedDuringTeardown.status, 0);
   assert.match(crashedDuringTeardown.stdout, /Previous deployment old-media completed teardown/);
   assert.deepEqual(crashedDuringTeardown.recorded, []);

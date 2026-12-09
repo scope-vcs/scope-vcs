@@ -42,13 +42,9 @@ function policy(write, read = []) {
 }
 export const grants = {
   scope_api: policy([...repositoryTables, ...collaborationTables, ...authTables, ...mediaTables]),
-  scope_media_api: { ...policy(names('request_media_upload_parts request_media_abandoned_objects'),
-    [...names('request_media_bindings request_media_cleanup_jobs request_media_derivatives request_media_manifest_chunks request_media_manifests'),
-      ...names('repositories repository_members requests request_invitees request_discussions')]),
-    scope_request_media_attachments: ['SELECT', 'UPDATE'] },
   scope_media_worker: policy(mediaTables, names('repositories requests')),
 };
-export const retiredRoles = ['scope_run_worker'];
+export const retiredRoles = ['scope_run_worker', 'scope_media_api'];
 const literal = (value) => `'${value.replaceAll("'", "''")}'`;
 const identifier = (value) => `"${value.replaceAll('"', '""')}"`;
 

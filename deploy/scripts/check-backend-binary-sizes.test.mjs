@@ -94,7 +94,6 @@ test('each backend component builds in its own cargo selection so shared crates 
   };
   for (const component of backendPrebuiltComponents()) buildBackendComponent(component, join(root, 'bin'), { run, root });
   assert.deepEqual(builds.map(args => args.filter(arg => arg !== '--bin').slice(4)), [
-    ['media-service/Cargo.toml', 'scope-media-service'],
     ['api/Cargo.toml', 'api', 'scope-maintenance'],
     ['crates/scope-analyzer/Cargo.toml', 'scope-analyzer'],
   ]);

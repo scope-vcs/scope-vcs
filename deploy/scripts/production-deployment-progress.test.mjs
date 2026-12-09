@@ -58,7 +58,7 @@ test("reads the newest successful revision for every component", async () => {
 
   const deployments = await latestSuccessfulDeployments(fetchImpl);
   assert.equal(deployments.web.sourceSha, PREVIOUS_SHA);
-  assert.equal(deployments["media-api"].sourceSha, PREVIOUS_SHA);
+  assert.equal(deployments["media-worker"].sourceSha, PREVIOUS_SHA);
 });
 
 test("reads exact provider identity from the newest valid successful deployment", async () => {
@@ -144,8 +144,8 @@ test("records an ordered Railway evidence stream", async () => {
   const directory = mkdtempSync(join(tmpdir(), "deployment-progress-"));
   const evidencePath = join(directory, "evidence.ndjson");
   writeFileSync(evidencePath, [
-    JSON.stringify({ component: "media-api", sourceSha: SOURCE_SHA, provider: "railway", evidenceId: "media-1" }),
     JSON.stringify({ component: "api", sourceSha: SOURCE_SHA, provider: "railway", evidenceId: "api-1" }),
+    JSON.stringify({ component: "web", sourceSha: SOURCE_SHA, provider: "railway", evidenceId: "web-1" }),
     "",
   ].join("\n"));
   const requests = [];
@@ -161,7 +161,7 @@ test("records an ordered Railway evidence stream", async () => {
     assert.deepEqual(
       requests.filter(({ url }) => new URL(url).pathname.endsWith("/deployments"))
         .map(({ body }) => body.payload.component),
-      ["media-api", "api"],
+      ["api", "web"],
     );
   } finally {
     rmSync(directory, { recursive: true });

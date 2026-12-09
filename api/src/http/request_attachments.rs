@@ -12,9 +12,7 @@ use axum::{
 };
 use scope_api_contract::attachments::*;
 use scope_domain::requests::attachments::RequestAttachmentLimits;
-use scope_postgres::db::{
-    FinishRequestAttachmentUploadCommand, PrepareRequestAttachmentCommand, RequestMediaObjectTarget,
-};
+use scope_postgres::db::{FinishRequestAttachmentUploadCommand, PrepareRequestAttachmentCommand};
 
 type RequestPath = (String, String, String);
 type AttachmentPath = (String, String, String, String);
@@ -175,52 +173,4 @@ pub(crate) async fn retry(
         )
         .await?;
     Ok(Json(attachment.into()))
-}
-
-pub(crate) async fn media_grant(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path((owner, repo, request_id, attachment_id)): Path<AttachmentPath>,
-    Json(input): Json<CreateRequestAttachmentMediaGrantRequest>,
-) -> Result<Json<CreateRequestAttachmentMediaGrantResponse>, ApiError> {
-    let viewer = request_viewer(
-        &state,
-        &Viewer::resolve(&state, &headers).await?,
-        &owner,
-        &repo,
-        &request_id,
-    )
-    .await?;
-    let target = match &input.target {
-        RequestAttachmentMediaTarget::Original => RequestMediaObjectTarget::Original,
-        RequestAttachmentMediaTarget::Derivative { derivative_id } => {
-            RequestMediaObjectTarget::Derivative(derivative_id)
-        }
-    };
-    let (attachment, object) = state
-        .metadata
-        .media()
-        .request_attachment_media_for_viewer(&request_id, &attachment_id, viewer.as_deref(), target)
-        .await?
-        .ok_or_else(|| ApiError::not_found("attachment not found"))?;
-    object.ok_or_else(|| ApiError::not_found("attachment media is not available"))?;
-    let expires_at_unix = crate::media_grants::media_grant_expires_at(unix_now()?)?;
-    let grant = state
-        .media_grants
-        .sign(&RequestAttachmentMediaGrantClaims {
-            attachment_id: attachment_id.clone(),
-            repository_id: attachment.repository_id,
-            request_id,
-            viewer_user_id: viewer,
-            target: input.target.clone(),
-            expires_at_unix,
-        })?;
-    let media_url = state
-        .media_grants
-        .media_url(&attachment_id, &input.target, &grant)?;
-    Ok(Json(CreateRequestAttachmentMediaGrantResponse {
-        media_url,
-        grant,
-        expires_at_unix,
-    }))
 }

@@ -49,7 +49,7 @@ class LocalIdentityTests(unittest.TestCase):
         self.state = self.root / ".tmp/local-dev"
         self.binary = self.path / "target/debug/api"
         self.build_binary()
-        self.ports = {name: free_port() for name in ("api", "media", "media-worker", "web")}
+        self.ports = {name: free_port() for name in ("api", "media-worker", "web")}
         (self.path / "bin").mkdir()
         self.serve_config = self.path / "serve.json"
         (self.path / "bin/tailscale").write_text(f'#!/bin/sh\ncat "{self.serve_config}"\n')
@@ -170,18 +170,19 @@ class LocalIdentityTests(unittest.TestCase):
         self.assertIn(f"api: not this stack, port {self.ports['api']} is served by pid ", output)
         self.assertIn(f"from {foreign} running ", output)
         self.serve_config.write_text(json.dumps({"Web": {
-            "stack.invalid:443": {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{self.ports['media']}"}}},
+            "stack.invalid:443": {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{self.ports['media-worker']}"}}},
             "stack.invalid:8443": {"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{self.ports['api']}"}}}}}))
-        failed = self.verify(private=["web=https://stack.invalid", "api=https://stack.invalid:8443",
-                                      f"media=http://localhost:{self.ports['media']}"])
+        failed = self.verify(private=["web=https://stack.invalid", "api=https://stack.invalid:8443"])
         self.assertEqual(failed.returncode, 1)
         self.assertIn("  api: stale launcher record", failed.stdout)
-        self.assertIn(f"  private web: https://stack.invalid reaches port {self.ports['media']}, "
+        self.assertIn(f"  private web: https://stack.invalid reaches port {self.ports['media-worker']}, "
                       f"not this stack's port {self.ports['web']}", failed.stdout)
         self.assertIn(f"  private api: https://stack.invalid:8443 proxies to this stack's port {self.ports['api']} "
                       "but is unreachable", failed.stdout)
-        self.assertIn(f"  private media: http://localhost:{self.ports['media']} reaches an unknown target",
-                      failed.stdout)
+        unknown = self.verify(private=[f"api=http://localhost:{self.ports['api']}"])
+        self.assertEqual(unknown.returncode, 1)
+        self.assertIn(f"  private api: http://localhost:{self.ports['api']} reaches an unknown target",
+                      unknown.stdout)
 
     def test_a_binary_replaced_after_the_build_is_not_the_built_revision(self):
         self.build()

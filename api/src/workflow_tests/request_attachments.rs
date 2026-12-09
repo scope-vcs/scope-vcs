@@ -184,10 +184,10 @@ async fn request_attachment_prepare_resumes_receipts_and_hides_unvalidated_origi
 
     let response = api_request(
         router(state.clone()),
-        "POST",
-        &format!("{ROOT}/{}/media-grant", uploaded.id),
+        "HEAD",
+        &format!("{ROOT}/{}/original", uploaded.id),
         Some(&bearer_header()),
-        Some(r#"{"target":{"kind":"original"}}"#),
+        None,
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -203,51 +203,29 @@ async fn request_attachment_prepare_resumes_receipts_and_hides_unvalidated_origi
 }
 
 #[tokio::test]
-async fn request_attachment_original_grant_requires_fenced_source_validation() {
-    use jsonwebtoken::{DecodingKey, Validation, decode};
-    use scope_api_contract::attachments::{
-        CreateRequestAttachmentMediaGrantResponse, RequestAttachmentMediaGrantClaims,
-    };
+async fn request_attachment_original_read_requires_fenced_source_validation() {
+    use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH};
     let state = fixture().await;
     let prepared = prepare(&state, "validated-original").await;
     finish(&state, &prepared).await;
     validate_source(&state, &prepared.attachment.id).await;
-    let requested_at = crate::persistence::unix_now().unwrap();
     let response = api_request(
         router(state),
-        "POST",
-        &format!("{ROOT}/{}/media-grant", prepared.attachment.id),
+        "HEAD",
+        &format!("{ROOT}/{}/original", prepared.attachment.id),
         Some(&bearer_header()),
-        Some(r#"{"target":{"kind":"original"}}"#),
+        None,
     )
     .await;
-    let responded_at = crate::persistence::unix_now().unwrap();
-    let status = response.status();
-    let body = response_json(response).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(!body.to_string().contains("encrypted-test-part"));
-    let grant: CreateRequestAttachmentMediaGrantResponse = serde_json::from_value(body).unwrap();
-    let mut validation = Validation::new(Algorithm::EdDSA);
-    validation.required_spec_claims.clear();
-    validation.validate_exp = false;
-    let claims = decode::<RequestAttachmentMediaGrantClaims>(
-        &grant.grant,
-        &DecodingKey::from_ed_pem(crate::media_grants::TEST_PUBLIC_KEY.as_bytes()).unwrap(),
-        &validation,
-    )
-    .unwrap()
-    .claims;
-    assert_eq!(claims.viewer_user_id, Some(test_owner_id()));
-    assert_eq!(claims.request_id, "req_media");
-    assert_eq!(claims.repository_id, TEST_REPO_ID);
-    assert_eq!(claims.attachment_id, prepared.attachment.id);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[CACHE_CONTROL], "private, no-store");
+    assert_eq!(response.headers()[CONTENT_LENGTH], "4");
     assert!(
-        grant
-            .media_url
-            .starts_with("http://127.0.0.1:8083/v1/attachments/")
+        response.headers()[CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
     );
-    assert_eq!(claims.expires_at_unix, grant.expires_at_unix);
-    assert!((requested_at + 300..=responded_at + 300).contains(&grant.expires_at_unix));
 }
 
 #[tokio::test]
@@ -454,15 +432,8 @@ async fn public_attachment_requires_a_published_binding_and_exact_repository_pat
     let prepared = prepare(&state, "public-bound-photo").await;
     finish(&state, &prepared).await;
     validate_source(&state, &prepared.attachment.id).await;
-    let grant_path = format!("{ROOT}/{}/media-grant", prepared.attachment.id);
-    let response = api_request(
-        router(state.clone()),
-        "POST",
-        &grant_path,
-        None,
-        Some(r#"{"target":{"kind":"original"}}"#),
-    )
-    .await;
+    let original_path = format!("{ROOT}/{}/original", prepared.attachment.id);
+    let response = api_request(router(state.clone()), "HEAD", &original_path, None, None).await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     let update = serde_json::json!({
@@ -478,30 +449,15 @@ async fn public_attachment_requires_a_published_binding_and_exact_repository_pat
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    let response = api_request(
-        router(state.clone()),
-        "POST",
-        &grant_path,
-        None,
-        Some(r#"{"target":{"kind":"original"}}"#),
-    )
-    .await;
-    let status = response.status();
-    let body = response_json(response).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        body["media_url"]
-            .as_str()
-            .unwrap()
-            .contains(&prepared.attachment.id)
-    );
+    let response = api_request(router(state.clone()), "HEAD", &original_path, None, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
 
     let response = api_request(
         router(state),
-        "POST",
-        &grant_path.replace("owner/repo", "owner/wrong-repo"),
+        "HEAD",
+        &original_path.replace("owner/repo", "owner/wrong-repo"),
         Some(&bearer_header()),
-        Some(r#"{"target":{"kind":"original"}}"#),
+        None,
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);

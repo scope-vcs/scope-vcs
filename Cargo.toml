@@ -2,7 +2,6 @@
 members = [
     "api",
     "media-worker",
-    "media-service",
     "crates/scope-media-storage",
     "crates/scope-api-contract",
     "crates/scope-content-lifecycle",
