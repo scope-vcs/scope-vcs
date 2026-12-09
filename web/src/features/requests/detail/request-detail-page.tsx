@@ -293,7 +293,7 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
             params={params}
           />
         ) : null}
-        <RepositoryRequestDependencyDiff params={params} repo={live.repo} request={request} viewerId={viewerId} />
+        <RepositoryRequestDependencyDiff key={request.id} params={params} repo={live.repo} request={request} viewerId={viewerId} />
         <div className="min-w-0 pt-4">
           <RequestDescription
             ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}

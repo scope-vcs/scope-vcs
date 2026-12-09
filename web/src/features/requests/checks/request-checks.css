@@ -1,5 +1,14 @@
-.request-detail-header + .request-checks > .request-checks-line {
+.request-detail-header + .request-checks > .request-checks-line,
+.request-detail-header + .request-dependency-diff > .request-dependency-diff-line {
   border-top: 1px solid var(--border);
+}
+
+.request-detail-header + .request-dependency-diff > .request-dependency-diff-line {
+  padding-top: 0.625rem;
+}
+
+.request-checks + .request-dependency-diff {
+  padding-top: 0;
 }
 
 .request-checks-line {

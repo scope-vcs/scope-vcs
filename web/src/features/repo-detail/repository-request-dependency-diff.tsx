@@ -6,8 +6,9 @@ import { Button } from '@/components/ui/button'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
 import { loadRepositoryRequestDependencies } from '@/routes/-repo-dependency-actions'
-import { ChevronRight, Network } from 'lucide-react'
-import { useCallback } from 'react'
+import { ChevronDown, Network } from 'lucide-react'
+import { useCallback, useId, useState } from 'react'
+import '../requests/checks/request-checks.css'
 import { useRepoViews } from './repo-layout-context'
 import {
   repositoryRequestDependenciesIdentity,
@@ -32,6 +33,8 @@ export function RepositoryRequestDependencyDiff({
   request: RequestSummaryResponse
   viewerId: string | null
 }) {
+  const [open, setOpen] = useState(false)
+  const panelId = useId()
   const views = useRepoViews()
   const readsFullView = views.full !== null && views.mayRead(repo.access.view, views.full)
   const change = request.permissions.can_read_change ? request.change : null
@@ -60,44 +63,58 @@ export function RepositoryRequestDependencyDiff({
   if (presentation.kind === 'hidden') return null
   if (presentation.kind === 'failed') {
     return (
-      <section aria-label="Dependency changes" className="flex flex-wrap items-center gap-2 px-(--app-inset) py-2 text-xs text-muted-foreground">
-        <Network aria-hidden="true" className="size-3.5" />
-        <span className="text-danger-strong">{presentation.label}</span>
-        <Button className="h-6 px-1.5 text-xs" onClick={resource.retry} size="sm" type="button" variant="ghost">Retry</Button>
+      <section aria-label="Dependency changes" className="request-dependency-diff min-w-0 px-(--app-inset) py-2">
+        <div className="request-dependency-diff-line flex min-w-0 flex-wrap items-center gap-2 text-[13px] leading-5 text-muted-foreground">
+          <Network aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="text-danger-strong">{presentation.label}</span>
+          <Button className="h-6 px-1.5 text-xs" onClick={resource.retry} size="sm" type="button" variant="ghost">Retry</Button>
+        </div>
       </section>
     )
   }
   return (
-    <details aria-label="Dependency changes" className="group px-(--app-inset) py-2 text-xs">
-      <summary className="flex w-fit cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden="true" className="size-3.5 transition-transform group-open:rotate-90" />
-        <Network aria-hidden="true" className="size-3.5" />
-        <span className="font-medium text-foreground">Dependencies</span>
-        <span className="font-mono tabular-nums">{presentation.edges}</span>
+    <section aria-label="Dependency changes" className="request-dependency-diff min-w-0 px-(--app-inset) py-2">
+      <div className="request-dependency-diff-line flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[13px] leading-5">
+        <button
+          aria-controls={panelId}
+          aria-expanded={open}
+          className="request-check-toggle"
+          onClick={() => setOpen((current) => !current)}
+          type="button"
+        >
+          <span aria-hidden="true" className="flex shrink-0 text-muted-foreground">
+            <Network className="size-3.5" />
+          </span>
+          <span className="shrink-0">Dependencies</span>
+          <span className="font-mono text-xs font-normal tabular-nums text-muted-foreground">{presentation.edges}</span>
+          <ChevronDown aria-hidden="true" />
+        </button>
         {presentation.highlights.map((item) => (
-          <span className={highlightTones[item.tone]} key={item.label}>{item.label}</span>
+          <span className={cn('text-xs', highlightTones[item.tone])} key={item.label}>{item.label}</span>
         ))}
-        {presentation.meta && <span>{presentation.meta}</span>}
-      </summary>
-      <div className="mt-2 max-w-4xl pl-5">
-        <CrossingList crossings={presentation.newCrossings} title="New crossings" tone="danger" views={views} />
-        <CrossingList crossings={presentation.resolvedCrossings} title="Resolved crossings" tone="success" views={views} />
-        {presentation.unreferencedFiles.length > 0 && (
-          <div className="mt-3">
-            <p className="font-medium text-foreground">Files with no known references after this change</p>
-            <ul aria-label="Files with no known references after this change" className="mt-1">
-              {presentation.unreferencedFiles.map((path) => (
-                <li className="break-all border-t border-border py-1.5 font-mono text-muted-foreground" key={path}>{path}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {presentation.newCrossings.length === 0 && presentation.resolvedCrossings.length === 0
-          && presentation.unreferencedFiles.length === 0 && (
-          <p className="text-muted-foreground">Imports changed; no files became hidden from their importers&apos; readers.</p>
-        )}
+        {presentation.meta && <span className="text-xs text-muted-foreground">{presentation.meta}</span>}
       </div>
-    </details>
+      {open ? (
+        <div className="mt-2 max-w-4xl text-xs" id={panelId}>
+          <CrossingList crossings={presentation.newCrossings} title="New crossings" tone="danger" views={views} />
+          <CrossingList crossings={presentation.resolvedCrossings} title="Resolved crossings" tone="success" views={views} />
+          {presentation.unreferencedFiles.length > 0 && (
+            <div className="mt-3 first:mt-0">
+              <p className="font-medium text-foreground">Files with no known references after this change</p>
+              <ul aria-label="Files with no known references after this change" className="mt-1">
+                {presentation.unreferencedFiles.map((path) => (
+                  <li className="break-all border-t border-border py-1.5 font-mono text-muted-foreground" key={path}>{path}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {presentation.newCrossings.length === 0 && presentation.resolvedCrossings.length === 0
+            && presentation.unreferencedFiles.length === 0 && (
+            <p className="text-muted-foreground">Imports changed; no files became hidden from their importers&apos; readers.</p>
+          )}
+        </div>
+      ) : null}
+    </section>
   )
 }
 
