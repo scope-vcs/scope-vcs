@@ -11,6 +11,18 @@
   padding-top: 0;
 }
 
+.request-dependency-diff-slot {
+  display: flex;
+  width: 1.25rem;
+  flex: none;
+  align-items: center;
+}
+
+.request-dependency-diff-slot > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
 .request-checks-line {
   display: flex;
   flex-wrap: wrap;
@@ -65,8 +77,7 @@
 }
 
 .request-check-track[data-few] {
-  justify-content: center;
-  min-width: 0.875rem;
+  min-width: 1.25rem;
 }
 
 .request-check-bar {

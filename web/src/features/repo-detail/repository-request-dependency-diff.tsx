@@ -22,6 +22,12 @@ const highlightTones = {
   success: 'text-success-strong',
 } as const
 
+const FLUSH_LEFT_ICON_VIEW_BOX = '1 0 24 24'
+
+function DependencyIcon() {
+  return <Network viewBox={FLUSH_LEFT_ICON_VIEW_BOX} />
+}
+
 export function RepositoryRequestDependencyDiff({
   params,
   repo,
@@ -65,7 +71,9 @@ export function RepositoryRequestDependencyDiff({
     return (
       <section aria-label="Dependency changes" className="request-dependency-diff min-w-0 px-(--app-inset) py-2">
         <div className="request-dependency-diff-line flex min-w-0 flex-wrap items-center gap-2 text-[13px] leading-5 text-muted-foreground">
-          <Network aria-hidden="true" className="size-3.5 shrink-0" />
+          <span aria-hidden="true" className="request-dependency-diff-slot">
+            <DependencyIcon />
+          </span>
           <span className="text-danger-strong">{presentation.label}</span>
           <Button className="h-6 px-1.5 text-xs" onClick={resource.retry} size="sm" type="button" variant="ghost">Retry</Button>
         </div>
@@ -82,8 +90,8 @@ export function RepositoryRequestDependencyDiff({
           onClick={() => setOpen((current) => !current)}
           type="button"
         >
-          <span aria-hidden="true" className="flex shrink-0 text-muted-foreground">
-            <Network className="size-3.5" />
+          <span aria-hidden="true" className="request-dependency-diff-slot text-muted-foreground">
+            <DependencyIcon />
           </span>
           <span className="shrink-0">Dependencies</span>
           <span className="font-mono text-xs font-normal tabular-nums text-muted-foreground">{presentation.edges}</span>
