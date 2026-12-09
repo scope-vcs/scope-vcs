@@ -1,13 +1,12 @@
 use crate::{
     config::{
-        MAX_RECEIVE_PACK_BYTES, git_storage_limits_from_env, parse_positive_usize_env,
-        parse_usize_env,
+        DEFAULT_MAX_OBJECT_BYTES, MAX_RECEIVE_PACK_BYTES, max_object_bytes_from_env,
+        parse_positive_usize_env, parse_usize_env,
     },
     error::ApiError,
     git::transfer::GitTransferLimits,
 };
 use async_trait::async_trait;
-use scope_git::GitStorageLimits;
 use scope_storage::{ObjectStore, ObjectStoreError, ensure_object_size};
 use std::{
     sync::{Arc, OnceLock},
@@ -20,11 +19,7 @@ use tokio::{
 
 const DEFAULT_RECEIVE_PACK_CONCURRENCY: usize = 8;
 const DEFAULT_UPLOAD_PACK_CONCURRENCY: usize = 16;
-const DEFAULT_GIT_MATERIALIZATION_CONCURRENCY: usize = 4;
-const DEFAULT_GIT_READ_CONCURRENCY: usize = 16;
-const DEFAULT_GIT_SEGMENT_INGEST_CONCURRENCY: usize = 4;
 const DEFAULT_OBJECT_STORE_CONCURRENCY: usize = 32;
-const DEFAULT_GIT_COMPACTION_CONCURRENCY: usize = 1;
 const DEFAULT_NATIVE_VCS_WRITE_CONCURRENCY: usize = 4;
 const DEFAULT_NATIVE_VCS_READ_CONCURRENCY: usize = 16;
 const DEFAULT_GIT_COMMAND_TIMEOUT_SECS: u64 = 30;
@@ -39,11 +34,7 @@ const DEFAULT_GIT_ADMISSION_WAIT_MS: u64 = 2_000;
 
 const RECEIVE_PACK_CONCURRENCY_ENV: &str = "SCOPE_GIT_RECEIVE_PACK_CONCURRENCY";
 const UPLOAD_PACK_CONCURRENCY_ENV: &str = "SCOPE_GIT_UPLOAD_PACK_CONCURRENCY";
-const GIT_MATERIALIZATION_CONCURRENCY_ENV: &str = "SCOPE_GIT_MATERIALIZATION_CONCURRENCY";
-const GIT_READ_CONCURRENCY_ENV: &str = "SCOPE_GIT_READ_CONCURRENCY";
-const GIT_SEGMENT_INGEST_CONCURRENCY_ENV: &str = "SCOPE_GIT_SEGMENT_INGEST_CONCURRENCY";
 const OBJECT_STORE_CONCURRENCY_ENV: &str = "SCOPE_OBJECT_STORE_CONCURRENCY";
-const GIT_COMPACTION_CONCURRENCY_ENV: &str = "SCOPE_GIT_COMPACTION_CONCURRENCY";
 const NATIVE_VCS_WRITE_CONCURRENCY_ENV: &str = "SCOPE_NATIVE_VCS_WRITE_CONCURRENCY";
 const NATIVE_VCS_READ_CONCURRENCY_ENV: &str = "SCOPE_NATIVE_VCS_READ_CONCURRENCY";
 const GIT_COMMAND_TIMEOUT_SECS_ENV: &str = "SCOPE_GIT_COMMAND_TIMEOUT_SECS";
@@ -56,17 +47,13 @@ const GIT_ADMISSION_WAIT_MS_ENV: &str = "SCOPE_GIT_ADMISSION_WAIT_MS";
 pub(crate) struct RuntimeBudgetConfig {
     pub(crate) receive_pack_concurrency: usize,
     pub(crate) upload_pack_concurrency: usize,
-    pub(crate) git_materialization_concurrency: usize,
-    pub(crate) git_read_concurrency: usize,
-    pub(crate) git_segment_ingest_concurrency: usize,
     pub(crate) object_store_concurrency: usize,
-    pub(crate) git_compaction_concurrency: usize,
     pub(crate) native_vcs_write_concurrency: usize,
     pub(crate) native_vcs_read_concurrency: usize,
     pub(crate) git_command_timeout: Duration,
     pub(crate) git_transfer_limits: GitTransferLimits,
     pub(crate) git_admission_wait: Duration,
-    pub(crate) git_storage_limits: GitStorageLimits,
+    pub(crate) max_object_bytes: usize,
 }
 
 impl RuntimeBudgetConfig {
@@ -80,25 +67,9 @@ impl RuntimeBudgetConfig {
                 UPLOAD_PACK_CONCURRENCY_ENV,
                 DEFAULT_UPLOAD_PACK_CONCURRENCY,
             )?,
-            git_materialization_concurrency: parse_positive_usize_env(
-                GIT_MATERIALIZATION_CONCURRENCY_ENV,
-                DEFAULT_GIT_MATERIALIZATION_CONCURRENCY,
-            )?,
-            git_read_concurrency: parse_positive_usize_env(
-                GIT_READ_CONCURRENCY_ENV,
-                DEFAULT_GIT_READ_CONCURRENCY,
-            )?,
-            git_segment_ingest_concurrency: parse_positive_usize_env(
-                GIT_SEGMENT_INGEST_CONCURRENCY_ENV,
-                DEFAULT_GIT_SEGMENT_INGEST_CONCURRENCY,
-            )?,
             object_store_concurrency: parse_positive_usize_env(
                 OBJECT_STORE_CONCURRENCY_ENV,
                 DEFAULT_OBJECT_STORE_CONCURRENCY,
-            )?,
-            git_compaction_concurrency: parse_positive_usize_env(
-                GIT_COMPACTION_CONCURRENCY_ENV,
-                DEFAULT_GIT_COMPACTION_CONCURRENCY,
             )?,
             native_vcs_write_concurrency: parse_positive_usize_env(
                 NATIVE_VCS_WRITE_CONCURRENCY_ENV,
@@ -130,7 +101,7 @@ impl RuntimeBudgetConfig {
                 GIT_ADMISSION_WAIT_MS_ENV,
                 DEFAULT_GIT_ADMISSION_WAIT_MS as usize,
             )? as u64),
-            git_storage_limits: git_storage_limits_from_env()?,
+            max_object_bytes: max_object_bytes_from_env()?,
         })
     }
 }
@@ -140,11 +111,7 @@ impl Default for RuntimeBudgetConfig {
         Self {
             receive_pack_concurrency: DEFAULT_RECEIVE_PACK_CONCURRENCY,
             upload_pack_concurrency: DEFAULT_UPLOAD_PACK_CONCURRENCY,
-            git_materialization_concurrency: DEFAULT_GIT_MATERIALIZATION_CONCURRENCY,
-            git_read_concurrency: DEFAULT_GIT_READ_CONCURRENCY,
-            git_segment_ingest_concurrency: DEFAULT_GIT_SEGMENT_INGEST_CONCURRENCY,
             object_store_concurrency: DEFAULT_OBJECT_STORE_CONCURRENCY,
-            git_compaction_concurrency: DEFAULT_GIT_COMPACTION_CONCURRENCY,
             native_vcs_write_concurrency: DEFAULT_NATIVE_VCS_WRITE_CONCURRENCY,
             native_vcs_read_concurrency: DEFAULT_NATIVE_VCS_READ_CONCURRENCY,
             git_command_timeout: Duration::from_secs(DEFAULT_GIT_COMMAND_TIMEOUT_SECS),
@@ -154,7 +121,7 @@ impl Default for RuntimeBudgetConfig {
                 total: Duration::from_secs(DEFAULT_GIT_TRANSFER_TIMEOUT_SECS),
             },
             git_admission_wait: Duration::from_millis(DEFAULT_GIT_ADMISSION_WAIT_MS),
-            git_storage_limits: GitStorageLimits::default(),
+            max_object_bytes: DEFAULT_MAX_OBJECT_BYTES,
         }
     }
 }
@@ -162,17 +129,13 @@ impl Default for RuntimeBudgetConfig {
 pub(crate) struct RuntimeBudgets {
     receive_pack: Arc<Semaphore>,
     upload_pack: Arc<Semaphore>,
-    git_materialization: Arc<Semaphore>,
-    git_read: Arc<Semaphore>,
-    git_segment_ingest: Arc<Semaphore>,
     object_store: Arc<Semaphore>,
     native_vcs_write: Arc<Semaphore>,
     native_vcs_read: Arc<Semaphore>,
-    git_compaction_concurrency: usize,
     git_command_timeout: Duration,
     git_transfer_limits: GitTransferLimits,
     git_admission_wait: Duration,
-    git_storage_limits: GitStorageLimits,
+    max_object_bytes: usize,
 }
 
 impl RuntimeBudgets {
@@ -184,17 +147,13 @@ impl RuntimeBudgets {
         Self {
             receive_pack: Arc::new(Semaphore::new(config.receive_pack_concurrency)),
             upload_pack: Arc::new(Semaphore::new(config.upload_pack_concurrency)),
-            git_materialization: Arc::new(Semaphore::new(config.git_materialization_concurrency)),
-            git_read: Arc::new(Semaphore::new(config.git_read_concurrency)),
-            git_segment_ingest: Arc::new(Semaphore::new(config.git_segment_ingest_concurrency)),
             object_store: Arc::new(Semaphore::new(config.object_store_concurrency)),
             native_vcs_write: Arc::new(Semaphore::new(config.native_vcs_write_concurrency)),
             native_vcs_read: Arc::new(Semaphore::new(config.native_vcs_read_concurrency)),
-            git_compaction_concurrency: config.git_compaction_concurrency,
             git_command_timeout: config.git_command_timeout,
             git_transfer_limits: config.git_transfer_limits,
             git_admission_wait: config.git_admission_wait,
-            git_storage_limits: config.git_storage_limits,
+            max_object_bytes: config.max_object_bytes,
         }
     }
 
@@ -206,15 +165,6 @@ impl RuntimeBudgets {
         self.admit(&self.upload_pack, "Git upload-pack").await
     }
 
-    pub(crate) async fn admit_git_materialization(&self) -> Result<RuntimePermit, ApiError> {
-        self.admit(&self.git_materialization, "Git materialization")
-            .await
-    }
-
-    pub(crate) async fn admit_git_read(&self) -> Result<RuntimePermit, ApiError> {
-        self.admit(&self.git_read, "Git read").await
-    }
-
     pub(crate) async fn admit_native_vcs_write(&self) -> Result<RuntimePermit, ApiError> {
         self.admit(&self.native_vcs_write, "Native VCS write").await
     }
@@ -222,14 +172,6 @@ impl RuntimeBudgets {
     pub(crate) async fn admit_native_vcs_read(&self) -> Result<RuntimePermit, ApiError> {
         self.admit(&self.native_vcs_read, "Native VCS object read")
             .await
-    }
-
-    pub(crate) fn try_git_segment_ingest(&self) -> Result<RuntimePermit, ApiError> {
-        try_acquire(&self.git_segment_ingest, "Git segment ingest")
-    }
-
-    pub(crate) fn git_compaction_concurrency(&self) -> usize {
-        self.git_compaction_concurrency
     }
 
     pub(crate) fn git_command_timeout(&self) -> Duration {
@@ -240,26 +182,12 @@ impl RuntimeBudgets {
         self.git_transfer_limits
     }
 
-    pub(crate) fn git_storage_limits(&self) -> GitStorageLimits {
-        self.git_storage_limits
-    }
-
     pub(crate) fn default_git_command_timeout() -> Duration {
         static DEFAULT_GIT_COMMAND_TIMEOUT: OnceLock<Duration> = OnceLock::new();
         *DEFAULT_GIT_COMMAND_TIMEOUT.get_or_init(|| {
             RuntimeBudgetConfig::from_env()
                 .map(|config| config.git_command_timeout)
                 .unwrap_or_else(|_| RuntimeBudgetConfig::default().git_command_timeout)
-        })
-    }
-
-    pub(crate) fn default_git_pack_processing_timeout() -> Duration {
-        static DEFAULT_GIT_PACK_PROCESSING_TIMEOUT: OnceLock<Duration> = OnceLock::new();
-        *DEFAULT_GIT_PACK_PROCESSING_TIMEOUT.get_or_init(|| {
-            RuntimeBudgetConfig::from_env()
-                .unwrap_or_default()
-                .git_transfer_limits
-                .pack_processing
         })
     }
 
@@ -287,24 +215,8 @@ impl RuntimeBudgets {
         key: &str,
         bytes: usize,
     ) -> Result<(), ObjectStoreError> {
-        ensure_object_size(
-            operation,
-            key,
-            bytes,
-            self.git_storage_limits.max_object_bytes(),
-        )
+        ensure_object_size(operation, key, bytes, self.max_object_bytes)
     }
-}
-
-fn try_acquire(semaphore: &Arc<Semaphore>, operation: &str) -> Result<RuntimePermit, ApiError> {
-    semaphore
-        .clone()
-        .try_acquire_owned()
-        .map(|permit| RuntimePermit { _permit: permit })
-        .map_err(|_| {
-            tracing::warn!(operation, "runtime capacity permit rejected");
-            ApiError::too_many_requests(format!("{operation} capacity is exhausted; retry later"))
-        })
 }
 
 pub(crate) struct RuntimePermit {
@@ -348,7 +260,7 @@ impl ObjectStore for BudgetedObjectStore {
     ) -> Result<u64, ObjectStoreError> {
         let _permit = self.permit("object store read").await?;
         let started = Instant::now();
-        let limit = max_bytes.min(self.budgets.git_storage_limits.max_object_bytes() as u64);
+        let limit = max_bytes.min(self.budgets.max_object_bytes as u64);
         let result = self.inner.read_to(key, limit, output).await;
         tracing::info!(
             operation = "get",
@@ -438,7 +350,7 @@ mod tests {
         let raw = Arc::new(RecordingReadStore::default());
         let budgets = Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
             object_store_concurrency: 1,
-            git_storage_limits: GitStorageLimits::new(16).unwrap(),
+            max_object_bytes: 16,
             ..Default::default()
         }));
         let store = BudgetedObjectStore::new(raw.clone(), budgets.clone());
@@ -497,24 +409,24 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn git_materialization_waits_briefly_for_a_released_slot_before_rejecting() {
+    async fn native_vcs_reads_wait_briefly_for_a_released_slot_before_rejecting() {
         let budgets = Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
-            git_materialization_concurrency: 1,
+            native_vcs_read_concurrency: 1,
             git_admission_wait: Duration::from_millis(500),
             ..Default::default()
         }));
-        let busy = budgets.admit_git_materialization().await.unwrap();
+        let busy = budgets.admit_native_vcs_read().await.unwrap();
         let waiting = tokio::spawn({
             let budgets = budgets.clone();
-            async move { budgets.admit_git_materialization().await.map(drop) }
+            async move { budgets.admit_native_vcs_read().await.map(drop) }
         });
         tokio::time::sleep(Duration::from_millis(450)).await;
         drop(busy);
         waiting.await.unwrap().unwrap();
 
-        let _busy = budgets.admit_git_materialization().await.unwrap();
+        let _busy = budgets.admit_native_vcs_read().await.unwrap();
         let started = tokio::time::Instant::now();
-        let rejected = budgets.admit_git_materialization().await.err().unwrap();
+        let rejected = budgets.admit_native_vcs_read().await.err().unwrap();
         assert_eq!(rejected.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
         assert!(started.elapsed() >= Duration::from_millis(500));
     }

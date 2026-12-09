@@ -3,8 +3,8 @@ use crate::{
     error::ApiError,
     git::{
         command::{
-            git_command_output, git_command_output_with_timeout, prepare_git_subprocess,
-            record_git_exit, truncated_git_stderr,
+            git_command_output_with_timeout, prepare_git_subprocess, record_git_exit,
+            truncated_git_stderr,
         },
         git_read_scope_user,
         transfer::GitTransferLimits,
@@ -25,35 +25,14 @@ use scope_domain::{
 };
 use scope_git_process::{ProcessCancellation, StreamingProcessError, run_with_stdout};
 use scope_postgres::db::GitReadSource;
-use std::{
-    collections::BTreeSet, io::Read, path::Path as FsPath, process::Command, sync::OnceLock,
-    time::Duration,
-};
+use std::{io::Read, path::Path as FsPath, process::Command, sync::OnceLock, time::Duration};
 use tracing::Instrument as _;
-pub(super) mod fetch_folder;
-#[cfg(test)]
-mod fetch_tests;
 mod protocol;
-mod reachability;
 pub(crate) use protocol::GitProtocol;
-use protocol::splice_ls_refs;
 
 pub(crate) struct AuthorizedGitRead {
     pub(crate) source: GitReadSource,
     pub(crate) viewer_user_id: Option<String>,
-}
-
-#[cfg(test)]
-pub(crate) async fn git_upload_pack_repo_for_request(
-    state: &AppState,
-    headers: &HeaderMap,
-    owner: &str,
-    repo_name: &str,
-    view: &ViewId,
-    ask: &scope_domain::requests::GitFetchAsk,
-) -> Result<crate::git::cache::GitRepoHandle, ApiError> {
-    let read = authorized_git_read(state, headers, owner, repo_name, view).await?;
-    Ok(fetch_folder::prepare(state, read, view, ask).await?.repo)
 }
 
 pub(crate) async fn authorized_git_read(
@@ -94,12 +73,6 @@ pub(crate) async fn authorized_git_read(
     }
     let repository_readable = context.can_read(source.public_files_visible);
     match (repository_readable, context.can_read_view(view), anonymous) {
-        (true, true, _)
-            if context.record.vcs_backend == scope_domain::repository::VcsBackend::Native
-                && !state.native_vcs_enabled =>
-        {
-            Err(crate::vcs::git_bridge::native_disabled(owner, repo_name))
-        }
         (true, true, _) => Ok(AuthorizedGitRead {
             source,
             viewer_user_id,
@@ -116,16 +89,6 @@ fn repo_not_found(owner: &str, repo_name: &str) -> ApiError {
     ApiError::not_found(format!("repo {owner}/{repo_name} not found"))
 }
 
-pub(crate) async fn git_upload_pack_response(
-    repo: impl AsRef<FsPath> + Send + 'static,
-    request: &[u8],
-    protocol: GitProtocol,
-    limits: GitTransferLimits,
-    permit: RuntimePermit,
-) -> Result<Response, ApiError> {
-    upload_pack_response(repo, request, (protocol, false), limits, permit).await
-}
-
 pub(crate) async fn reachable_upload_pack_response(
     repo: impl AsRef<FsPath> + Send + 'static,
     request: &[u8],
@@ -133,31 +96,9 @@ pub(crate) async fn reachable_upload_pack_response(
     limits: GitTransferLimits,
     permit: RuntimePermit,
 ) -> Result<Response, ApiError> {
-    upload_pack_response(repo, request, (protocol, true), limits, permit).await
-}
-
-async fn upload_pack_response(
-    repo: impl AsRef<FsPath> + Send + 'static,
-    request: &[u8],
-    (protocol, reachable_wants): (GitProtocol, bool),
-    limits: GitTransferLimits,
-    permit: RuntimePermit,
-) -> Result<Response, ApiError> {
     let repo_path = repo.as_ref().to_path_buf();
-    let mut request = request.to_vec();
-    if repo_path.join("objects/info/alternates").is_file() {
-        let validation_repo = repo_path.clone();
-        let parent_span = tracing::Span::current();
-        request = tokio::task::spawn_blocking(move || {
-            let _entered = parent_span.enter();
-            prepare_upload_pack_request(&validation_repo, &request)
-        })
-        .await
-        .map_err(|error| {
-            ApiError::internal_message(format!("Git upload-pack validation task failed: {error}"))
-        })??;
-    }
-    let mut command = upload_pack_command(protocol, reachable_wants);
+    let request = request.to_vec();
+    let mut command = upload_pack_command(protocol, true);
     command.arg("--stateless-rpc").arg(repo_path);
     let git_span = prepare_git_subprocess(&mut command)?;
     let (sender, receiver) = tokio::sync::mpsc::channel(2);
@@ -228,35 +169,7 @@ async fn upload_pack_response(
         .into_response())
 }
 
-pub(crate) async fn git_ls_refs_response(
-    folder: fetch_folder::FetchFolder,
-    request: Vec<u8>,
-    protocol: GitProtocol,
-    timeout: Duration,
-    permit: RuntimePermit,
-) -> Result<Response, ApiError> {
-    let listing = crate::git::blocking::run(move || {
-        let _permit = permit;
-        let mut command = git_upload_pack_command(protocol);
-        command.arg("--stateless-rpc").arg(folder.repo.as_ref());
-        let listing = git_command_output_with_timeout(&mut command, Some(request), timeout)?;
-        splice_ls_refs(&listing, &folder.unprepared_refs)
-    })
-    .await?;
-    Ok((
-        StatusCode::OK,
-        [
-            (CONTENT_TYPE, "application/x-git-upload-pack-result"),
-            (CACHE_CONTROL, "no-cache"),
-        ],
-        listing,
-    )
-        .into_response())
-}
-
 struct UploadPackPacket<'a> {
-    start: usize,
-    end: usize,
     payload: &'a [u8],
 }
 
@@ -264,7 +177,6 @@ fn upload_pack_packets(request: &[u8]) -> Result<Vec<UploadPackPacket<'_>>, ApiE
     let mut packets = Vec::new();
     let mut offset = 0;
     while offset < request.len() {
-        let start = offset;
         let header = request
             .get(offset..offset + 4)
             .ok_or_else(|| ApiError::bad_request("malformed Git upload-pack packet"))?;
@@ -281,11 +193,7 @@ fn upload_pack_packets(request: &[u8]) -> Result<Vec<UploadPackPacket<'_>>, ApiE
             .get(offset..offset + length - 4)
             .ok_or_else(|| ApiError::bad_request("malformed Git upload-pack packet"))?;
         offset += length - 4;
-        packets.push(UploadPackPacket {
-            start,
-            end: offset,
-            payload,
-        });
+        packets.push(UploadPackPacket { payload });
     }
     Ok(packets)
 }
@@ -300,76 +208,6 @@ fn upload_pack_oid(object: &[u8]) -> Result<Vec<u8>, ApiError> {
     }
     Ok(oid.to_ascii_lowercase())
 }
-
-fn prepare_upload_pack_request(repo_path: &FsPath, request: &[u8]) -> Result<Vec<u8>, ApiError> {
-    let mut required = BTreeSet::new();
-    let mut haves = BTreeSet::new();
-    let mut have_packets = Vec::new();
-    for packet in upload_pack_packets(request)? {
-        let required_object = packet
-            .payload
-            .strip_prefix(b"want ")
-            .or_else(|| packet.payload.strip_prefix(b"shallow "));
-        if let Some(object) = required_object.or_else(|| packet.payload.strip_prefix(b"have ")) {
-            let oid = upload_pack_oid(object)?;
-            if required_object.is_some() {
-                required.insert(oid);
-            } else {
-                haves.insert(oid.clone());
-                have_packets.push((packet.start, packet.end, oid));
-            }
-        }
-    }
-    if required.is_empty() && haves.is_empty() {
-        return Ok(request.to_vec());
-    }
-    let tips = git_command_output(
-        Command::new("git")
-            .arg("--git-dir")
-            .arg(repo_path)
-            .args(["for-each-ref", "--format=%(objectname)"]),
-        None,
-    )?;
-    for tip in tips.split(|byte| *byte == b'\n') {
-        required.remove(tip);
-        haves.remove(tip);
-    }
-    if required.is_empty() && haves.is_empty() {
-        return Ok(request.to_vec());
-    }
-    let candidates = required.union(&haves).cloned().collect();
-    let unreachable = reachability::unreachable_from_refs(repo_path, &candidates)?;
-    let required = required
-        .intersection(&unreachable)
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let haves = haves
-        .intersection(&unreachable)
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    if !required.is_empty() {
-        return Err(ApiError::bad_request(
-            "Git object is outside the visible refs; refs may have changed, retry fetch",
-        ));
-    }
-    let mut unacknowledged = have_packets
-        .iter()
-        .all(|(_, _, oid)| haves.contains(oid))
-        .then(|| pkt_line(format!("have {UNKNOWN_HAVE}\n").as_bytes()));
-    let mut filtered = Vec::with_capacity(request.len());
-    let mut copied_through = 0;
-    for (packet_start, packet_end, oid) in have_packets {
-        if haves.contains(&oid) {
-            filtered.extend_from_slice(&request[copied_through..packet_start]);
-            filtered.extend(unacknowledged.take().unwrap_or_default());
-            copied_through = packet_end;
-        }
-    }
-    filtered.extend_from_slice(&request[copied_through..]);
-    Ok(filtered)
-}
-
-const UNKNOWN_HAVE: &str = "0000000000000000000000000000000000000000";
 
 fn send_upload_pack_chunk(
     sender: &tokio::sync::mpsc::Sender<Result<Bytes, std::io::Error>>,

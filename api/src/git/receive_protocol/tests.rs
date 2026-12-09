@@ -1,142 +1,74 @@
 use super::*;
+use crate::git::upload::{pkt_line, pkt_line_length};
 
 const OLD: &str = "1111111111111111111111111111111111111111";
 const NEW: &str = "2222222222222222222222222222222222222222";
-const ZERO: &str = "0000000000000000000000000000000000000000";
 
-fn command(refname: &str, capabilities: bool) -> Vec<u8> {
-    let payload = if capabilities {
-        format!("{OLD} {NEW} {refname}\0report-status side-band-64k\n")
-    } else {
-        format!("{OLD} {NEW} {refname}\n")
-    };
-    pkt_line(payload.as_bytes())
+fn command(refname: &str) -> Vec<u8> {
+    pkt_line(format!("{OLD} {NEW} {refname}\0report-status side-band-64k\n").as_bytes())
 }
 
-#[test]
-fn command_refs_waits_for_the_flush_and_skips_shallow_lines() {
-    let mut buffer = pkt_line(format!("shallow {OLD}\n").as_bytes());
-    buffer.extend(command("refs/heads/agent-1", true));
-    buffer.extend(command("refs/heads/agent-2", false));
-    assert_eq!(command_refs(&buffer).unwrap(), None);
-    assert_eq!(
-        command_refs(&[buffer.as_slice(), b"00"].concat()).unwrap(),
-        None
-    );
-    buffer.extend_from_slice(FLUSH);
-    buffer.extend_from_slice(b"PACK");
-    assert_eq!(
-        command_refs(&buffer).unwrap(),
-        Some(vec![
-            "refs/heads/agent-1".to_string(),
-            "refs/heads/agent-2".to_string()
-        ])
-    );
+fn flushed(buffer: &[u8]) -> Result<Option<usize>, ApiError> {
+    let mut offset = 0;
+    while let Some(header) = buffer.get(offset..offset + 4) {
+        let length = pkt_line_length(header)
+            .ok_or_else(|| ApiError::bad_request("invalid Git receive-pack command"))?;
+        if length == 0 {
+            return Ok(Some(offset));
+        }
+        offset += length;
+    }
+    Ok(None)
 }
 
-#[test]
-fn command_refs_rejects_malformed_lines() {
-    assert!(command_refs(b"zzzz").is_err());
-    assert!(command_refs(b"0004").is_err());
-    assert!(command_refs(&pkt_line(b"not-a-command\n")).is_err());
+async fn read_until_flush(body: Body, deadline: Duration) -> Result<(usize, Body), ApiError> {
+    let (flush, buffered, rest) = read_command_prefix(body, deadline, flushed).await?;
+    Ok((flush, replay(buffered, rest)))
 }
 
 #[tokio::test]
 async fn reading_commands_replays_the_whole_body() {
-    let mut first = command("refs/heads/agent-1", true);
-    let split = first.split_off(20);
-    let mut rest = split;
-    rest.extend_from_slice(FLUSH);
-    rest.extend_from_slice(b"PACK-data-follows");
+    let mut first = command("refs/heads/agent-1");
+    let mut rest = first.split_off(20);
+    let flush = first.len() + rest.len();
+    rest.extend_from_slice(b"0000PACK-data-follows");
     let expected = [first.clone(), rest.clone()].concat();
     let body = Body::from_stream(stream::iter([
         Ok::<_, std::io::Error>(Bytes::from(first)),
         Ok(Bytes::from(rest)),
     ]));
 
-    let commands = read_receive_pack_commands(body, Duration::from_secs(5))
+    let (read_flush, replayed) = read_until_flush(body, Duration::from_secs(5))
         .await
         .unwrap();
 
-    assert_eq!(commands.refs, vec!["refs/heads/agent-1".to_string()]);
-    let replayed = axum::body::to_bytes(commands.body, usize::MAX)
-        .await
-        .unwrap();
+    assert_eq!(read_flush, flush);
+    let replayed = axum::body::to_bytes(replayed, usize::MAX).await.unwrap();
     assert_eq!(replayed.as_ref(), expected.as_slice());
 }
 
 #[tokio::test]
 async fn reading_commands_rejects_a_body_without_a_flush() {
-    let body = Body::from(command("refs/heads/agent-1", true));
+    let body = Body::from(command("refs/heads/agent-1"));
     assert!(
-        read_receive_pack_commands(body, Duration::from_secs(5))
+        read_until_flush(body, Duration::from_secs(5))
             .await
             .is_err()
     );
-}
-
-fn advertisement(refs: &[(&str, &str)]) -> Vec<u8> {
-    let mut output = pkt_line(b"# service=git-receive-pack\n");
-    output.extend_from_slice(FLUSH);
-    for (index, (oid, refname)) in refs.iter().enumerate() {
-        let payload = if index == 0 {
-            format!("{oid} {refname}\0report-status delete-refs\n")
-        } else {
-            format!("{oid} {refname}\n")
-        };
-        output.extend(pkt_line(payload.as_bytes()));
-    }
-    output.extend_from_slice(FLUSH);
-    output
-}
-
-#[test]
-fn additional_refs_follow_the_advertised_refs() {
-    let base = advertisement(&[(OLD, "refs/heads/main")]);
-    let extra = vec![("refs/heads/agent-1".to_string(), NEW.to_string())];
-
-    let output = advertise_additional_refs(&base, &extra).unwrap();
-
-    assert_eq!(
-        output,
-        advertisement(&[(OLD, "refs/heads/main"), (NEW, "refs/heads/agent-1")])
-    );
-}
-
-#[test]
-fn additional_refs_replace_an_empty_advertisement() {
-    let base = advertisement(&[(ZERO, NO_REFS)]);
-    let extra = vec![
-        ("refs/heads/agent-1".to_string(), NEW.to_string()),
-        ("refs/heads/agent-2".to_string(), OLD.to_string()),
-    ];
-
-    let output = advertise_additional_refs(&base, &extra).unwrap();
-
-    assert_eq!(
-        output,
-        advertisement(&[(NEW, "refs/heads/agent-1"), (OLD, "refs/heads/agent-2")])
-    );
-}
-
-#[test]
-fn no_additional_refs_leaves_the_advertisement_unchanged() {
-    let base = advertisement(&[(OLD, "refs/heads/main")]);
-    assert_eq!(advertise_additional_refs(&base, &[]).unwrap(), base);
 }
 
 #[tokio::test]
 async fn reading_commands_stops_at_the_deadline_when_the_client_stalls() {
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
     sender
-        .send(Ok(Bytes::from(command("refs/heads/agent-1", true))))
+        .send(Ok(Bytes::from(command("refs/heads/agent-1"))))
         .await
         .unwrap();
     let body = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receiver));
 
     let read = tokio::time::timeout(
         Duration::from_secs(5),
-        read_receive_pack_commands(body, Duration::from_millis(100)),
+        read_until_flush(body, Duration::from_millis(100)),
     )
     .await
     .expect("the command read must end at its deadline");

@@ -27,7 +27,7 @@ async fn m0140_native_vcs_requests_adds_guarded_request_revision_tables() {
     };
     assert_eq!(present(db.clone()).await, 0);
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
     assert_eq!(present(db.clone()).await, 2);
     let revision = |head: &str| {
         format!(

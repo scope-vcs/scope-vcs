@@ -23,7 +23,6 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use scope_domain::{
     history::{FileChangeKind, HistoryEntryKind},
     policy::ScopePath,
-    repository::repo_id,
     views::{ViewId, ZoneId},
 };
 use scope_postgres::db::{
@@ -36,7 +35,6 @@ use std::collections::BTreeMap;
 const HISTORY_PAGE_SIZE: usize = 50;
 const HISTORY_SCAN_BATCH: usize = 200;
 const HISTORY_CURSOR_VERSION: u8 = 1;
-const NATIVE_DISABLED: &str = "native Scope VCS is not enabled on this server";
 pub(crate) struct WebRepo(NativeRepo);
 
 pub(crate) async fn web_repo(
@@ -45,25 +43,10 @@ pub(crate) async fn web_repo(
     owner: &str,
     repo_name: &str,
     view: Option<ViewId>,
-) -> Result<Option<WebRepo>, ApiError> {
-    if !state
-        .metadata
-        .native_vcs()
-        .is_native(&repo_id(owner, repo_name))
-        .await?
-    {
-        return Ok(None);
-    }
-    if !state.native_vcs_enabled {
-        crate::repo_access::find_read_access(state, owner, repo_name, viewer_user_id).await?;
-        return Err(ApiError::upstream_unavailable(
-            NATIVE_DISABLED,
-            format!("{owner}/{repo_name} is on native Scope VCS but this server has it disabled"),
-        ));
-    }
+) -> Result<WebRepo, ApiError> {
     let repo = web_read_access(state, viewer_user_id, owner, repo_name, view).await?;
     ensure_current_policy(state, &repo).await?;
-    Ok(Some(WebRepo(repo)))
+    Ok(WebRepo(repo))
 }
 
 fn unreadable(error: impl std::fmt::Display) -> ApiError {

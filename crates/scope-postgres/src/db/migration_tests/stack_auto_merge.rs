@@ -45,7 +45,7 @@ async fn stack_stop_reason_migration_preserves_intents_and_enforces_transition_s
         .unwrap()
         .try_get::<String>("", "value")
         .unwrap();
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
     let after = db
         .query_one_raw(Statement::from_string(DatabaseBackend::Postgres, snapshot))
         .await

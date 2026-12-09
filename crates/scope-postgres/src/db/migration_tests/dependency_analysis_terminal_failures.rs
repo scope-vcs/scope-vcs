@@ -53,7 +53,7 @@ async fn existing_failures_stay_retryable_and_terminal_jobs_must_be_unleased_wit
         .unwrap();
     assert_eq!(remaining_reports, 0);
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     for dropped in ["scope_dependency_reports", "scope_dependency_analyses"] {
         let present = db

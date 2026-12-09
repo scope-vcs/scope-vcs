@@ -30,8 +30,8 @@ test('the backend gate covers the whole workspace and the API feature suites exp
   const backend = commands('backend');
   assert.ok(backend.includes('cargo deny --locked check bans sources'));
   assert.ok(backend.includes('cargo shear --locked --deny-warnings'));
-  const [apiFilter] = backend.find((command) => command.startsWith('cargo test -p api --locked --lib -- ')).split(' ').slice(-1);
-  assert.ok(backend.includes(`cargo test -p api --locked -- --skip ${apiFilter}`));
+  assert.ok(backend.includes('cargo test --workspace --exclude api --locked'));
+  assert.ok(backend.includes('cargo test -p api --locked'));
   assert.ok(backend.includes('cargo test -p api --features local-dev --locked dev::'));
   assert.ok(backend.includes('cargo test -p api --features smoke-seed --locked --lib smoke_seed::tests'));
 });

@@ -26,6 +26,31 @@ pub(crate) struct NativeMergeCommand<'a> {
     pub(crate) analytics_event: ProductEvent,
 }
 
+pub(crate) struct MergeAttempts(usize);
+
+impl Default for MergeAttempts {
+    fn default() -> Self {
+        Self(MERGE_ATTEMPTS)
+    }
+}
+
+impl MergeAttempts {
+    #[cfg(test)]
+    pub(crate) fn exhausted() -> Self {
+        Self(0)
+    }
+
+    pub(crate) fn remain(&self) -> bool {
+        self.0 > 0
+    }
+
+    fn take(&mut self) -> bool {
+        let remained = self.remain();
+        self.0 = self.0.saturating_sub(1);
+        remained
+    }
+}
+
 fn conflict(conflicts: &[MergeConflict]) -> RequestMergeFailure {
     let paths = conflicts
         .iter()
@@ -41,6 +66,7 @@ pub(crate) async fn merge_request(
     state: &AppState,
     context: &RepositoryAccessContext,
     command: NativeMergeCommand<'_>,
+    attempts: &mut MergeAttempts,
 ) -> Result<Request, RequestMergeFailure> {
     let request = command.request;
     let change = request.change().map_err(ApiError::from)?;
@@ -80,10 +106,9 @@ pub(crate) async fn merge_request(
         .cloned()
         .collect::<Vec<_>>();
     if paths::zone_ops(&repo.repo_config, &request.view, &ops)? != revision.zone_ops {
-        return Err(ApiError::conflict(
+        return Err(RequestMergeFailure::Settled(ApiError::conflict(
             "repository visibility changed since this revision was pushed; push a new revision",
-        )
-        .into());
+        )));
     }
     let writer = NativeWriter {
         repo,
@@ -100,7 +125,7 @@ pub(crate) async fn merge_request(
         base_overlay: Some(&revision.base_ops),
         message: &message,
     };
-    for attempt in 1..=MERGE_ATTEMPTS {
+    while attempts.take() {
         let prepared = change_version(state, &writer.repo.repo_id).await?;
         let (commit, merged_slabs) = match plan_commit(state, &input).await? {
             Planned::Conflicted(conflicts) => return Err(conflict(&conflicts)),
@@ -150,15 +175,17 @@ pub(crate) async fn merge_request(
             state,
             rejection.auto_merge_stop,
         );
-        if stopped
-            || attempt == MERGE_ATTEMPTS
-            || !main_moved(state, &writer.repo.repo_id, prepared, &rejection.error).await?
-        {
+        if stopped || !attempts.remain() {
+            return Err(RequestMergeFailure::Settled(rejection.error.into()));
+        }
+        if !main_moved(state, &writer.repo.repo_id, prepared, &rejection.error).await? {
             return Err(rejection.error.into());
         }
-        tracing::debug!(error = %rejection.error, attempt, "native request merge raced main; retrying");
+        tracing::debug!(error = %rejection.error, "native request merge raced main; retrying");
     }
-    Err(ApiError::conflict("main kept moving during the merge; retry").into())
+    Err(RequestMergeFailure::Settled(ApiError::conflict(
+        "main kept moving during the merge; retry",
+    )))
 }
 
 async fn change_version(state: &AppState, repo_id: &str) -> Result<u64, ApiError> {

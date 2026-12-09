@@ -45,7 +45,7 @@ async fn m0132_dependency_graphs_are_keyed_by_manifest_and_cascade_with_their_re
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     assert!(relation_exists(&db, "idx_scope_dependency_graphs_repo_view_updated").await);
     db.execute_unprepared(GRAPH_ROW).await.unwrap();

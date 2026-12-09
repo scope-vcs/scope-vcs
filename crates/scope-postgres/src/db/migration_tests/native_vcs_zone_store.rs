@@ -47,7 +47,7 @@ async fn m0137_native_vcs_zone_store_is_additive_checked_and_retains_slab_ledger
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     db.execute_unprepared(
         "INSERT INTO scope_vcs_zone_frontiers VALUES ('owner/repo', 'public', 1, 'c', 1,

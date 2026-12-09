@@ -1,20 +1,17 @@
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness};
-use crate::git::command::git_is_ancestor;
 use crate::{
     auth::tokens::random_token,
     error::ApiError,
-    git::request_refs::with_request_revision_store_repo,
     github::{GitHubApp, GitHubPublishFailure, pull_requests::PullRequestCallError},
     persistence::unix_now,
     repo_events::RepoChangeReason,
     state::AppState,
-    use_cases::{github::pull_requests::call_failure, view_check_commits::with_check_commit},
+    use_cases::github::pull_requests::call_failure,
 };
 use scope_domain::requests::main_publication_contains_merge;
 use scope_domain::{
     github::connection::{GitHubConnection, PRIVATE_REQUESTS_WITHHELD_MESSAGE},
-    repository::VcsBackend,
     requests::{
         GITHUB_MAIN_DIVERGED_MESSAGE, GitHubBranch, GitHubBranchDeletion,
         GitHubPullRequestsBasedOnBranch, GitHubPush, GitHubPushFailure, GitHubPushResult,
@@ -301,19 +298,12 @@ async fn send(
         .repository_record(&push.repo_id)
         .await?
         .ok_or_else(gone)?;
-    let native = record.vcs_backend == VcsBackend::Native;
     let views = state
         .metadata
         .repositories()
         .current_repository_views(&push.repo_id)
         .await?;
-    let tested_view = match &tested {
-        Some((request, evaluation)) if !native => {
-            evaluation.tested_code_view(&views, request.view.clone())
-        }
-        _ => views.full().clone(),
-    };
-    let carries_private_code = !views.is_anyone(&tested_view);
+    let carries_private_code = !views.is_anyone(views.full());
     ensure_current(state, push, claim_token, carries_private_code).await?;
     let github_full_name = if carries_private_code {
         let live = live_destination(state, push).await?;
@@ -325,7 +315,6 @@ async fn send(
     let token = installation_token(&app, destination.installation_id).await?;
     let remote = app.push_remote(&github_full_name, &token);
     let git_ref = push.branch.git_ref();
-    let incarnation = record.incarnation();
     let (check_state, check_push, check_claim) =
         (state.clone(), push.clone(), claim_token.to_string());
     let expected_oid = target_oid.clone();
@@ -346,82 +335,11 @@ async fn send(
         })
     };
     let Some((request, evaluation)) = tested else {
-        if native {
-            return native::publish_main(state, (push, claim_token), &record, push_when_current)
-                .await;
-        }
-        let Some(head) = state
-            .metadata
-            .repositories()
-            .repository_content_source(&incarnation)
-            .await?
-        else {
-            return Err(gone());
-        };
-        if push.branch == GitHubBranch::Main && head.head_oid != expected_oid {
-            requests
-                .drop_stale_github_push(&push.id, claim_token)
-                .await?;
-            return Err(JobFailure::Stale);
-        }
-        let repo = state
-            .repository_engine
-            .materialize_repository(state, &incarnation, &head)
-            .await?;
-        let target = expected_oid.clone();
-        let repo = crate::git::blocking::run(move || {
-            Ok(push_when_current(repo.as_ref(), &expected_oid).map(|()| repo))
-        })
-        .await??;
-        return release_merges_in_main(state, push, async |merged: Vec<String>| {
-            let contained = crate::git::blocking::run(move || {
-                let mut contained = Vec::new();
-                for oid in merged {
-                    let action = "find the merges a published main contains";
-                    if git_is_ancestor(repo.as_ref(), &oid, &target, action)? {
-                        contained.push(oid);
-                    }
-                }
-                Ok(contained)
-            });
-            Ok(contained.await?)
-        })
-        .await;
+        return native::publish_main(state, (push, claim_token), &record, push_when_current).await;
     };
-    if native {
-        let tested = (&request, &evaluation);
-        let target = (expected_oid.as_str(), push_when_current);
-        return native::push_request(state, (push, claim_token), &record, tested, target).await;
-    }
-    let revision = requests
-        .request_revision_with_head(&request.id, &evaluation.head_oid)
-        .await?
-        .ok_or_else(gone)?;
-    let oid = expected_oid.clone();
-    match &evaluation.check_commit_base {
-        Some(base) => {
-            Box::pin(with_check_commit(
-                state,
-                &incarnation,
-                &request,
-                &revision,
-                base,
-                &expected_oid,
-                move |repo: &Path| push_when_current(repo, &oid),
-            ))
-            .await?
-        }
-        None => {
-            with_request_revision_store_repo(
-                state,
-                &incarnation,
-                &request,
-                &revision,
-                move |repo, _| Ok(push_when_current(repo, &oid)),
-            )
-            .await?
-        }
-    }
+    let tested = (&request, &evaluation);
+    let target = (expected_oid.as_str(), push_when_current);
+    native::push_request(state, (push, claim_token), &record, tested, target).await
 }
 
 async fn release_merges_in_main(

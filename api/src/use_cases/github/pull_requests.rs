@@ -4,7 +4,6 @@ use crate::background_work::{BackgroundLoop, BackgroundWork, Cadence, Readiness}
 use crate::{
     auth::tokens::random_token,
     error::ApiError,
-    git::command::{git_contains_commit, git_stdout_text},
     github::{
         GitHubApp, RATE_LIMIT_MESSAGE,
         pull_requests::{
@@ -21,15 +20,13 @@ use scope_domain::{
         GitHubConnection, GitHubReviewBotSettings, PRIVATE_REQUESTS_WITHHELD_MESSAGE,
     },
     requests::{
-        GitHubMergeMainCheck, GitHubPullRequest, GitHubPullRequestIntent,
-        GitHubPullRequestObservation, GitHubPullRequestObservedState, GitHubPullRequestStep,
-        carrier_may_change, carrier_text_digest, carries_private_request, github_retry_at,
-        lands_with_main, may_carry_on_github, review_request_comment_body, review_request_marker,
+        GitHubPullRequest, GitHubPullRequestIntent, GitHubPullRequestObservation,
+        GitHubPullRequestObservedState, GitHubPullRequestStep, carrier_may_change,
+        carrier_text_digest, carries_private_request, github_retry_at, may_carry_on_github,
+        review_request_comment_body, review_request_marker,
     },
 };
-use scope_postgres::db::{
-    GitHubJobOutcome, GitHubMergeCheckedAgainstMain, GitHubPullRequestFinish,
-};
+use scope_postgres::db::{GitHubJobOutcome, GitHubPullRequestFinish};
 use std::time::Duration;
 
 mod github_merge;
@@ -74,12 +71,7 @@ async fn run_claimed(
     claim_token: &str,
     now_unix: u64,
 ) {
-    let advanced = advance(state, &mut carrier, claim_token, now_unix).await;
-    let (result, merge_checked_against_main) = match check_merge_against_main(state, &carrier).await
-    {
-        Ok(check) => (advanced, check),
-        Err(error) => (advanced.and(Err(error.into())), None),
-    };
+    let result = advance(state, &mut carrier, claim_token, now_unix).await;
     let now_unix = unix_now().map_or(now_unix, |finished| finished.max(now_unix));
     let retry_at_unix = github_retry_at(carrier.attempts, now_unix);
     let Some(outcome) = job_outcome(result, retry_at_unix) else {
@@ -95,41 +87,11 @@ async fn run_claimed(
             "keeping a GitHub pull request in step with its request failed"
         );
     }
-    let requests = state.metadata.requests();
-    let lands_with_the_finish = merge_checked_against_main.is_some();
-    let finish = match requests
-        .finish_github_pull_request(
-            &carrier,
-            claim_token,
-            outcome.clone(),
-            merge_checked_against_main,
-            now_unix,
-        )
-        .await
-    {
-        Err(error) if lands_with_the_finish => {
-            let error = ApiError::from(error);
-            tracing::warn!(
-                request_id = carrier.request_id,
-                attempts = carrier.attempts,
-                error = %error.operator_diagnostic(),
-                "could not land a request whose pull request merged on GitHub"
-            );
-            let outcome = match outcome {
-                GitHubJobOutcome::Failed { .. }
-                | GitHubJobOutcome::RateLimited { .. }
-                | GitHubJobOutcome::AwaitingGitHub { .. } => outcome,
-                GitHubJobOutcome::Succeeded(()) => GitHubJobOutcome::Failed {
-                    error: error.into_public_message(),
-                    retry_at_unix,
-                },
-            };
-            requests
-                .finish_github_pull_request(&carrier, claim_token, outcome, None, now_unix)
-                .await
-        }
-        finish => finish,
-    };
+    let finish = state
+        .metadata
+        .requests()
+        .finish_github_pull_request(&carrier, claim_token, outcome, None, now_unix)
+        .await;
     match finish {
         Ok(GitHubPullRequestFinish::ClaimLost) => {}
         Ok(GitHubPullRequestFinish::Recorded) => {
@@ -150,88 +112,6 @@ async fn run_claimed(
             "could not record a GitHub pull request; its claim will lapse"
         ),
     }
-}
-
-async fn check_merge_against_main(
-    state: &AppState,
-    carrier: &GitHubPullRequest,
-) -> Result<Option<GitHubMergeCheckedAgainstMain>, ApiError> {
-    let Some(request) = state
-        .metadata
-        .requests()
-        .request_by_id(&carrier.request_id)
-        .await?
-    else {
-        return Ok(None);
-    };
-    let Some(merge) = carrier
-        .merge_of(&request)
-        .filter(|_| lands_with_main(&request))
-    else {
-        return Ok(None);
-    };
-    let Some(incarnation) = state.repository_incarnation(&carrier.repo_id).await? else {
-        return Ok(None);
-    };
-    let Some(main) = state
-        .metadata
-        .repositories()
-        .repository_content_source(&incarnation)
-        .await?
-    else {
-        return Ok(None);
-    };
-    let repo = state
-        .repository_engine
-        .materialize_repository(state, &incarnation, &main)
-        .await?;
-    let (main_oid, merge_commit_oid) = (main.head_oid.clone(), merge.merge_commit_oid.clone());
-    let (main_contains_merge, merge_commit_parents) = crate::git::blocking::run(move || {
-        let contains = git_contains_commit(
-            repo.as_ref(),
-            &merge_commit_oid,
-            &main_oid,
-            "checking whether main carries a merged pull request",
-        )?;
-        let parents = if contains {
-            git_stdout_text(
-                repo.as_ref(),
-                &["show", "--no-patch", "--format=%P", &merge_commit_oid],
-                "reading a merged pull request's parents",
-            )?
-            .split_whitespace()
-            .map(str::to_string)
-            .collect()
-        } else {
-            Vec::new()
-        };
-        Ok::<_, ApiError>((contains, parents))
-    })
-    .await?;
-    let stack_children = if main_contains_merge {
-        super::super::request_stack_landing::prepare_github_merge_stack_landing(
-            state,
-            &incarnation,
-            &request,
-            state
-                .metadata
-                .requests()
-                .request_stack_children(&request.id)
-                .await?,
-        )
-        .await?
-    } else {
-        Vec::new()
-    };
-    Ok(Some(GitHubMergeCheckedAgainstMain {
-        main: GitHubMergeMainCheck {
-            main_oid: main.head_oid,
-            merge_commit_oid: merge.merge_commit_oid.clone(),
-            main_contains_merge,
-            onto_main_oid: merge.landed_onto(&merge_commit_parents),
-        },
-        stack_children,
-    }))
 }
 
 async fn advance(

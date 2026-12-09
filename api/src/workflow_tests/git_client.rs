@@ -18,13 +18,17 @@ impl AsRef<FsPath> for TempGitRepo {
 
 impl Drop for TempGitRepo {
     fn drop(&mut self) {
-        crate::git::storage::discard_dir(&self.0);
+        drop(std::fs::remove_dir_all(&self.0));
     }
 }
 
 pub(super) fn temp_git_repo(label: &str) -> TempGitRepo {
     let repo = unique_test_path(label);
-    crate::git::storage::remove_dir_if_exists(&repo).unwrap();
+    if let Err(error) = std::fs::remove_dir_all(&repo)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        panic!("{error}");
+    }
     fs::create_dir_all(&repo).unwrap();
     run_git(
         None,
@@ -56,21 +60,6 @@ pub(super) fn commit_all(repo: &FsPath, message: &str) {
             message,
         ],
         "commit test repo",
-    )
-    .unwrap();
-}
-
-pub(super) fn configure_bearer_header(repo: &FsPath, remote: &str, bearer: &str) {
-    run_git(
-        Some(repo),
-        &[
-            "config",
-            "--replace-all",
-            &format!("http.{remote}.extraHeader"),
-            &format!("Authorization: {bearer}"),
-            "^Authorization: ",
-        ],
-        "configure bearer header",
     )
     .unwrap();
 }

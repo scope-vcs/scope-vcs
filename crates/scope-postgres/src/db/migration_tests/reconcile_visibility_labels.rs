@@ -9,7 +9,7 @@ use scope_domain::{
 #[tokio::test]
 async fn reconciliation_repairs_drifted_visibility_labels_and_updates_projections() {
     let (_target, db, _lease) = isolated_database().await;
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     let mut drifted_config = RepoConfig::with_default_zone(ZoneId::parse("public").unwrap());
     drifted_config.files.rules = vec![RepoConfigFileRule {
@@ -270,7 +270,7 @@ async fn reconciliation_runs_before_m0138_adds_vcs_backend() {
     crate::db::repository_rows::reconcile_drifted_visibility_labels(db.as_ref(), 10)
         .await
         .unwrap();
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_before_native_gate(&db).await;
 
     let row = db
         .query_one_raw(Statement::from_string(

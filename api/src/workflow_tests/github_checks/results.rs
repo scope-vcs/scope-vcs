@@ -137,7 +137,7 @@ async fn a_maintainers_push_reaches_github_and_github_results_decide_the_merge()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_revision_checks_workflows_in_staging_and_replaces_older_green_results() {
+async fn a_new_revision_checks_workflows_and_replaces_older_green_results() {
     let request = owner_request(&[REQUIRED_CHECK]).await;
     let (state, fake) = (&request.state, &request.fake);
     push_pass(state, unix_now()).await;
@@ -146,25 +146,12 @@ async fn a_new_revision_checks_workflows_in_staging_and_replaces_older_green_res
         .await;
     assert_eq!(request.checks().await["mergeability"]["status"], "Ready");
 
-    let revision_repos = || {
-        fs::read_dir(state.repository_engine.cache_root())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .filter(|name| name.to_string_lossy().starts_with("revision-"))
-            .collect::<std::collections::BTreeSet<_>>()
-    };
-    let before_push = revision_repos();
     let second_head = request
         .revise_files(&[("/.github/workflows/ci.yml", b"on: push\n")])
         .await;
     let evaluation = request.evaluation().await;
     assert_eq!(evaluation.changes_github_workflows, Some(true));
     assert_ne!(evaluation.tested_oid, first_tested);
-    assert_eq!(
-        revision_repos(),
-        before_push,
-        "push checks and diff stats must not materialize a revision repo"
-    );
     let totals = state
         .metadata
         .requests()

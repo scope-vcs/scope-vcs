@@ -236,9 +236,6 @@ async fn reconcile_claim(
                 (_, ErrorKind::Forbidden | ErrorKind::Unauthorized) => {
                     Some(RequestAutoMergeStopReason::AccessRevoked)
                 }
-                (RequestMergeFailure::RequestBranchMissing(_), _) => {
-                    Some(RequestAutoMergeStopReason::RequestBranchMissing)
-                }
                 (RequestMergeFailure::MergeConflict(_), _) => {
                     Some(RequestAutoMergeStopReason::MergeConflict)
                 }

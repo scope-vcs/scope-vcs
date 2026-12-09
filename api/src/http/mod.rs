@@ -26,7 +26,6 @@ pub(crate) mod request_media;
 pub(crate) mod request_queue;
 pub(crate) mod request_ratings;
 pub(crate) mod request_review;
-pub(crate) mod request_revision_context;
 pub(crate) mod request_state;
 pub(crate) mod requests;
 pub(crate) mod responses;

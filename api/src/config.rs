@@ -1,6 +1,5 @@
 use std::path::{Path as FsPath, PathBuf};
 
-use scope_git::{DEFAULT_GIT_STORAGE_MAX_OBJECT_BYTES, GitStorageLimits};
 use scope_postgres::db::MetadataPoolConfig;
 use scope_service_runtime::env;
 
@@ -11,8 +10,6 @@ pub(crate) const SCOPE_REPO_ROOT_ENV: &str = "SCOPE_REPO_ROOT";
 pub(crate) const SCOPE_DATA_DIR_ENV: &str = "SCOPE_DATA_DIR";
 pub(crate) const SCOPE_OBJECT_ENCRYPTION_KEY_ENV: &str = "SCOPE_OBJECT_ENCRYPTION_KEY";
 pub(crate) const SCOPE_OBJECT_STORE_MAX_BYTES_ENV: &str = "SCOPE_OBJECT_STORE_MAX_BYTES";
-pub(crate) const SCOPE_GIT_CACHE_MAX_BYTES_ENV: &str = "SCOPE_GIT_CACHE_MAX_BYTES";
-pub(crate) const SCOPE_NATIVE_VCS_ENV: &str = "SCOPE_NATIVE_VCS";
 pub(crate) const SCOPE_NATIVE_VCS_HISTORY_KEEP_SEQS_ENV: &str =
     "SCOPE_NATIVE_VCS_HISTORY_KEEP_SEQS";
 pub(crate) const SCOPE_NATIVE_VCS_HISTORY_KEEP_DAYS_ENV: &str =
@@ -30,14 +27,12 @@ pub(crate) const LOCAL_API_ORIGIN: &str = "http://localhost:8080";
 pub(crate) const FIRST_PUSH_TOKEN_PREFIX: &str = "scope_fp_";
 pub(crate) const GIT_PUSH_TOKEN_PREFIX: &str = "scope_git_";
 pub(crate) use scope_domain::account::cli_auth::CLI_SESSION_TOKEN_PREFIX;
-pub(crate) const RECEIVE_PACK_STAGING_BYTES: usize = 16;
 pub(crate) const GIT_UPLOAD_PACK: &str = "git-upload-pack";
 pub(crate) const GIT_RECEIVE_PACK: &str = "git-receive-pack";
-pub(crate) const DEFAULT_GIT_CACHE_MAX_BYTES: usize = 10 * 1024 * 1024 * 1024;
 pub(crate) const AWAITING_FIRST_PUSH_GIT_ERROR: &str = "repo is awaiting its first push";
 pub(crate) const MAX_RECEIVE_PACK_BYTES: usize = 512 * 1024 * 1024;
 pub(crate) const MAX_UPLOAD_PACK_BYTES: usize = 64 * 1024 * 1024;
-pub(crate) const MAX_PENDING_IMPORT_BLOB_BYTES: usize = 25 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_OBJECT_BYTES: usize = 128 * 1024 * 1024;
 
 pub(crate) fn git_public_url_from_env(local_fallback: Option<&str>) -> anyhow::Result<String> {
     git_public_url(env::var(SCOPE_API_PUBLIC_URL_ENV)?, local_fallback)
@@ -58,16 +53,6 @@ fn git_public_url(
                 "{SCOPE_API_PUBLIC_URL_ENV} is required to create repository Git remote metadata"
             )
         })
-}
-
-pub(crate) fn native_vcs_enabled_from_env() -> bool {
-    native_vcs_enabled(std::env::var(SCOPE_NATIVE_VCS_ENV).ok().as_deref())
-}
-
-fn native_vcs_enabled(value: Option<&str>) -> bool {
-    value
-        .map(str::trim)
-        .is_some_and(|value| value == "1" || value.eq_ignore_ascii_case("true"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,16 +89,8 @@ pub(crate) fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-pub(crate) fn git_storage_limits_from_env() -> anyhow::Result<GitStorageLimits> {
-    let max_object_bytes = parse_usize_env(
-        SCOPE_OBJECT_STORE_MAX_BYTES_ENV,
-        DEFAULT_GIT_STORAGE_MAX_OBJECT_BYTES,
-    )?;
-    GitStorageLimits::new(max_object_bytes).map_err(anyhow::Error::from)
-}
-
-pub(crate) fn git_cache_max_bytes_from_env() -> anyhow::Result<usize> {
-    parse_positive_usize_env(SCOPE_GIT_CACHE_MAX_BYTES_ENV, DEFAULT_GIT_CACHE_MAX_BYTES)
+pub(crate) fn max_object_bytes_from_env() -> anyhow::Result<usize> {
+    parse_positive_usize_env(SCOPE_OBJECT_STORE_MAX_BYTES_ENV, DEFAULT_MAX_OBJECT_BYTES)
 }
 
 pub(crate) fn metadata_pool_config_from_env() -> anyhow::Result<MetadataPoolConfig> {
@@ -158,22 +135,6 @@ mod tests {
         for configured in [None, Some(String::new()), Some(" \t\n".to_string())] {
             let error = git_public_url(configured, None).unwrap_err();
             assert!(error.to_string().contains(SCOPE_API_PUBLIC_URL_ENV));
-        }
-    }
-
-    #[test]
-    fn native_vcs_is_off_unless_explicitly_enabled() {
-        for (value, enabled) in [
-            (None, false),
-            (Some(""), false),
-            (Some("0"), false),
-            (Some("false"), false),
-            (Some("yes"), false),
-            (Some("1"), true),
-            (Some("true"), true),
-            (Some(" TRUE "), true),
-        ] {
-            assert_eq!(native_vcs_enabled(value), enabled, "{value:?}");
         }
     }
 

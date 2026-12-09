@@ -5,7 +5,6 @@ use crate::{
     clerk_backend::ClerkBackend,
     config::{git_public_url_from_env, metadata_pool_config_from_env},
     dependency_analysis::DependencyGraphCache,
-    git::repository_engine::RepositoryEngine,
     github::GitHubApp,
     invite_mailer::InviteMailer,
     media_grants::MediaTokenSigner,
@@ -17,7 +16,6 @@ use crate::{
 use scope_media_storage::MediaStorage;
 use scope_postgres::db::{MetadataStore, RepoChangeListener};
 use scope_product_analytics::{EventSource, ProductAnalytics};
-use scope_storage::GitSegmentStore;
 use scope_storage::ObjectStore;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
@@ -26,7 +24,6 @@ use tokio::sync::Semaphore;
 pub struct AppState {
     pub(crate) runtime_role: RuntimeRole,
     pub(crate) wakeups: Arc<BackgroundWakeups>,
-    pub(crate) merge_committer: Arc<crate::use_cases::request_merge::MergeCommitter>,
     pub(crate) check_refreshes: Arc<crate::use_cases::request_checks::CheckRefreshes>,
     pub(crate) clerk_backend: ClerkBackend,
     pub(crate) github: Option<Arc<GitHubApp>>,
@@ -36,7 +33,6 @@ pub struct AppState {
     pub(crate) clerk: ClerkVerifier,
     pub(crate) auth_cache: AuthCache,
     pub(crate) object_store: Arc<dyn ObjectStore>,
-    pub(crate) git_segment_store: Arc<GitSegmentStore>,
     pub(crate) media_storage: MediaStorage,
     pub(crate) media_tokens: MediaTokenSigner,
     pub(crate) media_upload_slots: Arc<Semaphore>,
@@ -45,11 +41,9 @@ pub struct AppState {
     pub(crate) product_analytics: ProductAnalytics,
     pub(crate) repo_events: RepoChangeBus,
     pub(crate) repo_change_listener: Option<Arc<RepoChangeListener>>,
-    pub(crate) push_intent_signing_key: Arc<[u8]>,
-    pub(crate) repository_engine: Arc<RepositoryEngine>,
+    pub(crate) cursor_signing_key: Arc<[u8]>,
     pub(crate) git_public_url: Arc<str>,
     pub(crate) dependency_graphs: Arc<DependencyGraphCache>,
-    pub(crate) native_vcs_enabled: bool,
     pub(crate) native_vcs_history: crate::config::NativeHistoryWindow,
     pub(crate) vcs_master_key: Arc<scope_vcs::MasterKey>,
     pub(crate) object_backend: Arc<dyn scope_storage::ObjectBackend>,
@@ -105,7 +99,6 @@ impl AppState {
     pub async fn from_env(runtime_role: RuntimeRole) -> anyhow::Result<Self> {
         let git_public_url = git_public_url_from_env(None)?;
         let storage = StorageRuntime::from_env(StorageSource::S3)?;
-        crate::git::request_refs::sweep_revision_jobs(&storage.data_dir)?;
         let metadata = MetadataStore::connect_with_config(metadata_pool_config_from_env()?).await?;
         let state = Self::connect(
             AppServices {
@@ -170,7 +163,6 @@ impl AppState {
         Self {
             runtime_role,
             wakeups: Arc::default(),
-            merge_committer: Arc::default(),
             check_refreshes: Arc::default(),
             clerk_backend: integrations.clerk_backend,
             github: integrations.github,
@@ -180,7 +172,6 @@ impl AppState {
             clerk: integrations.clerk,
             auth_cache: AuthCache::default(),
             object_store: storage.object_store,
-            git_segment_store: storage.git_segment_store,
             media_storage: storage.media.storage,
             media_tokens: storage.media.tokens,
             media_upload_slots: storage.media.upload_slots,
@@ -189,11 +180,9 @@ impl AppState {
             product_analytics,
             repo_events,
             repo_change_listener,
-            push_intent_signing_key: storage.push_intent_signing_key,
-            repository_engine: storage.repository_engine,
+            cursor_signing_key: storage.cursor_signing_key,
             git_public_url: Arc::from(git_public_url),
             dependency_graphs: Arc::default(),
-            native_vcs_enabled: storage.native_vcs.enabled,
             native_vcs_history: storage.native_vcs.history_window,
             vcs_master_key: storage.native_vcs.master_key,
             object_backend: storage.native_vcs.object_backend,
@@ -213,7 +202,6 @@ impl AppState {
     }
 
     pub async fn shutdown(&self) {
-        self.repository_engine.blob_readers().close();
         if let Some(listener) = &self.repo_change_listener {
             listener.shutdown().await;
         }
@@ -242,27 +230,13 @@ impl AppState {
     pub(crate) fn replica_for_tests(&self) -> Self {
         let test_data_dir = crate::persistence::test_data_dir();
         let data_dir = test_data_dir.path().to_path_buf();
-        let git_segment_store = Arc::new(
-            self.git_segment_store
-                .with_local_root(data_dir.join("git-segments"))
-                .unwrap(),
-        );
-        let repository_engine = crate::git::repository_engine::RepositoryEngine::new(
-            data_dir.join("git-cache"),
-            crate::config::DEFAULT_GIT_CACHE_MAX_BYTES,
-            git_segment_store.clone(),
-        )
-        .unwrap();
         Self {
             wakeups: Arc::default(),
-            merge_committer: Arc::default(),
             check_refreshes: Arc::default(),
             auth_cache: AuthCache::default(),
             repo_events: RepoChangeBus::default(),
             dependency_graphs: Arc::default(),
             data_dir: Arc::new(data_dir),
-            git_segment_store,
-            repository_engine,
             _test_data_dir: Some(test_data_dir),
             ..self.clone()
         }

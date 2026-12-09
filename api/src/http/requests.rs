@@ -530,3 +530,21 @@ async fn read_policy(
         .await?
         .ok_or_else(|| ApiError::not_found(format!("repo {owner}/{repo_name} not found")))
 }
+
+pub(crate) async fn retired_revision_context(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, repo_name, _request_id)): Path<(String, String, String)>,
+) -> ApiError {
+    let user = match require_scope_user(&state, &headers).await {
+        Ok(user) => user,
+        Err(error) => return error,
+    };
+    let access = crate::repo_access::find_read_access(&state, &owner, &repo_name, Some(&user.id));
+    if let Err(error) = access.await {
+        return error;
+    }
+    ApiError::conflict(
+        "request base publication over revision-context is retired; update the Scope CLI and restack with git push",
+    )
+}

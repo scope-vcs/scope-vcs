@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn native_vcs_anonymous_readers_see_public_files_after_a_native_only_first_push() {
-    let native = native_with(true, RepoLifecycleState::AwaitingFirstPush).await;
+    let native = native_with(RepoLifecycleState::AwaitingFirstPush).await;
     let open = OpenRequest::head(false);
     let sync = SyncRequest {
         ref_name: "main".into(),

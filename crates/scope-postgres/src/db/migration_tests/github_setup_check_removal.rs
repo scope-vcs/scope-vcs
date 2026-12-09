@@ -36,7 +36,7 @@ async fn removing_setup_checks_drops_their_table_and_queued_branch_work() {
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     assert!(!relation_exists(&db, "scope_github_setup_checks").await);
     let kept = db

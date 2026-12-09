@@ -49,8 +49,8 @@ fn unauthenticated_cli_login_routes() -> Router<AppState> {
         )
 }
 
-fn self_limited_routes(native_vcs_enabled: bool) -> Router<AppState> {
-    let router = Router::new()
+fn self_limited_routes() -> Router<AppState> {
+    Router::new()
         .route(routes::REPO_EVENTS, get(http::repo_events::repo_events))
         .route(routes::GIT_INFO_REFS, get(git::git_info_refs))
         .route(routes::GIT_RECEIVE_PACK, post(git::git_receive_pack))
@@ -66,12 +66,8 @@ fn self_limited_routes(native_vcs_enabled: bool) -> Router<AppState> {
         .route(
             routes::REPO_REQUEST_ATTACHMENT_DERIVATIVE,
             get(http::request_media::get_derivative).head(http::request_media::get_derivative),
-        );
-    if native_vcs_enabled {
-        router.merge(crate::vcs::routes())
-    } else {
-        router
-    }
+        )
+        .merge(crate::vcs::routes())
 }
 
 pub fn worker_router(state: AppState) -> Router {
@@ -336,7 +332,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             routes::REPO_REQUEST_REVISION_CONTEXT,
-            post(http::request_revision_context::publish),
+            post(http::requests::retired_revision_context),
         )
         .route(
             routes::REPO_REQUEST_REVISION_FILE_DIFF,
@@ -445,10 +441,6 @@ pub fn router(state: AppState) -> Router {
         .route(
             routes::REPOSITORY_INVITE_ACCEPT,
             post(http::repo_collaboration::accept_repository_invite),
-        )
-        .route(
-            routes::REPO_PROJECTION_PREVIEW,
-            get(http::repos::get_projection_preview),
         );
 
     #[cfg(feature = "local-dev")]
@@ -468,7 +460,7 @@ pub fn router(state: AppState) -> Router {
         .layer(RequestBodyLimitLayer::new(
             request_limits::DEFAULT_REQUEST_BODY_BYTES,
         ))
-        .merge(self_limited_routes(state.native_vcs_enabled))
+        .merge(self_limited_routes())
         .with_state(state)
         .layer(middleware::from_fn(http::cli_compatibility::enforce))
         .layer(

@@ -59,7 +59,7 @@ async fn m0133_dependency_view_projections_validate_rows_and_cascade_with_their_
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     db.execute_unprepared(EXTRACTION_ROW).await.unwrap();
     assert!(db.execute_unprepared(EXTRACTION_ROW).await.is_err());

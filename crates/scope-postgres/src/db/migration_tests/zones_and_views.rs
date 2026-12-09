@@ -82,7 +82,7 @@ async fn v4_repositories_upgrade_through_projection_trees_into_zoned_views() {
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
     migrations::assert_exact_state(db.as_ref()).await.unwrap();
 
     let row = entities::repository::Entity::find_by_id("zones-owner/mono".to_string())

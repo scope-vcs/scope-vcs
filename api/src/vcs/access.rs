@@ -1,17 +1,14 @@
 use super::rebuild::ensure_current_policy;
-use crate::{
-    error::ApiError, git::git_read_scope_user, state::AppState,
-    use_cases::git_receive::request_ref::request_actor_can_edit_ref,
-};
+use crate::{error::ApiError, git::git_read_scope_user, state::AppState};
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
     policy::ScopePath,
     repo_config::RepoConfig,
     repository::{
-        RepoLifecycleState, VcsBackend,
+        RepoLifecycleState,
         access::{MainPushMode, RepositoryAccess, RepositoryActor},
     },
-    requests::Request,
+    requests::{Request, RequestViewer, request_policy},
     views::{ViewId, Views, ZoneId},
 };
 use scope_postgres::db::GitReadSource;
@@ -125,11 +122,6 @@ pub(super) async fn native_repo_for_source(
     let context = &source.context;
     let repository_readable = context.can_read(public_files_visible);
     match (repository_readable, context.can_read_view(view), anonymous) {
-        (true, true, _) if context.record.vcs_backend != VcsBackend::Native => {
-            Err(ApiError::conflict(format!(
-                "{owner}/{repo_name} stores its history in Git; use Git to clone and push it"
-            )))
-        }
         (true, true, _) => Ok(NativeRepo::new(
             context.record.id.clone(),
             context.record.incarnation_id.clone(),
@@ -159,7 +151,7 @@ pub(super) async fn web_read_access(
         .ok_or_else(|| repo_not_found(owner, repo_name))?;
     let public_files_visible = public_files_visible(state, &source).await?;
     let context = &source.context;
-    if !context.can_read(public_files_visible) || context.record.vcs_backend != VcsBackend::Native {
+    if !context.can_read(public_files_visible) {
         return Err(repo_not_found(owner, repo_name));
     }
     let view = match view {
@@ -179,9 +171,6 @@ pub(super) async fn web_read_access(
 
 async fn public_files_visible(state: &AppState, source: &GitReadSource) -> Result<bool, ApiError> {
     let context = &source.context;
-    if context.record.vcs_backend != VcsBackend::Native {
-        return Ok(source.public_files_visible);
-    }
     if context.access.actor != RepositoryActor::Public
         || context.record.lifecycle_state != RepoLifecycleState::Ready
     {
@@ -321,4 +310,21 @@ pub(super) async fn request_author_for_user(
         author_id: user_id,
         request,
     })
+}
+
+pub(crate) fn request_actor_can_edit_ref(
+    request: &Request,
+    actor_user_id: &str,
+    access: RepositoryAccess,
+    is_invitee: bool,
+    views: &Views,
+    address_view: &ViewId,
+) -> bool {
+    views.may_read_view(address_view, &request.view)
+        && request_policy(
+            request,
+            RequestViewer::new(access, Some(actor_user_id), is_invitee),
+            views,
+        )
+        .branch_mutable
 }

@@ -1,5 +1,4 @@
 mod access;
-pub(crate) mod backfill;
 pub(crate) mod compaction;
 pub(crate) mod git_bridge;
 pub(crate) mod git_export;
@@ -104,18 +103,6 @@ pub(crate) async fn merge_dependency_request(
     merge::merge_onto(state, &repo, request, onto).await
 }
 
-pub(crate) fn reject_native(
-    record: &scope_domain::repository::RepoRecord,
-    feature: &str,
-) -> Result<(), crate::error::ApiError> {
-    if record.vcs_backend == scope_domain::repository::VcsBackend::Native {
-        return Err(crate::error::ApiError::conflict(format!(
-            "{feature} is not available for native Scope VCS repositories yet"
-        )));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 pub(crate) async fn sync_for_tests(
     state: &AppState,
@@ -131,7 +118,7 @@ pub(crate) async fn sync_for_tests(
         axum::http::header::AUTHORIZATION,
         HeaderValue::from_str(bearer).unwrap(),
     );
-    let view = target_view(state, view)?;
+    let view = target_view(view)?;
     let repo = read_access(state, &headers, owner, repo, &view).await?;
     read::sync_with_limits(state, repo, request, limits).await
 }
@@ -158,10 +145,7 @@ pub(crate) async fn stage_without_commit_for_tests(
         .collect())
 }
 
-fn target_view(state: &AppState, view: &str) -> Result<ViewId, ApiError> {
-    if !state.native_vcs_enabled {
-        return Err(ApiError::not_found("not found"));
-    }
+fn target_view(view: &str) -> Result<ViewId, ApiError> {
     ViewId::parse(view).map_err(|_| ApiError::not_found(format!("view {view} not found")))
 }
 
@@ -170,7 +154,7 @@ async fn reader(
     headers: &HeaderMap,
     (view, owner, repo): (String, String, String),
 ) -> Result<NativeRepo, ApiError> {
-    let view = target_view(state, &view)?;
+    let view = target_view(&view)?;
     read_access(state, headers, &owner, &repo, &view).await
 }
 
@@ -179,7 +163,7 @@ async fn writer(
     headers: &HeaderMap,
     (view, owner, repo): (String, String, String),
 ) -> Result<NativeWriter, ApiError> {
-    let view = target_view(state, &view)?;
+    let view = target_view(&view)?;
     write_access(state, headers, &owner, &repo, &view).await
 }
 
@@ -456,7 +440,7 @@ async fn request_revision(
 ) -> Response {
     respond(
         async {
-            let view = target_view(&state, &view)?;
+            let view = target_view(&view)?;
             let author =
                 request_write_access(&state, &headers, (&owner, &repo, &view), &request_id).await?;
             let _permit = state.runtime_budgets.admit_native_vcs_write().await?;

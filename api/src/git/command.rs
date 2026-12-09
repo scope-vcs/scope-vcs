@@ -1,12 +1,11 @@
 use crate::{error::ApiError, runtime_budgets::RuntimeBudgets};
-use scope_git::DEFAULT_GIT_BRANCH;
 use scope_git_process::{
     ProcessCancellation, ProcessLimits, STDERR_DIAGNOSTIC_BYTES, run_cancellable, truncated_stderr,
 };
 use std::{
     path::Path as FsPath,
     process::{Command, ExitStatus, Output},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub(crate) fn git_process_output(
@@ -163,17 +162,12 @@ pub(crate) fn git_command_output_with_timeout(
     stdin: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<Vec<u8>, ApiError> {
-    cancellable_git_command_output(command, stdin, timeout, &ProcessCancellation::new())
-}
-
-pub(crate) fn cancellable_git_command_output(
-    command: &mut Command,
-    stdin: Option<Vec<u8>>,
-    timeout: Duration,
-    cancellation: &ProcessCancellation,
-) -> Result<Vec<u8>, ApiError> {
-    let output =
-        cancellable_git_process_output(command, stdin, ProcessLimits::new(timeout), cancellation)?;
+    let output = cancellable_git_process_output(
+        command,
+        stdin,
+        ProcessLimits::new(timeout),
+        &ProcessCancellation::new(),
+    )?;
     if output.status.success() {
         return Ok(output.stdout);
     }
@@ -182,10 +176,8 @@ pub(crate) fn cancellable_git_command_output(
     ))
 }
 
-pub(crate) fn git_command_output(
-    command: &mut Command,
-    stdin: Option<&[u8]>,
-) -> Result<Vec<u8>, ApiError> {
+#[cfg(test)]
+fn git_command_output(command: &mut Command, stdin: Option<&[u8]>) -> Result<Vec<u8>, ApiError> {
     git_command_output_with_timeout(
         command,
         stdin.map(Vec::from),
@@ -224,52 +216,6 @@ pub(crate) fn run_git_output(
     })
 }
 
-pub(crate) fn remaining_git_time(deadline: Instant) -> Result<Duration, ApiError> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|remaining| !remaining.is_zero())
-        .ok_or_else(|| ApiError::infrastructure_unavailable("Git inspection deadline exceeded"))
-}
-
-pub(crate) fn run_git_output_until(
-    repo: Option<&FsPath>,
-    args: &[&str],
-    action: &str,
-    deadline: Instant,
-) -> Result<Output, ApiError> {
-    git_process_output(
-        &mut git_repo_command(repo, args),
-        None,
-        ProcessLimits::new(remaining_git_time(deadline)?),
-    )
-    .map_err(|error| {
-        ApiError::infrastructure_unavailable(format!(
-            "failed {action}: {}",
-            error.operator_diagnostic()
-        ))
-    })
-}
-
-pub(crate) fn run_git_output_bounded(
-    repo: Option<&FsPath>,
-    args: &[&str],
-    action: &str,
-    max_stdout_bytes: usize,
-) -> Result<Output, ApiError> {
-    git_process_output(
-        &mut git_repo_command(repo, args),
-        None,
-        ProcessLimits::new(RuntimeBudgets::default_git_command_timeout())
-            .with_max_stdout_bytes(max_stdout_bytes),
-    )
-    .map_err(|error| match error.status() {
-        axum::http::StatusCode::PAYLOAD_TOO_LARGE => {
-            ApiError::payload_too_large(format!("{action} exceeded {max_stdout_bytes} bytes"))
-        }
-        _ => error,
-    })
-}
-
 pub(crate) fn successful_git_output(output: Output, action: &str) -> Result<Output, ApiError> {
     if output.status.success() {
         return Ok(output);
@@ -280,15 +226,7 @@ pub(crate) fn successful_git_output(output: Output, action: &str) -> Result<Outp
     )))
 }
 
-pub(crate) fn run_pack_sized_git(
-    repo: Option<&FsPath>,
-    args: &[&str],
-    action: &str,
-) -> Result<(), ApiError> {
-    let deadline = Instant::now() + RuntimeBudgets::default_git_pack_processing_timeout();
-    successful_git_output(run_git_output_until(repo, args, action, deadline)?, action).map(drop)
-}
-
+#[cfg(test)]
 pub(crate) fn run_git(repo: Option<&FsPath>, args: &[&str], action: &str) -> Result<(), ApiError> {
     successful_git_output(run_git_output(repo, args, action)?, action).map(drop)
 }
@@ -300,21 +238,6 @@ pub(crate) fn git_stdout_text(
 ) -> Result<String, ApiError> {
     let output = successful_git_output(run_git_output(Some(repo), args, action)?, action)?;
     String::from_utf8(output.stdout).map_err(ApiError::bad_request)
-}
-
-pub(crate) fn git_main_oid(repo: &FsPath, action: &str) -> Result<String, ApiError> {
-    Ok(git_stdout_text(
-        repo,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{DEFAULT_GIT_BRANCH}^{{commit}}"),
-        ],
-        action,
-    )?
-    .trim()
-    .to_string())
 }
 
 pub(crate) fn git_is_ancestor(
@@ -338,40 +261,6 @@ pub(crate) fn git_is_ancestor(
     }
 }
 
-pub(crate) fn git_contains_commit(
-    repo: &FsPath,
-    commit: &str,
-    tip: &str,
-    action: &str,
-) -> Result<bool, ApiError> {
-    let present = run_git_output(
-        Some(repo),
-        &["cat-file", "-e", &format!("{commit}^{{commit}}")],
-        action,
-    )?
-    .status
-    .success();
-    Ok(present && git_is_ancestor(repo, commit, tip, action)?)
-}
-
-pub(crate) fn git_ref_listing(
-    repo: &FsPath,
-    prefixes: &[&str],
-    action: &str,
-) -> Result<Vec<(String, String)>, ApiError> {
-    let mut args = vec!["for-each-ref", "--format=%(refname)%00%(objectname)"];
-    args.extend(prefixes.iter().copied());
-    let text = git_stdout_text(repo, &args, action)?;
-    text.lines()
-        .map(|line| {
-            let (refname, oid) = line
-                .split_once('\0')
-                .ok_or_else(|| ApiError::internal_message("invalid git ref listing"))?;
-            Ok((refname.to_string(), oid.to_string()))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,18 +280,6 @@ mod tests {
 
         assert!(truncated.ends_with("..."));
         assert!(truncated.is_char_boundary(truncated.len() - 3));
-    }
-
-    #[test]
-    fn bounded_git_output_names_the_action_when_stdout_is_too_large() {
-        let error =
-            run_git_output_bounded(None, &["--version"], "reading Git version", 1).unwrap_err();
-        assert_eq!(error.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        assert!(
-            error
-                .operator_diagnostic()
-                .contains("reading Git version exceeded 1 bytes")
-        );
     }
 
     #[cfg(unix)]
@@ -544,44 +421,7 @@ mod tests {
                 .operator_diagnostic()
                 .starts_with("checking ancestry:")
         );
-        crate::git::storage::remove_dir_if_exists(&repo).unwrap();
-    }
-
-    #[test]
-    fn ref_listing_parses_every_ref_under_the_requested_prefixes() {
-        let repo = temp_repo("ref-listing");
-        let head = commit(&repo, "first");
-        run_git(Some(&repo), &["tag", "v1"], "tag").unwrap();
-
-        let heads = git_ref_listing(&repo, &["refs/heads"], "listing heads").unwrap();
-        assert_eq!(heads, vec![("refs/heads/main".to_string(), head)]);
-        let all = git_ref_listing(&repo, &[], "listing refs").unwrap();
-        assert_eq!(all.len(), 2);
-        assert_eq!(all[1].0, "refs/tags/v1");
-        crate::git::storage::remove_dir_if_exists(&repo).unwrap();
-    }
-
-    #[test]
-    fn main_oid_reads_main_even_when_head_names_an_unborn_branch() {
-        let repo = temp_repo("main-oid");
-        let main = commit(&repo, "first");
-        run_git(
-            Some(&repo),
-            &["symbolic-ref", "HEAD", "refs/heads/master"],
-            "point head at an unborn branch",
-        )
-        .unwrap();
-
-        assert_eq!(git_main_oid(&repo, "reading main").unwrap(), main);
-        run_git(
-            Some(&repo),
-            &["update-ref", "-d", "refs/heads/main"],
-            "delete main",
-        )
-        .unwrap();
-        let error = git_main_oid(&repo, "reading main").unwrap_err();
-        assert!(error.operator_diagnostic().starts_with("reading main"));
-        crate::git::storage::remove_dir_if_exists(&repo).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 
     fn temp_repo(label: &str) -> PathBuf {

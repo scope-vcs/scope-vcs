@@ -192,7 +192,6 @@ fn grant_agents(state: &AppState) {
 
 pub(super) async fn repo_a() -> RepoA {
     let mut state = AppState::test_state();
-    state.native_vcs_enabled = true;
     cache_test_jwks(&state);
     grant_agents(&state);
     let owner_id = test_owner_id();

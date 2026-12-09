@@ -1,28 +1,18 @@
 use crate::{
-    error::ApiError,
-    git::request_refs::{with_request_revision_shelf_repo, with_request_revision_store_repo},
-    state::AppState,
-    use_cases::{
-        request_diff_file::{
-            RequestBlobContent, RequestDiffRange, request_blob_content, request_diff_file,
-            request_diff_side_oid,
-        },
-        request_revision_inspection::{commit_belongs_to_revision, request_commit_visible_paths},
-    },
+    error::ApiError, state::AppState, use_cases::request_diff_file::RequestDiffRange,
     vcs::request_reads,
 };
 use scope_domain::{
     policy::ScopePath,
-    repository::{VcsBackend, access::RepositoryAccessContext},
+    repository::access::RepositoryAccessContext,
     requests::{
-        Request, RequestDiffSide, RequestDiscussion, RequestDiscussionAnchor,
-        RequestDiscussionLines, RequestLinePosition, RequestRevision, carry_forward_line_range,
+        Request, RequestDiscussion, RequestDiscussionAnchor, RequestDiscussionLines,
+        RequestLinePosition, RequestRevision, carry_forward_line_range,
     },
 };
 use scope_postgres::db::RepositoryReadPolicy;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path as FsPath,
     sync::Arc,
 };
 
@@ -277,47 +267,19 @@ async fn inspect_revision_anchors(
         .request_revision(&request.id, revision_id)
         .await?
         .ok_or_else(|| ApiError::not_found("request revision not found"))?;
-    if is_native(reader) {
-        let targets = anchors
-            .iter()
-            .map(|anchor| {
-                (
-                    &anchor.range,
-                    &anchor.path,
-                    anchor.carried.map(|lines| lines.side),
-                )
-            })
-            .collect::<Vec<_>>();
-        let texts = request_reads::anchor_texts(state, reader, (request, &revision), &targets);
-        let texts = texts.await?;
-        return Ok(anchors.into_iter().zip(texts).collect());
-    }
-    let inspection_state = state.clone();
-    let reader = reader.clone();
-    with_request_revision_shelf_repo(
-        state,
-        &reader.context.incarnation(),
-        request,
-        &revision,
-        move |raw_repo, shelf, revision| {
-            anchors
-                .into_iter()
-                .map(|anchor| {
-                    let side = anchor.carried.map(|lines| lines.side);
-                    let original = side_text(
-                        &inspection_state,
-                        &reader,
-                        raw_repo,
-                        shelf,
-                        revision,
-                        (&anchor.range, &anchor.path, side),
-                    )?;
-                    Ok((anchor, original))
-                })
-                .collect()
-        },
-    )
-    .await
+    let targets = anchors
+        .iter()
+        .map(|anchor| {
+            (
+                &anchor.range,
+                &anchor.path,
+                anchor.carried.map(|lines| lines.side),
+            )
+        })
+        .collect::<Vec<_>>();
+    let texts = request_reads::anchor_texts(state, reader, (request, &revision), &targets);
+    let texts = texts.await?;
+    Ok(anchors.into_iter().zip(texts).collect())
 }
 
 async fn carry_to_latest(
@@ -327,53 +289,21 @@ async fn carry_to_latest(
     latest: &RequestRevision,
     anchors: Vec<CarriedAnchor>,
 ) -> Result<Vec<(String, RequestLinePosition)>, ApiError> {
-    if is_native(reader) {
-        let range = RequestDiffRange::Request;
-        let targets = anchors
-            .iter()
-            .map(|anchor| (&range, &anchor.path, Some(anchor.lines.side)))
-            .collect::<Vec<_>>();
-        let texts = request_reads::anchor_texts(state, reader, (request, latest), &targets);
-        let texts = texts.await?;
-        return Ok(anchors
-            .into_iter()
-            .zip(texts)
-            .map(|(anchor, newer)| {
-                let position = carried_position(anchor.lines, anchor.original, newer);
-                (anchor.discussion_id, position)
-            })
-            .collect());
-    }
-    let inspection_state = state.clone();
-    let reader = reader.clone();
-    with_request_revision_shelf_repo(
-        state,
-        &reader.context.incarnation(),
-        request,
-        latest,
-        move |raw_repo, shelf, revision| {
-            anchors
-                .into_iter()
-                .map(|anchor| {
-                    let newer = side_text(
-                        &inspection_state,
-                        &reader,
-                        raw_repo,
-                        shelf,
-                        revision,
-                        (
-                            &RequestDiffRange::Request,
-                            &anchor.path,
-                            Some(anchor.lines.side),
-                        ),
-                    )?;
-                    let position = carried_position(anchor.lines, anchor.original, newer);
-                    Ok((anchor.discussion_id, position))
-                })
-                .collect()
-        },
-    )
-    .await
+    let range = RequestDiffRange::Request;
+    let targets = anchors
+        .iter()
+        .map(|anchor| (&range, &anchor.path, Some(anchor.lines.side)))
+        .collect::<Vec<_>>();
+    let texts = request_reads::anchor_texts(state, reader, (request, latest), &targets);
+    let texts = texts.await?;
+    Ok(anchors
+        .into_iter()
+        .zip(texts)
+        .map(|(anchor, newer)| {
+            let position = carried_position(anchor.lines, anchor.original, newer);
+            (anchor.discussion_id, position)
+        })
+        .collect())
 }
 
 fn carried_position(
@@ -387,40 +317,6 @@ fn carried_position(
         }
         _ => RequestLinePosition::Outdated,
     }
-}
-
-fn is_native(reader: &RepositoryReadPolicy) -> bool {
-    reader.context.record.vcs_backend == VcsBackend::Native
-}
-
-fn side_text(
-    state: &AppState,
-    reader: &RepositoryReadPolicy,
-    raw_repo: &FsPath,
-    shelf: &FsPath,
-    revision: &RequestRevision,
-    (range, path, side): (&RequestDiffRange, &ScopePath, Option<RequestDiffSide>),
-) -> Result<request_reads::AnchorText, ApiError> {
-    let Some(file) = request_diff_file(
-        state,
-        reader,
-        &reader.context.access,
-        raw_repo,
-        revision,
-        range,
-        path,
-    )?
-    else {
-        return Ok(None);
-    };
-    let text = match side.and_then(|side| request_diff_side_oid(&file, side)) {
-        Some(oid) => match request_blob_content(state, shelf, oid)? {
-            RequestBlobContent::Text(text) => Some(Arc::from(text)),
-            RequestBlobContent::Binary { .. } => None,
-        },
-        None => None,
-    };
-    Ok(Some(text))
 }
 
 async fn visible_commits<'a>(
@@ -515,56 +411,14 @@ async fn visible_commits_in_revision(
     else {
         return Ok(BTreeSet::new());
     };
-    if is_native(&reader) {
-        let mut visible = BTreeSet::new();
-        for commit_oid in commit_oids {
-            let target = (request, &revision);
-            if request_reads::commit_visible(state, &reader, target, &commit_oid).await? {
-                visible.insert(commit_oid);
-            }
+    let mut visible = BTreeSet::new();
+    for commit_oid in commit_oids {
+        let target = (request, &revision);
+        if request_reads::commit_visible(state, &reader, target, &commit_oid).await? {
+            visible.insert(commit_oid);
         }
-        return Ok(visible);
     }
-    let inspection_state = state.clone();
-    with_request_revision_store_repo(
-        state,
-        &reader.context.incarnation(),
-        request,
-        &revision,
-        move |raw_repo, revision| {
-            let mut valid_commits = Vec::new();
-            for commit_oid in commit_oids {
-                if commit_belongs_to_revision(raw_repo, revision, &commit_oid)? {
-                    valid_commits.push(commit_oid);
-                }
-            }
-            if valid_commits.is_empty() {
-                return Ok(BTreeSet::new());
-            }
-            let resolved = crate::use_cases::request_inspection_policy::resolve_commits(
-                &inspection_state,
-                &reader,
-                reader.context.access.required_reader_view()?,
-                raw_repo,
-                &valid_commits,
-            )?;
-            let mut visible = BTreeSet::new();
-            for commit_oid in valid_commits {
-                let (_, hidden) = request_commit_visible_paths(
-                    raw_repo,
-                    &resolved,
-                    &reader.context.views,
-                    &reader.context.access,
-                    &commit_oid,
-                )?;
-                if !hidden {
-                    visible.insert(commit_oid);
-                }
-            }
-            Ok(visible)
-        },
-    )
-    .await
+    Ok(visible)
 }
 
 #[cfg(test)]

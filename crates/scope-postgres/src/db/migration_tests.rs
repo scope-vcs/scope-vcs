@@ -36,9 +36,35 @@ mod repository_landing_files;
 mod request_pack_compaction;
 mod request_review_bases;
 mod request_stacks;
+mod require_native_vcs;
 mod runtime_role_cluster;
 mod stack_auto_merge;
 mod zones_and_views;
+
+const NATIVE_VCS_GATE: &str = "m0143_require_native_vcs";
+
+pub(super) async fn migrate_before_native_gate(db: &DatabaseConnection) {
+    let pending = migrations::Migrator::get_pending_migrations(db)
+        .await
+        .unwrap();
+    let before_gate = pending
+        .iter()
+        .position(|migration| migration.name() == NATIVE_VCS_GATE)
+        .expect("pending migrations should include the native VCS gate");
+    if before_gate > 0 {
+        migrations::Migrator::up(db, Some(before_gate as u32))
+            .await
+            .unwrap();
+    }
+}
+
+pub(super) async fn migrate_through_native_gate(db: &DatabaseConnection) {
+    migrate_before_native_gate(db).await;
+    db.execute_unprepared("UPDATE scope_repositories SET vcs_backend = 'native'")
+        .await
+        .unwrap();
+    migrations::Migrator::up(db, None).await.unwrap();
+}
 
 pub(super) async fn isolated_database() -> (
     TestDatabaseTarget,

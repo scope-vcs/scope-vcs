@@ -182,7 +182,7 @@ async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone
 
 #[tokio::test]
 async fn native_vcs_first_native_push_initializes_an_awaiting_repository() {
-    let native = native_with(true, RepoLifecycleState::AwaitingFirstPush).await;
+    let native = native_with(RepoLifecycleState::AwaitingFirstPush).await;
     let readme = b"first\n".to_vec();
     let (status, _) = native
         .post("open", "public", Some(&member()), &OpenRequest::head(false))

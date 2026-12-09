@@ -203,15 +203,6 @@ fn recorded_stop_reasons(
         .collect()
 }
 
-fn push_head(repo: &FsPath, remote: &str, branch: &str, label: &str) {
-    run_git(
-        Some(repo),
-        &["push", remote, &format!("HEAD:refs/heads/{branch}")],
-        label,
-    )
-    .unwrap();
-}
-
 struct NativeAutoMerge {
     native: Native,
     request_id: String,
@@ -256,62 +247,6 @@ impl NativeAutoMerge {
     async fn main_seqs(&self) -> BTreeMap<ZoneId, u64> {
         self.native.sync("private", &owner(), false).await.frontier
     }
-}
-
-async fn pushed_git_request(
-    label: &str,
-    view: ViewId,
-) -> (AppState, TempGitRepo, String, String, String, TestServer) {
-    let (state, source, _main_head) =
-        super::push_intent_completion::published_git_fixture(label).await;
-    let app = router(state.clone());
-    let bearer = bearer_header();
-    let started = expect_json(
-        api_request(
-            app.clone(),
-            "POST",
-            &format!("/v1/repos/{TEST_REPO_ID}/requests"),
-            Some(&bearer),
-            Some(
-                &serde_json::json!({
-                    "name": AUTO_REQUEST_NAME,
-                    "view": view,
-                })
-                .to_string(),
-            ),
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
-    let request_id = started["request"]["id"].as_str().unwrap().to_string();
-    let (origin, server) = spawn_test_server(&state).await;
-    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    let public_request_source = if view == ViewId::parse("public").unwrap() {
-        let request_source = TempGitRepo(unique_test_path(&format!("{label}-public-request")));
-        let public_remote = format!("{origin}/git/public/{TEST_REPO_ID}");
-        run_git(
-            None,
-            &["clone", &public_remote, request_source.to_str().unwrap()],
-            "clone public main for auto merge request",
-        )
-        .unwrap();
-        Some(request_source)
-    } else {
-        None
-    };
-    let request_source = public_request_source.as_deref().unwrap_or(source.as_ref());
-    configure_bearer_header(request_source, &remote, &bearer);
-    commit_file(request_source, "auto-merge.txt", "merge this head\n");
-    push_head(
-        request_source,
-        &remote,
-        AUTO_REQUEST_NAME,
-        "push auto merge request",
-    );
-    let request_head = git_head_oid(request_source);
-    submit_request(app, &request_id, &bearer).await;
-    (state, source, remote, request_id, request_head, server)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -560,62 +495,6 @@ async fn public_main_advance_stops_authorization_as_needing_a_main_update() {
     assert_stopped(&stopped, "NeedsMainUpdate");
     assert_eq!(reconcile(state, attempt_time + 1).await, 0);
     assert_eq!(fixture.native.main_file("/auto-merge.txt").await, None);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn private_request_pool_restores_from_the_private_replica() {
-    let (state, source, remote, request_id, _head, _server) =
-        pushed_git_request("thin-private-snapshot", ViewId::parse("private").unwrap()).await;
-    for shelf in request_object_shelves(&state, &test_repo_incarnation()) {
-        fs::remove_dir_all(shelf).unwrap();
-    }
-    commit_file(&source, "auto-merge.txt", "second revision\n");
-    push_head(&source, &remote, AUTO_REQUEST_NAME, "push second revision");
-    let request = state
-        .metadata
-        .requests()
-        .request_for_tests(&request_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(request.change().unwrap().head_oid, git_head_oid(&source));
-
-    let cache_root = state.repository_engine.cache_root().to_path_buf();
-    for entry in fs::read_dir(&cache_root).unwrap() {
-        let path = entry.unwrap().path();
-        if path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("revision-")
-        {
-            fs::remove_dir_all(path).unwrap();
-        }
-    }
-    let revision = state
-        .metadata
-        .requests()
-        .latest_request_revision(&request_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let content = crate::git::request_refs::with_request_revision_store_repo(
-        &state,
-        &test_repo_incarnation(),
-        &request,
-        &revision,
-        |repo, revision| {
-            let output = run_git_output(
-                Some(repo),
-                &["show", &format!("{}:auto-merge.txt", revision.new_head_oid)],
-                "read revision file",
-            )?;
-            Ok(String::from_utf8(output.stdout).unwrap())
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(content, "second revision\n");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

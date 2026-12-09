@@ -56,7 +56,7 @@ async fn v3_configs_move_to_v4_with_open_audience_indexes() {
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
     migrations::assert_exact_state(db.as_ref()).await.unwrap();
 
     let open = db

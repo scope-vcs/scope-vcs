@@ -4,8 +4,6 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 export RUST_TEST_THREADS=4
 
-api_git_refs=workflow_tests::git_request_refs::
-
 lint() {
   cargo fmt --all --check
   cargo deny --locked check bans sources
@@ -14,8 +12,7 @@ lint() {
 }
 
 workspace() { cargo test --workspace --exclude api --locked; }
-api-git-refs() { cargo test -p api --locked --lib -- "$api_git_refs"; }
-api() { cargo test -p api --locked -- --skip "$api_git_refs"; }
+api() { cargo test -p api --locked; }
 
 local-dev-features() { cargo test -p api --features local-dev --locked dev::; }
 
@@ -25,10 +22,10 @@ smoke-seed-features() {
 }
 
 case "${1:-all}" in
-  all) lint; workspace; api-git-refs; api; local-dev-features; smoke-seed-features ;;
-  lint | workspace | api-git-refs | api | local-dev-features | smoke-seed-features) "$1" ;;
+  all) lint; workspace; api; local-dev-features; smoke-seed-features ;;
+  lint | workspace | api | local-dev-features | smoke-seed-features) "$1" ;;
   *)
-    echo "usage: dev/checks/backend [all|lint|workspace|api-git-refs|api|local-dev-features|smoke-seed-features]" >&2
+    echo "usage: dev/checks/backend [all|lint|workspace|api|local-dev-features|smoke-seed-features]" >&2
     exit 2
     ;;
 esac

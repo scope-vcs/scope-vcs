@@ -112,21 +112,6 @@ impl ApiError {
         error
     }
 
-    pub(crate) fn protected_paths(paths: Vec<String>) -> Self {
-        let message = format!(
-            "public request cannot change maintainer-controlled paths: {}",
-            paths.join(", ")
-        );
-        let mut error = Self::new(ErrorKind::Conflict, message);
-        error.code = ErrorCode::ProtectedPath;
-        error.fields.paths = paths;
-        error.instruction = Some(
-            "Move maintainer-controlled changes to a maintainer-authored change, then retry."
-                .to_string(),
-        );
-        error
-    }
-
     pub(crate) fn with_instruction(mut self, instruction: impl Into<String>) -> Self {
         self.instruction = Some(instruction.into());
         self
@@ -152,11 +137,6 @@ impl ApiError {
         body.instruction = self.instruction;
         body.retryable = retryable;
         (status, body)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn public_message(&self) -> &str {
-        &self.public_message
     }
 
     pub(crate) fn into_public_message(self) -> String {
@@ -267,12 +247,6 @@ impl From<scope_domain::error::DomainError> for ApiError {
             DomainErrorKind::NotFound => Self::new(ErrorKind::NotFound, error.message),
             DomainErrorKind::InvariantViolation => Self::internal_message(error.message),
         }
-    }
-}
-
-impl From<scope_git::GitStorageLimitError> for ApiError {
-    fn from(error: scope_git::GitStorageLimitError) -> Self {
-        Self::infrastructure_unavailable(format!("{error}; retry after compaction"))
     }
 }
 
@@ -489,19 +463,5 @@ mod tests {
         assert!(message.starts_with(INTERNAL_PUBLIC_MESSAGE));
         assert!(message.contains("(reference: err_"));
         assert!(!message.contains("/srv/private.git"));
-    }
-
-    #[tokio::test]
-    async fn protected_path_errors_preserve_paths_and_remediation() {
-        let response =
-            ApiError::protected_paths(vec![".scope/RULES.md".to_string()]).into_response();
-
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let body = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
-        let error: ErrorResponse = serde_json::from_slice(&body).unwrap();
-        assert_eq!(error.code, ErrorCode::ProtectedPath);
-        assert_eq!(error.fields.paths, [".scope/RULES.md"]);
-        assert!(error.instruction.is_some());
-        assert!(!error.retryable);
     }
 }

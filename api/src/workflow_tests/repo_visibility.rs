@@ -1,5 +1,4 @@
 use super::*;
-use scope_domain::views::ZoneId;
 use serde_json::json;
 
 async fn mutate_repo(state: &AppState, configure: impl FnOnce(&mut Repository)) {
@@ -14,43 +13,6 @@ async fn mutate_repo(state: &AppState, configure: impl FnOnce(&mut Repository)) 
         .unwrap();
 }
 
-fn set_git_private(repo: &mut Repository, public_path: Option<&str>) {
-    repo.repo_config = repo_config(ZoneId::parse("private").unwrap());
-    repo.policy = Policy::new(ZoneId::parse("private").unwrap());
-    if let Some(path) = public_path {
-        repo.policy
-            .add_rule(
-                LabelRule {
-                    path: ScopePath::parse(path).unwrap(),
-                    zone: scope_domain::views::ZoneId::parse("public").unwrap(),
-                },
-                &scope_domain::views::Views::builtin(),
-            )
-            .unwrap();
-    }
-}
-
-fn add_git_mixed_commit(state: &AppState, repo: &mut Repository) {
-    repo.graph.commits.push(logical_commit(
-        "rv1",
-        "initial",
-        vec![
-            history_change(
-                "/README.md",
-                ZoneId::parse("public").unwrap(),
-                None,
-                Some(source_blob(state, "hello")),
-            ),
-            history_change(
-                "/secret.txt",
-                ZoneId::parse("private").unwrap(),
-                None,
-                Some(source_blob(state, "secret")),
-            ),
-        ],
-    ));
-}
-
 async fn set_private(state: &AppState, public_path: Option<&str>) {
     set_test_default_zone(state, "private").await;
     if let Some(path) = public_path {
@@ -61,76 +23,6 @@ async fn set_private(state: &AppState, public_path: Option<&str>) {
 async fn seed_mixed(state: &AppState) {
     let files = [("/README.md", "hello"), ("/secret.txt", "secret")];
     seed_main(state, "initial", &files).await;
-}
-
-#[tokio::test]
-async fn public_files_follow_the_projection_not_the_live_tree() {
-    let state = git_test_state_with_repo();
-    cache_test_jwks(&state);
-    mutate_repo(&state, |repo| {
-        let public = source_blob(&state, "public readme");
-        repo.graph.commits.extend([
-            logical_commit(
-                "rv1",
-                "public version",
-                vec![history_change(
-                    "/README.md",
-                    ZoneId::parse("public").unwrap(),
-                    None,
-                    Some(public.clone()),
-                )],
-            ),
-            logical_commit(
-                "rv2",
-                "private draft",
-                vec![history_change(
-                    "/README.md",
-                    ZoneId::parse("private").unwrap(),
-                    Some(public.clone()),
-                    Some(source_blob(&state, "private draft")),
-                )],
-            ),
-        ]);
-        repo.visibility_change_sets.push(
-            scope_domain::visibility_changes::VisibilityChangeSet::new(
-                "vchg_hide".into(),
-                Some("rv1".into()),
-                Some("rv2".into()),
-                test_owner_id(),
-                vec![scope_domain::visibility_changes::VisibilityChange {
-                    path: ScopePath::parse("/README.md").unwrap(),
-                    old_label: ZoneId::parse("public").unwrap(),
-                    new_label: ZoneId::parse("private").unwrap(),
-                    current_content: Some(public),
-                }],
-                None,
-            )
-            .unwrap(),
-        );
-    })
-    .await;
-    let files = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/files",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(files.status(), StatusCode::NOT_FOUND);
-    let owner = api_request(
-        router(state),
-        "GET",
-        "/v1/repos/owner/repo/files/content?path=README.md",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(owner.status(), StatusCode::OK);
-    assert_eq!(
-        response_json(owner).await["content"]["text"],
-        "private draft"
-    );
 }
 
 #[tokio::test]
@@ -179,57 +71,6 @@ async fn file_content_hides_unpublished_repo_during_projection_rebuild() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn published_repo_projection_preview_serves_public_file_subset() {
-    let state = git_test_state_with_repo();
-    mutate_repo(&state, |repo| {
-        set_git_private(repo, Some("/README.md"));
-        add_git_mixed_commit(&state, repo);
-        repo.graph.commits.push(logical_commit(
-            "rv2",
-            "private notes",
-            vec![history_change(
-                "/notes/private.md",
-                ZoneId::parse("private").unwrap(),
-                None,
-                Some(source_blob(&state, "private notes")),
-            )],
-        ));
-    })
-    .await;
-    cache_test_jwks(&state);
-
-    let public = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/projection-preview?view=public",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(public.status(), StatusCode::OK);
-    let public = response_json(public).await;
-    assert_eq!(public["view"], "public");
-    assert_eq!(public["summary"]["visible_files"], 1);
-    assert_eq!(public["summary"]["hidden_files"], 0);
-    assert_eq!(public["summary"]["hidden_commits"], 0);
-    assert_eq!(public["files"][0]["path"], "/README.md");
-
-    let owner = api_request(
-        router(state),
-        "GET",
-        "/v1/repos/owner/repo/projection-preview?view=public",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(owner.status(), StatusCode::OK);
-    let owner = response_json(owner).await;
-    assert_eq!(owner["summary"]["visible_files"], 1);
-    assert_eq!(owner["summary"]["hidden_files"], 2);
-    assert_eq!(owner["summary"]["hidden_commits"], 1);
 }
 
 #[tokio::test]

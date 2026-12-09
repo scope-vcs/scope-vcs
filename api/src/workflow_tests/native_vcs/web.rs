@@ -1,5 +1,4 @@
 use super::*;
-use scope_vcs::ChangeId;
 use serde_json::Value;
 
 const README: &[u8] = b"# public readme\n";
@@ -135,32 +134,6 @@ async fn native_web_reads_serve_each_view_only_its_zones() {
         .await;
     assert_eq!(secret["content"]["text"], "private key material\n");
     assert_eq!(secret["label"], "private");
-}
-
-#[tokio::test]
-async fn native_web_reads_leave_git_backed_repositories_on_git() {
-    let native = native().await;
-    native.seed_web_files().await;
-    native.set_backend("git").await;
-    let files = native
-        .read_ok(&repo_uri("files?view=private"), Some(&owner()))
-        .await;
-    assert!(!paths(&files).contains(&"/secret/key.txt".to_string()));
-    let (status, _) = native
-        .get_json(
-            &repo_uri("files/content?path=secret/key.txt"),
-            Some(&owner()),
-        )
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let history = native
-        .read_ok(&repo_uri("history?view=private&feed=all"), Some(&owner()))
-        .await;
-    assert!(
-        entry_ids(&history)
-            .iter()
-            .all(|id| ChangeId::from_hex(id).is_err())
-    );
 }
 
 #[tokio::test]
@@ -529,28 +502,6 @@ async fn native_repository_made_public_is_readable_on_the_first_anonymous_read()
             assert_eq!(body["repositories"], serde_json::json!([]), "{body}");
         } else {
             assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn native_web_reads_fail_closed_when_native_vcs_is_disabled() {
-    let native = native().await;
-    native.seed_web_files().await;
-    let mut state = native.state.clone();
-    state.native_vcs_enabled = false;
-    let disabled = Native {
-        app: router(state.clone()),
-        state,
-    };
-    for bearer in [Some(owner()), Some(member()), None] {
-        for uri in [
-            repo_uri("files"),
-            repo_uri("files/content?path=README.md"),
-            repo_uri("history"),
-        ] {
-            let (status, body) = disabled.get_json(&uri, bearer.as_deref()).await;
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
         }
     }
 }

@@ -46,7 +46,7 @@ async fn stack_migration_preserves_main_and_enforces_parent_pins_and_receipt_ide
             'git_file_mode', '100644', 'size_bytes', 1
         );
     "#).await.unwrap();
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
     let main = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
         "SELECT stack_status, stack_depth, base_kind, review_base_oid FROM scope_requests WHERE id = 'parent'"
     )).await.unwrap().unwrap();
@@ -284,7 +284,7 @@ async fn stack_migration_backfills_revision_versions_from_ordered_base_transitio
         ) VALUES ('first-change-1', 'first-change', 1, 'version-owner', repeat('a',40),
             repeat('f',40), 'Main', repeat('b',40), repeat('b',40), TRUE, jsonb_build_object('content_ref', jsonb_build_object('GitBundleSha256', repeat('f',64)), 'sha256', repeat('f',64), 'git_oid', repeat('b',40), 'git_file_mode', '100644', 'size_bytes', 1), 1);
     "#).await.unwrap();
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
     let versions = db
         .query_all_raw(Statement::from_string(
             DatabaseBackend::Postgres,

@@ -9,7 +9,6 @@ use scope_vcs::{
 use serde::{Serialize, de::DeserializeOwned};
 
 mod backends;
-mod backfill;
 mod dependencies;
 mod git_bridge;
 mod github;
@@ -49,10 +48,9 @@ pub(super) fn native_config() -> RepoConfig {
     config
 }
 
-pub(super) async fn native_with(enabled: bool, lifecycle: RepoLifecycleState) -> Native {
-    let mut state = test_state_with_repo();
+pub(super) async fn native_with(lifecycle: RepoLifecycleState) -> Native {
+    let state = test_state_with_repo();
     cache_test_jwks(&state);
-    state.native_vcs_enabled = enabled;
     let member_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", MEMBER_SUBJECT);
     state
         .metadata
@@ -79,16 +77,14 @@ pub(super) async fn native_with(enabled: bool, lifecycle: RepoLifecycleState) ->
         })
         .await
         .unwrap();
-    let native = Native {
+    Native {
         app: router(state.clone()),
         state,
-    };
-    native.set_backend("native").await;
-    native
+    }
 }
 
 pub(super) async fn native() -> Native {
-    native_with(true, RepoLifecycleState::Ready).await
+    native_with(RepoLifecycleState::Ready).await
 }
 
 pub(super) fn owner() -> String {
@@ -116,17 +112,6 @@ pub(super) fn upload(contents: &[u8]) -> UploadedObject {
 }
 
 impl Native {
-    pub(super) async fn set_backend(&self, backend: &str) {
-        self.state
-            .metadata
-            .admin()
-            .execute_for_tests(&format!(
-                "UPDATE scope_repositories SET vcs_backend = '{backend}' WHERE id = '{TEST_REPO_ID}'"
-            ))
-            .await
-            .unwrap();
-    }
-
     pub(super) async fn call(
         &self,
         method: &str,
@@ -325,24 +310,6 @@ pub(super) fn manifest_paths(open: &OpenResponse, zone_name: &str) -> Vec<String
                 .collect()
         })
         .unwrap_or_default()
-}
-
-#[tokio::test]
-async fn native_vcs_routes_are_not_found_while_the_flag_is_off() {
-    let native = native_with(false, RepoLifecycleState::Ready).await;
-    let open = OpenRequest::head(false);
-    for action in ["open", "sync", "prepare", "apply", "merge", "objects"] {
-        let (status, _) = native.post(action, "private", Some(&owner()), &open).await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{action}");
-    }
-    let slab = routes::vcs_slab("private", TEST_REPO_OWNER, TEST_REPO_NAME, "public", "ab");
-    let (status, _) = native.call("GET", &slab, Some(&owner()), None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
-    let apply = routes::vcs_apply("private", TEST_REPO_OWNER, TEST_REPO_NAME);
-    let oversized = "x".repeat(3 * 1024 * 1024);
-    let (status, _) = native.call("POST", &apply, None, Some(oversized)).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

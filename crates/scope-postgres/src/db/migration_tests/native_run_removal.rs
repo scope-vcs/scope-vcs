@@ -132,7 +132,7 @@ async fn removing_native_runs_releases_their_sources_and_reevaluates_their_reque
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     let requests = db
         .query_all_raw(Statement::from_string(

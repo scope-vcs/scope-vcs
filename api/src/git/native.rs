@@ -178,7 +178,6 @@ async fn receive_push(
             remote_user: pusher.user_id(),
         },
         commands.body,
-        None,
     )
     .await?;
     if !cgi.status.is_success() {

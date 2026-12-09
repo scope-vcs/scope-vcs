@@ -39,7 +39,7 @@ Node scale label: ${report.config.nodeScaleLabel}
 
 Protocol label: ${report.config.protocolLabel}
 
-API permit labels per process: receive-pack ${permits.receivePack}, upload-pack ${permits.uploadPack}, Git materialization ${permits.gitMaterialization}, Git read ${permits.gitRead}, Git segment ingest ${permits.gitSegmentIngest}, object store ${permits.objectStore}.
+API permit labels per process: receive-pack ${permits.receivePack}, upload-pack ${permits.uploadPack}, object store ${permits.objectStore}, native VCS write ${permits.nativeVcsWrite}, native VCS read ${permits.nativeVcsRead}.
 
 | Workload | Status | Operations/s | Logical MiB/s | Completion p95 ms | TTFB p95 ms | Completion p99 ms | Observed MiB/s |
 |---|---|---:|---:|---:|---:|---:|---:|

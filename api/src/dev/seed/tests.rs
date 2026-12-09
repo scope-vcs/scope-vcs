@@ -22,9 +22,7 @@ fn seed_user() -> DevSeedUser {
 const PUBLIC_DEMO_UPDATE_ID: &str = "99e8891395874d8c4644d6bb4df29daa";
 
 fn native_state() -> AppState {
-    let mut state = AppState::test_state();
-    state.native_vcs_enabled = true;
-    state
+    AppState::test_state()
 }
 
 async fn seeded() -> AppState {
