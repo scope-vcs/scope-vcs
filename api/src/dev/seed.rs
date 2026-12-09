@@ -1,4 +1,47 @@
-use scope_domain::views::{ViewId, Views, ZoneId};
+#[path = "seed/asked_requests.rs"]
+mod asked_requests;
+#[path = "seed/dependency_repositories.rs"]
+mod dependency_repositories;
+#[path = "seed/request_discussion_gallery.rs"]
+mod request_discussion_gallery;
+#[path = "seed/request_discussions.rs"]
+mod request_discussions;
+#[path = "seed/request_revisions.rs"]
+mod request_revisions;
+#[cfg(test)]
+#[path = "seed/tests.rs"]
+mod tests;
+
+use crate::{
+    error::ApiError,
+    seed_user::{DevSeedUser, seed_user_account},
+    state::AppState,
+    vcs::seed::{self as native, SeedBase, SeedCommit, SeedFiles},
+};
+use request_revisions::{BOUNDED_RETRY_REVISIONS, Revised, RevisionSpec};
+use scope_domain::{
+    account::UserAccount,
+    policy::{LabelRule, ScopePath},
+    repo_config::RepoConfigFileRule,
+    repository::{RepoLifecycleState, Repository, VcsBackend},
+    requests::{
+        EditRequestIdentityInput, Request, RequestActor, RequestActorRole, RequestBase,
+        StartRequestFacts, StartRequestInput, edit_request_identity, start_request,
+    },
+    views::{ViewId, Views, ZoneId},
+};
+use scope_postgres::db::CatalogFixture;
+use std::collections::BTreeMap;
+
+const SEEDED_AT_UNIX: i64 = 1_700_000_000;
+
+fn seed_commit<'a>(id: &'a str, message: &'a str, offset: i64) -> SeedCommit<'a> {
+    SeedCommit {
+        id,
+        message,
+        occurred_at_unix: SEEDED_AT_UNIX + offset,
+    }
+}
 
 fn full_view() -> ViewId {
     Views::builtin().full().clone()
@@ -22,58 +65,6 @@ fn open_view() -> Result<ViewId, ApiError> {
         .cloned()
         .ok_or_else(|| ApiError::internal_message("built-in views have no open view"))
 }
-#[path = "seed/asked_requests.rs"]
-mod asked_requests;
-#[path = "seed/git_fixtures.rs"]
-mod git_fixtures;
-use git_fixtures::*;
-#[cfg(any(test, feature = "local-dev"))]
-#[path = "seed/dependency_repositories.rs"]
-mod dependency_repositories;
-#[path = "seed/git_segments.rs"]
-mod git_segments;
-#[cfg(feature = "local-dev")]
-#[path = "seed/request_discussion_gallery.rs"]
-mod request_discussion_gallery;
-#[path = "seed/request_discussions.rs"]
-mod request_discussions;
-#[path = "seed/request_revisions.rs"]
-mod request_revisions;
-#[cfg(test)]
-#[path = "seed/tests.rs"]
-mod tests;
-use git_segments::{SeedPoolPack, store_seed_git_pack, store_seed_request_pack};
-#[cfg(feature = "local-dev")]
-pub(crate) use request_discussion_gallery::seed_request_discussion_gallery;
-use request_revisions::SeedRequestRevision;
-use scope_git::DEFAULT_GIT_BRANCH;
-
-use crate::error::ApiError;
-use crate::seed_user::{DevSeedUser, seed_user_account};
-use scope_domain::{
-    account::UserAccount,
-    content::SourceBlob,
-    policy::{LabelRule, ScopePath},
-    projection::LogicalCommitOrigin,
-    projection::{FileChange, LogicalCommit},
-    repository::git::GitHead,
-    repository::{RepoLifecycleState, Repository},
-    requests::{
-        EditRequestIdentityInput, RecordRequestRevisionInput, RecordWorkingRequestUploadInput,
-        RequestActorRole, RequestRevisionGitFacts, StartRequestFacts, StartRequestInput,
-        canonical_request_ref, edit_request_identity, record_request_revision,
-        record_working_request_upload, start_request,
-    },
-};
-use scope_storage::{ObjectStore, content_object_for_bytes, object_key};
-use std::{
-    fs,
-    path::Path as FsPath,
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-};
-
-static SEED_TEMP_REPO_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 const PUBLIC_DEMO_README_HTML: &str = r#"<!doctype html>
 <html lang="en">
@@ -209,68 +200,66 @@ const UPDATE_DEMO_CACHE_NOTE: &str =
     "# Cache note\n\nRecord the tradeoff without changing repository behavior.\n";
 const UPDATE_DEMO_CSV_EXPORT: &str = "export function toCsv(columns: string[], rows: string[][]) {\n  return [columns, ...rows].map((row) => row.join(',')).join('\\n')\n}\n";
 
-pub(crate) async fn catalog(
-    object_store: &dyn ObjectStore,
-    git_segment_store: &scope_storage::GitSegmentStore,
-    seed_user: DevSeedUser,
-) -> Result<scope_postgres::db::CatalogFixture, ApiError> {
-    let objects = SeedObjects::default();
-    let catalog = build_catalog(&objects, git_segment_store, seed_user)?;
-    objects.store(object_store).await?;
-    Ok(catalog)
-}
-
-fn build_catalog(
-    object_store: &SeedObjects,
-    git_segment_store: &scope_storage::GitSegmentStore,
-    seed_user: DevSeedUser,
-) -> Result<scope_postgres::db::CatalogFixture, ApiError> {
+pub(crate) async fn seed(state: &AppState, seed_user: DevSeedUser) -> Result<(), ApiError> {
+    if !state.native_vcs_enabled {
+        return Err(ApiError::internal_message(
+            "the local dev seed stores native Scope VCS repositories; set SCOPE_NATIVE_VCS=1",
+        ));
+    }
     let owner = seed_user_account(seed_user);
-    let [contributor, maintainer] = request_discussions::collaborators();
-    let mut catalog = scope_postgres::db::CatalogFixture::default();
-    catalog.users.insert(owner.id.clone(), owner.clone());
-    catalog.users.insert(contributor.id.clone(), contributor);
-    catalog.users.insert(maintainer.id.clone(), maintainer);
-
-    let (mut update_demo, request_gallery, update_pack) =
-        update_demo(object_store, git_segment_store, &owner)?;
+    let mut catalog = CatalogFixture::default();
+    for user in std::iter::once(owner.clone()).chain(request_discussions::collaborators()) {
+        catalog.users.insert(user.id.clone(), user);
+    }
+    let public_demo = repo(&owner, "public-demo")?;
+    let mut update_demo = repo(&owner, "update-demo")?;
     request_discussions::add_maintainer(&mut update_demo);
-    let (published_demo, published_pack) = published_demo(object_store, git_segment_store, &owner)?;
-    published_pack.add_to(&mut catalog);
-    update_pack.add_to(&mut catalog);
-    for repo in [published_demo, update_demo] {
-        catalog.repositories.insert(repo.record.id.clone(), repo);
-    }
-    seed_request_gallery(&mut catalog, &owner, request_gallery)?;
-    #[cfg(any(test, feature = "local-dev"))]
+    let dependencies = dependency_repositories::REPOSITORIES
+        .iter()
+        .map(|fixture| Ok((repo(&owner, fixture.name)?, fixture)))
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let repos = [&public_demo, &update_demo];
+    for repo in repos
+        .into_iter()
+        .chain(dependencies.iter().map(|(repo, _)| repo))
     {
-        for (repo, main_pack) in dependency_repositories::seed_dependency_repositories(
-            object_store,
-            git_segment_store,
-            &owner,
-        )? {
-            main_pack.add_to(&mut catalog);
-            catalog.repositories.insert(repo.record.id.clone(), repo);
-        }
+        catalog
+            .repositories
+            .insert(repo.record.id.clone(), repo.clone());
     }
-
-    for repo in catalog.repositories.values() {
-        let path = ScopePath::parse(scope_domain::landing_file::REPOSITORY_LANDING_FILE_PATH)
-            .map_err(ApiError::internal)?;
-        if let Some(blob) = repo.live_files.get(&path) {
-            let bytes = object_store.bytes(blob)?;
-            let landing =
-                scope_domain::landing_file::RepositoryLandingFile::from_source_blob(blob, bytes)
-                    .map_err(ApiError::internal)?;
-            catalog
-                .repository_landing_files
-                .insert(repo.record.id.clone(), landing);
-        }
+    let repositories = catalog.repositories.clone();
+    let admin = state.metadata.admin();
+    admin.replace_catalog_for_seed(catalog).await?;
+    let public_files = [
+        ("/README.html", PUBLIC_DEMO_README_HTML),
+        ("/src/app.ts", PUBLIC_DEMO_APP),
+        ("/internal/plan.md", PUBLIC_DEMO_PLAN),
+    ];
+    let public_commit = seed_commit("dev-public-1", "Seed public demo", 0);
+    native::commit_main(state, &public_demo, public_commit, &public_files).await?;
+    for (repo, fixture) in &dependencies {
+        let (id, message) = (
+            format!("dev-{}-1", fixture.name),
+            format!("Seed {}", fixture.name),
+        );
+        native::commit_main(state, repo, seed_commit(&id, &message, 0), fixture.files).await?;
     }
-    Ok(catalog)
+    let mut requests = CatalogFixture {
+        repositories,
+        ..CatalogFixture::default()
+    };
+    seed_update_demo(state, &mut requests, &owner, &update_demo).await?;
+    let uploads = requests.native_request_uploads.values();
+    let slabs = uploads
+        .flat_map(|upload| upload.slabs.clone())
+        .collect::<Vec<_>>();
+    if let Err(error) = admin.extend_catalog_for_seed(requests).await {
+        native::discard(state, &slabs, &error).await;
+        return Err(error.into());
+    }
+    request_discussion_gallery::seed_request_discussion_gallery(&state.metadata).await
 }
 
-#[cfg(any(test, feature = "local-dev"))]
 pub(crate) fn actor_account(seed_user: DevSeedUser, handle: &str) -> Option<UserAccount> {
     let owner = seed_user_account(seed_user);
     if owner.handle == handle {
@@ -281,191 +270,212 @@ pub(crate) fn actor_account(seed_user: DevSeedUser, handle: &str) -> Option<User
         .find(|actor| actor.handle == handle)
 }
 
-fn published_demo(
-    object_store: &SeedObjects,
-    git_segment_store: &scope_storage::GitSegmentStore,
-    owner: &UserAccount,
-) -> Result<(Repository, SeedPoolPack), ApiError> {
-    let mut repo = repo(owner, "public-demo", open_zone()?)?;
-    let readme = blob(object_store, PUBLIC_DEMO_README_HTML);
-    let app = blob(object_store, PUBLIC_DEMO_APP);
-    let private_plan = blob(object_store, PUBLIC_DEMO_PLAN);
-    let private_path = ScopePath::parse("/internal/plan.md").map_err(ApiError::internal)?;
+fn repo(owner: &UserAccount, name: &str) -> Result<Repository, ApiError> {
+    let incarnation = format!(
+        "repoi_seed_{}",
+        scope_domain::repository::repo_id(&owner.handle, name)
+    );
+    let mut repo = Repository::new(owner, name, open_zone()?, incarnation)
+        .map_err(|error| ApiError::internal_message(error.to_string()))?;
+    let rule = LabelRule {
+        path: ScopePath::parse("/internal").map_err(ApiError::internal)?,
+        zone: full_zone(),
+    };
     repo.policy
-        .add_rule(
-            LabelRule {
-                path: private_path.clone(),
-                zone: full_zone(),
-            },
-            repo.repo_config.views(),
-        )
+        .add_rule(rule, repo.repo_config.views())
         .map_err(ApiError::internal)?;
-    repo.graph.commits.push(commit(
-        &repo,
-        "dev-public-1",
-        "Seed public demo",
-        vec![
-            add_change("/README.html", readme, open_zone()?)?,
-            add_change("/src/app.ts", app, open_zone()?)?,
-            add_change(private_path.as_str(), private_plan, full_zone())?,
-        ],
-    ));
-    populate_seed_live_files(&mut repo);
+    repo.repo_config.files.rules.push(RepoConfigFileRule {
+        path: "/internal/**".to_string(),
+        zone: full_zone(),
+    });
     repo.record.lifecycle_state = RepoLifecycleState::Ready;
-    let (head, main_pack) = git_pack_state(
-        git_segment_store,
-        &repo.record.id,
-        "public-demo-live",
-        &[SeedGitCommit {
-            files: &[
-                ("README.html", PUBLIC_DEMO_README_HTML),
-                ("src/app.ts", PUBLIC_DEMO_APP),
-                ("internal/plan.md", PUBLIC_DEMO_PLAN),
-            ],
-            message: "Seed public demo",
-        }],
-    )?;
-    repo.git_head = Some(head);
-    Ok((repo, main_pack))
+    repo.record.vcs_backend = VcsBackend::Native;
+    Ok(repo)
 }
 
-fn update_demo(
-    object_store: &SeedObjects,
-    git_segment_store: &scope_storage::GitSegmentStore,
+async fn seed_update_demo(
+    state: &AppState,
+    catalog: &mut CatalogFixture,
     owner: &UserAccount,
-) -> Result<(Repository, SeedRequestGallery, SeedPoolPack), ApiError> {
-    let mut repo = repo(owner, "update-demo", open_zone()?)?;
-    let initial_readme = blob(object_store, UPDATE_DEMO_INITIAL_README);
-    let internal_notes = blob(object_store, UPDATE_DEMO_INTERNAL_NOTES);
-    let internal_path = ScopePath::parse("/internal/notes.md").map_err(ApiError::internal)?;
-    repo.policy
-        .add_rule(
-            LabelRule {
-                path: ScopePath::parse("/internal").map_err(ApiError::internal)?,
-                zone: full_zone(),
+    repo: &Repository,
+) -> Result<(), ApiError> {
+    let (full, public) = (full_view(), open_view()?);
+    let initial_files = [
+        ("/README.md", UPDATE_DEMO_INITIAL_README),
+        ("/internal/notes.md", UPDATE_DEMO_INTERNAL_NOTES),
+    ];
+    let initial_commit = seed_commit("dev-update-1", "Seed update demo", 0);
+    native::commit_main(state, repo, initial_commit, &initial_files).await?;
+    let initial = native::main_base(state, repo, &full).await?;
+    let release: &'static SeedFiles<'static> = &[("/docs/release.md", UPDATE_DEMO_RELEASE_GUIDE)];
+    let release_commit = seed_commit("dev-update-2", "Document release flow", 10);
+    native::commit_main(state, repo, release_commit, release).await?;
+    let main = native::main_base(state, repo, &full).await?;
+    let public_main = native::main_base(state, repo, &public).await?;
+    let request = |id, name, title, view: &ViewId, base: &SeedBase| SeedRequest {
+        id,
+        name,
+        title,
+        view: view.clone(),
+        base: base.clone(),
+        files: &[],
+        description_markdown: None,
+        revisions: &[],
+        outcome: SeedRequestOutcome::Open,
+        now_unix: 0,
+    };
+    let requests = [
+        SeedRequest {
+            files: &[("/docs/request-queue.md", UPDATE_DEMO_QUEUE_DRAFT)],
+            description_markdown: Some("A private working draft for the request author."),
+            outcome: SeedRequestOutcome::Draft,
+            now_unix: 1_800_000_050,
+            ..request(
+                "req_demo_working",
+                "request-queue-copy",
+                "Tighten request queue copy",
+                &public,
+                &public_main,
+            )
+        },
+        SeedRequest {
+            files: &[("/src/retry.ts", UPDATE_DEMO_RETRY_HELPER)],
+            description_markdown: Some(request_discussions::READY_REQUEST_DESCRIPTION),
+            revisions: BOUNDED_RETRY_REVISIONS,
+            now_unix: 1_800_000_100,
+            ..request(
+                "req_demo_ready",
+                "bounded-retry-timing",
+                "Add bounded retry timing",
+                &public,
+                &public_main,
+            )
+        },
+        SeedRequest {
+            files: &[("/docs/troubleshooting.md", UPDATE_DEMO_TROUBLESHOOTING)],
+            now_unix: 1_800_000_200,
+            ..request(
+                "req_demo_held",
+                "remote-troubleshooting",
+                "Add remote troubleshooting",
+                &full,
+                &main,
+            )
+        },
+        SeedRequest {
+            files: release,
+            outcome: SeedRequestOutcome::Merged {
+                main_oid: main.main_oid.clone(),
             },
-            repo.repo_config.views(),
-        )
-        .map_err(ApiError::internal)?;
-    repo.repo_config
-        .files
-        .rules
-        .push(scope_domain::repo_config::RepoConfigFileRule {
-            path: "/internal/**".to_string(),
-            zone: full_zone(),
-        });
-    let release_guide = blob(object_store, UPDATE_DEMO_RELEASE_GUIDE);
-    repo.graph.commits.push(commit(
-        &repo,
-        "dev-update-1",
-        "Seed update demo",
-        vec![
-            add_change("/README.md", initial_readme, open_zone()?)?,
-            add_change(internal_path.as_str(), internal_notes, full_zone())?,
-        ],
-    ));
-    repo.graph.commits.push(commit(
-        &repo,
-        "dev-update-2",
-        "Document release flow",
-        vec![add_change("/docs/release.md", release_guide, open_zone()?)?],
-    ));
-    populate_seed_live_files(&mut repo);
-    repo.record.lifecycle_state = RepoLifecycleState::Ready;
-    let initial = SeedGitCommit {
-        files: &[
-            ("README.md", UPDATE_DEMO_INITIAL_README),
-            ("internal/notes.md", UPDATE_DEMO_INTERNAL_NOTES),
-        ],
-        message: "Seed update demo",
-    };
-    let accepted = SeedGitCommit {
-        files: &[("docs/release.md", UPDATE_DEMO_RELEASE_GUIDE)],
-        message: "Document release flow",
-    };
-    let (head, gallery, main_pack) =
-        update_demo_git_packs(object_store, git_segment_store, &repo, initial, accepted)?;
-    repo.git_head = Some(head);
-    Ok((repo, gallery, main_pack))
-}
-
-fn populate_seed_live_files(repo: &mut Repository) {
-    repo.live_files.clear();
-    for change in repo.graph.commits.iter().flat_map(|commit| &commit.changes) {
-        match &change.new_content {
-            Some(content) => {
-                repo.live_files.insert(change.path.clone(), content.clone());
-            }
-            None => {
-                repo.live_files.remove(&change.path);
-            }
-        }
+            now_unix: 1_800_000_300,
+            ..request(
+                "req_demo_accepted",
+                "document-release-flow",
+                "Document the release flow",
+                &full,
+                &initial,
+            )
+        },
+        SeedRequest {
+            files: &[("/experiments/cli-output.txt", UPDATE_DEMO_CLI_EXPERIMENT)],
+            outcome: SeedRequestOutcome::Closed,
+            now_unix: 1_800_000_400,
+            ..request(
+                "req_demo_rejected",
+                "verbose-cli-output",
+                "Try verbose CLI output",
+                &full,
+                &main,
+            )
+        },
+        SeedRequest {
+            files: &[("/docs/cache-note.md", UPDATE_DEMO_CACHE_NOTE)],
+            description_markdown: Some("A public request kept as closed history."),
+            outcome: SeedRequestOutcome::Closed,
+            now_unix: 1_800_000_500,
+            ..request(
+                "req_demo_neutral",
+                "cache-observability-note",
+                "Document the cache tradeoff",
+                &public,
+                &public_main,
+            )
+        },
+    ];
+    for request in requests {
+        seed_owner_request(state, catalog, (owner, repo), request).await?;
     }
-}
-
-struct SeedRequestGallery {
-    requests: Vec<SeedRequest>,
-    asked: asked_requests::SeedAskedRequests,
+    let draft_files = [("/src/export.ts", UPDATE_DEMO_CSV_EXPORT)];
+    let draft = native::request_revision(
+        state,
+        repo,
+        ("req_demo_asked_draft", &public),
+        &public_main.seqs,
+        (&draft_files, "Write the CSV header row"),
+    )
+    .await?;
+    let asked = asked_requests::SeedAskedRequests { public_main, draft };
+    asked_requests::seed(catalog, owner, &repo.record.id, asked)
 }
 
 struct SeedRequest {
     id: &'static str,
     name: &'static str,
     title: &'static str,
-    base_oid: String,
-    head_oid: String,
-    pack: SeedPoolPack,
-    description_markdown: Option<&'static str>,
-    revisions: Vec<SeedRequestRevision>,
-    outcome: SeedRequestOutcome,
     view: ViewId,
+    base: SeedBase,
+    files: &'static SeedFiles<'static>,
+    description_markdown: Option<&'static str>,
+    revisions: &'static [RevisionSpec],
+    outcome: SeedRequestOutcome,
     now_unix: u64,
 }
 
 enum SeedRequestOutcome {
     Draft,
     Open,
-    Merged,
+    Merged { main_oid: String },
     Closed,
 }
 
-fn seed_request_gallery(
-    catalog: &mut scope_postgres::db::CatalogFixture,
-    owner: &UserAccount,
-    gallery: SeedRequestGallery,
-) -> Result<(), ApiError> {
-    let repo_id = catalog
-        .repository(&owner.handle, "update-demo")
-        .ok_or_else(|| ApiError::internal_message("seeded update demo is missing"))?
-        .record
-        .id
-        .clone();
-    for request in gallery.requests {
-        seed_owner_request(catalog, owner, &repo_id, request)?;
-    }
-    asked_requests::seed(catalog, owner, &repo_id, gallery.asked)
+async fn revise(
+    state: &AppState,
+    catalog: &mut CatalogFixture,
+    (repo, actor, actor_user_id): (&Repository, RequestActor<'_>, &str),
+    (request, base): (Request, &SeedBase),
+    (files, revised): (&BTreeMap<&str, &str>, Revised<'_>),
+) -> Result<Request, ApiError> {
+    let files = files
+        .iter()
+        .map(|(path, content)| (*path, *content))
+        .collect::<Vec<_>>();
+    let target = (request.id.as_str(), &request.view);
+    let change = (files.as_slice(), revised.note);
+    let native = native::request_revision(state, repo, target, &base.seqs, change).await?;
+    let author = (request, actor_user_id);
+    request_revisions::record(catalog, actor, author, (base, native), revised)
 }
 
-fn seed_owner_request(
-    catalog: &mut scope_postgres::db::CatalogFixture,
-    owner: &UserAccount,
-    repo_id: &str,
+async fn seed_owner_request(
+    state: &AppState,
+    catalog: &mut CatalogFixture,
+    (owner, repo): (&UserAccount, &Repository),
     request: SeedRequest,
 ) -> Result<(), ApiError> {
     let SeedRequest {
         id,
         name,
         title,
-        base_oid,
-        head_oid,
-        pack,
+        view,
+        base,
+        files,
         description_markdown,
         revisions,
         outcome,
-        view,
         now_unix,
     } = request;
-    pack.add_to(catalog);
+    let repo_id = repo.record.id.as_str();
+    let views = Views::builtin();
     let started = start_request(
         StartRequestFacts {
             stack_depth: 1,
@@ -477,8 +487,8 @@ fn seed_owner_request(
             public_working_request_count: 0,
         },
         StartRequestInput {
-            base: scope_domain::requests::RequestBase::Main {
-                review_base_oid: base_oid.clone(),
+            base: RequestBase::Main {
+                review_base_oid: base.main_oid.clone(),
             },
             id: id.to_string(),
             repo_id: repo_id.to_string(),
@@ -488,34 +498,36 @@ fn seed_owner_request(
             author_role: RequestActorRole::Owner,
             author_view: full_view(),
             view,
-            main_ancestor_oid: base_oid,
+            main_ancestor_oid: base.main_oid.clone(),
             event_id: format!("event_{id}_started"),
             now_unix,
         },
-        &Views::builtin(),
+        &views,
     )?;
     catalog
         .request_events
         .insert(started.event.id.clone(), started.event);
-    let views = Views::builtin();
     let access = scope_domain::repository::access::RepositoryAccess::full_view_reader(&views);
-    let actor = scope_domain::requests::RequestActor {
+    let actor = RequestActor {
         access: &access,
         is_invitee: false,
         views: &views,
     };
-    let uploaded = record_working_request_upload(
-        started.request,
-        actor,
-        RecordWorkingRequestUploadInput {
-            request_id: id.to_string(),
-            actor_user_id: owner.id.clone(),
-            expected_old_head_oid: None,
-            new_head_oid: head_oid.clone(),
-            now_unix: now_unix + 1,
-        },
-    )?;
-    let mut request = uploaded.request;
+    let author = (repo, actor, owner.id.as_str());
+    let mut tree = files.iter().copied().collect::<BTreeMap<_, _>>();
+    let uploaded = Revised {
+        event_id: format!("event_{id}_uploaded"),
+        note: title,
+        now_unix: now_unix + 1,
+    };
+    let mut request = revise(
+        state,
+        catalog,
+        author,
+        (started.request, &base),
+        (&tree, uploaded),
+    )
+    .await?;
     if let Some(description_markdown) = description_markdown {
         let event_id = format!("event_{id}_identity_edited");
         let mutation = edit_request_identity(
@@ -537,130 +549,50 @@ fn seed_owner_request(
             .request_events
             .insert(mutation.event.id.clone(), mutation.event);
     }
-    let mut current_head_oid = head_oid;
     let mut lifecycle_at_unix = now_unix + 2;
-    for (index, revision) in revisions.into_iter().enumerate() {
-        revision.pack.add_to(catalog);
-        let event_id = format!("event_{id}_revision_{}", index + 1);
-        let mutation = record_request_revision(
-            request,
-            actor,
-            catalog.request_events.contains_key(&event_id),
-            RecordRequestRevisionInput {
-                new_base: None,
-                new_base_stack_depth: None,
-                request_id: id.to_string(),
-                actor_user_id: owner.id.clone(),
-                expected_old_head_oid: Some(current_head_oid),
-                new_head_oid: revision.head_oid.clone(),
-                git_facts: RequestRevisionGitFacts {
-                    contains_old_head: true,
-                    contained_main_oid: None,
-                    contained_main_descends_from_base: false,
-                },
-                event_id,
-                body: Some(revision.note.to_string()),
-                now_unix: now_unix + 3 + index as u64,
-            },
-        )?;
-        request = mutation.request;
-        catalog
-            .request_events
-            .insert(mutation.event.id.clone(), mutation.event);
-        current_head_oid = revision.head_oid;
-        lifecycle_at_unix = now_unix + 4 + index as u64;
-        catalog
-            .request_revisions
-            .insert(mutation.revision.id.clone(), mutation.revision);
+    for (index, revision) in (0_u64..).zip(revisions) {
+        tree.extend(revision.files.iter().copied());
+        let revised = Revised {
+            event_id: format!("event_{id}_revision_{}", index + 1),
+            note: revision.note,
+            now_unix: now_unix + 3 + index,
+        };
+        let step = (&tree, revised);
+        request = revise(state, catalog, author, (request, &base), step).await?;
+        lifecycle_at_unix = now_unix + 4 + index;
     }
-
-    let mut stored = request.stored();
-    if !matches!(outcome, SeedRequestOutcome::Draft) {
-        stored.lifecycle.submitted_at_unix = Some(lifecycle_at_unix);
-    }
-    match outcome {
-        SeedRequestOutcome::Draft | SeedRequestOutcome::Open => {}
-        SeedRequestOutcome::Merged => {
-            stored.lifecycle.merged_at_unix = Some(lifecycle_at_unix + 1);
-            stored.lifecycle.merged_by_user_id = Some(owner.id.clone());
-            stored.lifecycle.merged_head_oid = Some(current_head_oid.clone());
-            stored.lifecycle.merged_main_oid = Some(current_head_oid);
-        }
-        SeedRequestOutcome::Closed => {
-            stored.lifecycle.closed_at_unix = Some(lifecycle_at_unix + 1);
-            stored.lifecycle.closed_by_user_id = Some(owner.id.clone());
-        }
-    }
-    stored.updated_at_unix = match outcome {
-        SeedRequestOutcome::Draft | SeedRequestOutcome::Open => lifecycle_at_unix,
-        SeedRequestOutcome::Merged | SeedRequestOutcome::Closed => lifecycle_at_unix + 1,
-    };
-    let request = scope_domain::requests::Request::restore(stored)?;
+    let request = finish(request, &owner.id, outcome, lifecycle_at_unix)?;
     catalog.requests.insert(request.id.clone(), request);
     Ok(())
 }
 
-fn repo(owner: &UserAccount, name: &str, label: ZoneId) -> Result<Repository, ApiError> {
-    Repository::new(
-        owner,
-        name,
-        label,
-        format!(
-            "repoi_seed_{}",
-            scope_domain::repository::repo_id(&owner.handle, name)
-        ),
-    )
-    .map_err(|error| ApiError::internal_message(error.to_string()))
-}
-
-fn commit(repo: &Repository, id: &str, message: &str, changes: Vec<FileChange>) -> LogicalCommit {
-    LogicalCommit {
-        occurred_at_unix: None,
-        id: id.to_string(),
-        origin: LogicalCommitOrigin::CanonicalPush {
-            source_head_oid: id.to_string(),
-        },
-        author_id: repo.record.owner_user_id.clone(),
-        message: message.to_string(),
-        changes,
+fn finish(
+    request: Request,
+    owner_id: &str,
+    outcome: SeedRequestOutcome,
+    lifecycle_at_unix: u64,
+) -> Result<Request, ApiError> {
+    let head_oid = request.change()?.head_oid.clone();
+    let mut stored = request.stored();
+    if !matches!(outcome, SeedRequestOutcome::Draft) {
+        stored.lifecycle.submitted_at_unix = Some(lifecycle_at_unix);
     }
-}
-
-fn add_change(path: &str, new_content: SourceBlob, label: ZoneId) -> Result<FileChange, ApiError> {
-    Ok(FileChange {
-        path: ScopePath::parse(path).map_err(ApiError::internal)?,
-        old_content: None,
-        new_content: Some(new_content),
-        label,
-    })
-}
-
-fn blob(object_store: &SeedObjects, content: &str) -> SourceBlob {
-    object_store.add(content.as_bytes().to_vec())
-}
-
-#[derive(Default)]
-pub(crate) struct SeedObjects(std::cell::RefCell<std::collections::BTreeMap<String, Vec<u8>>>);
-
-impl SeedObjects {
-    fn add(&self, bytes: Vec<u8>) -> SourceBlob {
-        let blob = content_object_for_bytes(&bytes);
-        self.0.borrow_mut().insert(object_key(&blob), bytes);
-        blob
-    }
-
-    fn bytes(&self, blob: &SourceBlob) -> Result<Vec<u8>, ApiError> {
-        self.0
-            .borrow()
-            .get(&object_key(blob))
-            .cloned()
-            .ok_or_else(|| ApiError::internal_message("seeded object was never added"))
-    }
-
-    async fn store(self, object_store: &dyn ObjectStore) -> Result<(), ApiError> {
-        for (key, bytes) in self.0.into_inner() {
-            object_store.put(&key, bytes).await?;
+    stored.updated_at_unix = lifecycle_at_unix;
+    let ended_at_unix = Some(lifecycle_at_unix + 1);
+    match outcome {
+        SeedRequestOutcome::Draft | SeedRequestOutcome::Open => {}
+        SeedRequestOutcome::Merged { main_oid } => {
+            stored.lifecycle.merged_at_unix = ended_at_unix;
+            stored.lifecycle.merged_by_user_id = Some(owner_id.to_string());
+            stored.lifecycle.merged_head_oid = Some(head_oid);
+            stored.lifecycle.merged_main_oid = Some(main_oid);
+            stored.updated_at_unix = lifecycle_at_unix + 1;
         }
-        Ok(())
+        SeedRequestOutcome::Closed => {
+            stored.lifecycle.closed_at_unix = ended_at_unix;
+            stored.lifecycle.closed_by_user_id = Some(owner_id.to_string());
+            stored.updated_at_unix = lifecycle_at_unix + 1;
+        }
     }
+    Ok(Request::restore(stored)?)
 }

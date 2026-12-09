@@ -10,6 +10,7 @@ import {
   markDocument,
   repoPath,
   requestRepoPath,
+  seededUpdateId,
   waitForClientHydration,
   within,
   withPage,
@@ -61,9 +62,9 @@ test('central search finds repository history and opens its update page', async 
     }
     await update.waitFor()
     await update.click()
-    await page.waitForURL((url) => url.pathname === `${repoPath}/code` && url.searchParams.get('update') === 'dev-public-1')
+    await page.waitForURL((url) => url.pathname === `${repoPath}/code` && url.searchParams.get('update') === seededUpdateId)
     await page.getByRole('link', { name: 'View changes', exact: true }).click()
-    await page.waitForURL((url) => url.pathname === `${repoPath}/updates/dev-public-1`)
+    await page.waitForURL((url) => url.pathname === `${repoPath}/updates/${seededUpdateId}`)
     await assertCurrentRepoSection(page, 'Home')
     await page.getByRole('heading', { name: 'Projected public update', exact: true }).waitFor()
     await assertDocumentPreserved(page, documentSentinel)

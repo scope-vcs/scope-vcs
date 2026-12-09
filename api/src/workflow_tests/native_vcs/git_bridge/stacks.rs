@@ -6,6 +6,8 @@ use crate::{
 use scope_domain::views::ViewId;
 use serde_json::json;
 
+mod lineage;
+
 fn ls_refs(prefixes: &[&str]) -> RequestRefs {
     let line = |payload: String| format!("{:04x}{payload}", payload.len() + 4);
     let mut body = line("command=ls-refs\n".to_string());
@@ -366,4 +368,179 @@ async fn git_reads_and_pushes_export_only_the_request_refs_they_name() {
             "is closed",
         )
         .await;
+}
+
+impl GitBridge {
+    async fn stacked_branches(&self) -> (String, String, String) {
+        let bearer = owner();
+        let push = |refspec: &'static str| self.push_ok("work", &bearer, "private", refspec);
+        let parent_id = self
+            .native
+            .start_request_id(&owner(), "git-parent", "private")
+            .await;
+        self.clone_ok("private", Some(&owner()), "work").await;
+        self.ok("work", None, &["checkout", "--quiet", "-b", "parent"])
+            .await;
+        self.commit("work", &[("docs/parent.md", "parent\n")], "Parent")
+            .await;
+        push("HEAD:refs/requests/git-parent").await;
+        let child_id = self.start_stacked_on(&parent_id, "git-child").await;
+        self.fetch_requests("work", Some(&owner()), "private").await;
+        let parent_tip = self.rev("work", "scope/git-parent").await;
+        self.ok(
+            "work",
+            None,
+            &["checkout", "--quiet", "-b", "child", "scope/git-parent"],
+        )
+        .await;
+        self.commit("work", &[("docs/child.md", "child\n")], "Child")
+            .await;
+        push("HEAD:refs/requests/git-child").await;
+        (parent_id, child_id, parent_tip)
+    }
+
+    async fn reparent(&self, headers: &[String], expected: Result<(), &str>) {
+        let url = self.url("private");
+        let mut args = Vec::new();
+        for header in headers {
+            args.extend(["-c".to_string(), format!("http.extraHeader={header}")]);
+        }
+        args.extend(["push", &url, "+HEAD:refs/requests/git-child"].map(String::from));
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let pushed = self.git("work", Some(&owner()), &args).await;
+        match expected {
+            Ok(()) => assert!(pushed.status.success(), "{}", text(&pushed)),
+            Err(reason) => {
+                assert!(!pushed.status.success(), "{}", text(&pushed));
+                assert!(text(&pushed).contains(reason), "{}", text(&pushed));
+            }
+        }
+    }
+
+    async fn request_change(&self, request_id: &str) -> serde_json::Value {
+        let uri = requests::request_uri(request_id, "");
+        let request = self.native.json_ok("GET", &uri, &owner(), None).await;
+        request["request"]["change"].clone()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn git_restack_onto_main_reparents_a_child_of_a_closed_parent() {
+    let bridge = GitBridge::start(native().await).await;
+    bridge.native.seed_main().await;
+    let (parent_id, child_id, parent_tip) = bridge.stacked_branches().await;
+    let before = bridge.request_change(&child_id).await;
+    bridge.native.close(&parent_id).await;
+    assert_eq!(
+        bridge.request_change(&child_id).await["stack_status"],
+        "parent_closed"
+    );
+    let main = bridge.rev("work", "origin/main").await;
+    bridge
+        .ok(
+            "work",
+            None,
+            &["rebase", "--quiet", "--onto", &main, &parent_tip, "child"],
+        )
+        .await;
+    let version = format!("Scope-Request-Base-Version: {}", before["base_version"]);
+    let stale = vec![
+        version.clone(),
+        format!("Scope-Request-Base: main:{parent_tip}"),
+    ];
+    bridge.reparent(&stale, Err("selected base moved")).await;
+    bridge
+        .reparent(
+            &[format!("Scope-Request-Base: main:{main}")],
+            Err("HTTP 400"),
+        )
+        .await;
+    let selected = vec![version, format!("Scope-Request-Base: main:{main}")];
+    bridge.reparent(&selected, Ok(())).await;
+
+    let after = bridge.request_change(&child_id).await;
+    assert_eq!(after["base"]["kind"], "main");
+    assert_eq!(after["stack_depth"], 1);
+    assert_eq!(after["stack_status"], "main");
+    assert_eq!(after["base"]["review_base_oid"], after["main_ancestor_oid"]);
+    assert_ne!(after["head_oid"], before["head_oid"]);
+    assert_eq!(bridge.changed(&child_id).await, ["docs/child.md"]);
+    bridge
+        .fetch_requests("work", Some(&owner()), "private")
+        .await;
+    assert_eq!(bridge.rev("work", "scope/git-child^").await, main);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn git_restack_onto_another_request_reparents_the_child() {
+    let bridge = GitBridge::start(native().await).await;
+    bridge.native.seed_main().await;
+    let (_, child_id, parent_tip) = bridge.stacked_branches().await;
+    let other_id = bridge
+        .native
+        .start_request_id(&owner(), "git-other", "private")
+        .await;
+    bridge
+        .ok(
+            "work",
+            None,
+            &["checkout", "--quiet", "-b", "other", "origin/main"],
+        )
+        .await;
+    bridge
+        .commit("work", &[("docs/other.md", "other\n")], "Other")
+        .await;
+    bridge
+        .push_ok("work", &owner(), "private", "HEAD:refs/requests/git-other")
+        .await;
+    bridge.native.submit(&owner(), &other_id).await;
+    let other = bridge.request_change(&other_id).await;
+    let revision = bridge.native.changes(&owner(), &other_id, "").await;
+    let revision = revision["comparison"]["revision_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    bridge
+        .fetch_requests("work", Some(&owner()), "private")
+        .await;
+    let other_tip = bridge.rev("work", "scope/git-other").await;
+    bridge
+        .ok(
+            "work",
+            None,
+            &[
+                "rebase",
+                "--quiet",
+                "--onto",
+                &other_tip,
+                &parent_tip,
+                "child",
+            ],
+        )
+        .await;
+    let before = bridge.request_change(&child_id).await;
+    let headers = [
+        format!("Scope-Request-Base-Version: {}", before["base_version"]),
+        format!("Scope-Request-Base: request:{other_id}@{revision}"),
+        format!(
+            "Scope-Request-Parent-Base-Version: {}",
+            other["base_version"]
+        ),
+        format!(
+            "Scope-Request-Parent-Head: {}",
+            other["head_oid"].as_str().unwrap()
+        ),
+    ];
+    bridge.reparent(&headers, Ok(())).await;
+
+    let after = bridge.request_change(&child_id).await;
+    assert_eq!(after["base"]["kind"], "request");
+    assert_eq!(after["base"]["request_id"], other_id);
+    assert_eq!(after["base"]["revision_id"], revision);
+    assert_eq!(after["stack_status"], "waiting_for_parent");
+    assert_eq!(bridge.changed(&child_id).await, ["docs/child.md"]);
+    bridge
+        .fetch_requests("work", Some(&owner()), "private")
+        .await;
+    assert_eq!(bridge.rev("work", "scope/git-child^").await, other_tip);
 }

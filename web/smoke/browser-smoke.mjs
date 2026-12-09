@@ -14,6 +14,7 @@ if (!owner || !repoName || extra) {
 export { owner }
 export const repo = `${owner}/${repoName}`
 export const repoPath = `/${repo}`
+export const seededUpdateId = '99e8891395874d8c4644d6bb4df29daa'
 export const requestRepoPath = `/${owner}/update-demo`
 export const authEnabled = process.env.SCOPE_SMOKE_AUTH_ENABLED === '1'
 const serverFunctionLatencyMs = Number(process.env.SCOPE_SMOKE_LATENCY_MS ?? 0)

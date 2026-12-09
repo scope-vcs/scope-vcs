@@ -152,12 +152,12 @@ async fn retargeted_children(
     let mut facts = Vec::new();
     for child in children(tx, &locked.request.id).await? {
         let change = child.change()?;
-        let parent_contains_pin = match native_vcs::latest_request_revision(tx, &child.id).await? {
-            Some(revision) => native_vcs::ops_contain(&merged.tree_ops(), &revision.base_ops),
-            None => {
-                matches!(&change.base, RequestBase::Request { revision_id, .. } if *revision_id == merged.revision_id)
-            }
+        let RequestBase::Request { revision_id, .. } = &change.base else {
+            continue;
         };
+        let exact = *revision_id == merged.revision_id;
+        let contained =
+            exact || native_vcs::lineage_contains(tx, &locked.request.id, revision_id).await?;
         let view_main =
             native_vcs::view_main_oid(tx, repo_id, &locked.context.views, &child.view).await?;
         facts.push(RequestStackChildFacts {
@@ -165,11 +165,11 @@ async fn retargeted_children(
             request_id: child.id.clone(),
             head_oid: change.head_oid.clone(),
             base_version: change.base_version,
-            parent_contains_pin,
-            main_contains_pin: parent_contains_pin,
-            contained_main_oid: view_main.clone(),
+            parent_contains_pin: contained,
+            main_contains_pin: contained,
+            contained_main_oid: view_main.clone().filter(|_| exact),
             accepted_view_main_oid: view_main,
-            contained_main_descends_from_ancestor: parent_contains_pin,
+            contained_main_descends_from_ancestor: exact,
         });
     }
     Ok(facts)

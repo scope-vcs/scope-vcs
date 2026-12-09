@@ -18,13 +18,14 @@ use crate::{
     },
     runtime_budgets::RuntimePermit,
     state::AppState,
+    use_cases::request_base_publication::RequestBasePublicationHeaders,
     vcs::git_bridge::{
         self, ExportedRepo, MAIN_GIT_REF, NativeGitPusher, NativeGitReader, REQUEST_GIT_REF_PREFIX,
         RequestRefs,
     },
 };
 use axum::{extract::Request, response::Response};
-use scope_domain::views::ViewId;
+use scope_domain::{requests::RequestBase, views::ViewId};
 use std::path::Path;
 
 const RECEIVE_RESULT: &str = "application/x-git-receive-pack-result";
@@ -150,6 +151,7 @@ async fn receive_push(
 ) -> Result<Response, ApiError> {
     let _receive = state.runtime_budgets.admit_receive_pack().await?;
     let _write = state.runtime_budgets.admit_native_vcs_write().await?;
+    let selection = RequestBasePublicationHeaders::parse(request.headers())?;
     let input = ReceivePackBody::of(request)?;
     let timeout = state.runtime_budgets.git_command_timeout();
     let commands = native_push::read_push_commands(input.body, timeout).await?;
@@ -161,7 +163,9 @@ async fn receive_push(
             .updates
             .iter()
             .map(|update| update.refname.as_str()),
-    );
+    )
+    .including_selected(state, pusher, selection.as_ref())
+    .await?;
     let wanted = (&refs, Some(commands.haves.as_slice()));
     let exported = git_bridge::export_for_push(state, pusher, wanted).await?;
     let cgi = receive_pack::receive_pack(
@@ -193,7 +197,7 @@ async fn receive_push(
             Some(Ok(())) if commands.updates.len() != 1 => {
                 Err("native Scope VCS accepts one ref per push".to_string())
             }
-            Some(Ok(())) => settle(state, pusher, &exported, update)
+            Some(Ok(())) => settle(state, pusher, (&exported, selection.as_ref()), update)
                 .await
                 .map_err(|error| error.into_public_message()),
         };
@@ -213,7 +217,7 @@ async fn receive_push(
 async fn settle(
     state: &AppState,
     pusher: &NativeGitPusher,
-    exported: &ExportedRepo,
+    (exported, selection): (&ExportedRepo, Option<&RequestBasePublicationHeaders>),
     update: &RefUpdate,
 ) -> Result<(), ApiError> {
     let new = update
@@ -248,15 +252,15 @@ async fn settle(
         })?
         .to_string();
     let request = git_bridge::editable_request(state, pusher, &branch).await?;
-    let parent = request
-        .change()?
-        .base
-        .parent_request_id()
-        .map(str::to_string);
+    let base = match selection {
+        Some(selection) => &selection.base,
+        None => &request.change()?.base,
+    };
+    let parent = base.parent_request_id().map(str::to_string);
     let parent = match parent {
         Some(parent_id) => match exported.request_tips.get(&parent_id) {
             Some(tip) => Some(tip.clone()),
-            None => return Err(git_bridge::unbuildable_parent(state, &parent_id).await),
+            None => return Err(git_bridge::unbuildable_parent(state, pusher, &parent_id).await),
         },
         None => None,
     };
@@ -266,8 +270,26 @@ async fn settle(
             ApiError::conflict("fetch refs/heads/main before pushing a request branch")
         })?,
     };
+    if let Some(selection) = selection {
+        let moved = match (&selection.base, &parent) {
+            (RequestBase::Main { review_base_oid }, _) => *review_base_oid != tip,
+            (RequestBase::Request { revision_id, .. }, Some(parent)) => {
+                *revision_id != parent.revision_id
+            }
+            (RequestBase::Request { .. }, None) => true,
+        };
+        if moved {
+            return Err(ApiError::conflict(
+                "the selected base moved since the restack; fetch, restack, and push again",
+            ));
+        }
+    }
     let stacked_ref = parent.as_ref().map(|parent| parent.git_ref.clone());
-    let (base, change) = blocking::run(move || {
+    let old = exported
+        .request_tips
+        .get(&request.id)
+        .map(|old| old.oid.clone());
+    let (base, change, kept) = blocking::run(move || {
         native_push::ensure_commit(&repo, &new)?;
         let base = native_push::merge_base(&repo, &tip, &new, timeout)?;
         let base = match (base, stacked_ref) {
@@ -284,8 +306,12 @@ async fn settle(
                 ));
             }
         };
+        let kept = match old {
+            Some(old) => native_push::keeps_tree(&repo, &old, (&base, &new), timeout)?,
+            None => true,
+        };
         let change = native_push::read_change(&repo, Some(&base), &new, timeout)?;
-        Ok((base, change))
+        Ok((base, change, kept))
     })
     .await?;
     let revision_base = match parent {
@@ -299,5 +325,6 @@ async fn settle(
             None,
         ),
     };
-    git_bridge::push_request(state, pusher, request, revision_base, change).await
+    let pushed = (revision_base, change, kept);
+    git_bridge::push_request(state, pusher, request, pushed, selection).await
 }

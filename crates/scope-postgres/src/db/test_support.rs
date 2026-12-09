@@ -17,11 +17,13 @@ use super::{
     repository_rows::{refresh_content_read_models, save_repository_delta, save_repository_rows},
     request_rows::{request_by_id, save_request_row},
 };
+#[cfg(any(test, feature = "test-support"))]
 use crate::db::locks::{RepositoryLock, lock_repository};
 #[cfg(any(test, feature = "test-support"))]
 use scope_domain::{
     content::SourceBlob,
     repo_actions::RepoStorageCleanup,
+    repository::Repository,
     requests::{Request, RequestEvent, StoredRequest},
 };
 use sea_orm::{ActiveModelTrait, ConnectionTrait, IntoActiveModel, TransactionTrait};
@@ -32,10 +34,7 @@ use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicU64, Ordering},
 };
-use {
-    crate::error::PostgresError,
-    scope_domain::{account::UserAccount, repository::Repository},
-};
+use {crate::error::PostgresError, scope_domain::account::UserAccount};
 
 #[cfg(any(test, feature = "test-support"))]
 mod locks;
@@ -218,7 +217,7 @@ pub(super) async fn connect_isolated_test_database(
 }
 
 impl AdminStore {
-    #[cfg(feature = "local-dev")]
+    #[cfg(feature = "seeding")]
     pub async fn replace_catalog_for_seed(
         &self,
         catalog: CatalogFixture,
@@ -226,10 +225,29 @@ impl AdminStore {
         replace_catalog(self.db.as_ref(), catalog).await
     }
 
+    #[cfg(feature = "seeding")]
+    pub async fn extend_catalog_for_seed(
+        &self,
+        catalog: CatalogFixture,
+    ) -> Result<(), PostgresError> {
+        let tx = self.db.begin().await?;
+        seed_catalog_rows(&tx, catalog, false).await?;
+        tx.commit().await.map_err(PostgresError::internal)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn execute_for_tests(&self, sql: &str) -> Result<(), PostgresError> {
         self.db.execute_unprepared(sql).await?;
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn row_count_for_tests(&self, rows: &str) -> Result<i64, PostgresError> {
+        let sql = format!("SELECT count(*) AS count FROM {rows}");
+        let statement = Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql);
+        let row = self.db.query_one_raw(statement).await?;
+        let row = row.ok_or_else(|| PostgresError::internal_message("count returned no row"))?;
+        Ok(row.try_get::<i64>("", "count")?)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -518,7 +536,7 @@ where
     Ok(())
 }
 
-#[cfg(feature = "local-dev")]
+#[cfg(feature = "seeding")]
 async fn replace_catalog(
     db: &sea_orm::DatabaseConnection,
     catalog: CatalogFixture,
@@ -543,7 +561,7 @@ async fn replace_catalog(
         .try_get::<String>("", "tables")?;
     tx.execute_unprepared(&format!("TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE"))
         .await?;
-    seed_catalog_rows(&tx, catalog).await?;
+    seed_catalog_rows(&tx, catalog, true).await?;
     tx.commit().await.map_err(PostgresError::internal)
 }
 
@@ -553,15 +571,18 @@ async fn seed_catalog(
     catalog: CatalogFixture,
 ) -> Result<(), PostgresError> {
     let tx = conn.begin().await?;
-    seed_catalog_rows(&tx, catalog).await?;
+    seed_catalog_rows(&tx, catalog, true).await?;
     tx.commit().await.map_err(PostgresError::internal)
 }
 
 async fn seed_catalog_rows(
     tx: &sea_orm::DatabaseTransaction,
     mut catalog: CatalogFixture,
+    new_repositories: bool,
 ) -> Result<(), PostgresError> {
-    complete_test_users(&mut catalog);
+    if new_repositories {
+        complete_test_users(&mut catalog);
+    }
     acquire_aggregate_lock(tx, "test", "catalog").await?;
     for user in catalog.users.values() {
         entities::user::Model::from_domain(user)
@@ -575,7 +596,7 @@ async fn seed_catalog_rows(
             .insert(tx)
             .await?;
     }
-    for repo in catalog.repositories.values() {
+    for repo in catalog.repositories.values().filter(|_| new_repositories) {
         insert_repository(tx, repo).await?;
         if let Some(landing) = catalog.repository_landing_files.remove(&repo.record.id) {
             let path = scope_domain::policy::ScopePath::parse(
@@ -629,6 +650,16 @@ async fn seed_catalog_rows(
     }
     for revision in catalog.request_revisions.values() {
         insert_revision(tx, revision).await?;
+    }
+    for (revision_id, upload) in &catalog.native_request_uploads {
+        let revision = catalog.request_revisions.get(revision_id);
+        let request = revision.and_then(|revision| catalog.requests.get(&revision.request_id));
+        let (Some(revision), Some(request)) = (revision, request) else {
+            return Err(PostgresError::internal_message(
+                "seeded native upload has no request revision",
+            ));
+        };
+        super::native_vcs::record_request_revision(tx, &request.repo_id, revision, upload).await?;
     }
     for discussion in catalog.request_discussions.values() {
         insert_discussion(tx, discussion).await?;

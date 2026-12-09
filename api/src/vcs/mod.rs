@@ -16,6 +16,8 @@ pub(crate) mod request_reads;
 pub(crate) mod request_tree;
 mod requests;
 mod revisions;
+#[cfg(any(test, feature = "local-dev"))]
+pub(crate) mod seed;
 mod storage;
 pub(crate) mod web;
 mod write;
@@ -462,7 +464,7 @@ async fn request_revision(
             requests::upload_revision(
                 &state,
                 author,
-                request,
+                (request, None, true),
                 crate::auth::scope::caller_event_source(&headers),
             )
             .await

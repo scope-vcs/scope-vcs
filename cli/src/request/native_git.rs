@@ -11,10 +11,12 @@ use crate::{
 };
 use outcome::{CheckoutResult, RestackResult};
 use scope_api_contract::{RequestBase, RequestState};
+use stack::SelectedBase;
 
 const BASE_KEY: &str = "scopeRequestBaseOid";
 const RESTACK_FROM_KEY: &str = "scopeRequestRestackFrom";
 const RESTACK_ONTO_KEY: &str = "scopeRequestRestackOnto";
+const RESTACK_BASE_KEY: &str = "scopeRequestRestackBase";
 const REVISION_KEY: &str = "scopeRequestRevision";
 const PUSHED_KEY: &str = "scopePushedLocal";
 
@@ -220,6 +222,7 @@ fn push_ref(
     api: ApiSession<'_>,
     (context, request): (&local::RequestContext, &RequestSummaryResponse),
     (branch, head, fork): (&str, &str, &str),
+    headers: &[String],
 ) -> anyhow::Result<()> {
     let name = &change::request_change(request)?.branch_name;
     let lease = fetch_request(repo, context, &request.view, name, api.bearer)?.unwrap_or_default();
@@ -235,7 +238,7 @@ fn push_ref(
         &format!("refs/requests/{name}"),
         &lease,
         api.bearer,
-        &[],
+        headers,
     )
     .map_err(|error| local::request_push_error(error, &request.id))?;
     set_branch_config_value(repo, branch, PUSHED_KEY, head)?;
@@ -257,7 +260,7 @@ pub(super) fn publish_start(
     let fork = git_line(repo, &["merge-base", base, head])?;
     set_branch_config_value(repo, branch, BASE_KEY, &fork)?;
     if has_changes(repo, &fork, head)? {
-        push_ref(repo, api, (context, request), (branch, head, &fork))?;
+        push_ref(repo, api, (context, request), (branch, head, &fork), &[])?;
     }
     Ok(())
 }
@@ -269,6 +272,14 @@ pub(super) fn push_revision(
     request: &RequestSummaryResponse,
     (branch, head): (&str, &str),
 ) -> anyhow::Result<()> {
+    if let Some(target) = branch_config_value(repo, branch, RESTACK_BASE_KEY)? {
+        let onto = branch_config_value(repo, branch, BASE_KEY)?.context(
+            "this branch has no recorded request base; run scope request restack --onto again",
+        )?;
+        let pushed = (branch, head, onto.as_str());
+        push_reparented(repo, api, (context, request), pushed, &target)?;
+        return unset_branch_config(repo, branch, RESTACK_BASE_KEY);
+    }
     let (base, parent) = current_base(repo, api, context, request)?;
     if let Some(parent) = &parent
         && !is_ancestor(repo, &base, head)?
@@ -286,7 +297,66 @@ pub(super) fn push_revision(
         )
         .into());
     }
-    push_ref(repo, api, (context, request), (branch, head, &fork))
+    push_ref(repo, api, (context, request), (branch, head, &fork), &[])
+}
+
+fn reparent_target(
+    repo: &GitRepo,
+    api: ApiSession<'_>,
+    (context, request): (&local::RequestContext, &RequestSummaryResponse),
+    onto: &str,
+) -> anyhow::Result<(SelectedBase, String)> {
+    if onto == "main" {
+        let tip = refresh_main_projection(repo, &context.target, &request.view, api.bearer)?;
+        let review_base_oid = crate::api::GitOid::try_from(tip.as_str())
+            .map_err(|_| anyhow::anyhow!("main is not at a Git commit id: {tip}"))?;
+        let base = RequestBase::Main { review_base_oid };
+        let selected = SelectedBase {
+            base,
+            parent_base_version: None,
+        };
+        return Ok((selected, tip));
+    }
+    let (parent, base, tip) =
+        parent_base(repo, api, context, onto.to_string(), Some(&request.view))?;
+    let parent_base_version = Some(change::request_change(&parent)?.base_version);
+    let selected = SelectedBase {
+        base,
+        parent_base_version,
+    };
+    Ok((selected, tip))
+}
+
+fn push_reparented(
+    repo: &GitRepo,
+    api: ApiSession<'_>,
+    (context, request): (&local::RequestContext, &RequestSummaryResponse),
+    (branch, head, onto): (&str, &str, &str),
+    target: &str,
+) -> anyhow::Result<()> {
+    let (selected, tip) = reparent_target(repo, api, (context, request), target)?;
+    if tip != onto {
+        return Err(CliError::conflict(format!(
+            "{target} moved to {} during the restack; run scope request restack --onto {target} again",
+            short_oid(&tip)
+        ))
+        .into());
+    }
+    let fork = git_line(repo, &["merge-base", &tip, head])?;
+    if !has_changes(repo, &fork, head)? {
+        return Err(CliError::usage(
+            "the branch has no changes on top of its new base; commit changes before pushing",
+        )
+        .into());
+    }
+    let headers = stack::publication_headers(request, &selected)?;
+    push_ref(
+        repo,
+        api,
+        (context, request),
+        (branch, head, &fork),
+        &headers,
+    )
 }
 
 fn checkout_target(
@@ -411,7 +481,7 @@ fn selects_base(
 
 fn restack_outcome(
     context: &local::RequestContext,
-    request: &RequestSummaryResponse,
+    (request, selected_base): (&RequestSummaryResponse, Option<RequestBase>),
     (branch, original_head, backup_ref): (String, String, String),
     status: &'static str,
     head: String,
@@ -427,8 +497,8 @@ fn restack_outcome(
         status,
         head_oid: head,
         original_head_oid: original_head,
-        original_base: base.clone(),
-        selected_base: base,
+        selected_base: selected_base.unwrap_or_else(|| base.clone()),
+        original_base: base,
         backup_ref,
         remote: context.target.remote.clone(),
     };
@@ -465,24 +535,29 @@ pub(super) fn restack(
 ) -> anyhow::Result<RequestCommandOutcome> {
     let request = attached_request(api, &context, &branch)?;
     let base = &change::request_change(&request)?.base;
-    if let Some(onto) = onto
-        && !selects_base(api, &context, base, &onto)?
-    {
-        return Err(CliError::usage(
-            "native Scope VCS requests restack onto their current base; --onto must name it",
-        )
-        .into());
-    }
-    let head = head_oid(repo)?;
-    let (new_base, _) = current_base(repo, api, &context, &request)?;
-    let old_base = match branch_config_value(repo, &branch, BASE_KEY)? {
-        Some(base) => base,
-        None => git_line(repo, &["merge-base", &new_base, &head])?,
+    let target = match onto {
+        Some(onto) if !selects_base(api, &context, base, &onto)? => Some(onto),
+        _ => None,
     };
-    if old_base == new_base || is_ancestor(repo, &new_base, &head)? {
+    let head = head_oid(repo)?;
+    let new_base = match &target {
+        Some(target) => reparent_target(repo, api, (&context, &request), target)?.1,
+        None => current_base(repo, api, &context, &request)?.0,
+    };
+    let old_base = match (branch_config_value(repo, &branch, BASE_KEY)?, &target) {
+        (Some(base), _) => base,
+        (None, None) => git_line(repo, &["merge-base", &new_base, &head])?,
+        (None, Some(_)) => {
+            return Err(CliError::usage(
+                "this branch has no recorded request base; run scope request checkout, then restack",
+            )
+            .into());
+        }
+    };
+    if target.is_none() && (old_base == new_base || is_ancestor(repo, &new_base, &head)?) {
         return restack_outcome(
             &context,
-            &request,
+            (&request, None),
             (branch, head.clone(), String::new()),
             "up_to_date",
             head,
@@ -497,6 +572,10 @@ pub(super) fn restack(
     run_git_in_repo(repo, &["update-ref", &backup_ref, &head, &"0".repeat(40)])?;
     set_branch_config_value(repo, &branch, RESTACK_FROM_KEY, &old_base)?;
     set_branch_config_value(repo, &branch, RESTACK_ONTO_KEY, &new_base)?;
+    match &target {
+        Some(target) => set_branch_config_value(repo, &branch, RESTACK_BASE_KEY, target)?,
+        None => unset_branch_config(repo, &branch, RESTACK_BASE_KEY)?,
+    }
     let output = rebase_layer(repo, &new_base, &old_base, &branch)?;
     if !output.status.success() {
         return Err(CliError::conflict(format!(
@@ -506,7 +585,16 @@ pub(super) fn restack(
         ))
         .into());
     }
+    settle_rebase(repo, &branch)?;
     finish(repo, api, (&context, &request), (branch, head, backup_ref))
+}
+
+fn settle_rebase(repo: &GitRepo, branch: &str) -> anyhow::Result<()> {
+    if let Some(onto) = branch_config_value(repo, branch, RESTACK_ONTO_KEY)? {
+        set_branch_config_value(repo, branch, BASE_KEY, &onto)?;
+    }
+    unset_branch_config(repo, branch, RESTACK_FROM_KEY)?;
+    unset_branch_config(repo, branch, RESTACK_ONTO_KEY)
 }
 
 fn finish(
@@ -515,14 +603,9 @@ fn finish(
     (context, request): (&local::RequestContext, &RequestSummaryResponse),
     (branch, original_head, backup_ref): (String, String, String),
 ) -> anyhow::Result<RequestCommandOutcome> {
-    let onto = branch_config_value(repo, &branch, RESTACK_ONTO_KEY)?;
-    unset_branch_config(repo, &branch, RESTACK_FROM_KEY)?;
-    unset_branch_config(repo, &branch, RESTACK_ONTO_KEY)?;
-    if let Some(onto) = onto {
-        set_branch_config_value(repo, &branch, BASE_KEY, &onto)?;
-    }
     let head = head_oid(repo)?;
-    push_revision(repo, api, context, request, (&branch, &head)).map_err(|error| {
+    let pushed = push_revision(repo, api, context, request, (&branch, &head));
+    pushed.map_err(|error| {
         CliError::partial(
             format!(
                 "restacked {branch} to {}, but pushing it failed: {error:#}. Run scope request push from {branch} to publish the restacked branch.",
@@ -540,9 +623,11 @@ fn finish(
             }),
         )
     })?;
+    let published = get_request(api, api_target(context, &request.id))?.request;
+    let selected = change::request_change(&published)?.base.clone();
     restack_outcome(
         context,
-        request,
+        (request, Some(selected)),
         (branch, original_head, backup_ref),
         "pushed",
         head,
@@ -573,15 +658,18 @@ pub(super) fn resume(
         .into());
     }
     if abort {
-        unset_branch_config(repo, &branch, RESTACK_FROM_KEY)?;
-        unset_branch_config(repo, &branch, RESTACK_ONTO_KEY)?;
+        for key in [RESTACK_FROM_KEY, RESTACK_ONTO_KEY, RESTACK_BASE_KEY] {
+            unset_branch_config(repo, &branch, key)?;
+        }
+    } else {
+        settle_rebase(repo, &branch)?;
     }
     let context = load_context(Some(repo), api, remote)?;
     let request = attached_request(api, &context, &branch)?;
     let names = (branch, original_head, String::new());
     if abort {
         let head = head_oid(repo)?;
-        return restack_outcome(&context, &request, names, "aborted", head);
+        return restack_outcome(&context, (&request, None), names, "aborted", head);
     }
     finish(repo, api, (&context, &request), names)
 }

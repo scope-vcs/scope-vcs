@@ -29,7 +29,14 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
         child["result"]["request"]["change"]["base"]["revision_id"],
         parent_revision
     );
-    assert_eq!(child["result"]["base_oid"], parent_head);
+    assert_eq!(
+        child["result"]["request"]["change"]["base"]["head_oid"],
+        parent_head
+    );
+    assert_eq!(
+        string_at(&child, "/result/base_oid"),
+        tracked_request(maintainer, "private", &parent_name)
+    );
     fs::write(maintainer.repo.join(&child_path), "child layer\n").unwrap();
     run_git(&maintainer.repo, ["add", &child_path]);
     commit_all(&maintainer.repo, "Exercise private child request");
@@ -90,23 +97,36 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
         "ParentClosed"
     );
     let original_head = string_at(&blocked, "/result/request/change/head_oid");
+    let local_head = git_stdout(&maintainer.repo, ["rev-parse", "HEAD"]);
     let restacked = maintainer.json(["request", "restack", "--onto", "main"]);
-    assert_eq!(restacked["result"]["status"], "ready_to_publish");
+    assert_eq!(restacked["result"]["status"], "pushed");
     assert_eq!(restacked["result"]["request_id"], child_id);
     assert_eq!(restacked["result"]["selected_base"]["kind"], "main");
-    assert_eq!(restacked["result"]["original_head_oid"], original_head);
+    assert_eq!(restacked["result"]["original_head_oid"], local_head);
     let backup_ref = string_at(&restacked, "/result/backup_ref");
     assert_eq!(
         git_stdout(&maintainer.repo, ["rev-parse", &backup_ref]),
-        original_head
+        local_head
     );
     assert!(!maintainer.repo.join(&parent_path).exists());
     assert_eq!(
         fs::read_to_string(maintainer.repo.join(&child_path)).unwrap(),
         "child layer\n"
     );
-    let published = maintainer.json(["request", "push"]);
+    let published = maintainer.json(["request", "show", "--request", &child_id]);
     assert_eq!(published["result"]["request"]["id"], child_id);
+    assert_ne!(
+        string_at(&published, "/result/request/change/head_oid"),
+        original_head
+    );
+    assert_eq!(
+        published["result"]["request"]["change"]["stack_status"],
+        "main"
+    );
+    assert_eq!(
+        published["result"]["request"]["change"]["base"]["review_base_oid"],
+        restacked["result"]["selected_base"]["review_base_oid"]
+    );
     assert_eq!(
         published["result"]["request"]["change"]["base"]["kind"],
         "main"

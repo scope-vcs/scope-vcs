@@ -1,3 +1,4 @@
+use super::NativeRequestUpload;
 use scope_domain::{
     account::UserAccount,
     content::SourceBlob,
@@ -28,6 +29,7 @@ pub struct CatalogFixture {
     pub requests: BTreeMap<String, Request>,
     pub request_links: Vec<RequestLink>,
     pub request_revisions: BTreeMap<String, RequestRevision>,
+    pub native_request_uploads: BTreeMap<String, NativeRequestUpload>,
     pub request_discussions: BTreeMap<String, RequestDiscussion>,
     pub request_discussion_replies: BTreeMap<String, RequestDiscussionReply>,
     pub request_discussion_read_states: BTreeMap<String, RequestDiscussionReadState>,

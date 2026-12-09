@@ -67,11 +67,27 @@ pub fn compose_ops(layers: &[&NativeZoneOps]) -> NativeZoneOps {
         .collect()
 }
 
-pub fn ops_contain(tree: &NativeZoneOps, pinned: &NativeZoneOps) -> bool {
-    pinned.iter().all(|(zone, ops)| {
-        ops.iter()
-            .all(|op| tree.get(zone).is_some_and(|tree| tree.contains(op)))
-    })
+pub(in crate::db) async fn lineage_contains<C: ConnectionTrait>(
+    conn: &C,
+    request_id: &str,
+    pinned_revision_id: &str,
+) -> Result<bool, PostgresError> {
+    let rows = conn
+        .query_all_raw(statement(
+            "SELECT id, rewrote_history FROM scope_request_revisions
+             WHERE request_id = $1 ORDER BY position DESC, id DESC",
+            vec![request_id.into()],
+        ))
+        .await?;
+    for row in rows {
+        if row.try_get::<String>("", "id")? == pinned_revision_id {
+            return Ok(true);
+        }
+        if row.try_get::<bool>("", "rewrote_history")? {
+            return Ok(false);
+        }
+    }
+    Ok(false)
 }
 
 fn layered<'a>(
@@ -411,6 +427,15 @@ impl NativeVcsStore {
             .as_ref()
             .map(revision_row)
             .transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_request_lineage_contains"))]
+    pub async fn request_lineage_contains(
+        &self,
+        request_id: &str,
+        pinned_revision_id: &str,
+    ) -> Result<bool, PostgresError> {
+        lineage_contains(self.db.as_ref(), request_id, pinned_revision_id).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_latest_request_revision"))]
