@@ -6,8 +6,7 @@ export const mediaTables = names(`request_media_abandoned_objects request_media_
   request_media_manifest_chunks request_media_manifests request_media_orphan_cleanup_leases
   request_media_processing_jobs request_media_processing_objects request_media_retry_operations
   request_media_upload_parts`);
-const repositoryTables = names(`object_references orphan_object_jobs repo_storage_cleanup_jobs
-  repositories repository_invites repository_invite_links repository_invite_emails
+const repositoryTables = names(`repositories repository_invites repository_invite_links repository_invite_emails
   repository_members dependency_analysis_jobs dependency_graphs
   dependency_blob_extractions dependency_view_jobs
   github_connections github_required_checks github_pushes github_pull_requests

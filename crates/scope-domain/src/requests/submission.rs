@@ -121,14 +121,6 @@ pub fn merge_request(
     })
 }
 
-pub fn lands_with_main(request: &Request) -> bool {
-    request.state() == RequestState::Open
-        && request
-            .change
-            .as_ref()
-            .is_some_and(|change| change.head_oid != change.base.review_base_oid())
-}
-
 fn validate_command(request: &Request, request_id: &str, actor: &str) -> Result<(), DomainError> {
     validate_required("request id", request_id)?;
     validate_required("actor user id", actor)?;
