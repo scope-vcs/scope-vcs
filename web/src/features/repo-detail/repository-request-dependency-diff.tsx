@@ -6,14 +6,17 @@ import { Button } from '@/components/ui/button'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { cn } from '@/lib/utils'
 import { loadRepositoryRequestDependencies } from '@/routes/-repo-dependency-actions'
-import { ChevronRight, Network } from 'lucide-react'
-import { useCallback } from 'react'
+import { ChevronDown, Network } from 'lucide-react'
+import { useCallback, useId, useState } from 'react'
 import { useRepoViews } from './repo-layout-context'
 import {
   repositoryRequestDependenciesIdentity,
   repositoryRequestDependenciesResource,
 } from './repository-dependency-map-resources'
-import { requestDependencyDiffPresentation } from './repository-request-dependency-diff-model'
+import {
+  type RequestDependencyDiffPresentation,
+  requestDependencyDiffPresentation,
+} from './repository-request-dependency-diff-model'
 
 const highlightTones = {
   danger: 'text-danger-strong',
@@ -21,7 +24,20 @@ const highlightTones = {
   success: 'text-success-strong',
 } as const
 
-export function RepositoryRequestDependencyDiff({
+const FLUSH_LEFT_ICON_VIEW_BOX = '1 0 24 24'
+
+type VisiblePresentation = Exclude<RequestDependencyDiffPresentation, { kind: 'hidden' }>
+
+export type RepositoryRequestDependencyDiffState = {
+  open: boolean
+  panelId: string
+  presentation: VisiblePresentation
+  retry: () => void
+  toggle: () => void
+  views: Pick<RepoViews, 'name' | 'zoneName'>
+}
+
+export function useRepositoryRequestDependencyDiff({
   params,
   repo,
   request,
@@ -31,7 +47,9 @@ export function RepositoryRequestDependencyDiff({
   repo: ReadableRepoSummary
   request: RequestSummaryResponse
   viewerId: string | null
-}) {
+}): RepositoryRequestDependencyDiffState | null {
+  const [openRequestId, setOpenRequestId] = useState<string | null>(null)
+  const panelId = useId()
   const views = useRepoViews()
   const readsFullView = views.full !== null && views.mayRead(repo.access.view, views.full)
   const change = request.permissions.can_read_change ? request.change : null
@@ -51,6 +69,9 @@ export function RepositoryRequestDependencyDiff({
     resource: repositoryRequestDependenciesResource,
     version: change ? `${change.head_oid}:${change.base_version}` : '',
   })
+  const toggle = useCallback(() => {
+    setOpenRequestId((current) => (current === requestId ? null : requestId))
+  }, [requestId])
   if (!identity) return null
   const presentation = requestDependencyDiffPresentation({
     refreshError: resource.error,
@@ -58,46 +79,79 @@ export function RepositoryRequestDependencyDiff({
     response: resource.value,
   })
   if (presentation.kind === 'hidden') return null
-  if (presentation.kind === 'failed') {
+  return {
+    open: openRequestId === requestId,
+    panelId,
+    presentation,
+    retry: resource.retry,
+    toggle,
+    views,
+  }
+}
+
+export function RepositoryRequestDependencyDiffTrigger({
+  diff,
+}: {
+  diff: RepositoryRequestDependencyDiffState
+}) {
+  if (diff.presentation.kind === 'failed') {
     return (
-      <section aria-label="Dependency changes" className="flex flex-wrap items-center gap-2 px-(--app-inset) py-2 text-xs text-muted-foreground">
-        <Network aria-hidden="true" className="size-3.5" />
-        <span className="text-danger-strong">{presentation.label}</span>
-        <Button className="h-6 px-1.5 text-xs" onClick={resource.retry} size="sm" type="button" variant="ghost">Retry</Button>
-      </section>
+      <span className="inline-flex min-w-0 flex-wrap items-center gap-2 text-muted-foreground">
+        <Network aria-hidden="true" className="size-3.5 shrink-0" viewBox={FLUSH_LEFT_ICON_VIEW_BOX} />
+        <span className="text-danger-strong">{diff.presentation.label}</span>
+        <Button className="h-6 px-1.5 text-xs" onClick={diff.retry} size="sm" type="button" variant="ghost">Retry</Button>
+      </span>
     )
   }
   return (
-    <details aria-label="Dependency changes" className="group px-(--app-inset) py-2 text-xs">
-      <summary className="flex w-fit cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden="true" className="size-3.5 transition-transform group-open:rotate-90" />
-        <Network aria-hidden="true" className="size-3.5" />
-        <span className="font-medium text-foreground">Dependencies</span>
-        <span className="font-mono tabular-nums">{presentation.edges}</span>
-        {presentation.highlights.map((item) => (
-          <span className={highlightTones[item.tone]} key={item.label}>{item.label}</span>
-        ))}
-        {presentation.meta && <span>{presentation.meta}</span>}
-      </summary>
-      <div className="mt-2 max-w-4xl pl-5">
-        <CrossingList crossings={presentation.newCrossings} title="New crossings" tone="danger" views={views} />
-        <CrossingList crossings={presentation.resolvedCrossings} title="Resolved crossings" tone="success" views={views} />
-        {presentation.unreferencedFiles.length > 0 && (
-          <div className="mt-3">
-            <p className="font-medium text-foreground">Files with no known references after this change</p>
-            <ul aria-label="Files with no known references after this change" className="mt-1">
-              {presentation.unreferencedFiles.map((path) => (
-                <li className="break-all border-t border-border py-1.5 font-mono text-muted-foreground" key={path}>{path}</li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {presentation.newCrossings.length === 0 && presentation.resolvedCrossings.length === 0
-          && presentation.unreferencedFiles.length === 0 && (
-          <p className="text-muted-foreground">Imports changed; no files became hidden from their importers&apos; readers.</p>
-        )}
-      </div>
-    </details>
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+      <button
+        aria-controls={diff.panelId}
+        aria-expanded={diff.open}
+        className="request-check-toggle"
+        onClick={diff.toggle}
+        type="button"
+      >
+        <span aria-hidden="true" className="flex shrink-0 text-muted-foreground">
+          <Network className="size-3.5" viewBox={FLUSH_LEFT_ICON_VIEW_BOX} />
+        </span>
+        <span className="shrink-0">Dependencies</span>
+        <span className="font-mono text-xs font-normal tabular-nums text-muted-foreground">{diff.presentation.edges}</span>
+        <ChevronDown aria-hidden="true" />
+      </button>
+      {diff.presentation.highlights.map((item) => (
+        <span className={cn('text-xs', highlightTones[item.tone])} key={item.label}>{item.label}</span>
+      ))}
+      {diff.presentation.meta && <span className="text-xs text-muted-foreground">{diff.presentation.meta}</span>}
+    </span>
+  )
+}
+
+export function RepositoryRequestDependencyDiffPanel({
+  diff,
+}: {
+  diff: RepositoryRequestDependencyDiffState
+}) {
+  if (diff.presentation.kind !== 'diff' || !diff.open) return null
+  return (
+    <div aria-label="Dependency changes" className="mt-2 max-w-4xl text-xs" id={diff.panelId} role="region">
+      <CrossingList crossings={diff.presentation.newCrossings} title="New crossings" tone="danger" views={diff.views} />
+      <CrossingList crossings={diff.presentation.resolvedCrossings} title="Resolved crossings" tone="success" views={diff.views} />
+      {diff.presentation.unreferencedFiles.length > 0 && (
+        <div className="mt-3 first:mt-0">
+          <p className="font-medium text-foreground">Files with no known references after this change</p>
+          <ul aria-label="Files with no known references after this change" className="mt-1">
+            {diff.presentation.unreferencedFiles.map((path) => (
+              <li className="break-all border-t border-border py-1.5 font-mono text-muted-foreground" key={path}>{path}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {diff.presentation.newCrossings.length === 0 && diff.presentation.resolvedCrossings.length === 0
+        && diff.presentation.unreferencedFiles.length === 0 && (
+        <p className="text-muted-foreground">Imports changed; no files became hidden from their importers&apos; readers.</p>
+      )}
+    </div>
   )
 }
 
