@@ -9,6 +9,15 @@ pub(crate) struct RequestRevisionSelection {
     pub(crate) comparison: Option<RequestComparisonMode>,
     pub(crate) revision: Option<String>,
     pub(crate) commit: Option<String>,
+    pub(crate) files: RequestRevisionFiles,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum RequestRevisionFiles {
+    #[default]
+    All,
+    Selected,
 }
 
 pub(crate) struct RequestRevisionList {

@@ -12,8 +12,8 @@ use crate::{
         request_inspection_policy::MAX_REQUEST_INSPECTION_PATHS,
         request_revision_inspection::{InspectedRequestChange, RequestChange},
         request_revision_list::{
-            ListedRequestRevision, RequestRevisionList, RequestRevisionSelection,
-            request_file_response, selected_mode,
+            ListedRequestRevision, RequestRevisionFiles, RequestRevisionList,
+            RequestRevisionSelection, request_file_response, selected_mode,
         },
     },
 };
@@ -268,15 +268,25 @@ pub(crate) async fn list_revisions(
             .changes(&revision, &native, RequestComparisonMode::Request)
             .await?;
         let visible = reads_full || !changes.is_empty();
-        if review_revision_id.as_deref() == Some(revision.id.as_str()) {
+        let selected = review_revision_id.as_deref() == Some(revision.id.as_str());
+        let mut request_files = None;
+        if selected {
             if let Some(commit) = selection.commit.as_deref()
                 && (!visible || commit != native.head_oid)
             {
                 return Err(commit_not_found());
             }
-            let compared = match mode {
-                RequestComparisonMode::Push => reader.changes(&revision, &native, mode).await?,
-                RequestComparisonMode::Request | RequestComparisonMode::Commit => changes.clone(),
+            let compared_files = match mode {
+                RequestComparisonMode::Push => {
+                    reader
+                        .files(&reader.changes(&revision, &native, mode).await?)
+                        .await?
+                }
+                RequestComparisonMode::Request | RequestComparisonMode::Commit => {
+                    let files = reader.files(&changes).await?;
+                    request_files = Some(files.clone());
+                    files
+                }
             };
             let base_oid = match mode {
                 RequestComparisonMode::Push => revision.old_head_oid.as_str(),
@@ -290,11 +300,18 @@ pub(crate) async fn list_revisions(
                 mode,
                 base_oid: shown(base_oid)?,
                 head_oid: shown(&native.head_oid)?,
-                files: reader.files(&compared).await?,
+                files: compared_files,
                 inspection: RequestRevisionInspectionState::Complete,
             });
         }
         let commits = if visible {
+            let files = match request_files {
+                Some(files) => files,
+                None if selected || selection.files == RequestRevisionFiles::All => {
+                    reader.files(&changes).await?
+                }
+                None => Vec::new(),
+            };
             vec![RequestRevisionCommitResponse {
                 oid: native.head_oid.clone(),
                 parent_oids: vec![revision.base.review_base_oid().to_string()],
@@ -302,7 +319,7 @@ pub(crate) async fn list_revisions(
                 authored_at_unix: native.created_at_unix,
                 message: native.message.clone(),
                 change_count: changes.len(),
-                files: reader.files(&changes).await?,
+                files,
                 files_truncated: changes.len() > MAX_REQUEST_INSPECTION_PATHS,
             }]
         } else {
@@ -492,5 +509,6 @@ pub(crate) async fn changed_file(
         new_mode: file.new_mode,
         old_content: content(&change.old),
         new_content: content(&change.new),
+        patch: None,
     }))
 }

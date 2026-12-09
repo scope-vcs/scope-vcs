@@ -17,6 +17,7 @@ mod policy;
 mod slab;
 mod slab_format;
 mod slab_reader;
+mod unified_diff;
 mod union;
 mod upload;
 mod wire;
@@ -48,6 +49,7 @@ pub use open_pages::{DEFAULT_OPEN_PAGE_ENTRIES, OpenPage, OpenPages};
 pub use policy::policy_digest;
 pub use slab::{SealedSlab, SlabWriter};
 pub use slab_reader::SlabReader;
+pub use unified_diff::{TextMetrics, UNIFIED_DIFF_CONTEXT_LINES, text_metrics, unified_diff};
 pub use union::{UnionEntry, union_view_manifests};
 pub use upload::{
     UPLOAD_CONTENT_TYPE, UPLOAD_MAGIC, UPLOAD_VERSION, UploadRequest, decode_upload, encode_upload,

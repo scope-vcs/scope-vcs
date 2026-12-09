@@ -1,9 +1,12 @@
 use crate::{
     auth::viewer::Viewer,
     error::ApiError,
-    http::responses::{
-        HistoryEntryFileDiffRequest, HistoryEntryRequest, HistoryPageRequest,
-        ReviewFileDiffResponse, repo_scope_path,
+    http::{
+        file_diffs::formatted_file_diff,
+        responses::{
+            HistoryEntryFileDiffRequest, HistoryEntryRequest, HistoryPageRequest,
+            ReviewFileDiffResponse, repo_scope_path,
+        },
     },
     state::AppState,
     vcs::web,
@@ -56,7 +59,6 @@ pub(crate) async fn get_history_entry_file_diff(
         return Err(ApiError::not_found("file not found"));
     }
     let path = repo_scope_path(&input.path)?;
-    Ok(Json(
-        web::history_file_diff(&state, &repo, &entry_id, &path).await?,
-    ))
+    let diff = web::history_file_diff(&state, &repo, &entry_id, &path).await?;
+    Ok(Json(formatted_file_diff(diff, input.format)))
 }

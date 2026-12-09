@@ -176,12 +176,14 @@ pub(crate) struct HistoryEntryFileDiffRequest {
     pub(crate) visibility_change: Option<String>,
     pub(crate) view: Option<ViewId>,
     pub(crate) path: String,
+    pub(crate) format: Option<ReviewFileDiffFormat>,
 }
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
 pub(crate) struct RequestFileDiffRequest {
     pub(crate) path: String,
+    pub(crate) format: Option<ReviewFileDiffFormat>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -207,7 +209,10 @@ pub(crate) struct RepoLanguagesRequest {
     pub(crate) view: Option<ViewId>,
 }
 
-pub(crate) use scope_api_contract::{ReviewFileContentResponse, ReviewFileDiffResponse};
+pub(crate) use scope_api_contract::{
+    ReviewFileContentResponse, ReviewFileDiffFormat, ReviewFileDiffResponse,
+    ReviewFilePatchResponse, ReviewTextMetricsResponse,
+};
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]

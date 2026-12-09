@@ -1,6 +1,9 @@
 import {
   getFiletypeFromFileName,
+  getSingularPatch,
+  hydratePartialDiff,
   parseDiffFromFile,
+  type FileDiffMetadata,
   type FileDiffOptions,
   type FileOptions,
 } from '@pierre/diffs'
@@ -9,6 +12,7 @@ import { parentPort } from 'node:worker_threads'
 import type {
   CodeRenderDiffInput,
   CodeRenderFileInput,
+  CodeRenderPatchInput,
   CodeRenderWorkerInput,
   CodeRenderWorkerResult,
 } from './code-render-contract'
@@ -34,14 +38,27 @@ async function renderDiff(input: CodeRenderDiffInput): Promise<CodeRenderWorkerR
     { contents: input.oldText, lang, name: input.path },
     { contents: input.newText, lang, name: input.path },
   )
+  return renderFileDiff(fileDiff, input.budget)
+}
 
+async function renderPatch(input: CodeRenderPatchInput): Promise<CodeRenderWorkerResult> {
+  const fileDiff = fileDiffFromPatch(input.patch, input.path, input.oldLines, input.newLines)
+  if (!fileDiff) return { kind: 'empty' }
+  fileDiff.lang = codeLanguage(input.path)
+  return renderFileDiff(fileDiff, input.budget)
+}
+
+async function renderFileDiff(
+  fileDiff: FileDiffMetadata,
+  budget: CodeRenderDiffInput['budget'],
+): Promise<CodeRenderWorkerResult> {
   if (fileDiff.hunks.length === 0) {
     return { kind: 'empty' }
   }
-  if (fileDiff.hunks.length > input.budget.maxHunks) {
+  if (fileDiff.hunks.length > budget.maxHunks) {
     return { kind: 'omitted', reason: 'hunks' }
   }
-  if (fileDiff.unifiedLineCount > input.budget.maxRenderedLines) {
+  if (fileDiff.unifiedLineCount > budget.maxRenderedLines) {
     return { kind: 'omitted', reason: 'lines' }
   }
 
@@ -49,10 +66,55 @@ async function renderDiff(input: CodeRenderDiffInput): Promise<CodeRenderWorkerR
     fileDiff,
     options: {
       ...DIFF_OPTIONS,
-      tokenizeMaxLength: input.budget.maxRenderedLines,
+      tokenizeMaxLength: budget.maxRenderedLines,
     },
   })
-  return boundedHtml(prerenderedHTML, input.budget.maxOutputBytes)
+  return boundedHtml(prerenderedHTML, budget.maxOutputBytes)
+}
+
+function fileDiffFromPatch(
+  patch: string,
+  path: string,
+  oldLineCount: number,
+  newLineCount: number,
+): FileDiffMetadata | null {
+  if (!patch.startsWith('@@ ') && !patch.includes('\n@@ ')) return null
+  const partial = getSingularPatch(patch)
+  const oldLines = placeholderLines(oldLineCount)
+  const newLines = placeholderLines(newLineCount)
+  for (const hunk of partial.hunks) {
+    let oldSource = hunk.deletionLineIndex
+    let newSource = hunk.additionLineIndex
+    let oldTarget = Math.max(hunk.deletionStart - 1, 0)
+    let newTarget = Math.max(hunk.additionStart - 1, 0)
+    for (const content of hunk.hunkContent) {
+      const [deletions, additions] = content.type === 'context'
+        ? [content.lines, content.lines]
+        : [content.deletions, content.additions]
+      for (let line = 0; line < deletions; line += 1) {
+        oldLines[oldTarget++] = partial.deletionLines[oldSource++] ?? ''
+      }
+      for (let line = 0; line < additions; line += 1) {
+        newLines[newTarget++] = partial.additionLines[newSource++] ?? ''
+      }
+    }
+    if (oldTarget > oldLineCount || newTarget > newLineCount) {
+      throw new Error('The file diff patch does not match its line counts.')
+    }
+  }
+  partial.name = path
+  partial.prevName = path
+  partial.type = 'change'
+  return hydratePartialDiff('merge', partial, {
+    newFile: { contents: newLines.join(''), name: path },
+    oldFile: { contents: oldLines.join(''), name: path },
+  })
+}
+
+function placeholderLines(count: number) {
+  const lines = Array.from({ length: count }, () => '\n')
+  if (count > 0) lines[count - 1] = ' '
+  return lines
 }
 
 async function renderFile(input: CodeRenderFileInput): Promise<CodeRenderWorkerResult> {
@@ -82,7 +144,9 @@ if (!port) {
 }
 
 port.on('message', (input: CodeRenderWorkerInput) => {
-  const rendered = input.kind === 'file' ? renderFile(input) : renderDiff(input)
+  const rendered = input.kind === 'file'
+    ? renderFile(input)
+    : input.kind === 'patch' ? renderPatch(input) : renderDiff(input)
   rendered.then(
     (result) => port.postMessage(result),
     () => port.postMessage({ kind: 'error' } satisfies CodeRenderWorkerResult),

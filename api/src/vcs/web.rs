@@ -608,6 +608,7 @@ async fn file_diff(
         new_mode: new.map(|entry| mode_name(entry.mode)),
         old_content,
         new_content,
+        patch: None,
     })
 }
 
