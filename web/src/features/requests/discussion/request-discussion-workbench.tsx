@@ -144,7 +144,7 @@ function RetainedRequestDiscussion({
               onExpandedChange={store.setExpanded}
               onMarkRead={store.markRead}
               onCloseComposer={closeComposer}
-              onOpenComposer={() => setActiveComposer(discussion.id)}
+              onOpenComposer={setActiveComposer}
               onPatch={store.patch}
               onRetryRoot={store.retry}
               onResolve={store.resolve}

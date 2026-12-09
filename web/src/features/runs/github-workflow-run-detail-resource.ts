@@ -4,6 +4,7 @@ import type {
   GitHubWorkflowRunResponse,
 } from '@/api/types.generated'
 import { isNotFoundError } from '../../api/http'
+import { whenPageVisible } from '../../lib/page-visibility'
 import { useEffect } from 'react'
 import { createRepoResource, repoResourceKey, type RepoChange } from '../repo-detail/repo-resource'
 
@@ -109,7 +110,7 @@ export function useGitHubWorkflowRunRecheck(
     window.addEventListener('focus', onFocus)
     window.addEventListener('online', recheck)
     document.addEventListener('visibilitychange', onFocus)
-    const interval = mutable ? window.setInterval(recheck, RECHECK_INTERVAL_MS) : undefined
+    const interval = mutable ? window.setInterval(whenPageVisible(recheck), RECHECK_INTERVAL_MS) : undefined
     return () => {
       window.removeEventListener('focus', onFocus)
       window.removeEventListener('online', recheck)

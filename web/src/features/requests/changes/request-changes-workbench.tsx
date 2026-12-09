@@ -19,6 +19,7 @@ import { shortOid } from '@/lib/short-oid'
 import { useReviewFileDiffResource } from '@/features/review/review-file-diff-resource'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { AbsoluteTimestamp } from '@/components/timestamp'
+import { RequestChangesBodyPending } from './request-changes-body-pending'
 import { commitCount } from './request-revision-stepper'
 import { Link } from '@tanstack/react-router'
 import { MessageSquare } from 'lucide-react'
@@ -45,7 +46,6 @@ import type {
 } from '../discussion/request-discussion-types'
 import { actorHandle } from '../detail/request-actor'
 import { Entrance } from '@/components/entrance'
-import { RequestChangesBodyPending } from './request-changes-body-pending'
 
 export type RequestChangesSearch = {
   comparison?: 'request' | 'push' | 'commit'
@@ -266,7 +266,7 @@ function useRequestDiscussionReferences({
     retry: page.status === 'failed' || page.status === 'loaded' && page.error
       ? retry
       : undefined,
-    settling: page.status === 'loading',
+    settling: identity !== null && page.status === 'loading',
   }
 }
 

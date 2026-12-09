@@ -3,6 +3,7 @@ import type { RequestQueueItemResponse } from '@/api/types.generated'
 import { useAuth } from '@clerk/tanstack-react-start'
 import { useParams } from '@tanstack/react-router'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useStableCallback } from '@/lib/use-stable-callback'
 import { requestAsksSidebarLoader, requestQueuePageLoader } from '@/routes/-request-workspace-actions'
 import { useRepoLayout } from '../../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../../repo-detail/repo-resource-scope'
@@ -15,6 +16,7 @@ import {
   loadMoreRequestQueue,
   requestQueueIdentity,
 } from './request-queue-cache'
+import { requestWorkspaceAsksDeferred } from './request-workspace-model'
 import { RequestWorkspaceSidebar } from './request-workspace-sidebar'
 import { RequestWorkspaceShell } from './request-workspace-shell'
 import { RequestWorkspaceProvider } from './request-workspace-context'
@@ -23,6 +25,7 @@ import {
   saveRequestWorkspaceCollapsed,
 } from './request-workspace-collapse'
 import { applyAttentionMoves } from './request-attention-moves'
+import type { RequestAttentionCommand } from './request-attention-api'
 import { RequestCustomSnoozeDialog } from './request-custom-snooze-dialog'
 import { useRequestAttentionActions } from './use-request-attention-actions'
 import { useRequestQueue } from './use-request-queue'
@@ -77,8 +80,11 @@ function RequestWorkspaceContent({
     () => requestAsksSidebarLoader({ owner: params.owner, repo: params.repo }, view),
     [params.owner, params.repo, view],
   )
+  const [railOpened, setRailOpened] = useState(false)
+  const openedRail = useCallback(() => setRailOpened(true), [])
+  const asksEnabled = !requestWorkspaceAsksDeferred({ collapsed, focus, railOpened, selectedId })
   const asksIdentity = scope && requestBacklogIdentity(scope, view, REQUEST_ASKS_SIDEBAR_QUERY)
-  const asks = useRequestBacklog(asksIdentity, version, loadAsks)
+  const asks = useRequestBacklog(asksIdentity, version, loadAsks, asksEnabled)
   const [loadingMoreAsks, setLoadingMoreAsks] = useState(false)
   const loadMoreAsks = useCallback(() => {
     if (!asksIdentity) return
@@ -101,6 +107,17 @@ function RequestWorkspaceContent({
       (item) => item.request.id === selectedId,
     ) ?? null
 
+  const onAction = useStableCallback((item: RequestQueueItemResponse, command: RequestAttentionCommand) => {
+    void act(item, command)
+  })
+  const claim = useCallback(() => {
+    if (selected) onAction(selected, { action: 'claim' })
+  }, [onAction, selected])
+  const release = useCallback(() => {
+    if (selected) onAction(selected, { action: 'release' })
+  }, [onAction, selected])
+  const workspace = useMemo(() => ({ selected, claim, release }), [claim, release, selected])
+
   function changeCollapsed(value: boolean) {
     setCollapsed(value)
     saveRequestWorkspaceCollapsed(value)
@@ -116,7 +133,7 @@ function RequestWorkspaceContent({
       sidebar={
         <RequestWorkspaceSidebar
           actionError={error}
-          asksPending={asks.status === 'loading'}
+          asksPending={asksEnabled && asks.status === 'loading'}
           asks={asks.value || asks.error ? {
             error: Boolean(asks.error),
             loadingMore: loadingMoreAsks,
@@ -130,10 +147,11 @@ function RequestWorkspaceContent({
           loading={queue.refreshing}
           skeleton={!queue.value}
           maintainer={maintainer}
-          onAction={(item, command) => void act(item, command)}
+          onAction={onAction}
           onCustomSnooze={setCustomSnoozeItem}
           onCollapsedChange={changeCollapsed}
           onFocusToggle={toggleFocus}
+          onRailOpen={openedRail}
           onLoadMore={(section) => {
             if (identity) void loadMoreRequestQueue(identity, section, load)
           }}
@@ -146,17 +164,7 @@ function RequestWorkspaceContent({
         />
       }
     >
-      <RequestWorkspaceProvider
-        value={{
-          selected,
-          claim: () => {
-            if (selected) void act(selected, { action: 'claim' })
-          },
-          release: () => {
-            if (selected) void act(selected, { action: 'release' })
-          },
-        }}
-      >
+      <RequestWorkspaceProvider value={workspace}>
         {children}
       </RequestWorkspaceProvider>
       {customSnoozeItem && (

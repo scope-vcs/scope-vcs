@@ -1,5 +1,6 @@
 import type { RequestBacklogQuery } from '../../../api/request-backlog-input'
 import type { RequestBacklogPageResponse, ViewId } from '../../../api/types.generated'
+import { replaceEqualDeep } from '../../../lib/structural-sharing'
 import { createRepoResource, repoResourceKey } from '../../repo-detail/repo-resource'
 import { appendBacklogPage } from './request-backlog-model'
 
@@ -25,7 +26,7 @@ export async function refreshRequestBacklog(key: string, load: LoadRequestBacklo
     cursors.add(page.next_cursor)
     page = appendBacklogPage(page, await load(page.next_cursor, signal))
   }
-  return page
+  return replaceEqualDeep(requestBacklogResource.peek(key), page)
 }
 
 export async function loadMoreRequestBacklog(key: string, load: LoadRequestBacklogPage) {
