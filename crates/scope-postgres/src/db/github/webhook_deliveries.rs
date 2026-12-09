@@ -7,9 +7,6 @@ use crate::error::PostgresError;
 use scope_domain::github::webhook_delivery::GitHubWebhookDeliveryFinish;
 use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubWebhookDelivery {
     pub delivery_id: String,

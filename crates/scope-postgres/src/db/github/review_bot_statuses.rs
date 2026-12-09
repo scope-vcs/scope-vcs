@@ -17,9 +17,6 @@ use scope_domain::{
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 use std::collections::HashMap;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubReviewBotReconcile {
     pub request_id: String,

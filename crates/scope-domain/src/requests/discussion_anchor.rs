@@ -3,8 +3,6 @@ use crate::{error::DomainError, policy::ScopePath};
 use serde::{Deserialize, Serialize};
 
 mod line_diff;
-#[cfg(test)]
-mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RequestDiffSide {

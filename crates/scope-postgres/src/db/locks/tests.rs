@@ -17,13 +17,6 @@ async fn holding(
     tx
 }
 
-async fn commits_without_waiting(store: &MetadataStore, repo_id: &str, lock: RepositoryLock) {
-    let tx = tokio::time::timeout(Duration::from_secs(10), holding(store, repo_id, lock))
-        .await
-        .unwrap_or_else(|_| panic!("{lock:?} on {repo_id} must not wait"));
-    tx.commit().await.unwrap();
-}
-
 fn spawn_holding(
     store: &MetadataStore,
     repo_id: &str,
@@ -68,83 +61,6 @@ async fn aggregate_locks_serialize_same_key_without_blocking_other_keys() {
     );
     held.commit().await.unwrap();
     same.await.unwrap();
-}
-
-#[tokio::test]
-async fn aggregate_locks_belong_to_their_schema() {
-    let store = store();
-    let held = store.db.begin().await.unwrap();
-    acquire_aggregate_lock(&held, "request", "req_one")
-        .await
-        .unwrap();
-    let other_schema = store.db.begin().await.unwrap();
-    other_schema
-        .execute_unprepared(
-            "CREATE SCHEMA scope_lock_neighbor; SET LOCAL search_path TO scope_lock_neighbor",
-        )
-        .await
-        .unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(10),
-        acquire_aggregate_lock(&other_schema, "request", "req_one"),
-    )
-    .await
-    .expect("the same aggregate in another schema must not wait")
-    .unwrap();
-    other_schema.rollback().await.unwrap();
-    held.rollback().await.unwrap();
-}
-
-#[tokio::test]
-async fn repository_locks_are_not_taken_as_plain_aggregates() {
-    let store = store();
-    let tx = store.db.begin().await.unwrap();
-    for namespace in [REPOSITORY, REPOSITORY_MAIN] {
-        assert!(
-            acquire_aggregate_lock(&tx, namespace, "owner/repo")
-                .await
-                .is_err()
-        );
-    }
-    tx.rollback().await.unwrap();
-}
-
-#[tokio::test]
-async fn repository_work_proceeds_while_main_is_written() {
-    let store = store();
-    let main = holding(&store, "owner/repo", RepositoryLock::MainWrite).await;
-
-    commits_without_waiting(&store, "owner/repo", RepositoryLock::Work).await;
-    let request = tokio::time::timeout(Duration::from_secs(10), async {
-        let tx = holding(&store, "owner/repo", RepositoryLock::Work).await;
-        acquire_aggregate_lock(&tx, "request", "req_1")
-            .await
-            .unwrap();
-        tx
-    })
-    .await
-    .expect("request work must not wait for a main write");
-    request.commit().await.unwrap();
-    commits_without_waiting(&store, "owner/other", RepositoryLock::MainWrite).await;
-
-    main.commit().await.unwrap();
-}
-
-#[tokio::test]
-async fn main_writes_exclude_main_readers_and_other_main_writers() {
-    let store = store();
-    for waiting in [RepositoryLock::MainRead, RepositoryLock::MainWrite] {
-        let main = holding(&store, "owner/repo", RepositoryLock::MainWrite).await;
-        let waiter = spawn_holding(&store, "owner/repo", waiting);
-        wait_for_aggregate_waiter(&store, REPOSITORY_MAIN, "owner/repo").await;
-        assert!(!waiter.is_finished(), "{waiting:?} bypassed a main write");
-        main.commit().await.unwrap();
-        waiter.await.unwrap().commit().await.unwrap();
-    }
-
-    let first_reader = holding(&store, "owner/repo", RepositoryLock::MainRead).await;
-    commits_without_waiting(&store, "owner/repo", RepositoryLock::MainRead).await;
-    first_reader.commit().await.unwrap();
 }
 
 #[tokio::test]

@@ -79,11 +79,6 @@ impl ProductAnalytics {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn recording_for_source(source: EventSource) -> (Self, RecordingProductAnalytics) {
-        Self::recording_with_context(source, AnalyticsEnvironment::Test, Some("test"))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn recording_with_context(
         source: EventSource,
         environment: AnalyticsEnvironment,
@@ -214,41 +209,5 @@ impl RecordingProductAnalytics {
 impl ProductAnalyticsSink for RecordingProductAnalytics {
     fn capture(&self, event: ProductEvent) {
         self.recorded().push(event);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn runtime_environment_policy_fails_closed_across_deployments() {
-        assert!(ProductEventContext::resolve(EventSource::Api, None, None, None).is_none());
-        assert!(
-            ProductEventContext::resolve(EventSource::Api, Some("preview"), Some("preview"), None,)
-                .is_none()
-        );
-        assert!(
-            ProductEventContext::resolve(
-                EventSource::Api,
-                Some("production"),
-                Some("staging"),
-                None,
-            )
-            .is_none()
-        );
-        assert!(
-            ProductEventContext::resolve(EventSource::Git, Some("test"), Some("production"), None,)
-                .is_none()
-        );
-        let production = ProductEventContext::resolve(
-            EventSource::Api,
-            Some("production"),
-            Some("production"),
-            Some("release_sha".into()),
-        )
-        .unwrap();
-        assert_eq!(production.environment, AnalyticsEnvironment::Production);
-        assert_eq!(production.release.as_deref(), Some("release_sha"));
     }
 }

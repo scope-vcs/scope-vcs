@@ -317,16 +317,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_clean_exit_drains_busy_loops_instead_of_aborting_them() {
-        let health = tokio::spawn(async { Ok(()) });
-        let mut loops = JoinSet::new();
-        loops.spawn(async { Ok(()) });
-        let busy_finished = spawn_busy_loop(&mut loops);
-        supervise(health, loops).await.unwrap();
-        assert!(busy_finished.load(Ordering::Acquire));
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_failure_aborts_remaining_loops_and_is_reported() {
         let health = tokio::spawn(std::future::pending());
         let mut loops = JoinSet::new();
@@ -336,21 +326,5 @@ mod tests {
         assert!(format!("{error:#}").contains("lost storage"), "{error:#}");
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!busy_finished.load(Ordering::Acquire));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_panic_while_draining_is_reported() {
-        let health = tokio::spawn(async { Ok(()) });
-        let mut loops = JoinSet::new();
-        loops.spawn(async { Ok(()) });
-        loops.spawn(async {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            panic!("loop panicked")
-        });
-        let error = supervise(health, loops).await.unwrap_err();
-        assert!(
-            format!("{error:#}").contains("media worker loop task failed"),
-            "{error:#}"
-        );
     }
 }

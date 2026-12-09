@@ -1,4 +1,4 @@
-import type { RequestDiscussion, RequestDiscussionPage, RequestDiscussionReplyView } from './request-discussion-types'
+import type { RequestDiscussion, RequestDiscussionPage } from './request-discussion-types'
 
 export function discussion(id: string, lastActivity: number, overrides: Partial<RequestDiscussion> = {}): RequestDiscussion {
   return {
@@ -18,19 +18,6 @@ export function discussion(id: string, lastActivity: number, overrides: Partial<
     resolved_by: null,
     status: 'Open',
     unread_count: 0,
-    ...overrides,
-  }
-}
-
-export function reply(id: string, position: number, overrides: Partial<RequestDiscussionReplyView> = {}): RequestDiscussionReplyView {
-  return {
-    author: { kind: 'user', handle: 'maya', id: 'user-maya' },
-    body_markdown: `Reply ${id}`,
-    created_at_unix: position,
-    discussion_id: 'one',
-    id,
-    position,
-    reply_to: null,
     ...overrides,
   }
 }

@@ -22,7 +22,7 @@ import type { ViewFileDependencyResult } from './repository-file-dependencies-mo
 export const repositoryDependencyClosureResource =
   createRepositoryDependencyResource<RepositoryViewClosureMatrixResponse>()
 
-export function createRepositoryDependencyProjectionsResource(
+function createRepositoryDependencyProjectionsResource(
   options: { schedulePoll?: PollScheduler } = {},
 ) {
   return createRepositoryDependencyResource<RepositoryDependencyProjectionsResponse>({

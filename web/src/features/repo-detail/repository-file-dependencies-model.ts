@@ -274,7 +274,7 @@ export function fileReachabilityPresentation({
   }
 }
 
-export function conciseWitness(path: string[], omittedCount: number): WitnessStep[] {
+function conciseWitness(path: string[], omittedCount: number): WitnessStep[] {
   if (omittedCount === 0 && path.length <= WITNESS_HEAD + WITNESS_TAIL + 1) {
     return path.map((step) => ({ kind: 'file', path: step }))
   }

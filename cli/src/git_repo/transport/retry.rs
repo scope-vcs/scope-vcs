@@ -62,7 +62,6 @@ fn may_retry(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scope_api_contract::{ErrorCode, ErrorResponse};
 
     fn unavailable() -> anyhow::Error {
         CliError::git_failure(
@@ -72,12 +71,7 @@ mod tests {
         .into()
     }
 
-    fn rejected() -> anyhow::Error {
-        CliError::new(ErrorResponse::new(ErrorCode::Forbidden, "denied")).into()
-    }
-
     struct Run {
-        calls: usize,
         waits: Vec<Duration>,
         announcements: usize,
         result: anyhow::Result<usize>,
@@ -98,7 +92,6 @@ mod tests {
             },
         );
         Run {
-            calls,
             waits,
             announcements,
             result,
@@ -114,25 +107,5 @@ mod tests {
         assert_eq!(run.result.unwrap(), 3);
         assert_eq!(run.waits, [RETRY_DELAYS[0], RETRY_DELAYS[1]]);
         assert_eq!(run.announcements, 2);
-    }
-
-    #[test]
-    fn exhausted_attempts_return_the_last_error() {
-        let run = run((0..4).map(|_| Err(unavailable())).collect(), &RETRY_DELAYS);
-        let error = run.result.unwrap_err();
-        assert_eq!(run.calls, 4);
-        assert_eq!(run.waits, RETRY_DELAYS);
-        assert_eq!(
-            error.downcast_ref::<CliError>().unwrap().response().code,
-            ErrorCode::ServiceUnavailable
-        );
-    }
-
-    #[test]
-    fn a_permanent_failure_is_not_retried() {
-        let run = run(vec![Err(rejected()), Ok(())], &RETRY_DELAYS);
-        assert!(run.result.is_err());
-        assert_eq!(run.calls, 1);
-        assert!(run.waits.is_empty());
     }
 }

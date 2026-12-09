@@ -54,7 +54,7 @@ export function diffLineAt(target: EventTarget | null): ReviewDiffLine | null {
   }
 }
 
-export function diffLineSide(lineType: string | null, inDeletionsColumn: boolean): RequestDiffSide {
+function diffLineSide(lineType: string | null, inDeletionsColumn: boolean): RequestDiffSide {
   if (lineType === 'change-deletion') return 'old'
   if (lineType === 'change-addition') return 'new'
   return inDeletionsColumn ? 'old' : 'new'

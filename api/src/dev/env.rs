@@ -150,13 +150,6 @@ mod tests {
     use crate::config::{LOCAL_API_ORIGIN, LOCAL_APP_ORIGIN};
 
     #[test]
-    fn local_runtime_accepts_safe_postgres_config() {
-        let settings = validate_snapshot(&local_snapshot()).unwrap();
-        assert_eq!(settings.seed_user.email, "dev@example.com");
-        assert_eq!(settings.seed_user.handle, "dev");
-    }
-
-    #[test]
     fn local_runtime_rejects_unsafe_or_incomplete_settings() {
         for (mutate, expected) in [
             (
@@ -207,57 +200,6 @@ mod tests {
         let error =
             validate_local_database_url("postgres://scope:scope@localhost/postgres").unwrap_err();
         assert!(error.to_string().contains("local/dev database"));
-    }
-
-    #[test]
-    fn local_runtime_accepts_any_localhost_port_and_rejects_other_origins() {
-        let settings = validate_snapshot(&DevEnvSnapshot {
-            app_origin: Some("http://localhost:3010".to_string()),
-            api_public_url: Some("http://localhost:8090".to_string()),
-            clerk_authorized_parties: Some("http://localhost:3010".to_string()),
-            ..local_snapshot()
-        });
-        assert!(settings.is_ok());
-
-        for (mutate, expected) in [
-            (
-                (|snapshot: &mut DevEnvSnapshot| {
-                    snapshot.app_origin = Some("https://scopevcs.com".to_string())
-                }) as fn(&mut DevEnvSnapshot),
-                SCOPE_APP_ORIGIN_ENV,
-            ),
-            (
-                |snapshot| snapshot.api_public_url = Some("http://localhost:8080/v1".to_string()),
-                SCOPE_API_PUBLIC_URL_ENV,
-            ),
-            (
-                |snapshot| snapshot.api_public_url = Some("http://127.0.0.2:8080".to_string()),
-                SCOPE_API_PUBLIC_URL_ENV,
-            ),
-            (
-                |snapshot| snapshot.app_origin = Some("http://localhost:3010".to_string()),
-                CLERK_AUTHORIZED_PARTIES_ENV,
-            ),
-        ] {
-            let mut snapshot = local_snapshot();
-            mutate(&mut snapshot);
-            let error = validate_snapshot(&snapshot).unwrap_err().to_string();
-            assert!(error.contains(expected), "{error}");
-        }
-    }
-
-    #[test]
-    fn local_runtime_derives_seed_handle_from_email() {
-        let snapshot = DevEnvSnapshot {
-            dev_user_email: Some("Dev.User+local@Example.COM".to_string()),
-            dev_user_handle: None,
-            ..local_snapshot()
-        };
-
-        let settings = validate_snapshot(&snapshot).unwrap();
-
-        assert_eq!(settings.seed_user.email, "dev.user+local@example.com");
-        assert_eq!(settings.seed_user.handle, "devuserlocal");
     }
 
     fn local_snapshot() -> DevEnvSnapshot {

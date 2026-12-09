@@ -39,11 +39,6 @@ impl NativeTargets {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(super) fn is_empty(&self) -> bool {
-        self.objects.is_empty()
-    }
-
     pub(super) async fn write(
         self,
         state: &AppState,

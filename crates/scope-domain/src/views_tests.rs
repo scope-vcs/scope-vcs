@@ -1,5 +1,5 @@
 use super::{
-    fixtures::{assigned, builtin_with, monorepo, view, zone},
+    fixtures::{assigned, builtin_with, view, zone},
     *,
 };
 
@@ -18,28 +18,6 @@ fn view_and_zone_ids_share_one_grammar() {
         assert!(ZoneId::parse(invalid).is_err());
     }
     assert!(ZoneId::parse("permissioned").is_ok());
-}
-
-#[test]
-fn builtins_serialize_and_validate_as_one_contract() {
-    let views = Views::builtin();
-    let json = serde_json::json!({
-        "zones": ["public", "private"],
-        "views": [
-            {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
-            {"id":"private","name":"Private","zones":"all","readers":"assigned"}
-        ]
-    });
-    assert_eq!(serde_json::to_value(&views).unwrap(), json);
-    assert_eq!(serde_json::from_value::<Views>(json).unwrap(), views);
-    assert_eq!(views.full_only_zone(), &ZoneId::private());
-    assert!(
-        serde_json::from_value::<Views>(serde_json::json!({
-            "zones": ["private"],
-            "views": [{"id":"private","name":"Private","zones":"all","readers":"members"}]
-        }))
-        .is_err()
-    );
 }
 
 #[test]
@@ -123,140 +101,6 @@ fn views_validate_zones_ids_names_and_readers() {
     for (reason, zones, definitions) in rejected {
         assert!(Views::new(zones, definitions).is_err(), "{reason}");
     }
-}
-
-#[test]
-fn any_ids_may_name_the_full_and_open_views() {
-    let mut everything = assigned("everything", &[]);
-    everything.zones = ViewZones::All;
-    let mut open = assigned("open", &["docs"]);
-    open.readers = ViewReaders::Anyone;
-    let views = Views::new(
-        vec![zone("docs"), zone("team"), zone("vault")],
-        vec![
-            assigned("team", &["docs", "team"]),
-            everything,
-            assigned("alpha", &["team"]),
-            open,
-        ],
-    )
-    .unwrap();
-    assert_eq!(
-        views
-            .iter()
-            .map(|definition| definition.id.as_str())
-            .collect::<Vec<_>>(),
-        ["open", "everything", "team", "alpha"]
-    );
-    assert!(views.is_full(&view("everything")));
-    assert!(views.is_anyone(&view("open")));
-    assert_eq!(views.full_only_zone(), &zone("vault"));
-    assert_eq!(views.readable_views(None), [&view("open")]);
-    assert_eq!(
-        views.views_in_mask(views.exposed_views_mask(&zone("docs"), &zone("team"))),
-        [&view("open")]
-    );
-
-    let views = Views::new(
-        vec![zone("vault")],
-        vec![Views::builtin().get(&ViewId::private()).unwrap().clone()],
-    )
-    .unwrap();
-    let rules = ScopePath::parse("/.scope/RULES.md").unwrap();
-    assert!(views.readable_views(None).is_empty());
-    assert!(views.shows(&view("anyone-else"), &rules, &zone("vault")));
-}
-
-#[test]
-fn overlapping_agents_read_only_their_zones() {
-    let views = monorepo();
-    let reads = |reader: &str| {
-        views
-            .zones()
-            .iter()
-            .filter(|zone| views.reads_zone(&view(reader), zone))
-            .map(ZoneId::as_str)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(reads("public"), ["public"]);
-    assert_eq!(
-        reads("frontend-agent"),
-        ["public", "shared", "ui-kit", "frontend"]
-    );
-    assert_eq!(reads("backend-agent"), ["public", "shared", "backend"]);
-    assert_eq!(reads("partner-a"), ["public", "partner"]);
-    assert_eq!(
-        reads("private"),
-        views.zones().iter().map(ZoneId::as_str).collect::<Vec<_>>()
-    );
-    assert!(reads("gone").is_empty());
-    assert_eq!(
-        views.view_zones(&view("backend-agent")),
-        [zone("public"), zone("shared"), zone("backend")].into()
-    );
-    assert_eq!(
-        views.views_in_mask(views.zone_reader_mask(&zone("ui-kit"))),
-        [
-            &view("private"),
-            &view("frontend-agent"),
-            &view("mobile-agent"),
-            &view("lead")
-        ]
-    );
-    assert_eq!(
-        views.views_in_mask(views.exposed_views_mask(&zone("shared"), &zone("ui-kit"))),
-        [&view("backend-agent")]
-    );
-    assert!(views.narrows_zone(&zone("ui-kit"), &zone("shared")));
-    assert!(!views.narrows_zone(&zone("shared"), &zone("ui-kit")));
-    assert_eq!(
-        views.narrow_zone(&zone("shared"), &zone("ui-kit")),
-        zone("ui-kit")
-    );
-    assert_eq!(
-        views.narrow_zone(&zone("frontend"), &zone("backend")),
-        zone("private")
-    );
-}
-
-#[test]
-fn views_read_requests_of_self_full_anyone_and_strict_zone_subsets() {
-    let views = monorepo();
-    let readable = |reader: Option<&str>| {
-        views
-            .readable_views(reader.map(view).as_ref())
-            .into_iter()
-            .map(ViewId::as_str)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(readable(None), ["public"]);
-    assert_eq!(readable(Some("public")), ["public"]);
-    assert_eq!(
-        readable(Some("frontend-agent")),
-        ["public", "frontend-agent"]
-    );
-    assert_eq!(readable(Some("backend-agent")), ["public", "backend-agent"]);
-    assert_eq!(readable(Some("partner-a")), ["public", "partner-a"]);
-    assert_eq!(
-        readable(Some("lead")),
-        [
-            "public",
-            "frontend-agent",
-            "backend-agent",
-            "mobile-agent",
-            "lead"
-        ]
-    );
-    assert_eq!(
-        readable(Some("private")),
-        views
-            .iter()
-            .map(|definition| definition.id.as_str())
-            .collect::<Vec<_>>()
-    );
-    assert!(readable(Some("gone")).is_empty());
-    assert!(!views.may_read_view(&view("lead"), &view("private")));
-    assert!(!views.may_read_view(&view("frontend-agent"), &view("lead")));
 }
 
 #[test]

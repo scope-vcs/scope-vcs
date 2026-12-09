@@ -13,8 +13,8 @@ mod public_stacks;
 #[path = "../src/test_support/temp_dir.rs"]
 mod temp_dir;
 
-use git::{commit_all, run_git};
-use git_output::{assert_success, git_stdout};
+use git::run_git;
+use git_output::{assert_success, commit_all, git_stdout};
 use serde_json::Value;
 use std::{
     env, fs,

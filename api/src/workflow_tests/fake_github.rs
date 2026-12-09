@@ -129,90 +129,6 @@ pub(super) fn check_run(
     })
 }
 
-pub(super) fn suite_check_run(
-    id: u64,
-    name: &str,
-    commit_oid: &str,
-    conclusion: Option<&str>,
-    check_suite_id: u64,
-) -> serde_json::Value {
-    let mut run = check_run(id, name, commit_oid, conclusion);
-    run["check_suite"] = serde_json::json!({ "id": check_suite_id });
-    run
-}
-
-pub(super) fn workflow_run(
-    id: u64,
-    branch: &str,
-    commit_oid: &str,
-    conclusion: Option<&str>,
-) -> serde_json::Value {
-    workflow_run_started_at(id, branch, commit_oid, conclusion, unix_now())
-}
-
-fn github_time(unix: u64) -> String {
-    time::OffsetDateTime::from_unix_timestamp(unix as i64)
-        .unwrap()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap()
-}
-
-pub(super) fn workflow_run_started_at(
-    id: u64,
-    branch: &str,
-    commit_oid: &str,
-    conclusion: Option<&str>,
-    started_at_unix: u64,
-) -> serde_json::Value {
-    serde_json::json!({
-        "id": id,
-        "name": "ci",
-        "head_branch": branch,
-        "head_sha": commit_oid,
-        "event": "push",
-        "status": if conclusion.is_some() { "completed" } else { "in_progress" },
-        "conclusion": conclusion,
-        "html_url": format!("https://github.com/{GITHUB_FULL_NAME}/actions/runs/{id}"),
-        "check_suite_id": id,
-        "run_started_at": github_time(started_at_unix),
-        "run_attempt": 1,
-        "updated_at": github_time(started_at_unix + if conclusion.is_some() { 30 } else { 0 }),
-    })
-}
-
-pub(super) fn workflow_job(
-    id: u64,
-    run_id: u64,
-    name: &str,
-    conclusion: Option<&str>,
-    steps: &[&str],
-) -> serde_json::Value {
-    let last = steps.len();
-    let started = unix_now() - 60 * 60;
-    serde_json::json!({
-        "id": id,
-        "run_id": run_id,
-        "run_attempt": 1,
-        "name": name,
-        "status": if conclusion.is_some() { "completed" } else { "in_progress" },
-        "conclusion": conclusion,
-        "started_at": github_time(started),
-        "completed_at": conclusion.map(|_| github_time(started + 60)),
-        "html_url": format!("https://github.com/{GITHUB_FULL_NAME}/actions/runs/{run_id}/job/{id}"),
-        "steps": steps.iter().enumerate().map(|(index, step)| {
-            let finished = conclusion.is_some() || index + 1 < last;
-            serde_json::json!({
-                "number": index + 1,
-                "name": step,
-                "status": if finished { "completed" } else { "in_progress" },
-                "conclusion": finished.then_some("success"),
-                "started_at": github_time(started),
-                "completed_at": finished.then(|| github_time(started + 30)),
-            })
-        }).collect::<Vec<_>>(),
-    })
-}
-
 pub(super) fn user_repository(id: u64, full_name: &str, push: bool) -> serde_json::Value {
     let mut repository = github_repository(id, full_name);
     repository["permissions"] =
@@ -314,21 +230,6 @@ impl FakeGitHub {
             .then(|| String::from_utf8(output.stdout).unwrap().trim().to_string())
     }
 
-    pub(super) fn report_workflow_runs(&self, runs: Vec<serde_json::Value>) {
-        self.report_repository_workflow_runs(GITHUB_FULL_NAME, runs);
-    }
-
-    pub(super) fn report_repository_workflow_runs(
-        &self,
-        full_name: &str,
-        runs: Vec<serde_json::Value>,
-    ) {
-        self.workflow_runs
-            .lock()
-            .unwrap()
-            .insert(full_name.to_string(), runs);
-    }
-
     fn repository_workflow_runs(&self, full_name: &str) -> Vec<serde_json::Value> {
         self.workflow_runs
             .lock()
@@ -336,36 +237,6 @@ impl FakeGitHub {
             .get(full_name)
             .cloned()
             .unwrap_or_default()
-    }
-
-    pub(super) fn refuse_pushes(&self, message: &str) {
-        let hook = self.repository_path().join("hooks/pre-receive");
-        fs::write(&hook, format!("#!/bin/sh\necho '{message}' >&2\nexit 1\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-    }
-
-    pub(super) fn accept_pushes(&self) {
-        fs::remove_file(self.repository_path().join("hooks/pre-receive")).unwrap();
-    }
-
-    pub(super) fn report_workflow_jobs(&self, jobs: Vec<serde_json::Value>) {
-        let mut reported = self.workflow_jobs.lock().unwrap();
-        for job in jobs {
-            let run = reported.entry(job["run_id"].as_u64().unwrap()).or_default();
-            run.retain(|existing| existing["id"] != job["id"]);
-            run.push(job);
-        }
-    }
-
-    pub(super) fn report_job_log(&self, job_id: u64, log: Option<&str>) {
-        self.job_logs
-            .lock()
-            .unwrap()
-            .insert(job_id, log.map(str::to_string));
     }
 
     fn job(&self, job_id: u64) -> Option<serde_json::Value> {
@@ -767,27 +638,6 @@ pub(super) async fn connect_test_repository(
         )
         .await
         .unwrap();
-}
-
-pub(super) async fn reconnect_test_repository(
-    state: &AppState,
-    github_repository_id: u64,
-    github_full_name: &str,
-    run_import_count: u32,
-) {
-    state
-        .metadata
-        .repositories()
-        .disconnect_github_repository(TEST_REPO_ID, &test_owner_id())
-        .await
-        .unwrap();
-    connect_test_repository(
-        state,
-        github_repository_id,
-        github_full_name,
-        run_import_count,
-    )
-    .await;
 }
 
 pub(super) async fn deliver_event(

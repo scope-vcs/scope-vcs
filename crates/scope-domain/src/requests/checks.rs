@@ -8,8 +8,6 @@ use sha2::{Digest, Sha256};
 mod context;
 mod github;
 mod github_pull_request;
-#[cfg(test)]
-mod github_pull_request_tests;
 mod github_push;
 mod planning;
 mod reviewer;

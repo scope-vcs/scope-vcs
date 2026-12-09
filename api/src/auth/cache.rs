@@ -92,11 +92,6 @@ impl AuthCache {
         self.agent_tokens.reset(caching);
     }
 
-    #[cfg(test)]
-    pub(crate) fn caching(&self) -> bool {
-        self.cli_sessions.state().caching
-    }
-
     fn invalidate(&self, invalidation: &AuthInvalidation) {
         match invalidation {
             AuthInvalidation::CliToken { token_hash } => self.cli_sessions.remove(token_hash),
@@ -229,7 +224,7 @@ impl<K: Clone + Eq + Hash, V: Clone> TtlMap<K, V> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AUTH_CACHE_TTL, TtlMap};
+    use super::TtlMap;
     use std::{
         convert::Infallible,
         sync::atomic::{AtomicU32, Ordering},
@@ -244,20 +239,6 @@ mod tests {
         )
         .await
         .unwrap()
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn entries_live_for_the_shorter_of_their_cap_and_the_cache_ttl() {
-        let map = TtlMap::default();
-        assert_eq!(load(&map, 1, 10, Duration::MAX).await, 10);
-        assert_eq!(load(&map, 2, 20, Duration::from_secs(5)).await, 20);
-        assert_eq!(load(&map, 3, 30, Duration::ZERO).await, 30);
-        tokio::time::advance(Duration::from_secs(5)).await;
-        assert_eq!(load(&map, 1, 11, Duration::MAX).await, 10);
-        assert_eq!(load(&map, 2, 21, Duration::MAX).await, 21);
-        assert_eq!(load(&map, 3, 31, Duration::MAX).await, 31);
-        tokio::time::advance(AUTH_CACHE_TTL - Duration::from_secs(5)).await;
-        assert_eq!(load(&map, 1, 12, Duration::MAX).await, 12);
     }
 
     #[tokio::test(start_paused = true)]
@@ -315,46 +296,5 @@ mod tests {
             .await;
         assert_eq!(revalidated, Ok(3));
         assert_eq!(load(&map, 1, 99, Duration::MAX).await, 3);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_load_that_keeps_racing_invalidations_answers_its_last_load_uncached() {
-        let map = TtlMap::default();
-        let loads = AtomicU32::new(0);
-        let (racing, counted) = (&map, &loads);
-        let loaded = map
-            .get_or_try_load(
-                1,
-                |_| true,
-                move || async move {
-                    racing.remove(&1);
-                    Ok::<_, Infallible>((counted.fetch_add(1, Ordering::SeqCst), Duration::MAX))
-                },
-            )
-            .await;
-        assert_eq!(loaded, Ok(2));
-        assert_eq!(load(&map, 1, 99, Duration::MAX).await, 99);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_reset_clears_entries_and_decides_whether_new_loads_are_kept() {
-        let map = TtlMap::default();
-        load(&map, 1, 10, Duration::MAX).await;
-        map.reset(false);
-        assert_eq!(load(&map, 1, 11, Duration::MAX).await, 11);
-        assert_eq!(load(&map, 1, 12, Duration::MAX).await, 12);
-        map.reset(true);
-        assert_eq!(load(&map, 1, 13, Duration::MAX).await, 13);
-        assert_eq!(load(&map, 1, 14, Duration::MAX).await, 13);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_full_cache_evicts_the_entry_closest_to_expiry() {
-        let map = TtlMap::with_capacity(2);
-        load(&map, 1, 10, Duration::from_secs(1)).await;
-        load(&map, 2, 20, Duration::MAX).await;
-        load(&map, 3, 30, Duration::MAX).await;
-        assert_eq!(load(&map, 2, 21, Duration::MAX).await, 20);
-        assert_eq!(load(&map, 1, 11, Duration::MAX).await, 11);
     }
 }

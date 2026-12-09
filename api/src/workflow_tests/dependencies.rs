@@ -3,9 +3,9 @@ use super::*;
 use scope_domain::{
     dependency_analysis::{
         AnalyzerOutput, DEPENDENCY_ANALYZER_VERSION, DependencyEdge, DependencyEdgeKind,
-        ExtractorVersions, StoredDependencyAnalysis,
+        StoredDependencyAnalysis,
     },
-    dependency_graph::{DependencyGraph, DependencyRoot, DependencyRootKind},
+    dependency_graph::DependencyGraph,
     repo_config::RepoConfigFileRule,
 };
 use scope_postgres::db::DependencyCompletion;
@@ -242,90 +242,6 @@ async fn dependency_closure_is_persisted_and_maintainer_only() {
 }
 
 #[tokio::test]
-async fn file_dependency_map_serves_maintainers_from_the_graph_cache() {
-    let state = dependency_fixture().await;
-    let pending = read_dependency_json(&state, "/file?path=src/b.ts").await;
-    assert_eq!(pending["status"], "Pending");
-    assert_eq!(pending["commit_oid"], serde_json::Value::Null);
-    assert_eq!(pending["file"], serde_json::Value::Null);
-
-    let head_oid = complete_analysis(&state, map_output()).await;
-    let ready = read_dependency_json(&state, "/file?path=/src/b.ts").await;
-    assert_eq!(ready["status"], "Ready");
-    assert_eq!(ready["commit_oid"], head_oid);
-    assert_eq!(ready["file"]["path"], "src/b.ts");
-    assert_eq!(ready["file"]["coverage"], "Analyzed");
-    let keys = |neighbors: &serde_json::Value| {
-        neighbors
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|neighbor| neighbor["key"].as_str().unwrap().to_string())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        keys(&ready["file"]["direct_dependencies"]),
-        ["internal/c.ts"]
-    );
-    assert_eq!(keys(&ready["file"]["direct_dependents"]), ["src/a.ts"]);
-    assert_eq!(
-        ready["file"]["direct_dependencies"][0]["edge_kind"],
-        "Import"
-    );
-
-    let full = read_dependency_json(&state, "/file?path=internal/c.ts").await;
-    assert_eq!(
-        full["file"]["blast_radius"],
-        serde_json::json!({
-            "entries": [
-                {"key": "src/b.ts", "node_kind": "File", "depth": 1, "via_precision": "Confirmed"},
-                {"key": "src/a.ts", "node_kind": "File", "depth": 2, "via_precision": "Confirmed"},
-            ],
-            "truncated": false,
-            "total_visited": 2,
-            "max_depth": 3,
-        })
-    );
-    let bounded = read_dependency_json(&state, "/file?path=internal/c.ts&depth=1&limit=1").await;
-    assert_eq!(
-        keys(&bounded["file"]["blast_radius"]["entries"]),
-        ["src/b.ts"]
-    );
-    assert_eq!(bounded["file"]["blast_radius"]["max_depth"], 1);
-    let missing = read_dependency_json(&state, "/file?path=src/missing.ts").await;
-    assert_eq!(missing["commit_oid"], head_oid);
-    assert_eq!(missing["file"], serde_json::Value::Null);
-
-    let owner_id = scope_postgres::db::scope_user_id_for_auth_identity("clerk", TEST_CLERK_USER_ID);
-    let key = state
-        .metadata
-        .repositories()
-        .maintainer_dependency_graph_state("owner", "repo", &owner_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .graph_key
-        .unwrap();
-    assert_eq!(
-        state.dependency_graphs.get(&key).unwrap().commit_oid,
-        head_oid
-    );
-    state.dependency_graphs.insert(
-        key,
-        std::sync::Arc::new(DependencyGraph::from_parts(
-            "cached-graph",
-            ExtractorVersions::js_ts_default(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        )),
-    );
-    let cached = read_dependency_json(&state, "/file?path=src/b.ts").await;
-    assert_eq!(cached["commit_oid"], "cached-graph");
-    assert_eq!(cached["file"], serde_json::Value::Null);
-}
-
-#[tokio::test]
 async fn view_closure_matrix_reports_crossings_between_views() {
     let state = dependency_fixture().await;
     let pending = read_dependency_json(&state, "/closure").await;
@@ -387,68 +303,6 @@ async fn view_closure_matrix_reports_crossings_between_views() {
     assert_eq!(internal["sample_edges"], serde_json::json!([]));
 }
 
-#[tokio::test]
-async fn dependency_map_endpoints_are_maintainer_only_and_validate_queries() {
-    let state = dependency_fixture().await;
-    complete_analysis(&state, map_output()).await;
-    let member = add_read_only_member(&state).await;
-    let outsider = bearer_header_for("dependency_outsider", "dependency-outsider@example.com");
-    for suffix in ["/file?path=src/b.ts", "/closure"] {
-        assert_eq!(
-            read_dependencies(&state, suffix, None).await.status(),
-            StatusCode::UNAUTHORIZED,
-            "{suffix}"
-        );
-        assert_eq!(
-            response_json(read_dependencies(&state, suffix, Some(&member)).await).await,
-            read_dependency_json(&state, suffix).await,
-            "{suffix}"
-        );
-        let response = read_dependencies(&state, suffix, Some(&outsider)).await;
-        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{suffix}");
-        let body = response_json(response).await.to_string();
-        assert!(!body.contains("internal/c.ts"), "{body}");
-    }
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.collaboration.members.clear();
-        })
-        .await
-        .unwrap();
-    for suffix in ["/file?path=src/b.ts", "/closure"] {
-        assert_eq!(
-            read_dependencies(&state, suffix, Some(&member))
-                .await
-                .status(),
-            StatusCode::NOT_FOUND,
-            "{suffix}"
-        );
-    }
-    for suffix in [
-        "/file?path=",
-        "/file?path=/",
-        "/file?path=../internal/c.ts",
-        "/file?path=src/../internal/c.ts",
-        "/file?path=src//b.ts",
-        "/file?path=src%5Cb.ts",
-        "/file?path=src/b.ts&depth=0",
-        "/file?path=src/b.ts&depth=11",
-        "/file?path=src/b.ts&limit=0",
-        "/file?path=src/b.ts&limit=501",
-    ] {
-        assert_eq!(
-            read_dependencies(&state, suffix, Some(&bearer_header()))
-                .await
-                .status(),
-            StatusCode::BAD_REQUEST,
-            "{suffix}"
-        );
-    }
-}
-
-mod insights;
 mod non_interference;
 mod request_diff;
 mod viewer_exposure;

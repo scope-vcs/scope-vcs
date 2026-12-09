@@ -11,7 +11,7 @@ type RunLogIntent = {
 
 type AfterPaint = (paint: (paintedAt: number) => void) => () => void
 
-export function createRunLogTimer({
+function createRunLogTimer({
   afterPaint,
   isDocumentRoute,
   report,
@@ -78,7 +78,7 @@ export function createRunLogTimer({
   }
 }
 
-export function afterNextPaint(paint: (paintedAt: number) => void) {
+function afterNextPaint(paint: (paintedAt: number) => void) {
   let task: ReturnType<typeof setTimeout> | undefined
   const frame = requestAnimationFrame(() => {
     task = setTimeout(() => paint(performance.now()))

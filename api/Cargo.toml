@@ -36,6 +36,7 @@ axum.workspace = true
 base64.workspace = true
 chacha20poly1305.workspace = true
 flate2 = "1.1"
+gengo-language = "0.15.1"
 futures-util = { version = "0.3.32", default-features = false, features = ["std"] }
 hex.workspace = true
 hmac.workspace = true
@@ -51,7 +52,6 @@ sha2.workspace = true
 scope_postgres.workspace = true
 scope_domain.workspace = true
 scope_api_contract.workspace = true
-scope_languages.workspace = true
 scope_media_storage.workspace = true
 scope_storage.workspace = true
 scope_vcs.workspace = true

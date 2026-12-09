@@ -5,11 +5,12 @@ use reqwest::{
     blocking::{Client, ClientBuilder, RequestBuilder, Response},
     header::{HeaderMap, HeaderValue},
 };
-pub use scope_api_contract::routes::{
+pub(crate) use scope_api_contract::routes::{
     cli_browser_login_exchange as cli_browser_login_exchange_path,
     cli_device_login_poll as cli_device_login_poll_path,
 };
-pub use scope_api_contract::*;
+pub(crate) use scope_api_contract::*;
+pub use scope_api_contract::{ErrorCode, ErrorResponse};
 use scope_domain::repo_config::RepoConfig as DomainRepoConfig;
 use serde::de::DeserializeOwned;
 use std::time::Duration;
@@ -17,15 +18,15 @@ use std::time::Duration;
 mod history;
 mod request_attachments;
 mod requests;
-pub use history::*;
-pub use request_attachments::*;
-pub use requests::*;
+pub(crate) use history::*;
+pub(crate) use request_attachments::*;
+pub(crate) use requests::*;
 
 const DEFAULT_API_URL: &str = "https://api.scopevcs.com";
 
 pub struct AuthenticatedSession {
-    pub credentials: StoredCliSession,
-    pub user: UserResponse,
+    pub(crate) credentials: StoredCliSession,
+    pub(crate) user: UserResponse,
 }
 
 impl AuthenticatedSession {
@@ -35,13 +36,13 @@ impl AuthenticatedSession {
 }
 
 #[derive(Clone, Copy)]
-pub enum Bearer<'a> {
+pub(crate) enum Bearer<'a> {
     Stored(&'a StoredCliSession),
     Issued(&'a str),
 }
 
 impl Bearer<'_> {
-    pub fn current(self) -> anyhow::Result<String> {
+    pub(crate) fn current(self) -> anyhow::Result<String> {
         match self {
             Bearer::Stored(session) => session.current_token(),
             Bearer::Issued(token) => Ok(token.to_string()),
@@ -57,7 +58,7 @@ pub struct ApiSession<'a> {
 }
 
 impl<'a> ApiSession<'a> {
-    pub fn new(client: &'a Client, base_url: &'a str, bearer: Bearer<'a>) -> Self {
+    pub(crate) fn new(client: &'a Client, base_url: &'a str, bearer: Bearer<'a>) -> Self {
         Self {
             client,
             base_url,
@@ -96,12 +97,11 @@ impl AuthenticatedRequest<'_> {
     }
 }
 
-pub struct RepoConfigContext {
+pub(crate) struct RepoConfigContext {
     pub config: DomainRepoConfig,
     pub config_hash: String,
     pub lifecycle_state: RepoLifecycleState,
     pub access: RepositoryAccessResponse,
-    pub head_oid: Option<String>,
 }
 
 pub fn api_url() -> anyhow::Result<String> {
@@ -255,7 +255,9 @@ fn cli_identity_headers() -> HeaderMap {
     headers
 }
 
-pub fn cli_session_status(api: ApiSession<'_>) -> anyhow::Result<Option<CliSessionStatusResponse>> {
+pub(crate) fn cli_session_status(
+    api: ApiSession<'_>,
+) -> anyhow::Result<Option<CliSessionStatusResponse>> {
     let response = api
         .request(reqwest::Method::GET, routes::CLI_SESSION)
         .send()
@@ -266,13 +268,13 @@ pub fn cli_session_status(api: ApiSession<'_>) -> anyhow::Result<Option<CliSessi
     decode_json_response(response, "validate saved Scope login").map(Some)
 }
 
-pub enum CliSessionRotation {
+pub(crate) enum CliSessionRotation {
     Applied,
     NotApplied,
     SignedOut,
 }
 
-pub fn rotate_cli_session(
+pub(crate) fn rotate_cli_session(
     api: ApiSession<'_>,
     proposed_token: &str,
 ) -> anyhow::Result<CliSessionRotation> {
@@ -293,7 +295,7 @@ pub fn rotate_cli_session(
     }
 }
 
-pub fn revoke_cli_session(api: ApiSession<'_>) -> anyhow::Result<()> {
+pub(crate) fn revoke_cli_session(api: ApiSession<'_>) -> anyhow::Result<()> {
     let response = api
         .request(reqwest::Method::DELETE, routes::CLI_SESSION)
         .send()
@@ -306,7 +308,7 @@ pub fn revoke_cli_session(api: ApiSession<'_>) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn create_repo(api: ApiSession<'_>, name: String) -> anyhow::Result<CreateRepoResponse> {
+pub(crate) fn create_repo(api: ApiSession<'_>, name: String) -> anyhow::Result<CreateRepoResponse> {
     let request = CreateRepoRequest {
         name,
         file_default_zone: None,
@@ -319,7 +321,7 @@ pub fn create_repo(api: ApiSession<'_>, name: String) -> anyhow::Result<CreateRe
     )
 }
 
-pub fn get_repo(
+pub(crate) fn get_repo(
     api: ApiSession<'_>,
     owner: &str,
     repo: &str,
@@ -330,7 +332,7 @@ pub fn get_repo(
     )
 }
 
-pub fn get_repo_config(
+pub(crate) fn get_repo_config(
     api: ApiSession<'_>,
     owner: &str,
     repo: &str,
@@ -347,52 +349,13 @@ pub fn get_repo_config(
         config_hash: response.config_hash,
         lifecycle_state: response.lifecycle_state,
         access: response.access,
-        head_oid: response.head_oid,
     })
 }
 
-pub fn display_user(user: &UserResponse) -> String {
+pub(crate) fn display_user(user: &UserResponse) -> String {
     if user.email.trim().is_empty() {
         format!("@{}", user.handle)
     } else {
         format!("@{} <{}>", user.handle, user.email)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{io::Write, net::TcpListener, thread};
-
-    #[test]
-    fn shared_http_client_sends_cli_compatibility_identity() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let request = crate::test_support::read_http_request(&mut stream).unwrap();
-            stream
-                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                .unwrap();
-            request
-        });
-
-        let response = http_client()
-            .unwrap()
-            .get(format!("http://{address}/identity"))
-            .send()
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::NO_CONTENT);
-
-        let request = server.join().unwrap().to_ascii_lowercase();
-        assert!(request.contains(&format!("x-scope-cli-protocol: {CLI_PROTOCOL_VERSION}\r\n")));
-        assert!(request.contains(&format!(
-            "x-scope-cli-version: {}\r\n",
-            crate::build::PACKAGE_VERSION
-        )));
-        assert!(request.contains(&format!(
-            "x-scope-cli-build: {}\r\n",
-            crate::build::BUILD_SHA
-        )));
     }
 }

@@ -9,25 +9,6 @@ use axum::{
 use std::sync::{Arc, atomic::Ordering};
 
 impl FakeGitHub {
-    pub(in crate::workflow_tests) fn report_review_thread(
-        &self,
-        root_comment_id: u64,
-        resolved_by: Option<(&str, u64)>,
-    ) {
-        let node_id = format!("PRRT_{root_comment_id}");
-        self.review_threads.lock().unwrap().insert(
-            node_id.clone(),
-            serde_json::json!({
-                "id": node_id,
-                "isResolved": resolved_by.is_some(),
-                "resolvedBy": resolved_by.map(|(login, id)| serde_json::json!({
-                    "login": login, "databaseId": id, "avatarUrl": null,
-                })),
-                "comments": { "nodes": [{ "fullDatabaseId": root_comment_id.to_string() }] },
-            }),
-        );
-    }
-
     pub(in crate::workflow_tests) fn report_permission(
         &self,
         login: &str,

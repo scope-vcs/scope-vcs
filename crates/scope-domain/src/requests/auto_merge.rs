@@ -632,6 +632,3 @@ fn transition(
         event,
     })
 }
-
-#[cfg(test)]
-mod tests;

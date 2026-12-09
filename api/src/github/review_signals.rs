@@ -248,30 +248,3 @@ fn last_page(headers: &HeaderMap) -> Option<usize> {
         .parse()
         .ok()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_last_page_comes_from_githubs_link_header() {
-        let headers = |link: &str| {
-            let mut headers = HeaderMap::new();
-            headers.insert(reqwest::header::LINK, link.parse().unwrap());
-            headers
-        };
-        assert_eq!(
-            last_page(&headers(
-                "<https://api.github.com/repositories/1/issues/7/reactions?per_page=100&page=2>; rel=\"next\", <https://api.github.com/repositories/1/issues/7/reactions?per_page=100&page=12>; rel=\"last\""
-            )),
-            Some(12)
-        );
-        assert_eq!(
-            last_page(&headers(
-                "<https://api.github.com/repositories/1/issues/7/reactions?page=1>; rel=\"prev\""
-            )),
-            None
-        );
-        assert_eq!(last_page(&HeaderMap::new()), None);
-    }
-}

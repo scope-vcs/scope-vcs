@@ -3,7 +3,7 @@ use crate::error::CliError;
 use anyhow::{Context, bail};
 use std::{fs, path::PathBuf, process::Output};
 
-pub fn git_worktree_directory(repo: &GitRepo) -> anyhow::Result<PathBuf> {
+pub(crate) fn git_worktree_directory(repo: &GitRepo) -> anyhow::Result<PathBuf> {
     let output = git_output_in_repo(repo, &["rev-parse", "--absolute-git-dir"])?;
     if !output.status.success() {
         bail!("inspect Git worktree directory failed");
@@ -11,7 +11,7 @@ pub fn git_worktree_directory(repo: &GitRepo) -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(String::from_utf8(output.stdout)?.trim()))
 }
 
-pub fn active_rebase_branch(repo: &GitRepo) -> anyhow::Result<Option<String>> {
+pub(crate) fn active_rebase_branch(repo: &GitRepo) -> anyhow::Result<Option<String>> {
     let directory = git_worktree_directory(repo)?;
     for name in ["rebase-merge", "rebase-apply"] {
         let state = directory.join(name);
@@ -29,7 +29,7 @@ pub fn active_rebase_branch(repo: &GitRepo) -> anyhow::Result<Option<String>> {
     Ok(None)
 }
 
-pub fn rebase_original_head(repo: &GitRepo) -> anyhow::Result<Option<String>> {
+pub(crate) fn rebase_original_head(repo: &GitRepo) -> anyhow::Result<Option<String>> {
     let directory = git_worktree_directory(repo)?;
     for name in ["rebase-merge", "rebase-apply"] {
         let state = directory.join(name);
@@ -44,7 +44,7 @@ pub fn rebase_original_head(repo: &GitRepo) -> anyhow::Result<Option<String>> {
     Ok(None)
 }
 
-pub fn require_no_git_operation(repo: &GitRepo) -> anyhow::Result<()> {
+pub(crate) fn require_no_git_operation(repo: &GitRepo) -> anyhow::Result<()> {
     let directory = git_worktree_directory(repo)?;
     for name in [
         "rebase-merge",
@@ -64,7 +64,7 @@ pub fn require_no_git_operation(repo: &GitRepo) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn require_rebase_ready(
+pub(crate) fn require_rebase_ready(
     repo: &GitRepo,
     branch: &str,
     base: &str,
@@ -95,7 +95,7 @@ pub fn require_rebase_ready(
     Ok(())
 }
 
-pub fn rebase_layer(
+pub(crate) fn rebase_layer(
     repo: &GitRepo,
     new_base: &str,
     old_base: &str,
@@ -122,7 +122,7 @@ pub fn rebase_layer(
     )
 }
 
-pub fn resume_rebase(repo: &GitRepo, abort: bool) -> anyhow::Result<Output> {
+pub(crate) fn resume_rebase(repo: &GitRepo, abort: bool) -> anyhow::Result<Output> {
     git_output_in_repo(
         repo,
         &[

@@ -1,9 +1,7 @@
 mod git;
-mod responses;
 mod temp_dir;
 
-pub(crate) use git::{commit_all, run_git};
-pub(crate) use responses::repository_response;
+pub(crate) use git::run_git;
 use std::process::Output;
 pub(crate) use temp_dir::TempDir;
 

@@ -19,7 +19,7 @@ const MARKER_KIND: &str = "scope.native-workspace";
 const MARKER_VERSION: u8 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CachedFile {
+pub(crate) struct CachedFile {
     #[serde(rename = "p")]
     pub path: ScopePath,
     #[serde(rename = "t")]
@@ -35,7 +35,7 @@ pub struct CachedFile {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WorkspaceMarker {
+pub(crate) struct WorkspaceMarker {
     pub kind: String,
     pub version: u8,
     pub repo_id: String,
@@ -52,7 +52,7 @@ pub struct WorkspaceMarker {
     pub request: Option<String>,
 }
 
-pub struct WorkspaceIdentity {
+pub(crate) struct WorkspaceIdentity {
     pub repo_id: String,
     pub incarnation_id: Option<String>,
     pub owner: String,
@@ -62,7 +62,7 @@ pub struct WorkspaceIdentity {
 }
 
 impl WorkspaceMarker {
-    pub fn new(identity: WorkspaceIdentity) -> Self {
+    pub(crate) fn new(identity: WorkspaceIdentity) -> Self {
         Self {
             kind: MARKER_KIND.to_string(),
             version: MARKER_VERSION,
@@ -79,7 +79,7 @@ impl WorkspaceMarker {
         }
     }
 
-    pub fn load(root: &Path) -> anyhow::Result<Self> {
+    pub(crate) fn load(root: &Path) -> anyhow::Result<Self> {
         let marker: Self = read_json(&root.join(MARKER_FILE))?.ok_or_else(|| {
             CliError::usage(format!(
                 "{} is not a native Scope workspace",
@@ -92,16 +92,12 @@ impl WorkspaceMarker {
         Ok(marker)
     }
 
-    pub fn file_index(&self) -> BTreeMap<&ScopePath, &CachedFile> {
-        self.files.iter().map(|file| (&file.path, file)).collect()
-    }
-
-    pub fn set_files(&mut self, mut files: Vec<CachedFile>) {
+    pub(crate) fn set_files(&mut self, mut files: Vec<CachedFile>) {
         files.sort_by(|left, right| left.path.cmp(&right.path));
         self.files = files;
     }
 
-    pub fn save(&self, root: &Path, store: &NativeStore) -> anyhow::Result<()> {
+    pub(crate) fn save(&self, root: &Path, store: &NativeStore) -> anyhow::Result<()> {
         write_json(&root.join(MARKER_FILE), self)?;
         registry::record(
             store,
@@ -115,11 +111,11 @@ impl WorkspaceMarker {
     }
 }
 
-pub fn workspace_marker(start: &Path) -> Option<WorkspaceMarker> {
+pub(crate) fn workspace_marker(start: &Path) -> Option<WorkspaceMarker> {
     WorkspaceMarker::load(&find_workspace_root(start).ok()?).ok()
 }
 
-pub fn workspace_root(start: &Path) -> Option<PathBuf> {
+pub(crate) fn workspace_root(start: &Path) -> Option<PathBuf> {
     find_workspace_root(start).ok()
 }
 

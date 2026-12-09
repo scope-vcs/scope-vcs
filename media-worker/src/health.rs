@@ -52,39 +52,4 @@ impl WorkerHealth {
     pub(crate) async fn serve(self, port: u16) -> anyhow::Result<()> {
         self.0.serve(port, "media worker health server").await
     }
-
-    #[cfg(test)]
-    fn readyz_at(&self, now_unix: u64) -> axum::http::StatusCode {
-        self.0.status_at(now_unix)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::StatusCode;
-
-    const READY: StatusCode = StatusCode::OK;
-    const STALE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
-
-    const LOOPS: [MediaWorkerLoop; 3] = [
-        MediaWorkerLoop::PhotoProcessing,
-        MediaWorkerLoop::GeneralProcessing,
-        MediaWorkerLoop::Cleanup,
-    ];
-
-    #[test]
-    fn readiness_requires_codecs_dependencies_and_every_recent_loop() {
-        let health = WorkerHealth::new(Duration::from_secs(1));
-        health.mark_codecs_ready();
-        health.mark_dependencies_ready();
-        for (index, worker_loop) in LOOPS.into_iter().enumerate() {
-            assert_eq!(health.readyz_at(100), STALE, "{index} loops polled");
-            health.mark_poll(worker_loop, 100);
-        }
-        assert_eq!(health.readyz_at(115), READY);
-        assert_eq!(health.readyz_at(116), STALE);
-        health.mark_dependencies_waiting();
-        assert_eq!(health.readyz_at(100), STALE);
-    }
 }

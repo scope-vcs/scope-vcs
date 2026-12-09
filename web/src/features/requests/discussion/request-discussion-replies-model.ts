@@ -138,7 +138,7 @@ export function mergeDiscussionReplies(
   return orderReplies(byId.values())
 }
 
-export function countVisibleUnreadReplies(
+function countVisibleUnreadReplies(
   replies: RequestDiscussionReplyView[],
   readThroughPosition: number,
 ) {

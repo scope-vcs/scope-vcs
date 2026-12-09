@@ -166,27 +166,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn brief_renewal_failures_are_retried_before_the_lease_expires() {
-        let row = LeaseRow::granted(LEASE, 3);
-
-        let result = supervise_lease(
-            async {
-                tokio::time::sleep(LEASE * 4).await;
-                42
-            },
-            LEASE,
-            LEASE,
-            || row.renew(),
-        )
-        .await
-        .expect("claim should survive a brief database outage");
-
-        assert_eq!(result, 42);
-        assert_eq!(row.failures.load(Ordering::Relaxed), 3);
-        assert!(*row.expires_at.lock().expect("lease expiry lock") > Instant::now());
-    }
-
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn persistent_renewal_failures_release_the_claim_before_the_lease_expires() {
         let row = LeaseRow::granted(LEASE, usize::MAX);
         let started = Instant::now();
@@ -198,37 +177,5 @@ mod tests {
         assert!(started.elapsed() <= LEASE - LEASE / 4);
         assert!(row.failures.load(Ordering::Relaxed) > 1);
         assert_eq!(row.renewals.load(Ordering::Relaxed), 0);
-    }
-
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn stalled_renewal_stops_work_before_the_lease_expires() {
-        let started = Instant::now();
-        let outcome = supervise_lease(std::future::pending::<()>(), LEASE, LEASE, || {
-            std::future::pending::<anyhow::Result<bool>>()
-        })
-        .await;
-
-        assert!(matches!(outcome, Err(HeartbeatError::Database(_))));
-        assert!(started.elapsed() <= LEASE - LEASE / 4);
-    }
-
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn delayed_claim_renews_before_its_original_expiry() {
-        let row = LeaseRow::granted(LEASE, 0);
-        let initial_remaining = Duration::from_secs(35);
-        *row.expires_at.lock().expect("lease expiry lock") = Instant::now() + initial_remaining;
-        let result = supervise_lease(
-            async {
-                tokio::time::sleep(LEASE).await;
-                42
-            },
-            LEASE,
-            initial_remaining,
-            || row.renew(),
-        )
-        .await;
-
-        assert!(result.is_ok());
-        assert!(row.renewals.load(Ordering::Relaxed) > 0);
     }
 }

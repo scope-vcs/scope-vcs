@@ -669,7 +669,3 @@ fn history_rewrite_action_label(action: &HistoryRewriteAction) -> String {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "state_tests.rs"]
-mod tests;

@@ -50,6 +50,3 @@ pub enum RequestBacklogSort {
     Oldest,
     Newest,
 }
-
-#[cfg(test)]
-mod tests;

@@ -20,7 +20,6 @@ use std::{
 const APP_LOGIN: &str = "scope-checks[bot]";
 const APP_COMMENT_IDS: u64 = 1_000;
 const BOT_COMMENT_IDS: u64 = 2_000;
-const PERSON_COMMENT_IDS: u64 = 3_000;
 
 fn reaction(login: &str, content: &str, created_at: &str) -> serde_json::Value {
     serde_json::json!({
@@ -66,51 +65,11 @@ impl FakePulls {
         number
     }
 
-    pub(in crate::workflow_tests) fn open_from_fork(&self, head: &str, base: &str) -> u64 {
-        let number = self.open(head, base);
-        self.pulls.lock().unwrap()[number as usize - 1]["head"]["repo"]["id"] =
-            (GITHUB_REPOSITORY_ID + 1).into();
-        number
-    }
-
-    pub(in crate::workflow_tests) fn merge_as(
-        &self,
-        number: u64,
-        login: &str,
-        head_oid: &str,
-        merge_commit_oid: &str,
-    ) {
-        self.close_as(number, login);
-        let mut pulls = self.pulls.lock().unwrap();
-        let pull = &mut pulls[number as usize - 1];
-        pull["merged"] = true.into();
-        pull["merge_commit_sha"] = merge_commit_oid.into();
-        pull["head"]["sha"] = head_oid.into();
-    }
-
     pub(in crate::workflow_tests) fn close_as(&self, number: u64, login: &str) {
         let mut pulls = self.pulls.lock().unwrap();
         let pull = &mut pulls[number as usize - 1];
         pull["state"] = "closed".into();
         pull["closed_by"] = serde_json::json!({ "login": login });
-    }
-
-    pub(in crate::workflow_tests) fn rebase_onto(&self, number: u64, base: &str) {
-        self.pulls.lock().unwrap()[number as usize - 1]["base"]["ref"] = base.into();
-    }
-
-    pub(in crate::workflow_tests) fn reopen(&self, number: u64) {
-        let mut pulls = self.pulls.lock().unwrap();
-        let pull = &mut pulls[number as usize - 1];
-        pull["state"] = "open".into();
-        pull["closed_by"] = serde_json::Value::Null;
-    }
-
-    pub(in crate::workflow_tests) fn comment_as_app(&self, number: u64, body: &str) {
-        self.comments
-            .lock()
-            .unwrap()
-            .push((number, body.to_string()));
     }
 
     pub(in crate::workflow_tests) fn comment_as(&self, number: u64, login: &str, body: &str) {
@@ -131,34 +90,6 @@ impl FakePulls {
             .lock()
             .unwrap()
             .push((number, reaction(login, content, created_at)));
-    }
-
-    pub(in crate::workflow_tests) fn request_review_as(
-        &self,
-        number: u64,
-        login: &str,
-        body: &str,
-    ) -> u64 {
-        let mut comments = self.person_comments.lock().unwrap();
-        let id = PERSON_COMMENT_IDS + comments.len() as u64;
-        comments.push((
-            number,
-            serde_json::json!({ "id": id, "body": body, "user": { "login": login } }),
-        ));
-        id
-    }
-
-    pub(in crate::workflow_tests) fn react_to_comment_as(
-        &self,
-        comment_id: u64,
-        login: &str,
-        content: &str,
-        created_at: &str,
-    ) {
-        self.comment_reactions
-            .lock()
-            .unwrap()
-            .push((comment_id, reaction(login, content, created_at)));
     }
 
     fn with_reaction_counts(&self, mut comment: serde_json::Value) -> serde_json::Value {
@@ -184,18 +115,6 @@ impl FakePulls {
             number,
             serde_json::json!({ "id": review_id, "user": { "login": login }, "commit_id": commit }),
         ));
-    }
-
-    pub(in crate::workflow_tests) fn react_many_as(
-        &self,
-        number: u64,
-        login: &str,
-        count: usize,
-        created_at: &str,
-    ) {
-        for _ in 0..count {
-            self.react_as(number, login, "eyes", created_at);
-        }
     }
 
     fn listed(

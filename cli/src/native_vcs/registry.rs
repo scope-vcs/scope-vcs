@@ -21,7 +21,7 @@ const LOCK_ATTEMPTS: u32 = 200;
 const STALE_LOCK: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegisteredWorkspace {
+pub(crate) struct RegisteredWorkspace {
     pub path: PathBuf,
     pub view: ViewId,
     pub change_id: Option<ChangeId>,
@@ -29,7 +29,7 @@ pub struct RegisteredWorkspace {
 }
 
 impl RegisteredWorkspace {
-    pub fn present(&self) -> bool {
+    pub(crate) fn present(&self) -> bool {
         self.path.join(MARKER_FILE).is_file()
     }
 }

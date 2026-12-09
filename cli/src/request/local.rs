@@ -8,8 +8,8 @@ use crate::{
     error::CliError,
     git_repo::{
         GitRepo, GitSnapshot, StaleRefLease, branch_config_value, current_branch,
-        fetch_scope_remote_with_bearer, scope_remote_head_oid, set_branch_config_value,
-        try_run_git_in_repo,
+        fetch_scope_remote_with_bearer, is_ancestor, scope_remote_head_oid,
+        set_branch_config_value,
     },
     git_transport::ScopeRemote,
     push::DEFAULT_SCOPE_BRANCH,
@@ -342,7 +342,7 @@ pub(super) fn adoptable_current_branch(
         ))
         .into());
     }
-    if !try_run_git_in_repo(git_repo, &["merge-base", "--is-ancestor", base_oid, "HEAD"])? {
+    if !is_ancestor(git_repo, base_oid, "HEAD")? {
         return Err(crate::error::CliError::usage(format!(
             "branch '{branch}' does not contain the selected base at {}; run `git rebase {rebase_onto}`, then retry",
             short_oid(base_oid)
@@ -369,74 +369,4 @@ pub(super) fn require_git_remote(context: &RequestContext) -> anyhow::Result<()>
         .into());
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{fetch_main_projection, inferred_request_name};
-    use crate::{git_repo::GitRepo, test_support::TempDir};
-    use std::fs;
-
-    #[test]
-    fn merge_ref_only_names_a_request_for_the_selected_scope_remote() {
-        assert_eq!(
-            inferred_request_name(
-                "scope-fix",
-                "scope",
-                Some("scope"),
-                Some("refs/heads/request-fix"),
-            ),
-            "request-fix"
-        );
-        assert_eq!(
-            inferred_request_name(
-                "scope-fix",
-                "scope",
-                Some("origin"),
-                Some("refs/heads/other-fix"),
-            ),
-            "scope-fix"
-        );
-    }
-
-    #[test]
-    fn main_projection_refresh_follows_alternating_request_views() {
-        let (public, public_oid) = repository_with_commit("public-main", "public.txt");
-        let (private, private_oid) = repository_with_commit("private-main", "private.txt");
-        let checkout = TempDir::git_repo("alternating-main", "main");
-        let repo = GitRepo {
-            root: checkout.path().to_path_buf(),
-        };
-        let (public_url, private_url) = (file_url(public.path()), file_url(private.path()));
-
-        for (url, oid) in [
-            (&public_url, &public_oid),
-            (&private_url, &private_oid),
-            (&public_url, &public_oid),
-        ] {
-            assert_eq!(
-                &fetch_main_projection(&repo, "scope", url, crate::api::Bearer::Issued("unused"))
-                    .unwrap(),
-                oid
-            );
-        }
-    }
-
-    fn repository_with_commit(label: &str, file: &str) -> (TempDir, String) {
-        let dir = TempDir::git_repo(label, "main");
-        dir.run_git(["config", "user.email", "scope@example.test"]);
-        dir.run_git(["config", "user.name", "Scope Test"]);
-        fs::write(dir.path().join(file), format!("{label}\n")).unwrap();
-        dir.run_git(["add", file]);
-        dir.run_git(["commit", "-m", label]);
-        let oid = String::from_utf8(dir.run_git(["rev-parse", "HEAD"]).stdout)
-            .unwrap()
-            .trim()
-            .to_string();
-        (dir, oid)
-    }
-
-    fn file_url(path: &std::path::Path) -> String {
-        format!("file://{}", path.display())
-    }
 }

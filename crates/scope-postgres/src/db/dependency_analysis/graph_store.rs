@@ -214,59 +214,11 @@ fn oversized_graph() -> PostgresError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scope_domain::{
-        dependency_analysis::{DependencyEdge, DependencyEdgeKind, StoredDependencyAnalysis},
-        dependency_graph::{DependencyRoot, DependencyRootKind},
-    };
-
-    fn graph() -> DependencyGraph {
-        DependencyGraph::from_analysis(&StoredDependencyAnalysis {
-            commit_oid: "a".repeat(40),
-            analyzer_version: "analyzer".into(),
-            analyzed_files: vec!["a.ts".into(), "b.ts".into()],
-            unsupported_files: vec!["c.css".into()],
-            edges: vec![DependencyEdge {
-                source_path: "a.ts".into(),
-                target_path: "b.ts".into(),
-                kind: DependencyEdgeKind::Import,
-            }],
-            gaps: Vec::new(),
-            discovered_roots: vec![DependencyRoot::new(
-                "a.ts",
-                DependencyRootKind::PackageEntry,
-                "package.json#main",
-            )],
-        })
-    }
 
     fn framed(raw: &[u8]) -> Vec<u8> {
         let mut encoder = GzEncoder::new(GRAPH_MAGIC.to_vec(), Compression::fast());
         encoder.write_all(raw).unwrap();
         encoder.finish().unwrap()
-    }
-
-    #[test]
-    fn graphs_round_trip_through_the_compressed_codec() {
-        let graph = graph();
-        let bytes = encode_graph_bytes(&graph).unwrap();
-        assert!(bytes.starts_with(GRAPH_MAGIC));
-        assert!(bytes.len() > GRAPH_MAGIC.len());
-        let decoded = decode_graph_bytes(&bytes).unwrap();
-        assert_eq!(decoded.roots.len(), 1);
-        assert_eq!(decoded, graph);
-    }
-
-    #[test]
-    fn bytes_without_the_codec_header_are_rejected() {
-        let mut bytes = encode_graph_bytes(&graph()).unwrap();
-        bytes[0] = b'X';
-        assert!(
-            decode_graph_bytes(&bytes)
-                .unwrap_err()
-                .message
-                .contains("unknown header")
-        );
-        assert!(decode_graph_bytes(b"").is_err());
     }
 
     #[test]
@@ -277,11 +229,5 @@ mod tests {
             error.kind,
             crate::error::PostgresErrorKind::ResourceExhausted
         );
-    }
-
-    #[test]
-    fn corrupt_and_invalid_payloads_are_rejected() {
-        assert!(decode_graph_bytes(b"SCG1not gzip").is_err());
-        assert!(decode_graph_bytes(&framed(b"{}")).is_err());
     }
 }

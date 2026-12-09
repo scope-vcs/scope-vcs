@@ -91,24 +91,6 @@ pub struct HistoryVisibilitySummary {
 }
 
 impl HistoryEntry {
-    #[cfg(test)]
-    pub(crate) fn message_in(&self, views: &Views, view: &ViewId) -> String {
-        match self.kind {
-            HistoryEntryKind::VisibilityChange => {
-                let reference = visibility_reference_view(views, view);
-                visibility_change_message(
-                    &self.visibility_changes,
-                    views,
-                    reference,
-                    reference.map_or("", |reference| views.display_name(reference)),
-                )
-            }
-            HistoryEntryKind::Push
-            | HistoryEntryKind::MergedRequest
-            | HistoryEntryKind::ViewsChange => self.message.clone(),
-        }
-    }
-
     pub fn visibility_summary(&self, views: &Views, view: &ViewId) -> HistoryVisibilitySummary {
         let Some(measured) = visibility_reference_view(views, view) else {
             return HistoryVisibilitySummary::default();

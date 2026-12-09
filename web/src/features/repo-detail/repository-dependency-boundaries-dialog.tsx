@@ -36,7 +36,7 @@ export type ActiveDependencySimulation = {
   afterCrossings: number | null
 }
 
-export function viewAudienceLabel(viewId: ViewId, views: Pick<RepoViews, 'get' | 'zoneName' | 'zonesOf'>) {
+function viewAudienceLabel(viewId: ViewId, views: Pick<RepoViews, 'get' | 'zoneName' | 'zonesOf'>) {
   const definition = views.get(viewId)
   if (definition?.readers === 'anyone') return 'Anyone'
   const zones = views.zonesOf(viewId)

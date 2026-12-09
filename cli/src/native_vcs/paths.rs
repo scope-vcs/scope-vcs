@@ -8,7 +8,7 @@ use std::{
 
 pub(crate) const STORE_HOME_ENV: &str = "SCOPE_VCS_HOME";
 
-pub fn store_base() -> anyhow::Result<PathBuf> {
+pub(crate) fn store_base() -> anyhow::Result<PathBuf> {
     if let Some(home) = non_empty_env(STORE_HOME_ENV) {
         return Ok(PathBuf::from(home));
     }

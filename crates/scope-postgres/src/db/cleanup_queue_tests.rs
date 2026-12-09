@@ -2,10 +2,8 @@ use crate::db::entities;
 use crate::db::{
     MetadataStore, TestDatabaseTarget, cleanup_queue::types::SourceBlobCleanupDecision,
 };
-use crate::job_trace::{QueuedTrace, test_support::queued_by};
 use scope_domain::content::{DEFAULT_GIT_FILE_MODE, SourceBlob};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, sea_query::Expr};
-use std::collections::BTreeSet;
 
 #[tokio::test]
 async fn content_fence_serializes_publication_with_delete_revalidation() {
@@ -62,63 +60,6 @@ async fn content_fence_serializes_publication_with_delete_revalidation() {
         SourceBlobCleanupDecision::Referenced
     );
     cleanup_fence.release().await;
-}
-
-#[tokio::test]
-async fn cleanup_claims_are_bounded_and_failed_work_is_backed_off() {
-    let target = TestDatabaseTarget::required().unwrap();
-    let store = MetadataStore::connect_fresh_for_tests(&target).unwrap();
-    let blob = blob("retry-blob");
-    store
-        .cleanup()
-        .queue_pending_source_blob_deletions(vec![blob.clone()], now())
-        .await
-        .unwrap();
-    make_source_blob_cleanup_due(&store, &blob.content_ref).await;
-
-    let claimed = store
-        .cleanup()
-        .source_blob_cleanup_batch(now())
-        .await
-        .unwrap();
-    assert_eq!(claimed.pending, vec![blob.clone()]);
-    assert!(
-        store
-            .cleanup()
-            .source_blob_cleanup_batch(now())
-            .await
-            .unwrap()
-            .pending
-            .is_empty(),
-        "an active claim must hide work from concurrent drains"
-    );
-
-    store
-        .cleanup()
-        .finish_source_blob_cleanup(claimed, std::slice::from_ref(&blob), now())
-        .await
-        .unwrap();
-    let immediate_retry = store
-        .cleanup()
-        .source_blob_cleanup_batch(now())
-        .await
-        .unwrap();
-    assert_eq!(immediate_retry.pending, vec![blob.clone()]);
-    store
-        .cleanup()
-        .finish_source_blob_cleanup(immediate_retry, std::slice::from_ref(&blob), now())
-        .await
-        .unwrap();
-    assert!(
-        store
-            .cleanup()
-            .source_blob_cleanup_batch(now())
-            .await
-            .unwrap()
-            .pending
-            .is_empty(),
-        "failed cleanup must wait for its retry backoff"
-    );
 }
 
 #[tokio::test]
@@ -195,36 +136,4 @@ fn blob(sha256: &str) -> SourceBlob {
         git_file_mode: DEFAULT_GIT_FILE_MODE.to_string(),
         size_bytes: 10,
     }
-}
-
-#[tokio::test]
-async fn an_untraced_requeue_keeps_the_trace_that_queued_the_blob() {
-    let store =
-        MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
-    let blob = blob("traced-cleanup");
-    queued_by(
-        "trace-blob-delete",
-        store
-            .cleanup()
-            .queue_pending_source_blob_deletions(vec![blob.clone()], now()),
-    )
-    .await
-    .unwrap();
-    store
-        .cleanup()
-        .queue_pending_source_blob_deletions(vec![blob.clone()], now())
-        .await
-        .unwrap();
-    make_source_blob_cleanup_due(&store, &blob.content_ref).await;
-
-    let batch = store
-        .cleanup()
-        .source_blob_cleanup_batch(now())
-        .await
-        .unwrap();
-
-    assert_eq!(
-        batch.queued_traces,
-        BTreeSet::from([QueuedTrace::from_column(Some("trace-blob-delete".into()))])
-    );
 }

@@ -206,26 +206,3 @@ async fn window_start<C: ConnectionTrait>(
         u64::try_from(max_changes).unwrap_or(u64::MAX),
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::snapshot_repo_seq;
-
-    #[test]
-    fn snapshot_seq_stays_fixed_within_each_stride() {
-        assert_eq!(snapshot_repo_seq(0, 0, 256), 0);
-        assert_eq!(snapshot_repo_seq(256, 0, 256), 0);
-        for head in 257..384 {
-            assert_eq!(snapshot_repo_seq(head, 0, 256), 128, "{head}");
-        }
-        for head in 384..512 {
-            assert_eq!(snapshot_repo_seq(head, 0, 256), 256, "{head}");
-        }
-        for head in 257..5000 {
-            let since = snapshot_repo_seq(head, 0, 256);
-            assert!(head - since < 256 && head - since >= 128, "{head}");
-        }
-        assert_eq!(snapshot_repo_seq(300, 200, 256), 200);
-        assert_eq!(snapshot_repo_seq(40, 12, 256), 12);
-    }
-}

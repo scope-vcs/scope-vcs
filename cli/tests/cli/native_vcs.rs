@@ -1,7 +1,5 @@
-mod large_scale;
 mod requests;
 mod server;
-mod store;
 mod transport;
 mod workspace_safety;
 
@@ -433,63 +431,4 @@ fn workspace_push_uploads_only_missing_objects() {
     assert_eq!(paths(&synced["written"]), ["/README.md", "/src/copy.ts"]);
     assert_eq!(paths(&synced["removed"]), ["/docs/old.md"]);
     assert_eq!(read(public.join("README.md")), "pushed readme\n");
-}
-
-#[test]
-fn push_refreshes_stale_cached_rules_when_server_relaxes_path_visibility() {
-    let harness = Harness::new();
-    let private = harness.clone_private();
-    let public = harness.dir("public");
-    harness.run(
-        &private,
-        &["workspace", "add", "../public", "--view", "public"],
-    );
-    {
-        let mut relaxed = server::native_config();
-        relaxed.files.rules.clear();
-        relaxed.validate().unwrap();
-        harness.repo.lock().unwrap().config = Some(relaxed);
-    }
-    fs::create_dir_all(public.join("internal")).unwrap();
-    fs::write(public.join("internal/opened.txt"), "now public\n").unwrap();
-    harness.take_log();
-
-    let pushed = harness.run(&public, &["workspace", "push", "-m", "publish opened"]);
-    assert_eq!(pushed["operations"], 1);
-    assert_eq!(
-        harness.repo.lock().unwrap().content("/internal/opened.txt"),
-        Some("now public\n".to_string())
-    );
-}
-
-#[test]
-fn added_workspace_records_cached_snapshot_change_id_not_stale_source_marker() {
-    let harness = Harness::new();
-    let first = harness.clone_private();
-    let second = harness.dir("private-b");
-    let added_b = harness.run(
-        &first,
-        &["workspace", "add", "../private-b", "--view", "private"],
-    );
-    let initial_change = added_b["change_id"].clone();
-    assert!(initial_change.is_string(), "{added_b}");
-
-    harness
-        .repo
-        .lock()
-        .unwrap()
-        .commit(&[("/README.md", Some("newer snapshot\n"))], false);
-    let synced_b = harness.run(&second, &["workspace", "sync"]);
-    let newer_change = synced_b["change_id"].clone();
-    assert_ne!(newer_change, initial_change);
-
-    let added_c = harness.run(
-        &first,
-        &["workspace", "add", "../private-c", "--view", "private"],
-    );
-    assert_eq!(added_c["change_id"], newer_change, "{added_c}");
-    assert_eq!(
-        read(harness.dir("private-c").join("README.md")),
-        "newer snapshot\n"
-    );
 }

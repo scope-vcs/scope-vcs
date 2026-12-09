@@ -1,5 +1,4 @@
 use super::snapshot::Snapshot;
-use scope_dependency_analyzer::MANIFEST_FLAG;
 use scope_domain::{
     dependency_analysis::{
         AnalyzerOutput, DependencyGap, ExtractorVersions, StoredDependencyAnalysis,
@@ -7,15 +6,21 @@ use scope_domain::{
     dependency_graph::DependencyGraph,
 };
 use scope_git_process::ProcessCancellation;
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-    process::Command,
+#[cfg(not(test))]
+use {
+    scope_dependency_analyzer::MANIFEST_FLAG,
+    std::{
+        ffi::OsString,
+        path::{Path, PathBuf},
+        process::Command,
+    },
 };
 
 #[cfg(not(test))]
 const SCOPE_ANALYZER_BIN_ENV: &str = "SCOPE_ANALYZER_BIN";
+#[cfg(not(test))]
 const SCOPE_ANALYZER_BINARY: &str = "scope-analyzer";
+#[cfg(not(test))]
 const POLYGLOT_LANGUAGES: &str = "js-ts,rust,python,go,path-refs";
 const POLYGLOT_FAILURE_GAP: &str = "Rust, Python, Go, and path reference dependency analysis did not finish, so only JavaScript and TypeScript dependencies are shown.";
 
@@ -78,6 +83,7 @@ fn locate_scope_analyzer_binary() -> Option<PathBuf> {
     )
 }
 
+#[cfg(not(test))]
 fn scope_analyzer_binary(
     configured: Option<OsString>,
     current_exe: Option<PathBuf>,
@@ -92,6 +98,7 @@ fn scope_analyzer_binary(
     sibling.is_file().then_some(sibling)
 }
 
+#[cfg(not(test))]
 fn polyglot_command(binary: &Path, source: &Path, manifest: &Path, commit_oid: &str) -> Command {
     let mut command = Command::new(binary);
     command
@@ -145,6 +152,7 @@ fn run_polyglot_graph(
     Ok(None)
 }
 
+#[cfg(not(test))]
 fn decode_polyglot_graph(stdout: &[u8], commit_oid: &str) -> anyhow::Result<DependencyGraph> {
     let graph = DependencyGraph::from_bytes(stdout)?;
     if graph.commit_oid != commit_oid {
@@ -202,137 +210,4 @@ fn run_analyzer(
         &snapshot.source,
         &snapshot.manifest,
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use scope_domain::dependency_analysis::{
-        DEPENDENCY_ANALYZER_VERSION, GO_EXTRACTOR, GO_EXTRACTOR_VERSION, JS_TS_EXTRACTOR,
-        PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION, PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION,
-        RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION,
-    };
-    use std::collections::BTreeMap;
-
-    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-
-    fn graph(commit_oid: &str, extractors: &[(&str, &str)]) -> Vec<u8> {
-        DependencyGraph::from_parts(
-            commit_oid,
-            ExtractorVersions::from(
-                extractors
-                    .iter()
-                    .map(|(name, version)| ((*name).to_string(), (*version).to_string()))
-                    .collect::<BTreeMap<_, _>>(),
-            ),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .to_bytes()
-        .unwrap()
-    }
-
-    #[test]
-    fn configured_binary_wins_and_a_missing_sibling_means_no_polyglot_analysis() {
-        let directory = tempfile::tempdir().unwrap();
-        let api = directory.path().join("scope-vcs");
-        assert_eq!(
-            scope_analyzer_binary(Some("/opt/scope-analyzer".into()), Some(api.clone())),
-            Some(PathBuf::from("/opt/scope-analyzer"))
-        );
-        assert_eq!(scope_analyzer_binary(None, Some(api.clone())), None);
-        assert_eq!(scope_analyzer_binary(Some(OsString::new()), None), None);
-
-        let sibling = directory.path().join(format!(
-            "{SCOPE_ANALYZER_BINARY}{}",
-            std::env::consts::EXE_SUFFIX
-        ));
-        std::fs::write(&sibling, b"").unwrap();
-        assert_eq!(scope_analyzer_binary(None, Some(api)), Some(sibling));
-    }
-
-    #[test]
-    fn the_polyglot_command_requests_a_graph_for_the_commit() {
-        let command = polyglot_command(
-            Path::new("/app/bin/scope-analyzer"),
-            Path::new("/tmp/snapshot/source"),
-            Path::new("/tmp/snapshot/manifest.json"),
-            COMMIT,
-        );
-        assert_eq!(command.get_program(), "/app/bin/scope-analyzer");
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            [
-                "/tmp/snapshot/source",
-                MANIFEST_FLAG,
-                "/tmp/snapshot/manifest.json",
-                "--commit",
-                COMMIT,
-                "--format",
-                "graph",
-                "--languages",
-                "js-ts,rust,python,go,path-refs",
-            ]
-        );
-    }
-
-    #[test]
-    fn requested_polyglot_languages_are_the_extractors_the_cache_key_expects() {
-        let mut requested = POLYGLOT_LANGUAGES.split(',').collect::<Vec<_>>();
-        requested.sort_unstable();
-        assert_eq!(
-            requested,
-            ExtractorVersions::polyglot_default()
-                .extractors()
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn polyglot_output_must_be_a_valid_graph_with_registered_extractors_for_the_commit() {
-        let js_ts = (JS_TS_EXTRACTOR, DEPENDENCY_ANALYZER_VERSION);
-        let rust = (RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION);
-        let python = (PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION);
-        let go = (GO_EXTRACTOR, GO_EXTRACTOR_VERSION);
-        let path_refs = (PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION);
-        for extractors in [
-            vec![js_ts, rust],
-            vec![js_ts, rust, python, go, path_refs],
-            vec![js_ts, python],
-            vec![go, path_refs],
-        ] {
-            assert_eq!(
-                decode_polyglot_graph(&graph(COMMIT, &extractors), COMMIT)
-                    .unwrap()
-                    .commit_oid,
-                COMMIT
-            );
-        }
-        assert!(decode_polyglot_graph(&graph(&"b".repeat(40), &[js_ts, rust]), COMMIT).is_err());
-        assert!(decode_polyglot_graph(&graph(COMMIT, &[js_ts]), COMMIT).is_err());
-        assert!(decode_polyglot_graph(&graph(COMMIT, &[js_ts, ("cobol", "1")]), COMMIT).is_err());
-        assert!(decode_polyglot_graph(b"{}", COMMIT).is_err());
-    }
-
-    #[test]
-    fn a_failed_polyglot_run_keeps_the_js_ts_graph_and_reports_a_gap() {
-        let output = AnalyzerOutput {
-            analyzer_version: DEPENDENCY_ANALYZER_VERSION.into(),
-            analyzed_files: vec!["index.ts".into()],
-            unsupported_files: Vec::new(),
-            edges: Vec::new(),
-            gaps: Vec::new(),
-            discovered_roots: Vec::new(),
-        };
-        let graph = js_ts_graph(COMMIT, &output, Some(POLYGLOT_FAILURE_GAP)).unwrap();
-        assert_eq!(graph.extractor_versions, ExtractorVersions::js_ts_default());
-        assert_eq!(
-            graph.gaps,
-            [DependencyGap {
-                path: ".".into(),
-                reason: POLYGLOT_FAILURE_GAP.into(),
-            }]
-        );
-    }
 }

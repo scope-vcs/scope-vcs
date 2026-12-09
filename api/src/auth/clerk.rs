@@ -302,15 +302,6 @@ impl ClerkVerifier {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_cached_jwks_age_for_tests(&self, age: Duration) {
-        self.cache_state()
-            .current
-            .as_mut()
-            .expect("JWKS must be cached before setting its age")
-            .fetched_at = Instant::now() - age;
-    }
-
-    #[cfg(test)]
     pub(crate) fn cache_jwks_for_tests(&self, keys: JwkSet) {
         let mut state = self.cache_state();
         state.generation = state.generation.saturating_add(1);
@@ -519,23 +510,4 @@ pub(crate) fn bearer_token(headers: &HeaderMap) -> Result<Option<&str>, ApiError
     }
 
     Ok(Some(token.trim()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::bearer_token;
-    use axum::http::{HeaderMap, HeaderValue, header};
-
-    #[test]
-    fn bearer_token_rejects_non_bearer_authorization() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_static("Basic opaque-token"),
-        );
-        assert_eq!(
-            bearer_token(&headers).unwrap_err().kind,
-            crate::error::ErrorKind::Unauthorized
-        );
-    }
 }

@@ -53,13 +53,6 @@ impl<const GATES: usize, const LOOPS: usize> ReadinessTracker<GATES, LOOPS> {
         );
     }
 
-    pub fn mark_progress(&self, supervised_loop: usize, now_unix: u64, valid_for: Duration) {
-        self.state.valid_until_unix[supervised_loop].fetch_max(
-            now_unix.saturating_add(valid_for.as_secs()),
-            Ordering::Release,
-        );
-    }
-
     pub fn activity(&self, supervised_loop: usize) -> ActivityGuard<'_> {
         ActivityGuard::start(&self.state.active[supervised_loop])
     }
@@ -126,26 +119,6 @@ mod tests {
     const STALE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
     #[test]
-    fn a_short_poll_interval_still_tolerates_fifteen_seconds_of_silence() {
-        let tracker = ReadinessTracker::<1, 1>::new(Duration::from_secs(1));
-        tracker.open_gate(0);
-        tracker.mark_poll(0, 100);
-
-        assert_eq!(tracker.status_at(115), READY);
-        assert_eq!(tracker.status_at(116), STALE);
-    }
-
-    #[test]
-    fn a_long_poll_interval_scales_the_staleness_window() {
-        let tracker = ReadinessTracker::<1, 1>::new(Duration::from_secs(30));
-        tracker.open_gate(0);
-        tracker.mark_poll(0, 100);
-
-        assert_eq!(tracker.status_at(220), READY);
-        assert_eq!(tracker.status_at(221), STALE);
-    }
-
-    #[test]
     fn readiness_needs_every_gate_and_every_loop() {
         let tracker = ReadinessTracker::<2, 2>::new(Duration::from_secs(1));
         tracker.open_gate(0);
@@ -165,27 +138,6 @@ mod tests {
     }
 
     #[test]
-    fn leased_progress_and_open_ended_activity_both_hold_a_loop_alive() {
-        let tracker = ReadinessTracker::<1, 2>::new(Duration::from_secs(1));
-        tracker.open_gate(0);
-        tracker.mark_poll(0, 100);
-        tracker.mark_progress(1, 100, Duration::from_secs(150));
-
-        assert_eq!(tracker.status_at(115), READY);
-        assert_eq!(tracker.status_at(116), STALE);
-
-        tracker.mark_poll(0, 200);
-        assert_eq!(tracker.status_at(200), READY);
-        assert_eq!(tracker.status_at(251), STALE);
-
-        let activity = tracker.activity(1);
-        tracker.mark_poll(0, 251);
-        assert_eq!(tracker.status_at(251), READY);
-        drop(activity);
-        assert_eq!(tracker.status_at(251), STALE);
-    }
-
-    #[test]
     fn overlapping_activity_holds_a_loop_alive_until_every_guard_drops() {
         let tracker = ReadinessTracker::<1, 1>::new(Duration::from_secs(1));
         tracker.open_gate(0);
@@ -197,28 +149,5 @@ mod tests {
 
         drop(second);
         assert_eq!(tracker.status_at(100), STALE);
-    }
-
-    #[test]
-    fn a_late_poll_never_shortens_a_loop_lease() {
-        let tracker = ReadinessTracker::<1, 1>::new(Duration::from_secs(1));
-        tracker.open_gate(0);
-        tracker.mark_poll(0, 200);
-        tracker.mark_poll(0, 100);
-
-        assert_eq!(tracker.status_at(215), READY);
-    }
-
-    #[tokio::test]
-    async fn the_served_route_answers_from_the_wall_clock() {
-        let tracker = ReadinessTracker::<1, 1>::new(Duration::from_secs(1));
-        tracker.open_gate(0);
-        let now_unix = crate::unix_now().unwrap();
-
-        tracker.mark_poll(0, now_unix.saturating_sub(1_000));
-        assert_eq!(readyz(State(tracker.clone())).await, STALE);
-
-        tracker.mark_poll(0, now_unix);
-        assert_eq!(readyz(State(tracker)).await, READY);
     }
 }

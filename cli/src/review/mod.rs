@@ -22,7 +22,7 @@ use self::{
     tui::{TuiOutcome, run_review_tui},
 };
 
-pub fn run_standalone_review(repo: &GitRepo) -> anyhow::Result<()> {
+pub(crate) fn run_standalone_review(repo: &GitRepo) -> anyhow::Result<()> {
     ensure_review_terminal_available("scope visibility edit")?;
     ensure_scope_repo_config_exists(&repo.root)?;
     let config = load_worktree_scope_repo_config(&repo.root)?;
@@ -37,7 +37,7 @@ pub fn run_standalone_review(repo: &GitRepo) -> anyhow::Result<()> {
     }
 }
 
-pub fn run_push_review(
+pub(crate) fn run_push_review(
     repo: &GitRepo,
     reviewed_head_oid: &str,
     changed_paths: &[GitChangedPath],
@@ -59,7 +59,7 @@ pub fn run_push_review(
     }
 }
 
-pub fn ensure_review_terminal_available(command_name: &str) -> anyhow::Result<()> {
+pub(crate) fn ensure_review_terminal_available(command_name: &str) -> anyhow::Result<()> {
     if !crate::execution::json() && crate::execution::interactive() && io::stdout().is_terminal() {
         return Ok(());
     }

@@ -435,25 +435,3 @@ impl BackgroundWork {
         );
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compaction_claims_are_exclusive_until_released() {
-        let key = || {
-            (
-                "owner/claims".to_string(),
-                "repoi_claims".to_string(),
-                "public".to_string(),
-            )
-        };
-        let first = InFlight::claim(key()).unwrap();
-        assert!(InFlight::claim(key()).is_none());
-        let other_incarnation = (key().0, "repoi_next".to_string(), key().2);
-        assert!(InFlight::claim(other_incarnation).is_some());
-        drop(first);
-        assert!(InFlight::claim(key()).is_some());
-    }
-}

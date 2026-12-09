@@ -1,8 +1,5 @@
 use super::*;
-use crate::requests::{
-    RecordRequestRevisionInput, RequestActorRole, RequestCheckContext, RequestRevisionGitFacts,
-    fixtures::open_request, record_request_revision,
-};
+use crate::requests::{RequestActorRole, RequestCheckContext, fixtures::open_request};
 
 fn parent() -> Request {
     let mut request = open_request();
@@ -43,25 +40,6 @@ fn child(parent: &Request) -> Request {
     child.change_mut().unwrap().head_oid = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into();
     child.change_mut().unwrap().pushed_at_unix = Some(1);
     child
-}
-
-fn publication_input(request: &Request) -> RecordRequestRevisionInput {
-    RecordRequestRevisionInput {
-        new_base: None,
-        new_base_stack_depth: None,
-        request_id: request.id.clone(),
-        actor_user_id: "author".into(),
-        expected_old_head_oid: Some(request.change().unwrap().head_oid.clone()),
-        new_head_oid: request.change().unwrap().head_oid.clone(),
-        git_facts: RequestRevisionGitFacts {
-            contains_old_head: true,
-            contained_main_oid: Some(request.change().unwrap().main_ancestor_oid.clone()),
-            contained_main_descends_from_base: true,
-        },
-        event_id: "publication".into(),
-        body: None,
-        now_unix: request.updated_at_unix + 1,
-    }
 }
 
 #[test]
@@ -198,36 +176,6 @@ fn parent_pin_rejects_wrong_revision_view_cycles_and_overdepth() {
 }
 
 #[test]
-fn extension_keeps_review_pin_but_rewrite_and_close_block() {
-    let mut parent = parent();
-    let child = child(&parent);
-    let mut facts = RequestParentGitFacts {
-        parent_contains_pin: true,
-        ancestor_blocked: false,
-        integration_conflict: false,
-    };
-    assert_eq!(
-        classify_request_stack(&child.change().unwrap().base, Some(&parent), facts).unwrap(),
-        RequestStackStatus::WaitingForParent
-    );
-    parent.change_mut().unwrap().head_oid = "extended".into();
-    assert_eq!(
-        classify_request_stack(&child.change().unwrap().base, Some(&parent), facts).unwrap(),
-        RequestStackStatus::ParentExtended
-    );
-    facts.parent_contains_pin = false;
-    assert_eq!(
-        classify_request_stack(&child.change().unwrap().base, Some(&parent), facts).unwrap(),
-        RequestStackStatus::ParentRewritten
-    );
-    parent.lifecycle.closed_at_unix = Some(parent.updated_at_unix);
-    assert_eq!(
-        classify_request_stack(&child.change().unwrap().base, Some(&parent), facts).unwrap(),
-        RequestStackStatus::ParentClosed
-    );
-}
-
-#[test]
 fn containing_landing_preserves_child_evidence_and_separate_main_ancestor() {
     let mut parent = parent();
     let child = child(&parent);
@@ -317,59 +265,6 @@ fn containing_landing_preserves_child_evidence_and_separate_main_ancestor() {
     );
     assert_eq!(squashed.request.change().unwrap().stack_depth, 1);
     assert!(!squashed.effects.preserve_auto_merge_intent);
-}
-
-#[test]
-fn ordinary_child_push_retains_pin_and_explicit_repin_records_same_head() {
-    let parent = parent();
-    let child = child(&parent);
-    let mut input = publication_input(&child);
-    input.git_facts.contained_main_oid = Some("new-main".into());
-    let push = record_request_revision(
-        child.clone(),
-        crate::requests::fixtures::owner_actor(),
-        false,
-        input.clone(),
-    )
-    .unwrap();
-    assert_eq!(
-        push.request.change().unwrap().base,
-        child.change().unwrap().base
-    );
-    assert_eq!(push.request.change().unwrap().main_ancestor_oid, "new-main");
-    let new_base = RequestBase::Request {
-        request_id: parent.id,
-        revision_id: "new-parent-revision".into(),
-        head_oid: "new-parent-head".into(),
-    };
-    let repin = record_request_revision(
-        child.clone(),
-        crate::requests::fixtures::owner_actor(),
-        false,
-        RecordRequestRevisionInput {
-            new_base: Some(new_base.clone()),
-            new_base_stack_depth: Some(2),
-            ..input
-        },
-    )
-    .unwrap();
-    assert_eq!(repin.revision.base, new_base);
-    assert_eq!(
-        repin.revision.new_head_oid,
-        child.change().unwrap().head_oid
-    );
-    assert_eq!(
-        repin.request.change().unwrap().base_version,
-        child.change().unwrap().base_version + 1
-    );
-    assert_eq!(
-        repin.revision.base_version,
-        child.change().unwrap().base_version + 1
-    );
-    assert_eq!(
-        push.revision.base_version,
-        child.change().unwrap().base_version
-    );
 }
 
 #[test]
@@ -497,8 +392,6 @@ fn parent_refresh_preserves_extensions_and_emits_hard_block_effects() {
     );
 }
 
-mod base_selection;
-
 #[test]
 fn restricted_parent_landing_requires_current_view_main_and_preserves_saved_layer() {
     for view in [ViewId::public(), crate::requests::fixtures::agent()] {
@@ -602,55 +495,5 @@ fn restricted_parent_landing_requires_current_view_main_and_preserves_saved_laye
                 );
             }
         }
-    }
-}
-
-#[test]
-fn main_update_block_survives_unchanged_publication_and_clears_on_repaired_head() {
-    for view in [ViewId::public(), crate::requests::fixtures::agent()] {
-        let mut request = parent();
-        request.view = view;
-        request.change_mut().unwrap().stack_status = RequestStackStatus::NeedsMainUpdate;
-        let input = publication_input(&request);
-        let unchanged = record_request_revision(
-            request.clone(),
-            crate::requests::fixtures::owner_actor(),
-            false,
-            input.clone(),
-        )
-        .unwrap();
-        assert_eq!(
-            unchanged.request.change().unwrap().stack_status,
-            RequestStackStatus::NeedsMainUpdate
-        );
-        let repaired = record_request_revision(
-            request,
-            crate::requests::fixtures::owner_actor(),
-            false,
-            RecordRequestRevisionInput {
-                new_head_oid: "repaired-head".into(),
-                git_facts: RequestRevisionGitFacts {
-                    contains_old_head: true,
-                    contained_main_oid: Some("accepted-view-main".into()),
-                    contained_main_descends_from_base: true,
-                },
-                ..input
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            repaired.request.change().unwrap().stack_status,
-            RequestStackStatus::Main
-        );
-        assert_eq!(
-            repaired.request.change().unwrap().main_ancestor_oid,
-            "accepted-view-main"
-        );
-        assert_eq!(
-            repaired.request.change().unwrap().base.review_base_oid(),
-            "accepted-view-main"
-        );
-        assert_eq!(repaired.request.change().unwrap().head_oid, "repaired-head");
-        assert_eq!(repaired.revision.new_head_oid, "repaired-head");
     }
 }

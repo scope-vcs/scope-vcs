@@ -97,7 +97,7 @@ pub fn parse_view_id(value: &str) -> Result<ViewId, String> {
     ViewId::parse(value).map_err(|error| error.message)
 }
 
-pub fn parse_zone_id(value: &str) -> Result<ZoneId, String> {
+pub(crate) fn parse_zone_id(value: &str) -> Result<ZoneId, String> {
     ZoneId::parse(value).map_err(|error| error.message)
 }
 
@@ -134,7 +134,7 @@ fn view_definitions(views: &Views) -> Vec<&ViewDefinition> {
     views.iter().collect()
 }
 
-pub fn apply_view_command(mut config: RepoConfig, edit: &ViewEdit) -> Result<RepoConfig> {
+pub(crate) fn apply_view_command(mut config: RepoConfig, edit: &ViewEdit) -> Result<RepoConfig> {
     let mut zones = config.views().zones().to_vec();
     let mut definitions = config.views().iter().cloned().collect::<Vec<_>>();
     match edit {

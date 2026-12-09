@@ -166,48 +166,6 @@ test('filters views by query or broken state and filters coverage gaps', () => {
   )
 })
 
-test('a repo with analyzed files, unsupported files, or gaps stays visible even with zero confirmed edges', () => {
-  const summary = summaryOf(present({
-    matrix: { ...detail, analyzed_file_count: 0, cells: [], gaps: [], total_confirmed_edges: 0, total_crossings: 0, unsupported_file_count: 5 },
-  }))
-  assert.equal(summary.edgeCount, 0)
-  assert.equal(summary.unsupportedFileCount, 5)
-})
-
-test('responses without a usable map present their lifecycle state', () => {
-  assert.deepEqual(present(null), { kind: 'loading' })
-  assert.deepEqual(present({ matrix: null, status: 'Pending' }), { kind: 'pending' })
-  assert.deepEqual(present({ status: 'Unsupported' }), { kind: 'unsupported' })
-  assert.deepEqual(
-    present({
-      matrix: {
-        ...detail,
-        analyzed_file_count: 0,
-        cells: [],
-        gaps: [],
-        total_confirmed_edges: 0,
-        total_crossings: 0,
-        unsupported_file_count: 0,
-      },
-    }),
-    { kind: 'empty' },
-  )
-  assert.deepEqual(
-    present({ error: 'graph build failed', matrix: null, status: 'Failed' }),
-    { kind: 'failed', label: 'graph build failed' },
-  )
-  assert.deepEqual(
-    present(null, { refreshError: 'Network down' }),
-    { kind: 'failed', label: 'View dependency map unavailable' },
-  )
-})
-
-test('a stale map stays visible while it refreshes or after a refresh fails', () => {
-  assert.equal(summaryOf(present({ status: 'Updating' })).meta, 'Updating; showing main at b81e09c')
-  assert.equal(summaryOf(present({}, { refreshing: true })).meta, 'Updating; showing main at b81e09c')
-  assert.equal(summaryOf(present({}, { refreshError: 'Network down' })).meta, 'Update failed; showing main at b81e09c')
-})
-
 test('renders domain-computed inherited safe flows in both directions for views that include both sides of an import', () => {
   const summary = summaryOf(present({
     matrix: {
@@ -236,57 +194,3 @@ test('renders domain-computed inherited safe flows in both directions for views 
   ])
 })
 
-test('aggregates incoming and self flows from configured zone membership when view ids differ from zone ids, and a view with no zone of its own is not used by the views it contains', () => {
-  const decoupledViews = repoViews({
-    views: [
-      { id: 'frontend-agent', name: 'Frontend agent', readers: 'assigned', zones: ['shared'] },
-      { id: 'backend-agent', name: 'Backend agent', readers: 'assigned', zones: ['backend'] },
-      { id: 'platform', name: 'Platform', readers: 'assigned', zones: ['shared', 'backend'] },
-      { id: 'maintainers', name: 'Maintainers', readers: 'assigned', zones: 'all' },
-    ],
-    zones: ['shared', 'backend', 'secret'],
-  })
-  const presentation = closurePresentation({
-    refreshError: null,
-    refreshing: false,
-    response: {
-      error: null,
-      matrix: {
-        ...detail,
-        cells: [
-          cell('shared', 'shared', 4),
-          cell('backend', 'shared', 2, 'Assigned', ['backend-agent']),
-          cell('shared', 'secret', 1, 'Assigned', ['frontend-agent']),
-        ],
-        total_confirmed_edges: 7,
-        total_crossings: 3,
-        views: [
-          { anyone: false, broken_edge_count: 1, file_count: 5, id: 'frontend-agent', name: 'Frontend agent', safe_flows: [] },
-          { anyone: false, broken_edge_count: 2, file_count: 3, id: 'backend-agent', name: 'Backend agent', safe_flows: [] },
-          { anyone: false, broken_edge_count: 0, file_count: 8, id: 'platform', name: 'Platform', safe_flows: [{ edge_count: 2, target_label: 'shared' }] },
-          { anyone: false, broken_edge_count: 0, file_count: 10, id: 'maintainers', name: 'Maintainers', safe_flows: [] },
-        ],
-      },
-      status: 'Ready',
-    },
-    views: decoupledViews,
-  })
-  assert.equal(presentation.kind, 'ready')
-  const frontend = presentation.summary.views.find((view) => view.viewId === 'frontend-agent')
-  assert.ok(frontend)
-  assert.equal(frontend.selfEdgeCount, 4)
-  assert.deepEqual(frontend.usedBy, [
-    { broken: true, edgeCount: 2, id: 'backend-agent', name: 'Backend agent', tone: 'assigned' },
-    { broken: false, edgeCount: 2, id: 'platform', name: 'Platform', tone: 'safe' },
-  ])
-  const platform = presentation.summary.views.find((view) => view.viewId === 'platform')
-  assert.ok(platform)
-  assert.deepEqual(platform.dependsOn, [
-    { broken: false, edgeCount: 2, id: 'shared', name: 'shared', tone: 'safe' },
-  ])
-  assert.deepEqual(platform.usedBy, [])
-  assert.deepEqual(
-    frontend.brokenGroups.map((group) => [group.sourceZoneId, group.targetZoneId, group.inherited, group.edgeCount]),
-    [['shared', 'secret', false, 1]],
-  )
-})

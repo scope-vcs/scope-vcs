@@ -62,13 +62,13 @@ export function useReviewFileDiffResource({
   }
 }
 
-export function reviewFileDiffBudget(
+function reviewFileDiffBudget(
   snapshot: ReviewFileDiffSnapshot | null,
 ): ReviewDiffRenderBudget {
   return snapshot?.version === 'full' ? 'full' : 'standard'
 }
 
-export function startFullReviewFileDiff(
+function startFullReviewFileDiff(
   resource: ReviewFileDiffStore,
   identity: string,
   load: LoadReviewFileDiff,
@@ -77,7 +77,7 @@ export function startFullReviewFileDiff(
   return resource.ensure(identity, 'full', (signal) => load('full', signal))
 }
 
-export function reviewFileDiffFullRender(
+function reviewFileDiffFullRender(
   snapshot: ReviewFileDiffSnapshot,
   fallbackError: string,
   start: () => void,

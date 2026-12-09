@@ -1,8 +1,5 @@
 use crate::policy::ScopePath;
 
-#[cfg(test)]
-mod tests;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileLineChanges {
     Text { additions: u64, deletions: u64 },

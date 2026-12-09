@@ -151,7 +151,3 @@ fn changed_statuses_by_path(changed_paths: &[GitChangedPath]) -> BTreeMap<String
 fn is_reserved_scope_path(path: &str) -> bool {
     ScopePath::parse(path).is_ok_and(|path| is_repo_control_path(&path))
 }
-
-#[cfg(test)]
-#[path = "tree_tests.rs"]
-mod tests;

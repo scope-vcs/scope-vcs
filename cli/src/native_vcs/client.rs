@@ -27,14 +27,14 @@ const OPEN_ATTEMPTS: usize = 3;
 const MANIFEST_CHANGED: &str = "changed while it was being read";
 const MAX_FRAMES_RAW_BYTES: u64 = 1 << 30;
 
-pub fn native_http_client() -> anyhow::Result<Client> {
+pub(crate) fn native_http_client() -> anyhow::Result<Client> {
     http_client_builder()
         .timeout(NATIVE_TIMEOUT)
         .build()
         .context("build native VCS HTTP client")
 }
 
-pub struct NativeRemote<'a> {
+pub(crate) struct NativeRemote<'a> {
     api: ApiSession<'a>,
     owner: String,
     repo: String,
@@ -42,7 +42,7 @@ pub struct NativeRemote<'a> {
 }
 
 impl<'a> NativeRemote<'a> {
-    pub fn new(api: ApiSession<'a>, owner: &str, repo: &str) -> Self {
+    pub(crate) fn new(api: ApiSession<'a>, owner: &str, repo: &str) -> Self {
         Self {
             api,
             owner: owner.to_string(),
@@ -51,7 +51,7 @@ impl<'a> NativeRemote<'a> {
         }
     }
 
-    pub fn round_trips(&self) -> usize {
+    pub(crate) fn round_trips(&self) -> usize {
         self.round_trips.load(Ordering::Relaxed)
     }
 
@@ -117,7 +117,11 @@ impl<'a> NativeRemote<'a> {
             .with_context(|| format!("decode {context} response"))
     }
 
-    pub fn open(&self, view: &ViewId, request: &OpenRequest) -> anyhow::Result<OpenResponse> {
+    pub(crate) fn open(
+        &self,
+        view: &ViewId,
+        request: &OpenRequest,
+    ) -> anyhow::Result<OpenResponse> {
         let max_manifest_entries = request
             .max_manifest_entries
             .or(Some(DEFAULT_OPEN_PAGE_ENTRIES));
@@ -193,7 +197,11 @@ impl<'a> NativeRemote<'a> {
             .map(Some)
     }
 
-    pub fn sync(&self, view: &ViewId, request: &SyncRequest) -> anyhow::Result<SyncResponse> {
+    pub(crate) fn sync(
+        &self,
+        view: &ViewId,
+        request: &SyncRequest,
+    ) -> anyhow::Result<SyncResponse> {
         self.call(
             Method::POST,
             routes::vcs_sync(view.as_str(), &self.owner, &self.repo),
@@ -202,7 +210,7 @@ impl<'a> NativeRemote<'a> {
         )
     }
 
-    pub fn prepare(
+    pub(crate) fn prepare(
         &self,
         view: &ViewId,
         request: &PrepareRequest,
@@ -231,7 +239,11 @@ impl<'a> NativeRemote<'a> {
         decode_json_response(response, context)
     }
 
-    pub fn apply(&self, view: &ViewId, request: ApplyRequest) -> anyhow::Result<ApplyResponse> {
+    pub(crate) fn apply(
+        &self,
+        view: &ViewId,
+        request: ApplyRequest,
+    ) -> anyhow::Result<ApplyResponse> {
         self.upload(
             routes::vcs_apply(view.as_str(), &self.owner, &self.repo),
             request,
@@ -239,7 +251,7 @@ impl<'a> NativeRemote<'a> {
         )
     }
 
-    pub fn request_revision(
+    pub(crate) fn request_revision(
         &self,
         view: &ViewId,
         request_id: &str,
@@ -252,7 +264,7 @@ impl<'a> NativeRemote<'a> {
         )
     }
 
-    pub fn slab(
+    pub(crate) fn slab(
         &self,
         view: &ViewId,
         zone: &ZoneId,
@@ -272,7 +284,7 @@ impl<'a> NativeRemote<'a> {
         )
     }
 
-    pub fn objects(
+    pub(crate) fn objects(
         &self,
         view: &ViewId,
         object_ids: &[ObjectId],

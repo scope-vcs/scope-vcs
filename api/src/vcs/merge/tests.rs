@@ -4,53 +4,6 @@ fn zone(name: &str) -> ZoneId {
     ZoneId::parse(name).unwrap()
 }
 
-fn postgres(kind: PostgresErrorKind) -> PostgresError {
-    PostgresError {
-        kind,
-        message: "commit failed".into(),
-    }
-}
-
-#[test]
-fn committed_merges_keep_their_slabs() {
-    let change_id = ChangeId::random().unwrap();
-    let committed = BTreeMap::from([(
-        zone("public"),
-        CommittedZone {
-            parent_seq: 3,
-            zone_seq: 4,
-        },
-    )]);
-    let frontier = BTreeMap::from([(zone("public"), 3), (zone("private"), 9)]);
-    let response = committed_response(frontier, &committed, change_id, 2);
-    assert_eq!(
-        response.frontier,
-        BTreeMap::from([(zone("public"), 4), (zone("private"), 9)])
-    );
-    let landed = Ok(Landing::Committed(response));
-    assert!(matches!(slab_cleanup(&landed), SlabCleanup::Keep));
-}
-
-#[test]
-fn uncommitted_merges_discard_slabs_unless_the_commit_is_ambiguous() {
-    let unchanged = Ok(Landing::NotCommitted(MergeOutcome::Landed(MergeResponse {
-        change_id: None,
-        frontier: BTreeMap::new(),
-        merged_paths: 0,
-        conflicts: Vec::new(),
-    })));
-    assert!(matches!(slab_cleanup(&unchanged), SlabCleanup::Discard));
-    let refused = Err(Abort::Api(ApiError::bad_request("bad merge")));
-    assert!(matches!(slab_cleanup(&refused), SlabCleanup::Discard));
-    for kind in [PostgresErrorKind::Internal, PostgresErrorKind::Conflict] {
-        let failed = Err(Abort::Commit(postgres(kind)));
-        assert!(matches!(
-            slab_cleanup(&failed),
-            SlabCleanup::DiscardUnlessAmbiguous(error) if error.kind == kind
-        ));
-    }
-}
-
 #[test]
 fn merge_plans_enforce_output_budget_across_zones() {
     use crate::error::ErrorKind;

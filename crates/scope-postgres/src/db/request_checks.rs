@@ -472,9 +472,6 @@ pub(super) async fn save_evaluation(
     Ok(())
 }
 
-#[cfg(test)]
-pub(super) mod tests;
-
 pub(super) async fn select_current_evaluation(
     tx: &DatabaseTransaction,
     evaluation: &RequestCheckEvaluation,

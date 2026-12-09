@@ -7,7 +7,7 @@ export async function hashAttachmentFile(blob: Blob, signal: AbortSignal) {
   return runAttachmentHashWorker(blob, signal, new AttachmentHashWorker())
 }
 
-export function runAttachmentHashWorker(blob: Blob, signal: AbortSignal, worker: HashWorker) {
+function runAttachmentHashWorker(blob: Blob, signal: AbortSignal, worker: HashWorker) {
   return new Promise<string>((resolve, reject) => {
     function release() {
       signal.removeEventListener('abort', abort)

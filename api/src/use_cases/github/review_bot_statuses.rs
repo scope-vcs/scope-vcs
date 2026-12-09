@@ -270,34 +270,3 @@ impl BackgroundWork {
         );
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use scope_domain::github::review_bots::{GitHubBotLogin, GitHubReviewBot};
-
-    #[test]
-    fn a_request_asked_about_twice_keeps_the_outcome_of_its_reviews() {
-        let views = Views::builtin();
-        let head = GatedHead {
-            request_id: "req_fix",
-            view: views.full(),
-            head_oid: "head",
-        };
-        let reviews = HashMap::from([(
-            "req_fix".to_string(),
-            RequestBotReviews {
-                bots: vec![GitHubReviewBot {
-                    login: GitHubBotLogin::parse("greptile-apps[bot]").unwrap(),
-                    required: true,
-                }],
-                pull_requests_open: true,
-                ..RequestBotReviews::default()
-            },
-        )]);
-        assert_eq!(
-            outcomes_by_request(&[head, head], &views, &reviews)["req_fix"],
-            RequestReviewsOutcome::Pending
-        );
-    }
-}

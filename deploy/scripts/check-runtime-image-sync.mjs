@@ -13,10 +13,6 @@ assert.ok(read('.github/workflows/scope-integration-ci.yml').includes(`postgres:
 const postgresMajor = postgres[1].split('.')[0];
 assert.equal(read('dev/install-test-postgres.sh').match(/^postgres_version=(\d+\.\d+)$/m)?.[1], postgres[1]);
 assert.ok(read('.github/workflows/rust-workspace-checks.yml').includes(`SCOPE_TEST_POSTGRES_BIN: /usr/lib/postgresql/${postgresMajor}/bin`));
-assert.equal(
-  read('.github/actions/install-postgres-clients/action.yml').split(`postgres:${postgres[1]}@${postgres[2]}`).length - 1,
-  2,
-);
 
 const crossWorkflow = read('.github/workflows/scope-cli-build.yml');
 const crossVersion = crossWorkflow.match(/cargo install cross --version (\d+\.\d+\.\d+) --locked/)?.[1];

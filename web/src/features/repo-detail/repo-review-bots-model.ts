@@ -19,7 +19,7 @@ export function pasteReviewBotInput(current: string, start: number, end: number,
   return `${current.slice(0, start)}${pasted.replace(/[\r\n]+/g, ' ')}${current.slice(end)}`
 }
 
-export function reviewBotsProblem(logins: string[]) {
+function reviewBotsProblem(logins: string[]) {
   if (logins.length > REVIEW_BOTS_LIMIT) {
     return `A repository can list at most ${REVIEW_BOTS_LIMIT} review bots.`
   }

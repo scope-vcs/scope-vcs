@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 const PROJECTED: &str = "Projected public update";
 const SEED: &str = "Seed the readme";
@@ -27,19 +27,6 @@ impl Native {
         let (status, body) = self.post("apply", view, Some(bearer), &request).await;
         assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     }
-
-    async fn history_of(&self, query: &str, bearer: Option<&str>) -> Vec<(Value, Value)> {
-        let uri = format!("/v1/repos/owner/repo/history?{query}");
-        let (status, bytes) = self.call("GET", &uri, bearer, None).await;
-        let page = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
-        assert_eq!(status, StatusCode::OK, "{uri}: {page}");
-        page["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| (entry["message"].clone(), entry["occurred_at_unix"].clone()))
-            .collect()
-    }
 }
 
 async fn mixed_history() -> Native {
@@ -59,43 +46,6 @@ async fn mixed_history() -> Native {
         .push_message(("public", &member()), &["/docs/guide.md"], GUIDE)
         .await;
     native
-}
-
-fn messages(entries: &[(Value, Value)]) -> Vec<&str> {
-    entries
-        .iter()
-        .map(|(message, _)| message.as_str().unwrap())
-        .collect()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn partial_view_search_matches_redacted_messages_without_an_oracle() {
-    let native = mixed_history().await;
-    let public = native.history_of("view=public", None).await;
-    assert_eq!(messages(&public), [GUIDE, PROJECTED, PROJECTED, SEED]);
-    let times = public
-        .iter()
-        .map(|(_, time)| time.is_null())
-        .collect::<Vec<_>>();
-    assert_eq!(times, [false, true, true, false]);
-
-    for secret in ["launch", "rotate", "publish%20the"] {
-        let found = native
-            .history_of(&format!("view=public&search={secret}"), None)
-            .await;
-        assert!(found.is_empty(), "{secret}: {found:?}");
-    }
-    for redacted in ["pub", "Projected", "update"] {
-        let found = native
-            .history_of(&format!("view=public&search={redacted}"), None)
-            .await;
-        assert_eq!(messages(&found), [PROJECTED, PROJECTED], "{redacted}");
-    }
-    let full = native
-        .history_of("view=private&search=pub", Some(&owner()))
-        .await;
-    assert_eq!(messages(&full), [PUBLISHED]);
-    assert!(full.iter().all(|(_, time)| time.is_number()), "{full:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -186,6 +186,3 @@ fn run(command: &mut Command) -> anyhow::Result<String> {
     }
     Ok(String::from_utf8(output.stdout)?)
 }
-
-#[cfg(all(test, unix))]
-mod tests;

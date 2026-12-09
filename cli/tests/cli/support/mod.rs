@@ -2,14 +2,13 @@ mod command;
 #[path = "../../../src/test_support/git.rs"]
 mod git;
 mod git_output;
-#[path = "../../../src/test_support/responses.rs"]
 mod responses;
 #[path = "../../../src/test_support/temp_dir.rs"]
 mod temp_dir;
 
 pub(crate) use command::scope_command;
-pub(crate) use git::{commit_all, run_git};
-pub(crate) use git_output::{assert_success, git_stdout};
+pub(crate) use git::run_git;
+pub(crate) use git_output::{assert_success, commit_all, git_stdout};
 pub(crate) use responses::repository_response;
 use std::{
     fs,

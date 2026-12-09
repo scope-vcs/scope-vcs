@@ -58,11 +58,3 @@ pub(crate) fn install_signal_handler(
     }
     Ok(())
 }
-
-#[cfg(test)]
-pub(crate) fn raise_signal(signal: libc::c_int) -> io::Result<()> {
-    if unsafe { libc::raise(signal) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}

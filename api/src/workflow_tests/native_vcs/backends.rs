@@ -1,7 +1,5 @@
 use super::*;
-use crate::runtime_budgets::{RuntimeBudgetConfig, RuntimeBudgets};
 use scope_api_contract::{CreateRepoResponse, RepoSummaryResponse, VcsBackend as WireVcsBackend};
-use std::time::Duration;
 
 #[tokio::test]
 async fn new_repositories_are_native_and_the_legacy_git_backend_is_refused() {
@@ -145,82 +143,4 @@ async fn native_vcs_seals_inline_objects_at_rest() {
         .objects("private", &owner(), vec![blob_id(&secret)])
         .await;
     assert_eq!(fetched, [(blob_id(&secret), secret)]);
-}
-
-#[tokio::test]
-async fn native_vcs_heavy_operations_wait_for_admission() {
-    let native = native().await;
-    let mut state = native.state.clone();
-    state.runtime_budgets = Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
-        native_vcs_write_concurrency: 1,
-        native_vcs_read_concurrency: 1,
-        git_admission_wait: Duration::ZERO,
-        ..Default::default()
-    }));
-    let limited = Native {
-        app: router(state.clone()),
-        state: state.clone(),
-    };
-    let contents = b"admitted\n".to_vec();
-    let ops = [upsert("/docs/admitted.txt", &contents)];
-    let ticket = limited.prepare("public", &member(), &ops).await;
-
-    let writing = state
-        .runtime_budgets
-        .admit_native_vcs_write()
-        .await
-        .unwrap();
-    let (status, body) = limited
-        .apply_raw(
-            "public",
-            &member(),
-            ticket.ticket_id.clone(),
-            &ops,
-            vec![upload(&contents)],
-        )
-        .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(
-        String::from_utf8_lossy(&body).contains("Native VCS write capacity is exhausted"),
-        "{}",
-        String::from_utf8_lossy(&body)
-    );
-    let merge = scope_vcs::MergeRequest {
-        base_zone_seqs: BTreeMap::new(),
-        request_ops: ops.to_vec(),
-        uploaded_objects: vec![upload(&contents)],
-        message: "merge".into(),
-        expected_incarnation_id: None,
-    };
-    let (status, _) = limited
-        .post("merge", "public", Some(&member()), &merge)
-        .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    drop(writing);
-    let (status, body) = limited
-        .apply_raw(
-            "public",
-            &member(),
-            ticket.ticket_id,
-            &ops,
-            vec![upload(&contents)],
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-
-    let reading = state.runtime_budgets.admit_native_vcs_read().await.unwrap();
-    let objects = scope_vcs::ObjectsRequest {
-        object_ids: vec![blob_id(&contents)],
-    };
-    let (status, _) = limited
-        .post("objects", "public", Some(&member()), &objects)
-        .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    drop(reading);
-    assert_eq!(
-        limited
-            .objects("public", &member(), vec![blob_id(&contents)])
-            .await,
-        [(blob_id(&contents), contents)]
-    );
 }

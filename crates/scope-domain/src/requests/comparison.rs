@@ -139,6 +139,3 @@ impl RequestComparison {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

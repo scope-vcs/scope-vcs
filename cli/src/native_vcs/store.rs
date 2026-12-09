@@ -76,7 +76,7 @@ fn write_object(id: &ObjectId, path: &Path, raw: &[u8]) -> anyhow::Result<()> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ZoneState {
+pub(crate) struct ZoneState {
     pub head_seq: u64,
     pub complete: bool,
     pub entries: Vec<ZoneEntry>,
@@ -85,11 +85,11 @@ pub struct ZoneState {
 }
 
 impl ZoneState {
-    pub fn manifest(&self) -> anyhow::Result<ZoneManifest> {
+    pub(crate) fn manifest(&self) -> anyhow::Result<ZoneManifest> {
         ZoneManifest::from_entries(self.entries.clone()).context("read cached zone manifest")
     }
 
-    pub fn from_manifest(
+    pub(crate) fn from_manifest(
         head_seq: u64,
         complete: bool,
         manifest: ZoneManifest,
@@ -103,14 +103,18 @@ impl ZoneState {
         }
     }
 
-    pub fn should_replace_with(current: Option<&Self>, head_seq: u64, complete: bool) -> bool {
+    pub(crate) fn should_replace_with(
+        current: Option<&Self>,
+        head_seq: u64,
+        complete: bool,
+    ) -> bool {
         current.is_none_or(|current| {
             current.head_seq < head_seq
                 || (current.head_seq == head_seq && complete && !current.complete)
         })
     }
 
-    pub fn apply(&mut self, delta: &ZoneDelta, complete: bool) -> anyhow::Result<()> {
+    pub(crate) fn apply(&mut self, delta: &ZoneDelta, complete: bool) -> anyhow::Result<()> {
         if delta.parent_seq != self.head_seq {
             anyhow::bail!(
                 "zone delta {} does not follow the cached head {}; run scope workspace sync again",
@@ -148,13 +152,13 @@ struct RepoConfigLabels {
     authoritative: bool,
 }
 
-pub struct NativeStore {
+pub(crate) struct NativeStore {
     root: PathBuf,
     incarnation_id: Option<String>,
 }
 
 impl NativeStore {
-    pub fn open(
+    pub(crate) fn open(
         base: &Path,
         api_url: &str,
         repo_id: &str,
@@ -193,7 +197,7 @@ impl NativeStore {
         }
     }
 
-    pub fn check_incarnation(&self, served: Option<&str>) -> anyhow::Result<()> {
+    pub(crate) fn check_incarnation(&self, served: Option<&str>) -> anyhow::Result<()> {
         match (self.incarnation_id.as_deref(), served) {
             (Some(local), Some(served)) if local != served => Err(CliError::conflict(format!(
                 "repository was deleted and recreated on the server (incarnation {served}, this checkout has {local}); clone it again with scope clone --native"
@@ -203,7 +207,7 @@ impl NativeStore {
         }
     }
 
-    pub fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         &self.root
     }
 
@@ -212,11 +216,11 @@ impl NativeStore {
         self.root.join("objects").join(&hex[..2]).join(hex)
     }
 
-    pub fn has_object(&self, id: &ObjectId) -> bool {
+    pub(crate) fn has_object(&self, id: &ObjectId) -> bool {
         self.object_path(id).is_file()
     }
 
-    pub fn put_object(&self, id: &ObjectId, bytes: &[u8]) -> anyhow::Result<bool> {
+    pub(crate) fn put_object(&self, id: &ObjectId, bytes: &[u8]) -> anyhow::Result<bool> {
         if blob_id(bytes) != *id {
             anyhow::bail!("object {id} does not match its BLAKE3 content hash");
         }
@@ -234,7 +238,7 @@ impl NativeStore {
         Ok(true)
     }
 
-    pub fn read_object(&self, id: &ObjectId) -> anyhow::Result<Vec<u8>> {
+    pub(crate) fn read_object(&self, id: &ObjectId) -> anyhow::Result<Vec<u8>> {
         let path = self.object_path(id);
         let stored = match fs::read(&path) {
             Ok(stored) => stored,
@@ -264,7 +268,7 @@ impl NativeStore {
         self.root.join("provenance.json")
     }
 
-    pub fn lock_zones(&self) -> anyhow::Result<File> {
+    pub(crate) fn lock_zones(&self) -> anyhow::Result<File> {
         let path = self.root.join("zones.lock");
         let file = OpenOptions::new()
             .create(true)
@@ -278,15 +282,15 @@ impl NativeStore {
         Ok(file)
     }
 
-    pub fn zone_state(&self, zone: &ZoneId) -> anyhow::Result<Option<ZoneState>> {
+    pub(crate) fn zone_state(&self, zone: &ZoneId) -> anyhow::Result<Option<ZoneState>> {
         read_json(&self.zone_path(zone))
     }
 
-    pub fn write_zone_state(&self, zone: &ZoneId, state: &ZoneState) -> anyhow::Result<()> {
+    pub(crate) fn write_zone_state(&self, zone: &ZoneId, state: &ZoneState) -> anyhow::Result<()> {
         write_json(&self.zone_path(zone), state)
     }
 
-    pub fn update_zone_state<R>(
+    pub(crate) fn update_zone_state<R>(
         &self,
         zone: &ZoneId,
         update: impl FnOnce(Option<ZoneState>) -> anyhow::Result<(Option<ZoneState>, R)>,
@@ -300,7 +304,7 @@ impl NativeStore {
         Ok(output)
     }
 
-    pub fn record_provenance(
+    pub(crate) fn record_provenance(
         &self,
         frontier: &BTreeMap<ZoneId, u64>,
         change_id: Option<ChangeId>,
@@ -328,7 +332,7 @@ impl NativeStore {
         Ok(())
     }
 
-    pub fn provenance_for_frontier(
+    pub(crate) fn provenance_for_frontier(
         &self,
         frontier: &BTreeMap<ZoneId, u64>,
     ) -> anyhow::Result<Option<ChangeId>> {
@@ -351,7 +355,7 @@ impl NativeStore {
         Ok(None)
     }
 
-    pub fn view_zone_states(
+    pub(crate) fn view_zone_states(
         &self,
         views: &Views,
         view: &ViewId,
@@ -363,7 +367,11 @@ impl NativeStore {
             .collect()
     }
 
-    pub fn frontier(&self, views: &Views, view: &ViewId) -> anyhow::Result<BTreeMap<ZoneId, u64>> {
+    pub(crate) fn frontier(
+        &self,
+        views: &Views,
+        view: &ViewId,
+    ) -> anyhow::Result<BTreeMap<ZoneId, u64>> {
         Ok(self
             .view_zone_states(views, view)?
             .into_iter()
@@ -371,22 +379,22 @@ impl NativeStore {
             .collect())
     }
 
-    pub fn repo_config(&self) -> anyhow::Result<Option<RepoConfig>> {
+    pub(crate) fn repo_config(&self) -> anyhow::Result<Option<RepoConfig>> {
         read_json(&self.root.join("repo-config.json"))
     }
 
-    pub fn write_repo_config(&self, config: &RepoConfig) -> anyhow::Result<()> {
+    pub(crate) fn write_repo_config(&self, config: &RepoConfig) -> anyhow::Result<()> {
         write_json(&self.root.join("repo-config.json"), config)
     }
 
-    pub fn labels_authoritative(&self) -> anyhow::Result<bool> {
+    pub(crate) fn labels_authoritative(&self) -> anyhow::Result<bool> {
         Ok(
             read_json::<RepoConfigLabels>(&self.root.join("repo-config-labels.json"))?
                 .is_none_or(|labels| labels.authoritative),
         )
     }
 
-    pub fn install_repo_config(
+    pub(crate) fn install_repo_config(
         &self,
         config: &RepoConfig,
         authoritative: bool,
@@ -403,7 +411,7 @@ impl NativeStore {
         )
     }
 
-    pub fn refresh_repo_config(
+    pub(crate) fn refresh_repo_config(
         &self,
         config: &RepoConfig,
         authoritative: bool,
@@ -426,7 +434,7 @@ impl NativeStore {
         Ok(config.clone())
     }
 
-    pub fn require_repo_config(&self) -> anyhow::Result<RepoConfig> {
+    pub(crate) fn require_repo_config(&self) -> anyhow::Result<RepoConfig> {
         self.repo_config()?.ok_or_else(|| {
             anyhow::anyhow!(
                 "native store {} has no cached repository config; clone again with --native",

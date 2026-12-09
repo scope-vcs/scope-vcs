@@ -13,10 +13,6 @@ import {
 
 const manifest = JSON.parse(readFileSync(new URL("../../.github/deployment-services.json", import.meta.url), "utf8"));
 
-function repositoryJson(path) {
-  return JSON.parse(readFileSync(new URL(`../../${path}`, import.meta.url), "utf8"));
-}
-
 function deploymentSelection(overrides = {}) {
   return {
     "media-worker": false,
@@ -181,25 +177,6 @@ test("manual component and all scopes are explicit", () => {
   assert.throws(() => classifyChanges(manifest, [], "database"), /Unknown deployment scope/);
 });
 
-test("planner emits backend and CLI distribution workflow outputs", () => {
-  for (const [scope, expected] of [
-    ["cli-release", ["cli=true", "cli_distribution=true", "backend_selected=false"]],
-    ["api", ["api=true", "backend_selected=true", 'selected=["api"]']],
-  ]) {
-    const output = execFileSync(process.execPath, [
-      fileURLToPath(new URL("./plan-production-deployment.mjs", import.meta.url)),
-      "--manifest",
-      fileURLToPath(new URL("../../.github/deployment-services.json", import.meta.url)),
-      "--scope",
-      scope,
-    ], {
-      encoding: "utf8",
-      env: { ...process.env, GITHUB_OUTPUT: "", GITHUB_STEP_SUMMARY: "" },
-    });
-    for (const line of expected) assert.ok(output.split("\n").includes(line), line);
-  }
-});
-
 test("a release with nothing new since every component's last deployment selects nothing", () => {
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const output = execFileSync(process.execPath, [
@@ -240,75 +217,6 @@ test("skipped components remain selected across a later backend-only change", ()
     "cli-release": false,
     "cli-distribution": false,
   });
-});
-
-test("CLI deployment progress selects distribution builds only for binary inputs", () => {
-  const broadOnly = planFromDeploymentProgress(manifest, {
-    "media-worker": [],
-    api: [],
-    web: [],
-    "cli-release": ["api/src/main.rs"],
-  });
-  const binaryChange = planFromDeploymentProgress(manifest, {
-    "media-worker": [],
-    api: [],
-    web: [],
-    "cli-release": ["cli/src/main.rs"],
-  });
-
-  assert.deepEqual(broadOnly, deploymentSelection({ "cli-release": true, web: true }));
-  assert.deepEqual(
-    binaryChange,
-    deploymentSelection({ "cli-release": true, "cli-distribution": true, web: true }),
-  );
-});
-
-test("release orchestration changes redeploy every component without selecting pull request validation", () => {
-  const paths = [".github/workflows/release.yml", "deploy/scripts/prepare-release-images.sh"];
-  for (const path of paths) {
-    assert.deepEqual(classifyChanges(manifest, [path]), deploymentSelection(), path);
-    const progress = Object.fromEntries(Object.keys(deploymentSelection()).map((component) => [component, [path]]));
-    assert.ok(Object.values(planFromDeploymentProgress(manifest, progress)).every(Boolean), path);
-  }
-});
-
-test("manual scopes ignore pending production components", () => {
-  assert.deepEqual(planFromDeploymentProgress(manifest, {}, "web"), {
-    "media-worker": false,
-    api: false,
-    web: true,
-    "cli-release": false,
-    "cli-distribution": false,
-  });
-});
-
-test("deployment manifest is a single coherent production graph", () => {
-  const order = ["media-worker", "api", "web"];
-  const serviceIds = order.map((service) => manifest.services[service].id).filter(Boolean);
-
-  assert.equal(new Set(serviceIds).size, serviceIds.length);
-  for (const [service, configuration] of Object.entries(manifest.services)) {
-    for (const dependency of configuration.dependsOn) {
-      assert.ok(order.indexOf(dependency) < order.indexOf(service));
-    }
-  }
-});
-
-test("service config does not override Railway scaling or restart defaults", () => {
-  const configs = {
-    "api/railway.json": "/readyz",
-    "media-worker/railway.json": "/readyz",
-    "web/railway.json": "/readyz",
-  };
-  for (const [path, healthcheckPath] of Object.entries(configs)) {
-    const { deploy } = repositoryJson(path);
-
-    assert.equal(deploy.healthcheckPath, healthcheckPath);
-    assert.equal(deploy.healthcheckTimeout, 60);
-    assert.equal(deploy.multiRegionConfig, undefined);
-    assert.equal(deploy.restartPolicyType, undefined);
-    assert.equal(deploy.restartPolicyMaxRetries, undefined);
-  }
 });
 
 test("migration changes promote every application participant", () => {

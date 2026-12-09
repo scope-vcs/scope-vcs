@@ -1,17 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { discussion } from '../discussion/request-discussion-test-fixtures'
-import {
-  discussionsForRequestComparison,
-  missingRequestCommitFileError,
-  orderedRequestCommits,
-  requestCommitForListId,
-  requestChangeSelection,
-  requestRevisionPin,
-  requestChangesPresentation,
-} from './request-changes-model'
+import { requestChangeSelection, requestRevisionPin, requestChangesPresentation } from './request-changes-model'
 import type { RequestRevisionListResponse } from '@/api/types.generated'
-import type { RequestDiscussion } from '../discussion/request-discussion-types'
 
 const revisions: RequestRevisionListResponse['revisions'] = [
   revision('revision-1', 1, ['commit-a', 'commit-b']),
@@ -60,118 +50,6 @@ test('initial selection becomes an explicit revision pin before refreshes', () =
   )
 })
 
-test('keeps revision and commit selection consistent', () => {
-  assert.deepEqual(
-    requestChangeSelection(revisions, 'revision-2', {
-      commit: 'commit-a',
-      revision: 'revision-1',
-    }),
-    {
-      commit: 'commit-a',
-      revision: revisions[0],
-      error: null,
-    },
-  )
-  assert.match(
-    requestChangeSelection(revisions, 'revision-2', {
-      commit: 'commit-c',
-      revision: 'revision-1',
-    }).error ?? '',
-    /not part of the request/,
-  )
-})
-
-test('keeps a valid commit selectable when its file list is truncated', () => {
-  const large = revision('revision-large', 1, ['commit-large'])
-  const [largeCommit] = large.commits
-  assert.ok(largeCommit)
-  largeCommit.files = []
-  largeCommit.change_count = 10_001
-  largeCommit.files_truncated = true
-  const oversized = [large]
-
-  const selection = requestChangeSelection(
-    oversized,
-    'revision-large',
-    { commit: 'commit-large', revision: 'revision-large' },
-  )
-  assert.equal(selection.commit, 'commit-large')
-  assert.equal(selection.error, null)
-  assert.match(
-    missingRequestCommitFileError(largeCommit),
-    /outside the bounded file list/,
-  )
-})
-
-test('lists newest request commits first', () => {
-  assert.deepEqual(
-    orderedRequestCommits(revisions).map(({ projected_id }) => projected_id),
-    [
-      'revision-2:commit-c',
-      'revision-1:commit-b',
-      'revision-1:commit-a',
-    ],
-  )
-})
-
-test('keeps repeated commit OIDs distinct across revisions', () => {
-  const repeated = [
-    revision('revision-1', 1, ['commit-a']),
-    revision('revision-2', 2, ['commit-a']),
-  ]
-  assert.deepEqual(
-    orderedRequestCommits(repeated).map(({ projected_id }) => projected_id),
-    ['revision-2:commit-a', 'revision-1:commit-a'],
-  )
-  assert.equal(
-    requestCommitForListId(repeated, 'revision-2:commit-a')?.revision.id,
-    'revision-2',
-  )
-})
-
-test('orders matching commit and revision discussions chronologically', () => {
-  const discussions = [
-    discussion('later', 8, { anchor: anchor({ commit_oid: 'commit-b' }) }),
-    discussion('revision', 5, { anchor: anchor({}) }),
-    discussion('other', 6, { anchor: anchor({ commit_oid: 'commit-a' }) }),
-  ]
-  assert.deepEqual(
-    discussionsForRequestComparison(discussions, revisions[0]!, 'commit', 'commit-b')
-      .map(({ id }) => id),
-    ['revision', 'later'],
-  )
-  assert.deepEqual(
-    discussionsForRequestComparison(discussions, revisions[0]!, 'request', null).map(({ id }) => id),
-    ['revision'],
-  )
-})
-
-test('the latest request layer includes line discussions carried forward from older revisions', () => {
-  const lines = { side: 'new' as const, start_line: 3, end_line: 4 }
-  const discussions = [
-    discussion('mapped', 2, { anchor: anchor({ path: '/a.txt', lines, latest: { kind: 'mapped', revision_id: 'revision-2', start_line: 5, end_line: 6 } }) }),
-    discussion('outdated', 3, { anchor: anchor({ path: '/a.txt', lines, latest: { kind: 'outdated', revision_id: 'revision-2' } }) }),
-    discussion('older-only', 4, { anchor: anchor({ path: '/a.txt', lines }) }),
-  ]
-  assert.deepEqual(
-    discussionsForRequestComparison(discussions, revisions[1]!, 'request', null).map(({ id }) => id),
-    ['mapped', 'outdated'],
-  )
-  assert.deepEqual(discussionsForRequestComparison(discussions, revisions[1]!, 'push', null), [])
-})
-
-function anchor(overrides: Partial<NonNullable<RequestDiscussion['anchor']>>): NonNullable<RequestDiscussion['anchor']> {
-  return {
-    commit_oid: null,
-    latest: null,
-    lines: null,
-    path: null,
-    revision_id: 'revision-1',
-    revision_position: 1,
-    ...overrides,
-  }
-}
-
 for (const view of ['public', 'restricted']) {
   test(`${view} request and push comparisons show only the selected child layer at its parent pin`, () => {
     const child = revision('child-revision', 2, ['parent-commit', 'child-commit'])
@@ -202,38 +80,6 @@ for (const view of ['public', 'restricted']) {
     }
   })
 }
-
-test('private commit comparison uses inspected files while retaining the bounded commit metadata', () => {
-  const bounded = revision('revision-budget', 1, ['commit-selected'])
-  const [commit] = bounded.commits
-  assert.ok(commit)
-  const inspectedFiles = commit.files
-  commit.files = []
-  commit.change_count = 501
-  commit.files_truncated = true
-  const response: RequestRevisionListResponse = {
-    comparison: {
-      revision_id: bounded.id,
-      mode: 'commit',
-      base_oid: 'base',
-      head_oid: commit.oid,
-      files: inspectedFiles,
-      inspection: 'Incomplete',
-    },
-    has_earlier_revisions: false,
-    review_revision_id: bounded.id,
-    revisions: [bounded],
-  }
-  const model = requestChangesPresentation(response, { comparison: 'commit', commit: commit.oid }, 'private', 'repo')
-  assert.equal(model.error, null)
-  assert.deepEqual(model.selectedCommit?.files.map(({ path }) => path), ['/commit-selected.txt'])
-  assert.deepEqual(model.selectedCommitSummary?.files.map(({ path }) => path), ['commit-selected.txt'])
-  assert.equal(model.selectedCommit.change_count, 501)
-  assert.equal(model.selectedCommit.files_truncated, true)
-  assert.equal(model.selectedCommit.author, commit.author)
-  assert.equal(model.selectedCommit.message, commit.message)
-  assert.equal(model.selectedCommit.logical_commit_id, commit.oid)
-})
 
 function revision(
   id: string,

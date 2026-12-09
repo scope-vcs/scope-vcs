@@ -285,7 +285,7 @@ function isEventStream(contentType: string | null) {
   return contentType?.split(';', 1)[0]?.trim().toLowerCase() === 'text/event-stream'
 }
 
-export function normalizeSseLineEndings(buffer: string) {
+function normalizeSseLineEndings(buffer: string) {
   return buffer.replace(/\r\n/g, '\n').replace(/\r(?!$)/g, '\n')
 }
 

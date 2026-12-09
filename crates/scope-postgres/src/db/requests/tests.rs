@@ -1,9 +1,4 @@
-mod attention;
-mod discussion_commands;
-mod state_reads;
-pub(crate) mod terminal_effects;
-
-use terminal_effects::{assert_terminal_effects, seed_terminal_effects};
+mod revision_locks;
 
 use super::super::MetadataStore;
 use super::*;
@@ -237,7 +232,25 @@ async fn close_open_request_persists_exact_closer() {
     })
     .unwrap();
     save_request_row(store.db.as_ref(), &request).await.unwrap();
-    seed_terminal_effects(&store).await;
+    store
+        .requests()
+        .add_request_invitee(crate::db::AddRequestInviteeCommand {
+            request_id: request.id.clone(),
+            actor_user_id: "user_public".to_string(),
+            target_handle: "guest".to_string(),
+            now_unix: 3,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .requests()
+            .request_invitees(&request.id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 
     let mutation = crate::db::test_support::request_fixtures::closed(
         &store.requests(),
@@ -262,7 +275,14 @@ async fn close_open_request_persists_exact_closer() {
     assert_eq!(stored.state(), RequestState::Closed);
     assert_eq!(stored.closed_at_unix(), Some(4));
     assert_eq!(stored.closed_by_user_id(), Some("user_public"));
-    assert_terminal_effects(&store, "event_closed").await;
+    assert!(
+        store
+            .requests()
+            .request_invitees(&request.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 pub(crate) fn native_main(head_seq: u64) -> String {
@@ -396,10 +416,3 @@ pub(crate) fn public_upload_input() -> RecordWorkingRequestUploadInput {
         now_unix: 3,
     }
 }
-
-mod authorization_locks;
-
-mod draft_count;
-mod main_locks;
-mod revision_locks;
-mod start_locks;

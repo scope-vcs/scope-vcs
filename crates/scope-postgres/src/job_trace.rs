@@ -50,25 +50,3 @@ pub fn link_all<'a>(span: &tracing::Span, traces: impl IntoIterator<Item = &'a Q
         (tracing.link_queued_traces)(span, &traceparents);
     }
 }
-
-#[cfg(test)]
-pub(crate) mod test_support {
-    use super::{JOB_TRACING, JobTracing};
-    use std::future::Future;
-
-    tokio::task_local! {
-        static QUEUING_TRACE: String;
-    }
-
-    fn install_recording() {
-        JOB_TRACING.get_or_init(|| JobTracing {
-            current_traceparent: || QUEUING_TRACE.try_with(Clone::clone).ok(),
-            link_queued_traces: |_, _| {},
-        });
-    }
-
-    pub(crate) async fn queued_by<F: Future>(traceparent: &str, work: F) -> F::Output {
-        install_recording();
-        QUEUING_TRACE.scope(traceparent.to_owned(), work).await
-    }
-}

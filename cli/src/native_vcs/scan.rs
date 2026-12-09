@@ -15,7 +15,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct Content {
+pub(crate) struct Content {
     pub object_id: ObjectId,
     pub size_bytes: u64,
     pub mode: FileMode,
@@ -98,14 +98,14 @@ fn inspect_freshness(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ChangeKind {
+pub(crate) enum ChangeKind {
     Added,
     Modified,
     Deleted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct LocalChange {
+pub(crate) struct LocalChange {
     pub path: ScopePath,
     pub status: ChangeKind,
     pub zone: ZoneId,

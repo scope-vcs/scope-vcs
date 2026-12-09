@@ -586,6 +586,3 @@ fn media_storage_error(error: MediaStorageError) -> ServiceError {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

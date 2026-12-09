@@ -406,6 +406,3 @@ pub(super) fn validate_request_merge_execution(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

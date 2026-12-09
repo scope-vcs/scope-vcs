@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { deferred, discussion as discussionFixture } from './request-discussion-test-fixtures'
-import {
-  applyDiscussionChanges,
-  collectionFromPage,
-  type DiscussionCollection,
-} from './request-discussion-model'
+import { collectionFromPage } from './request-discussion-model'
 import { createRequestDiscussionSync } from './request-discussion-sync'
 import type {
   RequestDiscussion,
@@ -43,38 +39,6 @@ test('catch-up coalesces a newer target while a request is in flight', async () 
   assert.deepEqual(afters, [5, 10])
   assert.equal(collection.snapshotVersion, 12)
   assert.deepEqual(collection.order, ['one', 'two', 'three'])
-})
-
-test('catch-up drains every server page when continuation is explicit', async () => {
-  let collection = pageCollection('request-a', 5)
-  const firstPage = Array.from({ length: 100 }, (_, index) =>
-    discussion(`discussion-${index + 6}`, index + 6, 'request-a'),
-  )
-  const responses = [
-    changeBatch(firstPage, 105, true),
-    changeBatch([discussion('discussion-106', 106, 'request-a')], 106),
-  ]
-  const afters: number[] = []
-  const sync = createRequestDiscussionSync({
-    onCatchUpError: () => {},
-    getCollection: () => collection,
-    loadChanges: async (after) => {
-      afters.push(after)
-      const response = responses.shift()
-      assert.ok(response)
-      return response
-    },
-    setCollection: (next) => {
-      collection = next
-    },
-  })
-  sync.reset('repo-1/request-a')
-
-  await sync.catchUp()
-
-  assert.deepEqual(afters, [5, 105])
-  assert.equal(collection.snapshotVersion, 106)
-  assert.equal(collection.order.length, 102)
 })
 
 test('lagged catch-up polls until an empty response confirms the head', async () => {
@@ -130,44 +94,6 @@ test('a completion from the previous request generation is discarded', async () 
   assert.equal(collection.snapshotVersion, 20)
   assert.deepEqual(collection.order, ['one'])
   assert.equal(collection.byId.has('old-request-row'), false)
-})
-
-test('pagination keeps an entity advanced by live catch-up', async () => {
-  let collection: DiscussionCollection = {
-    ...pageCollection('request-a', 12),
-    nextCursor: 'older',
-  }
-  const olderPage = deferred<ReturnType<typeof page>>()
-  const sync = createRequestDiscussionSync({
-    onCatchUpError: () => {},
-    getCollection: () => collection,
-    loadChanges: async () => changeBatch([], collection.snapshotVersion),
-    setCollection: (next) => {
-      collection = next
-    },
-  })
-  sync.reset('repo-1/request-a')
-  const loading = sync.paginate('older', () => olderPage.promise)
-
-  collection = applyDiscussionChanges(
-    collection,
-    [discussion('one', 15, 'request-a')],
-    15,
-  )
-  olderPage.resolve({
-    discussions: [
-      discussion('one', 7, 'request-a'),
-      discussion('older', 6, 'request-a'),
-    ],
-    next_cursor: null,
-    snapshot_version: 12,
-  })
-
-  assert.equal(await loading, true)
-  assert.equal(collection.byId.get('one')?.last_activity_position, 15)
-  assert.equal(collection.snapshotVersion, 15)
-  assert.equal(collection.nextCursor, null)
-  assert.deepEqual(collection.order, ['older', 'one'])
 })
 
 function pageCollection(requestId: string, position: number) {

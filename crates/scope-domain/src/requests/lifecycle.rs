@@ -614,6 +614,3 @@ pub fn validate_chosen_request_name(name: &str) -> Result<(), DomainError> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

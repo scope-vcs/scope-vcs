@@ -622,5 +622,3 @@ fn unique_conflict(error: DbErr, message: &str) -> PostgresError {
 }
 
 mod evaluations;
-#[cfg(test)]
-mod tests;

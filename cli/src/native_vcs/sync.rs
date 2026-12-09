@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Serialize)]
-pub struct SyncReport {
+pub(crate) struct SyncReport {
     pub change_id: Option<ChangeId>,
     pub frontier: BTreeMap<ZoneId, u64>,
     pub written: Vec<ScopePath>,
@@ -22,7 +22,7 @@ pub struct SyncReport {
     pub round_trips: usize,
 }
 
-pub fn sync_workspace(
+pub(crate) fn sync_workspace(
     remote: &NativeRemote<'_>,
     workspace: &mut Workspace,
 ) -> anyhow::Result<SyncReport> {

@@ -394,6 +394,3 @@ pub fn decide_cli_session_revoke(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

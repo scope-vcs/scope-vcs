@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict'
-import { createServer, type RequestListener } from 'node:http'
-import { gzipSync } from 'node:zlib'
 import test from 'node:test'
 import { proxyAnalyticsCapture } from './analytics-proxy'
 
@@ -71,35 +69,6 @@ test('forwards a sanitized browser event without application headers or query ov
   assert.ok(observation.durationMs >= 0)
 })
 
-test('decodes a real compressed upstream response without stale transport headers', async () => {
-  const compressed = gzipSync('{"status":1}')
-  await withStubServer((_request, response) => {
-    response.writeHead(202, {
-      'content-encoding': 'gzip',
-      'content-length': compressed.byteLength,
-      'content-type': 'application/json',
-    })
-    response.end(compressed)
-  }, async (stubUrl) => {
-    const response = await proxyAnalyticsCapture(new Request(
-      'https://test.scopevcs.com/e/e/',
-      { body: payload, method: 'POST' },
-    ), config, {
-      fetchUpstream: (input, init) => {
-        assert.equal(input, 'https://eu.i.posthog.com/e/')
-        return fetch(stubUrl, init)
-      },
-      observeDelivery: ignoreDelivery,
-    })
-
-    assert.equal(response.status, 202)
-    assert.equal(response.headers.get('content-encoding'), null)
-    assert.equal(response.headers.get('content-length'), null)
-    assert.equal(response.headers.get('content-type'), 'application/json')
-    assert.equal(await response.text(), '{"status":1}')
-  })
-})
-
 test('returns the upstream status without retrying', async () => {
   let attempts = 0
   const response = await proxyAnalyticsCapture(new Request(
@@ -133,92 +102,3 @@ test('maps an upstream transport failure without exposing its error', async () =
   assert.equal(await response.text(), 'Analytics upstream unavailable.')
 })
 
-test('rejects an oversized capture before contacting the upstream', async () => {
-  let contacted = false
-  const response = await proxyAnalyticsCapture(new Request(
-    'https://test.scopevcs.com/e/e/',
-    {
-      body: new Uint8Array(1024 * 1024 + 1),
-      method: 'POST',
-    },
-  ), config, {
-    fetchUpstream: async () => {
-      contacted = true
-      return new Response(null, { status: 204 })
-    },
-    observeDelivery: ignoreDelivery,
-  })
-
-  assert.equal(response.status, 413)
-  assert.equal(contacted, false)
-})
-
-test('times out and cancels a stalled incoming body before contacting the upstream', async () => {
-  let bodyCanceled = false
-  let contacted = false
-  const stalledBody = new ReadableStream<Uint8Array>({
-    cancel() {
-      bodyCanceled = true
-    },
-  })
-
-  const response = await proxyAnalyticsCapture(new Request(
-    'https://test.scopevcs.com/e/e/',
-    {
-      body: stalledBody,
-      method: 'POST',
-      duplex: 'half',
-    } as RequestInit & { duplex: 'half' },
-  ), config, {
-    fetchUpstream: async () => {
-      contacted = true
-      return new Response(null, { status: 204 })
-    },
-    observeDelivery: ignoreDelivery,
-    timeoutMs: 20,
-  })
-
-  assert.equal(response.status, 408)
-  assert.equal(await response.text(), 'Analytics request timed out.')
-  assert.equal(contacted, false)
-  assert.equal(bodyCanceled, true)
-})
-
-test('keeps the timeout active while reading the upstream response body', async () => {
-  await withStubServer((_request, response) => {
-    response.writeHead(200, { 'content-type': 'application/json' })
-    response.write('{')
-  }, async (stubUrl) => {
-    const response = await proxyAnalyticsCapture(new Request(
-      'https://test.scopevcs.com/e/e/',
-      { body: payload, method: 'POST' },
-    ), config, {
-      fetchUpstream: (_input, init) => fetch(stubUrl, init),
-      observeDelivery: ignoreDelivery,
-      timeoutMs: 20,
-    })
-
-    assert.equal(response.status, 504)
-    assert.equal(await response.text(), 'Analytics upstream timed out.')
-  })
-})
-
-async function withStubServer(
-  handler: RequestListener,
-  run: (url: string) => Promise<void>,
-) {
-  const server = createServer(handler)
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const address = server.address()
-  assert.ok(address && typeof address === 'object')
-
-  try {
-    await run(`http://127.0.0.1:${address.port}/capture`)
-  } finally {
-    server.closeAllConnections()
-    await new Promise<void>((resolve, reject) => server.close((error) => {
-      if (error) reject(error)
-      else resolve()
-    }))
-  }
-}

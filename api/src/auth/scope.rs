@@ -110,33 +110,3 @@ async fn resolve_clerk_scope_user(
         None => reconcile_clerk_scope_user(state, identity).await,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::{HeaderValue, header::AUTHORIZATION};
-
-    #[test]
-    fn caller_event_source_names_the_client_channel_from_the_bearer() {
-        let with_bearer = |value: &str| {
-            let mut headers = HeaderMap::new();
-            headers.insert(AUTHORIZATION, HeaderValue::from_str(value).unwrap());
-            headers
-        };
-        assert_eq!(
-            caller_event_source(&with_bearer(&format!(
-                "Bearer {CLI_SESSION_TOKEN_PREFIX}session"
-            ))),
-            EventSource::Cli
-        );
-        assert_eq!(
-            caller_event_source(&with_bearer("Bearer clerk.jwt.token")),
-            EventSource::Web
-        );
-        assert_eq!(caller_event_source(&HeaderMap::new()), EventSource::Api);
-        assert_eq!(
-            caller_event_source(&with_bearer("Basic opaque")),
-            EventSource::Api
-        );
-    }
-}

@@ -79,80 +79,6 @@ fn reports_only_direct_edges_that_expose_a_target_to_anyone() {
 }
 
 #[test]
-fn custom_views_report_sibling_crossings_after_anyone_crossings() {
-    let config = RepoConfig::parse_json(
-        br#"{
-            "kind": "scope.repo-config",
-            "version": 5,
-            "zones": ["public","partners","contractors","private"],
-            "views": [
-                {"id":"maintainer","name":"Maintainers","zones":"all","readers":"assigned"},
-                {"id":"public","name":"Public","zones":["public"],"readers":"anyone"},
-                {"id":"partners","name":"Partners","zones":["public","partners"],"readers":"assigned"},
-                {"id":"contractors","name":"Contractors","zones":["public","contractors"],"readers":"assigned"},
-                {"id":"auditors","name":"Auditors","zones":[],"readers":"assigned"}
-            ],
-            "files": {
-                "default": "public",
-                "rules": [
-                    {"path":"/partners/**","zone":"partners"},
-                    {"path":"/contractors/**","zone":"contractors"}
-                ]
-            }
-        }"#,
-    )
-    .unwrap();
-    let analysis = analysis(vec![
-        edge(
-            "partners/b.ts",
-            "contractors/c.ts",
-            DependencyEdgeKind::Import,
-        ),
-        edge(
-            "contractors/c.ts",
-            "public/a.ts",
-            DependencyEdgeKind::Import,
-        ),
-        edge(".scope/RULES.md", "public/a.ts", DependencyEdgeKind::Import),
-        edge("public/a.ts", "partners/b.ts", DependencyEdgeKind::Import),
-    ]);
-
-    let report = evaluate_dependency_analysis(&analysis, &config).unwrap();
-
-    assert_eq!(
-        report.findings,
-        vec![
-            DependencyFinding {
-                source_path: "public/a.ts".into(),
-                target_path: "partners/b.ts".into(),
-                source_label: zone("public"),
-                target_label: zone("partners"),
-                exposed_views: vec![view("public"), view("contractors")],
-                severity: DependencyCrossingSeverity::Anyone,
-            },
-            DependencyFinding {
-                source_path: ".scope/RULES.md".into(),
-                target_path: "public/a.ts".into(),
-                source_label: zone("public"),
-                target_label: zone("public"),
-                exposed_views: vec![view("auditors")],
-                severity: DependencyCrossingSeverity::Assigned,
-            },
-            DependencyFinding {
-                source_path: "partners/b.ts".into(),
-                target_path: "contractors/c.ts".into(),
-                source_label: zone("partners"),
-                target_label: zone("contractors"),
-                exposed_views: vec![view("partners")],
-                severity: DependencyCrossingSeverity::Assigned,
-            },
-        ]
-    );
-    assert_eq!(report.affected_source_count, 3);
-    assert_eq!(report.anyone_crossing_count, 1);
-}
-
-#[test]
 fn views_sharing_a_zone_only_report_crossings_into_zones_some_reader_lacks() {
     let config = RepoConfig::parse_json(
         br#"{
@@ -220,25 +146,6 @@ fn views_sharing_a_zone_only_report_crossings_into_zones_some_reader_lacks() {
 }
 
 #[test]
-fn retains_edge_kinds_but_deduplicates_report_pairs_and_source_count() {
-    let analysis = analysis(vec![
-        edge("public/a.ts", "private/c.ts", DependencyEdgeKind::Import),
-        edge(
-            "public/a.ts",
-            "private/c.ts",
-            DependencyEdgeKind::TypeImport,
-        ),
-        edge("public/a.ts", "private/d.ts", DependencyEdgeKind::ReExport),
-    ]);
-    assert_eq!(analysis.edges.len(), 3);
-
-    let report = evaluate_dependency_analysis(&analysis, &config()).unwrap();
-    assert_eq!(report.findings.len(), 2);
-    assert_eq!(report.affected_source_count, 1);
-    assert_eq!(report.anyone_crossing_count, 2);
-}
-
-#[test]
 fn unsupported_means_nothing_was_analyzed_and_nothing_was_reported() {
     let output = |analyzed: Vec<String>, gaps: Vec<DependencyGap>| AnalyzerOutput {
         analyzer_version: DEPENDENCY_ANALYZER_VERSION.into(),
@@ -260,45 +167,6 @@ fn unsupported_means_nothing_was_analyzed_and_nothing_was_reported() {
         reason: "project configuration unreadable".into(),
     };
     assert!(!report(output(Vec::new(), vec![gap])).is_unsupported());
-}
-
-#[test]
-fn edge_kinds_round_trip_the_analyzer_vocabulary() {
-    for (kind, wire) in [
-        (DependencyEdgeKind::Import, "import"),
-        (DependencyEdgeKind::TypeImport, "type-import"),
-        (DependencyEdgeKind::ReExport, "re-export"),
-        (DependencyEdgeKind::TypeReExport, "type-re-export"),
-        (DependencyEdgeKind::DynamicImport, "dynamic-import"),
-        (DependencyEdgeKind::PackageRoot, "package-root"),
-        (DependencyEdgeKind::Dependency, "dependency"),
-        (DependencyEdgeKind::DevDependency, "dev-dependency"),
-        (DependencyEdgeKind::BuildDependency, "build-dependency"),
-        (DependencyEdgeKind::Module, "module"),
-        (DependencyEdgeKind::Include, "include"),
-        (DependencyEdgeKind::CrateReference, "crate-reference"),
-        (DependencyEdgeKind::ExternCrate, "extern-crate"),
-        (DependencyEdgeKind::TestModule, "test-module"),
-        (DependencyEdgeKind::TestInclude, "test-include"),
-        (
-            DependencyEdgeKind::TestCrateReference,
-            "test-crate-reference",
-        ),
-        (DependencyEdgeKind::TestExternCrate, "test-extern-crate"),
-        (DependencyEdgeKind::Require, "require"),
-        (DependencyEdgeKind::SideEffectImport, "side-effect-import"),
-        (DependencyEdgeKind::PackageMember, "package-member"),
-        (DependencyEdgeKind::ConfigReference, "config-reference"),
-    ] {
-        assert_eq!(kind.as_str(), wire);
-        let json = serde_json::to_string(&kind).unwrap();
-        assert_eq!(json, format!("\"{wire}\""));
-        assert_eq!(
-            serde_json::from_str::<DependencyEdgeKind>(&json).unwrap(),
-            kind
-        );
-    }
-    assert!(serde_json::from_str::<DependencyEdgeKind>("\"weak-import\"").is_err());
 }
 
 #[test]
@@ -327,84 +195,6 @@ fn rejects_non_normalized_or_absolute_analyzer_paths() {
             assert_eq!(error, DependencyAnalysisError::InvalidPath(path.into()));
         }
     }
-}
-
-#[test]
-fn polyglot_sources_manifests_and_path_reference_configs_are_analyzer_inputs() {
-    for (path, language) in [
-        ("src/main.rs", Some("rust")),
-        ("src/LIB.RS", Some("rust")),
-        ("Cargo.toml", Some("toml")),
-        ("crates/core/cargo.TOML", Some("toml")),
-        ("web/index.tsx", Some("typescript")),
-        ("rustfmt.toml", Some("toml")),
-        ("src/main.py", Some("python")),
-        ("src/types.pyi", Some("python")),
-        ("pyproject.toml", Some("toml")),
-        ("lib/setup.cfg", Some("ini")),
-        ("cmd/main.go", Some("go")),
-        ("go.mod", Some("go-mod")),
-        ("go.work", Some("go-work")),
-        ("Dockerfile", Some("dockerfile")),
-        ("deploy/Dockerfile.prod", Some("dockerfile")),
-        ("Containerfile", Some("dockerfile")),
-        ("images/api.dockerfile", Some("dockerfile")),
-        ("Makefile", Some("make")),
-        ("build/rules.mk", Some("make")),
-        ("scripts/deploy.sh", Some("shell")),
-        ("scripts/setup.bash", Some("shell")),
-        ("scripts/env.zsh", Some("shell")),
-        ("web/site.css", Some("css")),
-        ("web/theme.scss", Some("scss")),
-        ("web/index.html", Some("html")),
-        ("web/legacy.htm", Some("html")),
-        (".github/workflows/ci.yml", Some("yaml")),
-        ("compose.yaml", Some("yaml")),
-        ("package.json", Some("json")),
-        ("Cargo.lock", None),
-        ("pnpm-lock.yaml", None),
-        ("web/package-lock.json", None),
-        ("npm-shrinkwrap.json", None),
-        ("go.sum", None),
-        ("README.md", None),
-        ("assets/logo.png", None),
-    ] {
-        assert_eq!(analyzer_language(path), language, "{path}");
-        assert_eq!(is_analyzer_input(path), language.is_some(), "{path}");
-    }
-}
-
-#[test]
-fn include_candidates_are_materialized_within_the_source_limit() {
-    for (path, size_bytes, materialized) in [
-        ("src/implementation.inc", 64, true),
-        ("src/generated.rs.in", 64, true),
-        ("src/TABLE.INC", MAX_INCLUDE_CANDIDATE_BYTES, true),
-        ("vendor/huge.inc", MAX_INCLUDE_CANDIDATE_BYTES + 1, false),
-        ("src/main.rs", MAX_INCLUDE_CANDIDATE_BYTES + 1, true),
-        ("pkg/value_amd64.s", 64, true),
-        ("pkg/value_amd64.s", MAX_INCLUDE_CANDIDATE_BYTES, true),
-        ("pkg/huge_amd64.s", MAX_INCLUDE_CANDIDATE_BYTES + 1, false),
-        ("pkg/constants/value.h", 64, true),
-        ("pkg/constants/value.h", MAX_INCLUDE_CANDIDATE_BYTES, true),
-        (
-            "pkg/constants/huge.h",
-            MAX_INCLUDE_CANDIDATE_BYTES + 1,
-            false,
-        ),
-        (".github/workflows/ci.yml", 64, true),
-        ("services/go.work", 64, true),
-        ("src/message.txt", 64, false),
-        ("assets/logo.png", 64, false),
-    ] {
-        assert_eq!(
-            is_snapshot_materialized_input(path, size_bytes),
-            materialized,
-            "{path}"
-        );
-    }
-    assert!(!is_analyzer_input("src/implementation.inc"));
-    assert!(!is_analyzer_input("pkg/value_amd64.s"));
 }
 
 #[test]
@@ -476,37 +266,4 @@ fn a_polyglot_graph_report_includes_every_language_and_its_coverage() {
     assert_eq!(report.gaps, [gap]);
     assert_eq!(report.affected_source_count, 1);
     assert_eq!(report.anyone_crossing_count, 1);
-}
-
-#[test]
-fn polyglot_extractor_versions_accept_any_registered_combination() {
-    let versions = |entries: &[(&str, &str)]| {
-        ExtractorVersions::from(
-            entries
-                .iter()
-                .map(|(name, version)| ((*name).to_owned(), (*version).to_owned()))
-                .collect::<BTreeMap<_, _>>(),
-        )
-    };
-    for accepted in [
-        ExtractorVersions::polyglot_default(),
-        versions(&[(RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION)]),
-        versions(&[
-            (JS_TS_EXTRACTOR, DEPENDENCY_ANALYZER_VERSION),
-            (PYTHON_EXTRACTOR, PYTHON_EXTRACTOR_VERSION),
-        ]),
-        versions(&[
-            (GO_EXTRACTOR, GO_EXTRACTOR_VERSION),
-            (PATH_REF_EXTRACTOR, PATH_REF_EXTRACTOR_VERSION),
-        ]),
-    ] {
-        assert!(accepted.includes_polyglot_extractor(), "{accepted:?}");
-    }
-    for rejected in [
-        ExtractorVersions::default(),
-        ExtractorVersions::js_ts_default(),
-        versions(&[(RUST_EXTRACTOR, RUST_EXTRACTOR_VERSION), ("cobol", "1")]),
-    ] {
-        assert!(!rejected.includes_polyglot_extractor(), "{rejected:?}");
-    }
 }

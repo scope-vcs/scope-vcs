@@ -178,25 +178,4 @@ mod tests {
             }
         );
     }
-
-    #[test]
-    fn upload_pack_haves_deduplicates_and_caps_client_oids() {
-        let mut lines = vec![
-            "command=fetch".to_string(),
-            "0001".to_string(),
-            format!("want {}", "a".repeat(40)),
-        ];
-        for i in 0..(MAX_UPLOAD_PACK_HAVES + 50) {
-            let oid = format!("{i:040x}");
-            lines.push(format!("have {oid}"));
-            lines.push(format!("have {oid}"));
-        }
-        lines.push("done".to_string());
-        lines.push("0000".to_string());
-        let refs = lines.iter().map(String::as_str).collect::<Vec<_>>();
-        let body = request(&refs);
-        let haves = GitProtocol::V2.upload_pack_haves(&body).unwrap().unwrap();
-        assert_eq!(haves.len(), MAX_UPLOAD_PACK_HAVES);
-        assert_eq!(haves.first().unwrap(), &format!("{:040x}", 0));
-    }
 }

@@ -543,7 +543,3 @@ fn state_label(state: RequestState) -> &'static str {
         RequestState::Merged => "merged",
     }
 }
-
-#[cfg(test)]
-#[path = "render_tests.rs"]
-mod tests;

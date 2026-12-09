@@ -16,8 +16,6 @@ mod connection;
 mod content_fences;
 pub(crate) mod dependency_analysis;
 pub(crate) mod entities;
-#[cfg(test)]
-mod failure_kind_tests;
 mod generated_ids;
 mod git_push_reads;
 mod git_transport_reads;
@@ -37,8 +35,6 @@ mod native_vcs;
 mod object_references;
 mod repo_change_notifications;
 mod repo_collaboration;
-#[cfg(test)]
-mod repo_collaboration_tests;
 mod repo_effects;
 mod repo_invite_emails;
 mod repo_invite_retention;
@@ -94,9 +90,9 @@ pub use cli_auth_results::{
     VerifiedCliSession,
 };
 use connection::begin_metadata_read_snapshot;
-pub use connection::{DEFAULT_METADATA_POOL_MAX_CONNECTIONS, MetadataPoolConfig};
 #[cfg(test)]
-use connection::{connect_postgres_store, connect_writer_database};
+use connection::connect_postgres_store;
+pub use connection::{DEFAULT_METADATA_POOL_MAX_CONNECTIONS, MetadataPoolConfig};
 pub use content_fences::ContentRefFence;
 pub use dependency_analysis::{
     DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind, DependencyGraphCacheKey,

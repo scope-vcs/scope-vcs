@@ -74,7 +74,7 @@ export function projectionsPresentation({
   }
 }
 
-export function projectionViewRow(projection: RepositoryViewProjectionSummaryResponse): ProjectionViewRow {
+function projectionViewRow(projection: RepositoryViewProjectionSummaryResponse): ProjectionViewRow {
   const analyzed = projection.status === 'Ready' || projection.status === 'Updating'
   const divergences = projection.divergent_resolutions.map(projectionDivergence)
   return {
@@ -92,7 +92,7 @@ export function projectionViewRow(projection: RepositoryViewProjectionSummaryRes
   }
 }
 
-export function projectionDivergence(divergence: RepositoryDivergentResolutionResponse): ProjectionDivergence {
+function projectionDivergence(divergence: RepositoryDivergentResolutionResponse): ProjectionDivergence {
   const parts = divergenceSegments(divergence).map((part, index) => ({ ...part, key: String(index) }))
   return {
     key: [divergence.source_path, divergence.full_target, divergence.projected_target, divergence.edge_kind].join('\0'),

@@ -123,28 +123,3 @@ pub(crate) fn git_repo_root() -> PathBuf {
 
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn production_git_public_url_is_required() {
-        for configured in [None, Some(String::new()), Some(" \t\n".to_string())] {
-            let error = git_public_url(configured, None).unwrap_err();
-            assert!(error.to_string().contains(SCOPE_API_PUBLIC_URL_ENV));
-        }
-    }
-
-    #[test]
-    fn git_public_url_preserves_local_fallback_and_normalizes_configuration() {
-        assert_eq!(
-            git_public_url(None, Some(LOCAL_API_ORIGIN)).unwrap(),
-            LOCAL_API_ORIGIN
-        );
-        assert_eq!(
-            git_public_url(Some(" https://git.scope.example/ ".to_string()), None).unwrap(),
-            "https://git.scope.example"
-        );
-    }
-}

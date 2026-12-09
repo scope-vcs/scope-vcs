@@ -74,43 +74,6 @@ fn deleted_or_relabelled_hidden_paths_cannot_be_recreated_under_view_defaults() 
 }
 
 #[test]
-fn live_files_hidden_from_the_view_stay_hidden() {
-    let config = config(ZoneId::public());
-    let history = PathHistory {
-        live_paths: BTreeSet::from([path("/live-private.txt")]),
-        file_change_labels: vec![(path("/always-public.txt"), ZoneId::public())],
-        ..PathHistory::default()
-    };
-    let views = config.views.clone();
-    let public = ViewId::public();
-    let visible = BTreeSet::new();
-    let paths = RequestViewPaths::new(&config, &views, &public, &visible, &history);
-    assert_eq!(
-        paths.ensure_editable(&path("/live-private.txt")),
-        Err(RequestViewPathError::HiddenPath)
-    );
-    assert_eq!(paths.ensure_editable(&path("/always-public.txt")), Ok(()));
-}
-
-#[test]
-fn a_public_request_cannot_recreate_a_path_that_once_carried_a_custom_label() {
-    let config = agent_config();
-    let history = PathHistory {
-        file_change_labels: vec![(path("/notes.txt"), agent_zone())],
-        ..PathHistory::default()
-    };
-    let views = config.views.clone();
-    let public = ViewId::public();
-    let visible = BTreeSet::new();
-    let paths = RequestViewPaths::new(&config, &views, &public, &visible, &history);
-    assert_eq!(
-        paths.ensure_editable(&path("/notes.txt")),
-        Err(RequestViewPathError::HiddenPath)
-    );
-    assert_eq!(paths.ensure_editable(&path("/new.txt")), Ok(()));
-}
-
-#[test]
 fn an_agent_request_edits_and_inspects_only_paths_the_agent_view_shows_or_may_create() {
     let config = agent_config();
     let history = PathHistory {

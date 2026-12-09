@@ -285,18 +285,6 @@ pub struct ResolvingRequestSummary {
     pub merged_by_user_id: Option<String>,
 }
 
-impl ResolvingRequestSummary {
-    pub fn from_request(request: &Request) -> Self {
-        Self {
-            id: request.id.clone(),
-            repo_id: request.repo_id.clone(),
-            view: request.view.clone(),
-            state: request.state(),
-            merged_by_user_id: request.merged_by_user_id().map(str::to_string),
-        }
-    }
-}
-
 pub fn can_close_resolved_by_merge(resolved: &Request, merged: &Request, views: &Views) -> bool {
     resolved.state() == RequestState::Asked
         && resolved.change.is_none()
@@ -367,6 +355,3 @@ pub fn close_request_resolved_by_merge(
         event,
     }))
 }
-
-#[cfg(test)]
-mod tests;

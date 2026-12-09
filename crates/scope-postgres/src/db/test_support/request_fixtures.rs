@@ -3,9 +3,9 @@ use scope_domain::requests::{
     CloseRequestInput, CloseRequestMutation, CreateRequestDiscussionInput,
     CreateRequestDiscussionMutation, CreateRequestDiscussionReplyInput,
     CreateRequestDiscussionReplyMutation, EditRequestIdentityInput, RequestDiscussion,
-    RequestDiscussionTransitionInput, RequestLifecycleMutation, RequestTimelineMutation,
-    SubmitRequestInput, close_request, create_request_discussion, create_request_discussion_reply,
-    edit_request_identity, resolve_request_discussion, submit_request,
+    RequestLifecycleMutation, RequestTimelineMutation, SubmitRequestInput, close_request,
+    create_request_discussion, create_request_discussion_reply, edit_request_identity,
+    submit_request,
 };
 
 pub(crate) async fn submitted(
@@ -102,22 +102,6 @@ pub(crate) async fn replied(
         .unwrap();
     tx.commit().await.unwrap();
     mutation
-}
-
-pub(crate) async fn discussion_resolved(
-    store: &RequestStore,
-    input: RequestDiscussionTransitionInput,
-) -> RequestDiscussion {
-    let tx = store
-        .begin_request(&input.request_id, &input.actor_user_id)
-        .await
-        .unwrap();
-    let discussion = discussion(&tx, &input.discussion_id).await;
-    let mutation =
-        resolve_request_discussion(tx.request().clone(), tx.actor(), discussion, input).unwrap();
-    tx.save_discussion_transition(&mutation).await.unwrap();
-    tx.commit().await.unwrap();
-    mutation.discussion
 }
 
 async fn discussion(tx: &RequestTransaction, discussion_id: &str) -> RequestDiscussion {

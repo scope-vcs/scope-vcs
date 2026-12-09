@@ -26,7 +26,7 @@ export async function loadAnalyticsBootstrap(signal: AbortSignal) {
   return { client, eventContext }
 }
 
-export async function fetchAnalyticsRuntimeConfig(signal: AbortSignal) {
+async function fetchAnalyticsRuntimeConfig(signal: AbortSignal) {
   const response = await fetch('/e/config', {
     cache: 'no-store',
     credentials: 'omit',

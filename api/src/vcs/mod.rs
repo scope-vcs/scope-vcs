@@ -30,7 +30,7 @@ use axum::{
     body::{Body, Bytes},
     extract::{Path, State},
     http::{
-        HeaderMap, HeaderValue, StatusCode,
+        HeaderMap, HeaderValue,
         header::{CONTENT_LENGTH, CONTENT_TYPE, VARY},
     },
     middleware,
@@ -61,13 +61,10 @@ pub(crate) fn routes() -> Router<AppState> {
         .route(routes::VCS_APPLY, post(apply))
         .route(routes::VCS_SLAB, get(slab))
         .route(routes::VCS_OBJECTS, post(objects))
-        .route(routes::VCS_MERGE, post(merge))
         .route(routes::VCS_REQUEST_REVISIONS, post(request_revision))
         .layer(middleware::from_fn(request_limits::enforce_default_timeout))
 }
 
-#[cfg(test)]
-pub(crate) use read::SyncLimits;
 pub(crate) use requests::{child_facts as stack_child_facts, current_policy};
 
 pub(crate) async fn load_dependency_objects(
@@ -101,48 +98,6 @@ pub(crate) async fn merge_dependency_request(
         config.views().full(),
     );
     merge::merge_onto(state, &repo, request, onto).await
-}
-
-#[cfg(test)]
-pub(crate) async fn sync_for_tests(
-    state: &AppState,
-    bearer: &str,
-    view: &str,
-    owner: &str,
-    repo: &str,
-    request: scope_vcs::SyncRequest,
-    limits: SyncLimits,
-) -> Result<scope_vcs::SyncResponse, ApiError> {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        axum::http::header::AUTHORIZATION,
-        HeaderValue::from_str(bearer).unwrap(),
-    );
-    let view = target_view(view)?;
-    let repo = read_access(state, &headers, owner, repo, &view).await?;
-    read::sync_with_limits(state, repo, request, limits).await
-}
-
-#[cfg(test)]
-pub(crate) async fn stage_without_commit_for_tests(
-    state: &AppState,
-    repo_id: &str,
-    incarnation_id: &str,
-    blobs: std::collections::BTreeMap<
-        scope_domain::views::ZoneId,
-        std::collections::BTreeMap<scope_vcs::ObjectId, Vec<u8>>,
-    >,
-) -> Result<Vec<String>, ApiError> {
-    let repo = storage::Incarnation {
-        repo_id,
-        incarnation_id,
-    };
-    let staged = storage::stage(state, repo, blobs).await?;
-    Ok(staged
-        .slabs
-        .into_iter()
-        .map(|slab| slab.object_key)
-        .collect())
 }
 
 fn target_view(view: &str) -> Result<ViewId, ApiError> {
@@ -408,28 +363,6 @@ async fn apply(
         }
         .await,
     )
-}
-
-async fn merge(
-    State(state): State<AppState>,
-    Path(target): RepoPath,
-    headers: HeaderMap,
-    body: Body,
-) -> Response {
-    let result = async {
-        let writer = writer(&state, &headers, target).await?;
-        let _permit = state.runtime_budgets.admit_native_vcs_write().await?;
-        let request = read_upload_body(&headers, body).await?;
-        merge::merge(&state, writer, request).await
-    }
-    .await;
-    match result {
-        Ok(merge::MergeOutcome::Landed(response)) => Json(response).into_response(),
-        Ok(merge::MergeOutcome::Conflicted(response)) => {
-            (StatusCode::CONFLICT, Json(response)).into_response()
-        }
-        Err(error) => error.into_response(),
-    }
 }
 
 async fn request_revision(

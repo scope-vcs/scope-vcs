@@ -19,14 +19,6 @@ pub mod repo_metadata;
 pub mod repo_visibility;
 pub mod repository;
 #[cfg(test)]
-mod request_identity_tests;
-#[cfg(test)]
-mod request_rating_tests;
-#[cfg(test)]
-mod request_revision_tests;
-#[cfg(test)]
-mod request_submission_tests;
-#[cfg(test)]
 mod request_view_policy_tests;
 pub mod requests;
 #[cfg(test)]

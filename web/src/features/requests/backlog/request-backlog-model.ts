@@ -6,7 +6,7 @@ export const REQUEST_ASKS_SIDEBAR_QUERY = parseRequestBacklogQuery({ sort: 'newe
 
 export const REQUEST_ASKS_SIDEBAR_PAGE_SIZE = 20
 
-export const REQUEST_ASKS_SIDEBAR_FOLDED = 5
+const REQUEST_ASKS_SIDEBAR_FOLDED = 5
 
 export function appendBacklogPage(
   current: RequestBacklogPageResponse,

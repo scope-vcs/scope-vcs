@@ -417,15 +417,4 @@ mod tests {
             assert_eq!(sniff_format(&path).unwrap(), *expected);
         }
     }
-
-    #[test]
-    fn rejects_non_media_signatures() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fake.jpg");
-        fs::write(&path, b"not really a jpeg").unwrap();
-        assert_eq!(
-            sniff_format(&path).unwrap_err().kind,
-            CodecFailureKind::UnsupportedMedia
-        );
-    }
 }

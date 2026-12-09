@@ -22,7 +22,7 @@ export type RequestDetailSections = {
   resolution: RequestResolutionProgress | null
 }
 
-export function requestChangeCommands(
+function requestChangeCommands(
   ask: Pick<RequestAskResponse, 'handle' | 'suggested_branch_name'>,
   canAttach = true,
 ): RequestChangeCommands {
@@ -33,7 +33,7 @@ export function requestChangeCommands(
   }
 }
 
-export function requestResolutionProgress(
+function requestResolutionProgress(
   rollup: RequestResolutionRollupResponse,
 ): RequestResolutionProgress | null {
   if (rollup.total === 0) return null

@@ -9,7 +9,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct DependencyLeak {
+pub(crate) struct DependencyLeak {
     pub importer: ScopePath,
     pub importer_zone: ZoneId,
     pub target: ScopePath,

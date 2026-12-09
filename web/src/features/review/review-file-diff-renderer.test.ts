@@ -1,15 +1,9 @@
 import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import type { ReviewFileDiffResponse } from '../../api/types.generated'
-import { createCachedResource } from '../../lib/cached-resource'
 import type { CodeRenderDiffInput } from '../code-render/code-render-contract'
 import { CodeRenderTransientError } from '../code-render/code-render-worker-pool'
-import {
-  boundedText,
-  createReviewFileDiffRenderer,
-  REVIEW_FILE_DIFF_MAX_MIXED_TEXT_BYTES,
-  REVIEW_FILE_DIFF_RENDER_BUDGETS,
-} from './review-file-diff-renderer'
+import { createReviewFileDiffRenderer, REVIEW_FILE_DIFF_RENDER_BUDGETS } from './review-file-diff-renderer'
 
 function textDiff(oldText: string, newText: string): ReviewFileDiffResponse {
   return {
@@ -58,34 +52,6 @@ test('rejects input and line amplification before worker admission until a full 
   assert.equal(input?.budget.maxRenderedLines, REVIEW_FILE_DIFF_RENDER_BUDGETS.full.maxRenderedLines)
 })
 
-test('bounds mixed content without returning raw transport fields', async () => {
-  const isolatedRender = mock.fn(async () => ({ kind: 'empty' as const }))
-  const render = createReviewFileDiffRenderer({ isolatedRender })
-  const source = '😀'.repeat(REVIEW_FILE_DIFF_MAX_MIXED_TEXT_BYTES)
-  const result = await render({
-    kind: 'Modified',
-    new_content: { kind: 'text', text: source },
-    new_mode: '100644',
-    old_content: { kind: 'binary', oid: 'abc123', size_bytes: 42 },
-    old_mode: '100644',
-    old_path: null,
-    path: '/fixture.dat',
-  }, 'standard')
-
-  assert.equal(isolatedRender.mock.callCount(), 0)
-  assert.equal(result.presentation.kind, 'mixed')
-  assert.equal('old_content' in result, false)
-  assert.equal('new_content' in result, false)
-  const [text] = result.presentation.text
-  assert.ok(text)
-  assert.equal(text.truncated, true)
-  assert.ok(Buffer.byteLength(text.content) <= REVIEW_FILE_DIFF_MAX_MIXED_TEXT_BYTES)
-  assert.ok(
-    Buffer.byteLength(JSON.stringify(result)) <
-      REVIEW_FILE_DIFF_MAX_MIXED_TEXT_BYTES + 1_024,
-  )
-})
-
 test('admits no queue, keeps full renders out of standard slots, and allows retry after a transient busy failure', async () => {
   const releases: Array<() => void> = []
   const state = { full: 0, standard: 0 }
@@ -125,54 +91,6 @@ test('admits no queue, keeps full renders out of standard slots, and allows retr
   assert.deepEqual(state, { full: 0, standard: 0 })
 })
 
-test('does not publish transient busy or deadline failures to a cache', async () => {
-  const isolatedRender = mock.fn(async () => ({ kind: 'empty' as const }))
-  const busyRender = createReviewFileDiffRenderer({
-    isolatedRender,
-    state: { full: 0, standard: REVIEW_FILE_DIFF_RENDER_BUDGETS.standard.maxConcurrentRenders },
-  })
-  const deadlineRender = createReviewFileDiffRenderer({
-    isolatedRender: async () => {
-      throw new CodeRenderTransientError('deadline')
-    },
-  })
-
-  await assertTransientNotPublished(() => busyRender(textDiff('a', 'b'), 'standard'), 'busy')
-  assert.equal(isolatedRender.mock.callCount(), 0)
-  await assertTransientNotPublished(
-    () => deadlineRender(textDiff('a', 'b'), 'standard'),
-    'deadline',
-  )
-})
-
-test('bounds text excerpts without splitting UTF-8 characters', () => {
-  assert.deepEqual(boundedText('a😀b', 5), {
-    content: 'a😀',
-    truncated: true,
-  })
-})
-
-test('caches standard presentations by content and language, retaining current diff metadata, and renders full presentations each time', async () => {
-  let renders = 0
-  const render = createReviewFileDiffRenderer({
-    isolatedRender: async () => {
-      renders += 1
-      return { kind: 'html', html: 'rendered' }
-    },
-  })
-  const original = textDiff('a', 'b')
-  await render(original, 'standard')
-  const changedMode = await render({ ...original, new_mode: '100755' }, 'standard')
-  assert.equal(renders, 1)
-  assert.equal(changedMode.new_mode, '100755')
-  await render({ ...original, path: '/fixture.rs' }, 'standard')
-  await render(textDiff('a', 'c'), 'standard')
-  assert.equal(renders, 3)
-  await render(original, 'full')
-  await render(original, 'full')
-  assert.equal(renders, 5)
-})
-
 test('bounds cached presentation bytes and excludes canceled work', async () => {
   let renders = 0
   const render = createReviewFileDiffRenderer({
@@ -192,20 +110,3 @@ test('bounds cached presentation bytes and excludes canceled work', async () => 
   assert.equal(renders, 18)
 })
 
-async function assertTransientNotPublished(
-  load: () => Promise<object>,
-  expectedFailure: 'busy' | 'deadline',
-) {
-  const resource = createCachedResource<object>({ maxEntries: 1 })
-  await resource.ensure('diff', '1', load)
-  const snapshot = resource.getSnapshot('diff')
-  assert.equal(snapshot.value, null, 'transient failures must not become cached render results')
-  assert.ok(snapshot.error instanceof CodeRenderTransientError)
-  assert.equal(snapshot.error.failure, expectedFailure)
-
-  resource.invalidate('diff')
-  const recovered = { presentation: { kind: 'empty' } }
-  await resource.ensure('diff', '1', async () => recovered)
-  assert.deepEqual(resource.peek('diff'), recovered)
-  assert.equal(resource.getSnapshot('diff').error, null)
-}

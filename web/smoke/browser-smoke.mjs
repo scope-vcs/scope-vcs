@@ -14,13 +14,11 @@ if (!owner || !repoName || extra) {
 export { owner }
 export const repo = `${owner}/${repoName}`
 export const repoPath = `/${repo}`
-export const seededUpdateId = '99e8891395874d8c4644d6bb4df29daa'
 export const requestRepoPath = `/${owner}/update-demo`
-export const authEnabled = process.env.SCOPE_SMOKE_AUTH_ENABLED === '1'
 const serverFunctionLatencyMs = Number(process.env.SCOPE_SMOKE_LATENCY_MS ?? 0)
 const RESPONSE_EXCERPT_CHARS = 2_000
 
-export async function withBlankPage(run, pageOptions = {}) {
+async function withBlankPage(run, pageOptions = {}) {
   const browser = await chromium.launch({ headless: true })
   const page = await browser.newPage(pageOptions)
   const pageErrors = []
@@ -78,7 +76,7 @@ function visibleText(body) {
 
 const SERVER_FUNCTION_QUIET_MS = 200
 
-export function trackPageSettle(page) {
+function trackPageSettle(page) {
   const pending = new Set()
   let summaries = 0
   let lastActivity = Date.now()
@@ -117,34 +115,6 @@ export async function waitForClientHydration(locator) {
     assert(Date.now() < deadline, 'element did not hydrate within 30 seconds')
     await delay(50)
   }
-}
-
-export async function markDocument(page, sentinel) {
-  await page.evaluate((value) => { window.__scopeSmokeDocument = value }, sentinel)
-}
-
-export async function assertDocumentPreserved(page, sentinel) {
-  assert.equal(await page.evaluate(() => window.__scopeSmokeDocument), sentinel)
-}
-
-export async function captureNodes(page, selectors) {
-  const nodes = {}
-  for (const selector of selectors) nodes[selector] = await page.locator(selector).elementHandle()
-  return nodes
-}
-
-export async function assertNodesPreserved(page, nodes) {
-  assert.equal(
-    await page.evaluate(
-      (entries) => entries.every(([selector, node]) => node === document.querySelector(selector)),
-      Object.entries(nodes),
-    ),
-    true,
-  )
-}
-
-export function captureRepositoryChrome(page) {
-  return captureNodes(page, ['header.sticky', 'nav[aria-label="Primary"]'])
 }
 
 export async function within(promise, timeoutMs, message) {

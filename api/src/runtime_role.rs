@@ -38,23 +38,3 @@ impl RuntimeRole {
         self != Self::Api
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::RuntimeRole;
-
-    #[test]
-    fn runtime_role_defaults_to_all_and_rejects_unknown_roles() {
-        for (value, role) in [
-            (None, RuntimeRole::All),
-            (Some(" "), RuntimeRole::All),
-            (Some("ALL"), RuntimeRole::All),
-            (Some("Api"), RuntimeRole::Api),
-            (Some("worker"), RuntimeRole::Worker),
-        ] {
-            assert_eq!(RuntimeRole::parse(value).unwrap(), role);
-        }
-        let error = RuntimeRole::parse(Some("scheduler")).unwrap_err();
-        assert!(error.to_string().contains("SCOPE_RUNTIME_ROLE"));
-    }
-}

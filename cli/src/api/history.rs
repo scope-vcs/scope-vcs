@@ -3,14 +3,14 @@ use crate::api::ApiSession;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, Serialize)]
-pub struct VisibilityHistoryPage {
+pub(crate) struct VisibilityHistoryPage {
     pub view: ViewId,
     pub entries: Vec<HistoryEntrySummary>,
     pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-pub struct HistoryEntrySummary {
+pub(crate) struct HistoryEntrySummary {
     pub occurred_at_unix: Option<i64>,
     pub source_id: String,
     pub kind: HistoryEntryKind,
@@ -21,12 +21,12 @@ pub struct HistoryEntrySummary {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-pub struct HistoryVisibilitySummary {
+pub(crate) struct HistoryVisibilitySummary {
     pub entered_count: usize,
     pub left_count: usize,
 }
 
-pub fn visibility_history(
+pub(crate) fn visibility_history(
     api: ApiSession<'_>,
     owner: &str,
     repo: &str,

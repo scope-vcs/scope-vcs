@@ -19,7 +19,7 @@ export function isInstantCommand(command: { action: string }): command is Reques
   return command.action === 'settle' || command.action === 'snooze' || command.action === 'restore'
 }
 
-export function movedRow(move: RequestAttentionMove): {
+function movedRow(move: RequestAttentionMove): {
   item: RequestQueueItemResponse
   section: RequestQueueSection
 } {

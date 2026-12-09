@@ -313,7 +313,7 @@ export function filterCoverageGaps(
   )
 }
 
-export function formatLanguages(raw: readonly string[]) {
+function formatLanguages(raw: readonly string[]) {
   const seen = new Set<string>()
   const labels: string[] = []
   for (const item of raw) {

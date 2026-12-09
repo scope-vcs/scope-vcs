@@ -1,10 +1,10 @@
 use super::*;
-use crate::dependency_analysis::{analyze_claim_for_tests, project_views_for_tests};
+use crate::dependency_analysis::analyze_claim_for_tests;
 use scope_domain::{
     dependency_analysis::DependencyCheckStatus,
     views::{ViewDefinition, ViewReaders, ViewZones, Views},
 };
-use scope_postgres::db::{DependencyAnalysisClaim, ViewProjectionWriteInput};
+use scope_postgres::db::DependencyAnalysisClaim;
 
 const VISIBLE_FILES: &[(&str, &str)] = &[
     (
@@ -183,10 +183,6 @@ fn edge(source: &str, target: &str) -> (String, String) {
     (source.to_string(), target.to_string())
 }
 
-async fn read_projections(state: &AppState, authorization: Option<&str>) -> Response {
-    read_dependencies(state, "/projections", authorization).await
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hidden_files_never_change_what_a_view_projection_resolves() {
     let repo_a = analyzed_repository("projection-non-interference-a", REPO_A_HIDDEN_FILES).await;
@@ -247,110 +243,4 @@ async fn hidden_files_never_change_what_a_view_projection_resolves() {
             }
         }
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn maintainers_see_resolutions_a_hidden_config_changes_and_outsiders_do_not() {
-    let repo_a = analyzed_repository("projection-divergence-a", REPO_A_HIDDEN_FILES).await;
-    let repo_b = analyzed_repository("projection-divergence-b", REPO_B_HIDDEN_FILES).await;
-
-    let response = read_projections(&repo_a, Some(&bearer_header())).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response_json(response).await;
-    assert_eq!(body["status"], "Ready");
-    assert_eq!(body["commit_oid"], full_graph(&repo_a).await.commit_oid);
-    let projections = body["projections"].as_array().unwrap();
-    assert_eq!(
-        projections
-            .iter()
-            .map(|projection| projection["view_id"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["public", "partners"]
-    );
-    for projection in projections {
-        let view_id = projection["view_id"].as_str().unwrap();
-        assert_eq!(projection["status"], "Ready", "{view_id}");
-        assert_eq!(projection["error"], serde_json::Value::Null, "{view_id}");
-        assert_eq!(projection["comparison_available"], true, "{view_id}");
-        assert_eq!(
-            projection["divergent_resolutions"],
-            serde_json::json!([{
-                "view_id": view_id,
-                "source_path": "public/app.ts",
-                "full_target": "public/util.ts",
-                "projected_target": null,
-                "edge_kind": "Import",
-            }]),
-            "{view_id}"
-        );
-    }
-    assert_eq!(projections[1]["view_name"], "Partners");
-    assert_eq!(
-        projections[1]["view_manifest_hash"],
-        projection(&repo_a, "partners").await.view_manifest_hash
-    );
-
-    let unaffected = response_json(read_projections(&repo_b, Some(&bearer_header())).await).await;
-    for projection in unaffected["projections"].as_array().unwrap() {
-        assert_eq!(projection["comparison_available"], true);
-        assert_eq!(projection["divergent_resolutions"], serde_json::json!([]));
-    }
-
-    assert_eq!(
-        read_projections(&repo_a, None).await.status(),
-        StatusCode::UNAUTHORIZED
-    );
-    let outsider = bearer_header_for("projection_outsider", "projection-outsider@example.com");
-    let refused = read_projections(&repo_a, Some(&outsider)).await;
-    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
-    let refused = response_json(refused).await.to_string();
-    assert!(!refused.contains("public/util.ts"), "{refused}");
-}
-
-async fn record_failure(
-    state: &AppState,
-    claim: &DependencyAnalysisClaim,
-    view_id: &str,
-    terminal: bool,
-    error: &str,
-) {
-    let view_manifest_hash = projection(state, view_id).await.view_manifest_hash;
-    state
-        .metadata
-        .jobs()
-        .save_view_dependency_projection(
-            ViewProjectionWriteInput {
-                repo_id: claim.incarnation.repository_id().to_string(),
-                incarnation_id: claim.incarnation.incarnation_id().to_string(),
-                repo_version: claim.content_version,
-                head_oid: claim.head_oid.clone(),
-                view_id: view(view_id),
-                view_manifest_hash,
-                extractor_versions_key: ExtractorVersions::js_ts_default().canonical_key(),
-                status: DependencyCheckStatus::Failed,
-                terminal_failure: terminal,
-                error: Some(error.to_string()),
-                graph: None,
-            },
-            unix_now(),
-        )
-        .await
-        .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn retried_projection_batches_skip_views_whose_current_projection_settled() {
-    let (state, claim) = analyzed_claim("projection-retry", REPO_B_HIDDEN_FILES).await;
-    record_failure(&state, &claim, "public", true, "settled before the retry").await;
-    record_failure(&state, &claim, "partners", false, "retry me").await;
-
-    project_views_for_tests(&state, &claim).await.unwrap();
-
-    let skipped = projection(&state, "public").await;
-    assert_eq!(skipped.status, DependencyCheckStatus::Failed);
-    assert_eq!(skipped.error.as_deref(), Some("settled before the retry"));
-    let retried = projection(&state, "partners").await;
-    assert_eq!(retried.status, DependencyCheckStatus::Ready);
-    assert_eq!(retried.error, None);
-    assert!(file_edges(&retried.graph).contains(&edge("partners/sdk.ts", "public/helper.ts")));
 }

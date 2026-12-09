@@ -80,6 +80,3 @@ pub(crate) async fn persist_submission(
     tx.commit().await?;
     Ok(mutation)
 }
-
-#[cfg(test)]
-mod tests;

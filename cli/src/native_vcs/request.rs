@@ -11,7 +11,7 @@ use scope_vcs::{
 };
 use std::collections::BTreeSet;
 
-pub fn push_request_revision(
+pub(crate) fn push_request_revision(
     remote: &NativeRemote<'_>,
     workspace: &mut Workspace,
     (request_id, view): (&str, &ViewId),

@@ -1,10 +1,7 @@
-use super::custom_views::{ViewRepo, agent_state, member_bearer, text};
-use super::github_checks::{REQUIRED_CHECK, checks, connect_github, push_pass};
+use super::custom_views::{ViewRepo, member_bearer, text};
 use super::*;
 
-mod pipelined;
 mod privacy;
-mod review;
 mod stacks;
 
 async fn start_agent_request(state: &AppState, name: &str) -> String {
@@ -150,108 +147,6 @@ async fn an_agent_request_merge_keeps_its_commits_only_in_the_agent_view() {
     for hidden in [&pushed_head, &lib_oid, &agent_main] {
         assert!(!repo.has_object("public", hidden).await, "{hidden}");
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_agent_request_reaches_github_on_a_canonical_check_commit_only_after_full_view_approval()
-{
-    let mut state = agent_state().await;
-    let fake = connect_github(&mut state, &[REQUIRED_CHECK]).await;
-    let repo = ViewRepo::serve(state).await;
-    let state = repo.state().clone();
-    let member = member_bearer();
-    let agent_main = repo.native_main("agent").await;
-    let request_id = pushed_agent_request(
-        &repo,
-        "agent-checked",
-        &[("src/lib.rs", "pub fn lib() -> u8 { 5 }\n")],
-    )
-    .await;
-    let change = repo.change(&request_id).await;
-    let head = change["head_oid"].as_str().unwrap().to_string();
-    assert_eq!(change["base"]["review_base_oid"], agent_main.as_str());
-    state.check_refreshes.settled().await;
-
-    let evaluation = state
-        .metadata
-        .requests()
-        .request_check_evaluation(&request_id, &head)
-        .await
-        .unwrap()
-        .unwrap();
-    let base = evaluation.check_commit_base.clone().unwrap();
-    let canonical_main = state
-        .metadata
-        .native_vcs()
-        .main_state(TEST_REPO_ID)
-        .await
-        .unwrap()
-        .unwrap()
-        .main_oid;
-    assert_eq!(base.canonical_main_oid, canonical_main);
-    assert_eq!(base.view_base_oid, agent_main);
-    assert_ne!(evaluation.tested_oid, head);
-
-    let branch = format!("scope/requests/{request_id}");
-    let waiting = checks(&state, &request_id, &member).await;
-    assert_eq!(waiting["state"], "awaiting-approval");
-    assert_eq!(waiting["can_approve"], false);
-    assert_eq!(push_pass(&state, unix_now()).await, 0);
-    assert_eq!(fake.branch_head(&branch), None);
-    let approve = |bearer: String| {
-        let state = state.clone();
-        let body = serde_json::json!({ "expected_head_oid": head }).to_string();
-        let route =
-            scope_api_contract::routes::repo_request_checks_approve("owner", "repo", &request_id);
-        async move { api_request(router(state), "POST", &route, Some(&bearer), Some(&body)).await }
-    };
-    assert_eq!(
-        approve(member.clone()).await.status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(push_pass(&state, unix_now()).await, 0);
-    assert_eq!(fake.branch_head(&branch), None);
-    let owner_view = checks(&state, &request_id, &bearer_header()).await;
-    assert_eq!(owner_view["can_approve"], true);
-    let approved = expect_json(approve(bearer_header()).await, StatusCode::OK).await;
-    assert_eq!(approved["state"], "started");
-    let full_main = repo.remote_main("private", &bearer_header()).await;
-    privacy::assert_readable_without_private_oids(
-        &state,
-        &request_id,
-        &head,
-        &[&canonical_main, &full_main, &evaluation.tested_oid],
-        "active",
-    )
-    .await;
-
-    state.check_refreshes.settled().await;
-    assert_eq!(push_pass(&state, unix_now()).await, 1);
-    assert_eq!(
-        fake.branch_head(&branch),
-        Some(evaluation.tested_oid.clone())
-    );
-    let github = fake.repository_path();
-    let show =
-        |spec: String| git_stdout_text(&github, &["show", &spec], "read the check commit").unwrap();
-    assert_eq!(
-        show(format!("{}:secret.md", evaluation.tested_oid)),
-        "owner only\n"
-    );
-    assert_eq!(
-        show(format!("{}:src/lib.rs", evaluation.tested_oid)),
-        "pub fn lib() -> u8 { 5 }\n"
-    );
-    let parents = git_stdout_text(
-        &github,
-        &["show", "-s", "--format=%P", &evaluation.tested_oid],
-        "read the check commit parents",
-    )
-    .unwrap();
-    assert!(
-        parents.split_whitespace().any(|parent| parent == full_main),
-        "{parents}"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

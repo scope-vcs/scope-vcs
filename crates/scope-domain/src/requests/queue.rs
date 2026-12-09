@@ -613,6 +613,3 @@ pub fn reactivate_request_attention_for_stack_blocker(
     }
     reactivate_request_attention(attention, "", new_activity_version, now_unix)
 }
-
-#[cfg(test)]
-mod tests;

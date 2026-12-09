@@ -14,7 +14,7 @@ const CACHE_FACTORY_OWNERS = new Set([
   'src/features/account/cli-sessions-resource.ts',
 ])
 
-export function walk(node, visit) {
+function walk(node, visit) {
   if (!node || typeof node !== 'object') return
   if (Array.isArray(node)) {
     for (const child of node) walk(child, visit)

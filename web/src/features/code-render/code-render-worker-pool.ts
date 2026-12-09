@@ -66,7 +66,7 @@ export function createCodeRenderWorkerPool(
   }
 }
 
-export function runCodeRenderWorker(
+function runCodeRenderWorker(
   worker: Pick<Worker, 'once' | 'off' | 'postMessage'>,
   input: CodeRenderWorkerInput,
   deadlineMs: number,

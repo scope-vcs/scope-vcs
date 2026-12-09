@@ -14,14 +14,15 @@ mod status;
 mod store;
 mod sync;
 
-pub use checkout::{
+pub(crate) use checkout::{
     CheckoutReport, CloneTarget, Workspace, add_is_cached, add_workspace, clone_native,
 };
-pub use client::{NativeRemote, native_http_client};
-pub use fetch::ViewDefinitionsChanged;
-pub use marker::{workspace_marker, workspace_root};
-pub use paths::{store_base, store_root};
-pub use push::{LocalPolicyBlocked, push_workspace};
-pub use request::push_request_revision;
-pub use status::{list_workspaces, status_lines, workspace_status};
-pub use sync::sync_workspace;
+pub(crate) use client::{NativeRemote, native_http_client};
+pub(crate) use fetch::ViewDefinitionsChanged;
+pub(crate) use marker::{workspace_marker, workspace_root};
+pub(crate) use paths::store_base;
+pub use paths::store_root;
+pub(crate) use push::{LocalPolicyBlocked, push_workspace};
+pub(crate) use request::push_request_revision;
+pub(crate) use status::{list_workspaces, status_lines, workspace_status};
+pub(crate) use sync::sync_workspace;

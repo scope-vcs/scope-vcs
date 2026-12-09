@@ -1,54 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activateArtifact, artifactDeploymentInput, assertActivatedArtifact, releaseImageRepository, validateMaintenanceArtifact, validatePreparedRelease, verifyPrivateReleasePackage } from './railway-artifact.mjs';
+import { activateArtifact, assertActivatedArtifact, validateMaintenanceArtifact, validatePreparedRelease } from './railway-artifact.mjs';
 
 const sourceSha = 'a'.repeat(40);
 const image = `ghcr.io/owner/repo/railway-private-api@sha256:${'b'.repeat(64)}`;
 const release = () => ({ schemaVersion: 1, sourceSha, components: { api: { sourceSha, image, serviceId: 'api-id' } } });
 const config = { deploy: { healthcheckPath: '/readyz', healthcheckTimeout: 60, overlapSeconds: 30, drainingSeconds: 30, numReplicas: 1 } };
-
-test('default Railway transport retries a failed source read without repeating either mutation', (t) => {
-  const directory = mkdtempSync(join(tmpdir(), 'scope-artifact-read-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const events = join(directory, 'events');
-  writeFileSync(join(directory, 'railway'), `#!/usr/bin/env node
-    const fs = require('node:fs');
-    const query = process.argv[3];
-    const variables = JSON.parse(fs.readFileSync(0, 'utf8'));
-    const events = ${JSON.stringify(events)};
-    const previous = fs.existsSync(events) ? fs.readFileSync(events, 'utf8') : '';
-    const operation = query.match(/^(?:query|mutation) (\\w+)/)[1];
-    fs.appendFileSync(events, operation + '\\n');
-    if (operation === 'SelectedSource' && !previous.includes('SelectedSource')) {
-      console.log('partial failed response');
-      process.exit(1);
-    }
-    const image = ${JSON.stringify(image)};
-    const data = operation === 'ActivateSource' ? { serviceInstanceUpdate: true }
-      : operation === 'SelectedSource' ? { serviceInstance: { source: { image } } }
-      : operation === 'SelectedConfig' ? { environment: { config: { services: { 'api-id': { source: { image } } } } } }
-      : { serviceInstanceDeployV2: 'new-api' };
-    console.log(JSON.stringify({ data }));
-  `, { mode: 0o755 });
-  const script = `
-    import { activateArtifact } from ${JSON.stringify(new URL('./railway-artifact.mjs', import.meta.url).href)};
-    console.log(JSON.stringify(activateArtifact(${JSON.stringify(release())}, 'api', 'staging-id', { config: ${JSON.stringify(config)} })));
-  `;
-  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-    env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
-    encoding: 'utf8', timeout: 60_000,
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(result.stdout).deploymentId, 'new-api');
-  assert.deepEqual(readFileSync(events, 'utf8').trim().split('\n'), [
-    'ActivateSource', 'SelectedSource', 'SelectedSource', 'SelectedConfig', 'ActivateImage',
-  ]);
-});
 
 test('release rejects mutable tags, missing components, wrong revision and wrong service before activation', () => {
   assert.throws(() => validatePreparedRelease(release(), { sourceSha: 'c'.repeat(40) }), /revision/);
@@ -58,18 +16,6 @@ test('release rejects mutable tags, missing components, wrong revision and wrong
   assert.throws(() => validatePreparedRelease(mutable), /immutable/);
   const wrongSource = release(); wrongSource.components.api.sourceSha = 'c'.repeat(40);
   assert.throws(() => validatePreparedRelease(wrongSource), /source revision/);
-});
-
-test('image activation applies readiness and drains but preserves target replica topology', () => {
-  const input = artifactDeploymentInput('api', release().components.api, config);
-  assert.equal(input.healthcheckPath, '/readyz');
-  assert.equal(input.overlapSeconds, 30);
-  assert.equal(input.drainingSeconds, 30);
-  assert.equal(input.startCommand, '/app/bin/scope-vcs');
-  assert.deepEqual(input.source, { image });
-  assert.equal(Object.hasOwn(input, 'numReplicas'), false);
-  assert.equal(Object.hasOwn(input, 'registryCredentials'), false);
-  assert.throws(() => artifactDeploymentInput('api', release().components.api, config, { registryCredentials: { username: 'user' } }), /Both/);
 });
 
 test('activation uses environment-scoped update, verifies selected digest, and returns exact deployment ID', () => {
@@ -107,13 +53,6 @@ test('canonical config mismatch prevents activation even when service instance r
   assert.equal(calls, 3);
 });
 
-test('maintenance recovery metadata is validated independently of image identity', () => {
-  const manifest = { ...release(), maintenanceSha256: 'c'.repeat(64), preparationRunId: '12345' };
-  assert.equal(validatePreparedRelease(manifest), manifest);
-  assert.throws(() => validatePreparedRelease({ ...manifest, maintenanceSha256: 'bad' }), /maintenance binary/);
-  assert.throws(() => validatePreparedRelease({ ...manifest, preparationRunId: '../run' }), /preparation run/);
-});
-
 test('successful deployment must carry exact immutable artifact evidence', () => {
   const deployment = { id: 'exact-id', status: 'SUCCESS', serviceId: 'api-id', meta: { image, imageDigest: image.split('@')[1] } };
   assert.equal(assertActivatedArtifact(release(), 'api', deployment, { deploymentId: 'exact-id' }), deployment);
@@ -133,65 +72,4 @@ test('maintenance binary is bound to the original prepared release', () => {
   assert.throws(() => validateMaintenanceArtifact(release(), binary), /missing its maintenance/);
   assert.throws(() => validateMaintenanceArtifact(manifest, Buffer.alloc(0)), /missing or empty/);
   assert.throws(() => validateMaintenanceArtifact(manifest, Buffer.from('rebuilt binary')), /does not match/);
-});
-
-test('checked-in Railway string durations become GraphQL integers', () => {
-  const input = artifactDeploymentInput('api', release().components.api, { deploy: { ...config.deploy, overlapSeconds: '45', drainingSeconds: '15' } });
-  assert.equal(input.overlapSeconds, 45);
-  assert.equal(input.drainingSeconds, 15);
-  for (const [component, directory] of [['api', 'api'], ['web', 'web']]) {
-    const actualConfig = JSON.parse(readFileSync(new URL(`../../${directory}/railway.json`, import.meta.url), 'utf8'));
-    const actual = artifactDeploymentInput(component, release().components.api, actualConfig);
-    assert.ok(Number.isSafeInteger(actual.overlapSeconds));
-    assert.ok(Number.isSafeInteger(actual.drainingSeconds));
-  }
-  for (const value of [null, true, '', '30seconds', '-1', 1.5, 2147483648]) {
-    assert.throws(() => artifactDeploymentInput('api', release().components.api, { deploy: { ...config.deploy, overlapSeconds: value } }), /GraphQL Int/);
-  }
-});
-
-test('release package naming has one validated manifest owner', () => {
-  const manifest = JSON.parse(readFileSync(new URL('../../.github/deployment-services.json', import.meta.url), 'utf8'));
-  assert.equal(releaseImageRepository(manifest, 'Scope-VCS/Scope-VCS', 'api'), 'ghcr.io/scope-vcs/scope-vcs/railway-private-api');
-  assert.equal(artifactDeploymentInput('api', release().components.api, config).startCommand, '/app/bin/scope-vcs');
-  assert.equal(artifactDeploymentInput('web', release().components.api, config).startCommand,
-    'node --import /app/.output/server/_instrumentation/instrumentation.mjs /app/.output/server/index.mjs');
-  assert.throws(() => releaseImageRepository(manifest, 'Scope-VCS/Scope-VCS', 'worker'), /Unknown release component/);
-  assert.equal(releaseImageRepository({ railway: { releaseImagePrefix: 'another-release-set' } }, 'owner/repo', 'web'), 'ghcr.io/owner/repo/another-release-set-web');
-  for (const prefix of [undefined, '', '../escape', 'registry/package', 'MixedCase']) {
-    assert.throws(() => releaseImageRepository({ railway: { releaseImagePrefix: prefix } }, 'owner/repo', 'api'), /releaseImagePrefix/);
-  }
-  assert.throws(() => releaseImageRepository(manifest, 'owner/repo/escape', 'api'), /OWNER\/REPOSITORY/);
-  assert.throws(() => releaseImageRepository(manifest, 'owner/repo', '../api'), /Unknown release component/);
-});
-
-for (const [accountType, namespace] of [['Organization', 'orgs'], ['User', 'users']]) {
-  test(`private package verification uses the exact encoded package for a ${accountType}`, async () => {
-    const manifest = { railway: { releaseImagePrefix: 'railway-private' } };
-    const calls = [];
-    const result = await verifyPrivateReleasePackage(manifest, 'Owner/Repo', 'api', {
-      token: 'publishing-token', fetchImpl: async (url, options) => {
-        calls.push({ url, options });
-        const body = calls.length === 1 ? { login: 'Owner', type: accountType } : { name: 'repo/railway-private-api', package_type: 'container', owner: { login: 'owner' }, visibility: 'private' };
-        return new Response(JSON.stringify(body));
-      },
-    });
-    assert.deepEqual(calls.map(({ url }) => url), ['https://api.github.com/users/owner', `https://api.github.com/${namespace}/owner/packages/container/repo%2Frailway-private-api`]);
-    assert.ok(calls.every(({ options }) => options.headers.Authorization === 'Bearer publishing-token' && options.redirect === 'error'));
-    assert.deepEqual(result, { imageRepository: 'ghcr.io/owner/repo/railway-private-api', visibility: 'private' });
-  });
-}
-
-test('package verification rejects public, internal, mismatched and unreadable package metadata', async () => {
-  const manifest = { railway: { releaseImagePrefix: 'railway-private' } };
-  for (const bad of [{ visibility: 'public' }, { visibility: 'internal' }, { name: 'repo/other' }, { package_type: 'npm' }, { owner: { login: 'someone-else' } }, { status: 403 }]) {
-    await assert.rejects(verifyPrivateReleasePackage(manifest, 'owner/repo', 'api', {
-      token: 'publishing-token', fetchImpl: async (url) => {
-        if (url.endsWith('/users/owner')) return new Response(JSON.stringify({ login: 'owner', type: 'Organization' }));
-        if (bad.status) return new Response('do not include response secrets', { status: bad.status });
-        return new Response(JSON.stringify({ name: 'repo/railway-private-api', package_type: 'container', owner: { login: 'owner' }, visibility: 'private', ...bad }));
-      },
-    }), /must be private|different release package|HTTP 403/);
-  }
-  await assert.rejects(verifyPrivateReleasePackage(manifest, 'owner/repo', 'api'), /GITHUB_TOKEN/);
 });

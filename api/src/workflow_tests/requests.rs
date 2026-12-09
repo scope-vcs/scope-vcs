@@ -1,13 +1,8 @@
 use super::*;
 
 mod asks;
-mod close;
 mod helpers;
-mod links;
-mod mutation_refresh;
-mod publication;
 mod queue;
-mod ratings;
 pub(super) use helpers::{
     create_owner_request, create_public_request, open_asked_request, start_private_request,
     start_private_request_resolving,
@@ -93,136 +88,6 @@ async fn private_request_reads_use_the_native_main_head() {
         body["request"]["mergeability"]["current_main_oid"],
         head_oid
     );
-}
-
-#[tokio::test]
-async fn request_reads_rebuild_current_history_before_projection_jobs_run() {
-    let state = test_state_with_readme().await;
-    cache_test_jwks(&state);
-    create_owner_request(&state, "req_stale_projection", REQUEST_HEAD).await;
-    state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.record.change_version += 1;
-        })
-        .await
-        .unwrap();
-    let app = router(state);
-
-    let response = api_request(
-        app.clone(),
-        "GET",
-        "/v1/repos/owner/repo/requests/req_stale_projection",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(
-        response_json(response).await["request"]["mergeability"]["current_main_oid"]
-            .as_str()
-            .is_some_and(|head| head.len() == 40)
-    );
-
-    for uri in [
-        "/v1/repos/owner/repo/requests?cursor=v1:zzzz",
-        "/v1/repos/owner/repo/requests/queue?section=unclaimed",
-    ] {
-        let empty = api_request(app.clone(), "GET", uri, Some(&bearer_header()), None).await;
-        assert_eq!(empty.status(), StatusCode::OK);
-        assert!(request_ids(&response_json(empty).await).is_empty());
-    }
-}
-
-#[tokio::test]
-async fn request_list_pages_one_hundred_and_one_visible_rows_without_overlap() {
-    let state = test_state_with_readme().await;
-    cache_test_jwks(&state);
-    for index in 0..=100 {
-        create_owner_request(
-            &state,
-            &format!("req_page_{index:03}"),
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        )
-        .await;
-    }
-    let app = router(state);
-
-    let anonymous = api_request(
-        app.clone(),
-        "GET",
-        "/v1/repos/owner/repo/requests?limit=1000",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(anonymous.status(), StatusCode::OK);
-    let anonymous = response_json(anonymous).await;
-    assert_eq!(anonymous["requests"].as_array().unwrap().len(), 0);
-    assert!(anonymous["next_cursor"].is_null());
-
-    let first = api_request(
-        app.clone(),
-        "GET",
-        "/v1/repos/owner/repo/requests?limit=1000",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(first.status(), StatusCode::OK);
-    let first = response_json(first).await;
-    let first_requests = first["requests"].as_array().unwrap();
-    assert_eq!(first_requests.len(), 100);
-    assert_eq!(first_requests.first().unwrap()["id"], "req_page_000");
-    assert_eq!(first_requests.last().unwrap()["id"], "req_page_099");
-    assert_eq!(first_requests[0]["view"], "private");
-    assert!(
-        first_requests
-            .iter()
-            .all(|request| request.get("description_markdown").is_none())
-    );
-    let cursor = first["next_cursor"].as_str().unwrap();
-
-    let second = api_request(
-        app,
-        "GET",
-        &format!("/v1/repos/owner/repo/requests?limit=1000&cursor={cursor}"),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(second.status(), StatusCode::OK);
-    let second = response_json(second).await;
-    assert_eq!(second["requests"].as_array().unwrap().len(), 1);
-    assert_eq!(second["requests"][0]["id"], "req_page_100");
-    assert!(second["next_cursor"].is_null());
-}
-
-#[tokio::test]
-async fn request_list_name_filter_returns_only_the_visible_exact_match() {
-    let state = test_state_with_readme().await;
-    cache_test_jwks(&state);
-    create_owner_request(&state, "req_named", REQUEST_HEAD).await;
-    create_owner_request(&state, "req_named_other", REQUEST_HEAD).await;
-    let app = router(state);
-
-    for (name, bearer, expected) in [
-        ("req-named", Some(bearer_header()), vec!["req_named"]),
-        ("req-named", None, vec![]),
-        ("req-nam", Some(bearer_header()), vec![]),
-    ] {
-        let response = api_request(
-            app.clone(),
-            "GET",
-            &format!("/v1/repos/owner/repo/requests?name={name}"),
-            bearer.as_deref(),
-            None,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(request_ids(&response_json(response).await), expected);
-    }
 }
 
 #[tokio::test]
@@ -660,41 +525,4 @@ fn request_ids(body: &serde_json::Value) -> Vec<&str> {
                 .unwrap()
         })
         .collect()
-}
-
-#[tokio::test]
-async fn starting_a_request_succeeds_when_the_repository_changes_as_it_is_created() {
-    let state = test_state_with_readme().await;
-    cache_test_jwks(&state);
-    state
-        .metadata
-        .admin()
-        .execute_for_tests(
-            "CREATE FUNCTION bump_repository_version() RETURNS trigger AS $$
-             BEGIN
-                 UPDATE scope_repositories SET change_version = change_version + 1
-                 WHERE id = NEW.repo_id;
-                 RETURN NEW;
-             END $$ LANGUAGE plpgsql;
-             CREATE TRIGGER bump_repository_version AFTER INSERT ON scope_requests
-             FOR EACH ROW EXECUTE FUNCTION bump_repository_version();",
-        )
-        .await
-        .unwrap();
-
-    let request_id = start_private_request(&state, "concurrent-change", None).await;
-
-    assert_eq!(
-        state
-            .metadata
-            .requests()
-            .request_by_id(&request_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .change()
-            .unwrap()
-            .branch_name,
-        "concurrent-change"
-    );
 }

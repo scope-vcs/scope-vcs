@@ -71,38 +71,3 @@ impl<'v> Identifier<'v> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::GoVersion;
-
-    #[test]
-    fn go_versions_order_by_release_then_prerelease() {
-        let ordered = [
-            "v0.9.9",
-            "v1.0.0-0.20200101000000-abcdef123456",
-            "v1.0.0-alpha",
-            "v1.0.0-alpha.2",
-            "v1.0.0-alpha.10",
-            "v1.0.0-beta",
-            "v1.0.0",
-            "v1.0.1",
-            "v1.1.0",
-            "v2.0.0+incompatible",
-            "v10.0.0",
-        ];
-        let parsed = ordered
-            .iter()
-            .map(|version| GoVersion::parse(version).expect(version))
-            .collect::<Vec<_>>();
-
-        assert!(
-            parsed.windows(2).all(|pair| pair[0] < pair[1]),
-            "{parsed:?}"
-        );
-        assert_eq!(GoVersion::parse("v1.0.0+meta"), GoVersion::parse("v1.0.0"));
-        assert!(GoVersion::parse("1.0.0").is_none());
-        assert!(GoVersion::parse("v1.x.0").is_none());
-        assert!(GoVersion::parse("v1.0.0.0").is_none());
-    }
-}

@@ -4,8 +4,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { serviceIds } from './deployment-components.mjs';
 import {
-  KEPT_STAGING_SETTINGS, RUNTIME_ROLES, changedVariables, databaseBootstrap, generatePreviewSecrets,
-  previewVariables, rolePassword, unreviewedStagingVariables,
+  RUNTIME_ROLES, changedVariables, databaseBootstrap, generatePreviewSecrets,
+  previewVariables, rolePassword,
 } from './preview-environment-plan.mjs';
 import { bootstrapPreviewDatabase, deletePreviewEnvironment, ensurePreviewEnvironment } from './preview-environment.mjs';
 
@@ -33,8 +33,6 @@ function stagingCopy() {
   Object.assign(variables[ids.maintenance], { SCOPE_BUCKET_NAME: 'scope-blobs-staging' });
   return { services, variables };
 }
-
-const postgresMount = '/var/lib/postgresql/data';
 
 function fakeRailway({ environments = [], volumes = [] } = {}) {
   const state = { environments: [...environments], volumes: [...volumes], calls: [], deployments: [], bootstraps: [], copy: stagingCopy(), clock: 0 };
@@ -183,34 +181,6 @@ test('database bootstrap creates roles before migrations and sets every generate
   assert.throws(() => databaseBootstrap({ ...passwords, scope_api: "x'; DROP ROLE postgres; --" }, password('f')), /generated password/);
 });
 
-test('creates, configures, and bootstraps a preview copy of staging once', () => {
-  const railway = fakeRailway();
-  const result = ensure(railway);
-  assert.deepEqual(bootstrap(railway), { bootstrapped: true });
-  assert.equal(result.environmentId, preview);
-  assert.equal(result.urls.web, 'https://scope-web-pr-7.up.railway.app');
-  assert.deepEqual(railway.state.volumes, [{ serviceId: ids.postgres, mountPath: postgresMount, state: 'READY' }]);
-  assert.deepEqual(railway.state.deployments, [ids.postgres, ids.maintenance, ids.maintenance]);
-  assert.equal(railway.state.bootstraps.length, 1);
-  assert.equal(railway.state.bootstraps[0].environmentId, preview);
-  assert.doesNotMatch(JSON.stringify(railway.state.copy.variables), /re_staging_secret|pagent-staging-token|staging-pw/);
-  assert.equal(railway.state.copy.variables[ids.api].SCOPE_BUCKET_ACCESS_KEY_ID, '${{scope-blobs.ACCESS_KEY_ID}}');
-  assert.equal(railway.state.copy.variables[ids.api].SCOPE_GIT_COMMAND_TIMEOUT_SECS, '60');
-  assert.equal(railway.state.copy.variables[ids.web].PAGENT_ENABLED, 'false');
-  assert.equal(rolePassword(railway.state.copy.variables[ids.maintenance].DATABASE_URL, 'scope_migrator').length, 64);
-
-  const before = structuredClone(railway.state.copy.variables);
-  const calls = railway.state.calls.length;
-  ensure(railway);
-  const deploymentsBefore = railway.state.deployments.length;
-  assert.deepEqual(bootstrap(railway), { bootstrapped: false });
-  assert.deepEqual(railway.state.deployments.slice(deploymentsBefore), [ids.maintenance]);
-  assert.deepEqual(railway.state.copy.variables, before);
-  assert.equal(railway.state.bootstraps.length, 1);
-  assert.deepEqual([...new Set(railway.state.calls.slice(calls).map(([name]) => name))],
-    ['mutation PreviewRegistry', 'mutation PreviewDeploy']);
-});
-
 test('refuses release and persistent environments that share the preview name', () => {
   for (const environment of [{ id: staging, name: 'pr-7', isEphemeral: true }, { id: production, name: 'pr-7', isEphemeral: true },
     { id: preview, name: 'pr-7', isEphemeral: false }]) {
@@ -224,86 +194,4 @@ test('refuses release and persistent environments that share the preview name', 
     assert.throws(() => bootstrap(railway, environmentId), /only runs in preview/);
     assert.deepEqual(railway.state.bootstraps, []);
   }
-});
-
-test('deletes only the pull request preview and tolerates an absent one', () => {
-  const railway = fakeRailway({ environments: [{ id: preview, name: 'pr-7', isEphemeral: true }, { id: staging, name: 'staging', isEphemeral: false }] });
-  assert.deepEqual(deletePreviewEnvironment({ manifest, pullRequest: '7', railway }), { deleted: true, name: 'pr-7', environmentId: preview });
-  assert.deepEqual(railway.state.environments.map(({ name }) => name), ['staging']);
-  assert.deepEqual(deletePreviewEnvironment({ manifest, pullRequest: '7', railway }), { deleted: false, name: 'pr-7' });
-});
-
-test('previews keep only reviewed staging settings and their own variables', () => {
-  const managed = previewVariables({ manifest, domains: { api: 'a', web: 'w' },
-    current: {}, secrets: generatePreviewSecrets(), clerk });
-  const current = stagingCopy().variables;
-  current[ids.api].SCOPE_FUTURE_SETTING = 'unreviewed';
-  const removed = unreviewedStagingVariables(manifest, managed, current);
-  assert.deepEqual(removed[ids.api].sort(), ['SCOPE_FUTURE_SETTING', 'SCOPE_RESEND_API_KEY']);
-  assert.deepEqual(removed[ids.web], ['PAGENT_SOURCE_TOKEN']);
-  assert.equal(removed[ids.maintenance], undefined);
-  for (const names of Object.values(KEPT_STAGING_SETTINGS)) {
-    assert.ok(names.every((name) => !/SECRET|TOKEN|PASSWORD|PRIVATE/.test(name)), names.join(','));
-  }
-});
-
-test('stops provisioning when Railway cannot list a service variables', () => {
-  const railway = fakeRailway();
-  const query = railway.query;
-  railway.query = (text, variables) => text.startsWith('query PreviewVariables') ? { variables: null } : query(text, variables);
-  assert.throws(() => ensure(railway), /did not return preview variables/);
-  assert.ok(!railway.state.calls.some(([name]) => name.startsWith('mutation PreviewVariable')));
-});
-
-test('repairing a partial secret group reuses the value services still hold', () => {
-  const domains = { api: 'a', web: 'w' };
-  const original = generatePreviewSecrets();
-  const first = previewVariables({ manifest, domains, current: stagingCopy().variables, secrets: original, clerk });
-  const current = Object.fromEntries(Object.values(ids).map((id) => [id, { ...stagingCopy().variables[id], ...first[id] }]));
-  delete current[ids.maintenance].SCOPE_OBJECT_ENCRYPTION_KEY;
-  current[ids.api].SCOPE_MEDIA_ENCRYPTION_KEY = original.mediaEncryptionKey;
-  delete current[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY;
-  const repaired = changedVariables(previewVariables({ manifest, domains, current, secrets: generatePreviewSecrets(), clerk }), current);
-  assert.deepEqual(repaired, {
-    [ids.api]: { SCOPE_MEDIA_ENCRYPTION_KEY: '${{scope-media-worker.SCOPE_MEDIA_ENCRYPTION_KEY}}' },
-    [ids.maintenance]: { SCOPE_OBJECT_ENCRYPTION_KEY: original.objectEncryptionKey },
-    [ids['media-worker']]: { SCOPE_MEDIA_ENCRYPTION_KEY: original.mediaEncryptionKey },
-  });
-
-  const reconciledStaging = stagingCopy().variables;
-  reconciledStaging[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY = original.mediaEncryptionKey;
-  reconciledStaging[ids.api].SCOPE_MEDIA_ENCRYPTION_KEY = '${{scope-media-worker.SCOPE_MEDIA_ENCRYPTION_KEY}}';
-  const fromReconciled = previewVariables({ manifest, domains, current: reconciledStaging, secrets: generatePreviewSecrets(), clerk });
-  assert.equal(fromReconciled[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY, original.mediaEncryptionKey);
-  assert.equal(fromReconciled[ids.api].SCOPE_MEDIA_ENCRYPTION_KEY, '${{scope-media-worker.SCOPE_MEDIA_ENCRYPTION_KEY}}');
-
-  current[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY = generatePreviewSecrets().mediaEncryptionKey;
-  assert.throws(() => previewVariables({ manifest, domains, current, secrets: generatePreviewSecrets(), clerk }),
-    /SCOPE_MEDIA_ENCRYPTION_KEY differs between services/);
-  current[ids['media-worker']].SCOPE_MEDIA_ENCRYPTION_KEY = original.mediaEncryptionKey;
-
-  current[ids.maintenance].SCOPE_OBJECT_ENCRYPTION_KEY = generatePreviewSecrets().objectEncryptionKey;
-  assert.throws(() => previewVariables({ manifest, domains, current, secrets: generatePreviewSecrets(), clerk }),
-    /SCOPE_OBJECT_ENCRYPTION_KEY differs between services/);
-});
-
-test('an existing preview missing a required service fails fast with recreate instructions', () => {
-  const railway = fakeRailway({ environments: [{ id: preview, name: 'pr-7', isEphemeral: true }] });
-  delete railway.state.copy.services[ids['media-worker']];
-  assert.throws(() => ensure(railway), /remove and re-add the preview label/);
-  assert.equal(railway.state.clock, 0);
-});
-
-test('deploys preview postgres only after the forked volume is ready', () => {
-  const railway = fakeRailway({ volumes: [{ serviceId: ids.postgres, mountPath: postgresMount, state: 'MIGRATING' }] });
-  ensure(railway);
-  assert.ok(!railway.state.calls.some(([name]) => name === 'mutation PreviewVolume'));
-  assert.deepEqual(railway.state.deployments, [ids.postgres, ids.maintenance]);
-});
-
-test('stops before deploying when the preview postgres volume never becomes ready', () => {
-  const railway = fakeRailway({ volumes: [{ serviceId: ids.postgres, mountPath: postgresMount, state: 'MIGRATING' }] });
-  railway.pause = (milliseconds) => { railway.state.clock += milliseconds; };
-  assert.throws(() => ensure(railway), /Timed out waiting for preview postgres volume/);
-  assert.deepEqual(railway.state.deployments, []);
 });

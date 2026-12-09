@@ -185,6 +185,3 @@ impl RequestCheckPlan {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

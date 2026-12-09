@@ -24,27 +24,3 @@ pub(crate) fn builtin_with(zones: &[&str], custom: Vec<ViewDefinition>) -> Views
     )
     .unwrap()
 }
-
-pub(crate) fn monorepo() -> Views {
-    builtin_with(
-        &[
-            "public", "shared", "ui-kit", "frontend", "backend", "mobile", "partner", "private",
-        ],
-        vec![
-            assigned(
-                "frontend-agent",
-                &["public", "shared", "ui-kit", "frontend"],
-            ),
-            assigned("backend-agent", &["public", "shared", "backend"]),
-            assigned("mobile-agent", &["public", "shared", "ui-kit", "mobile"]),
-            assigned(
-                "lead",
-                &[
-                    "public", "shared", "ui-kit", "frontend", "backend", "mobile",
-                ],
-            ),
-            assigned("partner-a", &["public", "partner"]),
-            assigned("partner-b", &["public", "partner"]),
-        ],
-    )
-}

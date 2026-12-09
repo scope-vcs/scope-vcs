@@ -51,15 +51,6 @@ pub(crate) fn gap(path: &str, reason: &str) -> DependencyGap {
     }
 }
 
-pub(crate) fn targets_from(output: &AnalyzerOutput, source: &str) -> Vec<String> {
-    output
-        .edges
-        .iter()
-        .filter(|edge| edge.source_path == source)
-        .map(|edge| edge.target_path.clone())
-        .collect()
-}
-
 pub(crate) fn has_gap(output: &AnalyzerOutput, path: &str, reason: impl Fn(&str) -> bool) -> bool {
     output
         .gaps

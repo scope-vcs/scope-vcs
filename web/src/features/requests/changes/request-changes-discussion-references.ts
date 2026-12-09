@@ -91,7 +91,7 @@ export async function loadDiscussionReferencePage(
   }
 }
 
-export function appendDiscussionReferencePage(
+function appendDiscussionReferencePage(
   previous: RequestDiscussionPage,
   page: RequestDiscussionPage,
 ): RequestDiscussionPage {

@@ -542,6 +542,3 @@ fn record_event(
     };
     Ok(RequestTimelineMutation { request, event })
 }
-
-#[cfg(test)]
-mod tests;

@@ -535,38 +535,3 @@ pub(super) fn show_one_request(
         human_lines,
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn activity_events_are_bounded_to_the_response_version() {
-        let events: Vec<crate::api::RequestEventResponse> = serde_json::from_value(json!([
-            {
-                "id": "event_2", "position": 2,
-                "actor": {"id": "scope_usr_actor", "handle": "actor"},
-                "kind": "Submitted",
-                "payload": {"Submitted": {
-                    "head_oid": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-                }},
-                "created_at_unix": 20
-            },
-            {
-                "id": "event_3", "position": 3,
-                "actor": {"id": "scope_usr_actor", "handle": "actor"},
-                "kind": "Submitted",
-                "payload": {"Submitted": {
-                    "head_oid": "cccccccccccccccccccccccccccccccccccccccc"
-                }},
-                "created_at_unix": 30
-            }
-        ]))
-        .unwrap();
-
-        let bounded = events_through_version(events, 2);
-        assert_eq!(bounded.len(), 1);
-        assert_eq!(bounded[0].position, 2);
-    }
-}

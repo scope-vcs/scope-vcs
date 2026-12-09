@@ -34,7 +34,7 @@ export function requestDiscussionCacheKey({ repoId, requestId, viewerId }: {
   return [viewerId, repoId, requestId].join('\0')
 }
 
-export function requestDiscussionState(page: RequestDiscussionPage): RequestDiscussionState {
+function requestDiscussionState(page: RequestDiscussionPage): RequestDiscussionState {
   epochs += 1
   return {
     collection: collectionFromPage(page),

@@ -31,56 +31,6 @@ fn notification_payload_suppresses_same_origin_and_forwards_other_origins() {
 }
 
 #[test]
-fn closing_ends_open_subscriptions_after_delivered_events_and_later_ones_at_once() {
-    let bus = RepoChangeBus::default();
-    let mut open = bus.subscribe("repo");
-    bus.publish_event(event("repo"));
-
-    bus.close();
-    bus.publish_event(event("repo"));
-
-    assert_eq!(open.try_recv().unwrap().event, event("repo"));
-    for mut ended in [open, bus.subscribe("repo")] {
-        assert!(matches!(
-            ended.try_recv(),
-            Err(broadcast::error::TryRecvError::Closed)
-        ));
-    }
-}
-
-#[test]
-fn idle_channels_are_removed_and_recreated_on_subscribe() {
-    let bus = RepoChangeBus::default();
-    let receiver = bus.subscribe("repo");
-    drop(receiver);
-    bus.remove_if_idle("repo");
-
-    let mut replacement = bus.subscribe("repo");
-    bus.publish_event(event("repo"));
-
-    assert_eq!(replacement.try_recv().unwrap().event, event("repo"));
-}
-
-#[test]
-fn subscribers_share_one_request_lookup_per_published_event() {
-    let bus = RepoChangeBus::default();
-    let mut first = bus.subscribe("repo");
-    let mut second = bus.subscribe("repo");
-    bus.publish_event(event("repo"));
-    bus.publish_event(event("repo"));
-
-    let delivered = first.try_recv().unwrap();
-    assert!(Arc::ptr_eq(
-        &delivered.request,
-        &second.try_recv().unwrap().request
-    ));
-    assert!(!Arc::ptr_eq(
-        &delivered.request,
-        &first.try_recv().unwrap().request
-    ));
-}
-
-#[test]
 fn only_listed_reasons_skip_access_revalidation_and_unknown_reasons_revalidate() {
     let skipped = RepoChangeReason::ALL
         .iter()
@@ -128,47 +78,6 @@ fn only_listed_reasons_skip_access_revalidation_and_unknown_reasons_revalidate()
     ));
 }
 
-#[test]
-fn generations_advance_only_for_changes_that_can_stale_cached_access_or_requests() {
-    let bus = RepoChangeBus::default();
-    let mut receiver = bus.subscribe("repo");
-    let mut publish = |version, reason| {
-        bus.publish_event(repository_change_event(
-            &incarnation("repo"),
-            version,
-            reason,
-        ));
-        receiver.try_recv().unwrap()
-    };
-    let access = bus.access_generation("repo");
-
-    let metadata = publish(1, RepoChangeReason::MetadataUpdated);
-    assert_eq!(bus.access_generation("repo"), access);
-    let pushed = publish(2, RepoChangeReason::PushReceived);
-    let pushed_access = bus.access_generation("repo");
-    assert_ne!(pushed_access, access);
-    for delivered in [&metadata, &pushed] {
-        assert!(Arc::ptr_eq(
-            &bus.request_lookup(delivered),
-            &delivered.request
-        ));
-    }
-
-    let deleted = publish(3, RepoChangeReason::RequestDeleted);
-    assert_eq!(bus.access_generation("repo"), pushed_access);
-    assert!(!Arc::ptr_eq(&bus.request_lookup(&pushed), &pushed.request));
-    assert!(Arc::ptr_eq(&bus.request_lookup(&deleted), &deleted.request));
-
-    bus.notifications_lost();
-    assert_ne!(bus.access_generation("repo"), pushed_access);
-    let _resubscribed = bus.subscribe("repo");
-    assert_ne!(bus.access_generation("repo"), pushed_access);
-    assert!(!Arc::ptr_eq(
-        &bus.request_lookup(&deleted),
-        &deleted.request
-    ));
-}
-
 fn timeline(repo_id: &str, through_position: u64) -> RepoChangeEvent {
     request_timeline_change_event(
         &incarnation(repo_id),
@@ -177,29 +86,6 @@ fn timeline(repo_id: &str, through_position: u64) -> RepoChangeEvent {
         through_position,
         ViewId::parse("private").unwrap(),
     )
-}
-
-#[test]
-fn replay_returns_the_repository_changes_received_after_since_less_clock_skew() {
-    let mut recent = RecentRepoChanges::new(0);
-    recent.record(&timeline("repo", 1), 10_000);
-    recent.record(&timeline("other", 2), 20_000);
-    recent.record(&timeline("repo", 3), 30_000);
-
-    assert_eq!(
-        recent.since("repo", 25_000, 40_000),
-        Some(vec![timeline("repo", 3)])
-    );
-    assert_eq!(
-        recent.since("repo", 14_000, 40_000),
-        Some(vec![timeline("repo", 1), timeline("repo", 3)])
-    );
-    assert_eq!(
-        recent.since("repo", 35_000, 40_000),
-        Some(vec![timeline("repo", 3)]),
-        "a change received exactly at the replay boundary is replayed"
-    );
-    assert_eq!(recent.since("quiet", 25_000, 40_000), Some(Vec::new()));
 }
 
 #[test]

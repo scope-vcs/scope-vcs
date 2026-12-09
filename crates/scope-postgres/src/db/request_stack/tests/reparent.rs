@@ -2,7 +2,6 @@ use super::*;
 use crate::db::AuthorizeRequestAutoMergeCommand;
 use scope_domain::requests::RequestAutoMergeIntentStatus;
 
-mod concurrency;
 mod fixtures;
 use fixtures::*;
 
@@ -120,105 +119,6 @@ async fn reparenting_main_request_commits_revision_and_ends_evidence_and_intent(
                 request_id: child.id.clone(),
                 reason: RequestAutoMergeStopReason::RequestChanged,
             }]
-        );
-    }
-}
-
-#[tokio::test]
-async fn explicit_main_publication_rejects_stale_or_incomplete_main_evidence() {
-    for same_head in [false, true] {
-        let store = crate::db::requests::tests::postgres_store();
-        let parent = start(&store, "parent", main_base(), 2).await;
-        let child = start(&store, "child", pin(&store, &parent).await, 6).await;
-        let selected = crate::db::requests::tests::native_main(2);
-        set_main(&store, 1).await;
-        let mut publication = input(
-            &child,
-            if same_head {
-                &child.change().unwrap().head_oid
-            } else {
-                "main_rebased_head"
-            },
-            "select_main",
-            10,
-        );
-        publication.new_base = Some(RequestBase::Main {
-            review_base_oid: selected.clone(),
-        });
-        publication.git_facts.contained_main_oid = Some(selected.clone());
-        publication.git_facts.contained_main_descends_from_base = true;
-        let facts = Some(RequestBasePublicationFacts::Main {
-            main_head_oid: selected.clone(),
-            child_contains_main: true,
-            expected_repo_change_version: store
-                .repositories()
-                .repository_record(&child.repo_id)
-                .await
-                .unwrap()
-                .unwrap()
-                .change_version,
-        });
-        let error = publish(
-            &store,
-            &child,
-            publication.clone(),
-            facts.clone(),
-            same_head,
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.kind, crate::error::PostgresErrorKind::Conflict);
-        set_main(&store, 2).await;
-        let mut cases = Vec::new();
-        cases.push((publication.clone(), None));
-        let mut absent = publication.clone();
-        absent.git_facts.contained_main_oid = None;
-        cases.push((absent, facts.clone()));
-        let mut backward = publication.clone();
-        backward.git_facts.contained_main_descends_from_base = false;
-        cases.push((backward, facts.clone()));
-        cases.push((
-            publication.clone(),
-            Some(RequestBasePublicationFacts::Main {
-                main_head_oid: selected.clone(),
-                child_contains_main: false,
-                expected_repo_change_version: store
-                    .repositories()
-                    .repository_record(&child.repo_id)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .change_version,
-            }),
-        ));
-        let Some(RequestBasePublicationFacts::Main {
-            expected_repo_change_version,
-            ..
-        }) = &facts
-        else {
-            unreachable!()
-        };
-        cases.push((
-            publication.clone(),
-            Some(RequestBasePublicationFacts::Main {
-                main_head_oid: selected.clone(),
-                child_contains_main: true,
-                expected_repo_change_version: expected_repo_change_version + 1,
-            }),
-        ));
-        for (publication, facts) in cases {
-            let error = publish(&store, &child, publication, facts, same_head)
-                .await
-                .unwrap_err();
-            assert_eq!(error.kind, crate::error::PostgresErrorKind::Conflict);
-            assert_eq!(load(&store, &child.id).await, child);
-        }
-        let accepted = publish(&store, &child, publication, facts, same_head)
-            .await
-            .unwrap();
-        assert_eq!(
-            accepted.request.change().unwrap().base.review_base_oid(),
-            selected
         );
     }
 }

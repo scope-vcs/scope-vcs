@@ -1,6 +1,6 @@
 import { Suspense, use, type ReactNode } from 'react'
 
-export type RequestDiscussionAvailability = boolean | Promise<boolean>
+type RequestDiscussionAvailability = boolean | Promise<boolean>
 
 type RenderDiscussion = (available: boolean) => ReactNode
 

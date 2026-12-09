@@ -12,8 +12,8 @@ use std::{
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[path = "progress/process.rs"]
-pub mod process;
-pub use process::run_cancellable;
+pub(crate) mod process;
+pub(crate) use process::run_cancellable;
 
 const CANCELLATION_CLEANUP_GRACE: Duration = Duration::from_millis(250);
 
@@ -32,15 +32,15 @@ impl CancellationToken {
         }
     }
 
-    pub fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
 
-    pub fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    pub fn check(&self) -> anyhow::Result<()> {
+    pub(crate) fn check(&self) -> anyhow::Result<()> {
         if self.is_cancelled() {
             Err(Cancelled.into())
         } else {
@@ -56,7 +56,7 @@ impl Default for CancellationToken {
 }
 
 #[derive(Debug)]
-pub struct Cancelled;
+pub(crate) struct Cancelled;
 
 impl fmt::Display for Cancelled {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -66,7 +66,7 @@ impl fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
-pub struct PreparationProgress {
+pub(crate) struct PreparationProgress {
     started: Instant,
     stage: Arc<Mutex<String>>,
     stopped: Arc<AtomicBool>,
@@ -78,7 +78,7 @@ pub struct PreparationProgress {
 }
 
 impl PreparationProgress {
-    pub fn start(stage: impl Into<String>) -> anyhow::Result<Self> {
+    pub(crate) fn start(stage: impl Into<String>) -> anyhow::Result<Self> {
         install_ctrl_c_handler()?;
         let cancellation = CancellationToken::new();
         *ACTIVE_CANCELLATION
@@ -179,11 +179,11 @@ impl PreparationProgress {
         })
     }
 
-    pub fn cancellation(&self) -> CancellationToken {
+    pub(crate) fn cancellation(&self) -> CancellationToken {
         self.cancellation.clone()
     }
 
-    pub fn set_stage(&self, stage: impl Into<String>) -> anyhow::Result<()> {
+    pub(crate) fn set_stage(&self, stage: impl Into<String>) -> anyhow::Result<()> {
         self.cancellation.check()?;
         let stage = stage.into();
         *self
@@ -202,7 +202,7 @@ impl PreparationProgress {
         Ok(())
     }
 
-    pub fn pause(&self) -> ProgressPause<'_> {
+    pub(crate) fn pause(&self) -> ProgressPause<'_> {
         self.paused.store(true, Ordering::Release);
         let _guard = self
             .render_lock
@@ -214,7 +214,7 @@ impl PreparationProgress {
         ProgressPause { progress: self }
     }
 
-    pub fn finish(&mut self) -> anyhow::Result<()> {
+    pub(crate) fn finish(&mut self) -> anyhow::Result<()> {
         self.stop_renderer();
         self.cancellation.check()
     }
@@ -245,7 +245,7 @@ impl Drop for PreparationProgress {
     }
 }
 
-pub struct ProgressPause<'a> {
+pub(crate) struct ProgressPause<'a> {
     progress: &'a PreparationProgress,
 }
 

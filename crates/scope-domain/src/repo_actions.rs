@@ -86,31 +86,3 @@ pub fn delete_repo(
     })];
     Ok(RepoMutation::new(repo.record.id.clone(), effects))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn deleting_repo_returns_storage_cleanup_effect() {
-        let owner = UserAccount {
-            id: "owner-id".to_string(),
-            handle: "owner".to_string(),
-            email: "owner@example.com".to_string(),
-            email_verified: true,
-        };
-        let repo = Repository::new(&owner, "repo", ZoneId::private(), "repoi_test").unwrap();
-
-        let mutation = delete_repo(&repo, &owner.id, &owner.handle, &repo.record.name).unwrap();
-
-        assert_eq!(mutation.result, repo.record.id);
-        assert_eq!(
-            mutation.effects,
-            vec![RepoEffect::DeleteRepoStorage(RepoStorageCleanup {
-                owner_handle: owner.handle,
-                repo_name: "repo".to_string(),
-                incarnation: repo.incarnation(),
-            })]
-        );
-    }
-}

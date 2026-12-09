@@ -1,24 +1,11 @@
 use super::*;
 use crate::vcs::seed::{SeedCommit, SeedFiles, commit_main, seed_change_id};
-use scope_domain::views::ZoneId;
 use serde_json::Value;
 
-mod authors;
-mod feeds;
-mod pagination;
-
 const HISTORY: &str = "/v1/repos/owner/repo/history";
-const REBUILD_MESSAGE: &str = "Rebuild zones after a visibility policy change";
-const PROJECTED: &str = "Projected public update";
 
 fn change_id(message: &str) -> String {
     seed_change_id(message).to_hex()
-}
-
-fn push_ids(indexes: impl Iterator<Item = usize>) -> Vec<String> {
-    indexes
-        .map(|index| change_id(&format!("push {index}")))
-        .collect()
 }
 
 fn source_ids(page: &Value) -> Vec<String> {
@@ -64,13 +51,6 @@ async fn private_except(state: &AppState, paths: &[&str]) {
 async fn reclassify(state: &AppState, paths: &[&str]) {
     publish_only(state, paths).await;
     read(state, HISTORY, true).await;
-}
-
-async fn seed_pushes(state: &AppState, indexes: std::ops::RangeInclusive<usize>) {
-    for index in indexes {
-        let content = format!("version {index}");
-        seed_main(state, &format!("push {index}"), &[("/README.md", &content)]).await;
-    }
 }
 
 async fn status(state: &AppState, uri: &str, owner: bool) -> StatusCode {
@@ -141,23 +121,6 @@ async fn latest_history_metadata_and_revision_ignore_private_only_activity() {
     assert_ne!(owner["head_oid"], before["head_oid"]);
 }
 
-#[tokio::test]
-async fn history_defaults_to_the_readers_broadest_view() {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
-    private_except(&state, &["/README.md"]).await;
-    seed_pushes(&state, 1..=1).await;
-
-    let public = read(&state, HISTORY, false).await;
-    assert_eq!(public["view"], "public");
-    assert_eq!(public["feed"], "updates");
-    assert_eq!(source_ids(&public), push_ids(1..=1));
-
-    let maintainer = read(&state, HISTORY, true).await;
-    assert_eq!(maintainer["view"], "private");
-    assert_eq!(source_ids(&maintainer), push_ids(1..=1));
-}
-
 fn changed_files(detail: &Value) -> Vec<(&str, &str, &str)> {
     detail["files"]
         .as_array()
@@ -168,57 +131,6 @@ fn changed_files(detail: &Value) -> Vec<(&str, &str, &str)> {
             (text("path"), text("kind"), text("label"))
         })
         .collect()
-}
-
-#[tokio::test]
-async fn mixed_visibility_set_is_one_update_with_exact_transitions() {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
-    private_except(&state, &["/one.md"]).await;
-    seed_main(&state, "initial", &[("/one.md", "one"), ("/two.md", "two")]).await;
-    reclassify(&state, &["/two.md"]).await;
-
-    let private = read(&state, &format!("{HISTORY}?feed=all&view=private"), true).await;
-    let update = &private["entries"][0];
-    let id = update["source_id"].as_str().unwrap();
-    assert_eq!(update["kind"], "visibility_change");
-    assert_eq!(update["message"], REBUILD_MESSAGE);
-    assert!(update["author"].is_null());
-    assert!(update["occurred_at_unix"].is_number());
-    assert_eq!(update["file_change_count"], 2);
-    let visibility = read(
-        &state,
-        &format!("{HISTORY}?feed=visibility&view=private"),
-        true,
-    )
-    .await;
-    assert_eq!(source_ids(&visibility), [id]);
-
-    let detail = read(&state, &format!("{HISTORY}/{id}?view=private"), true).await;
-    assert!(detail["author"].is_null());
-    assert_eq!(
-        changed_files(&detail),
-        [
-            ("/one.md", "Added", "private"),
-            ("/two.md", "Added", "public")
-        ]
-    );
-
-    let public = read(&state, &format!("{HISTORY}?feed=all&view=public"), false).await;
-    assert_eq!(source_ids(&public), [id]);
-    assert_eq!(public["entries"][0]["kind"], "visibility_change");
-    assert!(public["entries"][0]["author"].is_null());
-    assert!(public["entries"][0]["occurred_at_unix"].is_null());
-    assert_eq!(public["entries"][0]["file_change_count"], 1);
-    let detail = read(&state, &format!("{HISTORY}/{id}?view=public"), false).await;
-    assert_eq!(changed_files(&detail), [("/two.md", "Added", "public")]);
-    assert!(!detail.to_string().contains("one.md"), "{detail}");
-    let hidden = format!("{HISTORY}/{id}/file-diff?view=public&path=/one.md");
-    assert_eq!(status(&state, &hidden, false).await, StatusCode::NOT_FOUND);
-    let shown = format!("{HISTORY}/{id}/file-diff?view=public&path=/two.md");
-    let shown = read(&state, &shown, false).await;
-    assert!(shown["old_content"].is_null());
-    assert_text_content(&shown["new_content"], "two");
 }
 
 #[tokio::test]

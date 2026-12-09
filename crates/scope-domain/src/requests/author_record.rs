@@ -224,6 +224,3 @@ fn author_rating(score_sum: u64, count: u64) -> Result<Option<AuthorRating>, Dom
     }
     Ok((count > 0).then_some(AuthorRating { score_sum, count }))
 }
-
-#[cfg(test)]
-mod tests;

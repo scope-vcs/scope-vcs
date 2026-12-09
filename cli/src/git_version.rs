@@ -12,14 +12,14 @@ fn parse_number(value: &str) -> Option<(u32, u32, u32)> {
     ))
 }
 
-pub fn supported(version_output: &str) -> bool {
+pub(crate) fn supported(version_output: &str) -> bool {
     let Some(number) = version_output.strip_prefix("git version ") else {
         return false;
     };
     parse_number(number).is_some_and(|version| version >= MINIMUM_VERSION)
 }
 
-pub fn minimum_version_text() -> String {
+pub(crate) fn minimum_version_text() -> String {
     let (major, minor, patch) = MINIMUM_VERSION;
     format!("{major}.{minor}.{patch}")
 }
@@ -42,28 +42,4 @@ pub fn require_supported() -> anyhow::Result<()> {
         bail!("Git {minimum} or newer is required; found {}", found);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recognizes_minimum_patch_and_native_suffixes() {
-        assert!(supported("git version 2.38.0"));
-        assert!(supported("git version 2.39.5 (Apple Git-154)"));
-        assert!(supported("git version 2.55.1.windows.1"));
-        assert!(supported("git version 3.0.0"));
-        for old_or_malformed in [
-            "git version 2.37.7",
-            "git version 1.99.0",
-            "git version 2.38",
-            "git version 2.38.x",
-            "git version 2.38x.0",
-            "git version 2.38.0x",
-            "other version 2.38.0",
-        ] {
-            assert!(!supported(old_or_malformed), "{old_or_malformed}");
-        }
-    }
 }

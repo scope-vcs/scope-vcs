@@ -16,7 +16,7 @@ export function requestCloseDraft(resolvedBy: readonly LinkedRequestResponse[]):
   return { reason: null, fixedBy: merged && otherMerged.length === 0 ? merged.id : NO_REQUEST, reference: '' }
 }
 
-export function requestReference(text: string) {
+function requestReference(text: string) {
   const reference = text.trim().replace(/^.*\/requests\/([^/?#]+).*$/, '$1')
   return /^#[1-9]\d*$/.test(reference) ? `gh-${reference.slice(1)}` : reference
 }

@@ -24,3 +24,23 @@ pub(crate) fn git_stdout(
     assert_success(&output, "inspect Git checkout");
     String::from_utf8(output.stdout).unwrap().trim().to_string()
 }
+
+pub(crate) fn commit_all(cwd: &Path, message: &str) -> String {
+    super::git::run_git(cwd, ["add", "-A"]);
+    super::git::run_git(
+        cwd,
+        [
+            "-c",
+            "user.name=Scope Test",
+            "-c",
+            "user.email=scope@example.test",
+            "commit",
+            "-qm",
+            message,
+        ],
+    );
+    String::from_utf8(super::git::run_git(cwd, ["rev-parse", "HEAD"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned()
+}

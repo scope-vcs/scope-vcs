@@ -338,7 +338,3 @@ fn normalize_repo_name(name: &str) -> anyhow::Result<String> {
     }
     Ok(name)
 }
-
-#[cfg(test)]
-#[path = "init_tests.rs"]
-mod tests;

@@ -54,8 +54,8 @@ pub use upload::{
 };
 pub use wire::{
     ApplyRequest, ApplyResponse, CommittedZone, INLINE_UPLOAD_LIMIT_BYTES, MAIN_REF,
-    ManifestChunkPage, MergeRequest, MergeResponse, NATIVE_PROTOCOL_VERSION,
-    NativeRequestRevisionRequest, NativeRequestRevisionResponse, ObjectsRequest, OpenRequest,
-    OpenResponse, PrepareRequest, PrepareResponse, PublishedSlabDescriptor, SyncRequest,
-    SyncResponse, UploadedObject, WireObject, ZoneFrontierSummary,
+    ManifestChunkPage, NATIVE_PROTOCOL_VERSION, NativeRequestRevisionRequest,
+    NativeRequestRevisionResponse, ObjectsRequest, OpenRequest, OpenResponse, PrepareRequest,
+    PrepareResponse, PublishedSlabDescriptor, SyncRequest, SyncResponse, UploadedObject,
+    WireObject, ZoneFrontierSummary,
 };

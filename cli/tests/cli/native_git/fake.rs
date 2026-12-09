@@ -1,7 +1,4 @@
-use crate::{
-    push::{cgi_response, run_http_backend},
-    support::*,
-};
+use crate::support::*;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -14,8 +11,9 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
+    io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
 };
 
@@ -588,4 +586,35 @@ impl Native {
             );
         }
     }
+}
+
+fn run_http_backend(environment: &[(&str, String)], body: &[u8]) -> Vec<u8> {
+    let mut child = Command::new("git")
+        .arg("http-backend")
+        .envs(environment.iter().map(|(key, value)| (*key, value)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(body).unwrap();
+    child.wait_with_output().unwrap().stdout
+}
+
+fn cgi_response(output: &[u8]) -> Response {
+    let split = output
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap();
+    let mut response = Response::builder();
+    for line in String::from_utf8_lossy(&output[..split]).lines() {
+        let (name, value) = line.split_once(": ").unwrap();
+        response = if name.eq_ignore_ascii_case("status") {
+            response.status(value[..3].parse::<u16>().unwrap())
+        } else {
+            response.header(name, value)
+        };
+    }
+    response
+        .body(axum::body::Body::from(output[split + 4..].to_vec()))
+        .unwrap()
 }

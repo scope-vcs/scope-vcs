@@ -17,7 +17,7 @@ use std::{
 };
 
 #[derive(Debug, Serialize)]
-pub struct StatusReport {
+pub(crate) struct StatusReport {
     pub workspace: PathBuf,
     pub repository: String,
     pub view: ViewId,
@@ -34,7 +34,7 @@ pub struct StatusReport {
 
 pub(crate) type Analyzer<'a> = &'a dyn Fn(&Path) -> anyhow::Result<AnalyzerOutput>;
 
-pub fn workspace_status(
+pub(crate) fn workspace_status(
     workspace: &mut Workspace,
     analyze: Analyzer<'_>,
 ) -> anyhow::Result<StatusReport> {
@@ -93,14 +93,14 @@ pub fn workspace_status(
 }
 
 #[derive(Debug, Serialize)]
-pub struct ListedWorkspace {
+pub(crate) struct ListedWorkspace {
     #[serde(flatten)]
     pub workspace: RegisteredWorkspace,
     pub present: bool,
     pub current: bool,
 }
 
-pub fn list_workspaces(workspace: &Workspace) -> anyhow::Result<Vec<ListedWorkspace>> {
+pub(crate) fn list_workspaces(workspace: &Workspace) -> anyhow::Result<Vec<ListedWorkspace>> {
     Ok(registry::list(&workspace.store)?
         .into_iter()
         .map(|registered| ListedWorkspace {
@@ -111,7 +111,7 @@ pub fn list_workspaces(workspace: &Workspace) -> anyhow::Result<Vec<ListedWorksp
         .collect())
 }
 
-pub fn status_lines(report: &StatusReport) -> Vec<String> {
+pub(crate) fn status_lines(report: &StatusReport) -> Vec<String> {
     let mut lines = vec![format!(
         "Native workspace {} ({} view) at {}",
         report.repository,

@@ -7,7 +7,6 @@ members = [
     "crates/scope-analyzer",
     "crates/scope-dependency-analyzer",
     "crates/scope-domain",
-    "crates/scope-languages",
     "crates/scope-polyglot-adapters",
     "crates/scope-postgres",
     "crates/scope-storage",
@@ -53,10 +52,7 @@ repository = "https://github.com/adamblumoff/scope-vcs"
 [workspace.dependencies]
 anyhow = "1.0.104"
 async-trait = "0.1.89"
-aws-credential-types = "1.3.0"
 aws-sdk-s3 = { version = "1.149.0", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
-aws-sigv4 = "1.6.0"
-aws-smithy-http = "0.64.0"
 axum = "0.8.7"
 axum-tracing-opentelemetry = "0.42"
 base64 = "0.22.1"
@@ -93,7 +89,6 @@ url = "2.5.8"
 scope_api_contract = { package = "scope-api-contract", path = "crates/scope-api-contract" }
 scope_dependency_analyzer = { package = "scope-dependency-analyzer", path = "crates/scope-dependency-analyzer" }
 scope_domain = { package = "scope-domain", path = "crates/scope-domain" }
-scope_languages = { package = "scope-languages", path = "crates/scope-languages" }
 scope_polyglot_adapters = { package = "scope-polyglot-adapters", path = "crates/scope-polyglot-adapters" }
 scope_git_process = { package = "scope-git-process", path = "crates/scope-git-process" }
 scope_storage = { package = "scope-storage", path = "crates/scope-storage" }
