@@ -20,14 +20,14 @@ use crate::{
 use scope_domain::{
     repository::{RepositoryIncarnation, VcsBackend, access::RepositoryAccessContext},
     requests::{
-        ReopenParentPin, ReopenRequestFacts, ReopenRequestInput, Request, RequestChange,
-        RequestState, RequestTimelineMutation, StoppedAutoMergeIntent,
+        ReopenParentPin, ReopenRequestFacts, ReopenRequestInput, Request, RequestBase,
+        RequestChange, RequestState, RequestTimelineMutation, StoppedAutoMergeIntent,
         ensure_request_reopen_allowed, reopen_request as reopen, reopened_onto_landed_parent,
         request_actor_role,
     },
 };
 use scope_postgres::{
-    db::{RequestStackChildFacts, RequestStore, ops_contain},
+    db::{RequestStackChildFacts, RequestStore},
     error::PostgresError,
 };
 use scope_product_analytics::{EventSource, ProductEvent};
@@ -218,14 +218,15 @@ async fn native_head_facts(
         Some(parent_id) => state.metadata.requests().request_by_id(parent_id).await?,
         None => None,
     };
-    if let Some(parent) = parent.as_ref() {
-        let parent_tree = store
-            .latest_request_revision(&parent.id)
-            .await?
-            .map(|parent| parent.tree_ops())
-            .unwrap_or_default();
+    if let (Some(parent), RequestBase::Request { revision_id, .. }) =
+        (parent.as_ref(), &change.base)
+    {
         let parent_head_oid = parent.change()?.head_oid.clone();
-        let parent_contains_pin = ops_contain(&parent_tree, &revision.base_ops);
+        let parent_contains_pin = store
+            .request_lineage_contains(&parent.id, revision_id)
+            .await?;
+        let latest = store.latest_request_revision(&parent.id).await?;
+        let exact = latest.is_some_and(|latest| latest.revision_id == *revision_id);
         if reopened_onto_landed_parent(request, Some(parent)).is_some() {
             let zones = repo.views.view_zones(&request.view);
             let view_main = store
@@ -239,9 +240,9 @@ async fn native_head_facts(
                 base_version: change.base_version,
                 parent_contains_pin,
                 main_contains_pin: parent_contains_pin,
-                contained_main_oid: Some(view_main.clone()),
+                contained_main_oid: exact.then(|| view_main.clone()),
                 accepted_view_main_oid: Some(view_main),
-                contained_main_descends_from_ancestor: parent_contains_pin,
+                contained_main_descends_from_ancestor: parent_contains_pin && exact,
             });
         }
         facts.parent_pin = Some(ReopenParentPin {
@@ -249,8 +250,7 @@ async fn native_head_facts(
             parent_contains_pin,
         });
     }
-    let tree = (change.head_oid.as_str(), &revision.tree_ops());
-    facts.stack_children = crate::vcs::stack_child_facts(state, request, tree).await?;
+    facts.stack_children = crate::vcs::stack_child_facts(state, request, &change.head_oid).await?;
     Ok(facts)
 }
 

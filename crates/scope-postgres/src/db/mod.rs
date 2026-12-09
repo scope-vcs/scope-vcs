@@ -172,7 +172,7 @@ pub use native_vcs::{
     NativePathState, NativePendingSlab, NativePolicyRules, NativeRequestRevision,
     NativeRequestUpload, NativeSlabRecord, NativeSlabWrite, NativeStoredObject, NativeUploadTicket,
     NativeZoneCommit, NativeZoneFrontier, NativeZoneHead, NativeZoneOps, NativeZoneSeqs,
-    compose_ops, native_state_key, ops_contain,
+    compose_ops, native_state_key,
 };
 pub use repo_change_notifications::RepoChangeListener;
 pub use repo_collaboration::{

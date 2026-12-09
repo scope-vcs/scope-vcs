@@ -592,6 +592,7 @@ mod carrier_pull_requests;
 mod github_merge_landing;
 mod github_pushes;
 mod integration_conflict;
+mod lineage;
 
 mod auto_merge;
 mod carried;

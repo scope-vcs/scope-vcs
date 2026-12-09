@@ -361,3 +361,117 @@ fn native_git_checkout_preserves_stacked_base_when_parent_moves_before_restack()
     );
     native.assert_native_only();
 }
+
+#[test]
+fn native_git_restack_onto_main_reparents_a_child_of_a_closed_parent() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.scope(&work, ["request", "start", "parent"]);
+    commit(&work, "parent.txt", "parent\n");
+    native.scope(&work, ["request", "push"]);
+    native.scope(&work, ["request", "start", "child", "--base", "req_parent"]);
+    commit(&work, "child.txt", "child\n");
+    native.scope(&work, ["request", "push"]);
+    let mut parent = native.fake.find("req_parent").unwrap();
+    parent["state"] = json!("Closed");
+    native.insert("parent", parent);
+
+    let seed = native.dir("seed");
+    native.fetch_into(&seed, "refs/heads/main");
+    fs::write(seed.join("child.txt"), "main\n").unwrap();
+    commit_all(&seed, "Main moves");
+    native.publish("seed", "HEAD:refs/heads/main");
+    let main = native.remote_ref("refs/heads/main").unwrap();
+
+    let stopped = native.scope_error(&work, ["request", "restack", "--onto", "main"]);
+    assert!(
+        stopped["message"].as_str().unwrap().contains("conflict"),
+        "{stopped}"
+    );
+    assert_eq!(
+        config(&work, "branch.child.scopeRequestRestackBase"),
+        "main"
+    );
+    assert_eq!(config(&work, "branch.child.scopeRequestRestackOnto"), main);
+    fs::write(work.join("child.txt"), "child\n").unwrap();
+    run_git(&work, ["add", "child.txt"]);
+    let restacked = native.scope(&work, ["request", "restack", "--continue"]);
+    assert_eq!(restacked["result"]["status"], "pushed");
+    assert_eq!(restacked["result"]["original_base"]["kind"], "request");
+    assert_eq!(restacked["result"]["selected_base"]["kind"], "main");
+    assert_eq!(
+        restacked["result"]["selected_base"]["review_base_oid"],
+        main
+    );
+    let child = native.fake.find("req_child").unwrap();
+    assert_eq!(child["change"]["base"]["kind"], "main");
+    assert_eq!(child["change"]["base_version"], 2);
+    assert_eq!(native.remote_ref("refs/requests/child^").unwrap(), main);
+    assert!(!work.join("parent.txt").exists());
+    assert_eq!(
+        fs::read_to_string(work.join("child.txt")).unwrap(),
+        "child\n"
+    );
+    assert_eq!(config(&work, "branch.child.scopeRequestBaseOid"), main);
+    let seen = native.fake.seen.lock().unwrap().clone();
+    assert!(seen.contains(&format!("base main:{main} at 1")), "{seen:?}");
+    let restacking = std::process::Command::new("git")
+        .current_dir(&work)
+        .args(["config", "branch.child.scopeRequestRestackBase"])
+        .output()
+        .unwrap();
+    assert!(!restacking.status.success(), "{restacking:?}");
+    native.assert_native_only();
+}
+
+#[test]
+fn native_git_restack_onto_main_recovers_when_the_reparent_push_fails() {
+    let native = Native::start();
+    let work = native.checkout("work");
+    native.scope(&work, ["request", "start", "parent"]);
+    commit(&work, "parent.txt", "parent\n");
+    native.scope(&work, ["request", "push"]);
+    native.scope(&work, ["request", "start", "child", "--base", "req_parent"]);
+    commit(&work, "child.txt", "child\n");
+    native.scope(&work, ["request", "push"]);
+    let seed = native.dir("seed");
+    native.fetch_into(&seed, "refs/heads/main");
+    commit(&seed, "main.txt", "main\n");
+    native.publish("seed", "HEAD:refs/heads/main");
+    let main = native.remote_ref("refs/heads/main").unwrap();
+
+    *native.fake.reject_reparent.lock().unwrap() = true;
+    let failed = native.scope_error(&work, ["request", "restack", "--onto", "main"]);
+    let message = failed["message"].as_str().unwrap();
+    assert!(message.contains("Run scope request push"), "{failed}");
+    assert_eq!(
+        native.fake.find("req_child").unwrap()["change"]["base"]["kind"],
+        "request"
+    );
+    assert_eq!(
+        config(&work, "branch.child.scopeRequestRestackBase"),
+        "main"
+    );
+    assert_eq!(config(&work, "branch.child.scopeRequestBaseOid"), main);
+    let unset = |key: &str| {
+        let output = std::process::Command::new("git")
+            .current_dir(&work)
+            .args(["config", &format!("branch.child.{key}")])
+            .output()
+            .unwrap();
+        !output.status.success()
+    };
+    assert!(unset("scopeRequestRestackFrom"));
+    assert!(unset("scopeRequestRestackOnto"));
+
+    native.scope(&work, ["request", "push"]);
+    let child = native.fake.find("req_child").unwrap();
+    assert_eq!(child["change"]["base"]["kind"], "main");
+    assert_eq!(child["change"]["base"]["review_base_oid"], main);
+    assert_eq!(native.remote_ref("refs/requests/child^").unwrap(), main);
+    assert!(unset("scopeRequestRestackBase"));
+    let seen = native.fake.seen.lock().unwrap().clone();
+    let selections = seen.iter().filter(|line| line.starts_with("base main:"));
+    assert_eq!(selections.count(), 2, "{seen:?}");
+    native.assert_native_only();
+}

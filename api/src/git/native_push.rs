@@ -317,6 +317,31 @@ pub(super) fn merge_base(
     Ok(Some(oid.trim().to_string()).filter(|oid| !oid.is_empty()))
 }
 
+pub(super) fn keeps_tree(
+    repo: &Path,
+    old: &str,
+    (base, new): (&str, &str),
+    timeout: Duration,
+) -> Result<bool, ApiError> {
+    let tree = format!("{old}^{{tree}}");
+    let args = ["rev-parse", "--verify", tree.as_str()];
+    let old_tree = text(succeeded(bounded(
+        repo,
+        &args,
+        (None, MAX_OID_BYTES),
+        timeout,
+    )?)?)?;
+    let range = format!("{base}..{new}");
+    let args = ["rev-list", "--format=%T", range.as_str()];
+    let listed = text(succeeded(bounded(
+        repo,
+        &args,
+        (None, MAX_DIFF_BYTES),
+        timeout,
+    )?)?)?;
+    Ok(listed.lines().any(|line| line == old_tree.trim()))
+}
+
 fn file_mode(raw: &str, path: &ScopePath) -> Result<FileMode, ApiError> {
     match raw {
         "100644" => Ok(FileMode::Regular),

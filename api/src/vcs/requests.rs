@@ -16,7 +16,7 @@ use scope_domain::{
 use scope_postgres::db::{
     NativeRequestRevision, NativeRequestUpload, NativeZoneOps, RepositoryReadPolicy,
     RequestBasePublicationFacts, RequestParentPublicationFacts, RequestStackChildFacts,
-    compose_ops, ops_contain,
+    compose_ops,
 };
 use scope_product_analytics::{EventSource, ProductEvent, RequestRevisionKind};
 use scope_vcs::{NativeRequestRevisionRequest, NativeRequestRevisionResponse, native_revision_oid};
@@ -25,9 +25,9 @@ const MAX_REVISION_MESSAGE_BYTES: usize = 64 * 1024;
 
 async fn parent_revision(
     state: &AppState,
-    request: &Request,
+    base: &RequestBase,
 ) -> Result<Option<NativeRequestRevision>, ApiError> {
-    let RequestBase::Request { request_id, .. } = &request.change()?.base else {
+    let RequestBase::Request { request_id, .. } = base else {
         return Ok(None);
     };
     Ok(state
@@ -37,39 +37,46 @@ async fn parent_revision(
         .await?)
 }
 
-async fn pinned_tree(state: &AppState, request: &Request) -> Result<NativeZoneOps, ApiError> {
-    let store = state.metadata.native_vcs();
-    if let Some(revision) = store.latest_request_revision(&request.id).await? {
-        return Ok(revision.base_ops);
-    }
+async fn lineage_contains(
+    state: &AppState,
+    base: &RequestBase,
+    latest_revision_id: Option<&str>,
+) -> Result<bool, ApiError> {
     let RequestBase::Request {
         request_id,
         revision_id,
         ..
-    } = &request.change()?.base
+    } = base
     else {
-        return Ok(NativeZoneOps::new());
+        return Ok(false);
     };
-    Ok(store
-        .request_revision(request_id, revision_id)
+    if latest_revision_id == Some(revision_id.as_str()) {
+        return Ok(true);
+    }
+    Ok(state
+        .metadata
+        .native_vcs()
+        .request_lineage_contains(request_id, revision_id)
+        .await?)
+}
+
+async fn repo_change_version(state: &AppState, repo: &NativeRepo) -> Result<u64, ApiError> {
+    state
+        .metadata
+        .native_vcs()
+        .repository_change_version(&repo.repo_id)
         .await?
-        .map(|pinned| pinned.tree_ops())
-        .unwrap_or_default())
+        .ok_or_else(|| ApiError::not_found("repository not found"))
 }
 
 async fn parent_facts(
     state: &AppState,
     repo: &NativeRepo,
-    request: &Request,
+    target: &RequestBase,
     parent_revision: Option<&NativeRequestRevision>,
     (base, repinned): (&BaseSeqs, bool),
 ) -> Result<Option<RequestBasePublicationFacts>, ApiError> {
-    let RequestBase::Request {
-        request_id,
-        revision_id,
-        ..
-    } = &request.change()?.base
-    else {
+    let RequestBase::Request { request_id, .. } = target else {
         return Ok(None);
     };
     let unavailable = || ApiError::conflict("the parent request has no pushed revision");
@@ -81,9 +88,8 @@ async fn parent_facts(
         .ok_or_else(unavailable)?;
     let revision = parent_revision.ok_or_else(unavailable)?;
     let change = parent.change()?;
-    let parent_contains_pin = repinned
-        || revision.revision_id == *revision_id
-        || ops_contain(&revision.tree_ops(), &pinned_tree(state, request).await?);
+    let parent_contains_pin =
+        repinned || lineage_contains(state, target, Some(&revision.revision_id)).await?;
     let child_contains_pin = revision
         .base_zone_seqs
         .iter()
@@ -96,14 +102,74 @@ async fn parent_facts(
             base_version: change.base_version,
             parent_contains_pin,
             child_contains_pin,
-            expected_repo_change_version: state
-                .metadata
-                .native_vcs()
-                .repository_change_version(&repo.repo_id)
-                .await?
-                .ok_or_else(|| ApiError::not_found("repository not found"))?,
+            expected_repo_change_version: repo_change_version(state, repo).await?,
         },
     )))
+}
+
+fn selected_base(
+    request: &Request,
+    selected: Option<RequestBase>,
+    (parent, proven): (Option<&NativeRequestRevision>, Option<&str>),
+    contained_main_oid: Option<&String>,
+) -> Result<Option<RequestBase>, ApiError> {
+    match selected {
+        Some(RequestBase::Main { .. }) => {
+            let review_base_oid = contained_main_oid.cloned().ok_or_else(|| {
+                ApiError::conflict(
+                    "main moved during the restack; fetch main, restack, and push again",
+                )
+            })?;
+            Ok(Some(RequestBase::Main { review_base_oid }))
+        }
+        Some(base) => Ok(Some(base)),
+        None => Ok(match (&request.change()?.base, parent) {
+            (
+                RequestBase::Request {
+                    request_id,
+                    revision_id,
+                    ..
+                },
+                Some(parent),
+            ) if parent.revision_id != *revision_id
+                && proven == Some(parent.revision_id.as_str()) =>
+            {
+                Some(RequestBase::Request {
+                    request_id: request_id.clone(),
+                    revision_id: parent.revision_id.clone(),
+                    head_oid: parent.head_oid.clone(),
+                })
+            }
+            _ => None,
+        }),
+    }
+}
+
+fn revision_git_facts(
+    previous: Option<&NativeRequestRevision>,
+    (base, base_ops): (&BaseSeqs, &NativeZoneOps),
+    (old_base, new_base): (&RequestBase, Option<&RequestBase>),
+    (kept_old_tree, contained_main_oid): (bool, Option<String>),
+) -> RequestRevisionGitFacts {
+    let Some(previous) = previous else {
+        return RequestRevisionGitFacts {
+            contains_old_head: true,
+            contained_main_oid,
+            contained_main_descends_from_base: true,
+        };
+    };
+    let rebased = new_base.is_some_and(|new_base| new_base != old_base)
+        || previous.base_zone_seqs != *base
+        || previous.base_ops != *base_ops;
+    let descends = previous
+        .base_zone_seqs
+        .iter()
+        .all(|(zone, seq)| base.get(zone).is_some_and(|new| new >= seq));
+    RequestRevisionGitFacts {
+        contains_old_head: kept_old_tree && !rebased,
+        contained_main_oid,
+        contained_main_descends_from_base: descends,
+    }
 }
 
 async fn base_seqs(
@@ -160,7 +226,7 @@ pub(crate) async fn current_policy(
 pub(crate) async fn child_facts(
     state: &AppState,
     request: &Request,
-    (head_oid, tree): (&str, &NativeZoneOps),
+    head_oid: &str,
 ) -> Result<Vec<RequestStackChildFacts>, ApiError> {
     let children = state
         .metadata
@@ -175,7 +241,7 @@ pub(crate) async fn child_facts(
             request_id: child.id.clone(),
             head_oid: change.head_oid.clone(),
             base_version: change.base_version,
-            parent_contains_pin: ops_contain(tree, &pinned_tree(state, &child).await?),
+            parent_contains_pin: lineage_contains(state, &change.base, None).await?,
             main_contains_pin: false,
             contained_main_oid: None,
             accepted_view_main_oid: None,
@@ -188,7 +254,7 @@ pub(crate) async fn child_facts(
 pub(super) async fn upload_revision(
     state: &AppState,
     author: NativeRequestAuthor,
-    body: NativeRequestRevisionRequest,
+    (body, selected, kept_old_tree): (NativeRequestRevisionRequest, Option<RequestBase>, bool),
     source: EventSource,
 ) -> Result<NativeRequestRevisionResponse, ApiError> {
     let NativeRequestAuthor {
@@ -222,7 +288,13 @@ pub(super) async fn upload_revision(
     rebuild::ensure_current_policy(state, &repo).await?;
     let zone_ops: NativeZoneOps = paths::zone_ops(&repo.repo_config, &repo.view, &body.ops)?;
     let (base, at_head) = base_seqs(state, &repo, &body.base_zone_seqs).await?;
-    let parent = parent_revision(state, &request).await?;
+    let target = selected.as_ref().unwrap_or(&change.base);
+    let parent = parent_revision(state, target).await?;
+    let previous = state
+        .metadata
+        .native_vcs()
+        .latest_request_revision(&request.id)
+        .await?;
     if let Some(pinned) = &body.base_revision_id
         && parent.as_ref().map(|parent| &parent.revision_id) != Some(pinned)
     {
@@ -242,11 +314,13 @@ pub(super) async fn upload_revision(
         &uploads,
     )
     .await?;
+    let tree = compose_ops(&[&base_ops, &zone_ops]);
+    let tree_ops = tree.into_values().flatten().collect::<Vec<_>>();
     let head_oid = native_revision_oid(
         &repo.incarnation_id,
         &request.id,
         &base,
-        &body.ops,
+        &tree_ops,
         &body.message,
     );
     let overlay = Some(&base_ops);
@@ -269,7 +343,7 @@ pub(super) async fn upload_revision(
     )
     .await?;
     let diff_stat = revisions::diff_stat(state, &repo, &changed, uploads.blobs()).await?;
-    let contained_main_oid = if at_head {
+    let main_head_oid = if at_head {
         state
             .metadata
             .native_vcs()
@@ -278,12 +352,56 @@ pub(super) async fn upload_revision(
     } else {
         None
     };
-    let repinned = body.base_revision_id.is_some();
-    let tree = compose_ops(&[&base_ops, &zone_ops]);
-    let stack = (
-        parent_facts(state, &repo, &request, parent.as_ref(), (&base, repinned)).await?,
-        child_facts(state, &request, (&head_oid, &tree)).await?,
+    let contained_main_oid = if main_head_oid.is_some() {
+        main_head_oid.clone()
+    } else if let (RequestBase::Request { request_id, .. }, Some(parent)) =
+        (target, parent.as_ref())
+        && parent.base_zone_seqs == base
+    {
+        state
+            .metadata
+            .requests()
+            .request_by_id(request_id)
+            .await?
+            .and_then(|parent| parent.change().ok().map(|c| c.main_ancestor_oid.clone()))
+    } else if previous
+        .as_ref()
+        .is_some_and(|previous| previous.base_zone_seqs == base)
+    {
+        Some(change.main_ancestor_oid.clone())
+    } else {
+        None
+    };
+    let proven = (parent.as_ref(), body.base_revision_id.as_deref());
+    let new_base = selected_base(&request, selected, proven, main_head_oid.as_ref())?;
+    let git_facts = revision_git_facts(
+        previous.as_ref(),
+        (&base, &base_ops),
+        (&change.base, new_base.as_ref()),
+        (kept_old_tree, contained_main_oid),
     );
+    let base_facts = match &new_base {
+        Some(RequestBase::Main { review_base_oid }) => Some(RequestBasePublicationFacts::Main {
+            main_head_oid: review_base_oid.clone(),
+            child_contains_main: true,
+            expected_repo_change_version: repo_change_version(state, &repo).await?,
+        }),
+        Some(target) => {
+            let repinned = (&base, true);
+            parent_facts(state, &repo, target, parent.as_ref(), repinned).await?
+        }
+        None => {
+            let repinned = (&base, body.base_revision_id.is_some());
+            parent_facts(state, &repo, &change.base, parent.as_ref(), repinned).await?
+        }
+    };
+    let mut children = child_facts(state, &request, &head_oid).await?;
+    if !git_facts.contains_old_head {
+        for child in &mut children {
+            child.parent_contains_pin = false;
+        }
+    }
+    let stack = (base_facts, children);
     let staged = storage::stage(state, repo.incarnation(), to_store).await?;
     let slabs = staged.slabs.clone();
     let totals = diff_stat.totals();
@@ -292,17 +410,13 @@ pub(super) async fn upload_revision(
         .requests()
         .record_native_request_revision(
             RecordRequestRevisionInput {
-                new_base: None,
+                new_base,
                 new_base_stack_depth: None,
                 request_id: request.id.clone(),
                 actor_user_id: author_id.clone(),
                 expected_old_head_oid: Some(change.head_oid.clone()),
                 new_head_oid: head_oid.clone(),
-                git_facts: RequestRevisionGitFacts {
-                    contains_old_head: true,
-                    contained_main_oid,
-                    contained_main_descends_from_base: true,
-                },
+                git_facts,
                 event_id: crate::persistence_ids::generate_prefixed_id("event_request_revision")?,
                 body: Some(body.message.trim().to_string()).filter(|note| !note.is_empty()),
                 now_unix: crate::persistence::unix_now()?,

@@ -28,10 +28,7 @@ pub async fn app_state_from_env(runtime_role: crate::RuntimeRole) -> anyhow::Res
     let git_public_url = git_public_url_from_env(Some(LOCAL_API_ORIGIN))?;
     let storage = StorageRuntime::from_env(StorageSource::Filesystem)?;
     let metadata = MetadataStore::connect_local_dev(settings.database).await?;
-    if runtime_role != crate::RuntimeRole::Worker {
-        reset_to_seed_catalog(&storage, &metadata, settings.seed_user).await?;
-    }
-    AppState::connect(
+    let state = AppState::connect(
         AppServices {
             storage,
             metadata,
@@ -41,39 +38,18 @@ pub async fn app_state_from_env(runtime_role: crate::RuntimeRole) -> anyhow::Res
         },
         runtime_role,
     )
-    .await
-}
-
-async fn reset_to_seed_catalog(
-    storage: &StorageRuntime,
-    metadata: &MetadataStore,
-    seed_user: crate::seed_user::DevSeedUser,
-) -> anyhow::Result<()> {
-    let catalog = seed::catalog(
-        storage.object_store.as_ref(),
-        storage.git_segment_store.as_ref(),
-        seed_user,
-    )
-    .await
-    .map_err(|error| {
-        anyhow::anyhow!(
-            "building local dev catalog: {}",
-            error.into_operator_diagnostic()
-        )
-    })?;
-    metadata
-        .admin()
-        .replace_catalog_for_seed(catalog)
-        .await
-        .map_err(|error| anyhow::anyhow!("seeding local dev database: {}", error.message))?;
-    seed::seed_request_discussion_gallery(metadata)
-        .await
-        .map_err(|error| {
-            anyhow::anyhow!(
-                "seeding local dev request discussions: {}",
-                error.into_operator_diagnostic()
-            )
-        })
+    .await?;
+    if runtime_role != crate::RuntimeRole::Worker {
+        seed::seed(&state, settings.seed_user)
+            .await
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "seeding local dev data: {}",
+                    error.into_operator_diagnostic()
+                )
+            })?;
+    }
+    Ok(state)
 }
 
 pub(crate) async fn create_bench_cli_session(

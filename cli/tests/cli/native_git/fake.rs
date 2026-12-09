@@ -44,6 +44,7 @@ pub(super) struct Fake {
     git_root: PathBuf,
     pub(super) requests: Arc<Mutex<BTreeMap<String, Value>>>,
     pub(super) seen: Arc<Mutex<Vec<String>>>,
+    pub(super) reject_reparent: Arc<Mutex<bool>>,
     exports: Arc<Mutex<Exports>>,
 }
 
@@ -248,6 +249,36 @@ impl Fake {
         }
     }
 
+    fn select_base(&self, selection: &str, parent_head: &str) {
+        let base = match selection.split_once(':') {
+            Some(("main", oid)) => json!({"kind": "main", "review_base_oid": oid}),
+            Some(("request", pin)) => {
+                let (request_id, revision_id) = pin.split_once('@').unwrap();
+                json!({"kind": "request", "request_id": request_id, "revision_id": revision_id, "head_oid": parent_head})
+            }
+            _ => return,
+        };
+        let exports = self.exports.lock().unwrap();
+        for view in VIEWS {
+            let format = "--format=%(refname) %(objectname)";
+            let listed = git(&self.bare(view), &["for-each-ref", format, "refs/requests"]).unwrap();
+            for line in listed.lines() {
+                let (git_ref, oid) = line.split_once(' ').unwrap();
+                let key = (view.to_string(), git_ref.to_string());
+                if exports.refs.get(&key).map(String::as_str) == Some(oid) {
+                    continue;
+                }
+                let name = git_ref.strip_prefix("refs/requests/").unwrap();
+                let mut requests = self.requests.lock().unwrap();
+                if let Some(change) = requests.get_mut(name).map(|request| &mut request["change"]) {
+                    let version = change["base_version"].as_u64().unwrap_or(1) + 1;
+                    change["base"] = base.clone();
+                    change["base_version"] = json!(version);
+                }
+            }
+        }
+    }
+
     pub(super) fn sync(&self) {
         let mut exports = self.exports.lock().unwrap();
         self.sync_main(&mut exports);
@@ -357,6 +388,15 @@ async fn git_route(
     };
     let path_info = format!("/{}", uri.path().splitn(3, '/').nth(2).unwrap());
     let receives = uri.path().ends_with("/git-receive-pack");
+    let selection = header("scope-request-base");
+    let parent_head = header("scope-request-parent-head");
+    if receives && !selection.is_empty() {
+        let version = header("scope-request-base-version");
+        fake.record(format!("base {selection} at {version}"));
+        if std::mem::take(&mut *fake.reject_reparent.lock().unwrap()) {
+            return (StatusCode::CONFLICT, "selected base moved").into_response();
+        }
+    }
     let environment = [
         ("GIT_PROJECT_ROOT", fake.git_root.display().to_string()),
         ("GIT_HTTP_EXPORT_ALL", "1".into()),
@@ -372,6 +412,7 @@ async fn git_route(
     let output = tokio::task::spawn_blocking(move || {
         let output = run_http_backend(&environment, &body);
         if receives {
+            fake.select_base(&selection, &parent_head);
             fake.sync();
         }
         output
@@ -389,6 +430,7 @@ impl Native {
             git_root,
             requests: Arc::default(),
             seen: Arc::default(),
+            reject_reparent: Arc::default(),
             exports: Arc::default(),
         };
         for view in VIEWS {

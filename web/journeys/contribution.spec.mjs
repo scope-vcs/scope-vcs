@@ -149,7 +149,10 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
     await syncMain(actor)
     assert.equal(await readFile(join(actor.repo, path), 'utf8'), 'contributed from the CLI\n')
   }
-  assert.equal(await cli.maintainer.git('rev-parse', 'HEAD'), request.merged_main_oid)
+  assert.match(request.merged_main_oid, /^[0-9a-f]{40}$/)
+  const [remoteMain] = (await cli.maintainer.git('ls-remote', 'origin', 'refs/heads/main')).split(/\s+/)
+  assert.match(remoteMain, /^[0-9a-f]{40}$/)
+  assert.equal(await cli.maintainer.git('rev-parse', 'HEAD'), remoteMain)
   assert.equal(existsSync(join(cli.contributor.repo, 'internal/notes.md')), false)
 })
 

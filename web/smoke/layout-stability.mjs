@@ -4,6 +4,7 @@ import {
   owner,
   repoPath,
   requestRepoPath,
+  seededUpdateId,
   waitForClientHydration,
   withPage,
 } from './browser-smoke.mjs'
@@ -25,7 +26,7 @@ const SCENARIOS = [
   { name: 'profile', from: repoPath, to: `/${owner}` },
   { name: 'repository home', from: `/${owner}`, to: repoPath },
   { name: 'code', from: `/${owner}`, to: `${repoPath}/code` },
-  { name: 'update', from: `/${owner}`, to: `${repoPath}/updates/dev-public-1` },
+  { name: 'update', from: `/${owner}`, to: `${repoPath}/updates/${seededUpdateId}` },
   { name: 'requests', from: `/${owner}`, to: `${requestRepoPath}/requests` },
   { name: 'request', from: `${requestRepoPath}/requests`, to: requestPath },
   { name: 'request changes', from: `${requestRepoPath}/requests`, to: `${requestPath}/changes` },

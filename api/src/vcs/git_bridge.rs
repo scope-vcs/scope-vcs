@@ -5,8 +5,13 @@ use super::{
     requests, write,
 };
 use crate::{
-    error::ApiError, git::git_read_scope_user, state::AppState,
-    use_cases::git_receive::request_ref::request_actor_can_edit_ref,
+    error::ApiError,
+    git::git_read_scope_user,
+    state::AppState,
+    use_cases::{
+        git_receive::request_ref::request_actor_can_edit_ref,
+        request_base_publication::RequestBasePublicationHeaders,
+    },
 };
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
@@ -28,6 +33,8 @@ pub(crate) use super::{paths::MAX_OPS, write::MAX_MESSAGE_BYTES};
 pub(crate) use git_export::{ExportedRepo, MAIN_GIT_REF, REQUEST_GIT_REF_PREFIX, ZoneSeqs};
 
 const NATIVE_DISABLED: &str = "native Scope VCS is not enabled on this server";
+const UNBUILDABLE_PARENT: &str =
+    "the parent request has no revision this view can build on; push the parent first";
 
 pub(crate) fn native_disabled(owner: &str, repo_name: &str) -> ApiError {
     ApiError::upstream_unavailable(
@@ -209,6 +216,27 @@ impl RequestRefs {
         } else {
             Self::Named(branches)
         }
+    }
+
+    pub(crate) async fn including_selected(
+        self,
+        state: &AppState,
+        pusher: &NativeGitPusher,
+        selection: Option<&RequestBasePublicationHeaders>,
+    ) -> Result<Self, ApiError> {
+        let Some(parent_id) = selection.and_then(|selection| selection.base.parent_request_id())
+        else {
+            return Ok(self);
+        };
+        let parent = readable_parent(state, pusher, parent_id).await?;
+        let branch = parent.and_then(|parent| parent.change.map(|change| change.branch_name));
+        Ok(match (self, branch) {
+            (Self::Named(mut branches), Some(branch)) => {
+                branches.insert(branch);
+                Self::Named(branches)
+            }
+            (refs, _) => refs,
+        })
     }
 
     fn selects(&self, request: &Request, editable: &BTreeSet<String>) -> bool {
@@ -431,10 +459,34 @@ pub(crate) async fn editable_request(
         })
 }
 
-pub(crate) async fn unbuildable_parent(state: &AppState, parent_id: &str) -> ApiError {
-    let parent = match state.metadata.requests().request_by_id(parent_id).await {
+async fn readable_parent(
+    state: &AppState,
+    pusher: &NativeGitPusher,
+    parent_id: &str,
+) -> Result<Option<Request>, ApiError> {
+    let requests = state.metadata.requests();
+    let Some(parent) = requests.request_by_id(parent_id).await? else {
+        return Ok(None);
+    };
+    if parent.repo_id != pusher.repo.repo_id || parent.view != pusher.repo.view {
+        return Ok(None);
+    }
+    let invitee = requests
+        .request_is_invitee(parent_id, &pusher.user_id)
+        .await?;
+    let viewer = RequestViewer::new(pusher.access.clone(), Some(&pusher.user_id), invitee);
+    let views = pusher.repo.repo_config.views();
+    Ok(request_readable_in_git(&parent, viewer, views, &pusher.repo.view).then_some(parent))
+}
+
+pub(crate) async fn unbuildable_parent(
+    state: &AppState,
+    pusher: &NativeGitPusher,
+    parent_id: &str,
+) -> ApiError {
+    let parent = match readable_parent(state, pusher, parent_id).await {
         Ok(parent) => parent,
-        Err(error) => return error.into(),
+        Err(error) => return error,
     };
     ApiError::conflict(match parent.map(|parent| parent.state()) {
         Some(RequestState::Closed) => format!(
@@ -443,8 +495,7 @@ pub(crate) async fn unbuildable_parent(state: &AppState, parent_id: &str) -> Api
         Some(RequestState::Merged) => format!(
             "the parent request {parent_id} was merged without the revision this request builds on; open a new request from main for this work"
         ),
-        _ => "the parent request has no revision this view can build on; push the parent first"
-            .to_string(),
+        _ => UNBUILDABLE_PARENT.to_string(),
     })
 }
 
@@ -452,9 +503,31 @@ pub(crate) async fn push_request(
     state: &AppState,
     pusher: &NativeGitPusher,
     request: Request,
-    (base_zone_seqs, base_revision_id): (ZoneSeqs, Option<String>),
-    change: GitPushChange,
+    ((base_zone_seqs, base_revision_id), change, kept_old_tree): (
+        (ZoneSeqs, Option<String>),
+        GitPushChange,
+        bool,
+    ),
+    selection: Option<&RequestBasePublicationHeaders>,
 ) -> Result<(), ApiError> {
+    if let Some(selection) = selection {
+        let parent_version = match selection.base.parent_request_id() {
+            Some(parent_id) => {
+                let parent = readable_parent(state, pusher, parent_id)
+                    .await?
+                    .ok_or_else(|| ApiError::conflict(UNBUILDABLE_PARENT))?;
+                Some(parent.change()?.base_version)
+            }
+            None => None,
+        };
+        if request.change()?.base_version != selection.expected_base_version
+            || parent_version != selection.expected_parent_base_version
+        {
+            return Err(ApiError::conflict(
+                "the request or its selected base changed; sync and restack again",
+            ));
+        }
+    }
     let author = access::request_author_for_user(
         state,
         pusher.user_id.clone(),
@@ -468,10 +541,12 @@ pub(crate) async fn push_request(
         uploaded_objects: change.uploads,
         message: change.message,
         expected_incarnation_id: Some(pusher.repo.incarnation_id.clone()),
-        expected_base_version: None,
+        expected_base_version: selection.map(|selection| selection.expected_base_version),
         base_revision_id,
     };
-    requests::upload_revision(state, author, body, pusher.event_source)
+    let selected = selection.map(|selection| selection.base.clone());
+    let upload = (body, selected, kept_old_tree);
+    requests::upload_revision(state, author, upload, pusher.event_source)
         .await
         .map(drop)
 }

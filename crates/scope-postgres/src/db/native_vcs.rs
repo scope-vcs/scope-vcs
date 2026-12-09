@@ -42,12 +42,10 @@ pub use reads::{
     NativeZoneFrontier, NativeZoneHead,
 };
 pub(super) use rebuild::release_request_objects;
-pub use requests::{
-    NativeRequestRevision, NativeRequestUpload, NativeZoneOps, compose_ops, ops_contain,
-};
+pub use requests::{NativeRequestRevision, NativeRequestUpload, NativeZoneOps, compose_ops};
 pub(super) use requests::{
-    is_native, latest_request_revision, main_oid, record_request_revision, repin_request_head,
-    view_main_oid, view_mains,
+    is_native, latest_request_revision, lineage_contains, main_oid, record_request_revision,
+    repin_request_head, view_main_oid, view_mains,
 };
 pub use retention::{NativeHistoryPrune, NativeHistoryRetention, NativeMergeHistory};
 pub use rows::NativeSlabRecord;

@@ -24,7 +24,7 @@ struct SeedRevisionDiscussion {
     body: &'static str,
 }
 
-pub(crate) async fn seed_request_discussion_gallery(
+pub(super) async fn seed_request_discussion_gallery(
     metadata: &MetadataStore,
 ) -> Result<(), ApiError> {
     create_retry_cap_conversation(metadata).await?;

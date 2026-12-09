@@ -5,6 +5,7 @@ import {
   assertNoHorizontalOverflow,
   baseUrl,
   repoPath,
+  seededUpdateId,
   waitForClientHydration,
   withPage,
 } from './browser-smoke.mjs'
@@ -53,7 +54,7 @@ test('file workbench resizes with pointer and keyboard and keeps mobile navigati
 })
 
 test('update file selection follows explicit links, close, reselect and browser Back', async () => {
-  const updatePath = `${repoPath}/updates/dev-public-1`
+  const updatePath = `${repoPath}/updates/${seededUpdateId}`
   await withPage(updatePath, async (page) => {
     await page.getByText('Select a changed file', { exact: true }).waitFor()
     assert.equal(new URL(page.url()).searchParams.has('path'), false)

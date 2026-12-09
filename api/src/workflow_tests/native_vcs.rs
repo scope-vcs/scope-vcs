@@ -24,6 +24,7 @@ mod request_parity;
 mod request_parity_policy;
 mod requests;
 mod slabs;
+mod stack_lineage;
 mod web;
 
 const MEMBER_SUBJECT: &str = "user_native_member";

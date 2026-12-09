@@ -329,6 +329,7 @@ write_api_runner() {
   chmod 700 "$runner"
   cat >> "$runner" <<EOF
 export SCOPE_ENV="local"
+export SCOPE_NATIVE_VCS="1"
 export SCOPE_OBJECT_STORE="filesystem"
 export SCOPE_DATA_DIR="$DATA_DIR"
 export SCOPE_OBJECT_STORE_DIR="$OBJECT_DIR"

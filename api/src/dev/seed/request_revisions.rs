@@ -1,11 +1,13 @@
-use super::{
-    SeedGitCommit, SeedPoolPack, apply_seed_commits, canonical_request_ref, seed_git,
-    seed_git_head, store_seed_request_pack,
+use crate::{
+    error::ApiError,
+    vcs::seed::{SeedBase, SeedRevision},
 };
-use crate::error::ApiError;
-use std::path::Path;
+use scope_domain::requests::{
+    RecordRequestRevisionInput, Request, RequestActor, RequestRevisionGitFacts,
+    record_request_revision,
+};
+use scope_postgres::db::CatalogFixture;
 
-const REQUEST_NAME: &str = "bounded-retry-timing";
 const RETRY_NAMED_CAP: &str = concat!(
     "const MAX_RETRY_DELAY_MS = 2_000\n\n",
     "/** Returns the retry delay in milliseconds. */\n",
@@ -42,96 +44,79 @@ const RETRY_FINAL: &str = concat!(
     "}\n",
 );
 
-pub(super) struct SeedRequestRevision {
-    pub head_oid: String,
-    pub pack: SeedPoolPack,
-    pub note: &'static str,
+pub(super) struct RevisionSpec {
+    pub(super) files: &'static [(&'static str, &'static str)],
+    pub(super) note: &'static str,
 }
 
-struct RevisionSpec<'a> {
-    commit: SeedGitCommit<'a>,
-    note: &'static str,
+pub(super) const BOUNDED_RETRY_REVISIONS: &[RevisionSpec] = &[
+    RevisionSpec {
+        files: &[("/src/retry.ts", RETRY_NAMED_CAP)],
+        note: "Extract the retry cap and document milliseconds.",
+    },
+    RevisionSpec {
+        files: &[("/src/retry.ts", RETRY_WITH_JITTER)],
+        note: "Add bounded positive jitter after maintainer feedback.",
+    },
+    RevisionSpec {
+        files: &[("/tests/retry.test.ts", RETRY_TESTS)],
+        note: "Cover the retry cap and jitter range with deterministic tests.",
+    },
+    RevisionSpec {
+        files: &[
+            ("/src/retry.ts", RETRY_FINAL),
+            ("/docs/retries.md", RETRY_GUIDE),
+        ],
+        note: "Publish the retry policy and add the contributor guide.",
+    },
+];
+
+pub(super) struct Revised<'a> {
+    pub(super) event_id: String,
+    pub(super) note: &'a str,
+    pub(super) now_unix: u64,
 }
 
-pub(super) fn seed_bounded_retry_revisions(
-    git_segment_store: &scope_storage::GitSegmentStore,
-    repository_id: &str,
-    repo_path: &Path,
-    initial_head_oid: &str,
-) -> Result<Vec<SeedRequestRevision>, ApiError> {
-    let specs = [
-        RevisionSpec {
-            commit: SeedGitCommit {
-                files: &[("src/retry.ts", RETRY_NAMED_CAP)],
-                message: "Name the retry cap",
+pub(super) fn record(
+    catalog: &mut CatalogFixture,
+    actor: RequestActor<'_>,
+    (request, actor_user_id): (Request, &str),
+    (base, native): (&SeedBase, SeedRevision),
+    revised: Revised<'_>,
+) -> Result<Request, ApiError> {
+    let expected_old_head_oid = Some(request.change()?.head_oid.clone());
+    let request_id = request.id.clone();
+    let event_id_exists = catalog.request_events.contains_key(&revised.event_id);
+    let mutation = record_request_revision(
+        request,
+        actor,
+        event_id_exists,
+        RecordRequestRevisionInput {
+            new_base: None,
+            new_base_stack_depth: None,
+            request_id,
+            actor_user_id: actor_user_id.to_string(),
+            expected_old_head_oid,
+            new_head_oid: native.head_oid,
+            git_facts: RequestRevisionGitFacts {
+                contains_old_head: true,
+                contained_main_oid: Some(base.main_oid.clone()),
+                contained_main_descends_from_base: true,
             },
-            note: "Extract the retry cap and document milliseconds.",
+            event_id: revised.event_id,
+            body: Some(revised.note.to_string()),
+            now_unix: revised.now_unix,
         },
-        RevisionSpec {
-            commit: SeedGitCommit {
-                files: &[("src/retry.ts", RETRY_WITH_JITTER)],
-                message: "Add bounded retry jitter",
-            },
-            note: "Add bounded positive jitter after maintainer feedback.",
-        },
-        RevisionSpec {
-            commit: SeedGitCommit {
-                files: &[("tests/retry.test.ts", RETRY_TESTS)],
-                message: "Test retry jitter bounds",
-            },
-            note: "Cover the retry cap and jitter range with deterministic tests.",
-        },
-        RevisionSpec {
-            commit: SeedGitCommit {
-                files: &[
-                    ("src/retry.ts", RETRY_FINAL),
-                    ("docs/retries.md", RETRY_GUIDE),
-                ],
-                message: "Document the retry policy",
-            },
-            note: "Publish the retry policy and add the contributor guide.",
-        },
-    ];
-
-    let mut previous_head_oid = initial_head_oid.to_string();
-    let mut revisions = Vec::with_capacity(specs.len());
-    for spec in specs {
-        let head_oid = seed_revision(repo_path, spec.commit, &previous_head_oid)?;
-        let pack = store_seed_request_pack(
-            git_segment_store,
-            repository_id,
-            repo_path,
-            "req_demo_ready",
-            &head_oid,
-            &super::open_view()?,
-        )?;
-        previous_head_oid = head_oid.clone();
-        revisions.push(SeedRequestRevision {
-            head_oid,
-            pack,
-            note: spec.note,
-        });
-    }
-    Ok(revisions)
-}
-
-fn seed_revision(
-    repo_path: &Path,
-    commit: SeedGitCommit<'_>,
-    previous_head_oid: &str,
-) -> Result<String, ApiError> {
-    seed_git(
-        Some(repo_path),
-        &["reset", "--hard", previous_head_oid],
-        "restoring seeded request revision",
     )?;
-    apply_seed_commits(repo_path, &[commit])?;
-    let head_oid = seed_git_head(repo_path)?;
-    let request_ref = canonical_request_ref(REQUEST_NAME);
-    seed_git(
-        Some(repo_path),
-        &["update-ref", &request_ref, &head_oid],
-        "advancing seeded request ref",
-    )?;
-    Ok(head_oid)
+    let revision_id = mutation.revision.id.clone();
+    catalog
+        .request_events
+        .insert(mutation.event.id.clone(), mutation.event);
+    catalog
+        .native_request_uploads
+        .insert(revision_id.clone(), native.upload);
+    catalog
+        .request_revisions
+        .insert(revision_id, mutation.revision);
+    Ok(mutation.request)
 }

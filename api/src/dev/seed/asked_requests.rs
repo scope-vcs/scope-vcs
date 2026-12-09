@@ -1,5 +1,8 @@
-use super::git_segments::SeedPoolPack;
-use crate::error::ApiError;
+use super::request_revisions::{Revised, record};
+use crate::{
+    error::ApiError,
+    vcs::seed::{SeedBase, SeedRevision},
+};
 use scope_domain::{
     account::UserAccount,
     github::account::{GitHubAccount, GitHubAccountType},
@@ -9,21 +12,18 @@ use scope_domain::{
         CloseRequestMutation, CreateRequestDiscussionInput, CreateRequestDiscussionReplyInput,
         EditRequestIdentityInput, EditRequestLinksInput, GitHubIssue, GitHubIssueComment,
         GitHubIssueImportResult, ImportGitHubIssueInput, NamedRequest, OpenNativeAskFacts,
-        OpenNativeAskInput, OpenRequestFromAskFacts, RecordWorkingRequestUploadInput, Request,
-        RequestActor, RequestActorRole, RequestCloseAs, RequestEvent, RequestWorkInput,
-        attach_request_change, close_request, create_request_discussion,
-        create_request_discussion_reply, edit_request_identity, edit_request_links,
-        import_github_issue, open_native_ask_request, record_working_request_upload,
-        start_request_work,
+        OpenNativeAskInput, OpenRequestFromAskFacts, Request, RequestActor, RequestActorRole,
+        RequestCloseAs, RequestEvent, RequestWorkInput, attach_request_change, close_request,
+        create_request_discussion, create_request_discussion_reply, edit_request_identity,
+        edit_request_links, import_github_issue, open_native_ask_request, start_request_work,
     },
     views::{ViewId, Views},
 };
 use scope_postgres::db::CatalogFixture;
 
 pub(super) struct SeedAskedRequests {
-    pub(super) public_main_oid: String,
-    pub(super) draft_head_oid: String,
-    pub(super) draft_pack: SeedPoolPack,
+    pub(super) public_main: SeedBase,
+    pub(super) draft: SeedRevision,
 }
 
 struct SeedAsk<'a> {
@@ -127,7 +127,6 @@ pub(super) fn seed(
     for seeded in [TOMASZ, INES, MAREK] {
         catalog.github_accounts.push(account(seeded)?);
     }
-    facts.draft_pack.add_to(catalog);
     let views = Views::builtin();
     let access = RepositoryAccess::full_view_reader(&views);
     let actor = RequestActor {
@@ -215,24 +214,24 @@ pub(super) fn seed(
             request_id: "req_demo_asked_draft".to_string(),
             actor_user_id: owner.id.clone(),
             name: "csv-header-row".to_string(),
-            main_oid: facts.public_main_oid.clone(),
+            main_oid: facts.public_main.main_oid.clone(),
             event_id: "event_req_demo_asked_draft_change_attached".to_string(),
             now_unix: 1_790_000_621,
         },
     )?;
-    let uploaded = record_working_request_upload(
-        attached.request,
-        actor,
-        RecordWorkingRequestUploadInput {
-            request_id: "req_demo_asked_draft".to_string(),
-            actor_user_id: owner.id.clone(),
-            expected_old_head_oid: None,
-            new_head_oid: facts.draft_head_oid,
-            now_unix: 1_790_000_622,
-        },
-    )?;
+    catalog
+        .request_events
+        .insert(attached.event.id.clone(), attached.event);
+    let uploaded = Revised {
+        event_id: "event_req_demo_asked_draft_uploaded".to_string(),
+        note: "Write the CSV header row",
+        now_unix: 1_790_000_622,
+    };
+    let author = (attached.request, owner.id.as_str());
+    let draft = (&facts.public_main, facts.draft);
+    let uploaded = record(catalog, actor, author, draft, uploaded)?;
     let described = edit_request_identity(
-        uploaded.request,
+        uploaded,
         actor,
         false,
         EditRequestIdentityInput {
@@ -247,11 +246,7 @@ pub(super) fn seed(
             now_unix: 1_790_000_623,
         },
     )?;
-    saved(
-        catalog,
-        described.request,
-        [attached.event, described.event],
-    );
+    saved(catalog, described.request, [described.event]);
 
     let declined = opened(
         catalog,

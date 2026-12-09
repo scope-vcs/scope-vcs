@@ -73,12 +73,25 @@ fn two_actor_contribution_flow_agrees_across_cli_api_and_git() {
     let published = maintainer.json(["push", "--main", "--no-review"]);
     assert_command(&published, "push");
     assert_eq!(published["result"]["applied"], true);
-    assert_eq!(published["result"]["tracking_updated"], true);
-    assert_eq!(published["result"]["config_synced"], true);
+    assert_eq!(published["result"]["head_aligned"], true);
     assert_eq!(string_at(&published, "/result/ref"), "refs/heads/main");
+    let recorded = string_at(&published, "/result/recorded_commit");
     assert_eq!(
-        string_at(&published, "/result/commit"),
+        recorded,
         git_stdout(&maintainer.repo, ["rev-parse", "HEAD"])
+    );
+    let tracking = format!(
+        "refs/remotes/{}/main",
+        string_at(&published, "/result/remote")
+    );
+    assert_eq!(
+        recorded,
+        git_stdout(&maintainer.repo, ["rev-parse", tracking.as_str()])
+    );
+    let pushed_tree = format!("{}^{{tree}}", string_at(&published, "/result/commit"));
+    assert_eq!(
+        git_stdout(&maintainer.repo, ["rev-parse", "HEAD^{tree}"]),
+        git_stdout(&maintainer.repo, ["rev-parse", pushed_tree.as_str()])
     );
     let pulled = contributor.json(["pull"]);
     assert_command(&pulled, "pull");
@@ -125,7 +138,7 @@ fn two_actor_contribution_flow_agrees_across_cli_api_and_git() {
     assert_request_state(&maintainer_open, &request_id, "Open");
     let checkout = maintainer.json(["request", "checkout", "--request", request_id.as_str()]);
     assert_command(&checkout, "request.checkout");
-    assert_eq!(string_at(&checkout, "/result/head_oid"), first_head);
+    assert_checked_out(&maintainer, &checkout, &first_head);
     assert_eq!(
         fs::read_to_string(maintainer.repo.join("contribution.txt")).unwrap(),
         "first public revision\n"
@@ -280,10 +293,7 @@ fn two_actor_contribution_flow_agrees_across_cli_api_and_git() {
 
     let refreshed_checkout =
         maintainer.json(["request", "checkout", "--request", request_id.as_str()]);
-    assert_eq!(
-        string_at(&refreshed_checkout, "/result/head_oid"),
-        second_head
-    );
+    assert_checked_out(&maintainer, &refreshed_checkout, &second_head);
     assert_eq!(
         fs::read_to_string(maintainer.repo.join("contribution.txt")).unwrap(),
         "second public revision\n"
@@ -415,6 +425,34 @@ fn two_actor_contribution_flow_agrees_across_cli_api_and_git() {
     private_stacks::exercise(&contributor, &maintainer, &suffix);
     private_auto_merge::exercise(&contributor, &maintainer, &suffix);
     ask_attention::exercise(&maintainer, &suffix);
+}
+
+fn assert_checked_out(actor: &Actor, checkout: &Value, request_head: &str) {
+    assert_eq!(
+        string_at(checkout, "/result/request/change/head_oid"),
+        request_head
+    );
+    assert_eq!(
+        string_at(checkout, "/result/head_oid"),
+        git_stdout(&actor.repo, ["rev-parse", "HEAD"])
+    );
+}
+
+fn remote_ref(actor: &Actor, refname: &str) -> String {
+    let listed = git_stdout(&actor.repo, ["ls-remote", "origin", refname]);
+    let oid = listed.split_whitespace().next();
+    oid.unwrap_or_else(|| panic!("{refname} is not on origin"))
+        .to_string()
+}
+
+fn tracked_request(actor: &Actor, view: &str, name: &str) -> String {
+    let pattern = format!("refs/scope/requests/*/{view}/{name}");
+    let tracked = git_stdout(
+        &actor.repo,
+        ["for-each-ref", "--format=%(objectname)", &pattern],
+    );
+    assert!(!tracked.is_empty(), "{pattern} was not fetched");
+    tracked
 }
 
 fn assert_error<const N: usize>(actor: &Actor, args: [&str; N], code: &str) -> Value {

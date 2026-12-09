@@ -31,7 +31,14 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
             child["result"]["request"]["change"]["base"]["revision_id"],
             parent_revision
         );
-        assert_eq!(child["result"]["base_oid"], parent_head);
+        assert_eq!(
+            child["result"]["request"]["change"]["base"]["head_oid"],
+            parent_head
+        );
+        assert_eq!(
+            string_at(&child, "/result/base_oid"),
+            remote_ref(contributor, &format!("refs/requests/{parent_name}"))
+        );
         let child_head = publish(contributor, &child_path, "child layer\n");
         contributor.json(["request", "submit", "--yes"]);
         let original_diff = contributor.json(["request", "diff"]);
@@ -71,9 +78,26 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
         assert_command(&merged, "request.merge");
         assert_eq!(merged["result"]["response"]["request"]["state"], "Merged");
         run_git(&contributor.repo, ["fetch", "origin", "refs/heads/main"]);
-        let view_main = git_stdout(&contributor.repo, ["rev-parse", "FETCH_HEAD"]);
-        assert_eq!(view_main, landed_parent_head);
+        let view_main_commit = git_stdout(&contributor.repo, ["rev-parse", "FETCH_HEAD"]);
+        let local_child_head = git_stdout(&contributor.repo, ["rev-parse", "HEAD"]);
+        assert_eq!(view_main_commit, remote_ref(contributor, "refs/heads/main"));
+        assert_eq!(
+            git_stdout(
+                &contributor.repo,
+                ["show", &format!("{view_main_commit}:{parent_path}")]
+            ),
+            if extended {
+                "parent extension"
+            } else {
+                "parent layer"
+            }
+        );
+        assert_eq!(
+            merged["result"]["response"]["request"]["merged_head_oid"],
+            landed_parent_head
+        );
         let shown = contributor.json(["request", "show"]);
+        let view_main = string_at(&shown, "/result/request/mergeability/current_main_oid");
         assert_eq!(shown["result"]["request"]["change"]["head_oid"], child_head);
         assert_eq!(
             shown["result"]["request"]["mergeability"]["status"],
@@ -112,17 +136,17 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
             );
             let restacked = contributor.json(["request", "restack", "--onto", "main"]);
             assert_command(&restacked, "request.restack");
-            assert_eq!(restacked["result"]["status"], "ready_to_publish");
+            assert_eq!(restacked["result"]["status"], "pushed");
             assert_eq!(restacked["result"]["selected_base"]["kind"], "main");
             assert_eq!(
                 restacked["result"]["selected_base"]["review_base_oid"],
                 view_main
             );
-            assert_eq!(restacked["result"]["original_head_oid"], child_head);
+            assert_eq!(restacked["result"]["original_head_oid"], local_child_head);
             let backup = string_at(&restacked, "/result/backup_ref");
             assert_eq!(
                 git_stdout(&contributor.repo, ["rev-parse", &backup]),
-                child_head
+                local_child_head
             );
             assert_eq!(
                 fs::read_to_string(contributor.repo.join(&parent_path)).unwrap(),
@@ -132,17 +156,8 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
                 fs::read_to_string(contributor.repo.join(&child_path)).unwrap(),
                 "child layer\n"
             );
-            let pending = contributor.json(["request", "show"]);
-            assert_eq!(
-                pending["result"]["request"]["change"]["head_oid"],
-                child_head
-            );
-            assert_eq!(
-                pending["result"]["request"]["change"]["stack_status"],
-                "needs_main_update"
-            );
-            let published = contributor.json(["request", "push"]);
-            assert_command(&published, "request.push");
+            let published = contributor.json(["request", "show"]);
+            assert_command(&published, "request.show");
             assert_eq!(
                 published["result"]["request"]["change"]["base"]["review_base_oid"],
                 view_main
@@ -159,7 +174,7 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
             assert_ne!(restacked_head, child_head);
             run_git(
                 &contributor.repo,
-                ["merge-base", "--is-ancestor", &view_main, &restacked_head],
+                ["merge-base", "--is-ancestor", &view_main_commit, "HEAD"],
             );
             let revised = contributor.json(["request", "diff"]);
             assert_layer(&revised, &view_main, &child_path);
@@ -183,9 +198,9 @@ pub(super) fn exercise(contributor: &Actor, maintainer: &Actor, suffix: &str) {
                 maintainer_checks["result"]["checks"]["mergeability"]["status"],
                 "Ready"
             );
-            run_git(
-                &contributor.repo,
-                ["merge-base", "--is-ancestor", &view_main, &child_head],
+            assert_eq!(
+                shown["result"]["request"]["mergeability"]["request_head_oid"],
+                child_head
             );
         }
 
