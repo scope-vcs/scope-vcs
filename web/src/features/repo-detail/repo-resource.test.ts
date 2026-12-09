@@ -10,7 +10,7 @@ import { historyFeedResource } from '../history/history-resource-cache'
 import { repoContentCacheKey, repoContentResource } from './repo-content-cache'
 import { repoFileCacheKey, repoFileResource } from './repo-file-cache'
 import { requestDiscussionReferenceIdentity, requestDiscussionReferenceResource } from '../requests/changes/request-changes-discussion-references'
-import { runsPageResource } from '../runs/runs-page-resource'
+import { runsPageResource, seedGitHubWorkflowRuns } from '../runs/runs-page-resource'
 import { githubWorkflowRunsIdentity, githubWorkflowRunsResource } from '../runs/github-workflow-runs-resource'
 import { githubWorkflowNamesResource } from '../runs/github-workflow-names-resource'
 import { repoGitHubChecksResource } from './repo-github-checks-resource'
@@ -113,6 +113,28 @@ test('repository changes refresh the retained Runs page so a new GitHub connecti
   assert.equal(runsPageResource.getSnapshot('viewer-a').stale, true)
   assert.deepEqual(runsPageResource.peek('viewer-a'), { kind: 'not-connected', configured: true })
   assert.equal(runsPageResource.getSnapshot('viewer-b').stale, false)
+})
+
+test('a fetched Runs page refreshes only missing or stale single-page run lists so multi-page or fresh lists stay intact', () => {
+  githubWorkflowRunsResource.clear()
+  githubWorkflowNamesResource.clear()
+  const list = githubWorkflowRunsIdentity('viewer-a', null)
+  const runs = (actions_url: string) => ({ actions_url, workflow_runs: [], next_cursor: null })
+  const names = (workflows: string[]) => ({ workflows })
+  seedGitHubWorkflowRuns('viewer-a', runs('first'), names(['ci']))
+  assert.deepEqual(githubWorkflowRunsResource.peek(list), { list: runs('first'), pages: 1 })
+  assert.equal(githubWorkflowRunsResource.getSnapshot(list).stale, false)
+  invalidate('viewer-a', event('GitHubWorkflowRunsChanged'))
+  seedGitHubWorkflowRuns('viewer-a', runs('refreshed'), names(['lint']))
+  assert.deepEqual(githubWorkflowRunsResource.peek(list), { list: runs('refreshed'), pages: 1 })
+  assert.deepEqual(githubWorkflowNamesResource.peek('viewer-a'), names(['lint']))
+  assert.equal(githubWorkflowRunsResource.getSnapshot(list).stale, false)
+  githubWorkflowRunsResource.write(list, { list: runs('loaded'), pages: 2 })
+  invalidate('viewer-a', event('GitHubWorkflowRunsChanged'))
+  seedGitHubWorkflowRuns('viewer-a', runs('third'), names(['deploy']))
+  assert.deepEqual(githubWorkflowRunsResource.peek(list), { list: runs('loaded'), pages: 2 })
+  assert.equal(githubWorkflowRunsResource.getSnapshot(list).stale, true)
+  assert.deepEqual(githubWorkflowNamesResource.peek('viewer-a'), names(['deploy']))
 })
 
 test('request changes target one request and leave latest repository activity reusable', () => {

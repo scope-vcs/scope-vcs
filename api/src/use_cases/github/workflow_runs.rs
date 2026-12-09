@@ -1,4 +1,4 @@
-use crate::after_commit::AfterCommit;
+use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{error::ApiError, state::AppState};
 use scope_domain::{
     github::{connection::GitHubConnection, workflow_runs::GitHubWorkflowRun},
@@ -128,6 +128,7 @@ async fn save_runs(
 ) -> Result<(), ApiError> {
     let repositories = state.metadata.repositories();
     let mut completed = Vec::new();
+    let mut jobs_reread = false;
     for run in runs {
         if repositories
             .save_github_workflow_run(
@@ -139,10 +140,16 @@ async fn save_runs(
             .await?
         {
             completed.push(run.conclusion);
+            if reread_unfinished_jobs(state, connection, run, now_unix).await? {
+                jobs_reread = true;
+            }
         }
     }
     if runs.is_empty() {
         return Ok(());
+    }
+    if jobs_reread {
+        state.after_commit([AfterCommit::Wake(Wakeup::GitHubJobReads)]);
     }
     if let Some(incarnation) = state
         .repository_incarnation(&connection.repository_id)
@@ -163,6 +170,37 @@ async fn save_runs(
         );
     }
     Ok(())
+}
+
+async fn reread_unfinished_jobs(
+    state: &AppState,
+    connection: &GitHubConnection,
+    run: &GitHubWorkflowRun,
+    now_unix: u64,
+) -> Result<bool, ApiError> {
+    let repositories = state.metadata.repositories();
+    if !connection.is_connected()
+        || run.retention_over(now_unix)
+        || !repositories
+            .has_unfinished_github_workflow_jobs(
+                &connection.repository_id,
+                connection.github_repository_id,
+                run.github_run_id,
+                run.run_attempt,
+            )
+            .await?
+    {
+        return Ok(false);
+    }
+    repositories
+        .queue_github_workflow_job_read(
+            &connection.repository_id,
+            connection.github_repository_id,
+            run.github_run_id,
+            now_unix,
+        )
+        .await?;
+    Ok(true)
 }
 
 fn conclusion_name(conclusion: Option<GitHubCheckConclusion>) -> &'static str {

@@ -17,7 +17,7 @@ import { repoResourceScope } from '../repo-detail/repo-resource-scope'
 import { RunsCiEmptyState } from './runs-ci-empty-state'
 import { RunsPageError } from './runs-page-error'
 import { RunsPagePending } from './runs-page-pending'
-import { runsPageResource } from './runs-page-resource'
+import { runsPageResource, seedGitHubWorkflowRuns } from './runs-page-resource'
 
 export function RepositoryRunsRoute({ params }: { params: RepoParams }) {
   const { userId, isLoaded } = useAuth()
@@ -27,10 +27,13 @@ export function RepositoryRunsRoute({ params }: { params: RepoParams }) {
   const page = useCachedResource({
     fallbackError: 'Runs are unavailable.',
     identity: scope,
-    load: useCallback(
-      (signal: AbortSignal) => loadRepoRunPage({ data: { owner, repo: repoName }, signal }),
-      [owner, repoName],
-    ),
+    load: useCallback(async (signal: AbortSignal) => {
+      const loaded = await loadRepoRunPage({ data: { owner, repo: repoName }, signal })
+      if (!signal.aborted && scope && loaded.kind === 'github') {
+        seedGitHubWorkflowRuns(scope, loaded.github, loaded.names)
+      }
+      return loaded
+    }, [owner, repoName, scope]),
     resource: runsPageResource,
   })
   const loadRuns = useCallback(
@@ -58,8 +61,7 @@ export function RepositoryRunsRoute({ params }: { params: RepoParams }) {
   if (value.kind === 'github') {
     return (
       <GitHubWorkflowRunsPage
-        initialNames={value.names}
-        initialRuns={value.github}
+        actionsUrl={value.github.actions_url}
         key={`${owner}/${repoName}`}
         loadNames={loadNames}
         loadRunDetail={loadRunDetail}

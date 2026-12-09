@@ -83,8 +83,8 @@ pub(crate) async fn run_jobs(
             run.run_attempt,
         )
         .await?;
-    let queued = connection.is_connected()
-        && github_jobs_need_read(run, detail.jobs_read, !jobs.is_empty(), now_unix);
+    let queued =
+        connection.is_connected() && github_jobs_need_read(run, detail.jobs_read, &jobs, now_unix);
     if queued {
         repositories
             .queue_github_workflow_job_read(

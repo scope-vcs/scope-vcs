@@ -1,5 +1,5 @@
 use super::super::super::fake_github::{
-    deliver_event, suite_check_run, workflow_job, workflow_run,
+    deliver_event, suite_check_run, workflow_job, workflow_run, workflow_run_started_at,
 };
 use super::public::private_file_repository;
 use super::public_repositories::make_github_repository_public;
@@ -314,6 +314,88 @@ async fn a_finished_runs_jobs_are_read_again_after_github_could_not_answer() {
     let answered = opened_run(state).await;
     assert_eq!(answered["jobs"][0]["id"], 901);
     assert_eq!(fake.job_list_reads.load(Ordering::SeqCst), 2);
+}
+
+async fn deliver_run(state: &AppState, run_id: u64, head: &str) {
+    deliver_event(
+        state,
+        "workflow_run",
+        "completed",
+        GITHUB_REPOSITORY_ID,
+        serde_json::json!({ "id": run_id, "head_sha": head }),
+    )
+    .await;
+}
+
+async fn read_jobs(state: &AppState, seconds_later: u64) -> usize {
+    retry_github_workflow_job_reads_once(state, unix_now() + seconds_later)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finishing_run_rereads_its_unfinished_jobs_until_github_settles_them() {
+    let request = owner_request("github-run-page-settle", &[REQUIRED_CHECK]).await;
+    let (state, fake, head) = (&request.state, &request.fake, request.head());
+    let started = unix_now() - 100;
+    let run =
+        |id, conclusion| workflow_run_started_at(id, &request.branch(), &head, conclusion, started);
+    fake.report_workflow_runs(vec![run(RUN_ID, None), run(RUN_ID + 1, None)]);
+    deliver_run(state, RUN_ID, &head).await;
+    deliver_run(state, RUN_ID + 1, &head).await;
+    let running = || workflow_job(901, RUN_ID, "test", None, &["Run tests"]);
+    fake.report_workflow_jobs(vec![running()]);
+    opened_run(state).await;
+    assert_eq!(read_jobs(state, 0).await, 1);
+    assert_eq!(fake.job_list_reads.load(Ordering::SeqCst), 1);
+
+    fake.report_workflow_runs(vec![
+        run(RUN_ID, Some("success")),
+        run(RUN_ID + 1, Some("success")),
+    ]);
+    deliver_run(state, RUN_ID + 1, &head).await;
+    assert_eq!(read_jobs(state, 0).await, 0);
+    deliver_run(state, RUN_ID, &head).await;
+    assert_eq!(read_jobs(state, 0).await, 1);
+    assert_eq!(fake.job_list_reads.load(Ordering::SeqCst), 2);
+
+    let lagging = opened_run(state).await;
+    assert_eq!(lagging["run"]["status"], "completed");
+    assert_eq!(lagging["jobs"][0]["status"], "in_progress");
+    assert_eq!(read_jobs(state, 0).await, 0);
+
+    let repositories = state.metadata.repositories();
+    let read = repositories
+        .github_workflow_run(TEST_REPO_ID, GITHUB_REPOSITORY_ID, RUN_ID)
+        .await
+        .unwrap()
+        .unwrap()
+        .jobs_read;
+    assert!(
+        repositories
+            .replace_github_jobs_read(
+                TEST_REPO_ID,
+                RUN_ID,
+                read,
+                Some(scope_domain::github::workflow_jobs::GitHubJobsRead {
+                    run_attempt: 1,
+                    read_at_unix: unix_now() - 31,
+                }),
+            )
+            .await
+            .unwrap()
+    );
+    fake.report_workflow_jobs(vec![workflow_job(
+        901,
+        RUN_ID,
+        "test",
+        Some("success"),
+        &["Run tests"],
+    )]);
+    opened_run(state).await;
+    assert_eq!(read_jobs(state, 0).await, 1);
+    assert_eq!(fake.job_list_reads.load(Ordering::SeqCst), 3);
+    assert_eq!(opened_run(state).await["jobs"][0]["status"], "completed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

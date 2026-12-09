@@ -5,13 +5,13 @@ import type {
 import { Button } from '@/components/ui/button'
 import { useCachedResource, useRetryOnReconnect } from '@/lib/use-cached-resource'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
-import { githubRunResult } from './github-run-status'
 import {
   githubJobFailedStep,
   githubJobKey,
   githubJobLog,
   githubJobLogAbsence,
   githubOpeningStep,
+  githubSettledResult,
 } from './github-workflow-run-detail-model'
 import {
   githubWorkflowJobLogIdentity,
@@ -37,6 +37,7 @@ export function GitHubWorkflowJobPane({
   job,
   link,
   loadLog,
+  runEnd,
   runId,
   scope,
 }: {
@@ -44,6 +45,7 @@ export function GitHubWorkflowJobPane({
   job: GitHubWorkflowJobResponse
   link: RunJobLink | null
   loadLog: (jobId: string, signal: AbortSignal) => Promise<GitHubWorkflowJobLogResponse>
+  runEnd: number | null
   runId: string
   scope: string | null
 }) {
@@ -64,7 +66,7 @@ export function GitHubWorkflowJobPane({
   useRetryOnReconnect(log)
   const [wrap, setWrap] = useState(true)
   const [times, setTimes] = useState(false)
-  const result = githubRunResult(job.status, job.conclusion)
+  const result = githubSettledResult(job, runEnd)
   const failedStep = githubJobFailedStep(job)
   const logText = log.value?.state === 'kept' ? log.value.text : null
   const parsed = useMemo(() => logText === null ? null : githubJobLog(logText, job.steps), [job.steps, logText])
@@ -138,7 +140,9 @@ export function GitHubWorkflowJobPane({
   }
 
   function stepBody(step: number, lines: readonly LogLine[]): ReactNode {
-    if (!finished) return <LogNote>The log appears when this job finishes.</LogNote>
+    if (!finished) {
+      return <LogNote>{runEnd === null ? 'The log appears when this job finishes.' : 'Updating job status…'}</LogNote>
+    }
     if (log.error && !log.value) {
       return (
         <p className="flex flex-wrap items-center gap-3 px-4 py-2 text-sm text-danger-strong" role="alert">
@@ -173,9 +177,9 @@ export function GitHubWorkflowJobPane({
           <>
             <span className="font-medium text-danger-strong">{result.label}</span>
             {failedStep ? ` at ${failedStep.name}` : null}
-            {job.started_at_unix === null ? null : <> · <RunDuration end={job.completed_at_unix} start={job.started_at_unix} /></>}
+            {job.started_at_unix === null ? null : <> · <RunDuration end={result.completedAt} start={job.started_at_unix} /></>}
           </>
-        ) : job.started_at_unix === null ? null : <RunDuration end={job.completed_at_unix} start={job.started_at_unix} />}
+        ) : job.started_at_unix === null ? null : <RunDuration end={result.completedAt} start={job.started_at_unix} />}
         name={job.name}
         state={result.state}
         tools={parsed ? (
@@ -199,10 +203,10 @@ export function GitHubWorkflowJobPane({
         {job.steps.length > 0 ? (
           <ol aria-label="Steps">
             {job.steps.map((step) => {
-              const state = githubRunResult(step.status, step.conclusion).state
+              const { state, completedAt } = githubSettledResult(step, result.completedAt, finished || runEnd !== null)
               return (
                 <RunStepRow
-                  completedAt={step.completed_at_unix}
+                  completedAt={completedAt}
                   key={step.number}
                   name={step.name}
                   onToggle={() => toggleStep(step.number)}
@@ -218,7 +222,7 @@ export function GitHubWorkflowJobPane({
           </ol>
         ) : (
           <>
-            <LogNote>{finished ? 'No steps ran.' : 'Steps appear once a runner picks up this job.'}</LogNote>
+            <LogNote>{finished ? 'No steps ran.' : runEnd === null ? 'Steps appear once a runner picks up this job.' : 'Updating job status…'}</LogNote>
             {finished ? <section aria-label="Log">{stepBody(0, parsed?.lines ?? NO_LINES)}</section> : null}
           </>
         )}

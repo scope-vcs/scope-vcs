@@ -374,6 +374,43 @@ test('a GitHub run groups its jobs, opens the failed step at its error, and sear
   assert.deepEqual(errors, [])
 })
 
+test('a run that finished since it was opened shows finished at once and never spins a job GitHub left unfinished', async (t) => {
+  const { base, errors, page } = await openFixture(t, 'github-runs', githubRunsFixture)
+  const tallies = () => page.getByRole('list', { name: 'Jobs by status' }).getByRole('listitem').allTextContents()
+  const ci = page.locator('main li').first().getByRole('link', { name: 'ci', exact: true })
+
+  await page.goto(new URL('/octo/demo/runs', base).href, { timeout: 30_000 })
+  await ci.click()
+  await page.getByText('Loading jobs…').waitFor()
+  await page.evaluate(() => window.finishRunLoad())
+  await page.getByText('1 running', { exact: true }).waitFor()
+
+  await page.goBack()
+  await ci.waitFor()
+  await page.evaluate(() => {
+    window.completeRun()
+    window.emitRunsChanged()
+  })
+  await page.waitForFunction(() => window.loads.length === 1)
+  await page.evaluate(() => window.finishLoad())
+  await page.locator('main li').first().locator('.animate-spin').waitFor({ state: 'detached' })
+
+  await ci.click()
+  await page.waitForURL('**/octo/demo/runs/1')
+  await page.getByText('Loading jobs…').waitFor()
+  assert.equal(await page.locator('main .animate-spin').count(), 0, 'the finished header replaces the running view at once')
+  await page.evaluate(() => window.finishRunLoad())
+  await page.getByText('1 failed', { exact: true }).waitFor()
+  assert.deepEqual(await tallies(), ['1 failed', '7 passed'])
+  assert.equal(await page.locator('main .animate-spin').count(), 0)
+
+  await page.getByRole('navigation', { name: 'Jobs' }).locator('button[aria-pressed]').filter({ hasText: /^build/ }).click()
+  await page.getByText('Updating job status…').first().waitFor()
+  assert.equal(await page.getByText('The log appears when this job finishes.').count(), 0)
+  assert.equal(await page.locator('main .animate-spin').count(), 0)
+  assert.deepEqual(errors, [])
+})
+
 test('the run page keeps its reviewed look at desktop and phone widths in light and dark', async (t) => {
   const { base, errors, page } = await openFixture(t, 'github-runs', githubRunsFixture)
   await page.clock.setFixedTime(new Date('2026-11-06T12:00:00Z'))

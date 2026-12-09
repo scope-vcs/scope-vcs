@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub const GITHUB_JOBS_READ_INTERVAL_SECS: u64 = 30;
 pub const GITHUB_JOB_LOG_LIMIT_BYTES: usize = 1024 * 1024;
 const GITHUB_JOB_LOG_PUBLISH_GRACE_SECS: u64 = 10 * 60;
+const GITHUB_UNFINISHED_JOBS_GIVE_UP_SECS: u64 = 10 * 60;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubWorkflowJob {
@@ -90,12 +91,15 @@ impl GitHubWorkflowJob {
     }
 }
 
-pub fn github_opening_job(jobs: &[GitHubWorkflowJob]) -> Option<&GitHubWorkflowJob> {
+pub fn github_opening_job<'a>(
+    run: &GitHubWorkflowRun,
+    jobs: &'a [GitHubWorkflowJob],
+) -> Option<&'a GitHubWorkflowJob> {
     jobs.iter()
         .find(|job| job.failed())
         .or_else(|| {
             jobs.iter()
-                .find(|job| job.status == GitHubCheckStatus::InProgress)
+                .find(|job| !run.is_completed() && job.status == GitHubCheckStatus::InProgress)
         })
         .or_else(|| jobs.first())
 }
@@ -109,7 +113,7 @@ pub struct GitHubJobsRead {
 pub fn github_jobs_need_read(
     run: &GitHubWorkflowRun,
     last_read: Option<GitHubJobsRead>,
-    has_jobs: bool,
+    jobs: &[GitHubWorkflowJob],
     now_unix: u64,
 ) -> bool {
     if run.retention_over(now_unix) {
@@ -118,14 +122,23 @@ pub fn github_jobs_need_read(
     let Some(read) = last_read.filter(|read| read.run_attempt == run.run_attempt) else {
         return true;
     };
-    if run.is_completed() && has_jobs {
-        read.read_at_unix < run.updated_at_unix
-    } else {
-        now_unix
-            >= read
-                .read_at_unix
-                .saturating_add(GITHUB_JOBS_READ_INTERVAL_SECS)
+    let interval_passed = now_unix
+        >= read
+            .read_at_unix
+            .saturating_add(GITHUB_JOBS_READ_INTERVAL_SECS);
+    if !run.is_completed() || jobs.is_empty() {
+        return interval_passed;
     }
+    let finished_since_read = read.read_at_unix < run.updated_at_unix;
+    if jobs.iter().all(GitHubWorkflowJob::is_completed) {
+        return finished_since_read;
+    }
+    finished_since_read
+        || (interval_passed
+            && now_unix
+                < run
+                    .updated_at_unix
+                    .saturating_add(GITHUB_UNFINISHED_JOBS_GIVE_UP_SECS))
 }
 
 pub fn github_jobs_not_read_yet(
@@ -249,30 +262,70 @@ mod tests {
     #[test]
     fn jobs_are_read_for_a_new_attempt_a_stale_unfinished_or_jobless_run_and_a_run_finished_since_until_retention_ends()
      {
+        let settled = [job(GitHubCheckStatus::Completed, vec![])];
         let running = run(GitHubCheckStatus::InProgress, 100);
-        assert!(github_jobs_need_read(&running, None, true, 100));
+        assert!(github_jobs_need_read(&running, None, &settled, 100));
         let read = |run_attempt, read_at_unix| {
             Some(GitHubJobsRead {
                 run_attempt,
                 read_at_unix,
             })
         };
-        assert!(github_jobs_need_read(&running, read(1, 100), true, 100));
-        assert!(!github_jobs_need_read(&running, read(2, 100), true, 129));
-        assert!(github_jobs_need_read(&running, read(2, 100), true, 130));
+        assert!(github_jobs_need_read(&running, read(1, 100), &settled, 100));
+        assert!(!github_jobs_need_read(
+            &running,
+            read(2, 100),
+            &settled,
+            129
+        ));
+        assert!(github_jobs_need_read(&running, read(2, 100), &settled, 130));
         let completed = run(GitHubCheckStatus::Completed, 200);
-        assert!(github_jobs_need_read(&completed, read(2, 150), true, 1_000));
+        assert!(github_jobs_need_read(
+            &completed,
+            read(2, 150),
+            &settled,
+            1_000
+        ));
         assert!(!github_jobs_need_read(
             &completed,
             read(2, 200),
-            true,
+            &settled,
             1_000
         ));
-        assert!(!github_jobs_need_read(&completed, read(2, 200), false, 229));
-        assert!(github_jobs_need_read(&completed, read(2, 200), false, 230));
+        assert!(!github_jobs_need_read(&completed, read(2, 200), &[], 229));
+        assert!(github_jobs_need_read(&completed, read(2, 200), &[], 230));
         let over = 200 + GITHUB_WORKFLOW_RETENTION_SECS;
-        assert!(github_jobs_need_read(&completed, None, false, over - 1));
-        assert!(!github_jobs_need_read(&completed, None, false, over));
+        assert!(github_jobs_need_read(&completed, None, &[], over - 1));
+        assert!(!github_jobs_need_read(&completed, None, &[], over));
+    }
+
+    #[test]
+    fn a_finished_run_rereads_a_job_left_unfinished_every_interval_until_it_gives_up() {
+        use GitHubCheckStatus::{Completed, InProgress};
+        let completed = run(Completed, 200);
+        let stale = [job(Completed, vec![]), job(InProgress, vec![])];
+        let read = |read_at_unix| {
+            Some(GitHubJobsRead {
+                run_attempt: 2,
+                read_at_unix,
+            })
+        };
+        assert!(github_jobs_need_read(&completed, read(150), &stale, 160));
+        assert!(!github_jobs_need_read(&completed, read(200), &stale, 229));
+        assert!(github_jobs_need_read(&completed, read(200), &stale, 230));
+        let gives_up = 200 + GITHUB_UNFINISHED_JOBS_GIVE_UP_SECS;
+        assert!(github_jobs_need_read(
+            &completed,
+            read(500),
+            &stale,
+            gives_up - 1
+        ));
+        assert!(!github_jobs_need_read(
+            &completed,
+            read(700),
+            &stale,
+            gives_up
+        ));
     }
 
     #[test]
@@ -323,8 +376,10 @@ mod tests {
             conclusion: Some(GitHubCheckConclusion::Cancelled),
             ..job(Completed, vec![])
         };
-        let opening =
-            |jobs: &[GitHubWorkflowJob]| github_opening_job(jobs).map(|job| job.github_job_id);
+        let in_progress = run(InProgress, 100);
+        let opening = |jobs: &[GitHubWorkflowJob]| {
+            github_opening_job(&in_progress, jobs).map(|job| job.github_job_id)
+        };
         let passed = numbered(1, job(Completed, vec![]));
         let running = numbered(2, job(InProgress, vec![]));
         let queued = numbered(3, job(Queued, vec![]));
@@ -340,6 +395,30 @@ mod tests {
         assert_eq!(opening(&[passed.clone(), queued.clone(), running]), Some(2));
         assert_eq!(opening(&[queued, passed]), Some(3));
         assert_eq!(opening(&[]), None);
+    }
+
+    #[test]
+    fn a_finished_run_opens_on_its_first_job_rather_than_one_left_running() {
+        use GitHubCheckStatus::{Completed, InProgress};
+        let passed = GitHubWorkflowJob {
+            github_job_id: 1,
+            ..job(Completed, vec![])
+        };
+        let running = GitHubWorkflowJob {
+            github_job_id: 2,
+            ..job(InProgress, vec![])
+        };
+        let failed = GitHubWorkflowJob {
+            github_job_id: 3,
+            conclusion: Some(GitHubCheckConclusion::Failure),
+            ..job(Completed, vec![])
+        };
+        let completed = run(Completed, 200);
+        let opening = |jobs: &[GitHubWorkflowJob]| {
+            github_opening_job(&completed, jobs).map(|job| job.github_job_id)
+        };
+        assert_eq!(opening(&[passed.clone(), running.clone()]), Some(1));
+        assert_eq!(opening(&[passed, running, failed]), Some(3));
     }
 
     #[test]

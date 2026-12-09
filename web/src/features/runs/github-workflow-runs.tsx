@@ -38,6 +38,7 @@ import { RunsRefreshAlert } from './runs-page-error'
 import { startRunListTiming } from './run-log-timing'
 
 export function GitHubWorkflowRunsPage({
+  actionsUrl,
   initialRuns,
   initialNames,
   loadRuns,
@@ -45,8 +46,9 @@ export function GitHubWorkflowRunsPage({
   loadRunDetail,
   params,
 }: {
-  initialRuns: GitHubWorkflowRunListResponse
-  initialNames: GitHubWorkflowNamesResponse
+  actionsUrl?: string
+  initialRuns?: GitHubWorkflowRunListResponse
+  initialNames?: GitHubWorkflowNamesResponse
   loadRuns: (input: RepoGitHubWorkflowRunsInput, signal: AbortSignal) => Promise<GitHubWorkflowRunsResponse>
   loadNames: (input: RepoParams, signal: AbortSignal) => Promise<GitHubWorkflowNamesResponse>
   loadRunDetail: (runId: string, signal: AbortSignal) => Promise<GitHubWorkflowRunDetailResponse>
@@ -72,7 +74,7 @@ export function GitHubWorkflowRunsPage({
     (after) => loadPage(signal, after),
   )
   const initialValue = useMemo(
-    () => (workflow === null ? { list: initialRuns, pages: 1 } : null),
+    () => (workflow === null && initialRuns ? { list: initialRuns, pages: 1 } : null),
     [initialRuns, workflow],
   )
   const resource = useCachedResource({
@@ -83,6 +85,7 @@ export function GitHubWorkflowRunsPage({
     resource: githubWorkflowRunsResource,
   })
   const runs = resource.value?.list ?? initialValue?.list ?? null
+  const githubActionsUrl = runs?.actions_url ?? initialRuns?.actions_url ?? actionsUrl ?? null
   const rows = useMemo(() => runs?.workflow_runs.map(githubWorkflowRunRow) ?? [], [runs])
   const names = useCachedResource({
     fallbackError: 'Workflow names could not refresh.',
@@ -91,7 +94,7 @@ export function GitHubWorkflowRunsPage({
     load: useCallback((signal: AbortSignal) => loadNames({ owner, repo: repoName }, signal), [loadNames, owner, repoName]),
     resource: githubWorkflowNamesResource,
   })
-  const workflows = githubWorkflowFilterOptions((names.value ?? initialNames).workflows, workflow)
+  const workflows = githubWorkflowFilterOptions((names.value ?? initialNames)?.workflows ?? [], workflow)
 
   async function loadMore() {
     if (!identity) return
@@ -119,12 +122,14 @@ export function GitHubWorkflowRunsPage({
                 {workflows.map((name) => <option key={name} value={name}>{name}</option>)}
               </Select>
             ) : null}
-            <Button asChild size="sm" variant="secondary">
-              <a href={(runs ?? initialRuns).actions_url} rel="noopener noreferrer" target="_blank">
-                <ExternalLink className="size-3.5" />
-                <span>All runs on GitHub</span>
-              </a>
-            </Button>
+            {githubActionsUrl ? (
+              <Button asChild size="sm" variant="secondary">
+                <a href={githubActionsUrl} rel="noopener noreferrer" target="_blank">
+                  <ExternalLink className="size-3.5" />
+                  <span>All runs on GitHub</span>
+                </a>
+              </Button>
+            ) : null}
           </div>
         )}
         summary="Workflow runs from GitHub Actions"

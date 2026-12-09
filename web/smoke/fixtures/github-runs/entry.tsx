@@ -162,6 +162,11 @@ Object.assign(window, {
     const finished = { ...runningJob, status: 'completed' as const, conclusion: 'success' as const, completed_at_unix: now }
     runDetail = { ...runDetail, jobs: runDetail.jobs.map((listed) => listed.id === 103 ? finished : listed) }
   },
+  completeRun: () => {
+    const completed = { ...runDetail.run, status: 'completed' as const, conclusion: 'success' as const, updated_at_unix: now }
+    runDetail = { ...runDetail, run: completed }
+    nextRuns = { ...nextRuns, workflow_runs: nextRuns.workflow_runs.map((listed) => listed.id === 1 ? completed : listed) }
+  },
   startDeploy: () => {
     const deploying = step(2, 'Deploy the preview', { status: 'in_progress', conclusion: null, completed_at_unix: null })
     runDetail = {
