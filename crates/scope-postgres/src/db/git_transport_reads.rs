@@ -1,6 +1,6 @@
 use super::{
     RepositoryStore, begin_metadata_read_snapshot, entities,
-    projection_read_models::repository_views, repository_access::load_repo_record,
+    repository_access::{load_repo_record, repository_views},
 };
 use crate::error::PostgresError;
 use scope_domain::{

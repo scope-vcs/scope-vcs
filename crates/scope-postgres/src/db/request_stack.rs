@@ -77,13 +77,7 @@ impl RequestStore {
         };
         let config: scope_domain::repo_config::RepoConfig =
             super::decode_json(repository.repo_config)?;
-        super::projection_read_models::request_view_mains(
-            self.db.as_ref(),
-            repo_id,
-            super::integer_columns::i64_to_u64(repository.content_version, "repository version")?,
-            config.views(),
-        )
-        .await
+        super::native_vcs::view_mains(self.db.as_ref(), repo_id, config.views()).await
     }
 
     pub async fn request_stack_children(

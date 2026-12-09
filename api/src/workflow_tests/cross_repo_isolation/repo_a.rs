@@ -97,7 +97,6 @@ fn outsider_repo() -> Repository {
     repo.record.incarnation_id = "repoi_isolation_b".to_string();
     repo.record.owner_handle = OUTSIDER_HANDLE.to_string();
     repo.record.name = "repo-b".to_string();
-    repo.graph.repo_id = repo.record.id.clone();
     repo
 }
 

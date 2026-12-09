@@ -99,12 +99,14 @@ impl StateRow {
         Ok(users)
     }
 
-    pub(super) fn claimer_user_id(&self) -> Result<Option<String>, PostgresError> {
-        Ok(self.0.try_get("", "claim_claimer_user_id")?)
+    pub(super) fn native_frontiers(
+        &self,
+    ) -> Result<Vec<crate::db::native_vcs::Frontier>, PostgresError> {
+        crate::db::native_vcs::frontiers_from_json(self.0.try_get("", "native_frontiers")?)
     }
 
-    pub(super) fn canonical_main_oid(&self) -> Result<Option<String>, PostgresError> {
-        Ok(self.0.try_get("", "canonical_main_oid")?)
+    pub(super) fn claimer_user_id(&self) -> Result<Option<String>, PostgresError> {
+        Ok(self.0.try_get("", "claim_claimer_user_id")?)
     }
 }
 
@@ -112,8 +114,9 @@ fn state_sql() -> &'static str {
     static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SQL.get_or_init(|| {
         format!(
-            "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, head.head_oid AS canonical_main_oid,
+            "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
             claim.claimer_user_id AS claim_claimer_user_id,
+            {} AS native_frontiers,
             EXISTS (SELECT 1 FROM scope_request_invitees invitee
                     WHERE invitee.request_id = request.id AND invitee.user_id = $3) AS is_invitee,
             (request.close_named_request_id IS NOT NULL
@@ -142,8 +145,6 @@ fn state_sql() -> &'static str {
          LEFT JOIN scope_repository_members member ON member.repo_id = request.repo_id
            AND member.user_id = intent.actor_user_id AND member.user_id <> repo.owner_user_id
            AND intent.status = 'Active'
-         LEFT JOIN scope_git_heads head ON head.repo_id = request.repo_id
-           AND repo.vcs_backend <> 'native'
          WHERE request.id = $1 AND request.repo_id = $2",
             prefixed_columns::<entities::request::Column>("request", "r_"),
             prefixed_columns::<entities::request_check_evaluation::Column>("evaluation", "e_"),
@@ -155,6 +156,7 @@ fn state_sql() -> &'static str {
             prefixed_columns::<entities::user::Column>("claimer", "claimer_"),
             prefixed_columns::<entities::user::Column>("asker", "asker_"),
             prefixed_columns::<entities::repository_member::Column>("member", "m_"),
+            crate::db::native_vcs::REPOSITORY_FRONTIERS_JSON,
         )
     })
 }

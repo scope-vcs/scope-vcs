@@ -169,7 +169,7 @@ impl AuthStore {
                 owned.push(repository_from_model(&tx, row).await?);
             } else {
                 others.push(CollaborationState {
-                    views: super::projection_read_models::repository_views(&tx, &repo_id).await?,
+                    views: super::repository_access::repository_views(&tx, &repo_id).await?,
                     collaboration: load_repository_collaboration(&tx, &repo_id).await?,
                     record,
                 });
@@ -307,13 +307,6 @@ impl AuthStore {
             .map_err(PostgresError::internal)?;
         }
 
-        tx.execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "DELETE FROM scope_git_fetch_advertisements WHERE reader_id = $1",
-            [user_id.into()],
-        ))
-        .await
-        .map_err(PostgresError::internal)?;
         entities::user::Entity::delete_by_id(user_id.to_string())
             .exec(&tx)
             .await

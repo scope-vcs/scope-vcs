@@ -110,11 +110,11 @@ impl RequestStore {
                 .await?
                 .ok_or_else(|| PostgresError::not_found("repo not found"))?;
         let reader_view = read.context.access.reader_view().cloned();
-        let (reader_main, view_mains) = read.reader_main(&tx, reader_view.as_ref()).await?;
+        let files_visible = read.reader_files_visible(&tx, reader_view.as_ref()).await?;
         read_request_state(
             tx,
             read.context,
-            (reader_main, view_mains),
+            (reader_view, files_visible),
             request_id,
             viewer_user_id,
             children_after_id,
@@ -127,25 +127,24 @@ impl RequestStore {
 async fn read_request_state(
     tx: DatabaseTransaction,
     repository: RepositoryAccessContext,
-    (reader_main, view_mains): (
-        Option<super::repository_access::ReaderMain>,
-        scope_domain::requests::RequestViewMains,
-    ),
+    (reader_view, files_visible): (Option<scope_domain::views::ViewId>, bool),
     request_id: &str,
     viewer_user_id: Option<&str>,
     children_after_id: Option<&str>,
     children_limit: usize,
 ) -> Result<RequestStateSnapshot, PostgresError> {
-    if !repository.can_read(
-        reader_main
-            .as_ref()
-            .is_some_and(|reader_main| reader_main.visible_files),
-    ) {
+    if !repository.can_read(files_visible) {
         return Err(PostgresError::not_found("repo not found"));
     }
     let row = rows::load(&tx, &repository.record.id, request_id, viewer_user_id)
         .await?
         .ok_or_else(|| PostgresError::not_found("request not found"))?;
+    let (current_main_oid, view_mains) = super::native_vcs::mains_from_frontiers(
+        &repository.record.incarnation_id,
+        &row.native_frontiers()?,
+        &repository.views,
+        reader_view.as_ref(),
+    );
     let request = row.request()?;
     let is_invitee = row.is_invitee()?;
     let viewer = RequestViewer::new(repository.access.clone(), viewer_user_id, is_invitee);
@@ -286,12 +285,6 @@ async fn read_request_state(
         .into_iter()
         .collect(),
         None => HashMap::new(),
-    };
-    let current_main_oid = if repository.reads_full_view() {
-        row.canonical_main_oid()?
-            .or_else(|| reader_main.and_then(|reader_main| reader_main.head_oid))
-    } else {
-        reader_main.and_then(|reader_main| reader_main.head_oid)
     };
     let (stack_navigation, children) = if reads_change {
         super::request_navigation::navigation(

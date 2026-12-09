@@ -1,8 +1,5 @@
 use super::*;
-use crate::db::{
-    AddRequestInviteeCommand,
-    test_support::{fixtures, read_budget::assert_round_trips},
-};
+use crate::db::{AddRequestInviteeCommand, test_support::read_budget::assert_round_trips};
 use crate::error::PostgresErrorKind;
 use scope_domain::repository::collaboration::{RepositoryMember, RepositoryMemberPermissions};
 
@@ -15,12 +12,6 @@ async fn state_reads_preserve_viewer_visibility_and_bound_round_trips() {
         .await
         .unwrap()
         .unwrap();
-    repo.graph.commits.push(fixtures::canonical_commit(
-        "user_owner",
-        0,
-        "/public.txt",
-        ZoneId::parse("public").unwrap(),
-    ));
     for (user_id, view) in [
         ("member", ViewId::parse("private").unwrap()),
         ("restricted", ViewId::parse("public").unwrap()),
@@ -81,8 +72,9 @@ async fn state_reads_preserve_viewer_visibility_and_bound_round_trips() {
         None,
     ] {
         let reads_author_record = matches!(viewer, Some("user_owner" | "member"));
+        let checks_public_files = !matches!(viewer, Some("user_owner" | "member" | "restricted"));
         let snapshot = assert_round_trips(
-            16 + usize::from(reads_author_record),
+            12 + usize::from(reads_author_record) + usize::from(checks_public_files),
             requests.request_state_snapshot("owner", "repo", "req_1", viewer),
         )
         .await

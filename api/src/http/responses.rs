@@ -10,18 +10,16 @@ pub(crate) use requests::*;
 #[cfg(feature = "type-export")]
 pub(crate) use scope_api_contract::CommitFileResponse;
 use scope_api_contract::{
-    DeviceLoginStatus, FileChangeKind, FirstPushTokenResponse, GitOid, GitPushTokenResponse,
-    RepoInitResponse, RepoSummaryResponse, RepositoryAccessResponse, RequestActorSummaryResponse,
-    UserResponse, ViewId, ZoneId,
+    DeviceLoginStatus, FileChangeKind, GitOid, RepoInitResponse, RepoSummaryResponse,
+    RepositoryAccessResponse, RequestActorSummaryResponse, UserResponse, ViewId, ZoneId,
 };
 pub(crate) use scope_api_contract::{HistoryEntryKind, ViewsTransition};
 
 use crate::error::ApiError;
 use scope_domain::{
     account::UserAccount,
+    repository::RepoRecord,
     repository::access::{RepositoryAccess, can_read_repository},
-    repository::credentials::{FirstPushToken, GitPushToken},
-    repository::{RepoRecord, Repository},
     views::Views,
 };
 use serde::{Deserialize, Serialize};
@@ -356,29 +354,12 @@ pub(crate) fn repository_access_response(access: RepositoryAccess) -> Repository
     }
 }
 
-pub(crate) fn repo_init_response(
-    repo: &Repository,
-    repo_summary: RepoSummaryResponse,
-    now_unix: u64,
-    secret: String,
-    push_secret: String,
-) -> RepoInitResponse {
-    let token = repo
-        .first_push_token
-        .as_ref()
-        .map(|stored_token| first_push_token_response(stored_token, now_unix, Some(secret)));
-    let push_token = repo
-        .git_push_token
-        .as_ref()
-        .map(|stored_token| git_push_token_response(stored_token, Some(push_secret)));
-
+pub(crate) fn repo_init_response(repo_summary: RepoSummaryResponse) -> RepoInitResponse {
     RepoInitResponse {
         git_remote_url: repo_summary.git_remote_url.clone(),
         remote_name: "scope".to_string(),
         push_branch: "main".to_string(),
         repo: repo_summary,
-        token,
-        push_token,
     }
 }
 
@@ -393,35 +374,4 @@ pub(crate) fn repository_git_remote_url(
         git_origin.trim_end_matches('/'),
         scope_api_contract::routes::git_repo(view.as_str(), owner, repo)
     )
-}
-
-pub(crate) fn first_push_token_response(
-    token: &FirstPushToken,
-    now_unix: u64,
-    secret: Option<String>,
-) -> FirstPushTokenResponse {
-    let status = token.status_at(now_unix);
-    let secret = if status == scope_domain::repository::credentials::FirstPushTokenStatus::Active {
-        secret
-    } else {
-        None
-    };
-
-    FirstPushTokenResponse {
-        status: status.into(),
-        created_at_unix: token.created_at_unix,
-        expires_at_unix: token.expires_at_unix,
-        used_at_unix: token.used_at_unix,
-        secret,
-    }
-}
-
-pub(crate) fn git_push_token_response(
-    token: &GitPushToken,
-    secret: Option<String>,
-) -> GitPushTokenResponse {
-    GitPushTokenResponse {
-        created_at_unix: token.created_at_unix,
-        secret,
-    }
 }

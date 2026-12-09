@@ -12,7 +12,6 @@ use crate::{
     },
     http::origins::public_app_origin,
     persistence::unix_now,
-    repo_events::RepoChangeReason,
     state::AppState,
 };
 use scope_domain::{
@@ -90,21 +89,12 @@ async fn run_claimed(
     let finish = state
         .metadata
         .requests()
-        .finish_github_pull_request(&carrier, claim_token, outcome, None, now_unix)
+        .finish_github_pull_request(&carrier, claim_token, outcome, now_unix)
         .await;
     match finish {
         Ok(GitHubPullRequestFinish::ClaimLost) => {}
         Ok(GitHubPullRequestFinish::Recorded) => {
-            publish_pull_request_change(state, &carrier, false).await;
-        }
-        Ok(GitHubPullRequestFinish::RecordedAndLanded {
-            stopped_auto_merges,
-        }) => {
-            crate::use_cases::request_auto_merge::after_auto_merges_stopped(
-                state,
-                stopped_auto_merges,
-            );
-            publish_pull_request_change(state, &carrier, true).await;
+            publish_pull_request_change(state, &carrier).await;
         }
         Err(error) => tracing::warn!(
             request_id = carrier.request_id,
@@ -496,18 +486,9 @@ pub(in crate::use_cases) fn call_failure(error: PullRequestCallError) -> JobFail
     }
 }
 
-async fn publish_pull_request_change(state: &AppState, carrier: &GitHubPullRequest, landed: bool) {
-    if landed {
-        state.after_commit([AfterCommit::Wake(Wakeup::AutoMerge)]);
-    }
+async fn publish_pull_request_change(state: &AppState, carrier: &GitHubPullRequest) {
     match state.repository_incarnation(&carrier.repo_id).await {
         Ok(Some(incarnation)) => {
-            if landed {
-                state.after_commit([AfterCommit::request_summary(
-                    &incarnation,
-                    RepoChangeReason::RequestMerged,
-                )]);
-            }
             state
                 .after_commit_request_state(&incarnation, &carrier.request_id)
                 .await;

@@ -96,8 +96,6 @@ export type RepositoryViewProjectionSummaryResponse = { view_id: ViewId, view_na
 
 export type RepositoryDependencyProjectionsResponse = { status: RepositoryDependencyCheckStatus, commit_oid: string | null, projections: Array<RepositoryViewProjectionSummaryResponse>, error: string | null, };
 
-export type FirstPushTokenStatus = "Active" | "Expired" | "Used";
-
 export type FileChangeKind = "Added" | "Modified" | "Deleted" | "Renamed";
 
 export type RepoConfig = { kind: string, version: number, zones: Array<ZoneId>, views: Array<ViewDefinition>, files: RepoConfigFiles, history: RepoConfigHistory, dependencies?: RepoConfigDependencies, };
@@ -220,13 +218,9 @@ export type CreateRepoResponse = { repo: RepoSummaryResponse, init: RepoInitResp
 
 export type DeleteRepoResponse = { id: string, deleted: boolean, };
 
-export type RepoInitResponse = { repo: RepoSummaryResponse, git_remote_url: string, remote_name: string, push_branch: string, token: FirstPushTokenResponse | null, push_token: GitPushTokenResponse | null, };
+export type RepoInitResponse = { repo: RepoSummaryResponse, git_remote_url: string, remote_name: string, push_branch: string, };
 
 export type RepoConfigResponse = { config: RepoConfig, config_hash: string, lifecycle_state: RepoLifecycleState, access: RepositoryAccessResponse, head_oid: string | null, vcs_backend: VcsBackend, };
-
-export type FirstPushTokenResponse = { status: FirstPushTokenStatus, created_at_unix: number, expires_at_unix: number, used_at_unix: number | null, secret: string | null, };
-
-export type GitPushTokenResponse = { created_at_unix: number, secret: string | null, };
 
 export type RepoFileResponse = { path: string, oid: string, tracked: boolean, label: ZoneId, };
 

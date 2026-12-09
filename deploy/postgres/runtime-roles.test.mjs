@@ -160,13 +160,13 @@ test('runtime roles enforce service boundaries on PostgreSQL', { skip: localClus
       query('UPDATE seaql_migrations SET version = version;', role, false);
       query('CREATE ROLE forbidden;', role, false);
     }
-    query(`SELECT * FROM scope_request_revision_context_receipts;
-      INSERT INTO scope_request_revision_context_receipts SELECT * FROM scope_request_revision_context_receipts WHERE false;
-      UPDATE scope_request_revision_context_receipts SET payload_digest = payload_digest;
-      DELETE FROM scope_request_revision_context_receipts WHERE false;`, 'scope_api');
+    query(`SELECT * FROM scope_request_invitees;
+      INSERT INTO scope_request_invitees SELECT * FROM scope_request_invitees WHERE false;
+      UPDATE scope_request_invitees SET user_id = user_id;
+      DELETE FROM scope_request_invitees WHERE false;`, 'scope_api');
     for (const role of Object.keys(grants).filter((role) => role !== 'scope_api')) {
-      query('SELECT * FROM scope_request_revision_context_receipts;', role, false);
-      query('INSERT INTO scope_request_revision_context_receipts SELECT * FROM scope_request_revision_context_receipts WHERE false;', role, false);
+      query('SELECT * FROM scope_request_invitees;', role, false);
+      query('INSERT INTO scope_request_invitees SELECT * FROM scope_request_invitees WHERE false;', role, false);
     }
     query("BEGIN; SELECT pg_advisory_xact_lock_shared(hashtextextended(current_schema() || ':repository:role-canary', 0)); COMMIT;", 'scope_media_worker');
     const restoredSchema = execFileSync(join(pgBin, 'pg_dump'), ['-h', dir, '-U', 'postgres', '-d', 'postgres', '--schema-only', '--no-owner', '--no-acl'], { encoding: 'utf8' });

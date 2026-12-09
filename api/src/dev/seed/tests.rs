@@ -128,15 +128,6 @@ fn local_dev_actor_lookup_is_limited_to_seeded_identities() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn seed_stores_every_repository_and_request_in_native_scope_vcs() {
     let state = seeded().await;
-    let admin = state.metadata.admin();
-    for table in [
-        "scope_git_heads",
-        "scope_git_pool_packs",
-        "scope_projection_read_models WHERE head_oid IS NOT NULL",
-    ] {
-        let rows = admin.row_count_for_tests(table).await.unwrap();
-        assert_eq!(rows, 0, "{table}");
-    }
     let repositories = state.metadata.repositories();
     let names = ["public-demo", "update-demo"].into_iter();
     let fixtures = dependency_repositories::REPOSITORIES.iter();
@@ -144,11 +135,6 @@ async fn seed_stores_every_repository_and_request_in_native_scope_vcs() {
         let repo = repositories.repository("dev", name).await.unwrap().unwrap();
         assert_eq!(repo.record.vcs_backend, VcsBackend::Native, "{name}");
         assert_eq!(repo.record.lifecycle_state, RepoLifecycleState::Ready);
-        assert!(
-            repo.git_head.is_none() && repo.live_files.is_empty(),
-            "{name}"
-        );
-        assert!(repo.graph.commits.is_empty(), "{name}");
     }
 
     let requests = state.metadata.requests();

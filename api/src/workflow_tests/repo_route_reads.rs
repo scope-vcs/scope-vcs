@@ -50,13 +50,7 @@ async fn file_content_and_config_routes_read_no_commit_history() {
         StatusCode::OK
     );
 
-    let history = [
-        "scope_logical_commits",
-        "scope_file_changes",
-        "scope_visibility_change_sets",
-        "scope_visibility_changes",
-        "scope_vcs_delta_log",
-    ];
+    let history = ["scope_vcs_delta_log"];
     hide_tables(&state, &history).await;
     let file = get(&app, content, Some(&owner)).await;
     let config = get(&app, "/v1/repos/owner/repo/config", Some(&outsider)).await;

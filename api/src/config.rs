@@ -24,8 +24,6 @@ pub(crate) const CLERK_SECRET_KEY_ENV: &str = "CLERK_SECRET_KEY";
 pub(crate) const DEFAULT_CLERK_AUDIENCE: &str = "scope-api";
 pub(crate) const LOCAL_APP_ORIGIN: &str = "http://localhost:3000";
 pub(crate) const LOCAL_API_ORIGIN: &str = "http://localhost:8080";
-pub(crate) const FIRST_PUSH_TOKEN_PREFIX: &str = "scope_fp_";
-pub(crate) const GIT_PUSH_TOKEN_PREFIX: &str = "scope_git_";
 pub(crate) use scope_domain::account::cli_auth::CLI_SESSION_TOKEN_PREFIX;
 pub(crate) const GIT_UPLOAD_PACK: &str = "git-upload-pack";
 pub(crate) const GIT_RECEIVE_PACK: &str = "git-receive-pack";

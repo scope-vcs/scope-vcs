@@ -20,7 +20,7 @@ use super::{
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
-    repository::{VcsBackend, access::RepositoryAccessContext},
+    repository::access::RepositoryAccessContext,
     requests::{
         CloseRequestMutation, CreateRequestDiscussionMutation,
         CreateRequestDiscussionReplyMutation, GitHubPush, NamedRequest, REOPENED_REQUEST_EFFECTS,
@@ -324,13 +324,12 @@ impl RequestTransaction {
         now_unix: u64,
     ) -> Result<(Request, Vec<StoppedAutoMergeIntent>), PostgresError> {
         let mut stopped = Vec::new();
-        if self.repository.record.vcs_backend == VcsBackend::Native
-            && !super::native_vcs::repin_request_head(
-                &self.tx,
-                &request.repo_id,
-                (&request.id, &request.view),
-            )
-            .await?
+        if !super::native_vcs::repin_request_head(
+            &self.tx,
+            &request.repo_id,
+            (&request.id, &request.view),
+        )
+        .await?
         {
             return Err(PostgresError::conflict(UNREADABLE_REOPEN_HEAD_MESSAGE));
         }

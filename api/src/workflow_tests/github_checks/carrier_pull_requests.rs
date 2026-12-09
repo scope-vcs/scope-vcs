@@ -141,7 +141,6 @@ async fn a_carrier_job_that_read_github_before_a_revision_and_merge_keeps_the_br
             &reading,
             "read_before_revision",
             scope_postgres::db::GitHubJobOutcome::Succeeded(()),
-            None,
             unix_now(),
         )
         .await
@@ -502,7 +501,6 @@ async fn a_close_delivered_before_the_first_run_saved_the_pull_request_still_win
                 &opening,
                 "first_run",
                 scope_postgres::db::GitHubJobOutcome::Succeeded(()),
-                None,
                 now
             )
             .await

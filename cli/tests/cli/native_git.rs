@@ -3,6 +3,8 @@ use serde_json::json;
 use std::{fs, path::Path};
 
 mod fake;
+#[cfg(unix)]
+mod recovery;
 use fake::{NATIVE_HEAD, Native, summary};
 
 fn commit(dir: &Path, file: &str, contents: &str) -> String {

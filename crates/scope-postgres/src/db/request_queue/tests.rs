@@ -193,10 +193,9 @@ async fn the_anonymous_queue_follows_the_anyone_view_whatever_its_id() {
         .unwrap()
     };
     let anonymous_matches = |store: crate::db::MetadataStore| async move {
-        let views =
-            crate::db::projection_read_models::repository_views(store.db.as_ref(), "owner/repo")
-                .await
-                .unwrap();
+        let views = crate::db::repository_access::repository_views(store.db.as_ref(), "owner/repo")
+            .await
+            .unwrap();
         let search = RequestSearch::parse("shared fix");
         let mut ids = Vec::new();
         for section in [

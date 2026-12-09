@@ -25,10 +25,8 @@ async fn create_repo_route_creates_user_and_lists_repo() {
         body["init"]["git_remote_url"],
         "http://localhost:8080/git/private/owner/scope_app"
     );
-    let secret = body["init"]["token"]["secret"].as_str().unwrap();
-    assert!(secret.starts_with("scope_fp_"));
-    let push_secret = body["init"]["push_token"]["secret"].as_str().unwrap();
-    assert!(push_secret.starts_with("scope_git_"));
+    assert!(body["init"].get("token").is_none());
+    assert!(body["init"].get("push_token").is_none());
 
     let duplicate = api_request(
         router(state.clone()),

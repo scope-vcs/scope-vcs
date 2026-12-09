@@ -96,7 +96,6 @@ async fn analyzed_claim(
         .await
         .unwrap()
         .unwrap();
-    assert!(claim.native);
     assert_eq!(claim.head_oid, main_oid);
     analyze_claim_for_tests(&state, claim.clone())
         .await

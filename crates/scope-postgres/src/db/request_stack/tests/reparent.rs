@@ -12,8 +12,7 @@ async fn reparenting_main_request_commits_revision_and_ends_evidence_and_intent(
         let store = crate::db::requests::tests::postgres_store();
         let parent = start(&store, "parent", main_base(), 2).await;
         let child = start(&store, "child", main_base(), 6).await;
-        let main = "a".repeat(40);
-        set_main(&store, &main).await;
+        let main = set_main(&store, 1).await;
         let mut publication = input(&child, &"b".repeat(40), "checked_revision", 9);
         publication.git_facts.contained_main_oid = Some(main);
         publication.git_facts.contained_main_descends_from_base = true;
@@ -131,8 +130,8 @@ async fn explicit_main_publication_rejects_stale_or_incomplete_main_evidence() {
         let store = crate::db::requests::tests::postgres_store();
         let parent = start(&store, "parent", main_base(), 2).await;
         let child = start(&store, "child", pin(&store, &parent).await, 6).await;
-        let selected = "e".repeat(40);
-        set_main(&store, &"f".repeat(40)).await;
+        let selected = crate::db::requests::tests::native_main(2);
+        set_main(&store, 1).await;
         let mut publication = input(
             &child,
             if same_head {
@@ -169,7 +168,7 @@ async fn explicit_main_publication_rejects_stale_or_incomplete_main_evidence() {
         .await
         .unwrap_err();
         assert_eq!(error.kind, crate::error::PostgresErrorKind::Conflict);
-        set_main(&store, &selected).await;
+        set_main(&store, 2).await;
         let mut cases = Vec::new();
         cases.push((publication.clone(), None));
         let mut absent = publication.clone();

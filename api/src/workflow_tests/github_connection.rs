@@ -333,7 +333,6 @@ async fn a_github_repository_connects_to_one_scope_repository() {
     other.record.id = "owner/other".to_string();
     other.record.incarnation_id = "repoi_owner_other".to_string();
     other.record.name = "other".to_string();
-    other.graph.repo_id = other.record.id.clone();
     state
         .metadata
         .repositories()

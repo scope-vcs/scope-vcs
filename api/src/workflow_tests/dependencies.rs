@@ -132,7 +132,6 @@ async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
         .await
         .unwrap()
         .unwrap();
-    assert!(claim.native);
     assert_eq!(claim.head_oid, main_oid(state).await);
     let graph = DependencyGraph::from_analysis(
         &StoredDependencyAnalysis::from_output(&claim.head_oid, output).unwrap(),

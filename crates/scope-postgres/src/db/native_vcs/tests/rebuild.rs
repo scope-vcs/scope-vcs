@@ -93,32 +93,3 @@ async fn native_vcs_rebuild_purges_moved_history_and_records_the_new_policy() {
         ]
     );
 }
-
-#[tokio::test]
-async fn native_vcs_commits_refuse_git_backed_repositories() {
-    let store = store_with_repo().await;
-    store
-        .db
-        .execute_unprepared("UPDATE scope_repositories SET vcs_backend = 'git'")
-        .await
-        .unwrap();
-    let error = store
-        .native_vcs()
-        .commit(commit(
-            vec![zone_commit("public", 0, vec![upsert("/a.txt", b"a")])],
-            vec![inline("public", b"a")],
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind, PostgresErrorKind::Conflict);
-    let publication = store
-        .db
-        .query_one_raw(sea_orm::Statement::from_string(
-            sea_orm::DatabaseBackend::Postgres,
-            "SELECT count(*) AS frontiers FROM scope_vcs_zone_frontiers".to_string(),
-        ))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(publication.try_get::<i64>("", "frontiers").unwrap(), 0);
-}

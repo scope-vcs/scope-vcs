@@ -1,10 +1,6 @@
 use crate::db::{CatalogFixture, MetadataStore, TestDatabaseTarget};
 use scope_domain::{
     account::UserAccount,
-    content::SourceBlob,
-    content_ref::ContentRef,
-    policy::ScopePath,
-    projection::{FileChange, LogicalCommit, LogicalCommitOrigin},
     repository::{RepoLifecycleState, Repository},
     views::ZoneId,
 };
@@ -66,35 +62,5 @@ pub(crate) async fn blocked_by(held: &DatabaseTransaction) {
         .unwrap()
     {
         tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-pub(crate) fn canonical_commit(
-    author_id: &str,
-    index: usize,
-    path: &str,
-    label: ZoneId,
-) -> LogicalCommit {
-    let oid = format!("{:040x}", index + 1);
-    LogicalCommit {
-        occurred_at_unix: None,
-        id: format!("logical_{index}"),
-        origin: LogicalCommitOrigin::CanonicalPush {
-            source_head_oid: oid.clone(),
-        },
-        author_id: author_id.into(),
-        message: format!("Change {index}"),
-        changes: vec![FileChange {
-            path: ScopePath::parse(path).unwrap(),
-            old_content: None,
-            new_content: Some(SourceBlob {
-                content_ref: ContentRef::git_bundle_sha256(format!("bundle-{index}")),
-                sha256: format!("hash-{index}"),
-                git_oid: oid,
-                git_file_mode: "100644".into(),
-                size_bytes: 100,
-            }),
-            label,
-        }],
     }
 }

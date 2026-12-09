@@ -365,7 +365,7 @@ fn checkout_target(
         return Ok(fetched.to_string());
     }
     let pushed = branch_config_value(repo, branch, PUSHED_KEY)?;
-    if !linked || pushed.as_deref() != Some(local) {
+    if pushed.as_deref() != Some(local) || !(linked || current) {
         return Err(CliError::usage(format!(
             "local branch '{branch}' has unpublished or diverged commits; choose a new --branch to preserve it"
         ))

@@ -4,11 +4,10 @@ use crate::{error::PostgresError, job_trace::QueuedTrace};
 use files::{HEAD_LATERAL, live_snapshot_files};
 use scope_domain::{
     content::SourceBlob,
-    dependency_analysis::DEPENDENCY_ANALYZER_VERSION,
     dependency_graph::{DependencyGraph, bounded_dependency_error},
     policy::ScopePath,
     repo_config::RepoConfig,
-    repository::{Repository, RepositoryIncarnation, VcsBackend},
+    repository::RepositoryIncarnation,
     views::ZoneId,
 };
 use scope_vcs::ObjectId;
@@ -49,7 +48,6 @@ pub struct DependencyAnalysisClaim {
     pub content_version: u64,
     pub change_version: u64,
     pub head_oid: String,
-    pub native: bool,
     pub analyzer_version: String,
     pub lease_generation: String,
     pub files: Vec<DependencySnapshotFile>,
@@ -110,7 +108,7 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
         return Ok(None);
     }
     let config = current.repo_config()?;
-    let files = live_snapshot_files(conn, &repo_id, current.native).await?;
+    let files = live_snapshot_files(conn, &repo_id).await?;
     let reusable_graph = if load_reusable {
         graph_store::has_reusable_graph(
             conn,
@@ -128,7 +126,6 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
         incarnation,
         content_version,
         change_version: current.change_version,
-        native: current.native,
         head_oid,
         analyzer_version,
         lease_generation,
@@ -138,26 +135,13 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
     }))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn enqueue_dependency_analysis_for_repository<C: ConnectionTrait>(
     conn: &C,
-    repository: &Repository,
+    repository: &scope_domain::repository::Repository,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    if repository.record.vcs_backend == VcsBackend::Native {
-        return enqueue_current_dependency_analysis(conn, &repository.record.id, now_unix).await;
-    }
-    let Some(head) = &repository.git_head else {
-        return Ok(());
-    };
-    enqueue_dependency_analysis_target(
-        conn,
-        &repository.incarnation(),
-        repository.record.content_version,
-        &head.head_oid,
-        DEPENDENCY_ANALYZER_VERSION,
-        now_unix,
-    )
-    .await
+    enqueue_current_dependency_analysis(conn, &repository.record.id, now_unix).await
 }
 
 impl JobStore {

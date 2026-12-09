@@ -40,9 +40,6 @@ async fn query_json(store: &MetadataStore, sql: &str) -> Value {
 }
 
 const CONTRIBUTIONS: &str = r#"
-    INSERT INTO scope_git_fetch_advertisements
-        (repo_id, visibility_fingerprint, view_id, reader_id, head_oid, requests, expires_at_unix)
-        VALUES ('owner/shared', 'visibility', 'private', 'leaver', repeat('a', 40), NULL, 999);
     INSERT INTO scope_auth_identities VALUES ('clerk', 'user_clerk_leaver', 'leaver');
     INSERT INTO scope_cli_sessions
         (id, token_hash, user_id, label, created_at_unix, expires_at_unix, token_issued_at_unix)
@@ -152,7 +149,6 @@ async fn deleting_an_account_keeps_its_work_in_other_repositories() {
                 + (SELECT count(*) FROM scope_auth_identities)
                 + (SELECT count(*) FROM scope_cli_sessions)
                 + (SELECT count(*) FROM scope_cli_session_retired_tokens)
-                + (SELECT count(*) FROM scope_git_fetch_advertisements WHERE reader_id = 'leaver')
                 + (SELECT count(*) FROM scope_users WHERE id = 'leaver'),
             'clerk', (SELECT jsonb_agg(clerk_user_id) FROM scope_clerk_user_deletions)
         )"#,
@@ -286,9 +282,6 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
             VALUES ('asked-revision', 'asked', 1, 'leaver', repeat('a', 40), repeat('b', 40),
                 repeat('a', 40), 'Main', repeat('a', 40), 1, FALSE, 1);
             INSERT INTO scope_request_invitees VALUES ('asked', 'owner', 'leaver', 1);
-            INSERT INTO scope_git_pool_packs (id, repo_id, request_id, head_oid, prerequisites,
-                sealed_pack, created_at_unix, request_position)
-            VALUES ('pack', 'owner/public', 'asked', repeat('b', 40), '{}', '\\x00', 1, 1);
             INSERT INTO scope_requests (id, repo_id, author_role, audience, title,
                 description_markdown, activity_version, ask_number, asker_github_user_id,
                 github_issue_number, ask_source_url, ask_text_markdown, asked_at_unix,
@@ -349,8 +342,7 @@ async fn deleting_an_account_removes_its_drafts_keeps_the_asks_and_announces_its
             "SELECT jsonb_build_array(name IS NULL AND head_oid IS NULL AND pushed_at_unix IS NULL,
                 (SELECT jsonb_agg(kind) FROM scope_request_events WHERE request_id = 'asked'),
                 (SELECT count(*) FROM scope_request_revisions WHERE request_id = 'asked')
-                    + (SELECT count(*) FROM scope_request_invitees WHERE request_id = 'asked')
-                    + (SELECT count(*) FROM scope_git_pool_packs WHERE request_id = 'asked'))
+                    + (SELECT count(*) FROM scope_request_invitees WHERE request_id = 'asked'))
                FROM scope_requests WHERE id = 'asked'"
         )
         .await,

@@ -7,7 +7,6 @@ use scope_domain::{
         RepositoryInviteState as DomainRepositoryInviteState,
         RepositoryMemberPermissions as DomainRepositoryMemberPermissions,
     },
-    repository::credentials::FirstPushTokenStatus as DomainFirstPushTokenStatus,
     repository::{RepoLifecycleState as DomainRepoLifecycleState, VcsBackend as DomainVcsBackend},
     requests::{
         GitHubReviewBotState as DomainGitHubReviewBotState,
@@ -148,7 +147,6 @@ impl Default for VcsBackend {
         DomainVcsBackend::default().into()
     }
 }
-wire_enum!(FirstPushTokenStatus => DomainFirstPushTokenStatus { Active, Expired, Used });
 wire_enum!(FileChangeKind => DomainFileChangeKind { Added, Modified, Deleted, Renamed });
 wire_enum!(
     #[serde(rename_all = "snake_case")]

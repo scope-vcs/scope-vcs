@@ -663,41 +663,6 @@ fn request_ids(body: &serde_json::Value) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn starting_and_reviewing_a_request_reads_no_repository_history() {
-    let state = test_state_with_readme().await;
-    cache_test_jwks(&state);
-    let app = router(state.clone());
-    start_private_request(&state, "warm-history-view", None).await;
-
-    let held = state
-        .metadata
-        .admin()
-        .lock_repository_history_for_tests()
-        .await
-        .unwrap();
-    let request_id = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        start_private_request(&state, "without-history", None),
-    )
-    .await
-    .expect("starting a request must not wait on history tables");
-    let changes = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        api_request(
-            app.clone(),
-            "GET",
-            &format!("/v1/repos/owner/repo/requests/{request_id}/changes"),
-            Some(&bearer_header()),
-            None,
-        ),
-    )
-    .await
-    .expect("listing request changes must not wait on history tables");
-    held.rollback().await.unwrap();
-    assert_eq!(changes.status(), StatusCode::OK);
-}
-
-#[tokio::test]
 async fn starting_a_request_succeeds_when_the_repository_changes_as_it_is_created() {
     let state = test_state_with_readme().await;
     cache_test_jwks(&state);

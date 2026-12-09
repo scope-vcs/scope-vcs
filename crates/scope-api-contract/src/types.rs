@@ -10,10 +10,10 @@ pub use request_links::*;
 pub use request_stacks::*;
 
 use crate::{
-    FileChangeKind, FirstPushTokenStatus, GitOid, RepoConfig, RepoLifecycleState, RepositoryActor,
-    RequestActorRole, RequestCloseReason, RequestDiscussionStatus, RequestEventKind,
-    RequestEventPayload, RequestMergeabilityStatus, RequestState, SessionIdentity, VcsBackend,
-    ViewDefinition, ViewId, ZoneId,
+    FileChangeKind, GitOid, RepoConfig, RepoLifecycleState, RepositoryActor, RequestActorRole,
+    RequestCloseReason, RequestDiscussionStatus, RequestEventKind, RequestEventPayload,
+    RequestMergeabilityStatus, RequestState, SessionIdentity, VcsBackend, ViewDefinition, ViewId,
+    ZoneId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -175,25 +175,6 @@ pub struct RepoInitResponse {
     pub git_remote_url: String,
     pub remote_name: String,
     pub push_branch: String,
-    pub token: Option<FirstPushTokenResponse>,
-    pub push_token: Option<GitPushTokenResponse>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct FirstPushTokenResponse {
-    pub status: FirstPushTokenStatus,
-    pub created_at_unix: u64,
-    pub expires_at_unix: u64,
-    pub used_at_unix: Option<u64>,
-    pub secret: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct GitPushTokenResponse {
-    pub created_at_unix: u64,
-    pub secret: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

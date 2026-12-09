@@ -7,11 +7,9 @@ fn public_payload_fields_are_owned_wire_types() {
     };
     let _repository = |summary: RepoSummaryResponse,
                        access: RepositoryAccessResponse,
-                       token: FirstPushTokenResponse,
                        config: RepoConfigResponse| {
         let _: RepoLifecycleState = summary.lifecycle_state;
         let _: RepositoryActor = access.actor;
-        let _: FirstPushTokenStatus = token.status;
         let _: RepoConfig = config.config;
     };
     let _request = |summary: RequestSummaryResponse,

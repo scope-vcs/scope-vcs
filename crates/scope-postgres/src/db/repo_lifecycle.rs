@@ -18,8 +18,7 @@ use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
     repo_actions::{create_repo as create_repo_command, delete_repo as delete_repo_command},
-    repository::credentials::{FirstPushToken, GitPushToken},
-    repository::{Repository, RepositoryIncarnation, VcsBackend, repo_id},
+    repository::{Repository, RepositoryIncarnation, repo_id},
     views::ZoneId,
 };
 use sea_orm::{ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, TransactionTrait};
@@ -43,14 +42,12 @@ pub struct CreateRepositoryCommand {
     pub owner_user_id: String,
     pub name: String,
     pub default_zone: ZoneId,
-    pub vcs_backend: VcsBackend,
-    pub init_tokens: (FirstPushToken, GitPushToken),
     pub now_unix: u64,
 }
 
 impl RepositoryStore {
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "create_repo_with_init_tokens"))]
-    pub async fn create_repo_with_init_tokens<F, E>(
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "create_repo"))]
+    pub async fn create_repo<F, E>(
         &self,
         command: CreateRepositoryCommand,
         cleanup_pending_storage: F,
@@ -65,8 +62,6 @@ impl RepositoryStore {
             owner_user_id,
             name,
             default_zone,
-            vcs_backend,
-            init_tokens: (first_push_token, git_push_token),
             now_unix,
         } = command;
         let owner = entities::user::Entity::find_by_id(owner_user_id)
@@ -76,16 +71,8 @@ impl RepositoryStore {
             .ok_or_else(|| PostgresError::internal_message("signed-in user was not persisted"))?
             .into_domain();
         let incarnation_id = generate_id(GeneratedIdKind::RepositoryIncarnation)?;
-        let mut repo = create_repo_command(
-            &owner,
-            &name,
-            default_zone,
-            first_push_token,
-            git_push_token,
-            incarnation_id,
-        )
-        .map_err(PostgresError::from)?;
-        repo.record.vcs_backend = vcs_backend;
+        let repo = create_repo_command(&owner, &name, default_zone, incarnation_id)
+            .map_err(PostgresError::from)?;
         let repo_id = repo.record.id.clone();
         self.with_repo_storage_lock(&repo_id, move || async move {
             let claim_tx = self.db.begin().await.map_err(PostgresError::internal)?;
@@ -219,36 +206,11 @@ async fn lock_requests_for_repo_postgres(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scope_domain::{
-        account::UserAccount,
-        repo_actions::RepoStorageCleanup,
-        repository::credentials::{FirstPushToken, GitPushToken},
-    };
+    use scope_domain::{account::UserAccount, repo_actions::RepoStorageCleanup};
     use std::sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     };
-
-    fn test_init_tokens(owner_user_id: &str) -> (FirstPushToken, GitPushToken) {
-        static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
-        let suffix = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-        let now = 1_700_000_000;
-        (
-            FirstPushToken {
-                token_hash: format!("test-first-push-{suffix}"),
-                secret: Some(format!("test-first-push-secret-{suffix}")),
-                owner_user_id: owner_user_id.to_string(),
-                created_at_unix: now,
-                expires_at_unix: now + 300,
-                used_at_unix: None,
-            },
-            GitPushToken {
-                token_hash: format!("test-git-push-{suffix}"),
-                owner_user_id: owner_user_id.to_string(),
-                created_at_unix: now,
-            },
-        )
-    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pending_storage_cleanup_reserves_repo_name_until_recreation_commits() {
@@ -285,16 +247,13 @@ mod tests {
         let (release_cleanup_tx, release_cleanup_rx) = std::sync::mpsc::channel();
         let first_store = store.clone();
         let first = tokio::spawn(async move {
-            let (first_push_token, git_push_token) = test_init_tokens("user_owner");
             first_store
                 .repositories()
-                .create_repo_with_init_tokens(
+                .create_repo(
                     CreateRepositoryCommand {
                         owner_user_id: "user_owner".to_string(),
                         name: "repo".to_string(),
                         default_zone: ZoneId::parse("private").unwrap(),
-                        vcs_backend: VcsBackend::Git,
-                        init_tokens: (first_push_token, git_push_token),
                         now_unix: 1_700_000_000,
                     },
                     move |cleanup| {
@@ -317,16 +276,13 @@ mod tests {
         let second_cleanup_called = Arc::clone(&competing_cleanup_called);
         let second_store = store.clone();
         let second = tokio::spawn(async move {
-            let (first_push_token, git_push_token) = test_init_tokens("user_owner");
             second_store
                 .repositories()
-                .create_repo_with_init_tokens(
+                .create_repo(
                     CreateRepositoryCommand {
                         owner_user_id: "user_owner".to_string(),
                         name: "repo".to_string(),
                         default_zone: ZoneId::parse("private").unwrap(),
-                        vcs_backend: VcsBackend::Git,
-                        init_tokens: (first_push_token, git_push_token),
                         now_unix: 1_700_000_000,
                     },
                     move |_| {

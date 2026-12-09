@@ -451,23 +451,7 @@ async fn blob_extractions_are_cached_per_incarnation_and_extractor_version() {
 async fn projected_view_state_reads_only_the_viewers_own_view() {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
-    let mut repository = repository();
-    let commit = crate::db::test_support::fixtures::canonical_commit(
-        OWNER_ID,
-        0,
-        "/public.ts",
-        ZoneId::parse("public").unwrap(),
-    );
-    let change = &commit.changes[0];
-    repository
-        .live_files
-        .insert(change.path.clone(), change.new_content.clone().unwrap());
-    repository.graph.commits.push(commit);
-    store
-        .repositories()
-        .replace_repository_for_tests(repository)
-        .await
-        .unwrap();
+    seed_repository(&store, repository(), 'a').await;
     store
         .admin()
         .seed_native_live_path_for_tests(REPO_ID, "public", "/public.ts")

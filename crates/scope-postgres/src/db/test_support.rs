@@ -12,7 +12,7 @@ use super::{
 #[cfg(any(test, feature = "test-support"))]
 use super::{
     AuthStore, CleanupStore, MetadataStore, RepositoryStore, RequestStore, repository_from_model,
-    repository_rows::{refresh_content_read_models, save_repository_delta, save_repository_rows},
+    repository_rows::{save_repository_delta, save_repository_rows},
     request_rows::{request_by_id, save_request_row},
 };
 #[cfg(any(test, feature = "test-support"))]
@@ -32,9 +32,6 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use {crate::error::PostgresError, scope_domain::account::UserAccount};
-
-#[cfg(any(test, feature = "test-support"))]
-mod locks;
 
 #[cfg(test)]
 pub(super) mod fixtures;
@@ -337,17 +334,13 @@ impl RepositoryStore {
         {
             Some(row) => {
                 let before = repository_from_model(&tx, row).await?;
-                if before.record.content_version == repo.record.content_version
-                    && !before.content_matches(&repo)
-                {
-                    super::projection_read_models::reset_live_projection_read_models(
-                        &tx,
-                        &repo.record.id,
-                    )
-                    .await?;
-                }
                 save_repository_rows(&tx, &before, &repo).await?;
-                refresh_content_read_models(&tx, &repo, CATALOG_SEED_NOW_UNIX).await?;
+                super::dependency_analysis::enqueue_dependency_analysis_for_repository(
+                    &tx,
+                    &repo,
+                    CATALOG_SEED_NOW_UNIX,
+                )
+                .await?;
             }
             None => insert_repository(&tx, &repo).await?,
         }
@@ -412,8 +405,7 @@ impl RepositoryStore {
 impl RequestStore {
     pub async fn insert_request_for_tests(&self, request: Request) -> Result<(), PostgresError> {
         let views =
-            super::projection_read_models::repository_views(self.db.as_ref(), &request.repo_id)
-                .await?;
+            super::repository_access::repository_views(self.db.as_ref(), &request.repo_id).await?;
         insert_request_row(self.db.as_ref(), &request, &views).await
     }
 

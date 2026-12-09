@@ -3,21 +3,6 @@ use super::{
 };
 use crate::error::DomainError;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProjectionPreviewCommitVisibility {
-    AllInView,
-    SomeInView,
-    NoneInView,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectionPreviewSummary {
-    pub visible_files: usize,
-    pub hidden_files: usize,
-    pub visible_commits: usize,
-    pub hidden_commits: usize,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionViewFile {
     pub path: ScopePath,

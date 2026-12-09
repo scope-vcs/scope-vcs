@@ -1,6 +1,4 @@
-use super::cleanup_queue::queue::{
-    queue_pending_repo_storage_cleanup_row, queue_pending_source_blob_deletion_rows,
-};
+use super::cleanup_queue::queue::queue_pending_repo_storage_cleanup_row;
 use sea_orm::ConnectionTrait;
 use {crate::error::PostgresError, scope_domain::repo_actions::RepoEffect};
 
@@ -16,9 +14,6 @@ where
         match effect {
             RepoEffect::DeleteRepoStorage(cleanup) => {
                 queue_pending_repo_storage_cleanup_row(conn, cleanup.clone(), now_unix).await?;
-            }
-            RepoEffect::DeleteSourceBlobs(blobs) => {
-                queue_pending_source_blob_deletion_rows(conn, blobs.clone(), now_unix).await?;
             }
         }
     }

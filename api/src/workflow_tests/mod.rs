@@ -19,7 +19,6 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, jwk::JwkSet};
 use scope_domain::policy::{LabelRule, Policy, ScopePath};
-use scope_domain::projection::SourceGraph;
 use scope_domain::{
     account::UserAccount,
     repo_config::RepoConfig,
@@ -274,16 +273,7 @@ fn test_repo(owner_id: &str) -> Repository {
             content_version: 1,
         },
         repo_config: RepoConfig::with_default_zone(ZoneId::parse("public").unwrap()),
-        first_push_token: None,
-        git_push_token: None,
         policy: Policy::new(ZoneId::parse("public").unwrap()),
-        graph: SourceGraph {
-            repo_id: TEST_REPO_ID.to_string(),
-            commits: Vec::new(),
-        },
-        visibility_change_sets: Vec::new(),
-        live_files: BTreeMap::new(),
-        git_head: None,
         collaboration: Default::default(),
     }
 }

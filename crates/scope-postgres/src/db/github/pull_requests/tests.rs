@@ -14,13 +14,30 @@ use scope_domain::{
 };
 
 mod lock_order;
-pub(crate) mod merge_landing;
 
 pub(crate) const REPO: &str = "owner/repo";
 pub(crate) const OWNER: &str = "user_owner";
 
 pub(crate) fn oid(digit: char) -> String {
     digit.to_string().repeat(40)
+}
+
+pub(crate) fn squash_merged_on_github(
+    mut claimed: GitHubPullRequest,
+    head_oid: &str,
+) -> GitHubPullRequest {
+    let url = "https://github.com/octo/checks-42/pull/5".to_string();
+    claimed.record_opened(5, url.clone(), "main".into(), None);
+    claimed.observe(GitHubPullRequestObservation {
+        number: 5,
+        url,
+        base: "main".into(),
+        state: GitHubPullRequestObservedState::Merged(GitHubPullRequestMerge {
+            merge_commit_oid: oid('d'),
+            head_oid: head_oid.to_string(),
+        }),
+    });
+    claimed
 }
 
 pub(crate) async fn submitted_full_view_request(store: &MetadataStore, id: &str) -> Request {
@@ -212,13 +229,7 @@ async fn a_pushed_head_queues_one_carrier_and_the_newest_intent_wins_over_a_runn
     assert_eq!(
         store
             .requests()
-            .finish_github_pull_request(
-                &running,
-                "claim_1",
-                GitHubJobOutcome::Succeeded(()),
-                None,
-                12
-            )
+            .finish_github_pull_request(&running, "claim_1", GitHubJobOutcome::Succeeded(()), 12)
             .await
             .unwrap(),
         GitHubPullRequestFinish::Recorded
@@ -226,13 +237,7 @@ async fn a_pushed_head_queues_one_carrier_and_the_newest_intent_wins_over_a_runn
     assert_eq!(
         store
             .requests()
-            .finish_github_pull_request(
-                &running,
-                "claim_1",
-                GitHubJobOutcome::Succeeded(()),
-                None,
-                12
-            )
+            .finish_github_pull_request(&running, "claim_1", GitHubJobOutcome::Succeeded(()), 12)
             .await
             .unwrap(),
         GitHubPullRequestFinish::ClaimLost
@@ -264,7 +269,6 @@ async fn retries_and_github_waits_run_at_their_time_and_a_final_failure_keeps_th
                 error: "GitHub was down".into(),
                 retry_at_unix: Some(40),
             },
-            None,
             10,
         )
         .await
@@ -282,7 +286,6 @@ async fn retries_and_github_waits_run_at_their_time_and_a_final_failure_keeps_th
                 error: "GitHub has not merged it yet".into(),
                 recheck_at_unix: 70,
             },
-            None,
             41,
         )
         .await
@@ -303,7 +306,6 @@ async fn retries_and_github_waits_run_at_their_time_and_a_final_failure_keeps_th
                 error: "The Scope GitHub App cannot open pull requests here.".into(),
                 retry_at_unix: None,
             },
-            None,
             71,
         )
         .await
@@ -346,13 +348,7 @@ async fn ending_a_request_turns_its_carrier_intent_into_a_close() {
     );
     store
         .requests()
-        .finish_github_pull_request(
-            &opened,
-            "claim_1",
-            GitHubJobOutcome::Succeeded(()),
-            None,
-            11,
-        )
+        .finish_github_pull_request(&opened, "claim_1", GitHubJobOutcome::Succeeded(()), 11)
         .await
         .unwrap();
 
@@ -402,13 +398,7 @@ async fn a_claim_for_the_old_repository_cannot_record_its_pull_request_after_a_r
     assert_eq!(
         store
             .requests()
-            .finish_github_pull_request(
-                &running,
-                "claim_1",
-                GitHubJobOutcome::Succeeded(()),
-                None,
-                12
-            )
+            .finish_github_pull_request(&running, "claim_1", GitHubJobOutcome::Succeeded(()), 12)
             .await
             .unwrap(),
         GitHubPullRequestFinish::ClaimLost
@@ -433,13 +423,7 @@ async fn opened_carrier(store: &MetadataStore) {
     opened.record_commented(oid('a'), 11);
     store
         .requests()
-        .finish_github_pull_request(
-            &opened,
-            "claim_1",
-            GitHubJobOutcome::Succeeded(()),
-            None,
-            11,
-        )
+        .finish_github_pull_request(&opened, "claim_1", GitHubJobOutcome::Succeeded(()), 11)
         .await
         .unwrap();
 }
@@ -492,13 +476,7 @@ async fn a_push_to_the_branch_fences_a_carrier_job_already_reading_github() {
             .unwrap()
     );
     requests
-        .finish_github_pull_request(
-            &reading,
-            "claim_2",
-            GitHubJobOutcome::Succeeded(()),
-            None,
-            22,
-        )
+        .finish_github_pull_request(&reading, "claim_2", GitHubJobOutcome::Succeeded(()), 22)
         .await
         .unwrap();
     assert_eq!(
@@ -524,13 +502,7 @@ async fn a_delivery_during_a_running_claim_runs_the_job_again_after_it() {
     );
     assert_eq!(
         requests
-            .finish_github_pull_request(
-                &commenting,
-                "claim_2",
-                GitHubJobOutcome::Succeeded(()),
-                None,
-                22
-            )
+            .finish_github_pull_request(&commenting, "claim_2", GitHubJobOutcome::Succeeded(()), 22)
             .await
             .unwrap(),
         GitHubPullRequestFinish::Recorded
@@ -589,7 +561,6 @@ async fn open_carrier_and_merge(store: &MetadataStore, id: &str, number: u64, at
             &opened,
             &format!("claim_{id}"),
             GitHubJobOutcome::Succeeded(()),
-            None,
             at + 1,
         )
         .await
@@ -677,7 +648,6 @@ async fn a_merge_leaves_carrier_and_branch_to_github_only_when_main_is_published
                         &merged_on_github,
                         "claim_3",
                         GitHubJobOutcome::Succeeded(()),
-                        None,
                         31,
                     )
                     .await

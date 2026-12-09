@@ -4,16 +4,14 @@ use super::super::{
     github::connections::repository_github_connection,
     github::read_queue::{GitHubJobOutcome, prefixed_columns},
     integer_columns::{i32_to_u32, i64_to_u64, optional_i64_to_u64, u64_to_i64},
-    request_merge::{land_request_merged_on_github, latest_main_advance},
     request_rows::request_by_id,
-    request_stack::RequestStackChildFacts,
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::requests::{
-    GitHubMergeLandingStep, GitHubMergeMainCheck, GitHubPullRequest, GitHubPullRequestIntent,
-    GitHubPullRequestMerge, GitHubPullRequestState, GitHubPushDestination, GitHubReviewRequest,
-    OpenedGitHubPullRequest, Request, retains_request_branch_for_carrier,
+    GitHubPullRequest, GitHubPullRequestIntent, GitHubPullRequestMerge, GitHubPullRequestState,
+    GitHubPushDestination, GitHubReviewRequest, OpenedGitHubPullRequest, Request,
+    retains_request_branch_for_carrier,
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
 
@@ -21,15 +19,6 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, Tran
 pub enum GitHubPullRequestFinish {
     ClaimLost,
     Recorded,
-    RecordedAndLanded {
-        stopped_auto_merges: Vec<scope_domain::requests::StoppedAutoMergeIntent>,
-    },
-}
-
-#[derive(Clone, Debug)]
-pub struct GitHubMergeCheckedAgainstMain {
-    pub main: GitHubMergeMainCheck,
-    pub stack_children: Vec<RequestStackChildFacts>,
 }
 
 mod intents;
@@ -120,7 +109,6 @@ impl RequestStore {
         progress: &GitHubPullRequest,
         claim_token: &str,
         outcome: GitHubJobOutcome,
-        merge_checked_against_main: Option<GitHubMergeCheckedAgainstMain>,
         now_unix: u64,
     ) -> Result<GitHubPullRequestFinish, PostgresError> {
         let now = u64_to_i64(now_unix, "GitHub pull request time")?;
@@ -189,17 +177,6 @@ impl RequestStore {
         } else {
             lock_repository(&tx, &progress.repo_id, RepositoryLock::Work).await?;
         }
-        let (main, landing_step) = match &merge_checked_against_main {
-            Some(checked) => {
-                let main = latest_main_advance(&tx, &progress.repo_id).await?;
-                let step = checked
-                    .main
-                    .landing_step(main.as_ref().map(|main| main.main_oid.as_str()));
-                (main, step)
-            }
-            None => (None, GitHubMergeLandingStep::AwaitMain),
-        };
-        values.push(landing_step.requeues_job(retry_at.is_some()).into());
         values.push(awaiting_github.into());
         let child_carriers =
             lock_carrier_and_child_carriers(&tx, &progress.repo_id, &progress.request_id).await?;
@@ -213,13 +190,13 @@ impl RequestStore {
                     "UPDATE scope_github_pull_requests pull_request SET {RECORDED},
                         written_text_sha256 = $16, merge_commit_oid = $17,
                         merged_head_oid = $18,
-                        job_state = CASE WHEN intent_sequence <> $9 OR $19 THEN 'queued'
+                        job_state = CASE WHEN intent_sequence <> $9 THEN 'queued'
                             ELSE $10 END,
-                        attempts = CASE WHEN intent_sequence <> $9 OR $19 OR $20 THEN 0
+                        attempts = CASE WHEN intent_sequence <> $9 OR $19 THEN 0
                             ELSE attempts END,
-                        next_attempt_at_unix = CASE WHEN intent_sequence <> $9 OR $19 THEN $13
+                        next_attempt_at_unix = CASE WHEN intent_sequence <> $9 THEN $13
                             ELSE coalesce($11, next_attempt_at_unix) END,
-                        last_error = CASE WHEN intent_sequence <> $9 OR $19 THEN NULL
+                        last_error = CASE WHEN intent_sequence <> $9 THEN NULL
                             ELSE $12 END,
                         lease_until_unix = NULL, claim_token = NULL,
                         updated_at_unix = greatest($13, updated_at_unix)
@@ -242,30 +219,8 @@ impl RequestStore {
         if saved.has_ended_on_github() != had_ended_on_github {
             child_carriers.recompute_bases(&tx, now_unix).await?;
         }
-        let mut stopped_auto_merges = Vec::new();
-        let landed = match (landing_step, main, merge_checked_against_main) {
-            (GitHubMergeLandingStep::Land, Some(main), Some(checked)) => {
-                land_request_merged_on_github(
-                    &tx,
-                    &progress.request_id,
-                    main,
-                    &checked.main,
-                    checked.stack_children,
-                    now_unix,
-                    &mut stopped_auto_merges,
-                )
-                .await?
-            }
-            _ => false,
-        };
         tx.commit().await?;
-        Ok(if landed {
-            GitHubPullRequestFinish::RecordedAndLanded {
-                stopped_auto_merges,
-            }
-        } else {
-            GitHubPullRequestFinish::Recorded
-        })
+        Ok(GitHubPullRequestFinish::Recorded)
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_pull_request_claim_holds"))]
@@ -410,34 +365,6 @@ pub(in crate::db) async fn requeue_carrier<C: ConnectionTrait>(
         ),
         [
             request_id.into(),
-            u64_to_i64(now_unix, "GitHub pull request time")?.into(),
-        ],
-    ))
-    .await?;
-    Ok(())
-}
-
-pub(in crate::db) async fn requeue_merged_carriers_of_open_requests<C: ConnectionTrait>(
-    conn: &C,
-    repo_id: &str,
-    now_unix: u64,
-) -> Result<(), PostgresError> {
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        format!(
-            "UPDATE scope_github_pull_requests pull_request SET
-                next_attempt_at_unix = CASE WHEN pull_request.job_state = 'running'
-                    THEN pull_request.next_attempt_at_unix ELSE $2 END,
-                updated_at_unix = greatest($2, pull_request.updated_at_unix),
-                {REQUEUE}
-               FROM scope_requests request
-              WHERE pull_request.repo_id = $1 AND pull_request.state = 'merged'
-                AND request.id = pull_request.request_id
-                AND request.submitted_at_unix IS NOT NULL
-                AND request.merged_at_unix IS NULL AND request.closed_at_unix IS NULL"
-        ),
-        [
-            repo_id.into(),
             u64_to_i64(now_unix, "GitHub pull request time")?.into(),
         ],
     ))

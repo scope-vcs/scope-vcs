@@ -10,8 +10,6 @@ pub struct SourceBlob {
     pub size_bytes: u64,
 }
 
-impl SourceBlob {}
-
 pub const DEFAULT_GIT_FILE_MODE: &str = "100644";
 const EXECUTABLE_GIT_FILE_MODE: &str = "100755";
 pub const SYMLINK_GIT_FILE_MODE: &str = "120000";

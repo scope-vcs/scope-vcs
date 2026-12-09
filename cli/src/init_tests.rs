@@ -127,9 +127,7 @@ fn repo_init(remote_name: &str, git_remote_url: &str) -> RepoInitResponse {
         })),
         "git_remote_url": git_remote_url,
         "remote_name": remote_name,
-        "push_branch": "main",
-        "token": null,
-        "push_token": null
+        "push_branch": "main"
     }))
     .unwrap()
 }

@@ -71,12 +71,12 @@ pub(super) enum FoldStep<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum FoldIndex {
+enum FoldIndex {
     Commit(usize),
     Set(usize),
 }
 
-pub(crate) fn fold_order(graph: &SourceGraph, sets: &[VisibilityChangeSet]) -> Vec<FoldIndex> {
+fn fold_order(graph: &SourceGraph, sets: &[VisibilityChangeSet]) -> Vec<FoldIndex> {
     let mut sets_after_commit = graph
         .commits
         .iter()

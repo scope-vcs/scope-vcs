@@ -87,24 +87,13 @@ async fn a_public_contribution_is_tested_merged_onto_private_main() {
         .await
         .unwrap();
     let stored = request.stored().await;
-    let held = state
-        .metadata
-        .admin()
-        .lock_repository_history_for_tests()
-        .await
-        .unwrap();
-    let rebuilt = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        crate::vcs::github_export::tested_commit(
-            state,
-            &record,
-            &views,
-            (&stored, &evaluation.revision_id),
-        ),
+    let rebuilt = crate::vcs::github_export::tested_commit(
+        state,
+        &record,
+        &views,
+        (&stored, &evaluation.revision_id),
     )
-    .await
-    .expect("rebuilding a check commit must not wait on history tables");
-    held.rollback().await.unwrap();
+    .await;
     assert_eq!(
         rebuilt.unwrap(),
         GitHubTestedCommit::CheckCommit {

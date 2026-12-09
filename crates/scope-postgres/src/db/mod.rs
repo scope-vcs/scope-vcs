@@ -14,14 +14,11 @@ mod cli_sessions;
 mod collaboration_rows;
 mod connection;
 mod content_fences;
-#[cfg(test)]
-mod content_version_tests;
 pub(crate) mod dependency_analysis;
 pub(crate) mod entities;
 #[cfg(test)]
 mod failure_kind_tests;
 mod generated_ids;
-mod git_heads;
 mod git_push_reads;
 mod git_transport_reads;
 mod github;
@@ -29,8 +26,6 @@ mod github;
 mod transaction_cancellation_tests;
 pub use github::webhook_deliveries::GitHubWebhookDelivery;
 pub use github::workflow_jobs::GitHubWorkflowJobReadJob;
-mod history_reads;
-mod history_rows;
 mod integer_columns;
 mod joined_rows;
 mod json;
@@ -40,7 +35,6 @@ mod maintenance;
 mod migration_tests;
 mod native_vcs;
 mod object_references;
-pub(crate) mod projection_read_models;
 mod repo_change_notifications;
 mod repo_collaboration;
 #[cfg(test)]
@@ -116,7 +110,7 @@ pub use git_transport_reads::GitReadSource;
 pub use github::check_runs::{GitHubCheckCommit, GitHubCheckRefreshCandidate};
 pub use github::connections::GitHubConnectionRead;
 pub use github::issue_imports::ImportGitHubIssueCommand;
-pub use github::pull_requests::{GitHubMergeCheckedAgainstMain, GitHubPullRequestFinish};
+pub use github::pull_requests::GitHubPullRequestFinish;
 pub use github::pushes::GitHubPushStanding;
 pub use github::read_queue::GitHubJobOutcome;
 pub use github::review_bot_statuses::GitHubReviewBotReconcile;
@@ -194,10 +188,7 @@ pub use request_media::{
     PreparedRequestAttachment, RequestMediaObjectTarget, ReserveUploadPartResult, StorePartResult,
     ValidateRequestAttachmentSourceCommand,
 };
-pub use request_merge::{
-    LandedRequestCandidate, LandedRequestCompletion, MainContains, NativeRequestMergeCommand,
-    NativeRequestMergeMutation, RejectedMerge,
-};
+pub use request_merge::{NativeRequestMergeCommand, NativeRequestMergeMutation, RejectedMerge};
 pub use request_queue::{
     RequestQueueCursor, RequestQueuePage, RequestQueuePageQuery, RequestQueueRow,
 };

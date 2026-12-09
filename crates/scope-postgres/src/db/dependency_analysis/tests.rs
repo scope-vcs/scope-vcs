@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::{MetadataStore, TestDatabaseTarget};
 use crate::job_trace::test_support::queued_by;
+use scope_domain::dependency_analysis::DEPENDENCY_ANALYZER_VERSION;
 use scope_domain::{
     account::UserAccount,
     dependency_analysis::{
@@ -12,7 +13,7 @@ use scope_domain::{
         MAX_DEPENDENCY_FINDINGS,
     },
     repo_config::RepoConfigFileRule,
-    repository::{RepoLifecycleState, Repository, git::GitHead},
+    repository::{RepoLifecycleState, Repository},
     views::{ViewId, ZoneId},
 };
 
@@ -53,7 +54,6 @@ fn repository() -> Repository {
     )
     .unwrap();
     repository.record.lifecycle_state = RepoLifecycleState::Ready;
-    repository.git_head = Some(GitHead::new("a".repeat(40), 1, 1));
     repository.repo_config.files.rules.push(RepoConfigFileRule {
         path: "/private.ts".into(),
         zone: ZoneId::parse("private").unwrap(),
@@ -64,12 +64,34 @@ fn repository() -> Repository {
 async fn seeded_store() -> MetadataStore {
     let store =
         MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap()).unwrap();
+    seed_repository(&store, repository(), 'a').await;
+    store
+}
+
+async fn seed_repository(store: &MetadataStore, repository: Repository, main: char) {
+    let repo_id = repository.record.id.clone();
     store
         .repositories()
-        .replace_repository_for_tests(repository())
+        .replace_repository_for_tests(repository)
         .await
         .unwrap();
+    advance_main(store, &repo_id, main, 1).await;
+}
+
+async fn advance_main(store: &MetadataStore, repo_id: &str, main: char, repo_seq: i64) {
     store
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO scope_vcs_main_states (repo_id, main_oid, repo_seq) VALUES ($1, $2, $3)",
+            [
+                repo_id.into(),
+                main.to_string().repeat(40).into(),
+                repo_seq.into(),
+            ],
+        ))
+        .await
+        .unwrap();
 }
 
 async fn claim_job(
@@ -333,12 +355,10 @@ async fn terminal_failure_is_not_retried_until_the_target_changes() {
             .is_none()
     );
 
+    advance_main(&store, REPO_ID, 'c', 2).await;
     store
         .repositories()
-        .mutate_repository_for_tests(REPO_ID, |repository| {
-            repository.bump_content_version();
-            repository.git_head = Some(GitHead::new("c".repeat(40), 2, 2));
-        })
+        .mutate_repository_for_tests(REPO_ID, Repository::bump_content_version)
         .await
         .unwrap();
     assert_eq!(
@@ -357,12 +377,12 @@ async fn repository_recreation_fences_the_old_incarnation() {
     let old = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     let mut recreated = repository();
     recreated.record.incarnation_id = "repoi_dependency_recreated".into();
-    recreated.git_head = Some(GitHead::new("b".repeat(40), 1, 1));
     store
         .repositories()
         .recreate_repository_for_tests(recreated)
         .await
         .unwrap();
+    advance_main(&store, REPO_ID, 'b', 1).await;
     store
         .jobs()
         .enqueue_dependency_analysis_backfill(DEPENDENCY_ANALYZER_VERSION, NOW + 1, 10)
@@ -415,12 +435,10 @@ async fn repeated_backfill_preserves_a_lease_and_repository_updates_enqueue_new_
         0
     );
 
+    advance_main(&store, REPO_ID, 'c', 2).await;
     store
         .repositories()
-        .mutate_repository_for_tests(REPO_ID, |repository| {
-            repository.bump_content_version();
-            repository.git_head = Some(GitHead::new("c".repeat(40), 2, 2));
-        })
+        .mutate_repository_for_tests(REPO_ID, Repository::bump_content_version)
         .await
         .unwrap();
     let content_update = claim_job(&store, "worker-b", NOW + 5, 30).await.unwrap();
@@ -450,12 +468,7 @@ async fn failed_first_page_job_does_not_starve_later_backfill_candidates() {
     second.record.id = "dependency-owner/second".into();
     second.record.name = "second".into();
     second.record.incarnation_id = "repoi_dependency_second".into();
-    second.graph.repo_id = second.record.id.clone();
-    store
-        .repositories()
-        .replace_repository_for_tests(second)
-        .await
-        .unwrap();
+    seed_repository(&store, second, 'a').await;
     assert_eq!(
         store
             .jobs()
@@ -663,12 +676,10 @@ async fn a_new_commit_replaces_the_previous_graph_for_the_view() {
         .unwrap()
         .graph_key
         .unwrap();
+    advance_main(&store, REPO_ID, 'c', 2).await;
     store
         .repositories()
-        .mutate_repository_for_tests(REPO_ID, |repository| {
-            repository.bump_content_version();
-            repository.git_head = Some(GitHead::new("c".repeat(40), 2, 2));
-        })
+        .mutate_repository_for_tests(REPO_ID, Repository::bump_content_version)
         .await
         .unwrap();
     let updating = graph_state(&store, "dependency-owner-id").await.unwrap();
@@ -774,12 +785,7 @@ async fn backfill_skips_healthy_repositories_before_later_candidates() {
     )
     .unwrap();
     pending_repo.record.lifecycle_state = RepoLifecycleState::Ready;
-    pending_repo.git_head = Some(GitHead::new("b".repeat(40), 1, 1));
-    store
-        .repositories()
-        .replace_repository_for_tests(pending_repo)
-        .await
-        .unwrap();
+    seed_repository(&store, pending_repo, 'b').await;
 
     let enqueued = store
         .jobs()

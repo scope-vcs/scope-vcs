@@ -1,8 +1,7 @@
 use super::{RequestBasePublicationFacts, ValidatedRequestPublication, ancestry};
 use crate::{
     db::{
-        entities, request_access::request_policy_for_user,
-        request_revision_rows::latest_revision_for_request,
+        request_access::request_policy_for_user, request_revision_rows::latest_revision_for_request,
     },
     error::PostgresError,
 };
@@ -11,7 +10,7 @@ use scope_domain::{
     requests::{RecordRequestRevisionInput, Request, RequestBase, validate_request_stack_base},
     views::ViewId,
 };
-use sea_orm::{ConnectionTrait, DatabaseTransaction, EntityTrait};
+use sea_orm::{ConnectionTrait, DatabaseTransaction};
 
 pub(in crate::db) async fn validate_start<C: ConnectionTrait>(
     conn: &C,
@@ -195,31 +194,9 @@ pub(super) async fn accepted_main_oid<C: ConnectionTrait>(
     repo: &RepositoryAccessContext,
     view: &ViewId,
 ) -> Result<String, PostgresError> {
-    if repo.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
-        return Ok(super::super::native_vcs::view_main_oid(
-            conn,
-            &repo.record.id,
-            &repo.views,
-            view,
-        )
-        .await?
-        .unwrap_or_else(|| scope_vcs::native_empty_main_oid(&repo.record.incarnation_id)));
-    }
-    if view == repo.views.full() {
-        return entities::git_head::Entity::find_by_id(&repo.record.id)
-            .one(conn)
-            .await
-            .map_err(PostgresError::internal)?
-            .map(|head| head.head_oid)
-            .ok_or_else(|| PostgresError::conflict("repository has no accepted main"));
-    }
-    super::super::projection_read_models::live_projection_read_model(
-        conn,
-        &repo.record.id,
-        repo.record.content_version,
-        view,
+    Ok(
+        super::super::native_vcs::view_main_oid(conn, &repo.record.id, &repo.views, view)
+            .await?
+            .unwrap_or_else(|| scope_vcs::native_empty_main_oid(&repo.record.incarnation_id)),
     )
-    .await?
-    .and_then(|projection| projection.head_oid)
-    .ok_or_else(|| PostgresError::conflict("request view main is not ready"))
 }

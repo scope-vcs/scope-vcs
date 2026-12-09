@@ -127,8 +127,7 @@ pub(super) async fn persist_discarded_change(
             DiscardedChangeEffect::DeleteChangeRows => {
                 tx.execute_raw(Statement::from_sql_and_values(
                     DatabaseBackend::Postgres,
-                    "WITH packs AS (DELETE FROM scope_git_pool_packs WHERE request_id = $1),
-                          checks AS (
+                    "WITH checks AS (
                               DELETE FROM scope_request_check_evaluations WHERE request_id = $1
                           ),
                           carriers AS (

@@ -24,7 +24,6 @@ struct FakeScope {
     request_list_fails: bool,
     has_public_view: bool,
     seen: Arc<Mutex<Vec<String>>>,
-    intents: Arc<Mutex<Vec<Value>>>,
 }
 
 #[test]
@@ -52,7 +51,7 @@ fn public_commit_metadata_notices(output: &std::process::Output) -> usize {
 #[test]
 fn a_full_view_member_cannot_push_main_through_a_narrower_remote() {
     let workspace = TempDir::new("full-member-narrower-remote");
-    let (scope, server) = start_fake_scope(&workspace, "private");
+    let (_scope, server) = start_fake_scope(&workspace, "private");
     let checkout = checkout_with_new_commit(&workspace, &server, "agent");
 
     let output = server
@@ -70,7 +69,6 @@ fn a_full_view_member_cannot_push_main_through_a_narrower_remote() {
         )),
         "{stderr}"
     );
-    assert!(scope.intents.lock().unwrap().is_empty());
 }
 
 fn start_fake_scope(workspace: &TempDir, access_view: &'static str) -> (FakeScope, TestServer) {
@@ -110,7 +108,6 @@ fn start_fake_scope_with_full(
         request_list_fails,
         has_public_view,
         seen: Arc::default(),
-        intents: Arc::default(),
     };
     let server = TestServer::with_url(|api_url| {
         let api_url = api_url.to_string();

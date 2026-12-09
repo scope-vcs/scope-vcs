@@ -46,7 +46,7 @@ async fn stack_migration_preserves_main_and_enforces_parent_pins_and_receipt_ide
             'git_file_mode', '100644', 'size_bytes', 1
         );
     "#).await.unwrap();
-    migrate_through_native_gate(&db).await;
+    migrate_through_native_gate_keeping_legacy_tables(&db).await;
     let main = db.query_one_raw(Statement::from_string(DatabaseBackend::Postgres,
         "SELECT stack_status, stack_depth, base_kind, review_base_oid FROM scope_requests WHERE id = 'parent'"
     )).await.unwrap().unwrap();
@@ -223,6 +223,7 @@ async fn stack_migration_preserves_main_and_enforces_parent_pins_and_receipt_ide
         }
     }
     tx.commit().await.unwrap();
+    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
     migrations::assert_exact_state(db.as_ref()).await.unwrap();
 }
 

@@ -75,17 +75,7 @@ async fn turning_main_publication_on_waits_for_a_visibility_change_instead_of_ov
 async fn turning_main_publication_on_waits_for_a_main_advance_and_publishes_the_advanced_main() {
     let store = postgres_store();
     connect_private(&store).await;
-    store
-        .db
-        .execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "INSERT INTO scope_git_heads
-                (repo_id, head_oid, push_sequence, change_version, frontier_digest)
-             VALUES ($1, $2, 1, 1, 'sha256-main-frontier')",
-            [REPO.into(), "a".repeat(40).into()],
-        ))
-        .await
-        .unwrap();
+    crate::db::requests::tests::set_native_main(store.db.as_ref(), 1).await;
     let advancing = store.db.as_ref().begin().await.unwrap();
     lock_repository(&advancing, REPO, RepositoryLock::MainWrite)
         .await
@@ -98,14 +88,7 @@ async fn turning_main_publication_on_waits_for_a_main_advance_and_publishes_the_
             .await
     });
     crate::db::locks::wait_for_transaction_waiter(&store, advancer).await;
-    advancing
-        .execute_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "UPDATE scope_git_heads SET head_oid = $2 WHERE repo_id = $1",
-            [REPO.into(), "b".repeat(40).into()],
-        ))
-        .await
-        .unwrap();
+    let advanced = crate::db::requests::tests::set_native_main(&advancing, 2).await;
     advancing.commit().await.unwrap();
 
     let (_, queued) = enabling.await.unwrap().unwrap();
@@ -118,6 +101,6 @@ async fn turning_main_publication_on_waits_for_a_main_advance_and_publishes_the_
             .unwrap()
             .unwrap()
             .target_oid,
-        Some("b".repeat(40))
+        Some(advanced)
     );
 }

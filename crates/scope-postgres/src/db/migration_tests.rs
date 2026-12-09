@@ -11,6 +11,7 @@ mod current_schema_baseline;
 mod dependency_analysis_terminal_failures;
 mod dependency_graphs;
 mod dependency_view_projections;
+mod drop_legacy_git_tables;
 mod github_connections;
 mod github_discussion_authors;
 mod github_issue_import_counts;
@@ -32,7 +33,6 @@ mod open_audience_request_indexes;
 mod public_check_commits;
 mod reconcile_visibility_labels;
 mod repository_invite_emails;
-mod repository_landing_files;
 mod request_pack_compaction;
 mod request_review_bases;
 mod request_stacks;
@@ -42,20 +42,25 @@ mod stack_auto_merge;
 mod zones_and_views;
 
 const NATIVE_VCS_GATE: &str = "m0143_require_native_vcs";
+const LEGACY_GIT_TABLE_DROP: &str = "m0144_drop_legacy_git_tables";
 
-pub(super) async fn migrate_before_native_gate(db: &DatabaseConnection) {
+pub(super) async fn migrate_before(db: &DatabaseConnection, name: &str) {
     let pending = migrations::Migrator::get_pending_migrations(db)
         .await
         .unwrap();
-    let before_gate = pending
+    let before = pending
         .iter()
-        .position(|migration| migration.name() == NATIVE_VCS_GATE)
-        .expect("pending migrations should include the native VCS gate");
-    if before_gate > 0 {
-        migrations::Migrator::up(db, Some(before_gate as u32))
+        .position(|migration| migration.name() == name)
+        .unwrap_or_else(|| panic!("pending migrations should include {name}"));
+    if before > 0 {
+        migrations::Migrator::up(db, Some(before as u32))
             .await
             .unwrap();
     }
+}
+
+pub(super) async fn migrate_before_native_gate(db: &DatabaseConnection) {
+    migrate_before(db, NATIVE_VCS_GATE).await;
 }
 
 pub(super) async fn migrate_through_native_gate(db: &DatabaseConnection) {
@@ -64,6 +69,14 @@ pub(super) async fn migrate_through_native_gate(db: &DatabaseConnection) {
         .await
         .unwrap();
     migrations::Migrator::up(db, None).await.unwrap();
+}
+
+pub(super) async fn migrate_through_native_gate_keeping_legacy_tables(db: &DatabaseConnection) {
+    migrate_before_native_gate(db).await;
+    db.execute_unprepared("UPDATE scope_repositories SET vcs_backend = 'native'")
+        .await
+        .unwrap();
+    migrate_before(db, LEGACY_GIT_TABLE_DROP).await;
 }
 
 pub(super) async fn isolated_database() -> (
@@ -140,10 +153,6 @@ async fn representative_business_snapshot(db: &DatabaseConnection) -> String {
                 'requests', (
                     SELECT jsonb_agg(to_jsonb(item) ORDER BY id)
                     FROM scope_requests item
-                ),
-                'projections', (
-                    SELECT jsonb_agg(to_jsonb(item) ORDER BY repo_id, audience)
-                    FROM scope_projection_read_models item
                 )
             )::text AS value
         "
