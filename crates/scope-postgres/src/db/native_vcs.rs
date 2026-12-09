@@ -1,4 +1,6 @@
+mod anchors;
 mod commit;
+mod deltas;
 mod git_export;
 mod github;
 mod history;
@@ -16,14 +18,17 @@ mod tests;
 mod tickets;
 mod web_reads;
 
+pub use anchors::{
+    NativeAnchorQuery, NativeAnchorScope, NativeAnchorSeed, NativeAnchorTarget, NativeGitAnchor,
+    NativeGitAnchors, NativeZoneSeqs, native_state_key,
+};
 pub(super) use commit::commit_in;
 pub use commit::{
     NativeCommit, NativeObjectPayload, NativeObjectWrite, NativeSlabWrite, NativeZoneCommit,
 };
+pub use deltas::{NativeDeltaPage, NativeDeltaPageLimit, NativeDeltaSource};
 pub use git_export::{NativeExportSnapshot, NativeExportZone};
-pub use github::{
-    NativeGitHubCommit, NativeGitHubTarget, NativeMainState, NativeZoneSeqs, native_state_key,
-};
+pub use github::NativeMainState;
 pub(super) use github::{advance_main, clear_github_commits};
 pub use history::{
     NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
@@ -33,8 +38,8 @@ pub(super) use import::reject_native_backend;
 pub use maintenance::NativePendingSlab;
 pub use manifests::{NativeManifestChunkMeta, NativeManifestIndex};
 pub use reads::{
-    NativeDeltaPage, NativeDeltaPageLimit, NativeObjectLocation, NativePathState,
-    NativePolicyRules, NativeStoredObject, NativeZoneFrontier, NativeZoneHead,
+    NativeObjectLocation, NativePathState, NativePolicyRules, NativeStoredObject,
+    NativeZoneFrontier, NativeZoneHead,
 };
 pub(super) use rebuild::release_request_objects;
 pub use requests::{

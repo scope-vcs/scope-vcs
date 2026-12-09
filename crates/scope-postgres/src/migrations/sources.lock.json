@@ -56,5 +56,6 @@
   "m0138_native_vcs_backend.rs": "180cc45a0ce0405964c82b1244177dda484e637492b819069f40986f4ac68930",
   "m0139_native_vcs_large_scale.rs": "97b95d1da83657ac9b54f8fd8623730441e1825e07e4bcbf3fec5a430bb2b4e8",
   "m0140_native_vcs_requests.rs": "0e0d4262dcbcbf34e21c42b6365e8b6c9861b232ecf7310de8f78161a8b233c8",
-  "m0141_native_vcs_github_export.rs": "f646796efe30bdf922c4672a8909315cd156480cf6bf018819187d5b9e7a7a12"
+  "m0141_native_vcs_github_export.rs": "f646796efe30bdf922c4672a8909315cd156480cf6bf018819187d5b9e7a7a12",
+  "m0142_native_vcs_git_anchors.rs": "972ed84b9c4624e1bffffa98f230c84485de497b66c0001c9b23b7aac3ca9393"
 }

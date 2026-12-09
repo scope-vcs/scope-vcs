@@ -1,12 +1,8 @@
-use super::{access::NativeRepo, rebuild::ensure_current_policy, storage};
+use super::{access::NativeRepo, storage};
 use crate::{error::ApiError, state::AppState};
 use fast_import::materialize;
 use plan::PlannedRequest;
-use scope_domain::{
-    policy::ScopePath,
-    repo_config::RepoConfig,
-    views::{ViewId, ZoneId},
-};
+use scope_domain::{policy::ScopePath, views::ZoneId};
 use scope_postgres::db::{NativeExportSnapshot, NativeRequestRevision};
 use scope_vcs::{ObjectId, ZoneEntry};
 use std::{
@@ -14,14 +10,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod anchored;
 mod fast_import;
 mod plan;
+
+pub(crate) use anchored::{export_anchored, record_anchors};
 
 const MAX_EXPORT_CHANGES: usize = 256;
 pub(crate) const MAIN_GIT_REF: &str = "refs/heads/main";
 pub(crate) const REQUEST_GIT_REF_PREFIX: &str = "refs/requests/";
 const MAX_EXPORT_BYTES: u64 = 256 * 1024 * 1024;
-const SNAPSHOT_AUTHOR: &str = "Scope";
+const SYSTEM_IDENTITY: &str = "Scope <noreply@scopevcs.com>";
 const SNAPSHOT_MESSAGE: &str = "Scope snapshot\n";
 const BARE_REPO: &str = "repo.git";
 
@@ -29,6 +28,7 @@ pub(crate) type ZoneSeqs = BTreeMap<ZoneId, u64>;
 type Tree = BTreeMap<ScopePath, ZoneEntry>;
 type Edit = (ScopePath, Option<ZoneEntry>);
 pub(crate) type Blobs = BTreeMap<ObjectId, Vec<u8>>;
+type InvalidAnchor = (String, String);
 
 pub(crate) struct RequestTip {
     git_ref: String,
@@ -43,16 +43,41 @@ pub(crate) struct Anchor {
     pub(crate) object: String,
 }
 
+impl Anchor {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.object
+            .lines()
+            .take_while(|line| !line.is_empty())
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+    }
+
+    pub(crate) fn tree(&self) -> Option<&str> {
+        self.header("tree")
+    }
+
+    pub(crate) fn first_parent(&self) -> Option<&str> {
+        self.header("parent")
+    }
+
+    pub(crate) fn has_parent(&self) -> bool {
+        self.first_parent().is_some()
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct MainAnchor {
     pub(crate) seqs: ZoneSeqs,
     pub(crate) repo_seq: u64,
     pub(crate) commit: Anchor,
 }
 
+type Chain = BTreeMap<String, Anchor>;
+
 #[derive(Default)]
 pub(crate) struct Anchors {
-    pub(crate) main: Option<MainAnchor>,
-    pub(crate) exact: BTreeMap<String, Anchor>,
+    roots: Vec<MainAnchor>,
+    chain: Chain,
+    exact: Chain,
 }
 
 impl RequestTip {
@@ -101,30 +126,37 @@ pub(crate) struct ExportedRepo {
     pub(crate) ref_heads: BTreeMap<String, String>,
     pub(crate) commit_seqs: BTreeMap<String, ZoneSeqs>,
     pub(crate) main_states: Vec<(ZoneSeqs, u64, String)>,
+    invalid: Vec<InvalidAnchor>,
+    rerooted: bool,
 }
 
 impl ExportedRepo {
     pub(crate) fn main_oid(&self) -> Option<&String> {
         self.ref_heads.get(MAIN_GIT_REF)
     }
+}
 
-    pub(crate) fn commit_objects(&self, oids: &[&str]) -> Result<Vec<String>, ApiError> {
-        if oids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let input = oids
-            .iter()
-            .map(|oid| format!("{oid}\n"))
-            .collect::<String>();
-        let output = crate::git::command::git_command_output(
-            std::process::Command::new("git")
-                .arg("--git-dir")
-                .arg(&self.repo)
-                .args(["cat-file", "--batch"]),
-            Some(input.as_bytes()),
-        )?;
-        fast_import::parse_commit_batch(&output, oids.len())
+pub(crate) fn commit_objects(
+    repo: &Path,
+    oids: &[&str],
+    timeout: std::time::Duration,
+) -> Result<Vec<String>, ApiError> {
+    if oids.is_empty() {
+        return Ok(Vec::new());
     }
+    let input = oids
+        .iter()
+        .map(|oid| format!("{oid}\n"))
+        .collect::<String>();
+    let output = crate::git::command::git_command_output_with_timeout(
+        std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(repo)
+            .args(["cat-file", "--batch"]),
+        Some(input.into_bytes()),
+        timeout,
+    )?;
+    fast_import::parse_commit_batch(&output, oids.len())
 }
 
 impl AsRef<Path> for ExportedRepo {
@@ -160,18 +192,25 @@ fn refs_conflict(left: &str, right: &str) -> bool {
 enum Content {
     Full(Tree),
     Edits(Vec<Edit>),
-    Existing(Anchor),
+    Existing(Anchor, Option<Box<Content>>),
 }
 
 impl Content {
     fn entries(&self) -> Vec<&ZoneEntry> {
-        match self {
+        match self.rebuilt() {
             Content::Full(tree) => tree.values().collect(),
             Content::Edits(edits) => edits
                 .iter()
                 .filter_map(|(_, entry)| entry.as_ref())
                 .collect(),
-            Content::Existing(_) => Vec::new(),
+            Content::Existing(..) => Vec::new(),
+        }
+    }
+
+    fn rebuilt(&self) -> &Content {
+        match self {
+            Content::Existing(_, Some(content)) => content,
+            Content::Full(_) | Content::Edits(_) | Content::Existing(_, None) => self,
         }
     }
 }
@@ -208,7 +247,7 @@ impl Plan {
     }
 
     fn is_existing(&self, index: Option<usize>) -> bool {
-        index.is_some_and(|index| matches!(self.commits[index].content, Content::Existing(_)))
+        index.is_some_and(|index| matches!(self.commits[index].content, Content::Existing(..)))
     }
 
     fn sizes(&self) -> BTreeMap<ObjectId, u64> {
@@ -290,59 +329,67 @@ async fn load_request_blobs(
     }
 }
 
-pub(crate) async fn export_view(
-    state: &AppState,
-    ids: (String, String),
-    repo_config: RepoConfig,
-    view: &ViewId,
-    requests: &[RequestTip],
-) -> Result<ExportedRepo, ApiError> {
-    export(
-        state,
-        ids,
-        repo_config,
-        view,
-        (requests, &Anchors::default()),
-    )
-    .await
+async fn credit_authors(state: &AppState, plan: &mut Plan) -> Result<(), ApiError> {
+    let ids = plan
+        .commits
+        .iter()
+        .map(|commit| commit.author.clone())
+        .filter(|author| !author.is_empty())
+        .collect::<BTreeSet<_>>();
+    let users = state.metadata.auth().users_by_ids(ids).await?;
+    for commit in &mut plan.commits {
+        commit.author = users
+            .get(&commit.author)
+            .map(|user| user.handle.clone())
+            .unwrap_or_default();
+    }
+    Ok(())
 }
 
 async fn plan_main_of(
     state: &AppState,
     repo: &NativeRepo,
-    anchor: Option<&MainAnchor>,
+    anchors: &Anchors,
 ) -> Result<(NativeExportSnapshot, Plan), ApiError> {
     let store = state.metadata.native_vcs();
-    if let Some(anchor) = anchor {
-        let window = (anchor.repo_seq, MAX_EXPORT_CHANGES);
+    for root in &anchors.roots {
+        let window = (root.repo_seq, MAX_EXPORT_CHANGES + anchors.chain.len());
         let since = store
             .export_snapshot_since(&repo.repo_id, &repo.zones, window)
             .await?;
-        if let Some(snapshot) = since.filter(|snapshot| plan::replayable(snapshot, anchor)) {
-            let plan = plan::plan_main(repo, &snapshot, Some(anchor));
+        if let Some(snapshot) = since.filter(|snapshot| plan::replayable(snapshot, root)) {
+            let plan = plan::plan_main(repo, &snapshot, (Some(root), &anchors.chain));
             return Ok((snapshot, plan));
         }
     }
     let snapshot = store
         .export_snapshot(&repo.repo_id, &repo.zones, MAX_EXPORT_CHANGES)
         .await?;
-    let plan = match anchor {
-        Some(anchor) => plan::squash_main(repo, &snapshot, anchor),
-        None => plan::plan_main(repo, &snapshot, None),
+    let plan = match anchors.roots.last() {
+        Some(anchor) => {
+            let at = (MAIN_GIT_REF, &anchor.seqs);
+            let tree = plan::tree_at(state, repo, &snapshot, at).await?;
+            plan::squash_main(repo, &snapshot, (anchor, tree))
+        }
+        None => plan::plan_main(repo, &snapshot, (None, &anchors.chain)),
     };
     Ok((snapshot, plan))
 }
 
-pub(crate) async fn export(
+fn repo_dir(state: &AppState) -> Result<tempfile::TempDir, ApiError> {
+    tempfile::Builder::new()
+        .prefix("scope-native-git-")
+        .tempdir_in(state.repository_engine.cache_root())
+        .map_err(ApiError::internal)
+}
+
+async fn export(
     state: &AppState,
-    (repo_id, incarnation_id): (String, String),
-    repo_config: RepoConfig,
-    view: &ViewId,
+    repo: &NativeRepo,
     (requests, anchors): (&[RequestTip], &Anchors),
 ) -> Result<ExportedRepo, ApiError> {
-    let repo = NativeRepo::new(repo_id, incarnation_id, repo_config, view);
-    ensure_current_policy(state, &repo).await?;
-    let (snapshot, mut plan) = plan_main_of(state, &repo, anchors.main.as_ref()).await?;
+    let repo = repo.clone();
+    let (snapshot, mut plan) = plan_main_of(state, &repo, anchors).await?;
     let zone_heads = snapshot
         .zones
         .iter()
@@ -380,15 +427,13 @@ pub(crate) async fn export(
     for request in requests {
         request.append_to(&mut plan);
     }
-    let dir = tempfile::Builder::new()
-        .prefix("scope-native-git-")
-        .tempdir_in(state.repository_engine.cache_root())
-        .map_err(ApiError::internal)?;
+    credit_authors(state, &mut plan).await?;
+    let dir = repo_dir(state)?;
     let root = dir.path().to_path_buf();
     let timeout = state.runtime_budgets.git_command_timeout();
-    let (plan, oids) = crate::git::blocking::run(move || {
-        let oids = materialize(&root, &plan, blobs, timeout)?;
-        Ok((plan, oids))
+    let (plan, (oids, invalid)) = crate::git::blocking::run(move || {
+        let materialized = materialize(&root, &plan, blobs, timeout)?;
+        Ok((plan, materialized))
     })
     .await?;
     let mut ref_heads = BTreeMap::new();
@@ -414,6 +459,8 @@ pub(crate) async fn export(
         ref_heads,
         commit_seqs,
         main_states,
+        invalid,
+        rerooted: false,
     })
 }
 

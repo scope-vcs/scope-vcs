@@ -14,7 +14,7 @@ use scope_domain::{
     requests::{Request, RequestBase},
     views::ViewId,
 };
-use scope_postgres::db::GitReadSource;
+use scope_postgres::db::{GitReadSource, NativeAnchorScope, NativeAnchorTarget};
 use scope_product_analytics::EventSource;
 use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, UploadedObject};
 
@@ -159,8 +159,8 @@ async fn editable_requests(
 async fn export_with_requests(
     state: &AppState,
     repo: &NativeRepo,
-    access: &RepositoryAccess,
-    user_id: Option<&str>,
+    (access, user_id): (&RepositoryAccess, Option<&str>),
+    haves: Option<&[String]>,
 ) -> Result<ExportedRepo, ApiError> {
     let mut tips = Vec::new();
     if let Some(user_id) = user_id {
@@ -182,29 +182,38 @@ async fn export_with_requests(
             }
         }
     }
-    git_export::export_view(
-        state,
-        (repo.repo_id.clone(), repo.incarnation_id.clone()),
-        repo.repo_config.clone(),
-        &repo.view,
-        &tips,
-    )
-    .await
+    let target = NativeAnchorTarget {
+        repo_id: &repo.repo_id,
+        incarnation_id: &repo.incarnation_id,
+        scope: NativeAnchorScope::View(repo.view.as_str()),
+    };
+    let config = || (repo.repo_config.clone(), &repo.view);
+    let exported = git_export::export_anchored(state, target, config(), &tips, haves).await?;
+    if !git_export::record_anchors(state, target, &exported).await? {
+        return Ok(exported);
+    }
+    tracing::info!(view = %repo.view, "another export anchored this state first; re-exporting");
+    let exported = git_export::export_anchored(state, target, config(), &tips, haves).await?;
+    git_export::record_anchors(state, target, &exported).await?;
+    Ok(exported)
 }
 
 pub(crate) async fn export_for_read(
     state: &AppState,
     reader: &NativeGitReader,
+    haves: Option<&[String]>,
 ) -> Result<ExportedRepo, ApiError> {
-    let user_id = reader.viewer_user_id.as_deref();
-    export_with_requests(state, &reader.repo, &reader.access, user_id).await
+    let viewer = (&reader.access, reader.viewer_user_id.as_deref());
+    export_with_requests(state, &reader.repo, viewer, haves).await
 }
 
 pub(crate) async fn export_for_push(
     state: &AppState,
     pusher: &NativeGitPusher,
+    haves: Option<&[String]>,
 ) -> Result<ExportedRepo, ApiError> {
-    export_with_requests(state, &pusher.repo, &pusher.access, Some(&pusher.user_id)).await
+    let viewer = (&pusher.access, Some(pusher.user_id.as_str()));
+    export_with_requests(state, &pusher.repo, viewer, haves).await
 }
 
 pub(crate) async fn push_main(

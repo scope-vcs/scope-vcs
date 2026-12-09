@@ -1,4 +1,6 @@
-use super::{access::NativeRepo, manifest_pages, rebuild::ensure_current_policy, storage};
+use super::{
+    access::NativeRepo, manifest_pages, rebuild::ensure_current_policy, redaction, storage,
+};
 use crate::{error::ApiError, state::AppState};
 use scope_domain::views::ZoneId;
 use scope_postgres::db::{
@@ -171,7 +173,6 @@ pub(super) async fn sync_with_limits(
     ensure_current_policy(state, &repo).await?;
     let store = state.metadata.native_vcs();
     let heads = store.zone_heads(&repo.repo_id, &repo.zones).await?;
-    let views = repo.repo_config.views();
     let mut deltas = BTreeMap::new();
     let mut frontier = BTreeMap::new();
     let mut objects = Vec::new();
@@ -250,12 +251,8 @@ pub(super) async fn sync_with_limits(
         let zone_deltas = page
             .deltas
             .into_iter()
-            .map(|mut delta| {
-                delta
-                    .ops
-                    .retain(|op| views.shows(&repo.view, op.path(), &zone));
-                delta
-            })
+            .zip(&page.sources)
+            .map(|delta| redaction::redact_delta(&repo, &zone, delta))
             .collect::<Vec<ZoneDelta>>();
         if request.include_objects {
             let ids = zone_deltas
@@ -314,6 +311,7 @@ pub(super) async fn sync_with_limits(
                 .map(descriptor),
         );
     }
+    redaction::credit_deltas(state, &repo, &mut deltas).await?;
     let change_id = if has_more {
         last_change_id
     } else {

@@ -77,8 +77,7 @@ impl RepositoryStore {
         if publication_state != RepoLifecycleState::Ready {
             return Ok(None);
         }
-        let head = entities::git_head::Entity::find_by_id(repo_id.clone())
-            .one(&tx)
+        let head = super::git_heads::legacy_git_head(&tx, &repo_id)
             .await?
             .ok_or_else(|| PostgresError::conflict("repo has no accepted Git head"))?
             .try_into_domain()?;

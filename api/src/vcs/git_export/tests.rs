@@ -1,5 +1,5 @@
 use super::{
-    fast_import::{git_identity, materialize, quote_path},
+    fast_import::{self, git_identity, materialize, quote_path},
     *,
 };
 use crate::git::command::git_stdout_text;
@@ -75,9 +75,15 @@ fn paths_are_quoted_for_fast_import() {
 }
 
 #[test]
-fn identities_strip_angle_brackets() {
-    assert_eq!(git_identity("user_<1>"), "user_1 <user_1@scope.invalid>");
-    assert_eq!(git_identity("<>"), "scope <scope@scope.invalid>");
+fn identities_use_public_handles_or_the_scope_system_identity() {
+    assert_eq!(git_identity("ada"), "ada <ada@users.noreply.scopevcs.com>");
+    assert_eq!(
+        git_identity("a<d>a\n x"),
+        "adax <adax@users.noreply.scopevcs.com>"
+    );
+    for system in ["", "<>", " \t"] {
+        assert_eq!(git_identity(system), "Scope <noreply@scopevcs.com>");
+    }
 }
 
 #[test]
@@ -100,7 +106,7 @@ fn deletes_apply_before_upserts_when_a_file_becomes_a_directory() {
         (blob_id(nested), nested.to_vec()),
     ]);
     let dir = tempfile::tempdir().unwrap();
-    let oids = materialize(dir.path(), &plan, blobs, Duration::from_secs(30)).unwrap();
+    let (oids, _) = materialize(dir.path(), &plan, blobs, Duration::from_secs(30)).unwrap();
     assert_eq!(oids.len(), 2);
     let listed = git_stdout_text(
         &dir.path().join(BARE_REPO),
@@ -142,7 +148,7 @@ fn bridged_commits_extend_a_published_commit_without_its_history() {
     let anchor = published_commit(source.path());
     let (full, edit) = (b"full\n".as_slice(), b"edit\n".as_slice());
     let mut plan = Plan::default();
-    let root = plan.push(commit(None, Content::Existing(anchor.clone())));
+    let root = plan.push(commit(None, Content::Existing(anchor.clone(), None)));
     let tree = Tree::from([(ScopePath::parse("/a").unwrap(), entry("/a", full))]);
     let bridged = plan.push(commit(Some(root), Content::Full(tree)));
     let edits = vec![(ScopePath::parse("/c").unwrap(), Some(entry("/c", edit)))];
@@ -153,9 +159,12 @@ fn bridged_commits_extend_a_published_commit_without_its_history() {
     ]);
     let dir = tempfile::tempdir().unwrap();
     let timeout = Duration::from_secs(30);
-    let oids = materialize(dir.path(), &plan, blobs.clone(), timeout).unwrap();
+    let (oids, invalid) = materialize(dir.path(), &plan, blobs.clone(), timeout).unwrap();
+    assert_eq!(invalid, [(MAIN_GIT_REF.to_string(), anchor.oid.clone())]);
     assert_eq!(oids[0], anchor.oid);
     let repo = dir.path().join(BARE_REPO);
+    let shallow = std::fs::read_to_string(repo.join("shallow")).unwrap();
+    assert_eq!(shallow, format!("{}\n", anchor.oid));
     let read = |args: &[&str]| git_stdout_text(&repo, args, "read export").unwrap();
     let parents = read(&["rev-list", "--parents", "-n", "1", &oids[1]]);
     assert_eq!(parents.trim(), format!("{} {}", oids[1], anchor.oid));
@@ -168,7 +177,33 @@ fn bridged_commits_extend_a_published_commit_without_its_history() {
         object: anchor.object.replace("second", "forged"),
         ..anchor
     };
-    plan.commits[root].content = Content::Existing(tampered);
+    plan.commits[root].content = Content::Existing(tampered, None);
     let dir = tempfile::tempdir().unwrap();
     assert!(materialize(dir.path(), &plan, blobs, timeout).is_err());
+}
+
+#[test]
+fn parentless_anchors_never_mark_the_export_shallow() {
+    let source = tempfile::tempdir().unwrap();
+    let anchor = published_commit(source.path());
+    let parent = anchor.first_parent().unwrap().to_string();
+    assert!(anchor.has_parent());
+    assert_eq!(anchor.tree().map(str::len), Some(40));
+    let object = std::process::Command::new("git")
+        .arg("-C")
+        .arg(source.path())
+        .args(["cat-file", "commit", &parent])
+        .output()
+        .unwrap();
+    let root = Anchor {
+        oid: parent,
+        object: String::from_utf8(object.stdout).unwrap(),
+    };
+    assert!(!root.has_parent());
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join(BARE_REPO);
+    fast_import::advertise(&repo, vec![root.clone()], Duration::from_secs(30)).unwrap();
+    assert!(!repo.join("shallow").exists());
+    let main = std::fs::read_to_string(repo.join("refs/heads/main")).unwrap();
+    assert_eq!(main.trim(), root.oid);
 }

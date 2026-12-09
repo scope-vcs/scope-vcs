@@ -476,7 +476,7 @@ pub(in crate::db) async fn repository_github_connection<C: ConnectionTrait>(
         .map(|read| read.connection))
 }
 
-async fn locked_repository_github_connection<C: ConnectionTrait>(
+pub(in crate::db) async fn locked_repository_github_connection<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<Option<GitHubConnection>, PostgresError> {

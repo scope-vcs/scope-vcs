@@ -5,6 +5,7 @@ use crate::{
 };
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
+    policy::ScopePath,
     repo_config::RepoConfig,
     repository::{
         RepoLifecycleState, VcsBackend,
@@ -46,6 +47,14 @@ impl NativeRepo {
 
     pub(super) fn reads_zone(&self, zone: &ZoneId) -> bool {
         self.repo_config.views().reads_zone(&self.view, zone)
+    }
+
+    pub(super) fn shows(&self, zone: &ZoneId, path: &ScopePath) -> bool {
+        self.repo_config.views().shows(&self.view, path, zone)
+    }
+
+    pub(super) fn is_full(&self) -> bool {
+        self.repo_config.views().is_full(&self.view)
     }
 }
 

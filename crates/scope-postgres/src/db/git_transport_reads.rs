@@ -10,7 +10,8 @@ use crate::error::PostgresError;
 use scope_domain::{
     policy::ScopePath,
     repository::{
-        RepoRecord, RepositoryIncarnation, access::RepositoryAccessContext, git::GitHead, repo_id,
+        RepoRecord, RepositoryIncarnation, VcsBackend, access::RepositoryAccessContext,
+        git::GitHead, repo_id,
     },
     requests::PathHistory,
     views::{ViewId, Views, ZoneId},
@@ -64,6 +65,7 @@ impl RepositoryStore {
                     "SELECT repository.incarnation_id, repository.content_version, {}
                      FROM scope_repositories repository
                      LEFT JOIN scope_git_heads head ON head.repo_id = repository.id
+                       AND repository.vcs_backend <> 'native'
                      WHERE repository.id = $1",
                     prefixed_columns::<entities::git_head::Column>("head", "h_"),
                 ),
@@ -104,6 +106,7 @@ impl RepositoryStore {
         let git_head = entities::git_head::Entity::find_by_id(context.record.id.as_str())
             .one(&tx)
             .await?
+            .filter(|_| context.record.vcs_backend != VcsBackend::Native)
             .map(entities::git_head::Model::try_into_domain)
             .transpose()?;
         let config = entities::repository::Entity::find_by_id(&context.record.id)

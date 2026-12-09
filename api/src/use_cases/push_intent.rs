@@ -49,9 +49,13 @@ pub(crate) async fn create_push_intent(
             "repo {owner}/{repo_name} not found"
         )));
     }
-    if repo.vcs_backend == scope_domain::repository::VcsBackend::Native && !state.native_vcs_enabled
-    {
-        return Err(crate::vcs::git_bridge::native_disabled(owner, repo_name));
+    if repo.vcs_backend == scope_domain::repository::VcsBackend::Native {
+        if !state.native_vcs_enabled {
+            return Err(crate::vcs::git_bridge::native_disabled(owner, repo_name));
+        }
+        return Err(ApiError::conflict(format!(
+            "{owner}/{repo_name} uses native Scope VCS, which does not take Git push intents; push with git push or scope workspace push"
+        )));
     }
     let head_oid = GitOid::try_from(input.head_oid.trim())
         .map(String::from)

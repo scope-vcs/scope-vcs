@@ -194,6 +194,7 @@ async fn native_vcs_change_queries_filter_authors_and_emptied_changes_in_sql() {
             zones: &[zone("public")],
             window: NativeChangeWindow::Before(None),
             search: None,
+            redacted_message: None,
             author,
             limit: 10,
         })

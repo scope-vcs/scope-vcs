@@ -18,6 +18,7 @@ mod merges;
 mod policy;
 mod public;
 mod rebuild;
+mod redaction;
 mod request_hardening;
 mod request_parity;
 mod request_parity_policy;

@@ -252,8 +252,7 @@ async fn merge_one_request(
         checked_at_unix: now_unix.saturating_add(elapsed_secs()),
     };
     let mut locked = LockedMerge::lock(tx, repo_id, &claim).await?;
-    let git_head = entities::git_head::Entity::find_by_id(repo_id)
-        .one(tx)
+    let git_head = super::git_heads::legacy_git_head(tx, repo_id)
         .await?
         .map(|head| head.try_into_domain())
         .transpose()?;

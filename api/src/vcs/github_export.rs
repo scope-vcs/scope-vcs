@@ -1,6 +1,6 @@
 use super::{
     access::NativeRepo,
-    git_export::{self, Anchor, Anchors, ExportedRepo, MainAnchor, RequestTip},
+    git_export::{self, ExportedRepo, RequestTip},
     merge, rebuild, storage,
 };
 use crate::{error::ApiError, state::AppState};
@@ -14,8 +14,7 @@ use scope_domain::{
     views::Views,
 };
 use scope_postgres::db::{
-    NativeGitHubCommit, NativeGitHubTarget, NativeMainState, NativeRequestRevision,
-    native_state_key,
+    NativeAnchorScope, NativeAnchorTarget, NativeMainState, NativeRequestRevision,
 };
 use scope_vcs::FileMode;
 
@@ -41,18 +40,11 @@ async fn repo_config(state: &AppState, record: &RepoRecord) -> Result<RepoConfig
         .repo_config)
 }
 
-fn target(record: &RepoRecord, github_repository_id: u64) -> NativeGitHubTarget<'_> {
-    NativeGitHubTarget {
+fn target(record: &RepoRecord, github_repository_id: u64) -> NativeAnchorTarget<'_> {
+    NativeAnchorTarget {
         repo_id: &record.id,
         incarnation_id: &record.incarnation_id,
-        github_repository_id,
-    }
-}
-
-fn anchor(commit: NativeGitHubCommit) -> Anchor {
-    Anchor {
-        oid: commit.git_oid,
-        object: commit.commit_object,
+        scope: NativeAnchorScope::GitHub(github_repository_id),
     }
 }
 
@@ -62,29 +54,9 @@ async fn export(
     config: RepoConfig,
     tips: &[RequestTip],
 ) -> Result<ExportedRepo, ApiError> {
-    let bases = tips
-        .iter()
-        .map(|tip| tip.base().clone())
-        .collect::<Vec<_>>();
-    let (latest, exact) = state
-        .metadata
-        .native_vcs()
-        .github_commits(target(record, github_repository_id), &bases)
-        .await?;
-    let anchors = Anchors {
-        main: latest.map(|commit| MainAnchor {
-            seqs: commit.zone_seqs.clone(),
-            repo_seq: commit.repo_seq,
-            commit: anchor(commit),
-        }),
-        exact: exact
-            .into_iter()
-            .map(|commit| (native_state_key(&commit.zone_seqs), anchor(commit)))
-            .collect(),
-    };
     let full = config.views().full().clone();
-    let ids = (record.id.clone(), record.incarnation_id.clone());
-    git_export::export(state, ids, config, &full, (tips, &anchors)).await
+    let target = target(record, github_repository_id);
+    git_export::export_anchored(state, target, (config, &full), tips, Some(&[])).await
 }
 
 pub(crate) async fn export_main(
@@ -102,32 +74,9 @@ pub(crate) async fn record_published(
     github_repository_id: u64,
     exported: ExportedRepo,
 ) -> Result<(), ApiError> {
-    let commits = crate::git::blocking::run(move || {
-        let states = &exported.main_states;
-        let oids = states
-            .iter()
-            .map(|(.., oid)| oid.as_str())
-            .collect::<Vec<_>>();
-        let objects = exported.commit_objects(&oids)?;
-        Ok(states
-            .iter()
-            .zip(objects)
-            .map(
-                |((zone_seqs, repo_seq, oid), commit_object)| NativeGitHubCommit {
-                    zone_seqs: zone_seqs.clone(),
-                    repo_seq: *repo_seq,
-                    git_oid: oid.clone(),
-                    commit_object,
-                },
-            )
-            .collect::<Vec<_>>())
-    })
-    .await?;
-    Ok(state
-        .metadata
-        .native_vcs()
-        .record_github_commits(target(record, github_repository_id), &commits)
-        .await?)
+    git_export::record_anchors(state, target(record, github_repository_id), &exported)
+        .await
+        .map(drop)
 }
 
 pub(crate) async fn published_main_oids(

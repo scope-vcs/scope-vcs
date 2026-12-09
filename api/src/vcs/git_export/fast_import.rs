@@ -1,17 +1,19 @@
-use super::{BARE_REPO, Blobs, Content, Plan, Planned};
+use super::{Anchor, BARE_REPO, Blobs, Content, InvalidAnchor, Plan, Planned, SYSTEM_IDENTITY};
 use crate::{
     error::ApiError,
     git::command::{
-        git_command_output_with_timeout, git_stdout_text, prepare_git_subprocess, record_git_exit,
+        git_command_output_with_timeout, prepare_git_subprocess, record_git_exit,
         truncated_git_stderr,
     },
 };
+use flate2::{Compression, write::ZlibEncoder};
 use scope_domain::policy::ScopePath;
 use scope_git_process::{ProcessLimits, run_with_stdin_reader};
 use scope_vcs::{ObjectId, ZoneEntry};
+use sha1::{Digest, Sha1};
 use std::{
     collections::{BTreeMap, VecDeque, btree_map},
-    io::{Cursor, Read},
+    io::{Cursor, Read, Write},
     path::Path,
     process::Command,
     time::Duration,
@@ -37,15 +39,17 @@ pub(super) fn quote_path(path: &ScopePath) -> String {
     quoted
 }
 
-pub(super) fn git_identity(author_id: &str) -> String {
-    let name = author_id
+pub(super) fn git_identity(handle: &str) -> String {
+    let name = handle
         .chars()
-        .filter(|character| !matches!(character, '<' | '>') && !character.is_control())
+        .filter(|character| {
+            !matches!(character, '<' | '>') && !character.is_control() && !character.is_whitespace()
+        })
         .collect::<String>();
-    let name = name.trim();
-    let name = if name.is_empty() { "scope" } else { name };
-    let email = name.to_ascii_lowercase().replace(char::is_whitespace, "-");
-    format!("{name} <{email}@scope.invalid>")
+    if name.is_empty() {
+        return SYSTEM_IDENTITY.to_string();
+    }
+    format!("{name} <{name}@users.noreply.scopevcs.com>")
 }
 
 fn commit_text(commit: &Planned) -> (String, i64, String) {
@@ -66,7 +70,13 @@ fn commit_stream(
     let mut stream = String::with_capacity(plan.commits.len() * 256);
     for (index, commit) in plan.commits.iter().enumerate() {
         let known_parent = commit.parent.and_then(|parent| known.get(&parent));
-        if known.contains_key(&index) || (bridges && known_parent.is_none()) {
+        let wanted = match (bridges, &commit.content) {
+            (true, Content::Existing(_, rebuilt)) => rebuilt.is_some(),
+            (true, _) => known_parent.is_some(),
+            (false, _) => !known.contains_key(&index),
+        };
+        let content = commit.content.rebuilt();
+        if !wanted {
             continue;
         }
         let git_ref = if bridges {
@@ -81,6 +91,9 @@ fn commit_stream(
             message.len(),
         ));
         match (bridges, known_parent, commit.parent) {
+            (true, _, Some(parent)) if matches!(content, Content::Edits(_)) => {
+                stream.push_str(&format!("from :{}\n", commit_mark(parent)));
+            }
             (true, ..) | (false, _, None) => {}
             (false, Some(oid), _) => stream.push_str(&format!("from {oid}\n")),
             (false, None, Some(parent)) => {
@@ -95,7 +108,7 @@ fn commit_stream(
             }
             None => stream.push_str(&format!("D {}\n", quote_path(path))),
         };
-        match &commit.content {
+        match content {
             Content::Full(tree) => tree
                 .iter()
                 .for_each(|(path, entry)| modify(path, Some(entry))),
@@ -107,9 +120,19 @@ fn commit_stream(
                     modify(path, entry.as_ref());
                 }
             }
-            Content::Existing(_) => {}
+            Content::Existing(..) => {}
         }
         stream.push('\n');
+    }
+    let tips = plan
+        .main_tip
+        .iter()
+        .chain(plan.request_tips.iter().map(|(_, tip)| tip));
+    for (tip, oid) in tips.filter_map(|tip| Some((tip, known.get(tip)?))) {
+        if !bridges {
+            let git_ref = &plan.commits[*tip].git_ref;
+            stream.push_str(&format!("reset {git_ref}\nfrom {oid}\n\n"));
+        }
     }
     stream.push_str("done\n");
     stream.into_bytes()
@@ -158,19 +181,71 @@ impl Read for FastImport {
     }
 }
 
-fn write_commit(repo: &Path, object: &str, timeout: Duration) -> Result<String, ApiError> {
-    let output = git_command_output_with_timeout(
-        Command::new("git").arg("--git-dir").arg(repo).args([
-            "hash-object",
-            "-t",
-            "commit",
-            "-w",
-            "--stdin",
-        ]),
-        Some(object.as_bytes().to_vec()),
+pub(super) fn write_object(repo: &Path, kind: &str, body: &[u8]) -> Result<String, ApiError> {
+    let mut object = format!("{kind} {}\0", body.len()).into_bytes();
+    object.extend_from_slice(body);
+    let oid = hex::encode(Sha1::digest(&object));
+    let dir = repo.join("objects").join(&oid[..2]);
+    let path = dir.join(&oid[2..]);
+    if !path.exists() {
+        std::fs::create_dir_all(&dir).map_err(ApiError::internal)?;
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&object).map_err(ApiError::internal)?;
+        let compressed = encoder.finish().map_err(ApiError::internal)?;
+        std::fs::write(&path, compressed).map_err(ApiError::internal)?;
+    }
+    Ok(oid)
+}
+
+fn init(repo: &Path, timeout: Duration) -> Result<(), ApiError> {
+    git_command_output_with_timeout(
+        Command::new("git")
+            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
+            .arg(repo),
+        None,
         timeout,
+    )
+    .map(drop)
+}
+
+fn write_anchors<'a>(
+    repo: &Path,
+    anchors: impl IntoIterator<Item = (&'a Anchor, bool)>,
+) -> Result<(), ApiError> {
+    let mut shallow = String::new();
+    for (anchor, root) in anchors {
+        if write_object(repo, "commit", anchor.object.as_bytes())? != anchor.oid {
+            return Err(ApiError::internal_message(
+                "a published Git commit no longer matches its record",
+            ));
+        }
+        if root && anchor.has_parent() {
+            shallow.push_str(&format!("{}\n", anchor.oid));
+        }
+    }
+    if !shallow.is_empty() {
+        std::fs::write(repo.join("shallow"), shallow).map_err(ApiError::internal)?;
+    }
+    Ok(())
+}
+
+pub(super) fn advertise(
+    repo: &Path,
+    chain: Vec<Anchor>,
+    timeout: Duration,
+) -> Result<(), ApiError> {
+    init(repo, timeout)?;
+    let root = chain.len().saturating_sub(1);
+    write_anchors(
+        repo,
+        chain
+            .iter()
+            .enumerate()
+            .map(|(index, anchor)| (anchor, index == root)),
     )?;
-    Ok(String::from_utf8_lossy(&output).trim().to_string())
+    let tip = chain.first().map(|anchor| format!("{}\n", anchor.oid));
+    let main = repo.join("refs").join("heads").join("main");
+    std::fs::write(main, tip.unwrap_or_default()).map_err(ApiError::internal)
 }
 
 fn import(
@@ -225,50 +300,94 @@ fn import(
         .collect()
 }
 
-fn existing_commits(
-    repo: &Path,
-    plan: &Plan,
-    timeout: Duration,
-) -> Result<BTreeMap<usize, String>, ApiError> {
-    let mut known = BTreeMap::new();
-    for (index, commit) in plan.commits.iter().enumerate() {
-        if let Content::Existing(anchor) = &commit.content {
-            if write_commit(repo, &anchor.object, timeout)? != anchor.oid {
-                return Err(ApiError::internal_message(
-                    "a published Git commit no longer matches its record",
-                ));
-            }
-            known.insert(index, anchor.oid.clone());
-        }
-    }
-    if !known.is_empty() {
-        let shallow = known
-            .values()
-            .map(|oid| format!("{oid}\n"))
-            .collect::<String>();
-        std::fs::write(repo.join("shallow"), shallow).map_err(ApiError::internal)?;
-    }
-    Ok(known)
+fn existing_commits(repo: &Path, plan: &Plan) -> Result<BTreeMap<usize, String>, ApiError> {
+    let existing = plan
+        .commits
+        .iter()
+        .enumerate()
+        .filter_map(|(index, commit)| match &commit.content {
+            Content::Existing(anchor, _) => Some((index, anchor, commit.parent.is_none())),
+            Content::Full(_) | Content::Edits(_) => None,
+        })
+        .collect::<Vec<_>>();
+    write_anchors(
+        repo,
+        existing.iter().map(|(_, anchor, root)| (*anchor, *root)),
+    )?;
+    Ok(existing
+        .into_iter()
+        .map(|(index, anchor, _)| (index, anchor.oid.clone()))
+        .collect())
 }
 
 fn bridge(
     repo: &Path,
     plan: &Plan,
     (index, parent): (usize, &str),
-    scratch: &str,
-    timeout: Duration,
+    tree: &str,
 ) -> Result<String, ApiError> {
-    let tree = git_stdout_text(
-        repo,
-        &["rev-parse", &format!("{scratch}^{{tree}}")],
-        "reading a bridged commit tree",
-    )?;
     let (identity, time, message) = commit_text(&plan.commits[index]);
     let object = format!(
-        "tree {}\nparent {parent}\nauthor {identity} {time} +0000\ncommitter {identity} {time} +0000\n\n{message}",
-        tree.trim()
+        "tree {tree}\nparent {parent}\nauthor {identity} {time} +0000\ncommitter {identity} {time} +0000\n\n{message}"
     );
-    write_commit(repo, &object, timeout)
+    write_object(repo, "commit", object.as_bytes())
+}
+
+fn trees_of(
+    repo: &Path,
+    revs: &[&String],
+    timeout: Duration,
+) -> Result<BTreeMap<String, String>, ApiError> {
+    if revs.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let input = revs
+        .iter()
+        .map(|rev| format!("{rev}^{{tree}}\n"))
+        .collect::<String>();
+    let output = git_command_output_with_timeout(
+        Command::new("git")
+            .arg("--git-dir")
+            .arg(repo)
+            .args(["cat-file", "--batch-check=%(objectname)"]),
+        Some(input.into_bytes()),
+        timeout,
+    )?;
+    let text = String::from_utf8_lossy(&output);
+    let trees = text.lines().map(str::trim).collect::<Vec<_>>();
+    if trees.len() != revs.len() || trees.iter().any(|tree| tree.len() != 40) {
+        return Err(ApiError::internal_message(
+            "git cat-file could not read exported commit trees",
+        ));
+    }
+    Ok(revs
+        .iter()
+        .zip(trees)
+        .map(|(rev, tree)| ((*rev).clone(), tree.to_string()))
+        .collect())
+}
+
+fn invalid_anchors(
+    plan: &Plan,
+    scratch: &BTreeMap<usize, String>,
+    trees: &BTreeMap<String, String>,
+    commit_mark: impl Fn(usize) -> usize,
+) -> Vec<InvalidAnchor> {
+    plan.commits
+        .iter()
+        .enumerate()
+        .filter_map(|(index, commit)| {
+            let Content::Existing(anchor, rebuilt) = &commit.content else {
+                return None;
+            };
+            let built = rebuilt
+                .as_ref()
+                .and(scratch.get(&commit_mark(index)))
+                .and_then(|built| trees.get(built));
+            (built.map(String::as_str) != anchor.tree())
+                .then(|| (commit.git_ref.clone(), anchor.oid.clone()))
+        })
+        .collect()
 }
 
 pub(super) fn materialize(
@@ -276,29 +395,43 @@ pub(super) fn materialize(
     plan: &Plan,
     blobs: Blobs,
     timeout: Duration,
-) -> Result<Vec<String>, ApiError> {
+) -> Result<(Vec<String>, Vec<InvalidAnchor>), ApiError> {
     let repo = root.join(BARE_REPO);
-    git_command_output_with_timeout(
-        Command::new("git")
-            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
-            .arg(&repo),
-        None,
-        timeout,
-    )?;
+    init(&repo, timeout)?;
     let marks = blobs
         .keys()
         .enumerate()
         .map(|(index, id)| (*id, index + 1))
         .collect::<BTreeMap<_, _>>();
     let commit_mark = |index: usize| marks.len() + 1 + index;
-    let mut known = existing_commits(&repo, plan, timeout)?;
+    let mut known = existing_commits(&repo, plan)?;
     let mut blobs = Some(blobs);
+    let mut invalid = Vec::new();
     if !known.is_empty() {
         let stream = commit_stream(plan, &marks, &known, true);
         let scratch = import(
             root,
             FastImport::new(stream, blobs.take().unwrap_or_default()),
             false,
+            timeout,
+        )?;
+        let commits = scratch
+            .iter()
+            .filter(|(mark, _)| **mark > marks.len())
+            .map(|(_, oid)| oid)
+            .collect::<Vec<_>>();
+        let trees = trees_of(&repo, &commits, timeout)?;
+        invalid = invalid_anchors(plan, &scratch, &trees, commit_mark);
+        let scratch_refs = (0..plan.commits.len())
+            .filter(|index| scratch.contains_key(&commit_mark(*index)))
+            .map(|index| format!("delete refs/scope/bridges/{index}\n"))
+            .collect::<String>();
+        git_command_output_with_timeout(
+            Command::new("git")
+                .arg("--git-dir")
+                .arg(&repo)
+                .args(["update-ref", "--stdin"]),
+            Some(scratch_refs.into_bytes()),
             timeout,
         )?;
         let bridged = plan
@@ -316,13 +449,13 @@ pub(super) fn materialize(
                     "a bridged commit lacks its full tree",
                 ));
             }
-            let scratch = scratch.get(&commit_mark(index)).ok_or_else(|| {
-                ApiError::internal_message("git fast-import lost a bridged commit")
-            })?;
-            known.insert(
-                index,
-                bridge(&repo, plan, (index, &parent), scratch, timeout)?,
-            );
+            let tree = scratch
+                .get(&commit_mark(index))
+                .and_then(|scratch| trees.get(scratch))
+                .ok_or_else(|| {
+                    ApiError::internal_message("git fast-import lost a bridged commit")
+                })?;
+            known.insert(index, bridge(&repo, plan, (index, &parent), tree)?);
         }
     }
     let stream = commit_stream(plan, &marks, &known, false);
@@ -333,7 +466,7 @@ pub(super) fn materialize(
         continues,
         timeout,
     )?;
-    (0..plan.commits.len())
+    let oids = (0..plan.commits.len())
         .map(|index| {
             known
                 .get(&index)
@@ -343,7 +476,8 @@ pub(super) fn materialize(
                     ApiError::internal_message("git fast-import lost an exported commit")
                 })
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((oids, invalid))
 }
 
 pub(super) fn parse_commit_batch(output: &[u8], count: usize) -> Result<Vec<String>, ApiError> {

@@ -1,13 +1,17 @@
-use super::{pkt_line, pkt_line_length, upload_pack_oid, upload_pack_packets};
+use super::{UploadPackPacket, pkt_line, pkt_line_length, upload_pack_oid, upload_pack_packets};
 use crate::error::ApiError;
 use axum::http::HeaderMap;
 use scope_domain::requests::GitFetchAsk;
-use std::{collections::BTreeMap, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    process::Command,
+};
 
 const GIT_PROTOCOL_HEADER: &str = "git-protocol";
 const LS_REFS_COMMAND: &[u8] = b"command=ls-refs";
 const FETCH_COMMAND: &[u8] = b"command=fetch";
 const REF_PREFIX: &[u8] = b"ref-prefix ";
+const MAX_UPLOAD_PACK_HAVES: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GitProtocol {
@@ -34,6 +38,13 @@ impl GitProtocol {
 
     pub(crate) fn upload_pack_ask(self, request: &[u8]) -> Result<GitFetchAsk, ApiError> {
         let packets = upload_pack_packets(request)?;
+        self.upload_pack_ask_packets(&packets)
+    }
+
+    fn upload_pack_ask_packets(
+        self,
+        packets: &[UploadPackPacket<'_>],
+    ) -> Result<GitFetchAsk, ApiError> {
         let command = packets
             .first()
             .map(|packet| packet.payload.trim_ascii_end());
@@ -68,6 +79,31 @@ impl GitProtocol {
             })
             .collect::<Result<_, _>>()?;
         Ok(GitFetchAsk::Listing { named_refs })
+    }
+
+    pub(crate) fn upload_pack_haves(self, request: &[u8]) -> Result<Option<Vec<String>>, ApiError> {
+        let packets = upload_pack_packets(request)?;
+        if matches!(
+            self.upload_pack_ask_packets(&packets)?,
+            GitFetchAsk::Listing { .. }
+        ) {
+            return Ok(None);
+        }
+        let mut objects = BTreeSet::new();
+        for packet in &packets {
+            let Some(raw) = packet
+                .payload
+                .strip_prefix(b"have ")
+                .or_else(|| packet.payload.strip_prefix(b"shallow "))
+            else {
+                continue;
+            };
+            let oid = upload_pack_oid(raw)?;
+            if objects.len() < MAX_UPLOAD_PACK_HAVES {
+                objects.insert(String::from_utf8_lossy(&oid).into_owned());
+            }
+        }
+        Ok(Some(objects.into_iter().collect()))
     }
 }
 
@@ -212,5 +248,26 @@ mod tests {
         );
         assert!(splice_ls_refs(b"0000extra", &refs).is_err());
         assert!(splice_ls_refs(&pkt_line(b"aaaa refs/heads/main\n"), &refs).is_err());
+    }
+
+    #[test]
+    fn upload_pack_haves_deduplicates_and_caps_client_oids() {
+        let mut lines = vec![
+            "command=fetch".to_string(),
+            "0001".to_string(),
+            format!("want {}", "a".repeat(40)),
+        ];
+        for i in 0..(MAX_UPLOAD_PACK_HAVES + 50) {
+            let oid = format!("{i:040x}");
+            lines.push(format!("have {oid}"));
+            lines.push(format!("have {oid}"));
+        }
+        lines.push("done".to_string());
+        lines.push("0000".to_string());
+        let refs = lines.iter().map(String::as_str).collect::<Vec<_>>();
+        let body = request(&refs);
+        let haves = GitProtocol::V2.upload_pack_haves(&body).unwrap().unwrap();
+        assert_eq!(haves.len(), MAX_UPLOAD_PACK_HAVES);
+        assert_eq!(haves.first().unwrap(), &format!("{:040x}", 0));
     }
 }

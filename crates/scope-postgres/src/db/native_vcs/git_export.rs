@@ -1,5 +1,5 @@
 use super::{
-    history::{CHANGE_COLUMNS, NativeChange, group},
+    history::{CHANGE_COLUMNS, NativeChange, OTHER_ZONES, group},
     reads::NativeZoneHead,
     rows::{seq, seq_column, statement, zone, zone_ids},
     web_reads::zone_entries_at,
@@ -137,7 +137,8 @@ impl NativeVcsStore {
                 format!(
                     "SELECT {CHANGE_COLUMNS} FROM (
                        SELECT log.zone_id, log.zone_seq, log.repo_seq, log.change_id,
-                              log.author_id, log.message, log.occurred_at_unix, log.ops_json
+                              log.author_id, log.message, log.occurred_at_unix, log.ops_json,
+                              {OTHER_ZONES}
                        {RETAINED} AND log.repo_seq > $3
                      ) AS log
                      ORDER BY repo_seq, zone_id"

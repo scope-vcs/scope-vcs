@@ -47,7 +47,8 @@ pub struct StoredProjection {
 const MAIN_COLUMNS: &str = "repository.content_version AS main_content_version, \
      head.head_oid AS main_head_oid";
 const MAIN_SOURCE: &str = "scope_repositories repository \
-     LEFT JOIN scope_git_heads head ON head.repo_id = repository.id";
+     LEFT JOIN scope_git_heads head ON head.repo_id = repository.id \
+       AND repository.vcs_backend <> 'native'";
 
 impl RepositoryStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "merge_main"))]
@@ -151,6 +152,7 @@ pub(super) async fn merge_main_tx<C: ConnectionTrait>(
                 head.frontier_digest AS head_frontier_digest \
              FROM scope_repositories repository \
              LEFT JOIN scope_git_heads head ON head.repo_id = repository.id \
+               AND repository.vcs_backend <> 'native' \
              WHERE repository.id = $1",
             [repo_id.into()],
         ))

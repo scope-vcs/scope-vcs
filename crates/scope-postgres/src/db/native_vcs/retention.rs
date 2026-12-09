@@ -170,13 +170,24 @@ impl NativeVcsStore {
         )
         .await?;
         let deltas = tx
-            .execute_raw(statement(
-                "DELETE FROM scope_vcs_delta_log
-                 WHERE repo_id = $1 AND zone_id = $2 AND zone_seq <= $3",
+            .query_one_raw(statement(
+                "WITH pruned AS (
+                   DELETE FROM scope_vcs_delta_log
+                   WHERE repo_id = $1 AND zone_id = $2 AND zone_seq <= $3
+                   RETURNING repo_seq
+                 ),
+                 marked AS (
+                   UPDATE scope_vcs_delta_log SET has_other_zones = TRUE
+                   WHERE repo_id = $1 AND zone_id <> $2
+                     AND repo_seq IN (SELECT repo_seq FROM pruned)
+                 )
+                 SELECT count(*) AS deltas FROM pruned",
                 values()?,
             ))
             .await?
-            .rows_affected();
+            .ok_or_else(|| PostgresError::internal_message("history prune returned no count"))?
+            .try_get::<i64>("", "deltas")?;
+        let deltas = u64::try_from(deltas).unwrap_or_default();
         tx.execute_raw(statement(
             "UPDATE scope_vcs_zone_frontiers SET history_floor_seq = $3
              WHERE repo_id = $1 AND zone_id = $2",

@@ -18,6 +18,7 @@ mod fences;
 mod large_scale;
 mod rebase;
 mod rebuild;
+mod redaction;
 mod web_reads;
 
 const REPO: &str = "owner/repo";

@@ -4,16 +4,24 @@ use super::{
     write::{random_change_id, unix_now},
 };
 use crate::{
-    after_commit::AfterCommit, error::ApiError, git::content::source_content_bytes,
-    repo_events::RepoChangeReason, state::AppState,
+    after_commit::AfterCommit,
+    error::ApiError,
+    git::{
+        command::git_command_output_with_timeout, content::source_content_bytes,
+        repository_git::RepositoryGit,
+    },
+    repo_events::RepoChangeReason,
+    state::AppState,
 };
 use scope_domain::{
     content::{SYMLINK_GIT_FILE_MODE, SourceBlob},
+    github::connection::GitHubConnectionStatus,
     policy::ScopePath,
     repository::{RepoLifecycleState, Repository, VcsBackend},
+    requests::GitHubPushState,
     views::ZoneId,
 };
-use scope_postgres::db::{NativeCommit, NativeGitImport, NativeZoneCommit};
+use scope_postgres::db::{NativeAnchorSeed, NativeCommit, NativeGitImport, NativeZoneCommit};
 use scope_vcs::{
     DeltaOp, FileMode, ObjectId, blob_id, is_canonical_file_path, is_reserved_workspace_path,
     policy_digest,
@@ -157,6 +165,89 @@ impl Import<'_> {
     }
 }
 
+async fn github_main_at(
+    state: &AppState,
+    repo: &Repository,
+    head_oid: &str,
+) -> Result<Option<u64>, ApiError> {
+    let repositories = state.metadata.repositories();
+    let Some(connection) = repositories
+        .github_connection(&repo.record.id)
+        .await?
+        .filter(|connection| connection.status == GitHubConnectionStatus::Connected)
+    else {
+        return Ok(None);
+    };
+    let id = connection.github_repository_id;
+    let published = repositories
+        .latest_github_main_push(&repo.record.id)
+        .await?
+        .is_some_and(|push| {
+            push.state == GitHubPushState::Succeeded
+                && push.target_oid.as_deref() == Some(head_oid)
+                && push.destination.github_repository_id == id
+        });
+    Ok(published.then_some(id))
+}
+
+async fn read_commit(
+    state: &AppState,
+    repo: impl AsRef<std::path::Path> + Send + 'static,
+    oid: String,
+) -> Result<Option<String>, ApiError> {
+    let timeout = state.runtime_budgets.git_command_timeout();
+    crate::git::blocking::run(move || {
+        let mut command = std::process::Command::new("git");
+        command.arg("-C").arg(repo.as_ref());
+        command.args(["cat-file", "commit", oid.as_str()]);
+        let output = git_command_output_with_timeout(&mut command, None, timeout)
+            .map_err(|_| ApiError::internal_message(format!("Git commit {oid} is unreadable")))?;
+        Ok(String::from_utf8(output).ok())
+    })
+    .await
+}
+
+async fn anchor_seeds(
+    state: &AppState,
+    repo: &Repository,
+) -> Result<Vec<NativeAnchorSeed>, ApiError> {
+    let Some(head) = repo.git_head.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let git = RepositoryGit {
+        incarnation: repo.incarnation(),
+        content_version: repo.record.content_version,
+        git_head: Some(head.clone()),
+    };
+    let views = repo.repo_config.views();
+    let github = github_main_at(state, repo, &head.head_oid).await?;
+    let mut seeds = Vec::new();
+    for view in views.iter().map(|definition| &definition.id) {
+        let full = views.is_full(view);
+        let (source, oid) = if full {
+            let engine = &state.repository_engine;
+            let source = engine.materialize_repository(state, &git.incarnation, head);
+            (source.await?, head.head_oid.clone())
+        } else if let Some(oid) = git.view_head(state, view).await? {
+            (git.view_repo_at(state, views, view, Some(&oid)).await?, oid)
+        } else {
+            continue;
+        };
+        let Some(commit_object) = read_commit(state, source, oid.clone()).await? else {
+            tracing::warn!(view = %view, oid, "not anchoring a Git commit that is not UTF-8");
+            continue;
+        };
+        seeds.push(NativeAnchorSeed {
+            view_id: view.as_str().to_string(),
+            zones: views.view_zones(view).into_iter().collect(),
+            github_repository_id: github.filter(|_| full),
+            git_oid: oid,
+            commit_object,
+        });
+    }
+    Ok(seeds)
+}
+
 pub async fn backfill_native(
     state: &AppState,
     owner: &str,
@@ -205,6 +296,10 @@ pub(crate) async fn backfill(
         .native_vcs()
         .check_git_import(&repo.record.id)
         .await?;
+    let anchors = match dry_run {
+        true => Vec::new(),
+        false => anchor_seeds(state, &repo).await?,
+    };
     let mut import = Import {
         state,
         repo: &repo,
@@ -237,6 +332,7 @@ pub(crate) async fn backfill(
             commit,
             git_head_oid: repo.git_head.as_ref().map(|head| head.head_oid.clone()),
             content_version: repo.record.content_version,
+            anchors,
         })
         .await;
     let heads = match imported {

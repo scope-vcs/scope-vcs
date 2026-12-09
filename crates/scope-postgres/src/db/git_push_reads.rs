@@ -247,7 +247,7 @@ fn git_push_state_columns() -> String {
 }
 
 const GIT_PUSH_STATE_FROM: &str = "FROM scope_repositories repo
-     LEFT JOIN scope_git_heads head ON head.repo_id = repo.id
+     LEFT JOIN scope_git_heads head ON head.repo_id = repo.id AND repo.vcs_backend <> 'native'
      LEFT JOIN scope_repository_members member
        ON member.repo_id = repo.id AND member.user_id = $2
      WHERE repo.id = $1";

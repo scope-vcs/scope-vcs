@@ -1,4 +1,6 @@
 use super::{
+    NativeAnchorSeed,
+    anchors::seed_anchors,
     commit::{NativeCommit, commit_zones, lock_repository, write_slab_rows},
     object_rows::write_objects,
     rows::statement,
@@ -6,12 +8,15 @@ use super::{
 use crate::{
     db::{
         NativeVcsStore,
+        github::connections::locked_repository_github_connection,
         json::decode_json,
         locks::{self, RepositoryLock},
     },
     error::PostgresError,
 };
-use scope_domain::{repo_config::RepoConfig, views::ZoneId};
+use scope_domain::{
+    github::connection::GitHubConnectionStatus, repo_config::RepoConfig, views::ZoneId,
+};
 use scope_vcs::CommittedZone;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, TransactionTrait};
 use std::collections::BTreeMap;
@@ -21,6 +26,7 @@ pub struct NativeGitImport {
     pub commit: NativeCommit,
     pub git_head_oid: Option<String>,
     pub content_version: u64,
+    pub anchors: Vec<NativeAnchorSeed>,
 }
 
 async fn exists(
@@ -99,6 +105,21 @@ async fn fence_git_repository(
             "main moved during the backfill; retry",
         ));
     }
+    let github = import
+        .anchors
+        .iter()
+        .find_map(|seed| seed.github_repository_id);
+    if let Some(github_repository_id) = github {
+        let connection = locked_repository_github_connection(tx, repo_id).await?;
+        if !connection.is_some_and(|connection| {
+            connection.status == GitHubConnectionStatus::Connected
+                && connection.github_repository_id == github_repository_id
+        }) {
+            return Err(PostgresError::conflict(
+                "the GitHub connection changed during the backfill; retry",
+            ));
+        }
+    }
     reject_import_blockers(tx, repo_id).await
 }
 
@@ -110,13 +131,14 @@ async fn reject_import_blockers(
         conn,
         "SELECT 1 AS present FROM scope_requests
          WHERE repo_id = $1 AND closed_at_unix IS NULL AND merged_at_unix IS NULL
+           AND head_oid IS NOT NULL
          LIMIT 1",
         repo_id,
     )
     .await?
     {
         return Err(PostgresError::conflict(
-            "close or merge the repository's open requests before moving it to native Scope VCS",
+            "close or merge the repository's open change requests before moving it to native Scope VCS",
         ));
     }
     if exists(
@@ -168,6 +190,12 @@ impl NativeVcsStore {
         ))
         .await?;
         if !heads.is_empty() {
+            let seqs = heads
+                .iter()
+                .map(|(zone, head)| (zone.clone(), head.zone_seq))
+                .collect();
+            let ids = (commit.repo_id.as_str(), commit.incarnation_id.as_str());
+            seed_anchors(&tx, ids, &seqs, &import.anchors).await?;
             let now_unix = u64::try_from(commit.occurred_at_unix).unwrap_or_default();
             super::advance_main(&tx, &commit.repo_id, now_unix).await?;
         }

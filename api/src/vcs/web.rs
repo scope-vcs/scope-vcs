@@ -1,6 +1,7 @@
 use super::{
     access::{NativeRepo, web_read_access},
     rebuild::{REBUILD_AUTHOR, ensure_current_policy},
+    redaction::{self, PROJECTED_MESSAGE, credit},
     revisions::applied,
     storage,
 };
@@ -36,7 +37,6 @@ const HISTORY_PAGE_SIZE: usize = 50;
 const HISTORY_SCAN_BATCH: usize = 200;
 const HISTORY_CURSOR_VERSION: u8 = 1;
 const NATIVE_DISABLED: &str = "native Scope VCS is not enabled on this server";
-
 pub(crate) struct WebRepo(NativeRepo);
 
 pub(crate) async fn web_repo(
@@ -182,14 +182,13 @@ async fn live_file(
     repo: &NativeRepo,
     path: &ScopePath,
 ) -> Result<Option<(ZoneId, ZoneEntry)>, ApiError> {
-    let views = repo.repo_config.views();
     let mut shown = state
         .metadata
         .native_vcs()
         .live_path(&repo.repo_id, &repo.zones, path)
         .await?
         .into_iter()
-        .filter(|(zone, _)| views.shows(&repo.view, path, zone));
+        .filter(|(zone, _)| repo.shows(zone, path));
     let found = shown.next();
     if shown.next().is_some() {
         return Err(unreadable(format!(
@@ -267,17 +266,25 @@ fn parse_cursor(repo: &NativeRepo, feed: HistoryFeed, raw: &str) -> Result<u64, 
 
 struct VisibleChange {
     change: NativeChange,
+    time: Option<i64>,
 }
 
 impl VisibleChange {
     fn of(repo: &NativeRepo, mut change: NativeChange) -> Option<Self> {
-        let views = repo.repo_config.views();
+        let shown = change
+            .zones
+            .iter()
+            .flat_map(|zone| zone.ops.iter().map(move |op| (zone, op)))
+            .filter(|(zone, op)| repo.shows(&zone.zone, op.path()))
+            .count();
+        let credit = credit(repo, &change, shown);
+        (change.author_id, change.message) = (credit.author, credit.message);
         for zone in &mut change.zones {
-            zone.ops
-                .retain(|op| views.shows(&repo.view, op.path(), &zone.zone));
+            zone.ops.retain(|op| repo.shows(&zone.zone, op.path()));
         }
         change.zones.retain(|zone| !zone.ops.is_empty());
-        (!change.zones.is_empty()).then_some(Self { change })
+        let time = credit.time;
+        (!change.zones.is_empty()).then_some(Self { change, time })
     }
 
     fn kind(&self) -> HistoryEntryKind {
@@ -297,7 +304,15 @@ impl VisibleChange {
     }
 
     fn author(&self) -> Option<&str> {
-        (self.change.author_id != REBUILD_AUTHOR).then_some(self.change.author_id.as_str())
+        let author = self.change.author_id.as_str();
+        (!matches!(author, "" | REBUILD_AUTHOR)).then_some(author)
+    }
+
+    fn matches(&self, search: Option<&str>) -> bool {
+        search.is_none_or(|search| {
+            let message = self.change.message.to_lowercase();
+            message.contains(&search.to_lowercase())
+        })
     }
 }
 
@@ -323,6 +338,7 @@ async fn scan(
                 zones: &repo.zones,
                 window,
                 search,
+                redacted_message: (!repo.is_full()).then_some(PROJECTED_MESSAGE),
                 author,
                 limit: HISTORY_SCAN_BATCH,
             })
@@ -333,7 +349,9 @@ async fn scan(
                 NativeChangeWindow::Before(_) => NativeChangeWindow::Before(Some(change.repo_seq)),
                 NativeChangeWindow::After(_) => NativeChangeWindow::After(change.repo_seq),
             };
-            if let Some(visible) = VisibleChange::of(repo, change) {
+            if let Some(visible) =
+                VisibleChange::of(repo, change).filter(|visible| visible.matches(search))
+            {
                 found.push(visible);
                 if found.len() == wanted {
                     return Ok(found);
@@ -350,18 +368,8 @@ async fn author_handles(
     state: &AppState,
     changes: &[VisibleChange],
 ) -> Result<BTreeMap<String, String>, ApiError> {
-    Ok(state
-        .metadata
-        .auth()
-        .users_by_ids(
-            changes
-                .iter()
-                .filter_map(|change| change.author().map(str::to_string)),
-        )
-        .await?
-        .into_iter()
-        .map(|(id, user)| (id, user.handle))
-        .collect())
+    let authors = changes.iter().filter_map(VisibleChange::author);
+    redaction::handles(state, authors.map(str::to_string)).await
 }
 
 fn quiet_visibility() -> HistoryVisibilitySummaryResponse {
@@ -426,7 +434,7 @@ pub(crate) async fn history_page(
         entries: changes
             .iter()
             .map(|change| HistoryEntrySummaryResponse {
-                occurred_at_unix: Some(change.change.occurred_at_unix),
+                occurred_at_unix: change.time,
                 id: change.id(),
                 source_id: change.id(),
                 parent_id: None,
@@ -573,7 +581,7 @@ pub(crate) async fn history_entry(
         native_commits: None,
         view: repo.view.clone().into(),
         repo_id: repo.repo_id.clone(),
-        occurred_at_unix: Some(change.change.occurred_at_unix),
+        occurred_at_unix: change.time,
         id: change.id(),
         source_id: change.id(),
         older_source_id: older.first().map(VisibleChange::id),
