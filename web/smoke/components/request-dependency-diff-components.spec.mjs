@@ -23,19 +23,30 @@ test('request dependency diff aligns with checks and description across states a
   await toggle.waitFor()
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
 
-  const leftEdges = await page.evaluate(() => {
-    const bar = document.querySelector('.request-check-bar')?.getBoundingClientRect().left
+  const alignment = await page.evaluate(() => {
+    const track = document.querySelector('.request-check-track')?.getBoundingClientRect()
+    const bar = document.querySelector('.request-check-bar')?.getBoundingClientRect()
     const checksLabel = document.querySelector('.request-checks .request-check-toggle > span:nth-child(2)')?.getBoundingClientRect().left
-    const network = document.querySelector('.request-dependency-diff .request-check-toggle svg')?.getBoundingClientRect().left
+    const network = document.querySelector('.request-dependency-diff .request-check-toggle svg')?.getBoundingClientRect()
     const depsLabel = document.querySelector('.request-dependency-diff .request-check-toggle > span:nth-child(2)')?.getBoundingClientRect().left
     const description = document.querySelector('main > div section p')?.getBoundingClientRect().left
-    return { bar, checksLabel, depsLabel, description, network }
+    return {
+      barCenter: bar && bar.left + bar.width / 2,
+      checksLabel,
+      depsLabel,
+      description,
+      networkCenter: network && network.left + network.width / 2,
+      networkLeft: network?.left,
+      trackLeft: track?.left,
+    }
   })
-  assert.ok(leftEdges.bar !== undefined && leftEdges.network !== undefined && leftEdges.description !== undefined)
-  assert.ok(leftEdges.checksLabel !== undefined && leftEdges.depsLabel !== undefined)
-  assert.ok(Math.abs(leftEdges.network - leftEdges.bar) <= 1, `network (${leftEdges.network}) aligns with check bar (${leftEdges.bar})`)
-  assert.ok(Math.abs(leftEdges.network - leftEdges.description) <= 1, `network (${leftEdges.network}) aligns with description (${leftEdges.description})`)
-  assert.ok(Math.abs(leftEdges.depsLabel - leftEdges.checksLabel) <= 1, `Dependencies (${leftEdges.depsLabel}) aligns with Checks passed (${leftEdges.checksLabel})`)
+  assert.ok(alignment.trackLeft !== undefined && alignment.networkLeft !== undefined && alignment.description !== undefined)
+  assert.ok(alignment.barCenter !== undefined && alignment.networkCenter !== undefined)
+  assert.ok(alignment.checksLabel !== undefined && alignment.depsLabel !== undefined)
+  assert.ok(Math.abs(alignment.networkLeft - alignment.trackLeft) <= 1, `network (${alignment.networkLeft}) aligns with check track (${alignment.trackLeft})`)
+  assert.ok(Math.abs(alignment.networkLeft - alignment.description) <= 1, `network (${alignment.networkLeft}) aligns with description (${alignment.description})`)
+  assert.ok(Math.abs(alignment.barCenter - alignment.networkCenter) <= 1, `check bar center (${alignment.barCenter}) aligns with network center (${alignment.networkCenter})`)
+  assert.ok(Math.abs(alignment.depsLabel - alignment.checksLabel) <= 1, `Dependencies (${alignment.depsLabel}) aligns with Checks passed (${alignment.checksLabel})`)
   assert.equal(await deps.evaluate((el) => getComputedStyle(el).paddingTop), '0px')
   await shot(page, 'collapsed')
 
@@ -44,7 +55,7 @@ test('request dependency diff aligns with checks and description across states a
   const emptyNote = deps.getByText("Imports changed; no files became hidden from their importers' readers.")
   await emptyNote.waitFor()
   const noteLeft = await emptyNote.evaluate((el) => el.getBoundingClientRect().left)
-  assert.ok(Math.abs(noteLeft - leftEdges.description) <= 1, `expanded note (${noteLeft}) aligns with description (${leftEdges.description})`)
+  assert.ok(Math.abs(noteLeft - alignment.description) <= 1, `expanded note (${noteLeft}) aligns with description (${alignment.description})`)
   await shot(page, 'expanded-edges')
 
   await page.evaluate(() => window.setMode('crossings', 'req_2'))
@@ -71,7 +82,7 @@ test('request dependency diff aligns with checks and description across states a
   await page.evaluate(() => window.setMode('failed', 'req_3'))
   await deps.getByText('Dependency changes unavailable', { exact: true }).waitFor()
   const failedIconLeft = await deps.locator('svg').first().evaluate((svg) => svg.getBoundingClientRect().left)
-  assert.ok(Math.abs(failedIconLeft - leftEdges.description) <= 1)
+  assert.ok(Math.abs(failedIconLeft - alignment.description) <= 1)
   const beforeRetry = await page.evaluate(() => window.dependencyDiffLoads)
   await deps.getByRole('button', { name: 'Retry', exact: true }).click()
   await page.waitForFunction((count) => window.dependencyDiffLoads > count, beforeRetry)

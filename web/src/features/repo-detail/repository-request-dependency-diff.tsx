@@ -65,9 +65,7 @@ export function RepositoryRequestDependencyDiff({
     return (
       <section aria-label="Dependency changes" className="request-dependency-diff min-w-0 px-(--app-inset) py-2">
         <div className="request-dependency-diff-line flex min-w-0 flex-wrap items-center gap-2 text-[13px] leading-5 text-muted-foreground">
-          <span aria-hidden="true" className="flex w-5 shrink-0 items-center">
-            <Network className="size-3.5" />
-          </span>
+          <Network aria-hidden="true" className="size-3.5 shrink-0" />
           <span className="text-danger-strong">{presentation.label}</span>
           <Button className="h-6 px-1.5 text-xs" onClick={resource.retry} size="sm" type="button" variant="ghost">Retry</Button>
         </div>
@@ -84,7 +82,7 @@ export function RepositoryRequestDependencyDiff({
           onClick={() => setOpen((current) => !current)}
           type="button"
         >
-          <span aria-hidden="true" className="flex w-5 shrink-0 items-center text-muted-foreground">
+          <span aria-hidden="true" className="flex shrink-0 text-muted-foreground">
             <Network className="size-3.5" />
           </span>
           <span className="shrink-0">Dependencies</span>

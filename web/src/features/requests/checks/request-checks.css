@@ -65,7 +65,8 @@
 }
 
 .request-check-track[data-few] {
-  min-width: 1.25rem;
+  justify-content: center;
+  min-width: 0.875rem;
 }
 
 .request-check-bar {
