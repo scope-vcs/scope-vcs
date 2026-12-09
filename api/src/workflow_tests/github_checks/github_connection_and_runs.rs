@@ -1,9 +1,10 @@
-use super::super::fake_github::{
-    FakeGitHub, GITHUB_FULL_NAME, GITHUB_REPOSITORY_ID, INSTALLATION_ID, InstallationState,
-    WEBHOOK_SECRET, check_run, deliver_event, github_api, github_json, webhook, workflow_run,
-    workflow_run_started_at,
+use super::super::{
+    fake_github::{
+        INSTALLATION_ID, InstallationState, WEBHOOK_SECRET, github_api, github_json, webhook,
+        workflow_run, workflow_run_started_at,
+    },
+    native_vcs::{upload, upsert},
 };
-use super::github_checks::{connect_github, owner_request, push_pass};
 use super::*;
 use crate::use_cases::github::workflow_runs::retry_github_workflow_run_reads_once;
 use std::sync::atomic::Ordering;
@@ -32,11 +33,9 @@ jobs:
     steps: [{ run: 'true' }]
 ";
 
-async fn connected_repository(label: &str) -> (AppState, Arc<FakeGitHub>) {
-    let (mut state, _source, _main) =
-        super::super::push_intent_completion::published_git_fixture(label).await;
-    let fake = connect_github(&mut state, &[]).await;
-    (state, fake)
+async fn connected_repository() -> (AppState, Arc<FakeGitHub>) {
+    let (native, fake) = connected_native(&[]).await;
+    (native.state, fake)
 }
 
 fn steps(tested: &serde_json::Value) -> Vec<(String, bool)> {
@@ -55,7 +54,7 @@ fn steps(tested: &serde_json::Value) -> Vec<(String, bool)> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connection_test_answers_from_github_without_pushing_anything() {
-    let (state, fake) = connected_repository("github-connection-test").await;
+    let (state, fake) = connected_repository().await;
     let tested = github_json(&state, "POST", "/connection-test").await;
     assert_eq!(
         steps(&tested),
@@ -87,8 +86,21 @@ async fn a_connection_test_answers_from_github_without_pushing_anything() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_check_list_reads_workflows_from_scope_main_and_requirements_from_github() {
-    let mut state = git_test_state_with_repo();
-    cache_test_jwks(&state);
+    let (native, fake) = connected_native(&[]).await;
+    let state = native.state.clone();
+    let files = [
+        ("/.github/workflows/ci.yml", CI_WORKFLOW),
+        ("/.github/workflows/release.yml", RELEASE_WORKFLOW),
+    ];
+    let ops = files
+        .iter()
+        .map(|(path, contents)| upsert(path, contents.as_bytes()))
+        .collect::<Vec<_>>();
+    let uploads = files
+        .iter()
+        .map(|(_, contents)| upload(contents.as_bytes()))
+        .collect();
+    native.push("private", &owner(), &ops, uploads).await;
     let source = temp_git_repo("github-check-list");
     let workflows = source.join(".github/workflows");
     fs::create_dir_all(&workflows).unwrap();
@@ -97,14 +109,6 @@ async fn the_check_list_reads_workflows_from_scope_main_and_requirements_from_gi
     fs::write(source.join("README.md"), "hello\n").unwrap();
     run_git(Some(&source), &["add", "-A"], "add workflows").unwrap();
     commit_all(&source, "initial");
-    let bare = clone_test_repo(&source, "github-check-list-bare", true);
-    apply_first_push_from_staging_repo(
-        &state,
-        &bare,
-        repo_config(ZoneId::parse("public").unwrap()),
-    )
-    .await;
-    let fake = connect_github(&mut state, &[]).await;
     let github_main = git_head_oid(&source);
     run_git(
         Some(&source),
@@ -200,9 +204,9 @@ async fn the_check_list_reads_workflows_from_scope_main_and_requirements_from_gi
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_maintainers_test_the_connection_or_list_checks() {
-    let (state, _fake) = connected_repository("github-connection-member-only").await;
-    insert_member_user(&state).await;
-    let public = bearer_header_for(PUBLIC_SUBJECT, PUBLIC_EMAIL);
+    let (state, _fake) = connected_repository().await;
+    insert_reader(&state).await;
+    let public = contributor();
     for (method, path) in [("POST", "/connection-test"), ("GET", "/checks")] {
         let denied = github_api(&state, method, path, &public, None).await;
         assert!(
@@ -215,7 +219,7 @@ async fn only_maintainers_test_the_connection_or_list_checks() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deleting_a_closed_request_branch_is_tried_again_when_github_refuses() {
-    let request = owner_request("github-branch-delete-retry", &["test"]).await;
+    let request = owner_request(&["test"]).await;
     let (state, fake) = (&request.state, &request.fake);
     assert_eq!(push_pass(state, unix_now()).await, 1);
     assert!(fake.branch_head(&request.branch()).is_some());
@@ -240,10 +244,11 @@ async fn deleting_a_closed_request_branch_is_tried_again_when_github_refuses() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_runs_page_lists_github_workflow_runs_and_links_request_branches() {
-    let mut request = owner_request("github-workflow-runs", &[]).await;
+    let mut request = owner_request(&[]).await;
     let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
     request.state.product_analytics = analytics;
-    let (state, fake, head) = (&request.state, &request.fake, request.head());
+    let head = request.tested().await;
+    let (state, fake) = (&request.state, &request.fake);
     let started = unix_now();
     let on_request = workflow_run_started_at(21, &request.branch(), &head, None, started);
     let on_main = workflow_run_started_at(22, "main", &"b".repeat(40), Some("failure"), started);
@@ -331,8 +336,8 @@ async fn the_runs_page_lists_github_workflow_runs_and_links_request_branches() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workflow_run_github_could_not_be_asked_about_is_read_again() {
-    let request = owner_request("github-workflow-run-retry", &[]).await;
-    let (state, fake, head) = (&request.state, &request.fake, request.head());
+    let request = owner_request(&[]).await;
+    let (state, fake, head) = (&request.state, &request.fake, request.tested().await);
     let run = workflow_run(31, &request.branch(), &head, Some("success"));
     fake.report_workflow_runs(vec![run.clone()]);
     fake.workflow_run_unavailable.store(true, Ordering::SeqCst);

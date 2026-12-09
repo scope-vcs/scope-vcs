@@ -8,7 +8,7 @@ use crate::{
     vcs::compaction::compact_inline_objects,
     workflow_tests::{
         fake_github::{GITHUB_REPOSITORY_ID, check_run, deliver_event},
-        git_request_refs::github_checks::{REQUIRED_CHECK, connect_github},
+        github_checks::{REQUIRED_CHECK, connect_github},
     },
 };
 use scope_postgres::db::NativeObjectLocation;

@@ -2,7 +2,7 @@ use super::custom_views::{
     ViewRepo, agent_checkout, agent_state, assign_member, config_with, custom_view,
     git_views_fixture, member_bearer, push_config, stored_repo, text, view,
 };
-use super::git_request_refs::github_checks::{REQUIRED_CHECK, checks, connect_github, push_pass};
+use super::github_checks::{REQUIRED_CHECK, checks, connect_github, push_pass};
 use super::*;
 
 mod incremental;

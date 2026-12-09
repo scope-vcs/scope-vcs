@@ -7,12 +7,12 @@ pub(super) fn make_github_repository_public(fake: &FakeGitHub) {
 }
 
 async fn github_settings(state: &AppState) -> serde_json::Value {
-    super::super::super::fake_github::github_json(state, "GET", "").await
+    super::super::fake_github::github_json(state, "GET", "").await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_private_request_is_not_sent_to_a_repository_that_became_public_until_confirmed() {
-    let request = owner_request("github-checks-became-public", &[REQUIRED_CHECK]).await;
+    let request = owner_request(&[REQUIRED_CHECK]).await;
     let (state, fake) = (&request.state, &request.fake);
     make_github_repository_public(fake);
 
@@ -44,7 +44,10 @@ async fn a_private_request_is_not_sent_to_a_repository_that_became_public_until_
     .await;
     assert_eq!(confirmed["connection"]["public_confirmed"], true);
     assert_eq!(push_pass(state, unix_now()).await, 1);
-    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+    assert_eq!(
+        fake.branch_head(&request.branch()),
+        Some(request.tested().await)
+    );
     assert_eq!(
         request.checks().await["mergeability"]["status"],
         "ChecksPending"
@@ -53,7 +56,7 @@ async fn a_private_request_is_not_sent_to_a_repository_that_became_public_until_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_delivery_saying_the_repository_became_public_holds_private_requests() {
-    let request = owner_request("github-checks-publicized", &[REQUIRED_CHECK]).await;
+    let request = owner_request(&[REQUIRED_CHECK]).await;
     let (state, fake) = (&request.state, &request.fake);
     let publicized = serde_json::json!({
         "action": "publicized",

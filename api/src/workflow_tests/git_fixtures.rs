@@ -41,49 +41,6 @@ pub(super) async fn test_state_with_first_push_token() -> (AppState, String) {
     (state, secret)
 }
 
-pub(super) struct TempGitRepo(pub(super) PathBuf);
-
-impl Deref for TempGitRepo {
-    type Target = FsPath;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl AsRef<FsPath> for TempGitRepo {
-    fn as_ref(&self) -> &FsPath {
-        &self.0
-    }
-}
-
-impl Drop for TempGitRepo {
-    fn drop(&mut self) {
-        crate::git::storage::discard_dir(&self.0);
-    }
-}
-
-pub(super) fn temp_git_repo(label: &str) -> TempGitRepo {
-    let repo = unique_test_path(label);
-    crate::git::storage::remove_dir_if_exists(&repo).unwrap();
-    fs::create_dir_all(&repo).unwrap();
-    run_git(
-        None,
-        &["init", "-b", "main", repo.to_str().unwrap()],
-        "init test repo",
-    )
-    .unwrap();
-    TempGitRepo(repo)
-}
-
-pub(super) fn unique_test_path(label: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "scope-vcs-{label}-{}-{}",
-        std::process::id(),
-        unix_now()
-    ))
-}
-
 pub(super) fn clone_test_repo(source: &FsPath, label: &str, bare: bool) -> TempGitRepo {
     let repo = unique_test_path(label);
     crate::git::storage::remove_dir_if_exists(&repo).unwrap();
@@ -96,63 +53,10 @@ pub(super) fn clone_test_repo(source: &FsPath, label: &str, bare: bool) -> TempG
     TempGitRepo(repo)
 }
 
-pub(super) fn commit_all(repo: &FsPath, message: &str) {
-    run_git(
-        Some(repo),
-        &[
-            "-c",
-            "user.name=Scope Test",
-            "-c",
-            "user.email=scope-test@example.test",
-            "commit",
-            "-m",
-            message,
-        ],
-        "commit test repo",
-    )
-    .unwrap();
-}
-
 pub(super) fn commit_file(repo: &FsPath, path: &str, content: &str) {
     fs::write(repo.join(path), content).unwrap();
     run_git(Some(repo), &["add", path], "stage test file").unwrap();
     commit_all(repo, path);
-}
-
-pub(super) fn configure_bearer_header(repo: &FsPath, remote: &str, bearer: &str) {
-    run_git(
-        Some(repo),
-        &[
-            "config",
-            "--replace-all",
-            &format!("http.{remote}.extraHeader"),
-            &format!("Authorization: {bearer}"),
-            "^Authorization: ",
-        ],
-        "configure bearer header",
-    )
-    .unwrap();
-}
-
-pub(super) fn clone_with_bearer(
-    remote: &str,
-    destination: &FsPath,
-    bearer_header_value: &str,
-    action: &str,
-) {
-    let header = format!("http.{remote}.extraHeader=Authorization: {bearer_header_value}");
-    run_git(
-        None,
-        &[
-            "-c",
-            &header,
-            "clone",
-            remote,
-            destination.to_str().unwrap(),
-        ],
-        action,
-    )
-    .unwrap();
 }
 
 pub(super) const TEST_PUSH_HEAD_OID: &str = "1111111111111111111111111111111111111111";
@@ -426,11 +330,6 @@ pub(super) async fn owner_push_context(state: &AppState) -> scope_postgres::db::
         .unwrap()
 }
 
-pub(super) fn test_repo_incarnation() -> scope_domain::repository::RepositoryIncarnation {
-    scope_domain::repository::RepositoryIncarnation::new(TEST_REPO_ID, "repoi_workflow_test")
-        .expect("test repository identity is valid")
-}
-
 pub(super) fn request_object_shelves(
     state: &AppState,
     incarnation: &scope_domain::repository::RepositoryIncarnation,
@@ -442,13 +341,6 @@ pub(super) fn request_object_shelves(
         .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
         .map(|entry| entry.path())
         .collect()
-}
-
-pub(super) fn git_head_oid(repo: &FsPath) -> String {
-    git_stdout_text(repo, &["rev-parse", "HEAD"], "read git head")
-        .unwrap()
-        .trim()
-        .to_string()
 }
 
 pub(super) async fn apply_first_push_from_staging_repo(
@@ -558,4 +450,92 @@ pub(super) fn push_intent_request_json_with_base(
         "view": "private",
     })
     .to_string()
+}
+
+pub(super) fn immediate<T>(future: impl std::future::Future<Output = T>) -> T {
+    future
+        .now_or_never()
+        .expect("in-memory object storage completes without waiting")
+}
+
+pub(super) fn source_blob(state: &AppState, content: &str) -> scope_domain::content::SourceBlob {
+    immediate(put_source_blob(
+        state.object_store.as_ref(),
+        content.as_bytes(),
+    ))
+    .unwrap()
+}
+
+pub(super) async fn blob_content(
+    state: &AppState,
+    blob: &scope_domain::content::SourceBlob,
+    repo: &Repository,
+) -> String {
+    let git_source = repo
+        .git_head
+        .as_ref()
+        .map(|head| (repo.incarnation(), head));
+    String::from_utf8(
+        crate::git::content::source_content_bytes(state, blob, git_source)
+            .await
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+pub(super) struct DeleteFailsObjectStore;
+
+#[async_trait::async_trait]
+impl ObjectStore for DeleteFailsObjectStore {
+    async fn put(
+        &self,
+        _key: &str,
+        _bytes: Vec<u8>,
+    ) -> Result<(), scope_storage::ObjectStoreError> {
+        Ok(())
+    }
+
+    async fn read_to(
+        &self,
+        _key: &str,
+        _max_bytes: u64,
+        _output: &mut (dyn tokio::io::AsyncWrite + Send + Unpin),
+    ) -> Result<u64, scope_storage::ObjectStoreError> {
+        Err(scope_storage::ObjectStoreError::not_found(
+            "object not found",
+        ))
+    }
+
+    async fn delete(&self, _key: &str) -> Result<(), scope_storage::ObjectStoreError> {
+        Err(scope_storage::ObjectStoreError::service_unavailable(
+            "delete failed",
+        ))
+    }
+}
+
+pub(super) fn logical_commit(id: &str, message: &str, changes: Vec<FileChange>) -> LogicalCommit {
+    LogicalCommit {
+        occurred_at_unix: None,
+        id: id.into(),
+        origin: LogicalCommitOrigin::CanonicalPush {
+            source_head_oid: id.to_string(),
+        },
+        author_id: test_owner_id(),
+        message: message.into(),
+        changes,
+    }
+}
+
+pub(super) fn history_change(
+    path: &str,
+    label: ZoneId,
+    old: Option<scope_domain::content::SourceBlob>,
+    new: Option<scope_domain::content::SourceBlob>,
+) -> FileChange {
+    FileChange {
+        path: ScopePath::parse(path).unwrap(),
+        label,
+        old_content: old,
+        new_content: new,
+    }
 }

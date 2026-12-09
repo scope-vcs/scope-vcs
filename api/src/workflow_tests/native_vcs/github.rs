@@ -11,7 +11,7 @@ use crate::{
             FakeGitHub, GITHUB_FULL_NAME, GITHUB_REPOSITORY_ID, INSTALLATION_ID, check_run,
             deliver_event, github_api, github_json, github_repository,
         },
-        git_request_refs::github_checks::{REQUIRED_CHECK, checks, connect_github, push_pass},
+        github_checks::{REQUIRED_CHECK, checks, connect_github, push_pass},
     },
 };
 use scope_domain::{

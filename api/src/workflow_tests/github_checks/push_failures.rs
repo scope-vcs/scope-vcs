@@ -30,7 +30,7 @@ fn refuse_next_repository_read(request: &OwnerRequest, refusal: RepositoryReadRe
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rate_limited_push_waits_for_the_reset_and_keeps_its_attempts() {
-    let request = owner_request("push-rate-limited", &[REQUIRED_CHECK]).await;
+    let request = owner_request(&[REQUIRED_CHECK]).await;
     let (state, fake) = (&request.state, &request.fake);
     let now = unix_now();
     let reset = now + 17 * 60;
@@ -50,7 +50,10 @@ async fn a_rate_limited_push_waits_for_the_reset_and_keeps_its_attempts() {
 
     fake.client_clock_unix.store(reset, Ordering::SeqCst);
     assert_eq!(push_pass(state, reset).await, 1);
-    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+    assert_eq!(
+        fake.branch_head(&request.branch()),
+        Some(request.tested().await)
+    );
     let sent = latest_push(&request).await;
     assert_eq!(sent.state, GitHubPushState::Succeeded);
     assert_eq!(sent.attempts, 1);
@@ -58,7 +61,7 @@ async fn a_rate_limited_push_waits_for_the_reset_and_keeps_its_attempts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_push_github_could_not_serve_backs_off_and_counts_the_attempt() {
-    let request = owner_request("push-unavailable", &[REQUIRED_CHECK]).await;
+    let request = owner_request(&[REQUIRED_CHECK]).await;
     let (state, fake) = (&request.state, &request.fake);
     let now = unix_now();
     refuse_next_repository_read(&request, RepositoryReadRefusal::Unavailable);
@@ -79,5 +82,8 @@ async fn a_push_github_could_not_serve_backs_off_and_counts_the_attempt() {
 
     assert_eq!(push_pass(state, now + 60).await, 1);
     assert_eq!(latest_push(&request).await.attempts, 2);
-    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+    assert_eq!(
+        fake.branch_head(&request.branch()),
+        Some(request.tested().await)
+    );
 }

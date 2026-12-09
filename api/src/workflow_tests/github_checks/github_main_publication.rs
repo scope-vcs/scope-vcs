@@ -1,7 +1,9 @@
-use super::super::fake_github::{
-    INSTALLATION_ID, InstallationState, WEBHOOK_SECRET, github_api, github_json, webhook,
+use super::super::{
+    fake_github::{
+        INSTALLATION_ID, InstallationState, WEBHOOK_SECRET, github_api, github_json, webhook,
+    },
+    native_vcs::{upload, upsert},
 };
-use super::github_checks::{OwnerRequest, connect_github, owner_request, push_pass};
 use super::*;
 use crate::use_cases::github::pull_requests::run_due_github_pull_requests;
 use scope_api_contract::routes::repo_request_merge;
@@ -12,55 +14,32 @@ use scope_domain::{
 const LATER: u64 = 24 * 60 * 60;
 
 struct ScopeMain {
+    native: Native,
     state: AppState,
-    fake: Arc<super::super::fake_github::FakeGitHub>,
-    source: TempGitRepo,
-    remote: String,
-    _server: TestServer,
+    fake: Arc<FakeGitHub>,
 }
 
-async fn scope_main(label: &str) -> ScopeMain {
-    let (mut state, source, _) =
-        super::super::push_intent_completion::published_git_fixture(label).await;
-    let fake = connect_github(&mut state, &[]).await;
-    let (origin, server) = spawn_test_server(&state).await;
-    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    configure_bearer_header(&source, &remote, &bearer_header());
+async fn scope_main() -> ScopeMain {
+    let (native, fake) = connected_native(&[]).await;
     ScopeMain {
-        state,
+        state: native.state.clone(),
+        native,
         fake,
-        source,
-        remote,
-        _server: server,
     }
 }
 
 impl ScopeMain {
     async fn push(&self, content: &str) -> String {
-        fs::write(self.source.join("README.md"), content).unwrap();
-        run_git(Some(&self.source), &["add", "-A"], "stage main change").unwrap();
-        commit_all(&self.source, "change main");
-        let head = git_head_oid(&self.source);
-        let token = create_test_push_intent(&self.state, &test_owner_id(), &head).await;
-        run_git(
-            Some(&self.source),
-            &[
-                "config",
-                "--replace-all",
-                &format!("http.{}.extraHeader", self.remote),
-                &format!("X-Scope-Push-Intent: {token}"),
-                "^X-Scope-Push-Intent: ",
-            ],
-            "configure push intent header",
-        )
-        .unwrap();
-        run_git(
-            Some(&self.source),
-            &["push", &self.remote, "HEAD:refs/heads/main"],
-            "push to Scope main",
-        )
-        .unwrap();
-        head
+        let bytes = content.as_bytes();
+        let ops = [upsert("/README.md", bytes)];
+        self.native
+            .push("private", &owner(), &ops, vec![upload(bytes)])
+            .await;
+        native_main_oid(&self.state).await
+    }
+
+    fn github_readme(&self) -> Option<String> {
+        github_file(&self.fake, "refs/heads/main", "README.md")
     }
 }
 
@@ -81,7 +60,7 @@ async fn publication(state: &AppState) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_authorized_main_push_reaches_github_main_only_while_publishing_is_on() {
-    let main = scope_main("github-main-publication-push").await;
+    let main = scope_main().await;
     let (state, fake) = (&main.state, &main.fake);
     assert_eq!(
         publication(state).await,
@@ -96,20 +75,20 @@ async fn an_authorized_main_push_reaches_github_main_only_while_publishing_is_on
     assert_eq!(enabled["connection"]["main_publication"]["enabled"], true);
     let published = main.push("published\n").await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
-    assert_eq!(fake.branch_head("main"), Some(published.clone()));
+    assert_eq!(main.github_readme().as_deref(), Some("published\n"));
     let latest = publication(state).await["latest"].clone();
     assert_eq!(latest["state"], "succeeded");
     assert_eq!(latest["commit_oid"], published);
     assert_eq!(latest["error"], serde_json::Value::Null);
 
     expect_json(set_publication(state, false).await, StatusCode::OK).await;
-    let unpublished = main.push("after publishing\n").await;
+    main.push("after publishing\n").await;
     assert_eq!(push_pass(state, unix_now()).await, 0);
-    assert_eq!(fake.branch_head("main"), Some(published));
+    assert_eq!(main.github_readme().as_deref(), Some("published\n"));
 
     expect_json(set_publication(state, true).await, StatusCode::OK).await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
-    assert_eq!(fake.branch_head("main"), Some(unpublished.clone()));
+    assert_eq!(main.github_readme().as_deref(), Some("after publishing\n"));
     fake.installation_states
         .lock()
         .unwrap()
@@ -125,13 +104,13 @@ async fn an_authorized_main_push_reaches_github_main_only_while_publishing_is_on
     assert_eq!(publication(state).await["enabled"], false);
     main.push("while disconnected\n").await;
     assert_eq!(push_pass(state, unix_now()).await, 0);
-    assert_eq!(fake.branch_head("main"), Some(unpublished));
+    assert_eq!(main.github_readme().as_deref(), Some("after publishing\n"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn turning_publishing_on_publishes_the_current_main() {
-    let main = scope_main("github-main-publication-backfill").await;
-    let (state, fake) = (&main.state, &main.fake);
+    let main = scope_main().await;
+    let state = &main.state;
     let head = main.push("before publishing\n").await;
     assert_eq!(push_pass(state, unix_now()).await, 0);
 
@@ -141,7 +120,7 @@ async fn turning_publishing_on_publishes_the_current_main() {
         "queued"
     );
     assert_eq!(push_pass(state, unix_now()).await, 1);
-    assert_eq!(fake.branch_head("main"), Some(head.clone()));
+    assert_eq!(main.github_readme().as_deref(), Some("before publishing\n"));
     let latest = publication(state).await["latest"].clone();
     assert_eq!(latest["state"], "succeeded");
     assert_eq!(latest["commit_oid"], head);
@@ -149,16 +128,16 @@ async fn turning_publishing_on_publishes_the_current_main() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_main_job_that_scope_main_has_moved_past_is_dropped_without_pushing() {
-    let main = scope_main("github-main-publication-stale").await;
+    let main = scope_main().await;
     let (state, fake) = (&main.state, &main.fake);
     expect_json(set_publication(state, true).await, StatusCode::OK).await;
     state
         .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.git_head.as_mut().unwrap().head_oid = "b".repeat(40);
-            repo.bump_content_version();
-        })
+        .admin()
+        .execute_for_tests(&format!(
+            "UPDATE scope_github_pushes SET target_oid = '{}'",
+            "b".repeat(40)
+        ))
         .await
         .unwrap();
 
@@ -170,7 +149,7 @@ async fn a_main_job_that_scope_main_has_moved_past_is_dropped_without_pushing() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn main_goes_to_the_github_repository_the_connection_names_now() {
-    let main = scope_main("github-main-publication-renamed").await;
+    let main = scope_main().await;
     let (state, fake) = (&main.state, &main.fake);
     expect_json(set_publication(state, true).await, StatusCode::OK).await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
@@ -179,9 +158,18 @@ async fn main_goes_to_the_github_repository_the_connection_names_now() {
         repository["full_name"] = serde_json::json!("octo/renamed");
     }
 
-    let head = main.push("after the rename\n").await;
+    main.push("after the rename\n").await;
     assert_eq!(push_pass(state, unix_now()).await, 1);
-    assert_eq!(fake.branch_head_of("octo/renamed", "main"), Some(head));
+    let renamed = fake.branch_head_of("octo/renamed", "main").unwrap();
+    assert_eq!(
+        github_file_at(
+            &fake.repository_path_of("octo/renamed"),
+            &renamed,
+            "README.md"
+        )
+        .as_deref(),
+        Some("after the rename\n")
+    );
     assert_ne!(
         fake.branch_head("main"),
         fake.branch_head_of("octo/renamed", "main")
@@ -202,7 +190,7 @@ async fn main_goes_to_the_github_repository_the_connection_names_now() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_merge_publishes_the_new_main_and_deleting_the_repository_keeps_it_on_github() {
-    let request = owner_request("github-main-publication-merge", &[]).await;
+    let request = owner_request(&[]).await;
     let (state, fake) = (&request.state, &request.fake);
     assert_eq!(push_pass(state, unix_now()).await, 1);
     expect_json(set_publication(state, true).await, StatusCode::OK).await;
@@ -219,8 +207,12 @@ async fn a_merge_publishes_the_new_main_and_deleting_the_repository_keeps_it_on_
     assert_eq!(push_pass(state, unix_now()).await, 2);
     let latest = publication(state).await["latest"].clone();
     assert_eq!(latest["state"], "succeeded");
-    let main_oid = latest["commit_oid"].as_str().unwrap().to_string();
-    assert_eq!(fake.branch_head("main"), Some(main_oid.clone()));
+    assert_eq!(latest["commit_oid"], native_main_oid(state).await);
+    let main_oid = fake.branch_head("main").unwrap();
+    assert_eq!(
+        github_file(fake, &main_oid, "request.txt").as_deref(),
+        Some("request work\n")
+    );
     assert_eq!(fake.branch_head(&request.branch()), None);
 
     let deleted = api_request(
@@ -238,7 +230,7 @@ async fn a_merge_publishes_the_new_main_and_deleting_the_repository_keeps_it_on_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn github_main_with_commits_scope_lacks_is_never_forced_and_gives_up_at_once() {
-    let main = scope_main("github-main-publication-diverged").await;
+    let main = scope_main().await;
     let (state, fake) = (&main.state, &main.fake);
     let elsewhere = temp_git_repo("github-main-publication-elsewhere");
     fs::write(elsewhere.join("README.md"), "only on GitHub\n").unwrap();
@@ -270,7 +262,7 @@ async fn github_main_with_commits_scope_lacks_is_never_forced_and_gives_up_at_on
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_protected_main_gives_up_at_once_with_githubs_answer() {
-    let main = scope_main("github-main-publication-protected").await;
+    let main = scope_main().await;
     let (state, fake) = (&main.state, &main.fake);
     fake.refuse_pushes("GH006: Protected branch update failed for refs/heads/main.");
     expect_json(set_publication(state, true).await, StatusCode::OK).await;
@@ -290,7 +282,7 @@ async fn a_protected_main_gives_up_at_once_with_githubs_answer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn main_is_not_published_to_a_github_repository_that_became_public_unconfirmed() {
-    let main = scope_main("github-main-publication-public").await;
+    let main = scope_main().await;
     let (state, fake) = (&main.state, &main.fake);
     expect_json(set_publication(state, true).await, StatusCode::OK).await;
     for (_, repository) in fake.installation_repositories.lock().unwrap().iter_mut() {
@@ -308,8 +300,8 @@ async fn main_is_not_published_to_a_github_repository_that_became_public_unconfi
     assert_eq!(refused["message"], MAIN_WITHHELD_MESSAGE);
 }
 
-async fn merged_with_published_main(label: &str) -> (OwnerRequest, String) {
-    let request = owner_request(label, &[]).await;
+async fn merged_with_published_main() -> (OwnerRequest, String, String) {
+    let request = owner_request(&[]).await;
     let (state, fake) = (&request.state, &request.fake);
     state
         .metadata
@@ -326,6 +318,7 @@ async fn merged_with_published_main(label: &str) -> (OwnerRequest, String) {
         1
     );
     assert_eq!(fake.pulls.pull(1)["state"], "open");
+    let tested = request.tested().await;
 
     let merged = api_request(
         router(state.clone()),
@@ -339,14 +332,18 @@ async fn merged_with_published_main(label: &str) -> (OwnerRequest, String) {
     assert!(push_pass(state, unix_now()).await >= 1);
     let latest = publication(state).await["latest"].clone();
     assert_eq!(latest["state"], "succeeded");
-    let main_oid = latest["commit_oid"].as_str().unwrap().to_string();
-    assert_eq!(fake.branch_head("main"), Some(main_oid.clone()));
-    (request, main_oid)
+    assert_eq!(latest["commit_oid"], native_main_oid(state).await);
+    let main_oid = fake.branch_head("main").unwrap();
+    assert_eq!(
+        github_file(fake, &main_oid, "request.txt").as_deref(),
+        Some("request work\n")
+    );
+    (request, tested, main_oid)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merge() {
-    let (request, main_oid) = merged_with_published_main("github-main-publication-release").await;
+    let (request, tested, main_oid) = merged_with_published_main().await;
     let (state, fake) = (&request.state, &request.fake);
     push_pass(state, unix_now()).await;
     assert_eq!(
@@ -356,7 +353,7 @@ async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merg
         1
     );
     assert!(branch_push_is_latest(&request).await);
-    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+    assert_eq!(fake.branch_head(&request.branch()), Some(tested.clone()));
     assert_eq!(fake.pulls.pull(1)["state"], "open");
 
     for day in 1..=5 {
@@ -368,10 +365,9 @@ async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merg
             "{day}"
         );
     }
-    assert_eq!(fake.branch_head(&request.branch()), Some(request.head()));
+    assert_eq!(fake.branch_head(&request.branch()), Some(tested.clone()));
 
-    fake.pulls
-        .merge_as(1, "octocat", &request.head(), &main_oid);
+    fake.pulls.merge_as(1, "octocat", &tested, &main_oid);
     assert_eq!(
         run_due_github_pull_requests(state, unix_now() + 6 * LATER)
             .await
@@ -382,12 +378,7 @@ async fn a_published_main_keeps_the_carrier_branch_until_github_records_the_merg
     assert_eq!(fake.branch_head(&request.branch()), None);
 }
 
-fn commit_on_github(
-    fake: &super::super::fake_github::FakeGitHub,
-    label: &str,
-    onto: &str,
-    branches: &[&str],
-) -> String {
+fn commit_on_github(fake: &FakeGitHub, label: &str, onto: &str, branches: &[&str]) -> String {
     let work = temp_git_repo(label);
     let github = fake.repository_path();
     let github = github.to_str().unwrap();
@@ -425,7 +416,7 @@ fn commit_on_github(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_carrier_whose_head_moved_off_github_main_after_the_merge_is_closed() {
-    let (request, _) = merged_with_published_main("github-main-publication-moved-head").await;
+    let (request, ..) = merged_with_published_main().await;
     let (state, fake) = (&request.state, &request.fake);
     commit_on_github(
         fake,
@@ -448,7 +439,7 @@ async fn a_carrier_whose_head_moved_off_github_main_after_the_merge_is_closed() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_carrier_whose_head_github_main_contains_waits_though_scope_lacks_it() {
-    let (request, _) = merged_with_published_main("github-main-publication-github-only").await;
+    let (request, ..) = merged_with_published_main().await;
     let (state, fake) = (&request.state, &request.fake);
     let github_only = commit_on_github(
         fake,

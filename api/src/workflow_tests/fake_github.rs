@@ -277,7 +277,7 @@ impl FakeGitHub {
         self.repository_path_of(GITHUB_FULL_NAME)
     }
 
-    fn repository_path_of(&self, full_name: &str) -> PathBuf {
+    pub(super) fn repository_path_of(&self, full_name: &str) -> PathBuf {
         self.git_root.0.path().join(format!("{full_name}.git"))
     }
 

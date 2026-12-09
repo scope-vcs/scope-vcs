@@ -1,7 +1,6 @@
-use super::super::super::fake_github::{
-    deliver_event, suite_check_run, workflow_job, workflow_run, workflow_run_started_at,
+use super::super::fake_github::{
+    suite_check_run, workflow_job, workflow_run, workflow_run_started_at,
 };
-use super::public::private_file_repository;
 use super::public_repositories::make_github_repository_public;
 use super::*;
 use crate::retention::apply_github_workflow_retention_page;
@@ -52,8 +51,8 @@ async fn job_log(state: &AppState, job_id: u64) -> Response {
 
 #[tokio::test]
 async fn a_github_run_opens_on_the_run_page_with_its_jobs_and_finished_logs() {
-    let request = owner_request("github-run-page", &[REQUIRED_CHECK]).await;
-    let (state, fake, head) = (&request.state, &request.fake, request.head());
+    let request = owner_request(&[REQUIRED_CHECK]).await;
+    let (state, fake, head) = (&request.state, &request.fake, request.tested().await);
     assert_eq!(push_pass(state, unix_now()).await, 1);
     let mut workflow = workflow_run(RUN_ID, &request.branch(), &head, None);
     workflow["name"] = serde_json::json!("Build and test");
@@ -268,8 +267,8 @@ async fn a_github_run_opens_on_the_run_page_with_its_jobs_and_finished_logs() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finished_runs_jobs_are_read_again_after_github_could_not_answer() {
-    let request = owner_request("github-run-page-retry", &[REQUIRED_CHECK]).await;
-    let (state, fake, head) = (&request.state, &request.fake, request.head());
+    let request = owner_request(&[REQUIRED_CHECK]).await;
+    let (state, fake, head) = (&request.state, &request.fake, request.tested().await);
     fake.report_workflow_runs(vec![workflow_run(
         RUN_ID,
         &request.branch(),
@@ -335,8 +334,8 @@ async fn read_jobs(state: &AppState, seconds_later: u64) -> usize {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finishing_run_rereads_its_unfinished_jobs_until_github_settles_them() {
-    let request = owner_request("github-run-page-settle", &[REQUIRED_CHECK]).await;
-    let (state, fake, head) = (&request.state, &request.fake, request.head());
+    let request = owner_request(&[REQUIRED_CHECK]).await;
+    let (state, fake, head) = (&request.state, &request.fake, request.tested().await);
     let started = unix_now() - 100;
     let run =
         |id, conclusion| workflow_run_started_at(id, &request.branch(), &head, conclusion, started);
@@ -400,8 +399,8 @@ async fn a_finishing_run_rereads_its_unfinished_jobs_until_github_settles_them()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_without_a_log_is_answered_once_and_never_asked_about_again() {
-    let request = owner_request("github-run-page-no-log", &[REQUIRED_CHECK]).await;
-    let (state, fake, head) = (&request.state, &request.fake, request.head());
+    let request = owner_request(&[REQUIRED_CHECK]).await;
+    let (state, fake, head) = (&request.state, &request.fake, request.tested().await);
     fake.report_workflow_runs(vec![workflow_run(
         RUN_ID,
         &request.branch(),
@@ -464,8 +463,8 @@ async fn a_job_without_a_log_is_answered_once_and_never_asked_about_again() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_jobs_long_log_is_read_when_it_finishes_and_only_its_end_is_downloaded() {
-    let request = owner_request("github-run-page-long-log", &[REQUIRED_CHECK]).await;
-    let (state, fake, head) = (&request.state, &request.fake, request.head());
+    let request = owner_request(&[REQUIRED_CHECK]).await;
+    let (state, fake, head) = (&request.state, &request.fake, request.tested().await);
     fake.report_workflow_runs(vec![workflow_run(
         RUN_ID,
         &request.branch(),
@@ -560,9 +559,10 @@ fn stored_run(id: u64, branch: &str) -> GitHubWorkflowRun {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn request_viewers_open_its_github_runs_only_once_the_github_repository_is_public() {
-    let (state, fake, _source) = private_file_repository("github-run-page-access").await;
+    let request = contributor_draft(&[REQUIRED_CHECK]).await;
+    let (state, fake) = (&request.state, &request.fake);
     let repositories = state.metadata.repositories();
-    let request_run = stored_run(RUN_ID, &format!("scope/requests/{REQUEST_ID}"));
+    let request_run = stored_run(RUN_ID, &request.branch());
     let main_run = stored_run(RUN_ID + 1, "main");
     for run in [&request_run, &main_run] {
         repositories
@@ -602,27 +602,26 @@ async fn request_viewers_open_its_github_runs_only_once_the_github_repository_is
             .await
             .unwrap();
     }
-    let member = bearer_header_for(MEMBER_SUBJECT, MEMBER_EMAIL);
-    let contributor = bearer_header_for(PUBLIC_SUBJECT, PUBLIC_EMAIL);
+    let (member, contributor) = (reader(), contributor());
 
     for run_id in [RUN_ID, RUN_ID + 1] {
         assert_eq!(
-            open_run(&state, run_id, Some(&member)).await.status(),
+            open_run(state, run_id, Some(&member)).await.status(),
             StatusCode::OK
         );
         assert_eq!(
-            open_run(&state, run_id, Some(&contributor)).await.status(),
+            open_run(state, run_id, Some(&contributor)).await.status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(
-            open_run(&state, run_id, None).await.status(),
+            open_run(state, run_id, None).await.status(),
             StatusCode::NOT_FOUND
         );
     }
 
-    make_github_repository_public(&fake);
+    make_github_repository_public(fake);
     let delivery = webhook(
-        &state,
+        state,
         "repository",
         serde_json::json!({ "action": "publicized", "repository": { "id": GITHUB_REPOSITORY_ID } }),
         WEBHOOK_SECRET,
@@ -630,19 +629,19 @@ async fn request_viewers_open_its_github_runs_only_once_the_github_repository_is
     .await;
     assert_eq!(delivery.status(), StatusCode::NO_CONTENT);
     let opened = expect_json(
-        open_run(&state, RUN_ID, Some(&contributor)).await,
+        open_run(state, RUN_ID, Some(&contributor)).await,
         StatusCode::OK,
     )
     .await;
     assert_eq!(opened["jobs"][0]["id"], RUN_ID * 10);
     assert_eq!(
-        open_run(&state, RUN_ID + 1, Some(&contributor))
+        open_run(state, RUN_ID + 1, Some(&contributor))
             .await
             .status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        open_run(&state, RUN_ID, None).await.status(),
+        open_run(state, RUN_ID, None).await.status(),
         StatusCode::NOT_FOUND
     );
     assert_eq!(fake.job_list_reads.load(Ordering::SeqCst), 0);
