@@ -19,7 +19,6 @@ import type {
 } from '../features/requests/discussion/request-discussion-api'
 import type {
   FinishAttachmentInput,
-  GrantAttachmentInput,
   PrepareAttachmentInput,
   RetryAttachmentInput,
 } from '../features/requests/attachments/request-attachment-api'
@@ -27,7 +26,6 @@ import {
   ApproveRequestChecksRequestValidator,
   AuthorizeRequestAutoMergeRequestValidator,
   CancelRequestAutoMergeRequestValidator,
-  CreateRequestAttachmentMediaGrantRequestValidator,
   FinishRequestAttachmentRequestValidator,
   MergeRequestRequestValidator,
   PrepareRequestAttachmentRequestValidator,
@@ -268,16 +266,6 @@ export function parseRetryAttachmentInput(input: unknown): RetryAttachmentInput 
     ...parseRequestParams(data),
     attachment_id: id(data.attachment_id, 'attachment_id'),
     ...validated('attachment retry', RetryRequestAttachmentRequestValidator, body),
-  }
-}
-
-export function parseGrantAttachmentInput(input: unknown): GrantAttachmentInput {
-  const data = object(input)
-  const body = { target: data.target }
-  return {
-    ...parseRequestParams(data),
-    attachment_id: id(data.attachment_id, 'attachment_id'),
-    ...validated('attachment media grant', CreateRequestAttachmentMediaGrantRequestValidator, body),
   }
 }
 

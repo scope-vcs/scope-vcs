@@ -71,7 +71,11 @@ export const Route = createFileRoute('/$owner/$repo/requests/$requestId')({
       warmRequestAttachments(attachmentsIdentity, async (signal) => {
         const loaded = await attachments
         return loaded.viewerId === viewerId
-          ? { attachments: loaded.attachments, limits: loaded.limits }
+          ? {
+            attachments: loaded.attachments,
+            limits: loaded.limits,
+            mediaCacheKey: loaded.mediaCacheKey,
+          }
           : loadRequestAttachmentValue(requestAttachmentActions, data, signal)
       })
     }

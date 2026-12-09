@@ -1,49 +1,76 @@
 import { markdownComponents } from '@/components/markdown-components'
 import { SafeMarkdown } from '@/components/safe-markdown'
 import { cn } from '@/lib/utils'
-import type { ComponentProps, ReactNode } from 'react'
+import { type ComponentProps, type ReactNode, useMemo } from 'react'
 import { RequestAttachmentMedia } from '../attachments/request-attachment-media'
-import { requestAttachmentIdFromUrl } from '../attachments/request-attachment-reference'
+import {
+  requestAttachmentIdFromUrl,
+  requestAttachmentIdsInMarkdown,
+} from '../attachments/request-attachment-reference'
 
 const compactMarkdownComponents = markdownComponents('compact')
 
-const requestMarkdownComponents = {
-  ...compactMarkdownComponents,
-  a: ({ children, href, ...props }: ComponentProps<'a'>) => {
-    const attachmentId = requestAttachmentIdFromUrl(href)
-    return attachmentId
-      ? <RequestAttachmentMedia attachmentId={attachmentId} label={textOf(children)} />
-      : compactMarkdownComponents.a({ children, href, ...props })
-  },
-  img: ({ alt, src }: ComponentProps<'img'>) => {
-    const attachmentId = requestAttachmentIdFromUrl(src)
-    return attachmentId ? (
-      <RequestAttachmentMedia attachmentId={attachmentId} label={alt ?? ''} />
-    ) : (
-      <span className="my-3 block border-l-2 border-border pl-3 text-sm italic text-muted-foreground">
-        Image omitted{alt ? `: ${alt}` : ''}
-      </span>
-    )
-  },
-  p: ({ className, ...props }: ComponentProps<'p'>) => (
-    <div className={cn('my-2 text-pretty [&>:first-child]:mt-0 [&>:last-child]:mb-0', className)} {...props} />
-  ),
+function createRequestMarkdownComponents(priorityIds: ReadonlySet<string>) {
+  return {
+    ...compactMarkdownComponents,
+    a: ({ children, href, ...props }: ComponentProps<'a'>) => {
+      const attachmentId = requestAttachmentIdFromUrl(href)
+      return attachmentId
+        ? (
+          <RequestAttachmentMedia
+            attachmentId={attachmentId}
+            label={textOf(children)}
+            priority={priorityIds.has(attachmentId)}
+          />
+        )
+        : compactMarkdownComponents.a({ children, href, ...props })
+    },
+    img: ({ alt, src }: ComponentProps<'img'>) => {
+      const attachmentId = requestAttachmentIdFromUrl(src)
+      return attachmentId ? (
+        <RequestAttachmentMedia
+          attachmentId={attachmentId}
+          label={alt ?? ''}
+          priority={priorityIds.has(attachmentId)}
+        />
+      ) : (
+        <span className="my-3 block border-l-2 border-border pl-3 text-sm italic text-muted-foreground">
+          Image omitted{alt ? `: ${alt}` : ''}
+        </span>
+      )
+    },
+    p: ({ className, ...props }: ComponentProps<'p'>) => (
+      <div className={cn('my-2 text-pretty [&>:first-child]:mt-0 [&>:last-child]:mb-0', className)} {...props} />
+    ),
+  }
 }
+
+const defaultRequestMarkdownComponents = createRequestMarkdownComponents(new Set())
 
 export function RequestDiscussionMarkdown({
   className,
+  priorityAttachments = 0,
   source,
 }: {
   className?: string
+  priorityAttachments?: number
   source: string
 }) {
+  const components = useMemo(() => {
+    if (priorityAttachments <= 0) return defaultRequestMarkdownComponents
+    const ids = requestAttachmentIdsInMarkdown(source).slice(0, priorityAttachments)
+    return ids.length > 0
+      ? createRequestMarkdownComponents(new Set(ids))
+      : defaultRequestMarkdownComponents
+  }, [priorityAttachments, source])
+
   return (
     <SafeMarkdown
       className={cn(
         'min-w-0 break-words text-base leading-[26px] [&>:first-child]:mt-0 [&>:last-child]:mb-0',
         className,
       )}
-      components={requestMarkdownComponents}
+      components={components}
     >
       {source}
     </SafeMarkdown>

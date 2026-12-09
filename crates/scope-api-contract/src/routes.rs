@@ -188,6 +188,23 @@ routes! {
                 request_id: &str,
                 attachment_id: &str,
             );
+        REPO_REQUEST_ATTACHMENT_ORIGINAL = "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/original"
+            => "repoRequestAttachmentOriginal",
+            repo_request_attachment_original(
+                owner: &str,
+                repo: &str,
+                request_id: &str,
+                attachment_id: &str,
+            );
+        REPO_REQUEST_ATTACHMENT_DERIVATIVE = "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/derivatives/{derivative_id}"
+            => "repoRequestAttachmentDerivative",
+            repo_request_attachment_derivative(
+                owner: &str,
+                repo: &str,
+                request_id: &str,
+                attachment_id: &str,
+                derivative_id: &str,
+            );
         REPO_FILES = "/v1/repos/{owner}/{repo}/files" => "repoFiles";
         REPO_FILE_CONTENT = "/v1/repos/{owner}/{repo}/files/content" => "repoFileContent";
         REPO_LANGUAGES = "/v1/repos/{owner}/{repo}/languages" => "repoLanguages";

@@ -54,6 +54,8 @@ const routeDecisions = {
     'repository_settings',
     '/repository/settings',
   ),
+  '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId': excluded,
+  '/api/media/$owner/$repo/$requestId/$attachmentId/original': excluded,
 } satisfies Readonly<Record<string, AnalyticsRouteDecision>>
 
 const routesByName = new Map(

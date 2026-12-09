@@ -4,13 +4,11 @@ import type { RequestParams } from '@/api/types'
 import {
   ApiRouteTemplates,
   buildApiPath,
-  type CreateRequestAttachmentMediaGrantRequest,
   type FinishRequestAttachmentRequest,
   type PrepareRequestAttachmentRequest,
   type RetryRequestAttachmentRequest,
 } from '@/api/types.generated'
 import {
-  CreateRequestAttachmentMediaGrantResponseValidator,
   PrepareRequestAttachmentResponseValidator,
   RequestAttachmentLimitsResponseValidator,
   RequestAttachmentListResponseValidator,
@@ -24,7 +22,6 @@ type RequestAttachmentActionInput = RequestParams & {
 export type PrepareAttachmentInput = RequestParams & PrepareRequestAttachmentRequest
 export type FinishAttachmentInput = RequestAttachmentActionInput & FinishRequestAttachmentRequest
 export type RetryAttachmentInput = RequestAttachmentActionInput & RetryRequestAttachmentRequest
-export type GrantAttachmentInput = RequestAttachmentActionInput & CreateRequestAttachmentMediaGrantRequest
 
 export function loadRequestAttachments(
   input: RequestParams,
@@ -82,14 +79,6 @@ export function retryRequestAttachment(input: RetryAttachmentInput) {
     attachmentRoute(ApiRouteTemplates.repoRequestAttachmentRetry, input),
     RequestAttachmentResponseValidator,
     { auth: 'required', body: { operation_id: input.operation_id } },
-  )
-}
-
-export function grantRequestAttachmentMedia(input: GrantAttachmentInput) {
-  return createApiClient().post(
-    attachmentRoute(ApiRouteTemplates.repoRequestAttachmentMediaGrant, input),
-    CreateRequestAttachmentMediaGrantResponseValidator,
-    { auth: 'optional', body: { target: input.target } },
   )
 }
 

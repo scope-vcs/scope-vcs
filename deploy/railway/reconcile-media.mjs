@@ -9,12 +9,13 @@ import { deploymentComponent, loadComponentConfig } from "../../deploy/scripts/d
 const IMAGE_DIGEST = /^ghcr\.io\/scope-vcs\/scope-media-worker@sha256:[0-9a-f]{64}$/;
 const HOSTNAME = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 const SECRET_VARIABLES = Object.freeze({
-  api: ["SCOPE_MEDIA_GRANT_PRIVATE_KEY"],
+  api: ["SCOPE_MEDIA_GRANT_PRIVATE_KEY", "SCOPE_MEDIA_ENCRYPTION_KEY"],
   gateway: ["SCOPE_MEDIA_ENCRYPTION_KEY"],
   worker: ["SCOPE_MEDIA_ENCRYPTION_KEY"],
 });
 const STAGING_KEY_VARIABLES = Object.freeze([
   ["api", "SCOPE_MEDIA_GRANT_PRIVATE_KEY"],
+  ["api", "SCOPE_MEDIA_ENCRYPTION_KEY"],
   ["gateway", "SCOPE_MEDIA_GRANT_PUBLIC_KEY"],
   ["gateway", "SCOPE_MEDIA_ENCRYPTION_KEY"],
   ["worker", "SCOPE_MEDIA_ENCRYPTION_KEY"],
@@ -37,14 +38,20 @@ function oneNamed(items, name, kind) {
   return matches[0] ?? null;
 }
 
-function serviceVariables(bucketName) {
+function bucketVariables(bucketName) {
   return {
-    DATABASE_URL: "${{scope-postgres.DATABASE_URL}}",
     SCOPE_MEDIA_BUCKET_NAME: `\${{${bucketName}.BUCKET}}`,
     SCOPE_MEDIA_BUCKET_ENDPOINT: `\${{${bucketName}.ENDPOINT}}`,
     SCOPE_MEDIA_BUCKET_ACCESS_KEY_ID: `\${{${bucketName}.ACCESS_KEY_ID}}`,
     SCOPE_MEDIA_BUCKET_SECRET_ACCESS_KEY: `\${{${bucketName}.SECRET_ACCESS_KEY}}`,
     SCOPE_MEDIA_BUCKET_REGION: `\${{${bucketName}.REGION}}`,
+  };
+}
+
+function serviceVariables(bucketName) {
+  return {
+    DATABASE_URL: "${{scope-postgres.DATABASE_URL}}",
+    ...bucketVariables(bucketName),
   };
 }
 
@@ -95,6 +102,7 @@ export function desiredMediaState(manifest, environmentName, image = "") {
         id: manifest.services?.api?.id ?? null,
         name: requiredString(manifest.services?.api?.name, "API service name"),
         variables: {
+          ...bucketVariables(bucketName),
           SCOPE_MEDIA_PUBLIC_URL: `https://\${{${gatewayName}.RAILWAY_PUBLIC_DOMAIN}}`,
         },
       },
@@ -276,6 +284,7 @@ export async function generateStagingSecrets(serviceIds, setVariable) {
   });
   const encryptionKey = randomBytes(32).toString("base64");
   await setVariable(serviceIds.api, "SCOPE_MEDIA_GRANT_PRIVATE_KEY", privateKey);
+  await setVariable(serviceIds.api, "SCOPE_MEDIA_ENCRYPTION_KEY", encryptionKey);
   await setVariable(serviceIds.gateway, "SCOPE_MEDIA_GRANT_PUBLIC_KEY", publicKey);
   await setVariable(serviceIds.gateway, "SCOPE_MEDIA_ENCRYPTION_KEY", encryptionKey);
   await setVariable(serviceIds.worker, "SCOPE_MEDIA_ENCRYPTION_KEY", encryptionKey);

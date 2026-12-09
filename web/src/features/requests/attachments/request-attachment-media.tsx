@@ -4,32 +4,34 @@ import type {
 } from '@/api/types.generated'
 import { Button } from '@/components/ui/button'
 import { formatBytes } from '@/lib/format-bytes'
-import { resourceErrorMessage, useCachedResource } from '@/lib/use-cached-resource'
+import { resourceErrorMessage } from '@/lib/use-cached-resource'
+import { cn } from '@/lib/utils'
+import { useClerk } from '@clerk/tanstack-react-start'
 import * as Dialog from '@radix-ui/react-dialog'
 import { CircleAlert, Download, Expand, LoaderCircle, RotateCcw, X } from 'lucide-react'
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { repoResourceKey } from '../../repo-detail/repo-resource'
 import { useRequestAttachments } from './request-attachment-context'
 import {
-  initialMediaRecovery,
-  mediaGrantExpiring,
-  recoverFromMediaError,
-  recoverFromMediaStall,
-  retryMedia,
-  settledMediaRecovery,
-} from './request-attachment-media-recovery'
+  requestAttachmentDerivativeUrl,
+  requestAttachmentOriginalUrl,
+} from './request-attachment-media-url'
 import {
-  requestAttachmentMediaGrantResource,
   requestAttachmentResource,
   requestAttachmentResourceIdentity,
 } from './request-attachment-resource'
 
+const PHOTO_FALLBACK_DIMENSIONS = { height: 3, width: 4 }
+const VIDEO_FALLBACK_DIMENSIONS = { height: 9, width: 16 }
+
 export function RequestAttachmentMedia({
   attachmentId,
   label,
+  priority = false,
 }: {
   attachmentId: string
   label: string
+  priority?: boolean
 }) {
   const environment = useRequestAttachments()
   const attachment = environment.attachments.get(attachmentId)
@@ -47,71 +49,145 @@ export function RequestAttachmentMedia({
   }
   const mediaKey = repoResourceKey(environment.accessScope, attachment.id)
   return attachment.kind === 'Photo'
-    ? <PhotoAttachment attachment={attachment} key={mediaKey} label={label} />
+    ? <PhotoAttachment attachment={attachment} key={mediaKey} label={label} priority={priority} />
     : <VideoAttachment attachment={attachment} key={mediaKey} label={label} />
 }
 
 function PhotoAttachment({
   attachment,
   label,
+  priority,
 }: {
   attachment: RequestAttachmentResponse
   label: string
+  priority: boolean
 }) {
+  const environment = useRequestAttachments()
   const [open, setOpen] = useState(false)
+  const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'failed'>('loading')
+  const [instant, setInstant] = useState(false)
+  const retryControl = useMediaSessionRetry(() => {
+    setInstant(false)
+    setLoadState('loading')
+  }, () => {
+    setLoadState('failed')
+  })
+
   const derivative = derivativeOf(attachment, 'ImagePreview')
-  const media = useAttachmentMediaGrant(attachment.id, derivative?.id)
   const alt = label || attachment.filename
+  const mediaCacheKey = environment.mediaCacheKey
+  const source = derivative && mediaCacheKey
+    ? requestAttachmentDerivativeUrl(environment.params, attachment.id, derivative.id, mediaCacheKey)
+    : null
+
+  const frame = frameStyle(
+    derivative?.width ?? attachment.image?.width,
+    derivative?.height ?? attachment.image?.height,
+    PHOTO_FALLBACK_DIMENSIONS,
+  )
+
+  const imgRef = useCallback((node: HTMLImageElement | null) => {
+    if (!node) return
+    if (node.complete && node.naturalWidth > 0) {
+      setInstant(true)
+      setLoadState('loaded')
+    }
+  }, [])
+
+  const handleLoad = useCallback((event: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = event.currentTarget
+    const currentAttempt = retryControl.attemptRef.current
+    const reveal = () => {
+      if (!retryControl.mountedRef.current || retryControl.attemptRef.current !== currentAttempt) return
+      setLoadState('loaded')
+    }
+    if (typeof img.decode === 'function') {
+      void img.decode().catch(() => {}).then(reveal)
+    } else {
+      reveal()
+    }
+  }, [retryControl.attemptRef, retryControl.mountedRef])
+
   if (!derivative) return <MissingDerivative attachment={attachment} label="Photo preview" />
-  if (media.unavailable || !media.value) {
-    return <MediaLoadStatus filename={attachment.filename} media={media} />
-  }
-  const source = media.value.media_url
-  const onError = media.mediaErrored(media.value, media.generation)
+
   return (
     <>
       <figure className="my-3 min-w-0">
-        <button
-          aria-label={`Enlarge ${alt}`}
-          className="group relative block max-w-full overflow-hidden rounded-md border border-border bg-muted/20 focus-visible:outline-2 focus-visible:outline-ring"
-          onClick={() => setOpen(true)}
-          type="button"
+        <div
+          className="group relative max-w-full overflow-hidden rounded-md border border-border bg-muted/30"
+          style={frame}
         >
-          <img
-            alt={alt}
-            className="max-h-[38rem] max-w-full object-contain"
-            height={derivative.height ?? undefined}
-            key={media.generation}
-            loading="lazy"
-            onError={onError}
-            src={source}
-            width={derivative.width ?? undefined}
-          />
-          <span className="absolute bottom-2 right-2 rounded bg-background/90 p-1.5 opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"><Expand className="size-4" /></span>
-        </button>
+          {loadState === 'failed' ? (
+            <MediaErrorOverlay message="Couldn’t load image." onRetry={retryControl.retry} />
+          ) : (
+            <button
+              aria-label={`Enlarge ${alt}`}
+              className="block size-full focus-visible:outline-2 focus-visible:outline-ring"
+              disabled={!source || loadState !== 'loaded'}
+              onClick={() => setOpen(true)}
+              type="button"
+            >
+              {source ? (
+                <img
+                  alt={alt}
+                  className={cn(
+                    'absolute inset-0 size-full object-contain transition-opacity duration-200 motion-reduce:transition-none data-[instant=true]:transition-none',
+                    loadState === 'loaded' ? 'opacity-100' : 'opacity-0',
+                  )}
+                  data-instant={instant ? 'true' : undefined}
+                  decoding="async"
+                  fetchPriority={priority ? 'high' : undefined}
+                  height={derivative.height ?? undefined}
+                  key={retryControl.attempt}
+                  loading={priority ? 'eager' : 'lazy'}
+                  onError={retryControl.handleError}
+                  onLoad={handleLoad}
+                  ref={imgRef}
+                  src={source}
+                  width={derivative.width ?? undefined}
+                />
+              ) : null}
+              {loadState === 'loaded' ? (
+                <span className="absolute bottom-2 right-2 rounded bg-background/90 p-1.5 opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+                  <Expand className="size-4" />
+                </span>
+              ) : null}
+            </button>
+          )}
+        </div>
         <AttachmentCaption attachment={attachment} />
       </figure>
-      <Dialog.Root onOpenChange={setOpen} open={open}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-black/75" />
-          <Dialog.Content aria-describedby={undefined} className="fixed inset-4 z-50 grid grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-md border border-border bg-background shadow-[var(--shadow-pop)] outline-none sm:inset-8">
-            <div className="flex items-center gap-3 border-b border-border px-4 py-3">
-              <Dialog.Title className="min-w-0 flex-1 truncate text-sm font-semibold">{attachment.filename}</Dialog.Title>
-              <OriginalDownload attachment={attachment} />
-              <Dialog.Close asChild><Button aria-label="Close photo viewer" size="icon-sm" type="button" variant="ghost"><X /></Button></Dialog.Close>
-            </div>
-            <div className="grid min-h-0 place-items-center overflow-auto bg-muted/30 p-3">
-              <img
-                alt={alt}
-                className="max-h-full max-w-full object-contain"
-                key={media.generation}
-                onError={onError}
-                src={source}
-              />
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+      {source ? (
+        <Dialog.Root onOpenChange={setOpen} open={open}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-50 bg-black/75" />
+            <Dialog.Content
+              aria-describedby={undefined}
+              className="fixed inset-4 z-50 grid grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-md border border-border bg-background shadow-[var(--shadow-pop)] outline-none sm:inset-8"
+            >
+              <div className="flex items-center gap-3 border-b border-border px-4 py-3">
+                <Dialog.Title className="min-w-0 flex-1 truncate text-sm font-semibold">
+                  {attachment.filename}
+                </Dialog.Title>
+                <OriginalDownload attachment={attachment} />
+                <Dialog.Close asChild>
+                  <Button aria-label="Close photo viewer" size="icon-sm" type="button" variant="ghost">
+                    <X />
+                  </Button>
+                </Dialog.Close>
+              </div>
+              <div className="grid min-h-0 place-items-center overflow-auto bg-muted/30 p-3">
+                <img
+                  alt={alt}
+                  className="max-h-full max-w-full object-contain"
+                  decoding="async"
+                  src={source}
+                />
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+      ) : null}
     </>
   )
 }
@@ -123,19 +199,26 @@ function VideoAttachment({
   attachment: RequestAttachmentResponse
   label: string
 }) {
+  const environment = useRequestAttachments()
   const playback = derivativeOf(attachment, 'VideoPlayback')
   const poster = derivativeOf(attachment, 'VideoPoster')
-  const media = useAttachmentMediaGrant(attachment.id, playback?.id)
-  const posterMedia = useAttachmentMediaGrant(attachment.id, poster?.id, Boolean(poster))
+  const [failed, setFailed] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   const positionRef = useRef(0)
   const playingRef = useRef(false)
-  const source = media.value?.media_url
-  const generation = media.generation
+  const retryControl = useMediaSessionRetry(() => setFailed(false), () => setFailed(true))
+
+  const mediaCacheKey = environment.mediaCacheKey
+  const source = playback && mediaCacheKey
+    ? requestAttachmentDerivativeUrl(environment.params, attachment.id, playback.id, mediaCacheKey)
+    : null
+  const posterUrl = poster && mediaCacheKey
+    ? requestAttachmentDerivativeUrl(environment.params, attachment.id, poster.id, mediaCacheKey)
+    : undefined
 
   useEffect(() => {
     const video = videoRef.current
-    if (!video || !source) return
+    if (!video || !source || retryControl.attempt === 0) return
     const position = positionRef.current
     const wasPlaying = playingRef.current
     const restore = () => {
@@ -147,35 +230,98 @@ function VideoAttachment({
     video.addEventListener('loadedmetadata', restore, { once: true })
     video.load()
     return () => video.removeEventListener('loadedmetadata', restore)
-  }, [generation, source])
+  }, [retryControl.attempt, source])
 
   if (!playback) return <MissingDerivative attachment={attachment} label="Video playback" />
-  if (media.unavailable || !media.value) {
-    return <MediaLoadStatus filename={attachment.filename} media={media} />
-  }
-  const loadedSource = media.value.media_url
-  const onError = media.mediaErrored(media.value, generation)
-  const onStall = media.mediaStalled(media.value, generation)
+
+  const frame = frameStyle(
+    playback.width ?? attachment.video?.width,
+    playback.height ?? attachment.video?.height,
+    VIDEO_FALLBACK_DIMENSIONS,
+  )
+
   return (
     <figure className="my-3 min-w-0">
-      <video
-        aria-label={label || attachment.filename}
-        className="max-h-[38rem] w-full rounded-md border border-border bg-black"
-        controls
-        onError={onError}
-        onPause={() => { playingRef.current = false }}
-        onPlay={() => { playingRef.current = true }}
-        onStalled={onStall}
-        onTimeUpdate={(event) => { positionRef.current = event.currentTarget.currentTime }}
-        onWaiting={onStall}
-        playsInline
-        poster={posterMedia.unavailable ? undefined : posterMedia.value?.media_url}
-        preload="metadata"
-        ref={videoRef}
-        src={loadedSource}
-      />
+      <div
+        className="relative max-w-full overflow-hidden rounded-md border border-border bg-black"
+        style={frame}
+      >
+        {failed ? (
+          <MediaErrorOverlay message="Couldn’t load video." onRetry={retryControl.retry} />
+        ) : source ? (
+          <video
+            aria-label={label || attachment.filename}
+            className="absolute inset-0 size-full bg-black object-contain"
+            controls
+            key={retryControl.attempt}
+            onError={retryControl.handleError}
+            onPause={() => { playingRef.current = false }}
+            onPlay={() => { playingRef.current = true }}
+            onTimeUpdate={(event) => { positionRef.current = event.currentTarget.currentTime }}
+            playsInline
+            poster={posterUrl}
+            preload="metadata"
+            ref={videoRef}
+            src={source}
+          />
+        ) : null}
+      </div>
       <AttachmentCaption attachment={attachment} />
     </figure>
+  )
+}
+
+function useMediaSessionRetry(onRetry: () => void, onFail: () => void) {
+  const clerk = useClerk()
+  const [attempt, setAttempt] = useState(0)
+  const refreshedSessionRef = useRef(false)
+  const attemptRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const retry = useCallback(() => {
+    attemptRef.current += 1
+    onRetry()
+    setAttempt(attemptRef.current)
+  }, [onRetry])
+
+  const handleError = useCallback(() => {
+    if (!refreshedSessionRef.current && clerk.session) {
+      refreshedSessionRef.current = true
+      const currentAttempt = attemptRef.current
+      void clerk.session.getToken({ skipCache: true }).catch(() => {}).finally(() => {
+        if (!mountedRef.current || attemptRef.current !== currentAttempt) return
+        retry()
+      })
+      return
+    }
+    onFail()
+  }, [clerk.session, onFail, retry])
+
+  return { attempt, attemptRef, handleError, mountedRef, retry }
+}
+
+function MediaErrorOverlay({
+  message,
+  onRetry,
+}: {
+  message: string
+  onRetry: () => void
+}) {
+  return (
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-muted/40 p-4 text-center text-sm text-muted-foreground">
+      <CircleAlert className="size-5" />
+      <span>{message}</span>
+      <Button onClick={onRetry} size="sm" type="button" variant="secondary">
+        Retry
+      </Button>
+    </div>
   )
 }
 
@@ -231,7 +377,7 @@ function AttachmentCaption({ attachment }: { attachment: RequestAttachmentRespon
   const isGif = attachment.detected_media_type === 'image/gif'
   return (
     <figcaption className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-      <span>{attachment.filename} · {formatBytes(attachment.size_bytes)}{isGif ? ' · Still preview' : ''}</span>
+      <span className="min-w-0 truncate">{attachment.filename} · {formatBytes(attachment.size_bytes)}{isGif ? ' · Still preview' : ''}</span>
       {attachment.original_download_available ? <OriginalDownload attachment={attachment} /> : null}
       {attachment.original_download_available ? (
         <span className="basis-full text-xs">Original downloads may retain location and camera metadata.</span>
@@ -242,47 +388,24 @@ function AttachmentCaption({ attachment }: { attachment: RequestAttachmentRespon
 
 function OriginalDownload({ attachment }: { attachment: RequestAttachmentResponse }) {
   const environment = useRequestAttachments()
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState(false)
+  const originalUrl = requestAttachmentOriginalUrl(environment.params, attachment.id)
   return (
     <Button
-      disabled={pending}
-      onClick={() => {
-        setPending(true)
-        setError(false)
-        void environment.actions.grant({
-          ...environment.params,
-          attachment_id: attachment.id,
-          target: { kind: 'original' },
-        }).then(({ media_url }) => {
-          window.location.assign(safeMediaUrl(media_url))
-        }).catch(() => setError(true)).finally(() => setPending(false))
-      }}
+      asChild
       size="sm"
-      type="button"
-      variant="ghost"
       title="Original files can retain location and camera metadata."
-    ><Download />{pending ? 'Preparing…' : error ? 'Retry download' : 'Download original'}</Button>
+      variant="ghost"
+    >
+      <a download={attachment.filename} href={originalUrl}>
+        <Download />
+        Download original
+      </a>
+    </Button>
   )
 }
 
 function AttachmentStatus({ children, icon }: { children: ReactNode; icon: ReactNode }) {
   return <div className="my-3 flex flex-wrap items-center gap-2 border-y border-border py-3 text-sm text-muted-foreground">{icon}<span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">{children}</span></div>
-}
-
-function MediaLoadStatus({
-  filename,
-  media,
-}: {
-  filename: string
-  media: ReturnType<typeof useAttachmentMediaGrant>
-}) {
-  return (
-    <AttachmentStatus icon={media.error ? <CircleAlert /> : <LoaderCircle className="animate-spin" />}>
-      <span>{media.error ?? `Loading ${filename}…`}</span>
-      {media.error ? <Button onClick={media.retry} size="sm" type="button" variant="secondary">Retry</Button> : null}
-    </AttachmentStatus>
-  )
 }
 
 function MissingDerivative({
@@ -300,69 +423,6 @@ function MissingDerivative({
   )
 }
 
-function useAttachmentMediaGrant(
-  attachmentId: string,
-  derivativeId: string | undefined,
-  enabled = true,
-) {
-  const environment = useRequestAttachments()
-  const targetKey = JSON.stringify({ kind: 'derivative', derivative_id: derivativeId })
-  const identity = derivativeId
-    ? repoResourceKey(environment.accessScope, attachmentId, targetKey)
-    : null
-  const load = useCallback(
-    () => {
-      if (!derivativeId) throw new Error('The media derivative is unavailable.')
-      return environment.actions.grant({
-        ...environment.params,
-        attachment_id: attachmentId,
-        target: { kind: 'derivative', derivative_id: derivativeId },
-      }).then((grant) => ({ ...grant, media_url: safeMediaUrl(grant.media_url) }))
-    }, [attachmentId, derivativeId, environment.actions, environment.params],
-  )
-  const media = useCachedResource({
-    enabled,
-    fallbackError: 'The media URL could not be renewed.',
-    identity,
-    load,
-    resource: requestAttachmentMediaGrantResource,
-  })
-  const [mountedGrant] = useState(() => identity ? requestAttachmentMediaGrantResource.peek(identity) : null)
-  const [mountedAt] = useState(Date.now)
-  const expiredAtMount = mountedGrant !== null && media.value === mountedGrant && mediaGrantExpiring(mountedGrant, mountedAt)
-  useLayoutEffect(() => {
-    if (identity && expiredAtMount) requestAttachmentMediaGrantResource.invalidate(identity)
-  }, [expiredAtMount, identity])
-  const recoveryRef = useRef(initialMediaRecovery)
-  const [renderedRecovery, setRenderedRecovery] = useState(initialMediaRecovery)
-  const recovery = settledMediaRecovery(renderedRecovery, media.value)
-  const renewalFailed = media.error !== null && (expiredAtMount || recovery.renewingFrom !== null)
-  const unavailable = media.status !== 'loaded' || expiredAtMount || recovery.failed || renewalFailed
-  const error = media.status !== 'loaded' || renewalFailed
-    ? media.error
-    : recovery.failed && !media.refreshing ? 'The media could not be loaded.' : null
-  const apply = (next: { recovery: typeof recovery; renew: boolean }) => {
-    recoveryRef.current = next.recovery
-    setRenderedRecovery(next.recovery)
-    if (next.renew) media.retry()
-  }
-  const handleMediaEvent = (transition: typeof recoverFromMediaError) =>
-    (grant: NonNullable<typeof media.value>, renderedGeneration: number) => () =>
-      apply(transition(recoveryRef.current, { generation: renderedGeneration, grant, now: Date.now() }))
-  return {
-    ...media,
-    error,
-    generation: recovery.generation,
-    unavailable,
-    mediaErrored: handleMediaEvent(recoverFromMediaError),
-    mediaStalled: handleMediaEvent(recoverFromMediaStall),
-    retry: () => {
-      const next = retryMedia(recoveryRef.current, media.value, Date.now())
-      apply({ ...next, renew: next.renew || media.error !== null })
-    },
-  }
-}
-
 function derivativeOf(
   attachment: RequestAttachmentResponse,
   kind: RequestAttachmentDerivativeKind,
@@ -370,9 +430,19 @@ function derivativeOf(
   return attachment.derivatives.find((derivative) => derivative.kind === kind)
 }
 
-function safeMediaUrl(value: string) {
-  const url = new URL(value)
-  const local = url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
-  if (url.protocol !== 'https:' && !local) throw new Error('The media service returned an unsafe URL.')
-  return url.toString()
+function frameStyle(
+  width: number | null | undefined,
+  height: number | null | undefined,
+  fallback: { height: number; width: number },
+): CSSProperties {
+  if (width && width > 0 && height && height > 0) {
+    return {
+      aspectRatio: `${width} / ${height}`,
+      width: `min(100%, ${width}px, calc(38rem * ${width} / ${height}))`,
+    }
+  }
+  return {
+    aspectRatio: `${fallback.width} / ${fallback.height}`,
+    width: `min(100%, calc(38rem * ${fallback.width} / ${fallback.height}))`,
+  }
 }

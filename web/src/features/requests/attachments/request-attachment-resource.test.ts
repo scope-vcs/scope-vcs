@@ -4,7 +4,6 @@ import { resetViewerState } from '../../../lib/viewer-state'
 import { invalidateRepoResources, topicsOf } from '../../repo-detail/repo-resource'
 import {
   activateRequestAttachmentResourceScope as activate,
-  requestAttachmentMediaGrantResource,
   requestAttachmentResource,
   requestAttachmentResourceIdentity,
 } from './request-attachment-resource'
@@ -29,43 +28,24 @@ const maxOwners = 64
 const seedMetadata = (key: string) => requestAttachmentResource.write(key, resourceValue('Processing'))
 const seedScope = (accessScope: string) => seedMetadata(requestAttachmentResourceIdentity(accessScope, 'request'))
 const peekScope = (accessScope: string) => requestAttachmentResource.peek(requestAttachmentResourceIdentity(accessScope, 'request'))
-const owners = [
-  {
-    name: 'metadata', resource: requestAttachmentResource,
-    identity: requestAttachmentResourceIdentity,
-    seed: seedMetadata,
-  },
-  {
-    name: 'media grants', resource: requestAttachmentMediaGrantResource,
-    identity: (scope: string, id: string) => `${scope}\0${id}\0${JSON.stringify({ kind: 'derivative', derivative_id: 'preview' })}`,
-    seed: (key: string) => requestAttachmentMediaGrantResource.write(key, {
-      media_url: '/media/attachment', grant: 'grant', expires_at_unix: 100,
-    }),
-  },
-]
-
-for (const owner of owners) {
-  const { resource, seed } = owner
-  const key = (accessScope: string, id = 'request') => owner.identity(accessScope, id)
-
-  test(`${owner.name}: scope reuse retains data and changes remove only the previous scope`, () => {
-    const previous = scope()
-    const next = scope('repo', 'viewer', 'Member')
-    const removed = [key(previous), key(previous, 'other-request')]
-    const retained = [key(next), key(scope('other-repo')), key(scope('repo', 'other-viewer')),
-      key(scope('repo', 'viewer', 'Owner')), `${previous}suffix\0request`]
-    activate(previous)
-    for (const identity of [...removed, ...retained]) seed(identity)
-    const snapshot = resource.getSnapshot(removed[0]!)
-    activate(scope('other-repo'))
-    activate(scope('repo', 'other-viewer'))
-    activate(previous)
-    assert.equal(resource.getSnapshot(removed[0]!), snapshot)
-    activate(next)
-    for (const identity of removed) assert.equal(resource.peek(identity), null)
-    for (const identity of retained) assert.equal(resource.getSnapshot(identity).stale, false)
-  })
-}
+test('metadata: scope reuse retains data and changes remove only the previous scope', () => {
+  const key = (accessScope: string, id = 'request') => requestAttachmentResourceIdentity(accessScope, id)
+  const previous = scope()
+  const next = scope('repo', 'viewer', 'Member')
+  const removed = [key(previous), key(previous, 'other-request')]
+  const retained = [key(next), key(scope('other-repo')), key(scope('repo', 'other-viewer')),
+    key(scope('repo', 'viewer', 'Owner')), `${previous}suffix\0request`]
+  activate(previous)
+  for (const identity of [...removed, ...retained]) seedMetadata(identity)
+  const snapshot = requestAttachmentResource.getSnapshot(removed[0]!)
+  activate(scope('other-repo'))
+  activate(scope('repo', 'other-viewer'))
+  activate(previous)
+  assert.equal(requestAttachmentResource.getSnapshot(removed[0]!), snapshot)
+  activate(next)
+  for (const identity of removed) assert.equal(requestAttachmentResource.peek(identity), null)
+  for (const identity of retained) assert.equal(requestAttachmentResource.getSnapshot(identity).stale, false)
+})
 
 test(`${maxOwners}-owner tracking refreshes recency and forgets without cache deletion`, () => {
   for (let index = 0; index < maxOwners; index++) activate(scope(`repo-${index}`))
@@ -138,6 +118,7 @@ function resourceValue(state: 'Processing'): RequestAttachmentResourceValue {
       preferred_part_bytes: 8,
       unbound_attachment_ttl_seconds: 604_800,
     },
+    mediaCacheKey: 'viewer-cache-key',
   }
 }
 

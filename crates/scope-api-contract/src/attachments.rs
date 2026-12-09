@@ -210,6 +210,7 @@ pub struct RetryRequestAttachmentRequest {
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RequestAttachmentListResponse {
     pub attachments: Vec<RequestAttachmentResponse>,
+    pub media_cache_key: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

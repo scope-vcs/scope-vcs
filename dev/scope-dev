@@ -337,6 +337,11 @@ export SCOPE_APP_ORIGIN="$LOCAL_WEB_ORIGIN"
 export SCOPE_API_PUBLIC_URL="$LOCAL_API_ORIGIN"
 export SCOPE_MEDIA_PUBLIC_URL="${tailnet_media_origin:-http://localhost:$MEDIA_PORT}"
 export SCOPE_MEDIA_GRANT_PRIVATE_KEY="\$(cat "$MEDIA_PRIVATE_KEY_FILE")"
+export SCOPE_MEDIA_OBJECT_STORE="filesystem"
+export SCOPE_MEDIA_OBJECT_STORE_DIR="$MEDIA_OBJECT_DIR"
+if [[ -f "$MEDIA_KEY_FILE" ]]; then
+  export SCOPE_MEDIA_ENCRYPTION_KEY="\$(tr -d '\\r\\n' < "$MEDIA_KEY_FILE")"
+fi
 export CLERK_ISSUER="$issuer"
 export CLERK_JWKS_URL="$issuer/.well-known/jwks.json"
 export CLERK_AUTHORIZED_PARTIES="$LOCAL_WEB_ORIGIN${tailnet_web_origin:+,$tailnet_web_origin}"

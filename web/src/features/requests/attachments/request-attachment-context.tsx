@@ -1,5 +1,4 @@
 import type {
-  CreateRequestAttachmentMediaGrantResponse,
   RequestAttachmentLimitsResponse,
   RequestAttachmentResponse,
 } from '@/api/types.generated'
@@ -7,7 +6,7 @@ import { repoResourceScope } from '@/features/repo-detail/repo-resource-scope'
 import { useCachedResource } from '@/lib/use-cached-resource'
 import { createContext, type ReactNode, use, useCallback, useEffect, useMemo } from 'react'
 import type { RepoLiveState, RequestParams } from '@/api/types'
-import type { GrantAttachmentInput, RetryAttachmentInput } from './request-attachment-api'
+import type { RetryAttachmentInput } from './request-attachment-api'
 import {
   activateRequestAttachmentResourceScope,
   loadRequestAttachmentValue,
@@ -19,7 +18,6 @@ import type { AttachmentUploadActions } from './request-attachment-upload'
 import { activateRequestAttachmentDraftScope } from './request-attachment-drafts'
 
 export type RequestAttachmentActions = AttachmentUploadActions & RequestAttachmentLoaders & {
-  grant: (input: GrantAttachmentInput) => Promise<CreateRequestAttachmentMediaGrantResponse>
   retry: (input: RetryAttachmentInput) => Promise<RequestAttachmentResponse>
 }
 
@@ -30,6 +28,7 @@ type RequestAttachmentContextValue = {
   attachmentsError: string | null
   attachmentsLoading: boolean
   limits: RequestAttachmentLimitsResponse | null
+  mediaCacheKey: string | null
   isMaintainer: boolean
   params: RequestParams
   repoId: string
@@ -84,6 +83,7 @@ export function RequestAttachmentProvider({
     attachmentsError: resource.error,
     attachmentsLoading: resource.status === 'loading' || resource.refreshing,
     limits: resource.value?.limits ?? null,
+    mediaCacheKey: resource.value?.mediaCacheKey ?? null,
     isMaintainer: live.repo.access.actor !== 'Public',
     params,
     repoId: live.repo.id,
@@ -101,6 +101,7 @@ export function RequestAttachmentProvider({
     resource.refreshing,
     resource.status,
     resource.value?.limits,
+    resource.value?.mediaCacheKey,
     viewerId,
   ])
   return (

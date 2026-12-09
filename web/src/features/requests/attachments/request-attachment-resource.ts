@@ -1,6 +1,5 @@
 import type { RequestParams } from '@/api/types'
 import type {
-  CreateRequestAttachmentMediaGrantResponse,
   RequestAttachmentLimitsResponse,
   RequestAttachmentListResponse,
   RequestAttachmentResponse,
@@ -12,6 +11,7 @@ import { repoResourceScopeOwner } from '../../repo-detail/repo-resource-scope'
 export type RequestAttachmentResourceValue = {
   attachments: RequestAttachmentResponse[]
   limits: RequestAttachmentLimitsResponse
+  mediaCacheKey: string
 }
 
 export const requestAttachmentResource = createRepoResource<RequestAttachmentResourceValue>({
@@ -20,11 +20,6 @@ export const requestAttachmentResource = createRepoResource<RequestAttachmentRes
   maxEntries: 16,
   maxWeight: 8 * 1024 * 1024,
   weightOf: (value) => JSON.stringify(value).length * 2,
-})
-
-export const requestAttachmentMediaGrantResource = createRepoResource<CreateRequestAttachmentMediaGrantResponse>({
-  invalidatedBy: [],
-  maxEntries: 64,
 })
 
 const MAX_TRACKED_OWNERS = 64
@@ -38,7 +33,6 @@ export function activateRequestAttachmentResourceScope(accessScope: string) {
   if (previous && previous !== accessScope) {
     const inPreviousScope = (identity: string) => repoResourceKeyParts(previous, identity) !== null
     requestAttachmentResource.removeMatching(inPreviousScope)
-    requestAttachmentMediaGrantResource.removeMatching(inPreviousScope)
   }
   activeAccessScopes.delete(owner)
   activeAccessScopes.set(owner, accessScope)
@@ -69,7 +63,11 @@ export async function loadRequestAttachmentValue(
     loaders.list(params, signal),
     loaders.limits(params, signal),
   ])
-  return { attachments: list.attachments, limits }
+  return {
+    attachments: list.attachments,
+    limits,
+    mediaCacheKey: list.media_cache_key,
+  }
 }
 
 export function warmRequestAttachments(identity: string, load: (signal: AbortSignal) => Promise<RequestAttachmentResourceValue>) {

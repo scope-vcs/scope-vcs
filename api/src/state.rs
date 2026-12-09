@@ -8,17 +8,19 @@ use crate::{
     git::repository_engine::RepositoryEngine,
     github::GitHubApp,
     invite_mailer::InviteMailer,
-    media_grants::MediaGrantIssuer,
+    media_grants::{MediaGrantIssuer, MediaTokenSigner},
     repo_events::RepoChangeBus,
     runtime_budgets::RuntimeBudgets,
     runtime_role::RuntimeRole,
     use_cases::content_cleanup::best_effort_drain_pending_repo_storage_deletions,
 };
+use scope_media_storage::MediaStorage;
 use scope_postgres::db::{MetadataStore, RepoChangeListener};
 use scope_product_analytics::{EventSource, ProductAnalytics};
 use scope_storage::GitSegmentStore;
 use scope_storage::ObjectStore;
 use std::{path::PathBuf, sync::Arc};
+use tokio::sync::Semaphore;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -36,6 +38,10 @@ pub struct AppState {
     pub(crate) object_store: Arc<dyn ObjectStore>,
     pub(crate) git_segment_store: Arc<GitSegmentStore>,
     pub(crate) media_grants: MediaGrantIssuer,
+    pub(crate) media_storage: MediaStorage,
+    pub(crate) media_tokens: MediaTokenSigner,
+    pub(crate) media_upload_slots: Arc<Semaphore>,
+    pub(crate) media_read_slots: Arc<Semaphore>,
     pub(crate) runtime_budgets: Arc<RuntimeBudgets>,
     pub(crate) product_analytics: ProductAnalytics,
     pub(crate) repo_events: RepoChangeBus,
@@ -180,6 +186,10 @@ impl AppState {
             object_store: storage.object_store,
             git_segment_store: storage.git_segment_store,
             media_grants,
+            media_storage: storage.media.storage,
+            media_tokens: storage.media.tokens,
+            media_upload_slots: storage.media.upload_slots,
+            media_read_slots: storage.media.read_slots,
             runtime_budgets: storage.runtime_budgets,
             product_analytics,
             repo_events,
