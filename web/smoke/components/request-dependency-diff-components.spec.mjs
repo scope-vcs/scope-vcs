@@ -25,13 +25,17 @@ test('request dependency diff aligns with checks and description across states a
 
   const leftEdges = await page.evaluate(() => {
     const bar = document.querySelector('.request-check-bar')?.getBoundingClientRect().left
+    const checksLabel = document.querySelector('.request-checks .request-check-toggle > span:nth-child(2)')?.getBoundingClientRect().left
     const network = document.querySelector('.request-dependency-diff .request-check-toggle svg')?.getBoundingClientRect().left
+    const depsLabel = document.querySelector('.request-dependency-diff .request-check-toggle > span:nth-child(2)')?.getBoundingClientRect().left
     const description = document.querySelector('main > div section p')?.getBoundingClientRect().left
-    return { bar, description, network }
+    return { bar, checksLabel, depsLabel, description, network }
   })
   assert.ok(leftEdges.bar !== undefined && leftEdges.network !== undefined && leftEdges.description !== undefined)
+  assert.ok(leftEdges.checksLabel !== undefined && leftEdges.depsLabel !== undefined)
   assert.ok(Math.abs(leftEdges.network - leftEdges.bar) <= 1, `network (${leftEdges.network}) aligns with check bar (${leftEdges.bar})`)
   assert.ok(Math.abs(leftEdges.network - leftEdges.description) <= 1, `network (${leftEdges.network}) aligns with description (${leftEdges.description})`)
+  assert.ok(Math.abs(leftEdges.depsLabel - leftEdges.checksLabel) <= 1, `Dependencies (${leftEdges.depsLabel}) aligns with Checks passed (${leftEdges.checksLabel})`)
   assert.equal(await deps.evaluate((el) => getComputedStyle(el).paddingTop), '0px')
   await shot(page, 'collapsed')
 
