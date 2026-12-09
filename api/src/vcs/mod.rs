@@ -68,6 +68,39 @@ pub(crate) fn routes() -> Router<AppState> {
 pub(crate) use read::SyncLimits;
 pub(crate) use requests::{child_facts as stack_child_facts, current_policy};
 
+pub(crate) async fn load_dependency_objects(
+    state: &AppState,
+    incarnation: &scope_domain::repository::RepositoryIncarnation,
+    (zones, published_only): (&[scope_domain::views::ZoneId], bool),
+    ids: &[ObjectId],
+    max_bytes: u64,
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
+    let _permit = state.runtime_budgets.admit_native_vcs_read().await?;
+    let repo = storage::Incarnation {
+        repo_id: incarnation.repository_id(),
+        incarnation_id: incarnation.incarnation_id(),
+    };
+    storage::load_zone_objects(state, (repo, zones), ids, max_bytes, published_only).await
+}
+
+type ZoneSeqs = BTreeMap<scope_domain::views::ZoneId, u64>;
+
+pub(crate) async fn merge_dependency_request(
+    state: &AppState,
+    incarnation: &scope_domain::repository::RepositoryIncarnation,
+    config: &scope_domain::repo_config::RepoConfig,
+    request: (&paths::ZoneOps, &ZoneSeqs, Option<&paths::ZoneOps>),
+    onto: &ZoneSeqs,
+) -> Result<merge::MergedOnto, ApiError> {
+    let repo = NativeRepo::new(
+        incarnation.repository_id().to_owned(),
+        incarnation.incarnation_id().to_owned(),
+        config.clone(),
+        config.views().full(),
+    );
+    merge::merge_onto(state, &repo, request, onto).await
+}
+
 pub(crate) fn reject_native(
     record: &scope_domain::repository::RepoRecord,
     feature: &str,

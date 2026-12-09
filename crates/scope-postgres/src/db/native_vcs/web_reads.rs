@@ -206,3 +206,25 @@ pub(super) async fn zone_entries_at(
     }
     Ok(entries)
 }
+
+pub(in crate::db) async fn live_entries(
+    conn: &impl ConnectionTrait,
+    repo_id: &str,
+) -> Result<Vec<(ZoneId, ZoneEntry)>, PostgresError> {
+    let mut entries = Vec::new();
+    for row in conn
+        .query_all_raw(statement(
+            "SELECT zone_id, path, mode, object_id, size_bytes, deleted
+             FROM scope_vcs_path_versions
+             WHERE repo_id = $1 AND is_latest AND NOT deleted
+             ORDER BY path, zone_id",
+            vec![repo_id.into()],
+        ))
+        .await?
+    {
+        if let Some(entry) = path_entry(stored_path(&row)?, &row)? {
+            entries.push((zone(row.try_get("", "zone_id")?)?, entry));
+        }
+    }
+    Ok(entries)
+}

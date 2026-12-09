@@ -4,22 +4,26 @@ use super::{
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
+use files::{HEAD_LATERAL, live_snapshot_files};
 use scope_domain::{
     content::SourceBlob,
     dependency_analysis::DEPENDENCY_ANALYZER_VERSION,
     dependency_graph::{DependencyGraph, bounded_dependency_error},
     policy::ScopePath,
     repo_config::RepoConfig,
-    repository::{Repository, RepositoryIncarnation, git::GitHead, git::GitPoolPack},
+    repository::{Repository, RepositoryIncarnation, VcsBackend, git::GitPoolPack},
+    views::ZoneId,
 };
+use scope_vcs::ObjectId;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, IsolationLevel, QueryFilter,
-    QueryOrder, QueryResult, Statement, TransactionTrait, TryGetable,
+    ConnectionTrait, DatabaseBackend, IsolationLevel, QueryResult, Statement, TransactionTrait,
+    TryGetable,
 };
 
 const MAX_DEPENDENCY_RETRY_SECONDS: i64 = 30 * 60;
 
 mod backfill;
+mod files;
 mod graph_store;
 mod projections;
 mod reads;
@@ -27,6 +31,8 @@ mod reuse;
 #[cfg(test)]
 mod tests;
 
+pub(in crate::db) use files::enqueue_current_dependency_analysis;
+pub use files::native_snapshot_files;
 pub use projections::{
     ProjectedViewGraphState, ViewDependencyProjectionRecord, ViewProjectionWriteInput,
 };
@@ -37,6 +43,7 @@ pub use reuse::ViewProjectionIdentity;
 pub struct DependencySnapshotFile {
     pub path: ScopePath,
     pub blob: SourceBlob,
+    pub native: Option<(ZoneId, ObjectId)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,8 +51,9 @@ pub struct DependencyAnalysisClaim {
     pub incarnation: RepositoryIncarnation,
     pub content_version: u64,
     pub change_version: u64,
-    pub git_head: GitHead,
+    pub head_oid: String,
     pub main_packs: Vec<GitPoolPack>,
+    pub native: bool,
     pub analyzer_version: String,
     pub lease_generation: String,
     pub files: Vec<DependencySnapshotFile>,
@@ -65,25 +73,6 @@ pub enum DependencyCompletion {
     Stale,
 }
 
-pub(super) async fn live_snapshot_files<C: ConnectionTrait>(
-    conn: &C,
-    repo_id: &str,
-) -> Result<Vec<DependencySnapshotFile>, PostgresError> {
-    super::entities::live_file::Entity::find()
-        .filter(super::entities::live_file::Column::RepoId.eq(repo_id))
-        .order_by_asc(super::entities::live_file::Column::Path)
-        .all(conn)
-        .await?
-        .into_iter()
-        .map(|row| {
-            Ok(DependencySnapshotFile {
-                path: ScopePath::parse(row.path).map_err(PostgresError::internal)?,
-                blob: decode_json(row.content)?,
-            })
-        })
-        .collect()
-}
-
 pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
     conn: &C,
     job: &QueryResult,
@@ -92,55 +81,47 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
     load_reusable: bool,
 ) -> Result<Option<DependencyAnalysisClaim>, PostgresError> {
     let repo_id = database_value::<String>(job, "repo_id")?;
-    let repository = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT incarnation_id, change_version, content_version, repo_config FROM scope_repositories WHERE id = $1",
-            [repo_id.clone().into()],
-        ))
+    let current = reads::current_repository(conn, &repo_id)
         .await?
         .ok_or_else(|| PostgresError::internal_message("dependency job has no repository"))?;
-    let head = super::entities::git_head::Entity::find_by_id(repo_id.clone())
-        .one(conn)
-        .await?
-        .ok_or_else(|| PostgresError::internal_message("dependency job has no Git head"))?
-        .try_into_domain()?;
-    let incarnation = RepositoryIncarnation::new(
-        repo_id.clone(),
-        database_value::<String>(&repository, "incarnation_id")?,
-    )
-    .map_err(PostgresError::internal)?;
+    let Some(head_oid) = current.head_oid.clone() else {
+        conn.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "DELETE FROM scope_dependency_analysis_jobs WHERE repo_id = $1",
+            [repo_id.into()],
+        ))
+        .await?;
+        return Ok(None);
+    };
+    let incarnation = RepositoryIncarnation::new(repo_id.clone(), current.incarnation_id.clone())
+        .map_err(PostgresError::internal)?;
     let content_version =
         database_u64(job, "repo_version", "dependency target repository version")?;
     let analyzer_version = database_value::<String>(job, "analyzer_version")?;
     if incarnation.incarnation_id() != database_value::<String>(job, "incarnation_id")?
-        || content_version
-            != database_u64(&repository, "content_version", "repository content version")?
-        || head.head_oid != database_value::<String>(job, "head_oid")?
+        || content_version != current.content_version
+        || head_oid != database_value::<String>(job, "head_oid")?
     {
         enqueue_dependency_analysis_target(
             conn,
             &incarnation,
-            database_u64(&repository, "content_version", "repository content version")?,
-            &head.head_oid,
+            current.content_version,
+            &head_oid,
             &analyzer_version,
             now_unix,
         )
         .await?;
         return Ok(None);
     }
-    let files = live_snapshot_files(conn, &repo_id).await?;
+    let config = current.repo_config()?;
+    let files = live_snapshot_files(conn, &repo_id, current.native).await?;
     let reusable_graph = if load_reusable {
-        let config: RepoConfig = decode_json(database_value::<serde_json::Value>(
-            &repository,
-            "repo_config",
-        )?)?;
         graph_store::has_reusable_graph(
             conn,
             &repo_id,
             &config,
             incarnation.incarnation_id(),
-            &head.head_oid,
+            &head_oid,
             &analyzer_version,
         )
         .await?
@@ -150,9 +131,14 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
     Ok(Some(DependencyAnalysisClaim {
         incarnation,
         content_version,
-        change_version: database_u64(&repository, "change_version", "repository change version")?,
-        main_packs: load_main_pool_packs(conn, &repo_id).await?,
-        git_head: head,
+        change_version: current.change_version,
+        main_packs: if current.native {
+            Vec::new()
+        } else {
+            load_main_pool_packs(conn, &repo_id).await?
+        },
+        native: current.native,
+        head_oid,
         analyzer_version,
         lease_generation,
         files,
@@ -166,6 +152,9 @@ pub(super) async fn enqueue_dependency_analysis_for_repository<C: ConnectionTrai
     repository: &Repository,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
+    if repository.record.vcs_backend == VcsBackend::Native {
+        return enqueue_current_dependency_analysis(conn, &repository.record.id, now_unix).await;
+    }
     let Some(head) = &repository.git_head else {
         return Ok(());
     };
@@ -274,7 +263,7 @@ impl JobStore {
         now_unix: u64,
     ) -> Result<DependencyCompletion, PostgresError> {
         let now = dependency_time(now_unix)?;
-        let encoded = graph_store::EncodedDependencyGraph::encode(graph, &claim.git_head.head_oid)?;
+        let encoded = graph_store::EncodedDependencyGraph::encode(graph, &claim.head_oid)?;
         let tx = self.db.begin().await?;
         lock_repository(
             &tx,
@@ -479,11 +468,12 @@ async fn current_claim_repository<C: ConnectionTrait>(
 ) -> Result<Option<QueryResult>, PostgresError> {
     conn.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
-        r#"
+        format!(
+            r#"
             SELECT repository.repo_config
             FROM scope_dependency_analysis_jobs job
             JOIN scope_repositories repository ON repository.id = job.repo_id
-            JOIN scope_git_heads head ON head.repo_id = job.repo_id
+            JOIN {HEAD_LATERAL}
             WHERE job.repo_id = $1 AND job.lease_generation = $2
               AND job.lease_expires_at_unix > $3
               AND job.incarnation_id = $4 AND job.repo_version = $5
@@ -491,14 +481,15 @@ async fn current_claim_repository<C: ConnectionTrait>(
               AND repository.incarnation_id = job.incarnation_id
               AND repository.content_version = job.repo_version
               AND head.head_oid = job.head_oid
-        "#,
+        "#
+        ),
         [
             claim.incarnation.repository_id().into(),
             claim.lease_generation.clone().into(),
             now.into(),
             claim.incarnation.incarnation_id().into(),
             dependency_version(claim.content_version)?.into(),
-            claim.git_head.head_oid.clone().into(),
+            claim.head_oid.clone().into(),
             claim.analyzer_version.clone().into(),
         ],
     ))

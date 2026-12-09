@@ -15,6 +15,7 @@ use scope_domain::{
 use scope_git_process::{ProcessCancellation, ProcessLimits, run_cancellable};
 use scope_postgres::db::{DependencyAnalysisClaim, DependencySnapshotFile};
 use scope_storage::{GitSegmentStore, ObjectStore, write_source_blob_to};
+use scope_vcs::ObjectId;
 use std::{
     collections::BTreeMap,
     fmt, fs,
@@ -91,7 +92,7 @@ pub(super) async fn materialize(
     claim: &DependencyAnalysisClaim,
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
-    materialize_files(state, claim, &claim.files, cancellation).await
+    materialize_view(state, claim, &claim.files, cancellation).await
 }
 
 pub(super) async fn materialize_view(
@@ -100,12 +101,26 @@ pub(super) async fn materialize_view(
     visible: &[DependencySnapshotFile],
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
-    materialize_files(state, claim, visible, cancellation).await
+    let source = (&claim.incarnation, claim.main_packs.as_slice());
+    let native = NativeSource::Published;
+    materialize_files(state, source, native, visible, cancellation).await
+}
+
+pub(super) async fn materialize_native(
+    state: &AppState,
+    incarnation: &RepositoryIncarnation,
+    merged: &BTreeMap<ObjectId, Vec<u8>>,
+    files: &[DependencySnapshotFile],
+    cancellation: ProcessCancellation,
+) -> anyhow::Result<Snapshot> {
+    let native = NativeSource::Request(merged);
+    materialize_files(state, (incarnation, &[]), native, files, cancellation).await
 }
 
 async fn materialize_files(
     state: &AppState,
-    claim: &DependencyAnalysisClaim,
+    (incarnation, main_packs): (&RepositoryIncarnation, &[GitPoolPack]),
+    native: NativeSource<'_>,
     files: &[DependencySnapshotFile],
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
@@ -114,7 +129,7 @@ async fn materialize_files(
     validate_files(&files)?;
     let snapshot = Snapshot::create(&scratch_root(state))?;
     let bare = snapshot.directory.path().join("git");
-    if validate_git_restore(&files, &claim.main_packs)? {
+    if validate_git_restore(&files, main_packs)? {
         let deadline = Instant::now() + GIT_TIMEOUT;
         let init_bare = bare.clone();
         let init_cancellation = cancellation.clone();
@@ -135,10 +150,10 @@ async fn materialize_files(
             )
         })
         .await??;
-        for pack in &claim.main_packs {
+        for pack in main_packs {
             restore_pack(
                 &state.git_segment_store,
-                &claim.incarnation,
+                incarnation,
                 pack,
                 &bare,
                 deadline,
@@ -148,12 +163,15 @@ async fn materialize_files(
         }
     }
     let blocking_cancellation = cancellation.clone();
-    let (snapshot, stored) = tokio::task::spawn_blocking(move || {
-        let stored = write_files(&snapshot, &bare, &files, &blocking_cancellation)?;
-        anyhow::Ok((snapshot, stored))
+    let (snapshot, (stored, natives)) = tokio::task::spawn_blocking(move || {
+        let written = write_files(&snapshot, &bare, &files, &blocking_cancellation)?;
+        anyhow::Ok((snapshot, written))
     })
     .await??;
     write_stored_files(state.object_store.as_ref(), stored, &cancellation).await?;
+    natives
+        .write(state, incarnation, native, &cancellation)
+        .await?;
     tokio::task::spawn_blocking(move || {
         snapshot.freeze()?;
         Ok(snapshot)
@@ -298,9 +316,10 @@ fn write_files(
     bare: &Path,
     files: &[DependencySnapshotFile],
     cancellation: &ProcessCancellation,
-) -> anyhow::Result<Vec<(PathBuf, SourceBlob)>> {
+) -> anyhow::Result<(Vec<(PathBuf, SourceBlob)>, NativeTargets)> {
     let mut git_targets: BTreeMap<String, GitBlobTarget> = BTreeMap::new();
     let mut stored = Vec::new();
+    let mut natives = NativeTargets::default();
     let mut manifest = SnapshotManifest {
         files: Vec::with_capacity(files.len()),
     };
@@ -321,6 +340,10 @@ fn write_files(
             .parent()
             .ok_or_else(|| anyhow::anyhow!("snapshot file has no parent"))?;
         fs::create_dir_all(parent)?;
+        if let Some(native) = &file.native {
+            natives.add(native, file.blob.size_bytes, path)?;
+            continue;
+        }
         match &file.blob.content_ref {
             ContentRef::GitBlob { git_oid } => {
                 if git_oid != &file.blob.git_oid {
@@ -344,7 +367,7 @@ fn write_files(
     }
     write_git_blobs(bare, &git_targets, cancellation)?;
     write_snapshot_manifest(&snapshot.manifest, &manifest)?;
-    Ok(stored)
+    Ok((stored, natives))
 }
 
 struct GitBlobTarget {
@@ -479,8 +502,10 @@ fn set_tree_writable(path: &Path) -> std::io::Result<()> {
 }
 
 mod commit;
+mod native;
 mod view_merge;
 pub(super) use commit::materialize_tree;
+use native::{NativeSource, NativeTargets};
 pub(super) use view_merge::{combined_object_repo, merge_view_request_tree};
 
 #[cfg(test)]

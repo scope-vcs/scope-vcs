@@ -1,5 +1,5 @@
 use super::{
-    DependencyAnalysisClaim, database_u64, database_value, dependency_time,
+    DependencyAnalysisClaim, HEAD_LATERAL, database_u64, database_value, dependency_time,
     enqueue_dependency_analysis_target, graph_store::GRAPH_CODEC_VERSION, load_claim_from_job,
     validate_analyzer_version,
 };
@@ -98,7 +98,7 @@ impl JobStore {
                     r#"
                     SELECT repository.id
                     FROM scope_repositories repository
-                    JOIN scope_git_heads head ON head.repo_id = repository.id
+                    JOIN {HEAD_LATERAL}
                     {FULL_VIEW_GRAPH_JOIN}
                     LEFT JOIN scope_dependency_analysis_jobs job ON job.repo_id = repository.id
                     WHERE (
@@ -158,7 +158,7 @@ impl JobStore {
                             ), FALSE) AS job_current,
                             COALESCE({VIEW_PROJECTIONS_DUE}, FALSE) AS projections_due
                         FROM scope_repositories repository
-                        JOIN scope_git_heads head ON head.repo_id = repository.id
+                        JOIN {HEAD_LATERAL}
                         {FULL_VIEW_GRAPH_JOIN}
                         LEFT JOIN scope_dependency_analysis_jobs job ON job.repo_id = repository.id
                         WHERE repository.id = $1
@@ -233,7 +233,7 @@ impl JobStore {
                         SELECT candidate.repo_id
                         FROM scope_dependency_analysis_jobs candidate
                         JOIN scope_repositories repository ON repository.id = candidate.repo_id
-                        JOIN scope_git_heads head ON head.repo_id = repository.id
+                        JOIN {HEAD_LATERAL}
                         WHERE candidate.terminal_failure
                           AND candidate.analyzer_version = $2
                           AND ROW(

@@ -99,7 +99,7 @@ async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
         .unwrap()
         .unwrap();
     let graph = DependencyGraph::from_analysis(
-        &StoredDependencyAnalysis::from_output(&claim.git_head.head_oid, output).unwrap(),
+        &StoredDependencyAnalysis::from_output(&claim.head_oid, output).unwrap(),
     );
     assert_eq!(
         state
@@ -110,7 +110,7 @@ async fn complete_analysis(state: &AppState, output: AnalyzerOutput) -> String {
             .unwrap(),
         DependencyCompletion::Completed
     );
-    claim.git_head.head_oid
+    claim.head_oid
 }
 
 async fn add_read_only_member(state: &AppState) -> String {

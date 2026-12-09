@@ -312,12 +312,12 @@ pub(super) async fn read_slab_bytes(
 
 pub(super) async fn open_slab(
     state: &AppState,
-    repo: &NativeRepo,
+    repo: Incarnation<'_>,
     slab: &SlabRef,
     wanted: Vec<ObjectId>,
 ) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let bytes = read_slab_bytes(state, &slab.object_key).await?;
-    let kek = zone_kek(state, repo.incarnation(), &slab.zone);
+    let kek = zone_kek(state, repo, &slab.zone);
     tokio::task::spawn_blocking(move || {
         let reader = SlabReader::open(bytes.as_slice(), &kek)?;
         let mut objects = BTreeMap::new();
@@ -442,10 +442,21 @@ pub(super) async fn load_objects(
     max_bytes: u64,
     published_only: bool,
 ) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
+    let source = (repo.incarnation(), repo.zones.as_slice());
+    load_zone_objects(state, source, ids, max_bytes, published_only).await
+}
+
+pub(super) async fn load_zone_objects(
+    state: &AppState,
+    (repo, zones): (Incarnation<'_>, &[ZoneId]),
+    ids: &[ObjectId],
+    max_bytes: u64,
+    published_only: bool,
+) -> Result<BTreeMap<ObjectId, Vec<u8>>, ApiError> {
     let stored = state
         .metadata
         .native_vcs()
-        .stored_objects(&repo.repo_id, &repo.zones, ids, published_only)
+        .stored_objects(repo.repo_id, zones, ids, published_only)
         .await?;
     let mut chosen = BTreeMap::new();
     for object in stored {
@@ -467,13 +478,7 @@ pub(super) async fn load_objects(
     if total > max_bytes {
         return Err(too_large(max_bytes));
     }
-    let located = locate(
-        state,
-        repo.incarnation(),
-        chosen.into_values().collect(),
-        published_only,
-    )
-    .await?;
+    let located = locate(state, repo, chosen.into_values().collect(), published_only).await?;
     let mut loaded = located.inline;
     for (slab, wanted) in located.slabs {
         loaded.extend(open_slab(state, repo, &slab, wanted).await?);

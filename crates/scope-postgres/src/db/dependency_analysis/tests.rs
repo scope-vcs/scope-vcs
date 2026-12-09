@@ -18,6 +18,7 @@ use scope_domain::{
 
 mod polyglot;
 mod projections;
+mod queue;
 
 const NOW: u64 = 1_700_000_000;
 const REPO_ID: &str = "dependency-owner/repo";
@@ -123,7 +124,7 @@ async fn retained_edges_are_reevaluated_and_stale_policy_completion_is_rejected(
             .jobs()
             .complete_dependency_analysis_claim(
                 &initial,
-                expected_graph(&initial.git_head.head_oid),
+                expected_graph(&initial.head_oid),
                 NOW + 1
             )
             .await
@@ -204,11 +205,7 @@ async fn changes_outside_content_keep_the_graph_current() {
     let initial = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &initial,
-            expected_graph(&initial.git_head.head_oid),
-            NOW + 1,
-        )
+        .complete_dependency_analysis_claim(&initial, expected_graph(&initial.head_oid), NOW + 1)
         .await
         .unwrap();
     store
@@ -229,11 +226,7 @@ async fn failed_refresh_retains_the_previous_graph() {
     let initial = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &initial,
-            expected_graph(&initial.git_head.head_oid),
-            NOW + 1,
-        )
+        .complete_dependency_analysis_claim(&initial, expected_graph(&initial.head_oid), NOW + 1)
         .await
         .unwrap();
     store
@@ -245,7 +238,7 @@ async fn failed_refresh_retains_the_previous_graph() {
     assert_eq!(updating.status, DependencyCheckStatus::Updating);
     assert_eq!(
         updating_graph.as_ref().unwrap().commit_oid,
-        initial.git_head.head_oid
+        initial.head_oid
     );
     let refresh = claim_job(&store, "worker-b", NOW + 2, 30).await.unwrap();
     assert!(
@@ -276,7 +269,7 @@ async fn expired_completion_is_rejected_and_failure_uses_backoff() {
             .jobs()
             .complete_dependency_analysis_claim(
                 &expired,
-                expected_graph(&expired.git_head.head_oid),
+                expected_graph(&expired.head_oid),
                 NOW + 5
             )
             .await
@@ -355,7 +348,7 @@ async fn terminal_failure_is_not_retried_until_the_target_changes() {
     let retried = claim_job(&store, "worker-b", after_longest_backoff, 30)
         .await
         .unwrap();
-    assert_eq!(retried.git_head.head_oid, "c".repeat(40));
+    assert_eq!(retried.head_oid, "c".repeat(40));
 }
 
 #[tokio::test]
@@ -379,11 +372,7 @@ async fn repository_recreation_fences_the_old_incarnation() {
     assert_eq!(
         store
             .jobs()
-            .complete_dependency_analysis_claim(
-                &old,
-                expected_graph(&old.git_head.head_oid),
-                NOW + 2
-            )
+            .complete_dependency_analysis_claim(&old, expected_graph(&old.head_oid), NOW + 2)
             .await
             .unwrap(),
         DependencyCompletion::Stale
@@ -393,7 +382,7 @@ async fn repository_recreation_fences_the_old_incarnation() {
         current.incarnation.incarnation_id(),
         "repoi_dependency_recreated"
     );
-    assert_eq!(current.git_head.head_oid, "b".repeat(40));
+    assert_eq!(current.head_oid, "b".repeat(40));
 }
 
 #[tokio::test]
@@ -414,11 +403,7 @@ async fn repeated_backfill_preserves_a_lease_and_repository_updates_enqueue_new_
     );
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &claim,
-            expected_graph(&claim.git_head.head_oid),
-            NOW + 3,
-        )
+        .complete_dependency_analysis_claim(&claim, expected_graph(&claim.head_oid), NOW + 3)
         .await
         .unwrap();
     assert_eq!(
@@ -440,7 +425,7 @@ async fn repeated_backfill_preserves_a_lease_and_repository_updates_enqueue_new_
         .unwrap();
     let content_update = claim_job(&store, "worker-b", NOW + 5, 30).await.unwrap();
     assert_eq!(content_update.content_version, 2);
-    assert_eq!(content_update.git_head.head_oid, "c".repeat(40));
+    assert_eq!(content_update.head_oid, "c".repeat(40));
     assert!(!content_update.reusable_graph);
 }
 
@@ -514,11 +499,7 @@ async fn older_analyzer_version_graph_is_marked_updating_and_backfilled() {
     let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &first,
-            expected_graph(&first.git_head.head_oid),
-            NOW + 1,
-        )
+        .complete_dependency_analysis_claim(&first, expected_graph(&first.head_oid), NOW + 1)
         .await
         .unwrap();
     store
@@ -555,7 +536,7 @@ async fn unsupported_only_graph_reports_unsupported_status() {
     let store = seeded_store().await;
     let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     let unsupported = DependencyGraph::from_parts(
-        claim.git_head.head_oid.as_str(),
+        claim.head_oid.as_str(),
         scope_domain::dependency_analysis::ExtractorVersions::js_ts_default(),
         vec![DependencyGraphNodeInput {
             kind: DependencyNodeKind::File,
@@ -622,11 +603,7 @@ async fn completion_stores_a_graph_that_maintainers_can_load_by_key() {
     let claim = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &claim,
-            expected_graph(&claim.git_head.head_oid),
-            NOW + 1,
-        )
+        .complete_dependency_analysis_claim(&claim, expected_graph(&claim.head_oid), NOW + 1)
         .await
         .unwrap();
 
@@ -678,11 +655,7 @@ async fn a_new_commit_replaces_the_previous_graph_for_the_view() {
     let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &first,
-            expected_graph(&first.git_head.head_oid),
-            NOW + 1,
-        )
+        .complete_dependency_analysis_claim(&first, expected_graph(&first.head_oid), NOW + 1)
         .await
         .unwrap();
     let old_key = graph_state(&store, "dependency-owner-id")
@@ -705,11 +678,7 @@ async fn a_new_commit_replaces_the_previous_graph_for_the_view() {
     let second = claim_job(&store, "worker-b", NOW + 2, 30).await.unwrap();
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &second,
-            expected_graph(&second.git_head.head_oid),
-            NOW + 3,
-        )
+        .complete_dependency_analysis_claim(&second, expected_graph(&second.head_oid), NOW + 3)
         .await
         .unwrap();
 
@@ -744,11 +713,7 @@ async fn backfill_rebuilds_a_deleted_graph_without_marking_it_reusable() {
     let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &first,
-            expected_graph(&first.git_head.head_oid),
-            NOW + 1,
-        )
+        .complete_dependency_analysis_claim(&first, expected_graph(&first.head_oid), NOW + 1)
         .await
         .unwrap();
     store
@@ -775,11 +740,7 @@ async fn backfill_rebuilds_a_deleted_graph_without_marking_it_reusable() {
     assert!(!rebuilt.reusable_graph);
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &rebuilt,
-            expected_graph(&rebuilt.git_head.head_oid),
-            NOW + 3,
-        )
+        .complete_dependency_analysis_claim(&rebuilt, expected_graph(&rebuilt.head_oid), NOW + 3)
         .await
         .unwrap();
 
@@ -795,11 +756,7 @@ async fn backfill_skips_healthy_repositories_before_later_candidates() {
     let first = schedule_and_claim(&store, "worker-a", NOW, 30).await;
     store
         .jobs()
-        .complete_dependency_analysis_claim(
-            &first,
-            expected_graph(&first.git_head.head_oid),
-            NOW + 1,
-        )
+        .complete_dependency_analysis_claim(&first, expected_graph(&first.head_oid), NOW + 1)
         .await
         .unwrap();
 

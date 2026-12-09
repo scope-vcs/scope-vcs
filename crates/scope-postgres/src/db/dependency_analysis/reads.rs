@@ -1,5 +1,6 @@
 use super::{
     database_u64, database_value,
+    files::HEAD_LATERAL,
     graph_store::{GRAPH_CODEC_VERSION, decode_graph_bytes},
 };
 use crate::{
@@ -38,7 +39,9 @@ pub struct MaintainerDependencyGraphState {
 pub(super) struct CurrentRepository {
     pub(super) incarnation_id: String,
     pub(super) content_version: u64,
+    pub(super) change_version: u64,
     pub(super) head_oid: Option<String>,
+    pub(super) native: bool,
     row: QueryResult,
 }
 
@@ -220,11 +223,14 @@ pub(super) async fn current_repository<C: ConnectionTrait>(
     let Some(row) = conn
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "SELECT repository.incarnation_id, repository.content_version,
-                    repository.repo_config, head.head_oid
-             FROM scope_repositories repository
-             LEFT JOIN scope_git_heads head ON head.repo_id = repository.id
-             WHERE repository.id = $1",
+            format!(
+                "SELECT repository.incarnation_id, repository.content_version,
+                        repository.change_version, repository.repo_config, head.head_oid,
+                        repository.vcs_backend = 'native' AS native
+                 FROM scope_repositories repository
+                 LEFT JOIN {HEAD_LATERAL}
+                 WHERE repository.id = $1"
+            ),
             [repo_id.into()],
         ))
         .await?
@@ -234,7 +240,9 @@ pub(super) async fn current_repository<C: ConnectionTrait>(
     Ok(Some(CurrentRepository {
         incarnation_id: database_value(&row, "incarnation_id")?,
         content_version: database_u64(&row, "content_version", "repository content version")?,
+        change_version: database_u64(&row, "change_version", "repository change version")?,
         head_oid: database_value(&row, "head_oid")?,
+        native: database_value(&row, "native")?,
         row,
     }))
 }
