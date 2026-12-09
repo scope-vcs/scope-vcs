@@ -66,7 +66,10 @@ pub(super) async fn record_main_advance(
 ) -> Result<(), PostgresError> {
     tx.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
-        "UPDATE scope_git_heads SET main_advanced_by_user_id = $2, main_advance_kind = $3 WHERE repo_id = $1",
+        "UPDATE scope_git_heads SET main_advanced_by_user_id = $2, main_advance_kind = $3
+         WHERE repo_id = $1 AND NOT EXISTS (
+           SELECT 1 FROM scope_repositories repo WHERE repo.id = $1 AND repo.vcs_backend = 'native'
+         )",
         [
             repo_id.into(),
             advanced_by_user_id.into(),
@@ -89,7 +92,9 @@ pub(in crate::db) async fn latest_main_advance(
 ) -> Result<Option<MainAdvance>, PostgresError> {
     tx.query_one_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
-        "SELECT head_oid, main_advanced_by_user_id, main_advance_kind FROM scope_git_heads WHERE repo_id = $1",
+        "SELECT head.head_oid, head.main_advanced_by_user_id, head.main_advance_kind
+         FROM scope_git_heads head JOIN scope_repositories repo ON repo.id = head.repo_id
+         WHERE head.repo_id = $1 AND repo.vcs_backend <> 'native'",
         [repo_id.into()],
     ))
     .await?

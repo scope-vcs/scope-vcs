@@ -1,6 +1,9 @@
 use super::*;
 use std::{path::PathBuf, process::Output};
 
+mod anchors;
+mod cutover;
+
 struct GitBridge {
     native: Native,
     origin: String,
@@ -153,7 +156,7 @@ async fn git_first_push_initializes_native_repo_and_clones_respect_views() {
     let log = bridge
         .ok("private", None, &["log", "--format=%an|%s"])
         .await;
-    assert_eq!(log, format!("{}|Initial import", test_owner_id()));
+    assert_eq!(log, "owner|Initial import");
 
     bridge.clone_ok("public", None, "public").await;
     assert_eq!(

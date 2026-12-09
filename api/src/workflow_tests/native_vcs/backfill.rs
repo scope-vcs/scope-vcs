@@ -1,7 +1,12 @@
 use super::*;
-use crate::vcs::backfill::backfill;
+use crate::{
+    vcs::backfill::backfill,
+    workflow_tests::{fake_github::FakeGitHub, git_request_refs::github_checks::connect_github},
+};
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt as _;
+use std::{os::unix::fs::PermissionsExt as _, sync::Arc};
+
+mod anchors;
 
 const FILES: [(&str, &str); 4] = [
     ("README.md", "# imported readme\n"),
@@ -10,10 +15,25 @@ const FILES: [(&str, &str); 4] = [
     ("src/lib.rs", "pub fn imported() {}\n"),
 ];
 
+struct Pushed {
+    native: Native,
+    origin: String,
+    _server: TestServer,
+    fake: Option<Arc<FakeGitHub>>,
+}
+
 async fn pushed_git_repo(label: &str) -> Native {
+    pushed(label, false).await.native
+}
+
+async fn pushed(label: &str, github: bool) -> Pushed {
     let (mut state, secret) = test_state_with_first_push_token().await;
     cache_test_jwks(&state);
     state.native_vcs_enabled = true;
+    let fake = match github {
+        true => Some(connect_github(&mut state, &[]).await),
+        false => None,
+    };
     state
         .metadata
         .repositories()
@@ -23,7 +43,7 @@ async fn pushed_git_repo(label: &str) -> Native {
         })
         .await
         .unwrap();
-    let (origin, _server) = spawn_test_server(&state).await;
+    let (origin, server) = spawn_test_server(&state).await;
     let source = temp_git_repo(label);
     for (path, contents) in FILES {
         let file = source.join(path);
@@ -51,9 +71,14 @@ async fn pushed_git_repo(label: &str) -> Native {
         "push main before the native backfill",
     )
     .unwrap();
-    Native {
-        app: router(state.clone()),
-        state,
+    Pushed {
+        native: Native {
+            app: router(state.clone()),
+            state,
+        },
+        origin,
+        _server: server,
+        fake,
     }
 }
 
@@ -273,7 +298,7 @@ async fn backfill_native_hides_a_repository_whose_public_files_later_turn_privat
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn backfill_native_requires_the_flag_and_closed_requests_before_staging() {
+async fn backfill_native_requires_the_flag_and_closed_change_requests_but_not_asks() {
     let native = pushed_git_repo("native-backfill-requests").await;
     let mut disabled = native.state.clone();
     disabled.native_vcs_enabled = false;
@@ -306,24 +331,31 @@ async fn backfill_native_requires_the_flag_and_closed_requests_before_staging() 
         .await;
     let created: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     assert_eq!(code, StatusCode::OK, "{created}");
-    let request_id = created["request"]["id"].as_str().unwrap().to_string();
+    let ask_id = created["request"]["id"].as_str().unwrap().to_string();
+    let planned = backfill(&native.state, TEST_REPO_OWNER, TEST_REPO_NAME, true).await;
+    assert!(planned.unwrap().dry_run);
+
+    let repo = find_repo(&native.state, TEST_REPO_OWNER, TEST_REPO_NAME)
+        .await
+        .unwrap();
+    let head = repo.git_head.unwrap().head_oid;
+    crate::workflow_tests::requests::create_owner_request(&native.state, "req_backfill", &head)
+        .await;
     let error = backfill(&native.state, TEST_REPO_OWNER, TEST_REPO_NAME, true)
         .await
         .err()
         .unwrap();
     assert_eq!(error.status(), StatusCode::CONFLICT);
     assert!(
-        error.operator_diagnostic().contains("open requests"),
+        error.operator_diagnostic().contains("open change requests"),
         "{}",
         error.operator_diagnostic()
     );
-
-    let request_uri = format!("/v1/repos/owner/repo/requests/{request_id}");
     assert_eq!(
         status(
             &native,
             "DELETE",
-            &format!("{request_uri}?reason=not_planned"),
+            "/v1/repos/owner/repo/requests/req_backfill",
             Some(&owner())
         )
         .await,
@@ -333,15 +365,11 @@ async fn backfill_native_requires_the_flag_and_closed_requests_before_staging() 
         .await
         .unwrap();
     assert_eq!(backend(&native).await, "native");
-    let (code, bytes) = native
-        .call(
-            "POST",
-            &format!("{request_uri}/reopen"),
-            Some(&owner()),
-            None,
-        )
-        .await;
-    let text = String::from_utf8_lossy(&bytes);
-    assert_eq!(code, StatusCode::OK, "{text}");
-    assert!(text.contains("\"state\":\"Asked\""), "{text}");
+    let ask = read(
+        &native,
+        &format!("/v1/repos/owner/repo/requests/{ask_id}"),
+        Some(&owner()),
+    )
+    .await;
+    assert!(ask.to_string().contains("\"state\":\"Asked\""), "{ask}");
 }

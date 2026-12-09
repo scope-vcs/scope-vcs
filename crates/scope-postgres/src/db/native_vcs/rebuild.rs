@@ -1,4 +1,5 @@
 use super::{
+    anchors::forget_view_anchors,
     commit::{NativeCommit, commit_zones, fence_repository, lock_repository, write_slab_rows},
     manifests::{ManifestEdit, edit_manifest},
     object_rows::{commit_ops, require_zone_objects, write_objects},
@@ -41,6 +42,21 @@ impl NativeVcsStore {
                 zone,
                 purge_paths(&tx, &rebuild.repo_id, zone, paths, rebuild.occurred_at_unix).await?,
             );
+        }
+        let views = rebuild.repo_config.views();
+        let stale = views
+            .iter()
+            .map(|definition| &definition.id)
+            .filter(|view| {
+                views
+                    .view_zones(view)
+                    .iter()
+                    .any(|zone| purged.contains_key(zone))
+            })
+            .map(|view| view.as_str().to_string())
+            .collect::<Vec<_>>();
+        if !stale.is_empty() {
+            forget_view_anchors(&tx, &rebuild.repo_id, stale).await?;
         }
         let heads = commit_zones(&tx, &rebuild).await?;
         write_slab_rows(
@@ -125,16 +141,22 @@ async fn purge_paths(
         .filter_map(|row| row.try_get::<Option<String>>("", "object_id").transpose())
         .collect::<Result<BTreeSet<_>, _>>()?;
     tx.execute_raw(statement(
-        "UPDATE scope_vcs_delta_log
-         SET ops_json = (
-           SELECT COALESCE(jsonb_agg(kept.op ORDER BY kept.position), '[]'::jsonb)
-           FROM jsonb_array_elements(ops_json) WITH ORDINALITY AS kept(op, position)
-           WHERE NOT (kept.op->>'path' = ANY($3::text[]))
+        "WITH stripped AS (
+           UPDATE scope_vcs_delta_log
+           SET has_other_zones = TRUE, ops_json = (
+             SELECT COALESCE(jsonb_agg(kept.op ORDER BY kept.position), '[]'::jsonb)
+             FROM jsonb_array_elements(ops_json) WITH ORDINALITY AS kept(op, position)
+             WHERE NOT (kept.op->>'path' = ANY($3::text[]))
+           )
+           WHERE repo_id = $1 AND zone_id = $2 AND EXISTS (
+             SELECT 1 FROM jsonb_array_elements(ops_json) AS purged(op)
+             WHERE purged.op->>'path' = ANY($3::text[])
+           )
+           RETURNING repo_seq
          )
-         WHERE repo_id = $1 AND zone_id = $2 AND EXISTS (
-           SELECT 1 FROM jsonb_array_elements(ops_json) AS purged(op)
-           WHERE purged.op->>'path' = ANY($3::text[])
-         )",
+         UPDATE scope_vcs_delta_log SET has_other_zones = TRUE
+         WHERE repo_id = $1 AND zone_id <> $2
+           AND repo_seq IN (SELECT repo_seq FROM stripped)",
         vec![repo_id.into(), zone.as_str().into(), raw.clone().into()],
     ))
     .await?;

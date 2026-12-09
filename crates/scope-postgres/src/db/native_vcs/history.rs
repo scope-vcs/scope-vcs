@@ -23,6 +23,7 @@ pub struct NativeChange {
     pub message: String,
     pub occurred_at_unix: i64,
     pub zones: Vec<NativeChangeZone>,
+    pub other_zones: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,12 +46,20 @@ pub struct NativeChangeQuery<'a> {
     pub zones: &'a [ZoneId],
     pub window: NativeChangeWindow,
     pub search: Option<&'a str>,
+    pub redacted_message: Option<&'a str>,
     pub author: NativeAuthorFilter<'a>,
     pub limit: usize,
 }
 
-pub(super) const CHANGE_COLUMNS: &str =
-    "zone_id, zone_seq, repo_seq, change_id, author_id, message, occurred_at_unix, ops_json";
+pub(super) const CHANGE_COLUMNS: &str = "zone_id, zone_seq, repo_seq, change_id, author_id, \
+     message, occurred_at_unix, ops_json, other_zones";
+
+pub(super) const OTHER_ZONES: &str = "(log.has_other_zones OR EXISTS (
+       SELECT 1 FROM scope_vcs_delta_log other
+       WHERE other.repo_id = log.repo_id AND other.change_id = log.change_id
+         AND other.repo_seq = log.repo_seq AND other.zone_id <> ALL($2::text[])
+         AND jsonb_array_length(other.ops_json) > 0
+     )) AS other_zones";
 
 pub(super) fn group(rows: Vec<QueryResult>) -> Result<BTreeMap<u64, NativeChange>, PostgresError> {
     let mut changes = BTreeMap::<u64, NativeChange>::new();
@@ -74,6 +83,7 @@ pub(super) fn group(rows: Vec<QueryResult>) -> Result<BTreeMap<u64, NativeChange
                 message: row.try_get("", "message")?,
                 occurred_at_unix: row.try_get("", "occurred_at_unix")?,
                 zones: vec![zone],
+                other_zones: row.try_get("", "other_zones")?,
             },
         );
     }
@@ -107,12 +117,13 @@ impl NativeVcsStore {
                     "SELECT {CHANGE_COLUMNS} FROM unnest($2::text[]) AS wanted(zone_id)
                      CROSS JOIN LATERAL (
                        SELECT zone_seq, repo_seq, change_id, author_id, message,
-                              occurred_at_unix, ops_json
+                              occurred_at_unix, ops_json, {OTHER_ZONES}
                        FROM scope_vcs_delta_log log
                        WHERE log.repo_id = $1 AND log.zone_id = wanted.zone_id
                          AND ($3::BIGINT IS NULL OR log.repo_seq < $3)
                          AND ($4::BIGINT IS NULL OR log.repo_seq > $4)
-                         AND ($5::TEXT IS NULL OR strpos(lower(log.message), lower($5)) > 0)
+                         AND ($5::TEXT IS NULL OR strpos(lower(log.message), lower($5)) > 0
+                              OR strpos(lower($9::TEXT), lower($5)) > 0)
                          AND ($7::TEXT IS NULL OR log.author_id = $7)
                          AND ($8::TEXT IS NULL OR log.author_id <> $8)
                          AND jsonb_array_length(log.ops_json) > 0
@@ -130,6 +141,7 @@ impl NativeVcsStore {
                     limit.into(),
                     only_author.map(str::to_string).into(),
                     excluded_author.map(str::to_string).into(),
+                    query.redacted_message.map(str::to_string).into(),
                 ],
             ))
             .await?;
@@ -156,14 +168,17 @@ impl NativeVcsStore {
             .query_all_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Postgres,
                 format!(
-                    "SELECT {CHANGE_COLUMNS} FROM scope_vcs_delta_log
-                     WHERE repo_id = $1 AND change_id = $2 AND zone_id = ANY($3::text[])
+                    "SELECT {CHANGE_COLUMNS} FROM (
+                       SELECT log.*, {OTHER_ZONES} FROM scope_vcs_delta_log log
+                       WHERE log.repo_id = $1 AND log.zone_id = ANY($2::text[])
+                         AND log.change_id = $3
+                     ) AS log
                      ORDER BY zone_id"
                 ),
                 vec![
                     repo_id.into(),
-                    change.to_hex().into(),
                     zone_ids(zones).into(),
+                    change.to_hex().into(),
                 ],
             ))
             .await?;

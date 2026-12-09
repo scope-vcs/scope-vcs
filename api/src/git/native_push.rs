@@ -12,7 +12,7 @@ use scope_domain::policy::ScopePath;
 use scope_git_process::ProcessLimits;
 use scope_vcs::{DeltaOp, FileMode, UploadedObject, blob_id};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     process::{Command, Output},
     time::Duration,
@@ -21,6 +21,7 @@ use std::{
 const MAX_PUSH_BLOB_BYTES: usize = 48 * 1024 * 1024;
 const MAX_DIFF_BYTES: usize = 64 * 1024 * 1024;
 const MAX_OID_BYTES: usize = 1024;
+const MAX_PUSH_HAVES: usize = 1024;
 const ZERO_OID: &str = "0000000000000000000000000000000000000000";
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const DEFAULT_MESSAGE: &str = "Push from Git";
@@ -40,6 +41,7 @@ pub(super) struct ClientReport {
 
 pub(super) struct PushCommands {
     pub(super) updates: Vec<RefUpdate>,
+    pub(super) haves: Vec<String>,
     pub(super) client: ClientReport,
     pub(super) body: Body,
     consumed: u64,
@@ -76,6 +78,7 @@ fn rewrite_capabilities(capabilities: &str) -> (String, ClientReport) {
 
 struct ParsedCommands {
     updates: Vec<RefUpdate>,
+    shallow: BTreeSet<String>,
     client: ClientReport,
     rewritten: Vec<u8>,
     consumed: usize,
@@ -84,6 +87,7 @@ struct ParsedCommands {
 fn parse_commands(buffer: &[u8]) -> Result<Option<ParsedCommands>, ApiError> {
     let invalid = || ApiError::bad_request("invalid Git receive-pack command");
     let mut updates = Vec::new();
+    let mut shallow = BTreeSet::new();
     let mut client = None;
     let mut rewritten = Vec::new();
     let mut offset = 0;
@@ -101,6 +105,7 @@ fn parse_commands(buffer: &[u8]) -> Result<Option<ParsedCommands>, ApiError> {
             };
             return Ok(Some(ParsedCommands {
                 updates,
+                shallow,
                 client,
                 rewritten,
                 consumed: offset + 4,
@@ -113,7 +118,18 @@ fn parse_commands(buffer: &[u8]) -> Result<Option<ParsedCommands>, ApiError> {
         };
         offset += length;
         let line = payload.strip_suffix(b"\n").unwrap_or(payload);
-        if line.starts_with(b"shallow ") {
+        if let Some(raw_oid) = line.strip_prefix(b"shallow ") {
+            let trimmed = raw_oid.trim_ascii();
+            let valid = trimmed.len() == 40
+                && trimmed
+                    .iter()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+            if !valid {
+                return Err(invalid());
+            }
+            if shallow.len() < MAX_PUSH_HAVES {
+                shallow.insert(String::from_utf8_lossy(trimmed).into_owned());
+            }
             rewritten.extend(pkt_line(payload));
             continue;
         }
@@ -153,14 +169,24 @@ pub(super) async fn read_push_commands(
     let (parsed, buffered, rest) = read_command_prefix(body, deadline, parse_commands).await?;
     let ParsedCommands {
         updates,
+        shallow,
         client,
         mut rewritten,
         consumed,
     } = parsed;
+    let olds = updates.iter().filter_map(|update| update.old.clone());
+    let haves = shallow
+        .into_iter()
+        .chain(olds)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(MAX_PUSH_HAVES)
+        .collect();
     let lengths = (consumed as u64, rewritten.len() as u64);
     rewritten.extend_from_slice(&buffered[consumed..]);
     Ok(PushCommands {
         updates,
+        haves,
         client,
         body: replay(rewritten, rest),
         consumed: lengths.0,
@@ -455,6 +481,7 @@ mod tests {
             client,
             rewritten,
             consumed,
+            ..
         } = parse_commands(&body).unwrap().unwrap();
         assert_eq!(&body[consumed..], b"PACK");
         assert_eq!(updates[0].old, None);

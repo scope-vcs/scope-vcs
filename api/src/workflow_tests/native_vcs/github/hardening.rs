@@ -4,13 +4,13 @@ use scope_domain::{
     repository::RepoRecord,
     requests::{GitHubTestedCommit, RequestCheckEvaluationState},
 };
-use scope_postgres::db::NativeGitHubTarget;
+use scope_postgres::db::{NativeAnchorQuery, NativeAnchorScope, NativeAnchorTarget};
 
-fn target(record: &RepoRecord) -> NativeGitHubTarget<'_> {
-    NativeGitHubTarget {
+fn target(record: &RepoRecord) -> NativeAnchorTarget<'_> {
+    NativeAnchorTarget {
         repo_id: &record.id,
         incarnation_id: &record.incarnation_id,
-        github_repository_id: GITHUB_REPOSITORY_ID,
+        scope: NativeAnchorScope::GitHub(GITHUB_REPOSITORY_ID),
     }
 }
 
@@ -31,7 +31,8 @@ impl Connected {
     async fn latest_anchor(&self) -> Option<u64> {
         let record = self.record().await;
         let store = self.state().metadata.native_vcs();
-        let (latest, _) = store.github_commits(target(&record), &[]).await.unwrap();
+        let found = store.git_anchors(target(&record), NativeAnchorQuery::default());
+        let latest = found.await.unwrap().chain.into_iter().next();
         latest.map(|commit| commit.repo_seq)
     }
 

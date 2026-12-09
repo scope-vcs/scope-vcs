@@ -129,8 +129,7 @@ async fn accept_and_persist_content_update(
     let mut live_paths = live_files.keys().cloned().collect::<BTreeSet<_>>();
     let change_version = i64_to_u64(repo_row.change_version, "repository change version")?;
     let content_version = i64_to_u64(repo_row.content_version, "repository content version")?;
-    let previous_git_head = entities::git_head::Entity::find_by_id(&repo_id)
-        .one(tx)
+    let previous_git_head = super::git_heads::legacy_git_head(tx, &repo_id)
         .await?
         .map(entities::git_head::Model::try_into_domain)
         .transpose()?;

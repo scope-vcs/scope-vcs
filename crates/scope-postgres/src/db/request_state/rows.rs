@@ -143,6 +143,7 @@ fn state_sql() -> &'static str {
            AND member.user_id = intent.actor_user_id AND member.user_id <> repo.owner_user_id
            AND intent.status = 'Active'
          LEFT JOIN scope_git_heads head ON head.repo_id = request.repo_id
+           AND repo.vcs_backend <> 'native'
          WHERE request.id = $1 AND request.repo_id = $2",
             prefixed_columns::<entities::request::Column>("request", "r_"),
             prefixed_columns::<entities::request_check_evaluation::Column>("evaluation", "e_"),

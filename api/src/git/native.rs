@@ -43,10 +43,11 @@ async fn export_read(
     state: &AppState,
     read: AuthorizedGitRead,
     view: &ViewId,
+    haves: Option<&[String]>,
 ) -> Result<HeldExport, ApiError> {
     let permit = state.runtime_budgets.admit_native_vcs_read().await?;
     let reader = NativeGitReader::new(read.source, read.viewer_user_id, view);
-    let exported = git_bridge::export_for_read(state, &reader).await?;
+    let exported = git_bridge::export_for_read(state, &reader, haves).await?;
     Ok(HeldExport {
         exported,
         _permit: permit,
@@ -60,7 +61,7 @@ pub(super) async fn upload_advertisement(
     protocol: GitProtocol,
     permit: RuntimePermit,
 ) -> Response {
-    let held = match export_read(state, read, view).await {
+    let held = match export_read(state, read, view, None).await {
         Ok(held) => held,
         Err(error) => return git_advertisement_error(error.into_public_message()),
     };
@@ -84,7 +85,11 @@ pub(super) async fn upload_pack(
     (body, protocol): (Vec<u8>, GitProtocol),
     permit: RuntimePermit,
 ) -> Response {
-    let held = match export_read(state, read, view).await {
+    let exported = match protocol.upload_pack_haves(&body) {
+        Ok(haves) => export_read(state, read, view, haves.as_deref()).await,
+        Err(error) => Err(error),
+    };
+    let held = match exported {
         Ok(held) => held,
         Err(error) => return git_upload_pack_error(error.into_public_message()),
     };
@@ -98,7 +103,7 @@ pub(super) async fn receive_advertisement(state: AppState, pusher: NativeGitPush
     let work = async move {
         let receive = state.runtime_budgets.admit_receive_pack().await?;
         let read = state.runtime_budgets.admit_native_vcs_read().await?;
-        let exported = git_bridge::export_for_push(&state, &pusher).await?;
+        let exported = git_bridge::export_for_push(&state, &pusher, None).await?;
         let remote_user = pusher.user_id().to_string();
         blocking::run(move || {
             let _permits = (receive, read);
@@ -137,7 +142,7 @@ async fn receive_push(
     if commands.updates.is_empty() {
         return Ok(git_response(RECEIVE_RESULT, Vec::new()));
     }
-    let exported = git_bridge::export_for_push(state, pusher).await?;
+    let exported = git_bridge::export_for_push(state, pusher, Some(&commands.haves)).await?;
     let cgi = receive_pack::receive_pack(
         state,
         ReceivePackRun {

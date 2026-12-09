@@ -1,9 +1,16 @@
 use super::{
-    Anchor, Anchors, Blobs, Content, Edit, MAIN_GIT_REF, MainAnchor, Plan, Planned, RequestTip,
-    SNAPSHOT_AUTHOR, SNAPSHOT_MESSAGE, Tree, ZoneSeqs,
+    Anchor, Anchors, Blobs, Chain, Content, Edit, MAIN_GIT_REF, MainAnchor, Plan, Planned,
+    RequestTip, SNAPSHOT_MESSAGE, Tree, ZoneSeqs,
 };
-use crate::{error::ApiError, state::AppState, vcs::access::NativeRepo};
-use scope_domain::{policy::ScopePath, views::ZoneId};
+use crate::{
+    error::ApiError,
+    state::AppState,
+    vcs::{
+        access::NativeRepo,
+        redaction::{Credit, credit},
+    },
+};
+use scope_domain::views::ZoneId;
 use scope_postgres::db::{NativeChange, NativeExportSnapshot, native_state_key};
 use scope_vcs::{DeltaOp, ObjectId, ZoneEntry};
 use std::collections::BTreeMap;
@@ -37,14 +44,6 @@ impl PlannedRequest {
     }
 }
 
-fn visible(repo: &NativeRepo, zone: &ZoneId, path: &ScopePath) -> bool {
-    repo.reads_zone(zone)
-        && repo
-            .repo_config
-            .views()
-            .shows(&repo.view, path, &repo.repo_config.label_for_path(path))
-}
-
 fn edit(op: &DeltaOp) -> Edit {
     match op {
         DeltaOp::Upsert {
@@ -73,7 +72,7 @@ fn visible_edits<'a>(
         .into_iter()
         .flat_map(|(zone, ops)| {
             ops.iter()
-                .filter(move |op| visible(repo, zone, op.path()))
+                .filter(move |op| repo.shows(zone, op.path()))
                 .map(edit)
         })
         .collect()
@@ -88,7 +87,7 @@ fn visible_tree<'a>(
         .flat_map(|(zone, entries)| {
             entries
                 .iter()
-                .filter(move |entry| visible(repo, zone, &entry.path))
+                .filter(move |entry| repo.shows(zone, &entry.path))
         })
         .map(|entry| (entry.path.clone(), entry.clone()))
         .collect()
@@ -117,22 +116,35 @@ fn snapshot_commit(git_ref: &str, tree: Tree) -> Planned {
     Planned {
         git_ref: git_ref.to_string(),
         parent: None,
-        author: SNAPSHOT_AUTHOR.to_string(),
+        author: String::new(),
         time: 0,
         message: SNAPSHOT_MESSAGE.to_string(),
         content: Content::Full(tree),
     }
 }
 
-fn existing_commit(git_ref: &str, anchor: &Anchor) -> Planned {
+fn existing_commit(git_ref: &str, anchor: &Anchor, tree: Option<Tree>) -> Planned {
     Planned {
         git_ref: git_ref.to_string(),
         parent: None,
         author: String::new(),
         time: 0,
         message: String::new(),
-        content: Content::Existing(anchor.clone()),
+        content: Content::Existing(
+            anchor.clone(),
+            tree.map(|tree| Box::new(Content::Full(tree))),
+        ),
     }
+}
+
+fn chained<'a>(plan: &Plan, chain: &'a Chain, seqs: &ZoneSeqs) -> Option<&'a Anchor> {
+    let tip = plan.main_tip?;
+    let Content::Existing(previous, _) = &plan.commits[tip].content else {
+        return None;
+    };
+    chain
+        .get(&native_state_key(seqs))
+        .filter(|found| found.first_parent() == Some(previous.oid.as_str()))
 }
 
 fn normalized(repo: &NativeRepo, seqs: &ZoneSeqs) -> ZoneSeqs {
@@ -172,14 +184,16 @@ pub(super) fn replayable(snapshot: &NativeExportSnapshot, anchor: &MainAnchor) -
 pub(super) fn plan_main(
     repo: &NativeRepo,
     snapshot: &NativeExportSnapshot,
-    anchor: Option<&MainAnchor>,
+    (anchor, chain): (Option<&MainAnchor>, &Chain),
 ) -> Plan {
     let mut plan = Plan::default();
     let mut seqs = base_seqs(snapshot);
     let mut pending = None;
     if let Some(anchor) = anchor {
-        plan.main_tip = Some(plan.push(existing_commit(MAIN_GIT_REF, &anchor.commit)));
-        pending = Some(base_tree(repo, snapshot));
+        let tree = base_tree(repo, snapshot);
+        let root = existing_commit(MAIN_GIT_REF, &anchor.commit, Some(tree.clone()));
+        plan.main_tip = Some(plan.push(root));
+        pending = Some(tree);
     } else if seqs.values().any(|seq| *seq > 0) {
         plan.main_tip = Some(plan.push(snapshot_commit(MAIN_GIT_REF, base_tree(repo, snapshot))));
     }
@@ -187,20 +201,27 @@ pub(super) fn plan_main(
         .push((seqs.clone(), snapshot.since_repo_seq, plan.main_tip));
     for change in &snapshot.changes {
         let edits = advance(repo, &mut seqs, change);
+        let edits_len = edits.len();
         if !edits.is_empty() {
-            let content = match pending.take() {
-                Some(mut tree) => {
+            let content = match (chained(&plan, chain, &seqs), pending.take()) {
+                (Some(found), mut tree) => {
+                    tree.iter_mut().for_each(|tree| apply(tree, &edits));
+                    pending = tree;
+                    Content::Existing(found.clone(), Some(Box::new(Content::Edits(edits))))
+                }
+                (None, Some(mut tree)) => {
                     apply(&mut tree, &edits);
                     Content::Full(tree)
                 }
-                None => Content::Edits(edits),
+                (None, None) => Content::Edits(edits),
             };
+            let credit = credit(repo, change, edits_len);
             let commit = Planned {
                 git_ref: MAIN_GIT_REF.to_string(),
                 parent: plan.main_tip,
-                author: change.author_id.clone(),
-                time: change.occurred_at_unix,
-                message: change.message.clone(),
+                author: credit.author,
+                time: credit.time.unwrap_or(0),
+                message: credit.message,
                 content,
             };
             plan.main_tip = Some(plan.push(commit));
@@ -214,41 +235,52 @@ pub(super) fn plan_main(
 pub(super) fn squash_main(
     repo: &NativeRepo,
     snapshot: &NativeExportSnapshot,
-    anchor: &MainAnchor,
+    (anchor, anchor_tree): (&MainAnchor, Option<Tree>),
 ) -> Plan {
     let mut tree = base_tree(repo, snapshot);
     let mut seqs = base_seqs(snapshot);
-    let (mut repo_seq, mut last) = (snapshot.since_repo_seq, None);
+    let mut repo_seq = snapshot.since_repo_seq;
+    let mut credits = Vec::new();
     for change in &snapshot.changes {
-        apply(&mut tree, &advance(repo, &mut seqs, change));
-        (repo_seq, last) = (change.repo_seq, Some(change));
+        let edits = advance(repo, &mut seqs, change);
+        apply(&mut tree, &edits);
+        repo_seq = change.repo_seq;
+        if !edits.is_empty() {
+            credits.push(credit(repo, change, edits.len()));
+        }
     }
     let mut plan = Plan::default();
-    let root = plan.push(existing_commit(MAIN_GIT_REF, &anchor.commit));
+    let root = plan.push(existing_commit(MAIN_GIT_REF, &anchor.commit, anchor_tree));
     plan.main_tip = Some(root);
     let anchored = normalized(repo, &anchor.seqs);
     plan.states
         .push((anchored.clone(), anchor.repo_seq, plan.main_tip));
-    if seqs != anchored {
+    if seqs != anchored && !credits.is_empty() {
+        let credit = match credits.as_slice() {
+            [only] if only.time.is_some() => credits.swap_remove(0),
+            _ => Credit {
+                author: String::new(),
+                message: SNAPSHOT_MESSAGE.to_string(),
+                time: None,
+            },
+        };
         let commit = Planned {
             git_ref: MAIN_GIT_REF.to_string(),
             parent: Some(root),
-            author: last
-                .map_or(SNAPSHOT_AUTHOR, |change| &change.author_id)
-                .to_string(),
-            time: last.map_or(0, |change| change.occurred_at_unix),
-            message: last
-                .map_or(SNAPSHOT_MESSAGE, |change| &change.message)
-                .to_string(),
+            author: credit.author,
+            time: credit.time.unwrap_or(0),
+            message: credit.message,
             content: Content::Full(tree),
         };
         plan.main_tip = Some(plan.push(commit));
+    }
+    if seqs != anchored {
         plan.states.push((seqs, repo_seq, plan.main_tip));
     }
     plan
 }
 
-async fn tree_at(
+pub(super) async fn tree_at(
     state: &AppState,
     repo: &NativeRepo,
     snapshot: &NativeExportSnapshot,
@@ -268,7 +300,7 @@ async fn tree_at(
             git_ref,
             %zone,
             seq,
-            "skipping a Git request ref whose base history was pruned"
+            "the base history of a Git ref was pruned"
         );
         return Ok(None);
     }
@@ -305,7 +337,7 @@ pub(super) async fn plan_request(
     };
     let (base, tree) = match (parent, anchor) {
         (Some(parent), _) => (Ok(parent), tree),
-        (None, Some(anchor)) => (Err(existing_commit(git_ref, anchor)), tree),
+        (None, Some(anchor)) => (Err(existing_commit(git_ref, anchor, tree.clone())), tree),
         (None, None) => (
             Err(snapshot_commit(git_ref, tree.unwrap_or_default())),
             None,

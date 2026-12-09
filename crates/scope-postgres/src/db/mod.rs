@@ -163,9 +163,10 @@ pub use maintenance::{
 pub use merge_preparation::{MergeLiveFiles, MergeProjection, StoredProjection};
 pub use merge_turns::RepositoryMergeTurn;
 pub use native_vcs::{
-    NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
-    NativeCommit, NativeDeltaPage, NativeDeltaPageLimit, NativeExportSnapshot, NativeExportZone,
-    NativeGitHubCommit, NativeGitHubTarget, NativeGitImport, NativeHistoryPrune,
+    NativeAnchorQuery, NativeAnchorScope, NativeAnchorSeed, NativeAnchorTarget, NativeAuthorFilter,
+    NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone, NativeCommit,
+    NativeDeltaPage, NativeDeltaPageLimit, NativeDeltaSource, NativeExportSnapshot,
+    NativeExportZone, NativeGitAnchor, NativeGitAnchors, NativeGitImport, NativeHistoryPrune,
     NativeHistoryRetention, NativeMainState, NativeManifestChunkMeta, NativeManifestIndex,
     NativeMergeHistory, NativeObjectLocation, NativeObjectPayload, NativeObjectWrite,
     NativePathState, NativePendingSlab, NativePolicyRules, NativeRequestRevision,

@@ -324,7 +324,11 @@ where
             PostgresError::internal_message(format!("repository history missing for {repo_id}"))
         })?;
     let collaboration = load_repository_collaboration(conn, &repo_id).await?;
-    repository.try_into_domain(facts, collaboration, history)
+    let mut repository = repository.try_into_domain(facts, collaboration, history)?;
+    if repository.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
+        repository.git_head = None;
+    }
+    Ok(repository)
 }
 
 pub(crate) async fn reconcile_drifted_visibility_labels<C>(

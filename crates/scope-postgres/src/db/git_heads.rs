@@ -78,3 +78,18 @@ where
 
 #[cfg(test)]
 mod tests;
+
+pub(in crate::db) async fn legacy_git_head<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+) -> Result<Option<super::entities::git_head::Model>, PostgresError> {
+    use sea_orm::{EntityTrait, QueryFilter, sea_query::Expr};
+    Ok(super::entities::git_head::Entity::find_by_id(repo_id)
+        .filter(Expr::cust_with_values(
+            "NOT EXISTS (SELECT 1 FROM scope_repositories repo
+                         WHERE repo.id = $1 AND repo.vcs_backend = 'native')",
+            [repo_id],
+        ))
+        .one(conn)
+        .await?)
+}

@@ -119,10 +119,8 @@ impl RequestStore {
                 "request branch edit permission required",
             ));
         }
-        let main = entities::git_head::Entity::find_by_id(&request.repo_id)
-            .one(&tx)
-            .await
-            .map_err(PostgresError::internal)?
+        let main = super::git_heads::legacy_git_head(&tx, &request.repo_id)
+            .await?
             .ok_or_else(|| PostgresError::conflict("repository has no accepted main"))?;
         if main.head_oid != expected_main_oid {
             return Err(PostgresError::conflict(
