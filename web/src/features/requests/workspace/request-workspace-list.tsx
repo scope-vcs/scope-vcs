@@ -7,11 +7,13 @@ import { TextSkeleton } from '@/components/ui/text-skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { diffStatWithChanges } from '@/lib/diff-stat'
 import { useHydrated } from '@/lib/use-hydrated'
+import { deepEqual } from '@/lib/structural-sharing'
+import { useStableCallback } from '@/lib/use-stable-callback'
 import { useUnixClock } from '@/lib/use-unix-clock'
 import { cn } from '@/lib/utils'
 import { Link } from '@tanstack/react-router'
 import { Check, Layers, LoaderCircle, Undo2, UserRound, UserRoundMinus } from 'lucide-react'
-import { useRef, useState, type CSSProperties } from 'react'
+import { memo, useRef, useState, type CSSProperties } from 'react'
 import type { RequestAttentionCommand } from './request-attention-api'
 import { RequestAuthorRecord } from '../detail/request-author-record'
 import { authorRecordTokens } from '../detail/request-author-record-model'
@@ -79,7 +81,7 @@ export function RequestWorkspaceList({
   const [folding, setFolding] = useState<ReadonlyMap<string, ReadonlySet<string>>>(new Map())
   const [revealed, setRevealed] = useState<ReadonlySet<string>>(new Set())
   const foldTimers = useRef(new Map<string, number>())
-  if (!items.length && skeleton) return <RequestWorkspaceListSkeleton />
+  const visible = foldStackedRequestRows(stackRequestRows(items), foldedStacks)
 
   function cancelFold(parent: string) {
     window.clearTimeout(foldTimers.current.get(parent))
@@ -109,10 +111,14 @@ export function RequestWorkspaceList({
       cancelFold(parent)
     }, REQUEST_STACK_FOLD_MS))
   }
+  const onToggleStack = useStableCallback((parent: string) => {
+    const entry = visible.find(({ row }) => row.item.request.id === parent)
+    if (entry) toggleStack(entry)
+  })
+  if (!items.length && skeleton) return <RequestWorkspaceListSkeleton />
 
   const leavingIds = new Set([...folding.values()].flatMap((ids) => [...ids]))
   let revealOrder = 0
-  const visible = foldStackedRequestRows(stackRequestRows(items), foldedStacks)
   const railRows = rowProps.rail ? requestRailRows(visible, rowProps.selectedId) : undefined
   const rows = visible.map((entry, index) => {
     const { item, section } = entry.row
@@ -124,7 +130,7 @@ export function RequestWorkspaceList({
         item={item}
         key={id}
         leaving={leavingIds.has(id)}
-        onToggleStack={() => toggleStack(entry)}
+        onToggleStack={onToggleStack}
         placement={entry.placement}
         revealOrder={revealed.has(id) ? revealOrder++ : undefined}
         section={section}
@@ -185,7 +191,7 @@ export function RequestWorkspaceListSkeleton() {
   )
 }
 
-function RequestWorkspaceRow({
+const RequestWorkspaceRow = memo(function RequestWorkspaceRow({
   item,
   section,
   onAction,
@@ -210,7 +216,7 @@ function RequestWorkspaceRow({
   descendants: RequestQueueItemResponse[]
   folded: RequestQueueItemResponse[]
   leaving: boolean
-  onToggleStack: () => void
+  onToggleStack: (requestId: string) => void
   revealOrder: number | undefined
   railRow: RequestRailRow | undefined
   stackOpen: boolean
@@ -218,7 +224,6 @@ function RequestWorkspaceRow({
   const hydrated = useHydrated()
   const stackPressBounds = useRef<DOMRect | null>(null)
   const { request, attention, author } = item
-  const nowUnix = useUnixClock()
   const selected = selectedId === request.id
   const pending = pendingId === request.id
   const hot = attention.group === 'needs_you'
@@ -315,14 +320,7 @@ function RequestWorkspaceRow({
               </Link>
             )}
           </RequestTitleTooltip>
-          <time
-            className="request-workspace-row-age"
-            data-stale={(hot && requestAttentionStale(item.attention_at_unix, nowUnix)) || undefined}
-            dateTime={new Date(item.attention_at_unix * 1_000).toISOString()}
-            suppressHydrationWarning
-          >
-            {requestAgeLabel(item.attention_at_unix, nowUnix, hydrated)}
-          </time>
+          <RequestRowAge attentionAtUnix={item.attention_at_unix} hot={hot} />
           {actionCount > 0 && (
             <fieldset className="request-workspace-row-actions">
               <legend className="sr-only">Request {request.id} actions</legend>
@@ -374,7 +372,7 @@ function RequestWorkspaceRow({
                       ({ left, right, top, bottom }) =>
                         event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom,
                     )) return
-                    onToggleStack()
+                    onToggleStack(request.id)
                   }}
                   onPointerCancel={() => { stackPressBounds.current = null }}
                   onPointerDown={(event) => {
@@ -406,6 +404,21 @@ function RequestWorkspaceRow({
         </div>
       </div>
     </article>
+  )
+}, deepEqual)
+
+function RequestRowAge({ attentionAtUnix, hot }: { attentionAtUnix: number; hot: boolean }) {
+  const hydrated = useHydrated()
+  const nowUnix = useUnixClock()
+  return (
+    <time
+      className="request-workspace-row-age"
+      data-stale={(hot && requestAttentionStale(attentionAtUnix, nowUnix)) || undefined}
+      dateTime={new Date(attentionAtUnix * 1_000).toISOString()}
+      suppressHydrationWarning
+    >
+      {requestAgeLabel(attentionAtUnix, nowUnix, hydrated)}
+    </time>
   )
 }
 

@@ -19,6 +19,19 @@ export default defineConfig(({ mode }) => {
       fs: { allow: [searchForWorkspaceRoot(import.meta.dirname), legalDirectory] },
       port: 3000,
     },
+    environments: {
+      client: {
+        build: {
+          rolldownOptions: {
+            output: {
+              codeSplitting: {
+                groups: [{ name: 'app', tags: ['$initial'] }],
+              },
+            },
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, './src'),

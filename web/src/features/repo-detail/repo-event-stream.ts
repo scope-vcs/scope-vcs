@@ -7,10 +7,13 @@ import {
 import type { RepoLiveState } from '../../api/types'
 import type { ErrorResponse, RepoChangeEvent } from '../../api/types.generated'
 import { ErrorResponseValidator, RepoChangeEventValidator } from '../../api/validators.generated'
+import { runWhilePageVisible, type PageVisibilityOptions } from '../../lib/page-visibility'
 
 const INITIAL_RECONNECT_DELAY_MS = 2_000
 const MAX_RECONNECT_DELAY_MS = 30_000
 const SILENT_STREAM_LIMIT_MS = 45_000
+const RESYNC_BACKSTOP_MS = 10 * 60_000
+const HIDDEN_STREAM_GRACE_MS = 10_000
 
 type RepoStreamParseOutcome =
   | { type: 'event'; event: RepoChangeEvent }
@@ -112,6 +115,33 @@ export async function runRepoEventStream({
     if (signal.aborted) return
     throw error
   }
+}
+
+export function runVisibleRepoEventStream({
+  connect,
+  every = (run, milliseconds) => {
+    const timer = window.setInterval(run, milliseconds)
+    return () => window.clearInterval(timer)
+  },
+  onEvent,
+  resync,
+  visibility = { hiddenGraceMs: HIDDEN_STREAM_GRACE_MS, restartOnOnline: true },
+}: {
+  connect: ConnectRepoStream
+  every?: (run: () => void, milliseconds: number) => () => void
+  onEvent: (event: RepoChangeEvent) => void
+  resync: () => void
+  visibility?: PageVisibilityOptions
+}) {
+  return runWhilePageVisible(() => {
+    const controller = new AbortController()
+    const stopBackstop = every(resync, RESYNC_BACKSTOP_MS)
+    void runRepoEventStream({ connect, onEvent, onStopped: resync, signal: controller.signal })
+    return () => {
+      controller.abort()
+      stopBackstop()
+    }
+  }, visibility)
 }
 
 export async function streamRepoEvents(

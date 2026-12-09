@@ -1,4 +1,5 @@
 import type { RequestQueuePageResponse, RequestQueueSection, ViewId } from '../../../api/types.generated'
+import { replaceEqualDeep } from '../../../lib/structural-sharing'
 import { createRepoResource, repoResourceKey } from '../../repo-detail/repo-resource'
 import { appendQueuePage, REQUEST_QUEUE_SECTION_ORDER, type RequestQueuePages, type RequestQueueViewState } from './request-list-model'
 
@@ -28,7 +29,8 @@ export async function refreshRequestQueue(key: string | null, load: LoadRequestQ
     }
     return [section, page] as const
   }))
-  return { pages: Object.fromEntries(entries) as RequestQueuePages }
+  const latest = key === null ? null : requestQueueResource.peek(key)
+  return replaceEqualDeep(latest, { pages: Object.fromEntries(entries) as RequestQueuePages })
 }
 
 export function warmRequestQueue(key: string, version: string, load: LoadRequestQueuePage) {

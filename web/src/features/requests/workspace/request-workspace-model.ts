@@ -146,3 +146,12 @@ export function localSnoozeDate(date: Date): string {
 export function localSnoozeTime(date: Date): string {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
+
+export function requestWorkspaceAsksDeferred({ collapsed, focus, railOpened, selectedId }: {
+  collapsed: boolean
+  focus: boolean
+  railOpened: boolean
+  selectedId: string | undefined
+}) {
+  return selectedId !== undefined && (collapsed || focus) && !railOpened
+}

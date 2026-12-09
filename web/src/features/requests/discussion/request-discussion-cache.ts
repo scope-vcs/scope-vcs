@@ -1,4 +1,4 @@
-import { createRepoResource } from '../../repo-detail/repo-resource'
+import { createRepoResource, repoTimelineGeneration } from '../../repo-detail/repo-resource'
 import { resourceErrorMessage } from '../../../lib/use-cached-resource'
 import { collectionFromPage, mergeRefreshedDiscussionPage, type DiscussionCollection } from './request-discussion-model'
 import type { RequestDiscussionPage } from './request-discussion-types'
@@ -13,6 +13,7 @@ export type RequestDiscussionState = {
 }
 
 const DISCUSSION_PAGE_MAX = 100
+const FRESH_DISCUSSION_MS = 10_000
 
 type LoadProjectionPage = (input: { cursor?: string; limit: number }) => Promise<RequestDiscussionPage>
 
@@ -24,6 +25,7 @@ export const requestDiscussionResource = createRepoResource<RequestDiscussionSta
 })
 
 let epochs = 0
+const freshLoads = new Map<number, { loadedAtMs: number; timeline: number }>()
 const projectionRequests = new Map<string, { epoch: number; head: string }>()
 
 export function requestDiscussionCacheKey({ repoId, requestId, viewerId }: {
@@ -46,10 +48,28 @@ function requestDiscussionState(page: RequestDiscussionPage): RequestDiscussionS
   }
 }
 
-export async function loadRequestDiscussionState(load: () => Promise<RequestDiscussionPage | null>) {
+export async function loadRequestDiscussionState(
+  load: () => Promise<RequestDiscussionPage | null>,
+  now: () => number = Date.now,
+) {
+  const timeline = repoTimelineGeneration()
   const page = await load()
   if (!page) throw new Error('Discussion is unavailable.')
-  return requestDiscussionState(page)
+  const state = requestDiscussionState(page)
+  const loadedAtMs = now()
+  for (const [epoch, fresh] of freshLoads) {
+    if (loadedAtMs - fresh.loadedAtMs >= FRESH_DISCUSSION_MS) freshLoads.delete(epoch)
+  }
+  freshLoads.set(state.epoch, { loadedAtMs, timeline })
+  return state
+}
+
+export function consumeFreshRequestDiscussion(epoch: number, now = Date.now()) {
+  const fresh = freshLoads.get(epoch)
+  freshLoads.delete(epoch)
+  return fresh !== undefined &&
+    fresh.timeline === repoTimelineGeneration() &&
+    now - fresh.loadedAtMs < FRESH_DISCUSSION_MS
 }
 
 export function updateRequestDiscussion(
