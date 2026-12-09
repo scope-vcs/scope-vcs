@@ -229,11 +229,46 @@ export function planMediaReconcile(desired, current, { requireManifestIds = fals
       const present = STAGING_KEY_VARIABLES.filter(([role, name]) => (
         name in (keyedServices[role].variables ?? {})
       ));
+      const missing = STAGING_KEY_VARIABLES.filter(([role, name]) => (
+        !(name in (keyedServices[role].variables ?? {}))
+      ));
       if (present.length === 0) {
         operations.push({
           action: "generateStagingSecrets",
           services: Object.fromEntries(Object.entries(keyedServices).map(([role, service]) => [role, service.id])),
         });
+      } else if (
+        missing.length === 1
+        && missing[0][0] === "api"
+        && missing[0][1] === "SCOPE_MEDIA_ENCRYPTION_KEY"
+      ) {
+        const readableSources = ["worker", "gateway"]
+          .map((role) => {
+            const service = keyedServices[role];
+            const isSealed = (service.variableMetadata ?? []).some(
+              ({ name, isSealed: sealed }) => name === "SCOPE_MEDIA_ENCRYPTION_KEY" && sealed === true,
+            );
+            const value = service.variables?.SCOPE_MEDIA_ENCRYPTION_KEY;
+            return !isSealed && typeof value === "string" && value.length > 0 && value !== "<sealed>"
+              ? { role, serviceId: service.id, value }
+              : null;
+          })
+          .filter(Boolean);
+        const distinctValues = new Set(readableSources.map(({ value }) => value));
+        if (readableSources.length > 0 && distinctValues.size === 1) {
+          operations.push({
+            action: "copyStagingEncryptionKey",
+            sourceServiceId: readableSources[0].serviceId,
+            targetServiceId: keyedServices.api.id,
+            targetServiceName: desired.services.api.name,
+          });
+        } else if (distinctValues.size > 1) {
+          blockers.push("staging SCOPE_MEDIA_ENCRYPTION_KEY differs between gateway and worker");
+        } else {
+          manualActions.push(
+            `copy existing SCOPE_MEDIA_ENCRYPTION_KEY to ${desired.services.api.name}.SCOPE_MEDIA_ENCRYPTION_KEY without rotating existing keys`,
+          );
+        }
       } else if (present.length !== STAGING_KEY_VARIABLES.length) {
         blockers.push("staging media key set is incomplete; remove the partial key set before retrying");
       }
@@ -458,7 +493,7 @@ function liveAdapter(desired) {
   };
 }
 
-async function applyConfigurationOperations(operations, desired) {
+async function applyConfigurationOperations(operations, desired, current) {
   for (const operation of operations) {
     if (operation.action === "setVariable") {
       railway([
@@ -477,6 +512,13 @@ async function applyConfigurationOperations(operations, desired) {
       await generateStagingSecrets(operation.services, (serviceId, name, value) => {
         setRailwayVariable(desired, serviceId, name, value);
       });
+    } else if (operation.action === "copyStagingEncryptionKey") {
+      const source = (current?.services ?? []).find(({ id }) => id === operation.sourceServiceId);
+      const value = source?.variables?.SCOPE_MEDIA_ENCRYPTION_KEY;
+      if (typeof value !== "string" || value.length === 0 || value === "<sealed>") {
+        throw new Error(`Cannot read SCOPE_MEDIA_ENCRYPTION_KEY from ${operation.sourceServiceId}`);
+      }
+      setRailwayVariable(desired, operation.targetServiceId, "SCOPE_MEDIA_ENCRYPTION_KEY", value);
     }
   }
 }
@@ -521,7 +563,7 @@ async function main() {
       plan = planMediaReconcile(desired, current);
       assertConfigurationReady(plan);
       if (configurationCanApply(plan)) {
-        await applyConfigurationOperations(plan.operations, desired);
+        await applyConfigurationOperations(plan.operations, desired, current);
         current = loadLiveMediaState(desired);
         plan = planMediaReconcile(desired, current);
       }

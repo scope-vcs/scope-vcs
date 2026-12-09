@@ -368,3 +368,40 @@ test("unwraps raw Railway variable references without resolving them", () => {
 test("production reconciliation requires a pinned worker image before reading live state", () => {
   assert.throws(() => desiredMediaState(manifest(), "production"), /requires --worker-image/);
 });
+
+test("existing staging upgrade copies an unsealed encryption key to api without rotating other keys", () => {
+  const state = convergedState();
+  const api = state.services.find(({ name }) => name === "scope-api");
+  delete api.variables.SCOPE_MEDIA_ENCRYPTION_KEY;
+  api.variableMetadata = api.variableMetadata.filter(({ name }) => name !== "SCOPE_MEDIA_ENCRYPTION_KEY");
+  for (const name of ["scope-media-api", "scope-media-worker"]) {
+    const service = state.services.find((entry) => entry.name === name);
+    service.variables.SCOPE_MEDIA_ENCRYPTION_KEY = "existing-unsealed-key";
+    service.variableMetadata = [];
+  }
+
+  const plan = planMediaReconcile(desired(), state);
+  assert.deepEqual(plan.blockers, []);
+  assert.deepEqual(plan.manualActions, []);
+  assert.deepEqual(plan.operations, [{
+    action: "copyStagingEncryptionKey",
+    sourceServiceId: "worker",
+    targetServiceId: "api",
+    targetServiceName: "scope-api",
+  }]);
+  assert(!JSON.stringify(plan).includes("existing-unsealed-key"));
+});
+
+test("existing staging upgrade with sealed keys requests a manual copy instead of key rotation", () => {
+  const state = convergedState();
+  const api = state.services.find(({ name }) => name === "scope-api");
+  delete api.variables.SCOPE_MEDIA_ENCRYPTION_KEY;
+  api.variableMetadata = api.variableMetadata.filter(({ name }) => name !== "SCOPE_MEDIA_ENCRYPTION_KEY");
+
+  const plan = planMediaReconcile(desired(), state);
+  assert.deepEqual(plan.blockers, []);
+  assert.deepEqual(plan.operations, []);
+  assert.deepEqual(plan.manualActions, [
+    "copy existing SCOPE_MEDIA_ENCRYPTION_KEY to scope-api.SCOPE_MEDIA_ENCRYPTION_KEY without rotating existing keys",
+  ]);
+});

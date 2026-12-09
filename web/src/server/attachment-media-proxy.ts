@@ -110,7 +110,8 @@ export async function proxyAttachmentMedia(
   if (upstream.status !== 200 && upstream.status !== 206 && upstream.status !== 304) {
     void upstream.body?.cancel().catch(() => {})
     const status = upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502
-    return errorResponse(status)
+    const extraHeaders = status === 416 ? rangeErrorHeaders(upstream.headers) : undefined
+    return errorResponse(status, extraHeaders)
   }
 
   const headers = baseSecurityHeaders()
@@ -157,8 +158,22 @@ function baseSecurityHeaders() {
   })
 }
 
-function errorResponse(status: number) {
+function rangeErrorHeaders(upstream: Headers): Record<string, string> {
+  const headers: Record<string, string> = {}
+  for (const name of ['content-range', 'accept-ranges'] as const) {
+    const value = upstream.get(name)
+    if (value) headers[name] = value
+  }
+  return headers
+}
+
+function errorResponse(status: number, extraHeaders?: Record<string, string>) {
   const headers = baseSecurityHeaders()
   headers.set('cache-control', 'no-store')
+  if (extraHeaders) {
+    for (const [name, value] of Object.entries(extraHeaders)) {
+      headers.set(name, value)
+    }
+  }
   return new Response(null, { headers, status })
 }

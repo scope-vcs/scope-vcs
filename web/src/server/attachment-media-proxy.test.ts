@@ -155,4 +155,26 @@ test('passes 304 without body and marks upstream errors no-store', async () => {
   )
   assert.equal(forbidden.status, 404)
   assert.equal(forbidden.headers.get('cache-control'), 'no-store')
+
+  const unsatisfiable = await proxyAttachmentMedia(
+    new Request('https://scopevcs.com/api/media/owner/repo/req_1/att_1/derivatives/der_1?k=abc', {
+      headers: { range: 'bytes=999-' },
+    }),
+    derivativeTarget,
+    {
+      apiBaseUrl: () => 'http://api.internal:8080',
+      fetchUpstream: () => Promise.resolve(new Response(null, {
+        headers: {
+          'accept-ranges': 'bytes',
+          'content-range': 'bytes */10',
+        },
+        status: 416,
+      })),
+      readToken: () => Promise.resolve('token'),
+    },
+  )
+  assert.equal(unsatisfiable.status, 416)
+  assert.equal(unsatisfiable.headers.get('cache-control'), 'no-store')
+  assert.equal(unsatisfiable.headers.get('content-range'), 'bytes */10')
+  assert.equal(unsatisfiable.headers.get('accept-ranges'), 'bytes')
 })
