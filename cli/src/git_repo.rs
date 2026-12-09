@@ -127,24 +127,6 @@ pub fn scope_remote_head_oid(
     }
 }
 
-pub fn mark_scope_remote_pushed(
-    repo: &GitRepo,
-    remote: &str,
-    branch: &str,
-    commit_oid: &str,
-) -> anyhow::Result<()> {
-    let remote_ref = format!("refs/remotes/{remote}/{branch}");
-    let status = Command::new("git")
-        .current_dir(&repo.root)
-        .args(["update-ref", &remote_ref, commit_oid])
-        .status()
-        .with_context(|| format!("mark {remote_ref} as pushed"))?;
-    if !status.success() {
-        bail!("git update-ref {remote_ref} {commit_oid} failed");
-    }
-    Ok(())
-}
-
 pub fn run_git_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<()> {
     finish_git_output(git_output_in_repo(repo, args)?, args)
 }

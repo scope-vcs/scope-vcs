@@ -61,7 +61,7 @@ async fn m0143_applies_once_every_repository_is_native_and_keeps_legacy_git_tabl
         .await
         .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_before(&db, "m0144_drop_legacy_git_tables").await;
 
     assert!(gate_applied(&db).await);
     for table in [

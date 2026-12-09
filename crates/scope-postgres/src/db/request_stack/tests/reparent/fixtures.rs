@@ -1,7 +1,6 @@
 use super::*;
 use crate::db::RecordRequestChecksCommand;
 use scope_domain::requests::{RequestCheckContext, RequestCheckEvaluation};
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
 pub(super) fn main_base() -> RequestBase {
     RequestBase::Main {
@@ -9,12 +8,8 @@ pub(super) fn main_base() -> RequestBase {
     }
 }
 
-pub(super) async fn set_main(store: &MetadataStore, main: &str) {
-    store.db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
-        "INSERT INTO scope_git_heads (repo_id, head_oid, push_sequence, change_version, frontier_digest)
-         VALUES ('owner/repo', $1, 1, 1, 'sha256-main-frontier')
-         ON CONFLICT (repo_id) DO UPDATE SET head_oid = excluded.head_oid",
-        [main.into()])).await.unwrap();
+pub(super) async fn set_main(store: &MetadataStore, head_seq: u64) -> String {
+    crate::db::requests::tests::set_native_main(store.db.as_ref(), head_seq).await
 }
 
 pub(super) async fn selected_parent_facts(

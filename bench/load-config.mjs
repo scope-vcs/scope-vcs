@@ -11,7 +11,7 @@ import { parseChangedFileCounts } from './write-shape.mjs';
 const DEFAULT_STAGES = [1, 2, 4, 8];
 const DEFAULT_WORKLOADS = [
   'warm-fetch', 'incremental-fetch', 'full-clone', 'code-read', 'repo-read',
-  'projection-read', 'tree-read', 'blob-read', 'history-read', 'cold-churn', 'mixed', 'consistency',
+  'tree-read', 'blob-read', 'history-read', 'cold-churn', 'mixed', 'consistency',
 ];
 const SUPPORTED_WORKLOADS = new Set([...DEFAULT_WORKLOADS, 'push-persistence']);
 

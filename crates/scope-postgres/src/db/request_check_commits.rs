@@ -8,9 +8,7 @@ use super::{
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::requests::{GitHubTestedCommit, Request, RequestCheckPlan};
-use sea_orm::{
-    ConnectionTrait, DatabaseBackend, EntityTrait, FromQueryResult, Statement, TransactionTrait,
-};
+use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
 
 use super::request_checks::RequestChecksMutation;
 
@@ -172,11 +170,5 @@ pub(super) async fn canonical_main_oid<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
 ) -> Result<Option<String>, PostgresError> {
-    if super::native_vcs::is_native(conn, repo_id).await? {
-        return super::native_vcs::main_oid(conn, repo_id, None).await;
-    }
-    Ok(entities::git_head::Entity::find_by_id(repo_id.to_string())
-        .one(conn)
-        .await?
-        .map(|head| head.head_oid))
+    super::native_vcs::main_oid(conn, repo_id, None).await
 }

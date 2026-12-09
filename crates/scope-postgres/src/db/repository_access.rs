@@ -207,36 +207,25 @@ pub(super) struct RepositoryAccessRead {
     repo_config: scope_domain::repo_config::RepoConfig,
 }
 
-pub(super) struct ReaderMain {
-    pub(super) visible_files: bool,
-    pub(super) head_oid: Option<String>,
-}
-
 impl RepositoryAccessRead {
-    pub(super) async fn reader_main(
+    pub(super) async fn reader_files_visible(
         &self,
         conn: &impl ConnectionTrait,
         reader_view: Option<&ViewId>,
-    ) -> Result<(Option<ReaderMain>, scope_domain::requests::RequestViewMains), PostgresError> {
+    ) -> Result<bool, PostgresError> {
         let record = &self.context.record;
-        let views = &self.context.views;
-        let reader_main = match reader_view {
-            Some(view) => Some(ReaderMain {
-                visible_files: super::native_vcs::view_files_visible(
-                    conn,
-                    &record.id,
-                    &self.repo_config,
-                    view,
-                )
-                .await?,
-                head_oid: super::native_vcs::view_main_oid(conn, &record.id, views, view).await?,
-            }),
-            None => None,
-        };
-        Ok((
-            reader_main,
-            super::native_vcs::view_mains(conn, &record.id, views).await?,
-        ))
+        match reader_view {
+            Some(view)
+                if self.context.access.actor
+                    == scope_domain::repository::access::RepositoryActor::Public
+                    && record.lifecycle_state
+                        == scope_domain::repository::RepoLifecycleState::Ready =>
+            {
+                super::native_vcs::view_files_visible(conn, &record.id, &self.repo_config, view)
+                    .await
+            }
+            _ => Ok(false),
+        }
     }
 
     async fn public_files_visible(
@@ -381,12 +370,26 @@ async fn load_policy_config<C: ConnectionTrait>(
         .await?
         .ok_or_else(|| PostgresError::not_found("repo not found"))?;
     let policy = serde_json::from_value::<scope_domain::policy::Policy>(policy)
-        .map_err(PostgresError::internal)?
-        .join_rules(super::history_rows::load_live_file_rules(conn, repo_id).await?);
+        .map_err(PostgresError::internal)?;
     Ok((
         policy,
         serde_json::from_value(config).map_err(PostgresError::internal)?,
     ))
+}
+
+pub(crate) async fn repository_views<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+) -> Result<scope_domain::views::Views, PostgresError> {
+    let repo_config = entities::repository::Entity::find_by_id(repo_id.to_string())
+        .select_only()
+        .column(entities::repository::Column::RepoConfig)
+        .into_tuple::<serde_json::Value>()
+        .one(conn)
+        .await?
+        .ok_or_else(|| PostgresError::internal_message("repository is missing"))?;
+    let config: scope_domain::repo_config::RepoConfig = super::decode_json(repo_config)?;
+    Ok(config.views)
 }
 
 pub(super) async fn load_repo_record<C: ConnectionTrait>(

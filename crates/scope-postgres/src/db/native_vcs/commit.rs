@@ -192,7 +192,7 @@ pub(super) async fn fence_repository(
 ) -> Result<(), PostgresError> {
     let row = tx
         .query_one_raw(statement(
-            "SELECT incarnation_id, vcs_backend, repo_config FROM scope_repositories
+            "SELECT incarnation_id, repo_config FROM scope_repositories
              WHERE id = $1 FOR SHARE",
             vec![repo_id.into()],
         ))
@@ -202,11 +202,6 @@ pub(super) async fn fence_repository(
     };
     if row.try_get::<String>("", "incarnation_id")? != incarnation_id {
         return Err(PostgresError::not_found("repository not found"));
-    }
-    if row.try_get::<String>("", "vcs_backend")? != "native" {
-        return Err(PostgresError::conflict(
-            "repository does not use native Scope VCS",
-        ));
     }
     let Some(expected) = expected_policy else {
         return Ok(());

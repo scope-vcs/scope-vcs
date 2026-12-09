@@ -102,10 +102,9 @@ export async function provisionRepository(config, cleanup) {
     body: { head_oid: head, base_config_hash: repoConfig.config_hash, config: withPrivateRule(repoConfig.config), view: repository.fullView },
   });
   const destination = new URL(remotePath, `${config.apiUrl}/`).toString();
-  const pushToken = (created.init.token ?? created.init.push_token)?.secret ?? config.token;
   await git(['-c', 'push.recurseSubmodules=no', 'push', '-q', destination, `HEAD:${created.init.push_branch || 'main'}`], directory, {
     GIT_CONFIG_COUNT: '2',
-    GIT_CONFIG_KEY_0: `http.${destination}.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Bearer ${pushToken}`,
+    GIT_CONFIG_KEY_0: `http.${destination}.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Bearer ${config.token}`,
     GIT_CONFIG_KEY_1: `http.${destination}.extraHeader`, GIT_CONFIG_VALUE_1: `X-Scope-Push-Intent: ${intent.token}`,
   });
   const applied = await api(config, `${repoPath(repository)}/config`);

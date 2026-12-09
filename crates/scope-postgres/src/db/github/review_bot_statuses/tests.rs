@@ -50,7 +50,6 @@ async fn open_carrier(store: &MetadataStore, request_id: &str, number: u64) {
                 &carrier,
                 "carrier_claim",
                 GitHubJobOutcome::Succeeded(()),
-                None,
                 11
             )
             .await

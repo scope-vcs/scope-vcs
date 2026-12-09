@@ -33,27 +33,28 @@ pub(in crate::db) async fn view_files_visible(
     view: &ViewId,
 ) -> Result<bool, PostgresError> {
     let views = config.views();
-    let stale = conn
+    let zones = views.view_zones(view).into_iter().collect::<Vec<_>>();
+    let current = conn
         .query_one_raw(statement(
-            "SELECT 1 AS present FROM scope_vcs_zone_frontiers
-             WHERE repo_id = $1 AND head_seq > 0 AND policy_digest <> $2
-             LIMIT 1",
-            vec![repo_id.into(), policy_digest(config).into()],
+            "SELECT EXISTS (
+                    SELECT 1 FROM scope_vcs_zone_frontiers
+                    WHERE repo_id = $1 AND head_seq > 0 AND policy_digest <> $2
+                ) AS stale,
+                EXISTS (
+                    SELECT 1 FROM scope_vcs_path_versions
+                    WHERE repo_id = $1 AND zone_id = ANY($3::text[]) AND is_latest AND NOT deleted
+                      AND path <> '/.scope' AND NOT starts_with(path, '/.scope/')
+                ) AS present",
+            vec![
+                repo_id.into(),
+                policy_digest(config).into(),
+                zone_ids(&zones).into(),
+            ],
         ))
         .await?
-        .is_some();
-    if !stale {
-        let zones = views.view_zones(view).into_iter().collect::<Vec<_>>();
-        return Ok(conn
-            .query_one_raw(statement(
-                "SELECT 1 AS present FROM scope_vcs_path_versions
-                 WHERE repo_id = $1 AND zone_id = ANY($2::text[]) AND is_latest AND NOT deleted
-                   AND path <> '/.scope' AND NOT starts_with(path, '/.scope/')
-                 LIMIT 1",
-                vec![repo_id.into(), zone_ids(&zones).into()],
-            ))
-            .await?
-            .is_some());
+        .ok_or_else(|| PostgresError::internal_message("Postgres did not return a row"))?;
+    if !current.try_get::<bool>("", "stale")? {
+        return Ok(current.try_get::<bool>("", "present")?);
     }
     let mut after = String::new();
     loop {

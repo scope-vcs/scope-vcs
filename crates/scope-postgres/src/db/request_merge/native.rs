@@ -124,13 +124,7 @@ async fn merge_in(
     let stack_children =
         retargeted_children(tx, &locked, &command.expected_request_head_oid).await?;
     let finished = locked
-        .finish(
-            tx,
-            outcome,
-            &command.actor_user_id,
-            &main_oid,
-            (&stack_children, command.now_unix),
-        )
+        .finish(tx, outcome, &main_oid, (&stack_children, command.now_unix))
         .await?;
     Ok(NativeRequestMergeMutation {
         request: finished.request,

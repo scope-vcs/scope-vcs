@@ -31,6 +31,5 @@ mod request_view_policy_tests;
 pub mod requests;
 #[cfg(test)]
 mod requests_tests;
-pub mod reviewed_updates;
 pub mod views;
 pub mod visibility_changes;

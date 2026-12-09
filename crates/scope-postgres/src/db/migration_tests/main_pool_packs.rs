@@ -56,7 +56,7 @@ async fn main_pack_spans_become_main_pool_packs_and_the_span_table_is_dropped() 
     .await
     .unwrap();
 
-    migrate_through_native_gate(&db).await;
+    migrate_through_native_gate_keeping_legacy_tables(&db).await;
 
     let rows = db
         .query_all_raw(Statement::from_string(

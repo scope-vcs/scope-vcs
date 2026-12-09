@@ -279,9 +279,7 @@ fn create_repo_response() -> serde_json::Value {
             "repo": repo,
             "git_remote_url": REMOTE_URL,
             "remote_name": "scope",
-            "push_branch": "main",
-            "token": null,
-            "push_token": null
+            "push_branch": "main"
         }
     })
 }

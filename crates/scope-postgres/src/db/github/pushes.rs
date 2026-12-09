@@ -509,13 +509,7 @@ pub(in crate::db) async fn queue_current_main_publication(
     repo_id: &str,
     now_unix: u64,
 ) -> Result<bool, PostgresError> {
-    if crate::db::native_vcs::is_native(tx, repo_id).await? {
-        return crate::db::native_vcs::advance_main(tx, repo_id, now_unix).await;
-    }
-    match crate::db::request_check_commits::canonical_main_oid(tx, repo_id).await? {
-        Some(main_oid) => queue_main_publication(tx, repo_id, &main_oid, now_unix).await,
-        None => Ok(false),
-    }
+    crate::db::native_vcs::advance_main(tx, repo_id, now_unix).await
 }
 
 impl RepositoryStore {

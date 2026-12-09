@@ -2,7 +2,6 @@ use crate::after_commit::AfterCommit;
 use crate::{
     auth::{
         scope::{caller_event_source, optional_scope_user, require_scope_user},
-        tokens::{generate_first_push_token, generate_git_push_token},
         viewer::Viewer,
     },
     error::ApiError,
@@ -70,20 +69,16 @@ pub(crate) async fn create_repo(
             .clone()
     });
     let git_origin: &str = &state.git_public_url;
-    let (secret, token) = generate_first_push_token(&user.id)?;
-    let (push_secret, push_token) = generate_git_push_token(&user.id)?;
     let now = unix_now()?;
 
     let repo = state
         .metadata
         .repositories()
-        .create_repo_with_init_tokens(
+        .create_repo(
             scope_postgres::db::CreateRepositoryCommand {
                 owner_user_id: user.id.clone(),
                 name: input.name.clone(),
                 default_zone,
-                vcs_backend: VcsBackend::Native,
-                init_tokens: (token, push_token),
                 now_unix: now,
             },
             |_| Ok::<_, ApiError>(()),
@@ -98,7 +93,7 @@ pub(crate) async fn create_repo(
         git_origin,
     )
     .ok_or_else(|| ApiError::internal_message("created repository is missing owner role"))?;
-    let init = repo_init_response(&repo, summary.clone(), now, secret, push_secret);
+    let init = repo_init_response(summary.clone());
 
     let created = CreateRepoResponse {
         repo: summary,

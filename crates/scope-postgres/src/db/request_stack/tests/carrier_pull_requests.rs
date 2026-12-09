@@ -280,7 +280,7 @@ async fn an_ending_parent_takes_its_childs_carrier_before_its_own() {
         .into_iter()
         .find(|carrier| carrier.request_id == parent.id)
         .unwrap();
-    let merged = crate::db::github::pull_requests::tests::merge_landing::squash_merged_on_github(
+    let merged = crate::db::github::pull_requests::tests::squash_merged_on_github(
         claimed,
         &parent.change().unwrap().head_oid,
     );
@@ -313,7 +313,6 @@ async fn an_ending_parent_takes_its_childs_carrier_before_its_own() {
             &merged,
             "claim",
             crate::db::GitHubJobOutcome::Succeeded(()),
-            None,
             13,
         ),
     )
@@ -342,7 +341,7 @@ async fn a_request_restacked_onto_a_parent_whose_pull_request_is_ending_is_carri
     let url = "https://github.com/octo/checks/pull/5".to_string();
     opened.record_opened(5, url.clone(), "main".into(), None);
     requests
-        .finish_github_pull_request(&opened, "opened", succeeded(), None, 12)
+        .finish_github_pull_request(&opened, "opened", succeeded(), 12)
         .await
         .unwrap();
     requests
@@ -365,7 +364,7 @@ async fn a_request_restacked_onto_a_parent_whose_pull_request_is_ending_is_carri
     let mut restacking = None;
     once_blocked_by(
         held,
-        requests.finish_github_pull_request(&ended, "ended", succeeded(), None, 16),
+        requests.finish_github_pull_request(&ended, "ended", succeeded(), 16),
         async |_| {
             let (store, parent, child, new_head) = (
                 store.clone(),

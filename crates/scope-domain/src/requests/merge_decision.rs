@@ -8,11 +8,7 @@ use super::{
 };
 use crate::{
     error::DomainError,
-    repository::{
-        RepoLifecycleState,
-        access::RepositoryActor,
-        git::{GitFrontier, GitHead},
-    },
+    repository::{RepoLifecycleState, access::RepositoryActor},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -61,18 +57,6 @@ pub enum MergeGitHead<'a> {
     Missing,
     Moved,
     AsPrepared { main_oid: &'a str },
-}
-
-impl<'a> MergeGitHead<'a> {
-    pub fn observed(current: Option<&'a GitHead>, prepared: &GitFrontier) -> Self {
-        match current {
-            None => Self::Missing,
-            Some(current) if &current.frontier == prepared => Self::AsPrepared {
-                main_oid: &current.head_oid,
-            },
-            Some(_) => Self::Moved,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]

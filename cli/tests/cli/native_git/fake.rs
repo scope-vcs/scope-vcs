@@ -566,7 +566,8 @@ impl Native {
             .output()
             .unwrap();
         assert_failure(&output, &format!("scope {args:?}"));
-        serde_json::from_slice(&output.stderr).unwrap()
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        serde_json::from_str(stderr.lines().last().unwrap()).unwrap()
     }
 
     pub(super) fn assert_native_only(&self) {

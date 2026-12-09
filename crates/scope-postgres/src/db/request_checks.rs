@@ -331,7 +331,7 @@ pub(super) async fn request_check_results<'a, C: ConnectionTrait>(
     };
     let withheld_from_github = match &connection {
         Some(connection) if !connection.may_receive_private_requests() => {
-            let views = super::projection_read_models::repository_views(conn, repo_id).await?;
+            let views = super::repository_access::repository_views(conn, repo_id).await?;
             let mut withheld =
                 requests_outside_anyone_view(conn, &github_request_ids, views.anyone()).await?;
             withheld.extend(check_commit_request_ids.iter().cloned());

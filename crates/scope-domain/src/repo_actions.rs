@@ -1,11 +1,6 @@
 use super::{
     account::UserAccount,
-    content::SourceBlob,
-    repository::{
-        CatalogError, Repository,
-        credentials::{FirstPushToken, GitPushToken},
-    },
-    reviewed_updates::error::ReviewedUpdateError,
+    repository::{CatalogError, Repository},
     views::ZoneId,
 };
 use crate::error::DomainError;
@@ -21,7 +16,6 @@ pub struct RepoStorageCleanup {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RepoEffect {
     DeleteRepoStorage(RepoStorageCleanup),
-    DeleteSourceBlobs(Vec<SourceBlob>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,11 +53,6 @@ pub fn hidden_repo_not_found(owner: &str, name: &str) -> DomainError {
     DomainError::not_found(format!("repo {owner}/{name} not found"))
 }
 
-pub(crate) fn secretless_first_push_token(mut token: FirstPushToken) -> FirstPushToken {
-    token.secret = None;
-    token
-}
-
 pub(crate) fn catalog_error(error: CatalogError) -> DomainError {
     match error {
         CatalogError::InvalidRepositoryName(message)
@@ -74,31 +63,13 @@ pub(crate) fn catalog_error(error: CatalogError) -> DomainError {
     }
 }
 
-pub fn reviewed_update_domain_error(error: ReviewedUpdateError) -> DomainError {
-    match error {
-        ReviewedUpdateError::BadRequest(message) => DomainError::invalid_input(message),
-        ReviewedUpdateError::Conflict(message) => DomainError::conflict(message),
-        ReviewedUpdateError::PolicyDrift => DomainError::conflict(
-            "stored file visibility labels do not match repo config; reconcile repository visibility before continuing",
-        ),
-        ReviewedUpdateError::InvalidPolicy(error) => DomainError::invalid_input(error),
-        ReviewedUpdateError::Domain(error) => error,
-    }
-}
-
 pub fn create_repo(
     owner: &UserAccount,
     name: &str,
     default_zone: ZoneId,
-    first_push_token: FirstPushToken,
-    git_push_token: GitPushToken,
     incarnation_id: impl Into<String>,
 ) -> Result<Repository, DomainError> {
-    let mut repo =
-        Repository::new(owner, name, default_zone, incarnation_id).map_err(catalog_error)?;
-    repo.first_push_token = Some(secretless_first_push_token(first_push_token));
-    repo.git_push_token = Some(git_push_token);
-    Ok(repo)
+    Repository::new(owner, name, default_zone, incarnation_id).map_err(catalog_error)
 }
 
 pub fn delete_repo(
@@ -108,80 +79,38 @@ pub fn delete_repo(
     name: &str,
 ) -> Result<RepoMutation<String>, DomainError> {
     ensure_repo_delete_owner(repo, user_id, owner, name)?;
-    let mut effects = vec![RepoEffect::DeleteRepoStorage(RepoStorageCleanup {
+    let effects = vec![RepoEffect::DeleteRepoStorage(RepoStorageCleanup {
         owner_handle: owner.to_string(),
         repo_name: name.to_string(),
         incarnation: repo.incarnation(),
     })];
-    let source_blobs = repo.source_blobs().into_iter().collect::<Vec<_>>();
-    if !source_blobs.is_empty() {
-        effects.push(RepoEffect::DeleteSourceBlobs(source_blobs));
-    }
     Ok(RepoMutation::new(repo.record.id.clone(), effects))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        account::UserAccount, content::DEFAULT_GIT_FILE_MODE, policy::ScopePath,
-        repository::git::GitHead,
-    };
 
     #[test]
-    fn deleting_repo_returns_storage_and_source_blob_cleanup_effects() {
-        let owner = test_owner();
-        let mut repo = Repository::new(&owner, "repo", ZoneId::private(), "repoi_test").unwrap();
-        let snapshot = source_blob("live-snapshot");
-        repo.git_head = Some(GitHead::new(snapshot.git_oid.clone(), 1, 1));
-        repo.graph.commits.push(crate::projection::LogicalCommit {
-            occurred_at_unix: None,
-            id: "commit-1".into(),
-            origin: crate::projection::LogicalCommitOrigin::CanonicalPush {
-                source_head_oid: snapshot.git_oid.clone(),
-            },
-            author_id: owner.id.clone(),
-            message: "initial".into(),
-            changes: vec![crate::projection::FileChange {
-                path: ScopePath::parse("/README.md").unwrap(),
-                old_content: None,
-                new_content: Some(snapshot.clone()),
-                label: ZoneId::private(),
-            }],
-        });
+    fn deleting_repo_returns_storage_cleanup_effect() {
+        let owner = UserAccount {
+            id: "owner-id".to_string(),
+            handle: "owner".to_string(),
+            email: "owner@example.com".to_string(),
+            email_verified: true,
+        };
+        let repo = Repository::new(&owner, "repo", ZoneId::private(), "repoi_test").unwrap();
 
         let mutation = delete_repo(&repo, &owner.id, &owner.handle, &repo.record.name).unwrap();
 
         assert_eq!(mutation.result, repo.record.id);
         assert_eq!(
             mutation.effects,
-            vec![
-                RepoEffect::DeleteRepoStorage(RepoStorageCleanup {
-                    owner_handle: owner.handle,
-                    repo_name: "repo".to_string(),
-                    incarnation: repo.incarnation(),
-                }),
-                RepoEffect::DeleteSourceBlobs(vec![snapshot]),
-            ]
+            vec![RepoEffect::DeleteRepoStorage(RepoStorageCleanup {
+                owner_handle: owner.handle,
+                repo_name: "repo".to_string(),
+                incarnation: repo.incarnation(),
+            })]
         );
-    }
-
-    fn test_owner() -> UserAccount {
-        UserAccount {
-            id: "owner-id".to_string(),
-            handle: "owner".to_string(),
-            email: "owner@example.com".to_string(),
-            email_verified: true,
-        }
-    }
-
-    fn source_blob(label: &str) -> SourceBlob {
-        SourceBlob {
-            content_ref: crate::content_ref::ContentRef::blob_sha256(label),
-            sha256: format!("sha256-{label}"),
-            git_oid: format!("oid-{label}"),
-            git_file_mode: DEFAULT_GIT_FILE_MODE.to_string(),
-            size_bytes: label.len() as u64,
-        }
     }
 }

@@ -12,20 +12,17 @@ impl RequestStore {
     ) -> Result<Vec<Request>, PostgresError> {
         entities::request::Model::find_by_statement(Statement::from_sql_and_values(DatabaseBackend::Postgres,
             r#"SELECT request.* FROM scope_requests request
-             JOIN scope_repositories repo ON repo.id = request.repo_id
              LEFT JOIN scope_request_check_evaluations evaluation ON evaluation.id = request.current_check_evaluation_id
-             LEFT JOIN scope_git_heads head ON head.repo_id = request.repo_id
              LEFT JOIN LATERAL (
                SELECT state.main_oid FROM scope_vcs_main_states state
                WHERE state.repo_id = request.repo_id ORDER BY state.repo_seq DESC LIMIT 1
-             ) native_head ON repo.vcs_backend = 'native'
+             ) native_head ON TRUE
              WHERE request.merged_at_unix IS NULL AND request.closed_at_unix IS NULL
                AND ($1::text IS NULL OR request.id > $1)
                AND EXISTS (SELECT 1 FROM scope_request_revisions revision WHERE revision.request_id = request.id AND revision.new_head_oid = request.head_oid)
                AND (evaluation.request_id IS NULL
                     OR (evaluation.state = 'started' AND evaluation.check_private_main_oid IS NOT NULL
-                        AND evaluation.check_private_main_oid IS DISTINCT FROM
-                            CASE WHEN repo.vcs_backend = 'native' THEN native_head.main_oid ELSE head.head_oid END)
+                        AND evaluation.check_private_main_oid IS DISTINCT FROM native_head.main_oid)
                     OR (evaluation.changes_github_workflows IS NULL AND jsonb_array_length(evaluation.checks) > 0))
              ORDER BY request.id LIMIT $2"#,
              [after_id.map(str::to_string).into(), u64_to_i64(limit, "request check recovery page size")?.into()]

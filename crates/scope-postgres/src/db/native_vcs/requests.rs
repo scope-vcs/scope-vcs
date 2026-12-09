@@ -126,7 +126,7 @@ fn revision_row(row: &sea_orm::QueryResult) -> Result<NativeRequestRevision, Pos
     })
 }
 
-pub(super) type Frontier = (ZoneId, u64, Option<ObjectId>);
+pub(in crate::db) type Frontier = (ZoneId, u64, Option<ObjectId>);
 
 pub(super) async fn frontiers<C: ConnectionTrait>(
     conn: &C,
@@ -197,32 +197,53 @@ pub(in crate::db) async fn view_mains<C: ConnectionTrait>(
     views: &Views,
 ) -> Result<RequestViewMains, PostgresError> {
     let (incarnation, frontiers) = frontiers(conn, repo_id, None).await?;
+    Ok(mains_from_frontiers(&incarnation, &frontiers, views, None).1)
+}
+
+pub(in crate::db) const REPOSITORY_FRONTIERS_JSON: &str = "(SELECT coalesce(jsonb_agg(
+        jsonb_build_array(frontier.zone_id, frontier.head_seq, manifest.manifest_id)), '[]'::jsonb)
+    FROM scope_vcs_zone_frontiers frontier
+    LEFT JOIN scope_vcs_zone_manifests manifest
+      ON manifest.repo_id = frontier.repo_id AND manifest.zone_id = frontier.zone_id
+    WHERE frontier.repo_id = repo.id)";
+
+pub(in crate::db) fn frontiers_from_json(
+    value: serde_json::Value,
+) -> Result<Vec<Frontier>, PostgresError> {
+    decode_json::<Vec<(String, i64, Option<String>)>>(value)?
+        .into_iter()
+        .map(|(zone_id, head_seq, manifest_id)| {
+            Ok((
+                zone(zone_id)?,
+                seq(head_seq)?,
+                manifest_id.map(|raw| object_id(&raw)).transpose()?,
+            ))
+        })
+        .collect()
+}
+
+pub(in crate::db) fn mains_from_frontiers(
+    incarnation: &str,
+    frontiers: &[Frontier],
+    views: &Views,
+    reader_view: Option<&ViewId>,
+) -> (Option<String>, RequestViewMains) {
+    let view_oid = |view: &ViewId| {
+        let zones = views.view_zones(view);
+        frontier_oid(
+            incarnation,
+            frontiers.iter().filter(|(zone, ..)| zones.contains(zone)),
+        )
+    };
     let mains = views
         .iter()
         .filter(|view| !views.is_full(&view.id))
-        .filter_map(|view| {
-            let zones = views.view_zones(&view.id);
-            let oid = frontier_oid(
-                &incarnation,
-                frontiers.iter().filter(|(zone, ..)| zones.contains(zone)),
-            )?;
-            Some((view.id.clone(), oid))
-        })
+        .filter_map(|view| Some((view.id.clone(), view_oid(&view.id)?)))
         .collect::<Vec<_>>();
-    Ok(RequestViewMains::new(views, mains))
-}
-
-pub(in crate::db) async fn is_native<C: ConnectionTrait>(
-    conn: &C,
-    repo_id: &str,
-) -> Result<bool, PostgresError> {
-    Ok(conn
-        .query_one_raw(statement(
-            "SELECT 1 AS native FROM scope_repositories WHERE id = $1 AND vcs_backend = 'native'",
-            vec![repo_id.into()],
-        ))
-        .await?
-        .is_some())
+    (
+        reader_view.and_then(view_oid),
+        RequestViewMains::new(views, mains),
+    )
 }
 
 pub(in crate::db) async fn record_request_revision(

@@ -1,8 +1,8 @@
 use super::*;
 
 #[tokio::test]
-async fn independent_request_writes_share_repository_guard_without_hydrating_history() {
-    use sea_orm::{ConnectionTrait, TransactionTrait};
+async fn independent_request_writes_share_the_repository_guard() {
+    use sea_orm::TransactionTrait;
     use std::time::Duration;
     let store = postgres_store();
     start_public_request(&store).await;
@@ -16,8 +16,6 @@ async fn independent_request_writes_share_repository_guard_without_hydrating_his
     super::super::super::request_access::lock_request_repository(&held, "req_1", "user_public")
         .await
         .unwrap();
-    held.execute_unprepared("LOCK TABLE scope_logical_commits, scope_file_changes, scope_live_files IN ACCESS EXCLUSIVE MODE")
-        .await.unwrap();
     let edited = tokio::time::timeout(
         Duration::from_secs(60),
         crate::db::test_support::request_fixtures::identity_edited(
@@ -34,7 +32,7 @@ async fn independent_request_writes_share_repository_guard_without_hydrating_his
         ),
     )
     .await
-    .expect("an unrelated request must not wait for the first request or history tables");
+    .expect("an unrelated request must not wait for the first request");
     assert_eq!(edited.request.title, "Independent progress");
     held.rollback().await.unwrap();
 }

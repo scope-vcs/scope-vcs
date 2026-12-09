@@ -54,7 +54,7 @@ async function main() {
     console.log('seeding public repositories for read and mixed workloads...');
     if (nativeProtocol(config)) console.log(`native protocol: ${[...NATIVE_WORKLOADS].join(', ')} run over /vcs/v1; other workloads stay on Git and REST`);
     const needsReadFixtures = config.workloads.some((name) => [
-      'full-clone', 'code-read', 'repo-read', 'projection-read', 'tree-read', 'blob-read', 'history-read',
+      'full-clone', 'code-read', 'repo-read', 'tree-read', 'blob-read', 'history-read',
     ].includes(name));
     const readFixtures = [];
     const churnFixtures = [];
@@ -246,12 +246,11 @@ function operationFor(name, context) {
   throw new Error(`unsupported workload: ${name}`);
 }
 
-const API_READ_WORKLOADS = new Set(['repo-read', 'projection-read', 'tree-read', 'blob-read', 'history-read']);
+const API_READ_WORKLOADS = new Set(['repo-read', 'tree-read', 'blob-read', 'history-read']);
 
 export function apiReadPath(name, fixture) {
   const base = repoPath(fixture);
   if (name === 'repo-read') return base;
-  if (name === 'projection-read') return `${base}/projection-preview?view=public&source=live`;
   if (name === 'tree-read') return `${base}/files`;
   if (name === 'blob-read') return `${base}/files/content?path=load-update.txt`;
   if (name === 'history-read') return `${base}/history?view=public`;
@@ -412,11 +411,10 @@ function printStage(stage) {
 export async function seedRepository(config, cleanup, runRoot, label, bytes, historyDepth, writeDeltaBytes = 0, landingFileBytes = 0, changedFileCount = 0, attempt = 1) {
   const created = await apiJson(config, '/v1/repos', { method: 'POST', body: { name: `loadtest-${label}-${Date.now()}-${randomBytes(3).toString('hex')}`, file_default_zone: 'public' } });
   const fixture = cleanup.repository({ owner: created.repo.owner_handle, repo: created.repo.name });
-  const issuedPushToken = created.init.token ?? created.init.push_token;
   Object.assign(fixture, {
     pushRemotePath: new URL(created.init.git_remote_url).pathname,
     publicRemotePath: `/git/public/${encodeURIComponent(created.repo.owner_handle)}/${encodeURIComponent(created.repo.name)}`,
-    branch: created.init.push_branch || 'main', pushToken: issuedPushToken?.secret,
+    branch: created.init.push_branch || 'main', pushToken: config.token,
     dir: cleanup.directory(await mkdtemp(join(runRoot, `${label}-`)), 'fixture'), historyDepth, logicalBytes: bytes,
     writeDeltaBytes, landingFileBytes, changedFileCount, update: 0,
   });
@@ -430,7 +428,6 @@ export async function seedRepository(config, cleanup, runRoot, label, bytes, his
     if (historyDepth > 1) await addFixtureHistory(config, fixture.dir, historyDepth - 1);
     const initialPush = await pushCurrentHead(config, fixture);
     if (!initialPush.ok) throw new Error(initialPush.error || 'initial fixture push failed');
-    fixture.pushToken = config.token;
     if (nativeProtocol(config)) await seedNativeFixture(config, endpointFor(config, fixture), fixture, remoteView(fixture.pushRemotePath));
     return fixture;
   } catch (error) {

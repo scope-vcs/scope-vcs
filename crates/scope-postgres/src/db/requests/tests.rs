@@ -265,6 +265,26 @@ async fn close_open_request_persists_exact_closer() {
     assert_terminal_effects(&store, "event_closed").await;
 }
 
+pub(crate) fn native_main(head_seq: u64) -> String {
+    let zone = ZoneId::parse("public").unwrap();
+    scope_vcs::native_main_oid("repoi_test", [(&zone, head_seq, None)]).unwrap()
+}
+
+pub(crate) async fn set_native_main(conn: &impl sea_orm::ConnectionTrait, head_seq: u64) -> String {
+    conn.execute_raw(sea_orm::Statement::from_sql_and_values(
+        sea_orm::DatabaseBackend::Postgres,
+        "INSERT INTO scope_vcs_zone_frontiers
+            (repo_id, zone_id, head_seq, last_repo_seq, updated_at_unix)
+         VALUES ('owner/repo', 'public', $1, $1, 1)
+         ON CONFLICT (repo_id, zone_id)
+         DO UPDATE SET head_seq = excluded.head_seq, last_repo_seq = excluded.last_repo_seq",
+        [i64::try_from(head_seq).unwrap().into()],
+    ))
+    .await
+    .unwrap();
+    native_main(head_seq)
+}
+
 pub(crate) fn postgres_store() -> MetadataStore {
     let target = super::super::TestDatabaseTarget::required().unwrap();
     let store = MetadataStore::connect_fresh_for_tests(&target).unwrap();

@@ -5,7 +5,7 @@ use crate::{
         RequestStore,
         github::{connections::repository_github_connection, pushes::acquire_github_push_lock},
         integer_columns::u64_to_i64,
-        projection_read_models::repository_views,
+        repository_access::repository_views,
         request_rows::request_by_id,
         request_stack,
     },

@@ -316,6 +316,3 @@ pub(super) fn request_ci(
         lines,
     ))
 }
-
-#[cfg(test)]
-mod tests {}

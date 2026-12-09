@@ -1,25 +1,16 @@
 pub mod access;
 pub mod collaboration;
-pub mod credentials;
 pub mod git;
 pub mod git_compaction;
 
 use crate::{
     account::UserAccount,
-    content::SourceBlob,
     policy::{Policy, ScopePath, ScopePathError},
-    projection::{SourceGraph, initial_views},
     repo_config::RepoConfig,
-    repository::{
-        collaboration::{RepositoryCollaboration, RepositoryMember},
-        credentials::{FirstPushToken, GitPushToken},
-        git::GitHead,
-    },
+    repository::collaboration::{RepositoryCollaboration, RepositoryMember},
     views::{Views, ZoneId},
-    visibility_changes::VisibilityChangeSet,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RepoLifecycleState {
@@ -30,8 +21,8 @@ pub enum RepoLifecycleState {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VcsBackend {
-    #[default]
     Git,
+    #[default]
     Native,
 }
 
@@ -93,13 +84,7 @@ pub struct RepoRecord {
 pub struct Repository {
     pub record: RepoRecord,
     pub repo_config: RepoConfig,
-    pub first_push_token: Option<FirstPushToken>,
-    pub git_push_token: Option<GitPushToken>,
     pub policy: Policy,
-    pub graph: SourceGraph,
-    pub visibility_change_sets: Vec<VisibilityChangeSet>,
-    pub live_files: BTreeMap<ScopePath, SourceBlob>,
-    pub git_head: Option<GitHead>,
     pub collaboration: RepositoryCollaboration,
 }
 
@@ -118,7 +103,7 @@ impl Repository {
         }
         Ok(Self {
             record: RepoRecord {
-                id: id.clone(),
+                id,
                 incarnation_id: incarnation.incarnation_id,
                 owner_handle: owner.handle.clone(),
                 name,
@@ -126,21 +111,12 @@ impl Repository {
                 description: None,
                 website_url: None,
                 lifecycle_state: RepoLifecycleState::AwaitingFirstPush,
-                vcs_backend: VcsBackend::Git,
+                vcs_backend: VcsBackend::Native,
                 change_version: 1,
                 content_version: 1,
             },
             repo_config: RepoConfig::with_default_zone(default_zone.clone()),
-            first_push_token: None,
-            git_push_token: None,
             policy: Policy::new(default_zone),
-            graph: SourceGraph {
-                repo_id: id,
-                commits: Vec::new(),
-            },
-            visibility_change_sets: Vec::new(),
-            live_files: BTreeMap::new(),
-            git_head: None,
             collaboration: RepositoryCollaboration::default(),
         })
     }
@@ -157,10 +133,6 @@ impl Repository {
         self.collaboration.member_for_user(user_id)
     }
 
-    pub fn initial_views(&self) -> Views {
-        initial_views(&self.visibility_change_sets, self.repo_config.views())
-    }
-
     pub fn bump_change_version(&mut self) {
         self.record.bump_change_version();
     }
@@ -168,31 +140,6 @@ impl Repository {
     pub fn bump_content_version(&mut self) {
         self.bump_change_version();
         self.record.content_version = self.record.content_version.saturating_add(1);
-    }
-
-    pub fn content_matches(&self, other: &Repository) -> bool {
-        self.graph == other.graph
-            && self.visibility_change_sets == other.visibility_change_sets
-            && self.live_files == other.live_files
-            && self.policy == other.policy
-            && self.repo_config == other.repo_config
-            && self.git_head == other.git_head
-    }
-
-    pub fn source_blobs(&self) -> Vec<SourceBlob> {
-        let mut blobs = Vec::new();
-        for change in self.graph.commits.iter().flat_map(|commit| &commit.changes) {
-            blobs.extend(change.old_content.clone());
-            blobs.extend(change.new_content.clone());
-        }
-        for change in self
-            .visibility_change_sets
-            .iter()
-            .flat_map(|set| &set.changes)
-        {
-            blobs.extend(change.current_content.clone());
-        }
-        blobs
     }
 }
 

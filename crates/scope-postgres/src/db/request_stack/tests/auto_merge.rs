@@ -1,7 +1,6 @@
 use super::*;
 use crate::db::{AuthorizeRequestAutoMergeCommand, RecordRequestChecksCommand};
 use scope_domain::requests::{RequestCheckContext, RequestCheckEvaluation};
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
 async fn root(store: &MetadataStore) -> Request {
     let request = start(
@@ -13,11 +12,7 @@ async fn root(store: &MetadataStore) -> Request {
         2,
     )
     .await;
-    let main = "a".repeat(40);
-    store.db.execute_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres,
-        "INSERT INTO scope_git_heads (repo_id, head_oid, push_sequence, change_version, frontier_digest)
-         VALUES ('owner/repo', $1, 1, 1, 'sha256-main-frontier')",
-        [main.clone().into()])).await.unwrap();
+    let main = crate::db::requests::tests::set_native_main(store.db.as_ref(), 1).await;
     let mut publication = input(&request, &"b".repeat(40), "current_parent_revision", 5);
     publication.git_facts.contained_main_oid = Some(main);
     publication.git_facts.contained_main_descends_from_base = true;

@@ -7,7 +7,6 @@ use scope_domain::{
         Repository, RepositoryIncarnation,
         access::{RepositoryAccess, RepositoryActor},
         collaboration::{CollaborationState, RepositoryMemberPermissions},
-        credentials::{FirstPushToken, FirstPushTokenStatus},
     },
     views::{Views, ZoneId},
 };
@@ -50,7 +49,6 @@ fn create_repository_makes_private_owner_repo_pending_first_push() {
         repo.repo_config.files.default,
         crate::support::private_zone()
     );
-    assert!(repo.graph.commits.is_empty());
     let root = ScopePath::root();
     assert_eq!(
         repo.policy.label(&root, &Views::builtin()),
@@ -69,28 +67,6 @@ fn create_repository_makes_private_owner_repo_pending_first_push() {
 fn repository_incarnation_requires_both_durable_identity_parts() {
     assert!(RepositoryIncarnation::new("", "repoi_test").is_err());
     assert!(RepositoryIncarnation::new("owner/repo", " ").is_err());
-}
-
-#[test]
-fn first_push_token_reports_active_expired_and_used_shape() {
-    let mut token = FirstPushToken {
-        token_hash: "sha256:test".to_string(),
-        secret: Some("test".to_string()),
-        owner_user_id: TEST_OWNER_ID.to_string(),
-        created_at_unix: 100,
-        expires_at_unix: 200,
-        used_at_unix: None,
-    };
-
-    for (now, status) in [
-        (150, FirstPushTokenStatus::Active),
-        (200, FirstPushTokenStatus::Expired),
-    ] {
-        assert_eq!(token.status_at(now), status);
-    }
-
-    token.used_at_unix = Some(175);
-    assert_eq!(token.status_at(180), FirstPushTokenStatus::Used);
 }
 
 #[test]

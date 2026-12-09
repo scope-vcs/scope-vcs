@@ -1,7 +1,6 @@
 pub mod attachments;
 mod error;
 mod git_oid;
-mod projections;
 mod repo_config;
 mod request_auto_merge;
 mod request_backlog;
@@ -23,7 +22,6 @@ pub use dependencies::*;
 pub use dependency_insights::*;
 pub use error::*;
 pub use git_oid::*;
-pub use projections::*;
 pub use repo_config::*;
 pub use request_auto_merge::*;
 pub use request_backlog::*;

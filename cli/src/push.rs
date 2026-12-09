@@ -160,14 +160,8 @@ pub(super) fn push_to_main(
     progress.set_stage("Preparing review…")?;
     let reviewed_base_oid = if no_review {
         None
-    } else if push_context.lifecycle_state == RepoLifecycleState::Ready {
-        Some(scope_remote_head_oid(
-            git_repo,
-            remote,
-            DEFAULT_SCOPE_BRANCH,
-        )?)
     } else {
-        Some(None)
+        Some(scope_main.clone())
     };
     if let Some(review_base_oid) = &reviewed_base_oid {
         let changed_paths = changed_paths_since_scope_base_at_commit(

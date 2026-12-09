@@ -103,13 +103,7 @@ impl RequestStore {
             repository_lifecycle: repo.record.lifecycle_state,
             subject: RequestMergeSubject::new(
                 &request,
-                &super::projection_read_models::request_view_mains(
-                    &tx,
-                    &request.repo_id,
-                    repo.record.content_version,
-                    &repo.views,
-                )
-                .await?,
+                &super::native_vcs::view_mains(&tx, &request.repo_id, &repo.views).await?,
             ),
             viewer: &viewer,
             views: &repo.views,

@@ -213,8 +213,6 @@ impl NativeVcsStore {
             .query_all_raw(statement(
                 "SELECT frontier.repo_id, frontier.zone_id
                  FROM scope_vcs_zone_frontiers frontier
-                 JOIN scope_repositories repo
-                   ON repo.id = frontier.repo_id AND repo.vcs_backend = 'native'
                  WHERE frontier.head_seq - frontier.history_floor_seq > GREATEST($1, 1)
                    AND EXISTS (
                      SELECT 1 FROM scope_vcs_delta_log delta

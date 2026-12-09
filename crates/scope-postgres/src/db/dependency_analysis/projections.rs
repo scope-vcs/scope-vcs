@@ -499,7 +499,7 @@ impl RepositoryStore {
         let config = current.repo_config()?;
         if let Some(path) = requested_path
             && !(config.view_shows_path(&view_id, path)
-                && live_file_exists(&tx, &repo_id, path, current.native).await?)
+                && live_file_exists(&tx, &repo_id, path).await?)
         {
             tx.commit().await?;
             return Ok(None);
@@ -545,8 +545,7 @@ impl RepositoryStore {
                 .map(|row| view_graph_key(row, &repo_id, &current))
                 .transpose()?;
             let manifest_hash =
-                current_view_manifest_hash(&tx, &repo_id, (&config, current.native), &view_id)
-                    .await?;
+                current_view_manifest_hash(&tx, &repo_id, &config, &view_id).await?;
             let ExposedViewProjection {
                 status,
                 error,

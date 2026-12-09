@@ -1,7 +1,4 @@
-use super::{
-    ExpectedRequestAutoMerge, ExpectedRequestMergeEvidence, RejectedMerge, evidence,
-    landed::record_main_advance,
-};
+use super::{ExpectedRequestAutoMerge, ExpectedRequestMergeEvidence, RejectedMerge, evidence};
 use crate::{
     db::{
         RequestStackChildFacts, entities,
@@ -18,9 +15,9 @@ use crate::{
 use scope_domain::{
     repository::access::RepositoryAccessContext,
     requests::{
-        ExpectedAutoMergeClaim, MainAdvanceKind, MergeAutoMerge, MergeCommitFacts, MergeDecision,
-        MergeFacts, MergeGitHead, MergeOutcome, MergeReadinessFacts, MergeRefusal, MergeStep,
-        Request, RequestActor, RequestAutoMergeMutation, RequestLifecycleMutation, RequestRevision,
+        ExpectedAutoMergeClaim, MergeAutoMerge, MergeCommitFacts, MergeDecision, MergeFacts,
+        MergeGitHead, MergeOutcome, MergeReadinessFacts, MergeRefusal, MergeStep, Request,
+        RequestActor, RequestAutoMergeMutation, RequestLifecycleMutation, RequestRevision,
         RequestViewMains, StoppedAutoMergeIntent, StoredAutoMergeClaim, decide_merge,
         request_checks_outcome,
     },
@@ -239,25 +236,15 @@ impl LockedMerge {
         self,
         tx: &DatabaseTransaction,
         outcome: MergeOutcome,
-        actor_user_id: &str,
         main_oid: &str,
         (stack_children, now_unix): (&[RequestStackChildFacts], u64),
     ) -> Result<FinishedMerge, PostgresError> {
         self.checks?;
-        let repo_id = &self.context.record.id;
         persist_lifecycle_mutation(tx, &outcome.request.request, &outcome.request.events).await?;
         crate::db::request_links::close_requests_resolved_by_merge(
             tx,
             &outcome.request.request,
             &self.context.views,
-            now_unix,
-        )
-        .await?;
-        record_main_advance(
-            tx,
-            repo_id,
-            actor_user_id,
-            MainAdvanceKind::NativeMerge,
             now_unix,
         )
         .await?;

@@ -59,7 +59,7 @@ struct RepoReadRow {
 impl RepositoryStore {
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "current_repository_views"))]
     pub async fn current_repository_views(&self, repo_id: &str) -> Result<Views, PostgresError> {
-        super::projection_read_models::repository_views(self.db.as_ref(), repo_id).await
+        super::repository_access::repository_views(self.db.as_ref(), repo_id).await
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repository"))]

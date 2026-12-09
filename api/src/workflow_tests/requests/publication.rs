@@ -71,12 +71,6 @@ async fn public_request_reads_and_start_use_current_head_before_projection_rebui
             expected_public_head
         );
     }
-    state
-        .metadata
-        .admin()
-        .execute_for_tests("DELETE FROM scope_projection_read_models")
-        .await
-        .unwrap();
     let rebuilt = api_request(
         app.clone(),
         "GET",

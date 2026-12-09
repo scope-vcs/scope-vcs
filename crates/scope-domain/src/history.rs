@@ -52,8 +52,6 @@ pub struct HistoryEntry {
     pub views: Option<ViewsTransition>,
 }
 
-impl HistoryEntry {}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryNativeCommits {
     pub view: ViewId,

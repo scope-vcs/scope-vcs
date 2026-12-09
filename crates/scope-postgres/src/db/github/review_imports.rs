@@ -5,7 +5,7 @@ use super::super::{
     integer_columns::{
         i32_to_u32, i64_to_u64, optional_i64_to_u64, optional_u64_to_i64, u64_to_i64,
     },
-    projection_read_models::repository_views,
+    repository_access::repository_views,
     request_attention::reactivate_author_attention_for_github_activity,
     request_discussion_actors::{github_accounts_by_ids, save_github_accounts},
     request_discussion_rows::{

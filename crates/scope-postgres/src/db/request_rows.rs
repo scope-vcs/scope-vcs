@@ -1,13 +1,12 @@
 use super::entities;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, IntoActiveModel,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Statement, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, sea_query::Expr,
 };
 use {
     crate::error::PostgresError,
     scope_domain::requests::{Request, RequestActorRole, RequestEvent},
-    scope_domain::views::{ViewId, Views},
-    std::collections::BTreeMap,
+    scope_domain::views::Views,
 };
 
 mod list;
@@ -105,31 +104,6 @@ pub(super) async fn public_draft_count<C: ConnectionTrait>(
     usize::try_from(count).map_err(PostgresError::internal)
 }
 
-pub(super) async fn open_request_counts_by_view<C: ConnectionTrait>(
-    conn: &C,
-    repo_id: &str,
-) -> Result<BTreeMap<ViewId, usize>, PostgresError> {
-    entities::request::Entity::find()
-        .select_only()
-        .column(entities::request::Column::Audience)
-        .column_as(entities::request::Column::Id.count(), "open_requests")
-        .filter(entities::request::Column::RepoId.eq(repo_id))
-        .filter(entities::request::Column::ClosedAtUnix.is_null())
-        .filter(entities::request::Column::MergedAtUnix.is_null())
-        .group_by(entities::request::Column::Audience)
-        .into_tuple::<(String, i64)>()
-        .all(conn)
-        .await?
-        .into_iter()
-        .map(|(view, count)| {
-            Ok((
-                ViewId::parse(&view).map_err(PostgresError::internal)?,
-                usize::try_from(count).map_err(PostgresError::internal)?,
-            ))
-        })
-        .collect()
-}
-
 pub(super) async fn request_events_by_request_id<C>(
     conn: &C,
     request_id: &str,
@@ -219,29 +193,6 @@ where
         .into_active_model()
         .insert(conn)
         .await?;
-    Ok(())
-}
-
-pub(super) async fn sync_open_audience<C>(
-    conn: &C,
-    repo_id: &str,
-    views: &Views,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.execute_raw(Statement::from_sql_and_values(
-        DatabaseBackend::Postgres,
-        "UPDATE scope_requests
-         SET is_open_audience = audience IS NOT DISTINCT FROM $2
-         WHERE repo_id = $1
-           AND is_open_audience IS DISTINCT FROM (audience IS NOT DISTINCT FROM $2)",
-        [
-            repo_id.into(),
-            views.anyone().map(|view| view.as_str().to_string()).into(),
-        ],
-    ))
-    .await?;
     Ok(())
 }
 

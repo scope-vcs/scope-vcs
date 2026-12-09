@@ -40,7 +40,7 @@ async fn live_file_rules_move_from_the_repository_policy_onto_their_files() {
     .await
     .unwrap();
 
-    migrate_through_native_gate(&db).await;
+    migrate_through_native_gate_keeping_legacy_tables(&db).await;
 
     let files = db
         .query_all_raw(Statement::from_string(

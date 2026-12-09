@@ -41,7 +41,6 @@ pub(super) struct CurrentRepository {
     pub(super) content_version: u64,
     pub(super) change_version: u64,
     pub(super) head_oid: Option<String>,
-    pub(super) native: bool,
     row: QueryResult,
 }
 
@@ -225,8 +224,7 @@ pub(super) async fn current_repository<C: ConnectionTrait>(
             DatabaseBackend::Postgres,
             format!(
                 "SELECT repository.incarnation_id, repository.content_version,
-                        repository.change_version, repository.repo_config, head.head_oid,
-                        repository.vcs_backend = 'native' AS native
+                        repository.change_version, repository.repo_config, head.head_oid
                  FROM scope_repositories repository
                  LEFT JOIN {HEAD_LATERAL}
                  WHERE repository.id = $1"
@@ -242,7 +240,6 @@ pub(super) async fn current_repository<C: ConnectionTrait>(
         content_version: database_u64(&row, "content_version", "repository content version")?,
         change_version: database_u64(&row, "change_version", "repository change version")?,
         head_oid: database_value(&row, "head_oid")?,
-        native: database_value(&row, "native")?,
         row,
     }))
 }
