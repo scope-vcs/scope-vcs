@@ -1,4 +1,3 @@
-use super::super::super::fake_github::webhook;
 use super::*;
 use crate::use_cases::{
     github::pull_requests::run_due_github_pull_requests,
@@ -15,8 +14,8 @@ const GREPTILE: &str = "greptile-apps[bot]";
 const AFTER_PUSH: &str = "2099-01-01T00:00:00Z";
 const BEFORE_PUSH: &str = "2001-01-01T00:00:00Z";
 
-async fn gated_request(label: &str) -> OwnerRequest {
-    let request = owner_request(label, &[]).await;
+async fn gated_request() -> OwnerRequest {
+    let request = owner_request(&[]).await;
     let repositories = request.state.metadata.repositories();
     repositories
         .set_github_review_bot_pull_requests(TEST_REPO_ID, &test_owner_id(), true, unix_now())
@@ -162,8 +161,8 @@ async fn listed_status(request: &OwnerRequest) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_required_bot_holds_the_merge_until_it_finishes_the_latest_head() {
-    let request = gated_request("review-bot-gate").await;
-    let (fake, head) = (&request.fake, request.head());
+    let request = gated_request().await;
+    let (fake, head) = (&request.fake, request.tested().await);
     let now = unix_now();
     assert_eq!(
         bot_states(&request).await,
@@ -224,21 +223,13 @@ async fn a_required_bot_holds_the_merge_until_it_finishes_the_latest_head() {
         (states("clear", "working"), "Ready".into())
     );
 
-    push_change(
-        &request.source,
-        &request.remote,
-        "refs/heads/checks",
-        "request.txt",
-        "revised work\n",
-        "revise request",
-    )
-    .unwrap();
+    request.revise("revised work\n").await;
     push_pass(&request.state, unix_now()).await;
     codex_comments(
         &request,
         "edited",
         &codex_state_on(
-            (&request.head(), "completed"),
+            (&request.tested().await, "completed"),
             (&head, "completed"),
             "false",
         ),
@@ -253,8 +244,8 @@ async fn a_required_bot_holds_the_merge_until_it_finishes_the_latest_head() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unresolved_bot_discussion_blocks_the_merge_until_it_is_resolved() {
-    let request = gated_request("review-bot-findings").await;
-    let head = request.head();
+    let request = gated_request().await;
+    let head = request.tested().await;
     codex_comments(
         &request,
         "created",
@@ -322,9 +313,9 @@ async fn an_unresolved_bot_discussion_blocks_the_merge_until_it_is_resolved() {
     assert_eq!(bot_states(&request).await.1, "Ready".to_string());
 }
 
-async fn greptile_thread_request(label: &str) -> OwnerRequest {
-    let request = gated_request(label).await;
-    let head = request.head();
+async fn greptile_thread_request() -> OwnerRequest {
+    let request = gated_request().await;
+    let head = request.tested().await;
     codex_comments(
         &request,
         "created",
@@ -408,7 +399,7 @@ async fn thread_discussion(request: &OwnerRequest) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thread_resolution_github_had_not_settled_on_reaches_its_discussion() {
-    let request = greptile_thread_request("review-bot-late-resolution").await;
+    let request = greptile_thread_request().await;
 
     request.fake.report_review_thread(702, None);
     assert_eq!(
@@ -439,7 +430,7 @@ async fn a_thread_resolution_github_had_not_settled_on_reaches_its_discussion() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_maintainer_reopening_a_github_resolved_thread_keeps_it_open() {
-    let request = greptile_thread_request("review-bot-reopened-resolution").await;
+    let request = greptile_thread_request().await;
     request
         .fake
         .report_review_thread(702, Some(("octo-writer", 502)));
@@ -504,16 +495,8 @@ async fn reconcile_now(request: &OwnerRequest) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thumbs_up_counts_only_after_the_head_reached_github() {
-    let request = gated_request("review-bot-delivery").await;
-    push_change(
-        &request.source,
-        &request.remote,
-        "refs/heads/checks",
-        "request.txt",
-        "revised work\n",
-        "revise request",
-    )
-    .unwrap();
+    let request = gated_request().await;
+    request.revise("revised work\n").await;
     request
         .fake
         .pulls
@@ -550,7 +533,7 @@ async fn a_thumbs_up_counts_only_after_the_head_reached_github() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thumbs_up_on_the_comment_that_asked_for_the_review_clears_the_bot() {
-    let request = gated_request("review-bot-comment-reaction").await;
+    let request = gated_request().await;
     let pulls = &request.fake.pulls;
     for _ in 0..12 {
         let earlier = pulls.request_review_as(1, "octocat", "@greptileai review");
@@ -579,8 +562,8 @@ async fn a_thumbs_up_on_the_comment_that_asked_for_the_review_clears_the_bot() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_findings_hold_the_merge_until_their_review_is_imported() {
-    let request = gated_request("review-bot-import").await;
-    let head = request.head();
+    let request = gated_request().await;
+    let head = request.tested().await;
     request.fake.report_pull_review(
         serde_json::json!({
             "id": 301,
@@ -623,7 +606,7 @@ async fn codex_findings_hold_the_merge_until_their_review_is_imported() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_newest_reactions_are_read_past_a_thousand_older_ones() {
-    let request = gated_request("review-bot-newest").await;
+    let request = gated_request().await;
     request
         .fake
         .pulls
@@ -635,7 +618,7 @@ async fn the_newest_reactions_are_read_past_a_thousand_older_ones() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn required_bots_hold_the_merge_only_while_review_bot_pull_requests_are_on() {
-    let request = gated_request("review-bot-carriers-off").await;
+    let request = gated_request().await;
     let checks = request.checks().await;
     assert_eq!(checks["review_bots_enforced"], true);
     assert_eq!(checks["mergeability"]["status"], "ReviewsPending");
@@ -656,7 +639,7 @@ async fn required_bots_hold_the_merge_only_while_review_bot_pull_requests_are_on
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_required_bot_that_never_starts_after_the_review_request_turns_advisory() {
-    let request = gated_request("review-bot-silent").await;
+    let request = gated_request().await;
     let state = &request.state;
     state
         .metadata

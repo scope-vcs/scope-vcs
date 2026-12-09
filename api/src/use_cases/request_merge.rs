@@ -84,16 +84,14 @@ pub(crate) async fn merge_request(
     };
     observed
         .run(state, async {
-            let checked = authorize_merge(state, &command)
-                .await
-                .map_err(RequestMergeFailure::into_api_error)?;
-            observed
-                .repository_id
-                .resolve(&checked.context.record.incarnation_id);
-            observed.request_id.resolve(&checked.request.id);
-            Box::pin(merge_authorized(state, &command, checked))
-                .await
-                .map_err(RequestMergeFailure::into_api_error)
+            Box::pin(authorize_and_merge(state, &command, |checked| {
+                observed
+                    .repository_id
+                    .resolve(&checked.context.record.incarnation_id);
+                observed.request_id.resolve(&checked.request.id);
+            }))
+            .await
+            .map_err(RequestMergeFailure::into_api_error)
         })
         .await
 }
@@ -102,8 +100,49 @@ pub(crate) async fn merge_request_inner(
     state: &AppState,
     command: &MergeRequestCommand,
 ) -> Result<MergeRequestResult, RequestMergeFailure> {
-    let checked = authorize_merge(state, command).await?;
-    merge_authorized(state, command, checked).await
+    Box::pin(authorize_and_merge(state, command, |_| ())).await
+}
+
+async fn authorize_and_merge(
+    state: &AppState,
+    command: &MergeRequestCommand,
+    authorized: impl Fn(&CheckedMerge),
+) -> Result<MergeRequestResult, RequestMergeFailure> {
+    let mut attempt = 1;
+    loop {
+        let checked = authorize_merge(state, command).await?;
+        authorized(&checked);
+        let record = checked.context.record.clone();
+        let failure = match merge_authorized(state, command, checked).await {
+            Err(failure) => failure,
+            merged => return merged,
+        };
+        if !retries_preparation(&failure, attempt)
+            || !native_authorization_moved(state, &record).await?
+        {
+            return Err(failure);
+        }
+        tracing::debug!(
+            attempt,
+            "the repository moved after the merge was authorized; authorizing again"
+        );
+        attempt += 1;
+    }
+}
+
+async fn native_authorization_moved(
+    state: &AppState,
+    record: &scope_domain::repository::RepoRecord,
+) -> Result<bool, ApiError> {
+    if record.vcs_backend != scope_domain::repository::VcsBackend::Native {
+        return Ok(false);
+    }
+    let current = state
+        .metadata
+        .native_vcs()
+        .repository_change_version(&record.id)
+        .await?;
+    Ok(current != Some(record.change_version))
 }
 
 async fn merge_authorized(

@@ -3,7 +3,7 @@ use crate::{
     git::command::git_stdout_text,
     workflow_tests::{
         fake_github::{GITHUB_REPOSITORY_ID, github_api},
-        git_request_refs::github_checks::push_pass,
+        github_checks::push_pass,
     },
 };
 use scope_postgres::db::{NativeAnchorQuery, NativeAnchorScope, NativeAnchorTarget};

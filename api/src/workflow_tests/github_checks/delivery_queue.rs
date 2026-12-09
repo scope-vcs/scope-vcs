@@ -18,7 +18,7 @@ async fn queue_check_run(request: &OwnerRequest, delivery_id: &str) {
         &request.state,
         delivery_id,
         "check_run",
-        check_run_delivery(&request.head()),
+        check_run_delivery(&request.tested().await),
         WEBHOOK_SECRET,
     )
     .await;
@@ -31,10 +31,10 @@ async fn process_at(state: &AppState, now_unix: u64) -> usize {
         .unwrap()
 }
 
-async fn pushed_request(label: &str) -> OwnerRequest {
-    let request = owner_request(label, &[REQUIRED_CHECK]).await;
+async fn pushed_request() -> OwnerRequest {
+    let request = owner_request(&[REQUIRED_CHECK]).await;
     assert_eq!(push_pass(&request.state, unix_now()).await, 1);
-    let head = request.head();
+    let head = request.tested().await;
     request
         .fake
         .report_check_runs(&head, vec![check_run(1, REQUIRED_CHECK, &head, None)]);
@@ -47,7 +47,7 @@ async fn first_check_status(request: &OwnerRequest) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deliveries_are_answered_before_any_github_read_and_one_commit_is_read_once() {
-    let request = pushed_request("deliveries-coalesced").await;
+    let request = pushed_request().await;
     let (state, fake) = (&request.state, &request.fake);
 
     for delivery_id in ["first", "second", "third", "first"] {
@@ -64,7 +64,7 @@ async fn deliveries_are_answered_before_any_github_read_and_one_commit_is_read_o
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rate_limit_keeps_deliveries_stops_github_reads_and_resumes_at_the_reset() {
-    let request = pushed_request("deliveries-rate-limited").await;
+    let request = pushed_request().await;
     let (state, fake) = (&request.state, &request.fake);
     let now = unix_now();
     let reset = now + 15 * 60;
@@ -90,7 +90,7 @@ async fn a_rate_limit_keeps_deliveries_stops_github_reads_and_resumes_at_the_res
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_github_could_not_serve_is_retried_on_the_usual_schedule() {
-    let request = pushed_request("deliveries-retried").await;
+    let request = pushed_request().await;
     let (state, fake) = (&request.state, &request.fake);
     fake.check_runs_unavailable.store(true, Ordering::SeqCst);
 
@@ -109,14 +109,15 @@ async fn a_read_github_could_not_serve_is_retried_on_the_usual_schedule() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn work_slower_than_the_lease_gives_unstarted_deliveries_back_without_spending_attempts() {
-    let request = pushed_request("deliveries-slow").await;
+    let request = pushed_request().await;
     let (state, fake) = (&request.state, &request.fake);
     let repositories = state.metadata.repositories();
-    let last = check_run_delivery(&request.head()).to_string();
+    let tested = request.tested().await;
+    let last = check_run_delivery(&tested).to_string();
     for (delivery_id, head_sha, received_at_unix) in [
         ("first", "1".repeat(40), 1),
         ("second", "2".repeat(40), 2),
-        ("last", request.head(), 3),
+        ("last", tested, 3),
     ] {
         let payload = check_run_delivery(&head_sha).to_string();
         repositories

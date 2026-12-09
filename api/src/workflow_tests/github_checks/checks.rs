@@ -1,4 +1,3 @@
-use super::github_checks::checks;
 use super::*;
 use scope_api_contract::routes::repo_request;
 
@@ -8,43 +7,25 @@ fn merge_route(request_id: &str) -> String {
     scope_api_contract::routes::repo_request_merge(TEST_REPO_OWNER, TEST_REPO_NAME, request_id)
 }
 
-async fn owner_request_push(label: &str) -> (AppState, String, TestServer) {
-    let (state, source, _base_head) =
-        super::super::push_intent_completion::published_git_fixture(label).await;
-    let app = router(state.clone());
-    let bearer = bearer_header();
-    let started = api_request(
-        app.clone(),
-        "POST",
-        &format!("/v1/repos/{TEST_REPO_ID}/requests"),
-        Some(&bearer),
-        Some(r#"{"name":"checks","view":"private"}"#),
-    )
-    .await;
-    let request_id = expect_json(started, StatusCode::OK).await["request"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    let (origin, server) = spawn_test_server(&state).await;
-    let remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    configure_bearer_header(&source, &remote, &bearer);
-    push_change(
-        &source,
-        &remote,
-        "refs/heads/checks",
-        "request.txt",
-        "request work\n",
-        "request change",
-    )
-    .unwrap();
-    submit_request(app, &request_id, &bearer).await;
-    (state, request_id, server)
+async fn owner_request_without_github() -> (AppState, String) {
+    let native = native().await;
+    native.seed_main().await;
+    let request_id = native.start_request_id(&owner(), "checks", "private").await;
+    native
+        .revise_files(
+            ("private", &owner()),
+            &request_id,
+            &[(REQUEST_FILE, b"request work\n")],
+        )
+        .await;
+    native.submit(&owner(), &request_id).await;
+    native.state.check_refreshes.settled().await;
+    (native.state, request_id)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn heads_in_a_repository_without_github_owe_no_checks() {
-    let (state, request_id, _server) = owner_request_push("request-checks-none").await;
+    let (state, request_id) = owner_request_without_github().await;
 
     let checks = checks(&state, &request_id, &bearer_header()).await;
 
@@ -89,10 +70,10 @@ async fn listed_status(state: &AppState, request_id: &str) -> serde_json::Value 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_head_whose_evaluation_failed_is_recovered_without_a_viewer() {
-    let (state, request_id, _server) = owner_request_push("request-checks-unevaluated").await;
+    let (state, request_id) = owner_request_without_github().await;
     forget_evaluations(&state, &request_id).await;
-    insert_member_user(&state).await;
-    let member = bearer_header_for(MEMBER_SUBJECT, MEMBER_EMAIL);
+    insert_reader(&state).await;
+    let member = reader();
 
     assert_eq!(
         listed_status(&state, &request_id).await,
@@ -183,7 +164,7 @@ async fn a_head_whose_evaluation_failed_is_recovered_without_a_viewer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_merge_rechecks_a_repository_that_moved_after_authorization() {
-    let (state, request_id, _server) = owner_request_push("request-merge-moved-main").await;
+    let (state, request_id) = owner_request_without_github().await;
     forget_evaluations(&state, &request_id).await;
     state
         .metadata

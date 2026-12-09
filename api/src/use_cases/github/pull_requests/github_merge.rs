@@ -4,7 +4,7 @@ use scope_domain::{
     github::connection::GitHubConnection,
     requests::{
         GITHUB_MERGE_PENDING_MESSAGE, GitHubBranch, GitHubHeadRead, GitHubMainContainment,
-        GitHubMergeOutlook, GitHubPullRequest,
+        GitHubMergeOutlook, GitHubPullRequest, Request,
     },
 };
 
@@ -27,7 +27,7 @@ pub(super) async fn settle(
         return Ok(Flow::Continue);
     };
     let head = GitHubHeadRead {
-        oid: github_head.to_string(),
+        carries_request_head: carries_request_head(state, &request, github_head).await?,
         scope_push_pending: state
             .metadata
             .requests()
@@ -59,6 +59,27 @@ pub(super) async fn settle(
         }
         None => Ok(Flow::Continue),
     }
+}
+
+async fn carries_request_head(
+    state: &AppState,
+    request: &Request,
+    github_head: &str,
+) -> Result<bool, JobFailure> {
+    let Some(head_oid) = request.head_oid() else {
+        return Ok(false);
+    };
+    if head_oid == github_head {
+        return Ok(true);
+    }
+    let evaluation = state
+        .metadata
+        .requests()
+        .request_check_evaluation(&request.id, head_oid)
+        .await?;
+    Ok(evaluation.is_some_and(|evaluation| {
+        !evaluation.tests_check_commit() && evaluation.tested_oid == github_head
+    }))
 }
 
 async fn github_main_containment(

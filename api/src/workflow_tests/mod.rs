@@ -62,6 +62,7 @@ mod dependencies;
 mod device_login;
 mod fake_github;
 mod git_binary;
+mod git_client;
 mod git_fixtures;
 mod git_http;
 mod git_http_gzip;
@@ -71,6 +72,7 @@ mod git_receive;
 mod git_receive_config;
 mod git_request_refs;
 mod git_transport_access;
+mod github_checks;
 mod github_connection;
 mod github_issue_imports;
 mod github_run_imports;
@@ -100,6 +102,7 @@ mod requests;
 mod runtime_budgets;
 
 use auth_fixtures::*;
+use git_client::*;
 use git_fixtures::{receive_pack_access, *};
 use http::{api_request, get};
 
@@ -344,96 +347,13 @@ fn member_permissions(
     }
 }
 
-fn immediate<T>(future: impl std::future::Future<Output = T>) -> T {
-    future
-        .now_or_never()
-        .expect("in-memory object storage completes without waiting")
-}
-
-fn source_blob(state: &AppState, content: &str) -> scope_domain::content::SourceBlob {
-    immediate(put_source_blob(
-        state.object_store.as_ref(),
-        content.as_bytes(),
-    ))
-    .unwrap()
-}
-
-async fn blob_content(
-    state: &AppState,
-    blob: &scope_domain::content::SourceBlob,
-    repo: &Repository,
-) -> String {
-    let git_source = repo
-        .git_head
-        .as_ref()
-        .map(|head| (repo.incarnation(), head));
-    String::from_utf8(
-        crate::git::content::source_content_bytes(state, blob, git_source)
-            .await
-            .unwrap(),
-    )
-    .unwrap()
+fn test_repo_incarnation() -> scope_domain::repository::RepositoryIncarnation {
+    scope_domain::repository::RepositoryIncarnation::new(TEST_REPO_ID, "repoi_workflow_test")
+        .expect("test repository identity is valid")
 }
 
 fn repo_config(default_zone: ZoneId) -> RepoConfig {
     RepoConfig::with_default_zone(default_zone)
-}
-
-struct DeleteFailsObjectStore;
-
-#[async_trait::async_trait]
-impl ObjectStore for DeleteFailsObjectStore {
-    async fn put(
-        &self,
-        _key: &str,
-        _bytes: Vec<u8>,
-    ) -> Result<(), scope_storage::ObjectStoreError> {
-        Ok(())
-    }
-
-    async fn read_to(
-        &self,
-        _key: &str,
-        _max_bytes: u64,
-        _output: &mut (dyn tokio::io::AsyncWrite + Send + Unpin),
-    ) -> Result<u64, scope_storage::ObjectStoreError> {
-        Err(scope_storage::ObjectStoreError::not_found(
-            "object not found",
-        ))
-    }
-
-    async fn delete(&self, _key: &str) -> Result<(), scope_storage::ObjectStoreError> {
-        Err(scope_storage::ObjectStoreError::service_unavailable(
-            "delete failed",
-        ))
-    }
-}
-
-fn logical_commit(id: &str, message: &str, changes: Vec<FileChange>) -> LogicalCommit {
-    LogicalCommit {
-        occurred_at_unix: None,
-        id: id.into(),
-        origin: LogicalCommitOrigin::CanonicalPush {
-            source_head_oid: id.to_string(),
-        },
-        author_id: test_owner_id(),
-        message: message.into(),
-        changes,
-    }
-}
-
-fn history_change(
-    path: &str,
-    label: ZoneId,
-    old: Option<scope_domain::content::SourceBlob>,
-    new: Option<scope_domain::content::SourceBlob>,
-) -> FileChange {
-    FileChange {
-        path: ScopePath::parse(path).unwrap(),
-        label,
-        old_content: old,
-        new_content: new,
-    }
 }
 
 async fn submit_request(app: axum::Router, request_id: &str, bearer: &str) {

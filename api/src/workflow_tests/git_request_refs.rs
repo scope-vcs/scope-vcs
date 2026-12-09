@@ -21,12 +21,8 @@ const PRIVATE_REQUEST_ID: &str = "req_private";
 const PRIVATE_REQUEST_REF: &str = "refs/heads/private-request";
 
 mod cache;
-mod checks;
 mod code_reads;
 mod diff_stats;
-pub(super) mod github_checks;
-mod github_connection_and_runs;
-mod github_main_publication;
 mod http;
 mod landed;
 mod landing;
@@ -255,11 +251,6 @@ async fn stored_request(state: &AppState, id: &str) -> Request {
         .await
         .unwrap()
         .unwrap()
-}
-
-async fn reviewed_head_body(state: &AppState, request_id: &str) -> String {
-    serde_json::json!({ "expected_head_oid": stored_request(state, request_id).await.change().unwrap().head_oid })
-        .to_string()
 }
 
 async fn request_event_count(state: &AppState) -> usize {

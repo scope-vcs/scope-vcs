@@ -297,7 +297,7 @@ fn a_merged_carrier_waits_while_github_may_record_the_merge_and_closes_when_it_n
     }
 
     let read = |oid: &str, scope_push_pending, github_main| GitHubHeadRead {
-        oid: oid.into(),
+        carries_request_head: oid == HEAD,
         scope_push_pending,
         github_main,
     };

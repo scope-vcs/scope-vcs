@@ -136,7 +136,7 @@ async fn read_statuses(
     {
         queue_review_import(state, reconcile, review_id).await?;
     }
-    Ok(Some(github_review_bot_statuses(
+    let statuses = github_review_bot_statuses(
         &reviews.bots,
         &signals,
         head_oid,
@@ -147,7 +147,16 @@ async fn read_statuses(
         },
         reconcile.review_request.as_ref(),
         now_unix,
-    )))
+    );
+    Ok(Some(
+        statuses
+            .into_iter()
+            .map(|status| GitHubReviewBotStatus {
+                head_oid: scope_head.to_string(),
+                ..status
+            })
+            .collect(),
+    ))
 }
 
 async fn queue_review_import(

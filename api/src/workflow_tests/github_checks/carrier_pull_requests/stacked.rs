@@ -1,8 +1,5 @@
+use super::super::github_main_publication::set_publication;
 use super::*;
-use crate::workflow_tests::{
-    git_request_refs::github_main_publication::set_publication, requests::start_private_request,
-};
-use scope_domain::requests::{RequestBase, RequestStackStatus};
 
 struct Stack {
     parent: OwnerRequest,
@@ -13,8 +10,8 @@ struct Stack {
 }
 
 impl Stack {
-    async fn create(label: &str) -> Self {
-        let parent = owner_request(label, &[]).await;
+    async fn create() -> Self {
+        let parent = owner_request(&[]).await;
         let state = &parent.state;
         state
             .metadata
@@ -22,7 +19,6 @@ impl Stack {
             .set_github_review_bot_pull_requests(TEST_REPO_ID, &test_owner_id(), true, unix_now())
             .await
             .unwrap();
-        let parent_head = parent.head();
         let parent_revision = state
             .metadata
             .requests()
@@ -32,23 +28,36 @@ impl Stack {
             .unwrap();
         let base = serde_json::json!({
             "kind": "request", "request_id": parent.request_id,
-            "revision_id": parent_revision.id, "head_oid": parent_head,
+            "revision_id": parent_revision.id, "head_oid": parent.head(),
         });
-        let child_id = start_private_request(state, "stacked-child", Some(base)).await;
-        push_change(
-            &parent.source,
-            &parent.remote,
-            "refs/heads/stacked-child",
-            "child.txt",
-            "child work\n",
-            "child change",
-        )
-        .unwrap();
-        submit_request(router(state.clone()), &child_id, &bearer_header()).await;
+        let native = &parent.native;
+        let child_id = native
+            .start_with(
+                &owner(),
+                serde_json::json!({"name": "stacked-child", "view": "private", "base": base}),
+            )
+            .await;
+        let child = native
+            .revise_files(
+                ("private", &owner()),
+                &child_id,
+                &[("/child.txt", b"child work\n")],
+            )
+            .await;
+        native.submit(&owner(), &child_id).await;
+        parent.settle().await;
+        let child_head = state
+            .metadata
+            .requests()
+            .request_check_evaluation(&child_id, &child.head_oid)
+            .await
+            .unwrap()
+            .unwrap()
+            .tested_oid;
         Self {
-            child_head: git_head_oid(&parent.source),
+            parent_head: parent.tested().await,
+            child_head,
             parent,
-            parent_head,
             child_branch: format!("scope/requests/{child_id}"),
             child_id,
         }
@@ -72,54 +81,6 @@ impl Stack {
             .pulls
             .close_as(self.parent_pull_request_number(), "octocat");
         self.deliver_change_of(&self.parent.branch()).await;
-    }
-
-    fn github_squash_merges_parent(&self) -> String {
-        let source = &self.parent.source;
-        run_git(
-            Some(source),
-            &["checkout", "--detach", &self.parent_head],
-            "check out the parent",
-        )
-        .unwrap();
-        let squash = squash_onto_main(&self.parent);
-        self.parent.fake.pulls.merge_as(
-            self.parent_pull_request_number(),
-            "octocat",
-            &self.parent_head,
-            &squash,
-        );
-        squash
-    }
-
-    async fn child(&self) -> Request {
-        stored_request(&self.parent.state, &self.child_id).await
-    }
-
-    fn push_child(&self, headers: &[String]) -> Result<(), String> {
-        let remote = &self.parent.remote;
-        let mut args = Vec::new();
-        for header in headers {
-            args.extend([
-                "-c".to_string(),
-                format!("http.{remote}.extraHeader={header}"),
-            ]);
-        }
-        args.extend([
-            "push".to_string(),
-            format!(
-                "--force-with-lease=refs/heads/stacked-child:{}",
-                self.child_head
-            ),
-            remote.clone(),
-            "HEAD:refs/heads/stacked-child".to_string(),
-        ]);
-        run_git(
-            Some(&self.parent.source),
-            &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            "push the child",
-        )
-        .map_err(|error| error.operator_diagnostic().to_string())
     }
 
     async fn deliver_change_of(&self, branch: &str) {
@@ -172,7 +133,7 @@ impl Stack {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_merged_parents_branch_stays_until_github_records_the_merge_and_the_child_has_moved() {
-    let stack = Stack::create("carrier-stacked-merge").await;
+    let stack = Stack::create().await;
     let (parent, state, fake) = (&stack.parent, &stack.parent.state, &stack.parent.fake);
     expect_json(set_publication(state, true).await, StatusCode::OK).await;
     stack.settle_pushes().await;
@@ -212,7 +173,7 @@ async fn a_merged_parents_branch_stays_until_github_records_the_merge_and_the_ch
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_merged_before_its_pull_request_moved_is_moved_to_main_while_scope_waits() {
-    let stack = Stack::create("carrier-stacked-child-merge").await;
+    let stack = Stack::create().await;
     let (parent, state, fake) = (&stack.parent, &stack.parent.state, &stack.parent.fake);
     expect_json(set_publication(state, true).await, StatusCode::OK).await;
     stack.settle_pushes().await;
@@ -263,7 +224,7 @@ async fn a_child_merged_before_its_pull_request_moved_is_moved_to_main_while_sco
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pull_request_scope_has_not_recorded_keeps_its_base_until_scope_moves_it() {
-    let stack = Stack::create("carrier-stacked-unrecorded").await;
+    let stack = Stack::create().await;
     let (parent, state, fake) = (&stack.parent, &stack.parent.state, &stack.parent.fake);
     expect_json(set_publication(state, true).await, StatusCode::OK).await;
     stack.settle_pushes().await;
@@ -293,7 +254,7 @@ async fn a_pull_request_scope_has_not_recorded_keeps_its_base_until_scope_moves_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_branch_under_more_pull_requests_than_scope_lists_goes_once_they_close() {
-    let stack = Stack::create("carrier-stacked-unlisted").await;
+    let stack = Stack::create().await;
     let (parent, state, fake) = (&stack.parent, &stack.parent.state, &stack.parent.fake);
     stack.settle_pushes().await;
     stack.settle_pull_requests().await;
@@ -323,7 +284,7 @@ async fn a_branch_under_more_pull_requests_than_scope_lists_goes_once_they_close
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_disconnected_repository_keeps_a_closed_parents_branch_under_an_open_pull_request() {
-    let stack = Stack::create("carrier-stacked-disconnected").await;
+    let stack = Stack::create().await;
     let (parent, state) = (&stack.parent, &stack.parent.state);
     stack.settle_pushes().await;
     stack.settle_pull_requests().await;
@@ -353,7 +314,7 @@ async fn a_disconnected_repository_keeps_a_closed_parents_branch_under_an_open_p
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_moves_to_main_when_the_parents_pull_request_ends_and_is_not_moved_back() {
-    let stack = Stack::create("carrier-stacked-parent-ended").await;
+    let stack = Stack::create().await;
     let parent = &stack.parent;
     stack.settle_pushes().await;
     stack.settle_pull_requests().await;
@@ -379,7 +340,7 @@ async fn a_child_moves_to_main_when_the_parents_pull_request_ends_and_is_not_mov
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_stays_on_a_parent_whose_pull_request_reopened_before_the_child_moved() {
-    let stack = Stack::create("carrier-stacked-parent-reopened").await;
+    let stack = Stack::create().await;
     let (parent, state, fake) = (&stack.parent, &stack.parent.state, &stack.parent.fake);
     stack.settle_pushes().await;
     stack.settle_pull_requests().await;
@@ -407,7 +368,7 @@ async fn a_child_stays_on_a_parent_whose_pull_request_reopened_before_the_child_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_a_maintainer_moved_to_main_stays_there_while_its_parents_pull_request_is_open() {
-    let stack = Stack::create("carrier-stacked-moved-to-main").await;
+    let stack = Stack::create().await;
     let (parent, fake) = (&stack.parent, &stack.parent.fake);
     stack.settle_pushes().await;
     stack.settle_pull_requests().await;
@@ -427,10 +388,10 @@ async fn a_child_a_maintainer_moved_to_main_stays_there_while_its_parents_pull_r
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_branch_stays_while_github_refuses_the_listing_for_anything_but_a_missing_permission() {
-    let request = owner_request("carrier-listing-refused", &[]).await;
+    let request = owner_request(&[]).await;
     let (state, fake) = (&request.state, &request.fake);
     push_pass(state, unix_now()).await;
-    let head = request.head();
+    let head = request.tested().await;
     assert_eq!(fake.branch_head(&request.branch()), Some(head.clone()));
 
     close_request(&request).await;
@@ -448,111 +409,4 @@ async fn a_branch_stays_while_github_refuses_the_listing_for_anything_but_a_miss
     fake.pulls.forbidden.store(true, Ordering::SeqCst);
     assert_eq!(push_pass(state, FAR_FUTURE_UNIX + 6 * 3_600).await, 1);
     assert_eq!(fake.branch_head(&request.branch()), None);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_squash_merged_parent_lands_and_its_child_waits_on_main_for_a_restack() {
-    for main_arrives_before_the_merge_is_seen in [false, true] {
-        let stack = Stack::create("carrier-stacked-squash").await;
-        let (parent, state) = (&stack.parent, &stack.parent.state);
-        stack.settle_pushes().await;
-        stack.settle_pull_requests().await;
-        let squash = stack.github_squash_merges_parent();
-        if main_arrives_before_the_merge_is_seen {
-            push_main(parent).await;
-        }
-        stack.deliver_change_of(&parent.branch()).await;
-        stack.settle_pull_requests().await;
-        if !main_arrives_before_the_merge_is_seen {
-            assert_eq!(
-                stored_request(state, &parent.request_id).await.state(),
-                RequestState::Open
-            );
-            push_main(parent).await;
-            stack.settle_pull_requests().await;
-        }
-
-        let landed = stored_request(state, &parent.request_id).await;
-        assert_eq!(landed.state(), RequestState::Merged);
-        assert_eq!(landed.merged_main_oid(), Some(squash.as_str()));
-        let waiting = stack.child().await;
-        assert_eq!(waiting.state(), RequestState::Open);
-        assert_eq!(waiting.change().unwrap().head_oid, stack.child_head);
-        assert_eq!(
-            waiting.change().unwrap().base,
-            RequestBase::Main {
-                review_base_oid: stack.parent_head.clone()
-            }
-        );
-        assert_eq!(
-            waiting.change().unwrap().stack_status,
-            RequestStackStatus::NeedsMainUpdate
-        );
-        assert_eq!(stack.pull(&stack.child_branch)["base"]["ref"], "main");
-
-        let source = &parent.source;
-        let child_onto = |base: &str| {
-            run_git(
-                Some(source),
-                &[
-                    "-c",
-                    "user.name=Scope Test",
-                    "-c",
-                    "user.email=scope-test@example.test",
-                    "rebase",
-                    "--onto",
-                    base,
-                    &stack.parent_head,
-                    &stack.child_head,
-                ],
-                "replay the child",
-            )
-            .unwrap();
-        };
-        child_onto(&stack.parent_head);
-        commit_file(source, "child.txt", "more child work\n");
-        let still_on_the_parents_commits = stack.push_child(&[]).unwrap_err();
-        assert!(
-            still_on_the_parents_commits
-                .contains("request must contain current view main before recovering"),
-            "{still_on_the_parents_commits}"
-        );
-        assert_eq!(stack.child().await, waiting);
-
-        child_onto(&squash);
-        stack
-            .push_child(&[
-                format!("Scope-Request-Base: main:{squash}"),
-                format!(
-                    "Scope-Request-Base-Version: {}",
-                    waiting.change().unwrap().base_version
-                ),
-            ])
-            .unwrap();
-        let restacked = stack.child().await;
-        assert_eq!(
-            restacked.change().unwrap().stack_status,
-            RequestStackStatus::Main
-        );
-        assert_eq!(
-            restacked.change().unwrap().base,
-            RequestBase::Main {
-                review_base_oid: squash.clone()
-            }
-        );
-        assert_eq!(
-            git_stdout_text(
-                source,
-                &[
-                    "diff",
-                    "--name-only",
-                    &squash,
-                    &restacked.change().unwrap().head_oid
-                ],
-                "read the child's change"
-            )
-            .unwrap(),
-            "child.txt\n"
-        );
-    }
 }

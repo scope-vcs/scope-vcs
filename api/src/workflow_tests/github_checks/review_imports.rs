@@ -1,4 +1,4 @@
-use super::super::super::fake_github::{github_api, github_json, webhook};
+use super::super::fake_github::{github_api, github_json, webhook};
 use super::*;
 use crate::use_cases::github::review_imports::import_due_github_reviews;
 use scope_api_contract::routes::repo_request_action;
@@ -175,9 +175,9 @@ fn by_client_id<'a>(threads: &'a [serde_json::Value], client_id: &str) -> &'a se
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bot_review_on_the_carrier_pull_request_becomes_anchored_discussions() {
-    let owner = owner_request("review-import", &[]).await;
+    let owner = owner_request(&[]).await;
     list_review_bots(&owner, &["greptile-apps[bot]"]).await;
-    let head = owner.head();
+    let head = owner.tested().await;
     owner.fake.report_pull_review(
         serde_json::json!({
             "id": REVIEW_ID,
@@ -259,9 +259,9 @@ async fn a_bot_review_on_the_carrier_pull_request_becomes_anchored_discussions()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_listed_review_bots_and_github_users_who_can_write_are_imported() {
-    let owner = owner_request("review-import-authors", &[]).await;
+    let owner = owner_request(&[]).await;
     list_review_bots(&owner, &["greptile-apps[bot]"]).await;
-    let head = owner.head();
+    let head = owner.tested().await;
     let spam = user(501, "spam-reviewer[bot]", "Bot");
     let writer = user(502, "octo-writer", "User");
     let reader = user(503, "octo-reader", "User");
@@ -315,9 +315,9 @@ async fn only_listed_review_bots_and_github_users_who_can_write_are_imported() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thread_resolved_by_someone_who_cannot_write_stays_open() {
-    let owner = owner_request("review-import-threads", &[]).await;
+    let owner = owner_request(&[]).await;
     list_review_bots(&owner, &["greptile-apps[bot]"]).await;
-    let head = owner.head();
+    let head = owner.tested().await;
     owner
         .fake
         .report_permission("octo-reader", Some(("read", 503)));
@@ -354,9 +354,9 @@ async fn a_thread_resolved_by_someone_who_cannot_write_stays_open() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_resolution_by_a_renamed_login_that_now_belongs_to_a_writer_stays_open() {
-    let owner = owner_request("review-import-renamed-resolver", &[]).await;
+    let owner = owner_request(&[]).await;
     list_review_bots(&owner, &["greptile-apps[bot]"]).await;
-    let head = owner.head();
+    let head = owner.tested().await;
     owner
         .fake
         .report_permission("octo-writer", Some(("admin", 502)));
@@ -381,9 +381,9 @@ async fn a_resolution_by_a_renamed_login_that_now_belongs_to_a_writer_stays_open
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_late_resolution_delivery_follows_the_thread_state_on_github() {
-    let owner = owner_request("review-import-late-thread", &[]).await;
+    let owner = owner_request(&[]).await;
     list_review_bots(&owner, &["greptile-apps[bot]"]).await;
-    let head = owner.head();
+    let head = owner.tested().await;
     owner
         .fake
         .report_permission("octo-writer", Some(("write", 502)));
@@ -429,9 +429,9 @@ async fn a_late_resolution_delivery_follows_the_thread_state_on_github() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_thread_whose_first_comment_id_needs_64_bits_still_resolves() {
-    let owner = owner_request("review-import-wide-thread", &[]).await;
+    let owner = owner_request(&[]).await;
     list_review_bots(&owner, &["greptile-apps[bot]"]).await;
-    let head = owner.head();
+    let head = owner.tested().await;
     let root = 4_332_780_858;
     assert!(root > u64::from(u32::MAX));
     owner
@@ -457,8 +457,8 @@ async fn a_thread_whose_first_comment_id_needs_64_bits_still_resolves() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unlisted_bot_review_is_imported_once_its_bot_is_listed() {
-    let owner = owner_request("review-import-unlisted", &[]).await;
-    let head = owner.head();
+    let owner = owner_request(&[]).await;
+    let head = owner.tested().await;
     owner.fake.report_pull_review(
         review(REVIEW_ID, bot(), &head),
         vec![line_comment(601, &head, "request.txt", None, 1)],
@@ -526,8 +526,8 @@ async fn an_unlisted_bot_review_is_imported_once_its_bot_is_listed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_writer_reply_brings_in_the_unlisted_comment_it_answers() {
-    let owner = owner_request("review-import-vouched-root", &[]).await;
-    let head = owner.head();
+    let owner = owner_request(&[]).await;
+    let head = owner.tested().await;
     let writer = user(502, "octo-writer", "User");
     owner
         .fake
@@ -570,8 +570,8 @@ async fn a_writer_reply_brings_in_the_unlisted_comment_it_answers() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_review_skipped_after_its_bot_was_listed_still_imports() {
-    let owner = owner_request("review-import-late-skip", &[]).await;
-    let head = owner.head();
+    let owner = owner_request(&[]).await;
+    let head = owner.tested().await;
     owner.fake.report_pull_review(
         review(REVIEW_ID, bot(), &head),
         vec![line_comment(801, &head, "request.txt", None, 1)],

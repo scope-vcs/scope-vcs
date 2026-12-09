@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     vcs::backfill::backfill,
-    workflow_tests::{fake_github::FakeGitHub, git_request_refs::github_checks::connect_github},
+    workflow_tests::{fake_github::FakeGitHub, github_checks::connect_github},
 };
 use serde_json::Value;
 use std::{os::unix::fs::PermissionsExt as _, sync::Arc};

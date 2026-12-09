@@ -260,9 +260,7 @@ async fn parent_authorization_never_authorizes_its_child() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retargeted_child_requires_fresh_github_confirmation_before_automatic_landing() {
     use super::super::fake_github::{GITHUB_REPOSITORY_ID, check_run};
-    use super::super::git_request_refs::github_checks::{
-        REQUIRED_CHECK, connect_github, push_pass,
-    };
+    use super::super::github_checks::{REQUIRED_CHECK, connect_github, push_pass};
     use std::sync::atomic::Ordering;
 
     let mut fixture = NativeStackFixture::create().await;

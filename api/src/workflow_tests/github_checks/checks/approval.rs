@@ -1,4 +1,3 @@
-use super::super::github_checks::{REQUIRED_CHECK, connect_github, push_pass};
 use super::*;
 use scope_api_contract::routes::repo_request_checks_approve;
 
@@ -6,20 +5,19 @@ fn approve_route(request_id: &str) -> String {
     repo_request_checks_approve(TEST_REPO_OWNER, TEST_REPO_NAME, request_id)
 }
 
+fn reviewed_head_body(request: &OwnerRequest) -> String {
+    serde_json::json!({ "expected_head_oid": request.head() }).to_string()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checks_awaiting_approval_wait_for_a_maintainer_and_gate_the_merge() {
-    let (mut state, _owner_source) =
-        test_state_with_mergeable_request("request-checks-approval").await;
-    connect_github(&mut state, &[REQUIRED_CHECK]).await;
-    insert_member_user(&state).await;
-    let (_source, _remote, _server, _head) =
-        request_checkout(&state, "request-checks-approval-contributor").await;
+    let request = contributor_request(&[REQUIRED_CHECK]).await;
+    let state = request.state.clone();
     let app = router(state.clone());
-    let public = bearer_header_for(PUBLIC_SUBJECT, PUBLIC_EMAIL);
-    let member = bearer_header_for(MEMBER_SUBJECT, MEMBER_EMAIL);
-    submit_request(app.clone(), REQUEST_ID, &public).await;
+    let (public, member) = (contributor(), reader());
+    let request_id = request.request_id.as_str();
 
-    let waiting = checks(&state, REQUEST_ID, &member).await;
+    let waiting = checks(&state, request_id, &member).await;
     assert_eq!(waiting["state"], "awaiting-approval");
     assert_eq!(waiting["can_approve"], true);
     assert_eq!(waiting["checks"].as_array().unwrap().len(), 1);
@@ -27,16 +25,16 @@ async fn checks_awaiting_approval_wait_for_a_maintainer_and_gate_the_merge() {
     assert_eq!(waiting["checks"][0]["status"], serde_json::Value::Null);
     assert_eq!(waiting["mergeability"]["status"], "ChecksAwaitingApproval");
 
-    let contributor_view = checks(&state, REQUEST_ID, &public).await;
+    let contributor_view = checks(&state, request_id, &public).await;
     assert_eq!(contributor_view["state"], "awaiting-approval");
     assert_eq!(contributor_view["can_approve"], false);
 
     let refused = api_request(
         app.clone(),
         "POST",
-        &approve_route(REQUEST_ID),
+        &approve_route(request_id),
         Some(&public),
-        Some(&reviewed_head_body(&state, REQUEST_ID).await),
+        Some(&reviewed_head_body(&request)),
     )
     .await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
@@ -45,7 +43,7 @@ async fn checks_awaiting_approval_wait_for_a_maintainer_and_gate_the_merge() {
     let unapproved_merge = api_request(
         app.clone(),
         "POST",
-        &merge_route(REQUEST_ID),
+        &merge_route(request_id),
         Some(&member),
         None,
     )
@@ -59,9 +57,9 @@ async fn checks_awaiting_approval_wait_for_a_maintainer_and_gate_the_merge() {
         api_request(
             app.clone(),
             "POST",
-            &approve_route(REQUEST_ID),
+            &approve_route(request_id),
             Some(&member),
-            Some(&reviewed_head_body(&state, REQUEST_ID).await),
+            Some(&reviewed_head_body(&request)),
         )
         .await,
         StatusCode::OK,
@@ -73,7 +71,7 @@ async fn checks_awaiting_approval_wait_for_a_maintainer_and_gate_the_merge() {
     assert_eq!(push_pass(&state, unix_now()).await, 1);
 
     let pending_merge =
-        api_request(app, "POST", &merge_route(REQUEST_ID), Some(&member), None).await;
+        api_request(app, "POST", &merge_route(request_id), Some(&member), None).await;
     assert_eq!(
         expect_json(pending_merge, StatusCode::CONFLICT).await["message"],
         "CI has not finished"
@@ -82,22 +80,17 @@ async fn checks_awaiting_approval_wait_for_a_maintainer_and_gate_the_merge() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recorded_checks_can_be_approved_by_a_maintainer_after_the_request_closes() {
-    let (mut state, _owner_source) =
-        test_state_with_mergeable_request("closed-request-checks-approval").await;
-    connect_github(&mut state, &[REQUIRED_CHECK]).await;
-    insert_member_user(&state).await;
-    let (_source, _remote, _server, _head) =
-        request_checkout(&state, "closed-request-checks-approval-contributor").await;
+    let request = contributor_request(&[REQUIRED_CHECK]).await;
+    let state = request.state.clone();
     let app = router(state.clone());
-    let public = bearer_header_for(PUBLIC_SUBJECT, PUBLIC_EMAIL);
-    let member = bearer_header_for(MEMBER_SUBJECT, MEMBER_EMAIL);
-    submit_request(app.clone(), REQUEST_ID, &public).await;
+    let (public, member) = (contributor(), reader());
+    let request_id = request.request_id.as_str();
 
     let closed = expect_json(
         api_request(
             app.clone(),
             "DELETE",
-            &repo_request(TEST_REPO_OWNER, TEST_REPO_NAME, REQUEST_ID),
+            &repo_request(TEST_REPO_OWNER, TEST_REPO_NAME, request_id),
             Some(&public),
             None,
         )
@@ -107,20 +100,20 @@ async fn recorded_checks_can_be_approved_by_a_maintainer_after_the_request_close
     .await;
     assert_eq!(closed["deleted"], false);
 
-    let waiting = checks(&state, REQUEST_ID, &member).await;
+    let waiting = checks(&state, request_id, &member).await;
     assert_eq!(waiting["state"], "awaiting-approval");
     assert_eq!(waiting["can_approve"], true);
     assert_eq!(waiting["mergeability"]["status"], "Closed");
 
-    let contributor_view = checks(&state, REQUEST_ID, &public).await;
+    let contributor_view = checks(&state, request_id, &public).await;
     assert_eq!(contributor_view["can_approve"], false);
 
     let refused = api_request(
         app.clone(),
         "POST",
-        &approve_route(REQUEST_ID),
+        &approve_route(request_id),
         Some(&public),
-        Some(&reviewed_head_body(&state, REQUEST_ID).await),
+        Some(&reviewed_head_body(&request)),
     )
     .await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
@@ -129,9 +122,9 @@ async fn recorded_checks_can_be_approved_by_a_maintainer_after_the_request_close
         api_request(
             app.clone(),
             "POST",
-            &approve_route(REQUEST_ID),
+            &approve_route(request_id),
             Some(&member),
-            Some(&reviewed_head_body(&state, REQUEST_ID).await),
+            Some(&reviewed_head_body(&request)),
         )
         .await,
         StatusCode::OK,

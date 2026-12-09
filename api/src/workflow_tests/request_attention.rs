@@ -206,9 +206,7 @@ async fn reply_wait_is_atomic_and_only_other_activity_reactivates_attention() {
     attention
         .apply("settle", activity_version(&woke_from_wait), None)
         .await;
-    let mut snapshot = source_blob(&state, "incoming request revision");
     let revision_head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    snapshot.git_oid = revision_head.to_string();
     state
         .metadata
         .requests()
