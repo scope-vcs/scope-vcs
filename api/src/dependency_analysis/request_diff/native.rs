@@ -21,8 +21,6 @@ use scope_vcs::{DeltaOp, ObjectId, ZoneEntry, native_empty_main_oid};
 use std::collections::BTreeMap;
 
 const PRUNED_HISTORY: &str = "Dependency diff is unavailable because Scope pruned the main history this request compares against.";
-const NATIVE_UNAVAILABLE: &str =
-    "Dependency diff is unavailable because native Scope VCS is disabled.";
 
 type Tree = BTreeMap<ScopePath, (ZoneId, ZoneEntry)>;
 type Blobs = BTreeMap<ObjectId, Vec<u8>>;
@@ -43,9 +41,6 @@ pub(super) async fn request_dependency_diff(
     repo_config: &RepoConfig,
     main_graph: Option<&DependencyGraphCacheKey>,
 ) -> Result<RequestDependencyDiff, ApiError> {
-    if !state.native_vcs_enabled {
-        return Ok(RequestDependencyDiff::Failed(NATIVE_UNAVAILABLE));
-    }
     let store = state.metadata.native_vcs();
     let repo_id = incarnation.repository_id();
     let Some(recorded) = state

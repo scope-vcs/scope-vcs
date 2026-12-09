@@ -201,11 +201,6 @@ const UPDATE_DEMO_CACHE_NOTE: &str =
 const UPDATE_DEMO_CSV_EXPORT: &str = "export function toCsv(columns: string[], rows: string[][]) {\n  return [columns, ...rows].map((row) => row.join(',')).join('\\n')\n}\n";
 
 pub(crate) async fn seed(state: &AppState, seed_user: DevSeedUser) -> Result<(), ApiError> {
-    if !state.native_vcs_enabled {
-        return Err(ApiError::internal_message(
-            "the local dev seed stores native Scope VCS repositories; set SCOPE_NATIVE_VCS=1",
-        ));
-    }
     let owner = seed_user_account(seed_user);
     let mut catalog = CatalogFixture::default();
     for user in std::iter::once(owner.clone()).chain(request_discussions::collaborators()) {

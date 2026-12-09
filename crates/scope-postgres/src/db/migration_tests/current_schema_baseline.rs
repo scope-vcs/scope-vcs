@@ -302,6 +302,11 @@ async fn the_visible_public_search_path_survives_the_baseline_schema_check() {
     migrations::preflight(&visible_public, Default::default())
         .await
         .unwrap();
+    migrate_before_native_gate(&visible_public).await;
+    visible_public
+        .execute_unprepared("UPDATE scope_repositories SET vcs_backend = 'native'")
+        .await
+        .unwrap();
     migrations::apply_in_maintenance(&visible_public, Default::default())
         .await
         .unwrap();

@@ -23,11 +23,10 @@ pub(crate) enum Wakeup {
     GitHubRunImports,
     GitHubWebhookDeliveries,
     InviteEmails,
-    RequestDiffStats,
 }
 
 impl Wakeup {
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::AutoMerge,
         Self::ClerkUserDeletion,
         Self::GitHubJobLogs,
@@ -40,7 +39,6 @@ impl Wakeup {
         Self::GitHubRunImports,
         Self::GitHubWebhookDeliveries,
         Self::InviteEmails,
-        Self::RequestDiffStats,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -57,7 +55,6 @@ impl Wakeup {
             Self::GitHubRunImports => "github_run_imports",
             Self::GitHubWebhookDeliveries => "github_webhook_deliveries",
             Self::InviteEmails => "invite_emails",
-            Self::RequestDiffStats => "request_diff_stats",
         }
     }
 

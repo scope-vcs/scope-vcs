@@ -93,7 +93,6 @@ ts-rs = "12.0.1"
 url = "2.5.8"
 
 scope_api_contract = { package = "scope-api-contract", path = "crates/scope-api-contract" }
-scope_content_lifecycle = { package = "scope-content-lifecycle", path = "crates/scope-content-lifecycle" }
 scope_dependency_analyzer = { package = "scope-dependency-analyzer", path = "crates/scope-dependency-analyzer" }
 scope_domain = { package = "scope-domain", path = "crates/scope-domain" }
 scope_languages = { package = "scope-languages", path = "crates/scope-languages" }

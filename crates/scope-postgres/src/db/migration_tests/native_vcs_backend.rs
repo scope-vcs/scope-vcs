@@ -24,7 +24,7 @@ async fn m0138_native_vcs_backend_defaults_existing_repositories_to_git_and_chec
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_before_native_gate(&db).await;
 
     let row = db
         .query_one_raw(Statement::from_string(

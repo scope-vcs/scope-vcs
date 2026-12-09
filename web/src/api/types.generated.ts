@@ -388,18 +388,6 @@ export type CommitFileResponse = { path: string, old_path: string | null, kind: 
 
 export type FileLineChangesResponse = { "kind": "text", additions: number, deletions: number, } | { "kind": "binary" };
 
-export type ProjectionPreviewRequest = { view: ViewId, };
-
-export type ProjectionPreviewResponse = { view: ViewId, repo_id: string, head_oid: string | null, files: Array<ProjectionPreviewFileResponse>, commits: Array<ProjectionPreviewCommitResponse>, summary: ProjectionPreviewSummaryResponse, };
-
-export type ProjectionPreviewFileResponse = { path: string, oid: string, label: ZoneId, };
-
-export type ProjectionPreviewCommitResponse = { projected_id: string, logical_commit_id: string, parent_projected_ids: Array<string>, author: string | null, message: string, visibility: ProjectionPreviewCommitVisibilityResponse, change_count: number, };
-
-export type ProjectionPreviewCommitVisibilityResponse = "AllInView" | "SomeInView" | "NoneInView";
-
-export type ProjectionPreviewSummaryResponse = { visible_files: number, hidden_files: number, visible_commits: number, hidden_commits: number, };
-
 export type RequestQueueSection = "active" | "unclaimed" | "set_aside" | "done";
 
 export type RequestQueueGroup = "needs_you" | "waiting" | "unclaimed" | "set_aside" | "done";

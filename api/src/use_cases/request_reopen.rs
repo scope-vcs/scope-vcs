@@ -1,27 +1,13 @@
 use crate::after_commit::AfterCommit;
 use crate::{
-    error::ApiError,
-    git::request_refs::{
-        MISSING_REVISION_OBJECTS, create_request_receive_pack_staging_repo, head_content_readable,
-        with_request_head_store_repo,
-    },
-    persistence::unix_now,
-    persistence_ids::generate_prefixed_id,
-    repo_events::RepoChangeReason,
-    state::AppState,
-    use_cases::{
-        request_base_publication::{
-            parent_contains_child_pin, request_stack_child_publication_facts,
-            restore_request_objects,
-        },
-        request_stack_landing::prepare_github_merge_stack_landing,
-    },
+    error::ApiError, persistence::unix_now, persistence_ids::generate_prefixed_id,
+    repo_events::RepoChangeReason, state::AppState,
 };
 use scope_domain::{
-    repository::{RepositoryIncarnation, VcsBackend, access::RepositoryAccessContext},
+    repository::access::RepositoryAccessContext,
     requests::{
         ReopenParentPin, ReopenRequestFacts, ReopenRequestInput, Request, RequestBase,
-        RequestChange, RequestState, RequestTimelineMutation, StoppedAutoMergeIntent,
+        RequestChange, RequestTimelineMutation, StoppedAutoMergeIntent,
         ensure_request_reopen_allowed, reopen_request as reopen, reopened_onto_landed_parent,
         request_actor_role,
     },
@@ -32,7 +18,6 @@ use scope_postgres::{
 };
 use scope_product_analytics::{EventSource, ProductEvent};
 use scope_vcs::native_empty_main_oid;
-use std::path::Path;
 
 #[tracing::instrument(skip_all, name = "use_case.request.reopen")]
 pub(crate) async fn reopen_request(
@@ -43,17 +28,12 @@ pub(crate) async fn reopen_request(
     source: EventSource,
 ) -> Result<RequestTimelineMutation, ApiError> {
     ensure_request_reopen_allowed(request, user_id, repo.access.is_maintainer())?;
-    let git = match (request.change.as_ref(), repo.record.vcs_backend) {
-        (None, _) => HeadGitFacts {
+    let git = match request.change.as_ref() {
+        None => HeadGitFacts {
             head_readable: true,
             ..HeadGitFacts::default()
         },
-        (Some(change), VcsBackend::Native) => {
-            native_head_facts(state, repo, request, change).await?
-        }
-        (Some(change), VcsBackend::Git) => {
-            head_git_facts(state, &repo.incarnation(), request, change).await?
-        }
+        Some(change) => native_head_facts(state, repo, request, change).await?,
     };
     let (mutation, stopped_auto_merges) = persist_reopen(
         &state.metadata.requests(),
@@ -108,91 +88,6 @@ impl HeadGitFacts {
             ..Self::default()
         }
     }
-}
-
-async fn head_git_facts(
-    state: &AppState,
-    incarnation: &RepositoryIncarnation,
-    request: &Request,
-    change: &RequestChange,
-) -> Result<HeadGitFacts, ApiError> {
-    let mut facts = HeadGitFacts::of(change);
-    let requests = state.metadata.requests();
-    let Some(revision) = requests
-        .latest_request_revision(&request.id)
-        .await?
-        .filter(|revision| revision.new_head_oid == change.head_oid)
-    else {
-        return Ok(facts);
-    };
-    let parent = match change.base.parent_request_id() {
-        Some(parent_id) => requests.request_by_id(parent_id).await?,
-        None => None,
-    };
-    let open_parent = parent
-        .as_ref()
-        .filter(|parent| parent.state() == RequestState::Open);
-    let needs_staging = open_parent.is_some()
-        || !requests
-            .request_stack_children(&request.id)
-            .await?
-            .is_empty();
-    let staging_state = state.clone();
-    let staging_incarnation = incarnation.clone();
-    let staging = match with_request_head_store_repo(
-        state,
-        incarnation,
-        request,
-        &revision,
-        move |raw_repo, revision| {
-            if !head_content_readable(raw_repo, &revision.new_head_oid)? {
-                return Err(ApiError::infrastructure_unavailable(
-                    MISSING_REVISION_OBJECTS,
-                ));
-            }
-            needs_staging
-                .then(|| {
-                    create_request_receive_pack_staging_repo(
-                        &staging_state,
-                        &staging_incarnation,
-                        raw_repo,
-                    )
-                })
-                .transpose()
-        },
-    )
-    .await
-    {
-        Err(error) if error.operator_diagnostic() == MISSING_REVISION_OBJECTS => {
-            return Ok(facts);
-        }
-        staging => staging?,
-    };
-    facts.head_readable = true;
-    if let Some(parent) = reopened_onto_landed_parent(request, parent.as_ref()) {
-        facts.landed_parent =
-            prepare_github_merge_stack_landing(state, incarnation, parent, vec![request.clone()])
-                .await?
-                .pop();
-        facts.parent_pin = facts.landed_parent.as_ref().map(|landed| ReopenParentPin {
-            parent_head_oid: landed.parent_head_oid.clone(),
-            parent_contains_pin: landed.parent_contains_pin,
-        });
-    }
-    if let Some(staging) = staging {
-        let stacked = stack_git_facts(
-            state,
-            incarnation,
-            request,
-            open_parent,
-            &staging,
-            &mut facts,
-        )
-        .await;
-        crate::git::storage::discard_dir(&staging);
-        stacked?;
-    }
-    Ok(facts)
 }
 
 async fn native_head_facts(
@@ -252,47 +147,6 @@ async fn native_head_facts(
     }
     facts.stack_children = crate::vcs::stack_child_facts(state, request, &change.head_oid).await?;
     Ok(facts)
-}
-
-async fn stack_git_facts(
-    state: &AppState,
-    incarnation: &RepositoryIncarnation,
-    request: &Request,
-    open_parent: Option<&Request>,
-    staging: &Path,
-    facts: &mut HeadGitFacts,
-) -> Result<(), ApiError> {
-    if let Some(parent) = open_parent {
-        let parent_head_oid = &parent.change()?.head_oid;
-        let revision = state
-            .metadata
-            .requests()
-            .latest_request_revision(&parent.id)
-            .await?
-            .filter(|revision| &revision.new_head_oid == parent_head_oid)
-            .ok_or_else(|| ApiError::conflict("request parent has no saved current revision"))?;
-        restore_request_objects(state, incarnation, parent, &revision, staging).await?;
-        facts.parent_pin = Some(ReopenParentPin {
-            parent_head_oid: parent_head_oid.clone(),
-            parent_contains_pin: parent_contains_child_pin(
-                state,
-                incarnation,
-                request,
-                staging,
-                parent_head_oid,
-            )
-            .await?,
-        });
-    }
-    facts.stack_children = request_stack_child_publication_facts(
-        state,
-        incarnation,
-        request,
-        staging,
-        &request.change()?.head_oid,
-    )
-    .await?;
-    Ok(())
 }
 
 async fn persist_reopen(

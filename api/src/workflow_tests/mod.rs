@@ -4,15 +4,9 @@ use crate::{
     app::router,
     auth::{clerk::*, tokens::*},
     config::*,
-    git::{command::*, import::*, projection_repo::*, staging::*, storage::*, upload::*, *},
-    http::responses::*,
-    push_intents::*,
+    git::command::*,
     runtime_budgets::{BudgetedObjectStore, RuntimeBudgetConfig, RuntimeBudgets},
     state::*,
-    use_cases::{
-        content_cleanup::*,
-        git_receive::{self as git_receive_use_case, ReceivePackAccess},
-    },
 };
 use axum::{
     body::{Body, to_bytes},
@@ -23,21 +17,15 @@ use axum::{
     response::Response,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use futures_util::FutureExt;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, jwk::JwkSet};
 use scope_domain::policy::{LabelRule, Policy, ScopePath};
-use scope_domain::projection::{FileChange, LogicalCommit, SourceGraph, project_graph};
+use scope_domain::projection::SourceGraph;
 use scope_domain::{
     account::UserAccount,
-    projection::LogicalCommitOrigin,
     repo_config::RepoConfig,
     repository::collaboration::{RepositoryInvite, RepositoryMember, RepositoryMemberPermissions},
-    repository::credentials::GitPushToken,
     repository::{RepoLifecycleState, RepoRecord, Repository, VcsBackend},
-    reviewed_updates::content::ReviewedContentChange,
 };
-use scope_git::DEFAULT_GIT_BRANCH;
-use scope_storage::{ObjectStore, put_source_blob};
 use std::{
     collections::BTreeMap,
     fs,
@@ -61,30 +49,15 @@ mod custom_views_requests;
 mod dependencies;
 mod device_login;
 mod fake_github;
-mod git_binary;
 mod git_client;
-mod git_fixtures;
-mod git_http;
-mod git_http_gzip;
-mod git_import_validation;
-mod git_projection_identity;
-mod git_receive;
-mod git_receive_config;
-mod git_request_refs;
-mod git_transport_access;
 mod github_checks;
 mod github_connection;
 mod github_issue_imports;
 mod github_run_imports;
 mod history;
 mod http;
-mod landing_file;
-mod main_pool;
 mod mcp;
-mod merge_commits;
 mod native_vcs;
-mod pool_pack;
-mod push_intent_completion;
 mod repo_cleanup;
 mod repo_collaboration_access;
 mod repo_events;
@@ -103,7 +76,6 @@ mod runtime_budgets;
 
 use auth_fixtures::*;
 use git_client::*;
-use git_fixtures::{receive_pack_access, *};
 use http::{api_request, get};
 
 const TEST_REPO_OWNER: &str = "owner";
@@ -131,9 +103,7 @@ fn test_user(id: impl Into<String>, handle: &str, email: &str) -> UserAccount {
 }
 
 fn test_state_with_repo() -> AppState {
-    let mut state = state_with_repo(test_repo(&test_owner_id()));
-    state.native_vcs_enabled = true;
-    state
+    state_with_repo(test_repo(&test_owner_id()))
 }
 
 fn state_with_repo(repo: Repository) -> AppState {
@@ -289,10 +259,6 @@ async fn find_repo(
 }
 
 fn test_repo(owner_id: &str) -> Repository {
-    repo_with_backend(owner_id, VcsBackend::Native)
-}
-
-fn repo_with_backend(owner_id: &str, vcs_backend: VcsBackend) -> Repository {
     Repository {
         record: RepoRecord {
             id: TEST_REPO_ID.to_string(),
@@ -303,7 +269,7 @@ fn repo_with_backend(owner_id: &str, vcs_backend: VcsBackend) -> Repository {
             description: None,
             website_url: None,
             lifecycle_state: RepoLifecycleState::Ready,
-            vcs_backend,
+            vcs_backend: VcsBackend::Native,
             change_version: 1,
             content_version: 1,
         },

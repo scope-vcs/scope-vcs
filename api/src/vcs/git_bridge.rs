@@ -1,21 +1,16 @@
 use super::{
-    access::{self, NativeRepo},
+    access::{self, NativeRepo, request_actor_can_edit_ref},
     git_export::{self, RequestTip},
     objects::Uploads,
     requests, write,
 };
 use crate::{
-    error::ApiError,
-    git::git_read_scope_user,
-    state::AppState,
-    use_cases::{
-        git_receive::request_ref::request_actor_can_edit_ref,
-        request_base_publication::RequestBasePublicationHeaders,
-    },
+    error::ApiError, git::git_read_scope_user, state::AppState,
+    use_cases::request_base_publication::RequestBasePublicationHeaders,
 };
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
-    repository::{VcsBackend, access::RepositoryAccess},
+    repository::access::RepositoryAccess,
     requests::{
         GitFetchAsk, GitFetchCandidates, Request, RequestState, RequestViewer,
         request_readable_in_git,
@@ -32,16 +27,8 @@ use std::collections::BTreeSet;
 pub(crate) use super::{paths::MAX_OPS, write::MAX_MESSAGE_BYTES};
 pub(crate) use git_export::{ExportedRepo, MAIN_GIT_REF, REQUEST_GIT_REF_PREFIX, ZoneSeqs};
 
-const NATIVE_DISABLED: &str = "native Scope VCS is not enabled on this server";
 const UNBUILDABLE_PARENT: &str =
     "the parent request has no revision this view can build on; push the parent first";
-
-pub(crate) fn native_disabled(owner: &str, repo_name: &str) -> ApiError {
-    ApiError::upstream_unavailable(
-        NATIVE_DISABLED,
-        format!("{owner}/{repo_name} is on native Scope VCS but this server has it disabled"),
-    )
-}
 
 pub(crate) struct NativeGitReader {
     repo: NativeRepo,
@@ -96,30 +83,26 @@ pub(crate) async fn pusher(
     owner: &str,
     repo_name: &str,
     view: &ViewId,
-) -> Result<Option<NativeGitPusher>, ApiError> {
+) -> Result<NativeGitPusher, ApiError> {
     let user = if headers.contains_key(AUTHORIZATION) {
-        git_read_scope_user(state, headers).await
+        git_read_scope_user(state, headers).await?
     } else {
-        Err(ApiError::unauthorized("Git push credentials required"))
+        return Err(ApiError::unauthorized("Git push credentials required"));
     };
-    let user_id = user.as_ref().ok().map(|user| user.id.as_str());
     let Some(source) = state
         .metadata
         .repositories()
-        .git_read_source(owner, repo_name, user_id)
+        .git_read_source(owner, repo_name, Some(user.id.as_str()))
         .await?
-        .filter(|source| source.context.record.vcs_backend == VcsBackend::Native)
     else {
-        return Ok(None);
+        return Err(ApiError::not_found(format!(
+            "repo {owner}/{repo_name} not found"
+        )));
     };
-    let user = user?;
     let access = source.context.access.clone();
     let lifecycle_state = source.context.record.lifecycle_state;
     let repo =
         access::native_repo_for_source(state, source, view, (owner, repo_name, false)).await?;
-    if !state.native_vcs_enabled {
-        return Err(native_disabled(owner, repo_name));
-    }
     let views = repo.repo_config.views();
     if !access::may_push_main(&access, lifecycle_state, views, view)
         && editable_requests(state, &repo, &access, &user.id)
@@ -131,14 +114,14 @@ pub(crate) async fn pusher(
             views.display_name(view)
         )));
     }
-    Ok(Some(NativeGitPusher {
+    Ok(NativeGitPusher {
         repo,
         access,
         user_id: user.id,
         owner: owner.to_string(),
         repo_name: repo_name.to_string(),
         event_source: crate::auth::scope::caller_event_source(headers),
-    }))
+    })
 }
 
 async fn editable_requests(

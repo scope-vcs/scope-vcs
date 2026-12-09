@@ -92,7 +92,7 @@ async fn request_packs_take_dependency_and_revision_positions_and_long_chains_en
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     let rows = db
         .query_all_raw(Statement::from_string(

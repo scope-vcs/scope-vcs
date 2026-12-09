@@ -196,19 +196,6 @@ async fn a_member_on_a_narrower_view_cannot_read_or_push_through_the_full_view()
             .collect::<Vec<_>>(),
         ["/ops/run.sh", "/secret.md"]
     );
-    for preview_view in ["agent", "private"] {
-        let uri = format!("/v1/repos/owner/repo/projection-preview?view={preview_view}");
-        let (status, body) = repo.native.json("GET", &uri, &member, None).await;
-        match preview_view {
-            "agent" => {
-                assert_eq!(status, StatusCode::OK, "{body}");
-                assert_eq!(body["summary"]["hidden_files"], 0, "{body}");
-                assert!(!body.to_string().contains("secret"), "{body}");
-            }
-            _ => assert_eq!(status, StatusCode::FORBIDDEN, "{body}"),
-        }
-    }
-
     let private_url = repo.url("private");
     let private_read = repo
         .git("", Some(&member), &["ls-remote", &private_url])

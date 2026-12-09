@@ -4,37 +4,19 @@ use scope_api_contract::{CreateRepoResponse, RepoSummaryResponse, VcsBackend as 
 use std::time::Duration;
 
 #[tokio::test]
-async fn native_vcs_repositories_are_created_only_while_native_vcs_is_enabled() {
-    for (enabled, status) in [(true, StatusCode::OK), (false, StatusCode::BAD_REQUEST)] {
-        let native = native_with(enabled, RepoLifecycleState::Ready).await;
-        let body = serde_json::json!({"name": "native-repo", "vcs_backend": "native"});
-        let (actual, bytes) = native
-            .call(
-                "POST",
-                routes::REPOS,
-                Some(&owner()),
-                Some(body.to_string()),
-            )
-            .await;
-        assert_eq!(actual, status, "{}", String::from_utf8_lossy(&bytes));
-        if enabled {
-            let created: CreateRepoResponse = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(created.repo.vcs_backend, WireVcsBackend::Native);
-            let uri = routes::repo(TEST_REPO_OWNER, "native-repo");
-            let (status, bytes) = native.call("GET", &uri, Some(&owner()), None).await;
-            assert_eq!(status, StatusCode::OK);
-            let stored: RepoSummaryResponse = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(stored.vcs_backend, WireVcsBackend::Native);
+async fn new_repositories_are_native_and_the_legacy_git_backend_is_refused() {
+    let native = native().await;
+    for (name, backend) in [("native-repo", Some("native")), ("default-repo", None)] {
+        let mut body = serde_json::json!({"name": name});
+        if let Some(backend) = backend {
+            body["vcs_backend"] = backend.into();
         }
-    }
-    for (enabled, expected) in [(true, WireVcsBackend::Native), (false, WireVcsBackend::Git)] {
-        let native = native_with(enabled, RepoLifecycleState::Ready).await;
         let (status, bytes) = native
             .call(
                 "POST",
                 routes::REPOS,
                 Some(&owner()),
-                Some(serde_json::json!({"name": "default-repo"}).to_string()),
+                Some(body.to_string()),
             )
             .await;
         assert_eq!(
@@ -44,9 +26,13 @@ async fn native_vcs_repositories_are_created_only_while_native_vcs_is_enabled() 
             String::from_utf8_lossy(&bytes)
         );
         let created: CreateRepoResponse = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(created.repo.vcs_backend, expected);
+        assert_eq!(created.repo.vcs_backend, WireVcsBackend::Native);
+        let uri = routes::repo(TEST_REPO_OWNER, name);
+        let (status, bytes) = native.call("GET", &uri, Some(&owner()), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let stored: RepoSummaryResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(stored.vcs_backend, WireVcsBackend::Native);
     }
-    let native = native().await;
     let (status, bytes) = native
         .call(
             "POST",
@@ -57,77 +43,79 @@ async fn native_vcs_repositories_are_created_only_while_native_vcs_is_enabled() 
         .await;
     assert_eq!(
         status,
-        StatusCode::OK,
+        StatusCode::BAD_REQUEST,
         "{}",
         String::from_utf8_lossy(&bytes)
     );
-    let created: CreateRepoResponse = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(created.repo.vcs_backend, WireVcsBackend::Git);
+    assert!(String::from_utf8_lossy(&bytes).contains("legacy Git backend is retired"));
+    let uri = routes::repo(TEST_REPO_OWNER, "git-repo");
+    let (status, _) = native.call("GET", &uri, Some(&owner()), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
-async fn native_vcs_routes_refuse_git_backed_repositories() {
+async fn retired_legacy_git_endpoints_answer_with_an_upgrade_hint() {
     let native = native().await;
-    native.set_backend("git").await;
-    let open = OpenRequest::head(false);
-    for (action, view, bearer) in [
-        ("open", "private", owner()),
-        ("sync", "public", member()),
-        ("prepare", "private", owner()),
+    let outsider = bearer_header_for("user_outsider", "outsider@example.com");
+    for uri in [
+        routes::repo_push_intents(TEST_REPO_OWNER, TEST_REPO_NAME),
+        routes::repo_request_revision_context(TEST_REPO_OWNER, TEST_REPO_NAME, "req_any"),
     ] {
-        let (status, body) = native.post(action, view, Some(&bearer), &open).await;
-        let text = String::from_utf8_lossy(&body);
-        assert_eq!(status, StatusCode::CONFLICT, "{action}: {text}");
-        assert!(
-            text.contains("stores its history in Git"),
-            "{action}: {text}"
-        );
+        let (status, _) = native
+            .call("POST", &uri, None, Some("{}".to_string()))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        let (status, _) = native
+            .call("POST", &uri, Some(&outsider), Some("{}".to_string()))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        let (status, bytes) = native
+            .call("POST", &uri, Some(&owner()), Some("{}".to_string()))
+            .await;
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}: {text}");
+        assert!(text.contains("update the Scope CLI"), "{uri}: {text}");
     }
+    let preview = format!(
+        "{}/projection-preview?view=public",
+        routes::repo(TEST_REPO_OWNER, TEST_REPO_NAME)
+    );
+    let (status, _) = native.call("GET", &preview, Some(&owner()), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
-async fn git_transport_serves_native_repositories_only_while_native_vcs_is_enabled() {
-    for enabled in [false, true] {
-        let native = native_with(enabled, RepoLifecycleState::Ready).await;
-        let advertise = |service: &str| {
-            Request::builder()
-                .method("GET")
-                .uri(format!(
-                    "/git/private/owner/repo/info/refs?service={service}"
-                ))
-                .header(AUTHORIZATION, owner())
-                .body(Body::empty())
-                .unwrap()
-        };
-        let receive = native
-            .app
-            .clone()
-            .oneshot(advertise("git-receive-pack"))
-            .await
-            .unwrap();
-        let upload = native
-            .app
-            .clone()
-            .oneshot(advertise("git-upload-pack"))
-            .await
-            .unwrap();
-        let receive_status = receive.status();
-        let upload_body = to_bytes(upload.into_body(), 1024 * 1024).await.unwrap();
-        let upload_text = String::from_utf8_lossy(&upload_body);
-        if enabled {
-            assert_eq!(receive_status, StatusCode::OK);
-            assert!(
-                upload_text.contains("# service=git-upload-pack") && !upload_text.contains("ERR "),
-                "{upload_text}"
-            );
-        } else {
-            assert_eq!(receive_status, StatusCode::SERVICE_UNAVAILABLE);
-            assert!(
-                upload_text.contains("ERR ") && upload_text.contains("not enabled"),
-                "{upload_text}"
-            );
-        }
-    }
+async fn git_transport_serves_native_repositories() {
+    let native = native().await;
+    let advertise = |service: &str| {
+        Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/git/private/owner/repo/info/refs?service={service}"
+            ))
+            .header(AUTHORIZATION, owner())
+            .body(Body::empty())
+            .unwrap()
+    };
+    let receive = native
+        .app
+        .clone()
+        .oneshot(advertise("git-receive-pack"))
+        .await
+        .unwrap();
+    let upload = native
+        .app
+        .clone()
+        .oneshot(advertise("git-upload-pack"))
+        .await
+        .unwrap();
+    assert_eq!(receive.status(), StatusCode::OK);
+    let upload_body = to_bytes(upload.into_body(), 1024 * 1024).await.unwrap();
+    let upload_text = String::from_utf8_lossy(&upload_body);
+    assert!(
+        upload_text.contains("# service=git-upload-pack") && !upload_text.contains("ERR "),
+        "{upload_text}"
+    );
 }
 
 #[tokio::test]

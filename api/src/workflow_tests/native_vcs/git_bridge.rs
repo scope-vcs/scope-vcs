@@ -124,8 +124,7 @@ impl GitBridge {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn git_first_push_initializes_native_repo_and_clones_respect_views() {
-    let bridge =
-        GitBridge::start(native_with(true, RepoLifecycleState::AwaitingFirstPush).await).await;
+    let bridge = GitBridge::start(native_with(RepoLifecycleState::AwaitingFirstPush).await).await;
     let anonymous = bridge.clone("public", None, "early").await;
     assert!(!anonymous.status.success(), "{}", text(&anonymous));
 
@@ -480,7 +479,7 @@ async fn receive_status(native: &Native, view: &str, bearer: Option<&str>) -> [S
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_receive_pack_checks_access_before_state_or_work() {
     let stranger = bearer_header_for("user_native_stranger", "native-stranger@example.com");
-    let disabled = native_with(false, RepoLifecycleState::Ready).await;
+    let enabled = native().await;
     for (view, bearer, expected) in [
         ("private", None, StatusCode::UNAUTHORIZED),
         ("private", Some(stranger.as_str()), StatusCode::NOT_FOUND),
@@ -491,15 +490,9 @@ async fn native_receive_pack_checks_access_before_state_or_work() {
             StatusCode::UNAUTHORIZED,
         ),
     ] {
-        let statuses = receive_status(&disabled, view, bearer).await;
+        let statuses = receive_status(&enabled, view, bearer).await;
         assert_eq!(statuses, [expected; 2], "{view} {bearer:?}");
     }
-    assert_eq!(
-        receive_status(&disabled, "private", Some(&owner())).await,
-        [StatusCode::SERVICE_UNAVAILABLE; 2]
-    );
-
-    let enabled = native().await;
     enabled.seed_main().await;
     let before = enabled.sync("private", &owner(), false).await.frontier;
     assert_eq!(

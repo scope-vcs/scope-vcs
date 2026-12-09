@@ -1,23 +1,14 @@
 use crate::{
     auth::viewer::Viewer,
     error::ApiError,
-    git::request_refs::with_request_revision_shelf_repo,
     http::{
-        file_diffs::binary_content_response,
         requests::{repo_and_access, visible_request_change},
-        responses::{
-            RequestFileDiffRequest, ReviewFileContentResponse, ReviewFileDiffResponse,
-            recorded_actor_response,
-        },
+        responses::{RequestFileDiffRequest, ReviewFileDiffResponse, recorded_actor_response},
     },
     state::AppState,
     use_cases::{
-        request_diff_file::{
-            RequestBlobContent, RequestDiffRange, request_blob_content, request_diff_file,
-        },
-        request_revision_list::{
-            self, RequestRevisionSelection, canonical_commit_oid, selected_mode,
-        },
+        request_diff_file::RequestDiffRange,
+        request_revision_list::{RequestRevisionSelection, canonical_commit_oid, selected_mode},
         scope_path_input::normalized_scope_path,
     },
 };
@@ -30,12 +21,11 @@ use scope_api_contract::{
 };
 use scope_domain::{
     policy::ScopePath,
-    repository::VcsBackend,
     requests::{Request, RequestRevision},
 };
 use scope_postgres::db::RepositoryReadPolicy;
 use serde::Deserialize;
-use std::{path::Path as FsPath, sync::Arc};
+use std::sync::Arc;
 
 pub(crate) mod comparison;
 
@@ -66,11 +56,8 @@ pub(crate) async fn list_request_revisions(
         revision: input.revision,
         commit: input.commit,
     };
-    let listed = if repo.context.record.vcs_backend == VcsBackend::Native {
-        crate::vcs::request_reads::list_revisions(&state, &repo, &request, selection).await?
-    } else {
-        request_revision_list::list_request_revisions(&state, repo, &request, selection).await?
-    };
+    let listed =
+        crate::vcs::request_reads::list_revisions(&state, &repo, &request, selection).await?;
     let users = state
         .metadata
         .auth()
@@ -156,62 +143,5 @@ async fn request_diff_file_response(
     range: RequestDiffRange,
     path: ScopePath,
 ) -> Result<ReviewFileDiffResponse, ApiError> {
-    if repo.context.record.vcs_backend == VcsBackend::Native {
-        return crate::vcs::request_reads::diff_file(state, &repo, request, revision, range, &path)
-            .await;
-    }
-    let incarnation = repo.context.incarnation();
-    let inspection_state = state.clone();
-    let inspected_path = path.clone();
-    let (file, old_content, new_content) = with_request_revision_shelf_repo(
-        state,
-        &incarnation,
-        request,
-        revision,
-        move |raw_repo, shelf, revision| {
-            let access = repo.context.access.clone();
-            let file = request_diff_file(
-                &inspection_state,
-                &repo,
-                &access,
-                raw_repo,
-                revision,
-                &range,
-                &inspected_path,
-            )?
-            .ok_or_else(|| ApiError::not_found("request revision file not found"))?;
-            let old_content = file
-                .old_oid
-                .as_deref()
-                .map(|oid| git_blob_content(&inspection_state, shelf, oid))
-                .transpose()?;
-            let new_content = file
-                .new_oid
-                .as_deref()
-                .map(|oid| git_blob_content(&inspection_state, shelf, oid))
-                .transpose()?;
-            Ok((file, old_content, new_content))
-        },
-    )
-    .await?;
-    Ok(ReviewFileDiffResponse {
-        path: file.path,
-        old_path: file.old_path,
-        kind: file.kind.into(),
-        old_mode: file.old_mode,
-        new_mode: file.new_mode,
-        old_content,
-        new_content,
-    })
-}
-
-pub(crate) fn git_blob_content(
-    state: &AppState,
-    repo: &FsPath,
-    oid: &str,
-) -> Result<ReviewFileContentResponse, ApiError> {
-    Ok(match request_blob_content(state, repo, oid)? {
-        RequestBlobContent::Text(text) => ReviewFileContentResponse::Text { text },
-        RequestBlobContent::Binary { size_bytes } => binary_content_response(oid, size_bytes),
-    })
+    crate::vcs::request_reads::diff_file(state, &repo, request, revision, range, &path).await
 }

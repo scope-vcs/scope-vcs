@@ -1,27 +1,18 @@
 use crate::{
     error::ApiError,
-    git::{import::ReceivePackUpdate, pool_pack::StagedPoolPack, repository_git::RepositoryGit},
     operation_analytics::{ObservedId, ObservedOperation, request_stack_depth},
     state::AppState,
+    vcs::request_merge::{MergeAttempts, NativeMergeCommand},
 };
 use scope_domain::{
-    landing_file::RepositoryLandingFileMutation,
-    repository::updates::RequestMergeOrigin,
-    repository::{RepositoryIncarnation, access::RepositoryAccess},
+    repository::{RepoRecord, access::RepositoryAccess},
     requests::{Request, request_actor_role},
 };
-#[cfg(test)]
-use scope_postgres::db::MergeRequestContentCommand;
-use scope_postgres::db::{ExpectedRequestAutoMerge, ExpectedRequestMergeEvidence};
+use scope_postgres::db::ExpectedRequestAutoMerge;
 use scope_product_analytics::{EventSource, ProductEvent, ProductOperation, RequestMergeMode};
 
-mod committer;
 mod failures;
 mod gate;
-mod prepare;
-mod tree;
-pub(crate) use committer::MergeCommitter;
-use committer::MergeSubmission;
 pub(crate) use failures::RequestMergeFailure;
 use gate::{CheckedMerge, authorize_merge, ensure_checks_cleared};
 
@@ -54,21 +45,7 @@ pub(crate) struct MergeRequestResult {
     pub(crate) request: Request,
 }
 
-pub(crate) struct PreparedRequestMerge {
-    pub(crate) repository_id: String,
-    pub(crate) repository_incarnation: RepositoryIncarnation,
-    pub(crate) expected_git_frontier: scope_domain::repository::git::GitFrontier,
-    pub(crate) expected_repo_change_version: u64,
-    pub(crate) prepared_request_head_oid: String,
-    pub(crate) expected_merge_evidence: ExpectedRequestMergeEvidence,
-    pub(crate) stack_children: Vec<scope_postgres::db::RequestStackChildFacts>,
-    pub(crate) origin: RequestMergeOrigin,
-    pub(crate) landing_file_mutation: RepositoryLandingFileMutation,
-    pub(crate) update: ReceivePackUpdate,
-    pub(crate) staged_pack: StagedPoolPack,
-}
-
-const MERGE_ATTEMPTS: usize = 5;
+const AUTHORIZATION_ATTEMPTS: usize = 5;
 
 #[tracing::instrument(skip_all, name = "use_case.request.merge")]
 pub(crate) async fn merge_request(
@@ -108,35 +85,30 @@ async fn authorize_and_merge(
     command: &MergeRequestCommand,
     authorized: impl Fn(&CheckedMerge),
 ) -> Result<MergeRequestResult, RequestMergeFailure> {
-    let mut attempt = 1;
+    let mut attempts = MergeAttempts::default();
+    let mut authorization = 1;
     loop {
         let checked = authorize_merge(state, command).await?;
         authorized(&checked);
         let record = checked.context.record.clone();
-        let failure = match merge_authorized(state, command, checked).await {
+        let failure = match merge_authorized(state, command, checked, &mut attempts).await {
             Err(failure) => failure,
             merged => return merged,
         };
-        if !retries_preparation(&failure, attempt)
-            || !native_authorization_moved(state, &record).await?
+        if !retries_authorization(&failure, authorization, &attempts)
+            || !authorization_moved(state, &record).await?
         {
             return Err(failure);
         }
         tracing::debug!(
-            attempt,
+            authorization,
             "the repository moved after the merge was authorized; authorizing again"
         );
-        attempt += 1;
+        authorization += 1;
     }
 }
 
-async fn native_authorization_moved(
-    state: &AppState,
-    record: &scope_domain::repository::RepoRecord,
-) -> Result<bool, ApiError> {
-    if record.vcs_backend != scope_domain::repository::VcsBackend::Native {
-        return Ok(false);
-    }
+async fn authorization_moved(state: &AppState, record: &RepoRecord) -> Result<bool, ApiError> {
     let current = state
         .metadata
         .native_vcs()
@@ -149,6 +121,7 @@ async fn merge_authorized(
     state: &AppState,
     command: &MergeRequestCommand,
     checked: CheckedMerge,
+    attempts: &mut MergeAttempts,
 ) -> Result<MergeRequestResult, RequestMergeFailure> {
     crate::use_cases::github::check_results::confirm_recent_github_checks(state, &checked.request)
         .await?;
@@ -168,48 +141,28 @@ async fn merge_authorized(
     .with_source(command.source);
     let merged_event_id = crate::persistence_ids::generate_prefixed_id("event_request_merged")
         .map_err(RequestMergeFailure::Other)?;
-    if context.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
-        let merged = crate::vcs::request_merge::merge_request(
-            state,
-            &context,
-            crate::vcs::request_merge::NativeMergeCommand {
-                request: &request,
-                actor_user_id: &command.actor_user_id,
-                expected_auto_merge: command.expected_auto_merge.clone(),
-                merged_event_id,
-                analytics_event,
-            },
-        )
-        .await?;
-        return merged_result(state, command, merged, None).await;
-    }
-    let incarnation = context.incarnation();
-    let landed = MergeCommitter::submit(
+    let merged = crate::vcs::request_merge::merge_request(
         state,
-        MergeSubmission {
-            command: command.clone(),
-            request,
-            incarnation: incarnation.clone(),
+        &context,
+        NativeMergeCommand {
+            request: &request,
+            actor_user_id: &command.actor_user_id,
+            expected_auto_merge: command.expected_auto_merge.clone(),
             merged_event_id,
             analytics_event,
         },
+        attempts,
     )
     .await?;
-
-    merged_result(
-        state,
-        command,
-        landed.request,
-        Some((&incarnation, landed.main_oid)),
-    )
-    .await
+    merged_result(state, command, merged)
+        .await
+        .map_err(|failure| RequestMergeFailure::Settled(failure.into_api_error()))
 }
 
 async fn merged_result(
     state: &AppState,
     command: &MergeRequestCommand,
     request: Request,
-    git_main: Option<(&RepositoryIncarnation, String)>,
 ) -> Result<MergeRequestResult, RequestMergeFailure> {
     let reader = crate::repo_access::find_read_access(
         state,
@@ -218,157 +171,55 @@ async fn merged_result(
         Some(&command.actor_user_id),
     )
     .await?;
-    let access = reader.access.clone();
-    let main_oid = match git_main {
-        Some((_, main_oid)) if access.reads_full_view(&reader.views) => Some(main_oid),
-        Some((incarnation, _)) => {
-            RepositoryGit::load(state, incarnation)
-                .await?
-                .view_head(
-                    state,
-                    access.required_reader_view().map_err(ApiError::from)?,
-                )
-                .await?
-        }
-        None => {
-            state
-                .metadata
-                .repositories()
-                .repository_main_oid(&reader)
-                .await?
-        }
-    };
+    let main_oid = state
+        .metadata
+        .repositories()
+        .repository_main_oid(&reader)
+        .await?;
     Ok(MergeRequestResult {
         main_oid,
-        access,
+        access: reader.access.clone(),
         views: reader.views,
         actor_user_id: command.actor_user_id.clone(),
         request,
     })
 }
 
-fn retries_preparation(failure: &RequestMergeFailure, attempt: usize) -> bool {
-    failure.is_conflict() && attempt < MERGE_ATTEMPTS
+fn retries_authorization(
+    failure: &RequestMergeFailure,
+    authorization: usize,
+    attempts: &MergeAttempts,
+) -> bool {
+    failure.is_conflict() && authorization < AUTHORIZATION_ATTEMPTS && attempts.remain()
 }
 
 #[cfg(test)]
-pub(crate) struct PreparedForTests {
-    pub(crate) prepared: PreparedRequestMerge,
-    pub(crate) projection_rebuilds: usize,
-    pub(crate) anyone_heads:
-        std::collections::BTreeMap<scope_domain::views::ViewId, Option<String>>,
-}
+mod tests {
+    use super::*;
 
-#[cfg(test)]
-pub(crate) async fn prepare_request_merge(
-    state: &AppState,
-    owner: &str,
-    repo_name: &str,
-    actor_user_id: &str,
-    request: &Request,
-) -> Result<PreparedForTests, ApiError> {
-    let repo = state
-        .metadata
-        .repositories()
-        .merge_main(owner, repo_name)
-        .await?
-        .ok_or_else(|| ApiError::not_found("repo not found"))?;
-    let mut staging = prepare::MergeStaging::open(state, &repo).await?;
-    let prepared = prepare::prepare_merge_on(
-        state,
-        prepare::MergeAuthor {
-            owner,
-            repo_name,
-            actor_user_id,
-        },
-        &repo,
-        &mut staging,
-        request,
-    )
-    .await;
-    let prepared = match prepared {
-        Ok((prepared, proposed)) => {
-            match prepare::preflight_anyone_views(state, &proposed, &mut staging).await {
-                Ok(anyone_heads) => Ok(PreparedForTests {
-                    prepared,
-                    projection_rebuilds: staging.projection_rebuilds(),
-                    anyone_heads,
-                }),
-                Err(error) => {
-                    prepared.staged_pack.discard(state, &repo.record.id).await;
-                    Err(error)
-                }
-            }
-        }
-        Err(failure) => Err(failure.into_api_error()),
-    };
-    staging.close()?;
-    prepared
-}
-
-#[cfg(test)]
-pub(crate) async fn persist_prepared_merge_for_tests(
-    state: &AppState,
-    owner: &str,
-    repo_name: &str,
-    request_id: &str,
-    actor_user_id: &str,
-    prepared: PreparedRequestMerge,
-) -> Result<Request, ApiError> {
-    let repository_id = prepared.repository_id.clone();
-    let staged_pack = prepared.staged_pack;
-    let turn = state
-        .metadata
-        .repositories()
-        .acquire_merge_turn(&repository_id)
-        .await?
-        .ok_or_else(|| ApiError::conflict("repository changed while the merge was checked"))?;
-    let mutation = state
-        .metadata
-        .requests()
-        .merge_request_content(
-            &turn,
-            MergeRequestContentCommand {
-                owner: owner.to_string(),
-                name: repo_name.to_string(),
-                request_id: request_id.to_string(),
-                actor_user_id: actor_user_id.to_string(),
-                expected_auto_merge: None,
-                merged_event_id: "event_request_merged_test".to_string(),
-                expected_git_frontier: prepared.expected_git_frontier,
-                expected_repo_change_version: prepared.expected_repo_change_version,
-                expected_request_head_oid: prepared.prepared_request_head_oid,
-                expected_merge_evidence: prepared.expected_merge_evidence,
-                stack_children: prepared.stack_children,
-                update: prepared.update.into_reviewed_update(),
-                landing_file_mutation: prepared.landing_file_mutation,
-                origin: prepared.origin,
-                now_unix: 10,
-            },
-        )
-        .await;
-    turn.release().await;
-    match mutation {
-        Ok(mutation) => {
-            crate::use_cases::git_receive::best_effort_sync_cache(
-                state,
-                owner,
-                repo_name,
-                actor_user_id,
-                &prepared.repository_incarnation,
-                &staged_pack,
-                &mutation.git_head,
-            )
-            .await;
-            staged_pack.finish(state).await;
-            Ok(mutation.request.request)
-        }
-        Err(error) => {
-            staged_pack.discard(state, &repository_id).await;
-            Err(error.into())
+    #[test]
+    fn authorization_retries_share_the_commit_budget_and_stop_on_settled_failures() {
+        let moved = RequestMergeFailure::Other(ApiError::conflict(
+            "repository content changed while reading its history; retry",
+        ));
+        let fresh = MergeAttempts::default();
+        assert!(retries_authorization(&moved, 1, &fresh));
+        assert!(!retries_authorization(
+            &moved,
+            AUTHORIZATION_ATTEMPTS,
+            &fresh
+        ));
+        assert!(!retries_authorization(
+            &moved,
+            1,
+            &MergeAttempts::exhausted()
+        ));
+        for failure in [
+            RequestMergeFailure::MergeConflict(ApiError::conflict("request conflicts with main")),
+            RequestMergeFailure::Settled(ApiError::conflict("auto-merge stopped")),
+            RequestMergeFailure::Other(ApiError::infrastructure_unavailable("store down")),
+        ] {
+            assert!(!retries_authorization(&failure, 1, &fresh));
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

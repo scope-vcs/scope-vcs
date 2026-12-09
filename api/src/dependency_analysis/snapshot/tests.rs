@@ -1,11 +1,7 @@
 use super::*;
 use scope_domain::{
-    content::SourceBlob,
-    policy::ScopePath,
-    repository::git::{GitPoolPackOwner, GitPoolPackStorage, GitSegmentRef},
+    content::SourceBlob, content_ref::ContentRef, policy::ScopePath, views::ZoneId,
 };
-use scope_storage::{EncryptedObjectStore, EncryptionKey, MemoryBackend, put_source_blob};
-use std::sync::Arc;
 
 fn assert_deterministic(error: anyhow::Error) {
     assert!(error.is::<DeterministicSnapshotError>(), "{error:#}");
@@ -25,45 +21,25 @@ fn snapshot_file(path: &str, size_bytes: u64, git_file_mode: &str) -> Dependency
     }
 }
 
-fn git_snapshot_file(path: &str) -> DependencySnapshotFile {
-    let mut file = snapshot_file(path, 1, "100644");
-    file.blob.content_ref = ContentRef::git_blob(file.blob.git_oid.clone());
+fn native_file(path: &str, content: &str) -> DependencySnapshotFile {
+    let mut file = snapshot_file(path, content.len() as u64, "100644");
+    file.native = Some((
+        ZoneId::parse("public").unwrap(),
+        scope_vcs::blob_id(content.as_bytes()),
+    ));
     file
 }
 
-fn main_pack(plaintext_bytes: u64) -> GitPoolPack {
-    GitPoolPack {
-        id: "segment".to_string(),
-        owner: GitPoolPackOwner::Main {
-            first_sequence: 1,
-            last_sequence: 1,
-        },
-        head_oid: "b".repeat(40),
-        prerequisites: Vec::new(),
-        storage: GitPoolPackStorage::Segment(GitSegmentRef {
-            segment_id: "segment".to_string(),
-            sha256: "c".repeat(64),
-            plaintext_bytes,
-            encoding_version: 2,
-        }),
+fn empty_snapshot() -> Snapshot {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source");
+    let manifest = directory.path().join(SNAPSHOT_MANIFEST_FILE);
+    fs::create_dir(&source).unwrap();
+    Snapshot {
+        directory,
+        source,
+        manifest,
     }
-}
-
-#[test]
-fn batch_parser_preserves_embedded_newlines_and_rejects_wrong_identity() {
-    let oid = "a".repeat(40);
-    let bytes = format!("{oid} blob 3\na\nb\n").into_bytes();
-    let mut written = Vec::new();
-    parse_git_blobs(&bytes, [(oid.as_str(), 3)], |oid, content| {
-        written.push((oid.to_string(), content.to_vec()));
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(written, vec![(oid.clone(), b"a\nb".to_vec())]);
-
-    let mut ignore = |_: &str, _: &[u8]| -> anyhow::Result<()> { Ok(()) };
-    assert!(parse_git_blobs(b"wrong blob 3\na\nb\n", [(oid.as_str(), 3)], &mut ignore).is_err());
-    assert!(parse_git_blobs(&bytes[..bytes.len() - 1], [(oid.as_str(), 3)], &mut ignore).is_err());
 }
 
 #[test]
@@ -106,58 +82,7 @@ fn snapshot_validation_rejects_unsupported_modes_and_each_resource_limit() {
 }
 
 #[test]
-fn git_restore_is_bounded_only_when_an_analyzer_input_needs_a_git_blob() {
-    let restore = validate_git_restore;
-    let exact_count = vec![main_pack(1); MAX_GIT_MAIN_PACKS];
-    assert!(restore(&[git_snapshot_file("src/main.ts")], &exact_count).unwrap());
-    let over_count = vec![main_pack(1); MAX_GIT_MAIN_PACKS + 1];
-    let count_error = restore(&[git_snapshot_file("src/main.ts")], &over_count).unwrap_err();
-    assert!(
-        count_error
-            .chain()
-            .all(|cause| !cause.is::<DeterministicSnapshotError>())
-    );
-
-    assert!(
-        restore(
-            &[git_snapshot_file("src/main.ts")],
-            &[main_pack(MAX_GIT_PACK_BYTES)]
-        )
-        .unwrap()
-    );
-    let bytes_error = restore(
-        &[git_snapshot_file("src/main.ts")],
-        &[main_pack(MAX_GIT_PACK_BYTES + 1)],
-    )
-    .unwrap_err();
-    assert!(
-        bytes_error
-            .chain()
-            .all(|cause| !cause.is::<DeterministicSnapshotError>())
-    );
-
-    assert!(!restore(&[snapshot_file("src/main.ts", 1, "100644")], &over_count).unwrap());
-    assert!(!restore(&[git_snapshot_file("assets/logo.png")], &over_count).unwrap());
-}
-
-#[test]
-fn a_small_view_projection_cannot_restore_more_packs_than_the_repository_budget() {
-    let hidden_volume = vec![main_pack(MAX_GIT_PACK_BYTES); MAX_GIT_MAIN_PACKS + 1];
-    let visible = [git_snapshot_file("src/main.ts")];
-    assert!(validate_files(&visible).is_ok());
-    assert!(validate_git_restore(&visible, &hidden_volume).is_err());
-    assert!(validate_git_restore(&visible, &[main_pack(MAX_GIT_PACK_BYTES + 1)]).is_err());
-    assert!(
-        !validate_git_restore(&[git_snapshot_file("assets/logo.png")], &hidden_volume).unwrap()
-    );
-}
-
-#[tokio::test]
-async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_files() {
-    let objects = EncryptedObjectStore::new(
-        Arc::new(MemoryBackend::default()),
-        EncryptionKey::new("primary", [3; 32]).unwrap(),
-    );
+fn native_snapshot_records_every_file_in_the_manifest_and_cleans_up_readonly_files() {
     let fixtures = [
         (
             "tsconfig.json",
@@ -197,38 +122,15 @@ async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_file
         ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n", false),
         ("assets/logo.png", "not really a png", false),
     ];
-    let mut files = Vec::new();
-    for (path, content, _) in &fixtures {
-        files.push(DependencySnapshotFile {
-            path: ScopePath::parse(format!("/{path}")).unwrap(),
-            blob: put_source_blob(&objects, content.as_bytes()).await.unwrap(),
-            native: None,
-        });
-    }
-
-    let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("source");
-    let manifest = directory.path().join(SNAPSHOT_MANIFEST_FILE);
-    fs::create_dir(&source).unwrap();
-    let snapshot = Snapshot {
-        directory,
-        source,
-        manifest,
-    };
+    let files = fixtures
+        .iter()
+        .map(|(path, content, _)| native_file(path, content))
+        .collect::<Vec<_>>();
+    let snapshot = empty_snapshot();
     let snapshot_root = snapshot.directory.path().to_path_buf();
 
-    let cancellation = ProcessCancellation::new();
-    let (stored, natives) = write_files(
-        &snapshot,
-        &snapshot.directory.path().join("unused-git"),
-        &files,
-        &cancellation,
-    )
-    .unwrap();
-    assert!(natives.is_empty());
-    write_stored_files(&objects, stored, &cancellation)
-        .await
-        .unwrap();
+    let natives = write_files(&snapshot, &files, &ProcessCancellation::new()).unwrap();
+    assert!(!natives.is_empty());
     snapshot.freeze().unwrap();
 
     let manifest_path = snapshot_root.join(SNAPSHOT_MANIFEST_FILE);
@@ -243,12 +145,7 @@ async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_file
             .unwrap();
         assert_eq!(entry.size_bytes, content.len() as u64, "{path}");
         assert_eq!(entry.materialized, materialized, "{path}");
-        let path = snapshot.source.join(path);
-        if materialized {
-            assert_eq!(fs::read(&path).unwrap(), content.as_bytes(), "{path:?}");
-        } else {
-            assert!(!path.exists(), "{path:?}");
-        }
+        assert!(!snapshot.source.join(path).exists(), "{path}");
     }
     assert!(
         fs::metadata(manifest_path)
@@ -262,13 +159,17 @@ async fn blob_snapshot_stores_assets_in_the_manifest_and_cleans_up_readonly_file
             .permissions()
             .readonly()
     );
-    assert!(
-        fs::metadata(snapshot.source.join("src/main.mts"))
-            .unwrap()
-            .permissions()
-            .readonly()
-    );
 
     drop(snapshot);
     assert!(!snapshot_root.exists());
+}
+
+#[test]
+fn a_snapshot_file_without_a_native_object_is_a_deterministic_failure() {
+    let snapshot = empty_snapshot();
+    let files = [snapshot_file("src/main.ts", 1, "100644")];
+    let Err(error) = write_files(&snapshot, &files, &ProcessCancellation::new()) else {
+        panic!("a file without a native object must not be written");
+    };
+    assert_deterministic(error);
 }

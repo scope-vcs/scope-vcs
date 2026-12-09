@@ -74,10 +74,9 @@ export function configuration() {
 export const DEFAULT_API_PERMIT_LIMITS = Object.freeze({
   receivePack: 8,
   uploadPack: 16,
-  gitMaterialization: 4,
-  gitRead: 16,
-  gitSegmentIngest: 4,
   objectStore: 32,
+  nativeVcsWrite: 4,
+  nativeVcsRead: 16,
 });
 
 export function apiPermitLimits(env = process.env) {
@@ -85,10 +84,9 @@ export function apiPermitLimits(env = process.env) {
   return {
     receivePack: positiveInteger('SCOPE_BENCH_RECEIVE_PACK_CONCURRENCY', defaults.receivePack, env),
     uploadPack: positiveInteger('SCOPE_BENCH_UPLOAD_PACK_CONCURRENCY', defaults.uploadPack, env),
-    gitMaterialization: positiveInteger('SCOPE_BENCH_GIT_MATERIALIZATION_CONCURRENCY', defaults.gitMaterialization, env),
-    gitRead: positiveInteger('SCOPE_BENCH_GIT_READ_CONCURRENCY', defaults.gitRead, env),
-    gitSegmentIngest: positiveInteger('SCOPE_BENCH_GIT_SEGMENT_INGEST_CONCURRENCY', defaults.gitSegmentIngest, env),
     objectStore: positiveInteger('SCOPE_BENCH_OBJECT_STORE_CONCURRENCY', defaults.objectStore, env),
+    nativeVcsWrite: positiveInteger('SCOPE_BENCH_NATIVE_VCS_WRITE_CONCURRENCY', defaults.nativeVcsWrite, env),
+    nativeVcsRead: positiveInteger('SCOPE_BENCH_NATIVE_VCS_READ_CONCURRENCY', defaults.nativeVcsRead, env),
   };
 }
 

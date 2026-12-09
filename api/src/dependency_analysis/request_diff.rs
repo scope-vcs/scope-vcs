@@ -1,15 +1,8 @@
 use super::{
     analyzer::analyze_snapshot,
-    snapshot::{
-        self, DeterministicSnapshotError, Snapshot, combined_object_repo, materialize_tree,
-        merge_view_request_tree,
-    },
+    snapshot::{DeterministicSnapshotError, Snapshot},
 };
-use crate::{
-    error::ApiError,
-    git::{cache::GitRepoHandle, request_refs::with_request_revision_store_repo},
-    state::AppState,
-};
+use crate::{error::ApiError, state::AppState};
 use scope_dependency_analyzer::discover_js_ts_roots;
 use scope_domain::{
     dependency_analysis::DependencyAnalysisError,
@@ -17,12 +10,12 @@ use scope_domain::{
         DependencyGraph, DependencyGraphDiff, DependencyRoot, diff_dependency_graphs, sorted_roots,
     },
     repo_config::RepoConfig,
-    repository::{RepositoryIncarnation, git::EMPTY_GIT_OID},
-    requests::{MainComparisonBase, Request},
+    repository::RepositoryIncarnation,
+    requests::Request,
 };
 use scope_git_process::ProcessCancellation;
 use scope_postgres::db::DependencyGraphCacheKey;
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 mod native;
 
@@ -42,17 +35,6 @@ struct RevisionSnapshots {
 }
 
 struct DiffCommits {
-    base_oid: String,
-    head_oid: String,
-}
-
-struct FullMain {
-    head_oid: String,
-    repo: GitRepoHandle,
-}
-
-struct ViewRevision {
-    main_ancestor_oid: String,
     base_oid: String,
     head_oid: String,
 }
@@ -79,93 +61,7 @@ pub(crate) async fn request_dependency_diff(
     repo_config: &RepoConfig,
     main_graph: Option<&DependencyGraphCacheKey>,
 ) -> Result<RequestDependencyDiff, ApiError> {
-    if state
-        .metadata
-        .native_vcs()
-        .is_native(incarnation.repository_id())
-        .await?
-    {
-        return native::request_dependency_diff(
-            state,
-            incarnation,
-            request,
-            repo_config,
-            main_graph,
-        )
-        .await;
-    }
-    let Some(revision) = state
-        .metadata
-        .requests()
-        .latest_request_revision(&request.id)
-        .await?
-    else {
-        return Ok(RequestDependencyDiff::Pending);
-    };
-    let main_ancestor_oid = revision.main_ancestor_oid.clone();
-    let revision_base_oid = revision.base.review_base_oid().to_owned();
-    let head_oid = revision.new_head_oid.clone();
-    if head_oid == EMPTY_GIT_OID || head_oid.is_empty() {
-        return Ok(RequestDependencyDiff::Pending);
-    }
-    let full_main = if repo_config.views().is_full(&request.view) {
-        None
-    } else {
-        let landed_onto = match request.main_comparison_base() {
-            MainComparisonBase::CurrentMain => None,
-            MainComparisonBase::LandedOnto(main_oid) => Some(main_oid.to_owned()),
-            MainComparisonBase::Unrecorded => {
-                return Ok(RequestDependencyDiff::Failed(UNRECORDED_LANDING));
-            }
-        };
-        let Some(full_main) = full_main(state, incarnation, landed_onto).await? else {
-            return Ok(RequestDependencyDiff::Pending);
-        };
-        Some(full_main)
-    };
-    let stacked_view = full_main.is_some() && revision_base_oid != main_ancestor_oid;
-    let commits = DiffCommits {
-        base_oid: match (&full_main, stacked_view) {
-            (Some(main), false) => main.head_oid.clone(),
-            _ => revision_base_oid.clone(),
-        },
-        head_oid: head_oid.clone(),
-    };
-    let cached_base = cached_dependency_graph(
-        state,
-        main_graph.filter(|key| !stacked_view && key.head_oid == commits.base_oid),
-    )
-    .await?;
-    let scratch = snapshot::scratch_root(state);
-    let cancellation = ProcessCancellation::new();
-    let _cancel_on_drop = CancelOnDrop(cancellation.clone());
-    let materialize_cancellation = cancellation.clone();
-    let snapshots =
-        with_request_revision_store_repo(state, incarnation, request, &revision, move |repo, _| {
-            let view = ViewRevision {
-                main_ancestor_oid,
-                base_oid: revision_base_oid,
-                head_oid,
-            };
-            Ok(match full_main {
-                None => materialize_revision(
-                    &scratch,
-                    repo,
-                    &view.base_oid,
-                    &view.head_oid,
-                    &materialize_cancellation,
-                ),
-                Some(main) => materialize_view_revision(
-                    &scratch,
-                    repo,
-                    &main,
-                    &view,
-                    &materialize_cancellation,
-                ),
-            })
-        })
-        .await?;
-    finish_diff(snapshots, (cached_base, commits), repo_config, cancellation).await
+    native::request_dependency_diff(state, incarnation, request, repo_config, main_graph).await
 }
 
 async fn finish_diff(
@@ -192,78 +88,6 @@ impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         self.0.cancel();
     }
-}
-
-async fn full_main(
-    state: &AppState,
-    incarnation: &RepositoryIncarnation,
-    landed_onto: Option<String>,
-) -> Result<Option<FullMain>, ApiError> {
-    let Some(head) = state
-        .metadata
-        .repositories()
-        .repository_content_source(incarnation)
-        .await?
-    else {
-        return Ok(None);
-    };
-    let repo = state
-        .repository_engine
-        .materialize_repository(state, incarnation, &head)
-        .await?;
-    Ok(Some(FullMain {
-        head_oid: landed_onto.unwrap_or(head.head_oid),
-        repo,
-    }))
-}
-
-fn materialize_revision(
-    scratch: &Path,
-    repo: &Path,
-    base_oid: &str,
-    head_oid: &str,
-    cancellation: &ProcessCancellation,
-) -> anyhow::Result<RevisionSnapshots> {
-    let base = materialize_tree(scratch, repo, base_oid, cancellation)?;
-    let head = (head_oid != base_oid)
-        .then(|| materialize_tree(scratch, repo, head_oid, cancellation))
-        .transpose()?;
-    Ok(RevisionSnapshots { base, head })
-}
-
-fn materialize_view_revision(
-    scratch: &Path,
-    view_repo: &Path,
-    main: &FullMain,
-    view: &ViewRevision,
-    cancellation: &ProcessCancellation,
-) -> anyhow::Result<RevisionSnapshots> {
-    let objects = combined_object_repo(scratch, &[main.repo.as_ref(), view_repo], cancellation)?;
-    let base_tree = if view.base_oid == view.main_ancestor_oid {
-        main.head_oid.clone()
-    } else {
-        merge_view_request_tree(
-            &objects.path,
-            &view.main_ancestor_oid,
-            &main.head_oid,
-            &view.base_oid,
-            cancellation,
-        )?
-    };
-    let base = materialize_tree(scratch, &objects.path, &base_tree, cancellation)?;
-    let head = (view.head_oid != view.base_oid)
-        .then(|| {
-            let merged = merge_view_request_tree(
-                &objects.path,
-                &view.main_ancestor_oid,
-                &main.head_oid,
-                &view.head_oid,
-                cancellation,
-            )?;
-            materialize_tree(scratch, &objects.path, &merged, cancellation)
-        })
-        .transpose()?;
-    Ok(RevisionSnapshots { base, head })
 }
 
 fn diff_snapshots(

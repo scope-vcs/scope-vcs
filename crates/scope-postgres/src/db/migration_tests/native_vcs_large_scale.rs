@@ -56,7 +56,7 @@ async fn m0139_native_vcs_large_scale_backfills_manifest_counts_and_checks_layou
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     assert_eq!(
         scalar::<String>(

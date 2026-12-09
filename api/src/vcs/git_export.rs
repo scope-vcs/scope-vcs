@@ -391,10 +391,14 @@ async fn plan_main_of(
     Ok((snapshot, plan))
 }
 
+pub(crate) const GIT_EXPORT_DIR: &str = "git-export";
+
 fn repo_dir(state: &AppState) -> Result<tempfile::TempDir, ApiError> {
+    let root = state.data_dir.join(GIT_EXPORT_DIR);
+    crate::persistence::ensure_private_dir(&root)?;
     tempfile::Builder::new()
         .prefix("scope-native-git-")
-        .tempdir_in(state.repository_engine.cache_root())
+        .tempdir_in(root)
         .map_err(ApiError::internal)
 }
 

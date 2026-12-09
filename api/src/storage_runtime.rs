@@ -1,20 +1,13 @@
 use crate::{
-    config::{
-        NativeHistoryWindow, data_dir, git_cache_max_bytes_from_env, git_repo_root,
-        native_vcs_enabled_from_env, native_vcs_history_window_from_env,
-    },
-    git::repository_engine::RepositoryEngine,
+    config::{NativeHistoryWindow, data_dir, git_repo_root, native_vcs_history_window_from_env},
     media_grants::MediaTokenSigner,
     object_store_config::{encryption_key_from_env, s3_backend_from_env},
     persistence::ensure_private_dir,
-    push_intents::push_intent_signing_key,
     runtime_budgets::{BudgetedObjectStore, RuntimeBudgets},
 };
 use scope_media_storage::{MediaStorage, MediaStorageSettings};
 use scope_service_runtime::env;
-use scope_storage::{
-    EncryptedObjectStore, EncryptionKey, GitSegmentStore, ObjectBackend, ObjectStore,
-};
+use scope_storage::{EncryptedObjectStore, EncryptionKey, ObjectBackend, ObjectStore};
 use scope_vcs::MasterKey;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Semaphore;
@@ -89,7 +82,6 @@ impl MediaRuntime {
 }
 
 pub(crate) struct NativeVcsRuntime {
-    pub(crate) enabled: bool,
     pub(crate) master_key: Arc<MasterKey>,
     pub(crate) object_backend: Arc<dyn ObjectBackend>,
     pub(crate) history_window: NativeHistoryWindow,
@@ -97,13 +89,11 @@ pub(crate) struct NativeVcsRuntime {
 
 impl NativeVcsRuntime {
     fn new(
-        enabled: bool,
         raw_key: &[u8; 32],
         object_backend: Arc<dyn ObjectBackend>,
         history_window: NativeHistoryWindow,
     ) -> Self {
         Self {
-            enabled,
             master_key: Arc::new(MasterKey::derive_from_root(raw_key, VCS_MASTER_KEY_VERSION)),
             object_backend,
             history_window,
@@ -120,10 +110,8 @@ pub(crate) enum StorageSource {
 pub(crate) struct StorageRuntime {
     pub(crate) data_dir: Arc<PathBuf>,
     pub(crate) object_store: Arc<dyn ObjectStore>,
-    pub(crate) git_segment_store: Arc<GitSegmentStore>,
     pub(crate) runtime_budgets: Arc<RuntimeBudgets>,
-    pub(crate) repository_engine: Arc<RepositoryEngine>,
-    pub(crate) push_intent_signing_key: Arc<[u8]>,
+    pub(crate) cursor_signing_key: Arc<[u8]>,
     pub(crate) native_vcs: NativeVcsRuntime,
     pub(crate) media: MediaRuntime,
     #[cfg(test)]
@@ -146,46 +134,27 @@ impl StorageRuntime {
                 crate::object_store_config::file_backend_from_env(&data_dir.join("objects"))?
             }
         };
-        let git_segment_store = GitSegmentStore::new(
-            backend.clone(),
-            key.clone(),
-            scope_storage::GitSegmentStoreConfig::from_env(data_dir.join("git-segments"))?,
-        )?;
-        let enabled = native_vcs_enabled_from_env();
-        let history_window = if enabled {
-            native_vcs_history_window_from_env().map_err(|error| {
-                anyhow::anyhow!("native VCS history retention is invalid: {error}")
-            })?
-        } else {
-            NativeHistoryWindow::default()
-        };
-        let native_vcs = NativeVcsRuntime::new(enabled, &raw_key, backend.clone(), history_window);
+        discard_stale_git_dirs(&data_dir);
+        let history_window = native_vcs_history_window_from_env()
+            .map_err(|error| anyhow::anyhow!("native VCS history retention is invalid: {error}"))?;
+        let native_vcs = NativeVcsRuntime::new(&raw_key, backend.clone(), history_window);
         let media = MediaRuntime::from_env(&source, &data_dir, &raw_key)?;
-        Self::new(StorageRuntimeParts {
+        Ok(Self::new(StorageRuntimeParts {
             data_dir,
             object_store: Arc::new(EncryptedObjectStore::new(backend, key)),
-            git_segment_store,
             runtime_budgets: RuntimeBudgets::from_env()?,
-            git_cache_max_bytes: git_cache_max_bytes_from_env()?,
-            push_intent_signing_key: push_intent_signing_key(&raw_key)
-                .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?,
+            cursor_signing_key: cursor_signing_key(&raw_key)?,
             native_vcs,
             media,
-        })
+        }))
     }
 
     #[cfg(test)]
     pub(crate) fn for_tests() -> Self {
-        use scope_storage::{GitSegmentStoreConfig, MemoryBackend};
+        use scope_storage::MemoryBackend;
         let object_backend = Arc::new(MemoryBackend::default());
         let test_data_dir = crate::persistence::test_data_dir();
         let data_dir = test_data_dir.path().to_path_buf();
-        let git_segment_store = GitSegmentStore::new(
-            Arc::new(MemoryBackend::default()),
-            EncryptionKey::new("test", [9_u8; 32]).unwrap(),
-            GitSegmentStoreConfig::new(data_dir.join("git-segments")),
-        )
-        .unwrap();
         let object_store = Arc::new(EncryptedObjectStore::new(
             object_backend.clone(),
             EncryptionKey::new("test", [7_u8; 32]).unwrap(),
@@ -193,32 +162,26 @@ impl StorageRuntime {
         let mut storage = Self::new(StorageRuntimeParts {
             data_dir,
             object_store,
-            git_segment_store,
             runtime_budgets: RuntimeBudgets::from_config(Default::default()),
-            git_cache_max_bytes: crate::config::DEFAULT_GIT_CACHE_MAX_BYTES,
-            push_intent_signing_key: Arc::from(b"scope-test-push-intent-signing-key".as_slice()),
+            cursor_signing_key: Arc::from(b"scope-test-cursor-signing-key".as_slice()),
             native_vcs: NativeVcsRuntime::new(
-                false,
                 &[7_u8; 32],
                 object_backend.clone(),
                 NativeHistoryWindow::default(),
             ),
             media: MediaRuntime::for_tests(),
-        })
-        .unwrap();
+        });
         storage.test_object_backend = object_backend;
         storage.test_data_dir = Some(test_data_dir);
         storage
     }
 
-    fn new(parts: StorageRuntimeParts) -> anyhow::Result<Self> {
+    fn new(parts: StorageRuntimeParts) -> Self {
         let StorageRuntimeParts {
             data_dir,
             object_store,
-            git_segment_store,
             runtime_budgets,
-            git_cache_max_bytes,
-            push_intent_signing_key,
+            cursor_signing_key,
             native_vcs,
             media,
         } = parts;
@@ -227,37 +190,48 @@ impl StorageRuntime {
             object_store,
             runtime_budgets.clone(),
         ));
-        let git_segment_store = Arc::new(git_segment_store);
-        let repository_engine = RepositoryEngine::new(
-            data_dir.join("git-cache"),
-            git_cache_max_bytes,
-            git_segment_store.clone(),
-        )
-        .map_err(|error| anyhow::anyhow!(error.into_operator_diagnostic()))?;
-        Ok(Self {
+        Self {
             data_dir: Arc::new(data_dir),
             object_store,
-            git_segment_store,
             runtime_budgets,
-            repository_engine,
-            push_intent_signing_key,
+            cursor_signing_key,
             native_vcs,
             media,
             #[cfg(test)]
             test_object_backend: Arc::new(scope_storage::MemoryBackend::default()),
             #[cfg(test)]
             test_data_dir: None,
-        })
+        }
     }
 }
 
 struct StorageRuntimeParts {
     data_dir: PathBuf,
     object_store: Arc<dyn ObjectStore>,
-    git_segment_store: GitSegmentStore,
     runtime_budgets: RuntimeBudgets,
-    git_cache_max_bytes: usize,
-    push_intent_signing_key: Arc<[u8]>,
+    cursor_signing_key: Arc<[u8]>,
     native_vcs: NativeVcsRuntime,
     media: MediaRuntime,
+}
+
+const STALE_GIT_DIRS: [&str; 4] = ["git-cache", "git-rx", "git-segments", "git-jobs"];
+
+fn discard_stale_git_dirs(data_dir: &std::path::Path) {
+    for name in STALE_GIT_DIRS {
+        let path = data_dir.join(name);
+        if let Err(error) = std::fs::remove_dir_all(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, path = %path.display(), "failed to remove a stale Git directory");
+        }
+    }
+}
+
+const CURSOR_KEY_DERIVATION_CONTEXT: &[u8] = b"scope.push-intent.signing-key.v1";
+
+fn cursor_signing_key(shared_root_key: &[u8]) -> anyhow::Result<Arc<[u8]>> {
+    use hmac::{KeyInit as _, Mac as _};
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(shared_root_key)?;
+    mac.update(CURSOR_KEY_DERIVATION_CONTEXT);
+    Ok(Arc::from(mac.finalize().into_bytes().to_vec()))
 }

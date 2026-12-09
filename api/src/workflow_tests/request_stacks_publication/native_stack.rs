@@ -26,6 +26,7 @@ impl NativeStackFixture {
         let child_id = start_private_request(&state, "stack-child", Some(base)).await;
         let child = revise(&native, &child_id, &[("/child.txt", b"child layer\n")]).await;
         submit_private_request(&state, &child_id).await;
+        state.check_refreshes.settled().await;
         Self {
             native,
             state,

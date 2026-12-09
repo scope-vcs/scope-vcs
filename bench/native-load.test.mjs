@@ -37,13 +37,12 @@ test('default API permit labels match the server runtime budget defaults', async
   assert.deepEqual(DEFAULT_API_PERMIT_LIMITS, {
     receivePack: constant('RECEIVE_PACK'),
     uploadPack: constant('UPLOAD_PACK'),
-    gitMaterialization: constant('GIT_MATERIALIZATION'),
-    gitRead: constant('GIT_READ'),
-    gitSegmentIngest: constant('GIT_SEGMENT_INGEST'),
     objectStore: constant('OBJECT_STORE'),
+    nativeVcsWrite: constant('NATIVE_VCS_WRITE'),
+    nativeVcsRead: constant('NATIVE_VCS_READ'),
   });
   assert.deepEqual(apiPermitLimits({}), { ...DEFAULT_API_PERMIT_LIMITS });
-  assert.equal(apiPermitLimits({ SCOPE_BENCH_GIT_READ_CONCURRENCY: '3' }).gitRead, 3);
+  assert.equal(apiPermitLimits({ SCOPE_BENCH_NATIVE_VCS_READ_CONCURRENCY: '3' }).nativeVcsRead, 3);
 });
 
 test('native protocol selection follows the protocol label', () => {

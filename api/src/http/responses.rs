@@ -15,12 +15,8 @@ use scope_api_contract::{
     UserResponse, ViewId, ZoneId,
 };
 pub(crate) use scope_api_contract::{HistoryEntryKind, ViewsTransition};
-use scope_git::DEFAULT_GIT_BRANCH;
 
 use crate::error::ApiError;
-use scope_domain::history::{
-    HistoryEntry, HistoryEntryFile, HistoryEntryVisibilityChange, HistoryView,
-};
 use scope_domain::{
     account::UserAccount,
     repository::access::{RepositoryAccess, can_read_repository},
@@ -379,7 +375,7 @@ pub(crate) fn repo_init_response(
     RepoInitResponse {
         git_remote_url: repo_summary.git_remote_url.clone(),
         remote_name: "scope".to_string(),
-        push_branch: DEFAULT_GIT_BRANCH.to_string(),
+        push_branch: "main".to_string(),
         repo: repo_summary,
         token,
         push_token,
@@ -427,188 +423,5 @@ pub(crate) fn git_push_token_response(
     GitPushTokenResponse {
         created_at_unix: token.created_at_unix,
         secret,
-    }
-}
-
-pub(crate) fn history_page_response(
-    feed: HistoryFeed,
-    history: &HistoryView,
-    views: &Views,
-    entries: &[HistoryEntry],
-    next_cursor: Option<String>,
-    head_oid: Option<String>,
-    users: &BTreeMap<String, UserAccount>,
-) -> HistoryPageResponse {
-    HistoryPageResponse {
-        feed,
-        view: history.view.clone().into(),
-        repo_id: history.repo_id.clone(),
-        generation: history.generation.clone(),
-        head_oid,
-        entries: entries
-            .iter()
-            .map(|entry| history_entry_summary_response(history, entry, views, users))
-            .collect(),
-        next_cursor,
-    }
-}
-
-pub(crate) fn history_entry_detail_response(
-    history: &HistoryView,
-    views: &Views,
-    entry: &HistoryEntry,
-    neighbors: scope_postgres::db::RepositoryHistoryNeighbors,
-    users: &BTreeMap<String, UserAccount>,
-    native_details: &BTreeMap<String, scope_domain::projection::NativeRequestCommitDetails>,
-) -> Result<HistoryEntryDetailResponse, ApiError> {
-    let native_commits = entry
-        .native_commits
-        .as_ref()
-        .map(|native| {
-            Ok::<_, ApiError>(HistoryNativeCommitsResponse {
-                view: native.view.clone().into(),
-                commits: native_history_commits(&native.commits, native_details)?,
-            })
-        })
-        .transpose()?;
-    Ok(HistoryEntryDetailResponse {
-        native_commits,
-        view: history.view.clone().into(),
-        repo_id: history.repo_id.clone(),
-        occurred_at_unix: entry.occurred_at_unix,
-        id: entry.id.clone(),
-        source_id: entry.source_id.clone(),
-        older_source_id: neighbors.older_source_id,
-        newer_source_id: neighbors.newer_source_id,
-        kind: entry.kind.into(),
-        author: history_author_handle(entry.author.as_deref(), users),
-        message: entry.message_in(views, &history.view),
-        file_change_count: entry.files.len(),
-        visibility_summary: history_visibility_summary_response(entry, views, &history.view),
-        files: entry
-            .files
-            .iter()
-            .map(history_entry_file_response)
-            .collect(),
-        visibility_changes: entry
-            .visibility_changes
-            .iter()
-            .map(history_visibility_change_response)
-            .collect(),
-        views: entry.views.as_ref().map(ViewsTransition::from),
-    })
-}
-
-fn native_history_commits(
-    commits: &[scope_domain::projection::NativeRequestCommit],
-    native_details: &BTreeMap<String, scope_domain::projection::NativeRequestCommitDetails>,
-) -> Result<Vec<NativeHistoryCommitResponse>, ApiError> {
-    commits
-        .iter()
-        .map(|commit| {
-            let details = native_details
-                .get(&commit.oid)
-                .ok_or_else(|| ApiError::internal_message("native history metadata is missing"))?;
-            Ok(NativeHistoryCommitResponse {
-                oid: commit.oid.clone(),
-                parent_oids: commit.parent_oids.clone(),
-                tree_oid: commit.tree_oid.clone(),
-                author: details.author.clone(),
-                message: details.message.clone(),
-                occurred_at_unix: details.occurred_at_unix,
-                files: details
-                    .changes
-                    .iter()
-                    .map(|change| history_entry_file_response(&native_history_file(change)))
-                    .collect(),
-            })
-        })
-        .collect()
-}
-
-pub(crate) fn native_history_file(
-    change: &scope_domain::projection::FileChange,
-) -> HistoryEntryFile {
-    HistoryEntryFile {
-        path: change.path.clone(),
-        kind: match (&change.old_content, &change.new_content) {
-            (None, Some(_)) => scope_domain::history::FileChangeKind::Added,
-            (Some(_), None) => scope_domain::history::FileChangeKind::Deleted,
-            _ => scope_domain::history::FileChangeKind::Modified,
-        },
-        old_content: change.old_content.clone(),
-        new_content: change.new_content.clone(),
-        label: change.label.clone(),
-    }
-}
-
-fn history_entry_summary_response(
-    history: &HistoryView,
-    entry: &HistoryEntry,
-    views: &Views,
-    users: &BTreeMap<String, UserAccount>,
-) -> HistoryEntrySummaryResponse {
-    HistoryEntrySummaryResponse {
-        occurred_at_unix: entry.occurred_at_unix,
-        id: entry.id.clone(),
-        source_id: entry.source_id.clone(),
-        parent_id: entry.parent_id.clone(),
-        kind: entry.kind.into(),
-        author: history_author_handle(entry.author.as_deref(), users),
-        message: entry.message_in(views, &history.view),
-        file_change_count: entry.files.len(),
-        visibility_summary: history_visibility_summary_response(entry, views, &history.view),
-        views: entry.views.as_ref().map(ViewsTransition::from),
-    }
-}
-
-fn history_author_handle(
-    author: Option<&str>,
-    users: &BTreeMap<String, UserAccount>,
-) -> Option<String> {
-    author
-        .and_then(|id| users.get(id))
-        .map(|user| user.handle.clone())
-}
-
-fn history_visibility_summary_response(
-    entry: &HistoryEntry,
-    views: &Views,
-    view: &scope_domain::views::ViewId,
-) -> HistoryVisibilitySummaryResponse {
-    let summary = entry.visibility_summary(views, view);
-    HistoryVisibilitySummaryResponse {
-        entered_count: summary.entered,
-        left_count: summary.left,
-    }
-}
-
-fn history_visibility_change_response(
-    change: &HistoryEntryVisibilityChange,
-) -> HistoryVisibilityChangeResponse {
-    HistoryVisibilityChangeResponse {
-        id: change.id.clone(),
-        file: change.file.as_ref().map(history_entry_file_response),
-        path: change.path.as_str().to_string(),
-        old_label: change.old_label.clone().into(),
-        new_label: change.new_label.clone().into(),
-    }
-}
-
-fn history_entry_file_response(file: &HistoryEntryFile) -> HistoryEntryFileResponse {
-    HistoryEntryFileResponse {
-        path: file.path.as_str().to_string(),
-        kind: file.kind.into(),
-        old_mode: file
-            .old_content
-            .as_ref()
-            .map(|blob| blob.git_file_mode.clone()),
-        new_mode: file
-            .new_content
-            .as_ref()
-            .map(|blob| blob.git_file_mode.clone()),
-        old_oid: file.old_content.as_ref().map(|blob| blob.git_oid.clone()),
-        new_oid: file.new_content.as_ref().map(|blob| blob.git_oid.clone()),
-        label: file.label.clone().into(),
     }
 }

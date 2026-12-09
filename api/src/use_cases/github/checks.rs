@@ -1,25 +1,18 @@
-use crate::{
-    error::ApiError,
-    git::command::{run_git_output, successful_git_output},
-    state::AppState,
-    vcs::github_export,
-};
+use crate::{error::ApiError, state::AppState, vcs::github_export};
 use scope_domain::{
     github::check_catalog::{
         GitHubCheckCatalog, GitHubCheckSources, GitHubWorkflowFile, WorkflowValue,
         github_check_catalog,
     },
     github::connection::GitHubConnection,
-    repository::VcsBackend,
     requests::GitHubBranch,
 };
-use std::{collections::HashMap, path::Path};
+use std::collections::HashMap;
 use yaml_rust2::{
     Yaml, YamlLoader,
     parser::{Event, EventReceiver, Parser},
 };
 
-const WORKFLOWS_DIRECTORY: &str = ".github/workflows/";
 const MAX_WORKFLOW_BYTES: u64 = 512 * 1024;
 const MAX_WORKFLOW_NODES: usize = 100_000;
 const MAX_WORKFLOW_EXPANDED_BYTES: usize = 4 * 1024 * 1024;
@@ -64,74 +57,16 @@ async fn main_workflow_files(
     let Some(record) = repositories.repository_record(repo_id).await? else {
         return Ok(Vec::new());
     };
-    if record.vcs_backend == VcsBackend::Native {
-        let files = github_export::main_workflow_files(state, &record, MAX_WORKFLOW_BYTES).await?;
-        return Ok(files
-            .into_iter()
-            .map(|(path, content)| GitHubWorkflowFile {
-                document: content
-                    .map_err(|_| "The file is larger than 512 KiB.".to_string())
-                    .and_then(|bytes| parse_workflow(&bytes)),
-                path,
-            })
-            .collect());
-    }
-    let incarnation = record.incarnation();
-    let Some(head) = repositories.repository_content_source(&incarnation).await? else {
-        return Ok(Vec::new());
-    };
-    let repo = state
-        .repository_engine
-        .materialize_repository(state, &incarnation, &head)
-        .await?;
-    crate::git::blocking::run(move || workflow_files_at(repo.as_ref(), &head.head_oid)).await
-}
-
-fn workflow_files_at(repo: &Path, commit: &str) -> Result<Vec<GitHubWorkflowFile>, ApiError> {
-    const ACTION: &str = "listing GitHub workflow files";
-    let listing = successful_git_output(
-        run_git_output(
-            Some(repo),
-            &["ls-tree", "-z", "-l", commit, "--", WORKFLOWS_DIRECTORY],
-            ACTION,
-        )?,
-        ACTION,
-    )?;
-    listing
-        .stdout
-        .split(|byte| *byte == 0)
-        .filter_map(workflow_entry)
-        .map(|(path, oid, size)| {
-            Ok(GitHubWorkflowFile {
-                document: if size > MAX_WORKFLOW_BYTES {
-                    Err("The file is larger than 512 KiB.".to_string())
-                } else {
-                    parse_workflow(&read_blob(repo, &oid)?)
-                },
-                path,
-            })
+    let files = github_export::main_workflow_files(state, &record, MAX_WORKFLOW_BYTES).await?;
+    Ok(files
+        .into_iter()
+        .map(|(path, content)| GitHubWorkflowFile {
+            document: content
+                .map_err(|_| "The file is larger than 512 KiB.".to_string())
+                .and_then(|bytes| parse_workflow(&bytes)),
+            path,
         })
-        .collect()
-}
-
-fn workflow_entry(entry: &[u8]) -> Option<(String, String, u64)> {
-    let (meta, path) = std::str::from_utf8(entry).ok()?.split_once('\t')?;
-    let [_mode, kind, oid, size] = meta.split_whitespace().collect::<Vec<_>>()[..] else {
-        return None;
-    };
-    if kind != "blob" || !(path.ends_with(".yml") || path.ends_with(".yaml")) {
-        return None;
-    }
-    Some((path.to_string(), oid.to_string(), size.parse().ok()?))
-}
-
-fn read_blob(repo: &Path, oid: &str) -> Result<Vec<u8>, ApiError> {
-    const ACTION: &str = "reading a GitHub workflow file";
-    Ok(successful_git_output(
-        run_git_output(Some(repo), &["cat-file", "blob", oid], ACTION)?,
-        ACTION,
-    )?
-    .stdout)
+        .collect())
 }
 
 fn parse_workflow(bytes: &[u8]) -> Result<WorkflowValue, String> {

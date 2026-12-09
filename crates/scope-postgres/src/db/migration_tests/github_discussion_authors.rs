@@ -38,7 +38,7 @@ async fn github_author_migration_keeps_scope_authors_and_rejects_mixed_authors()
         ) VALUES ('reply', 'kept', 3, 'author', 'Reply', 'client-reply', 2);
     "#).await.unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     let kept = entities::request_discussion::Entity::find_by_id("kept".to_string())
         .one(db.as_ref())

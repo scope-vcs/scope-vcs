@@ -54,7 +54,7 @@ async fn issue_imports_keep_their_skip_count_and_unfinished_ones_ask_to_import_a
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     let rows = db
         .query_all_raw(Statement::from_string(

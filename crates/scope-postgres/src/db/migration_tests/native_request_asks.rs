@@ -54,7 +54,7 @@ async fn ask_numbers_backfill_and_unworked_asks_drop_their_placeholder_change() 
     .await
     .unwrap();
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_through_native_gate(&db).await;
 
     let load = |id: &'static str| {
         let db = db.clone();

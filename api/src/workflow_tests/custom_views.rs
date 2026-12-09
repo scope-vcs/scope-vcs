@@ -6,13 +6,8 @@ use scope_domain::{
 };
 use std::process::Output;
 
-mod git_fixture;
 mod open_views;
 mod reads;
-
-pub(super) use git_fixture::{
-    AgentCheckout, agent_checkout, contains_commit, git_views_fixture, push_config,
-};
 
 pub(super) const MEMBER_SUBJECT: &str = "user_agent_member";
 const MEMBER_EMAIL: &str = "agent-member@example.com";

@@ -1,36 +1,26 @@
-use crate::{
-    git::pool_install::{fetch_pack, install_fetched},
-    state::AppState,
-};
+use crate::state::AppState;
 use scope_dependency_analyzer::{
     SNAPSHOT_MANIFEST_FILE, SnapshotManifest, SnapshotManifestEntry, is_snapshot_manifest_path,
     write_snapshot_manifest,
 };
 use scope_domain::{
-    content::{SYMLINK_GIT_FILE_MODE, SourceBlob, is_supported_git_file_mode},
-    content_ref::ContentRef,
+    content::{SYMLINK_GIT_FILE_MODE, is_supported_git_file_mode},
     dependency_analysis::is_snapshot_materialized_input,
-    repository::{RepositoryIncarnation, git::GitPoolPack},
+    repository::RepositoryIncarnation,
 };
-use scope_git_process::{ProcessCancellation, ProcessLimits, run_cancellable};
+use scope_git_process::ProcessCancellation;
 use scope_postgres::db::{DependencyAnalysisClaim, DependencySnapshotFile};
-use scope_storage::{GitSegmentStore, ObjectStore, write_source_blob_to};
 use scope_vcs::ObjectId;
 use std::{
     collections::BTreeMap,
     fmt, fs,
     path::{Path, PathBuf},
-    process::Command,
-    time::{Duration, Instant},
 };
 use tempfile::TempDir;
 
 const MAX_FILES: usize = 20_000;
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_FILE_BYTES: usize = scope_domain::dependency_analysis::MAX_ANALYZER_FILE_BYTES as usize;
-const MAX_GIT_MAIN_PACKS: usize = 128;
-const MAX_GIT_PACK_BYTES: u64 = 256 * 1024 * 1024;
-const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug)]
 pub(super) struct DeterministicSnapshotError(pub(super) String);
@@ -101,9 +91,8 @@ pub(super) async fn materialize_view(
     visible: &[DependencySnapshotFile],
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
-    let source = (&claim.incarnation, claim.main_packs.as_slice());
     let native = NativeSource::Published;
-    materialize_files(state, source, native, visible, cancellation).await
+    materialize_files(state, &claim.incarnation, native, visible, cancellation).await
 }
 
 pub(super) async fn materialize_native(
@@ -114,12 +103,12 @@ pub(super) async fn materialize_native(
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
     let native = NativeSource::Request(merged);
-    materialize_files(state, (incarnation, &[]), native, files, cancellation).await
+    materialize_files(state, incarnation, native, files, cancellation).await
 }
 
 async fn materialize_files(
     state: &AppState,
-    (incarnation, main_packs): (&RepositoryIncarnation, &[GitPoolPack]),
+    incarnation: &RepositoryIncarnation,
     native: NativeSource<'_>,
     files: &[DependencySnapshotFile],
     cancellation: ProcessCancellation,
@@ -128,47 +117,12 @@ async fn materialize_files(
     let files = files_without_symlinks(files);
     validate_files(&files)?;
     let snapshot = Snapshot::create(&scratch_root(state))?;
-    let bare = snapshot.directory.path().join("git");
-    if validate_git_restore(&files, main_packs)? {
-        let deadline = Instant::now() + GIT_TIMEOUT;
-        let init_bare = bare.clone();
-        let init_cancellation = cancellation.clone();
-        let init_timeout = remaining_git_time(deadline)?;
-        tokio::task::spawn_blocking(move || {
-            git(
-                None,
-                &[
-                    "init",
-                    "--bare",
-                    "--template=",
-                    &init_bare.to_string_lossy(),
-                ],
-                None,
-                64 * 1024,
-                init_timeout,
-                &init_cancellation,
-            )
-        })
-        .await??;
-        for pack in main_packs {
-            restore_pack(
-                &state.git_segment_store,
-                incarnation,
-                pack,
-                &bare,
-                deadline,
-                &cancellation,
-            )
-            .await?;
-        }
-    }
     let blocking_cancellation = cancellation.clone();
-    let (snapshot, (stored, natives)) = tokio::task::spawn_blocking(move || {
-        let written = write_files(&snapshot, &bare, &files, &blocking_cancellation)?;
-        anyhow::Ok((snapshot, written))
+    let (snapshot, natives) = tokio::task::spawn_blocking(move || {
+        let natives = write_files(&snapshot, &files, &blocking_cancellation)?;
+        anyhow::Ok((snapshot, natives))
     })
     .await??;
-    write_stored_files(state.object_store.as_ref(), stored, &cancellation).await?;
     natives
         .write(state, incarnation, native, &cancellation)
         .await?;
@@ -179,76 +133,11 @@ async fn materialize_files(
     .await?
 }
 
-async fn restore_pack(
-    store: &GitSegmentStore,
-    incarnation: &RepositoryIncarnation,
-    pack: &GitPoolPack,
-    bare: &Path,
-    deadline: Instant,
-    cancellation: &ProcessCancellation,
-) -> anyhow::Result<()> {
-    check_cancellation(cancellation)?;
-    let to_err = |error: crate::error::ApiError| anyhow::anyhow!(error.into_operator_diagnostic());
-    let budget = remaining_git_time(deadline)?;
-    let fetched = tokio::select! {
-        fetched = fetch_pack(store, incarnation, pack) => fetched.map_err(to_err)?,
-        () = cancellation.cancelled() => anyhow::bail!("dependency snapshot was canceled"),
-        () = tokio::time::sleep(budget) => anyhow::bail!("dependency snapshot Git restoration timed out"),
-    };
-    let budget = remaining_git_time(deadline)?;
-    install_fetched(bare.to_path_buf(), fetched, budget, cancellation)
-        .await
-        .map_err(to_err)
-}
-
-async fn write_stored_files(
-    objects: &dyn ObjectStore,
-    stored: Vec<(PathBuf, SourceBlob)>,
-    cancellation: &ProcessCancellation,
-) -> anyhow::Result<()> {
-    for (path, blob) in stored {
-        check_cancellation(cancellation)?;
-        let mut file = tokio::fs::File::create(&path).await?;
-        write_source_blob_to(objects, &blob, &mut file).await?;
-    }
-    Ok(())
-}
-
 fn check_cancellation(cancellation: &ProcessCancellation) -> anyhow::Result<()> {
     if cancellation.is_cancelled() {
         anyhow::bail!("dependency snapshot was canceled");
     }
     Ok(())
-}
-
-fn validate_git_restore(
-    files: &[DependencySnapshotFile],
-    packs: &[GitPoolPack],
-) -> anyhow::Result<bool> {
-    let required = files.iter().any(|file| {
-        is_snapshot_materialized_input(file.path.as_str(), file.blob.size_bytes)
-            && matches!(&file.blob.content_ref, ContentRef::GitBlob { .. })
-    });
-    if !required {
-        return Ok(false);
-    }
-    if packs.len() > MAX_GIT_MAIN_PACKS {
-        anyhow::bail!("dependency snapshot exceeds {MAX_GIT_MAIN_PACKS} Git main packs");
-    }
-    let bytes = packs.iter().try_fold(0_u64, |total, pack| {
-        total.checked_add(pack.storage.stored_bytes())
-    });
-    if bytes.is_none_or(|bytes| bytes > MAX_GIT_PACK_BYTES) {
-        anyhow::bail!("dependency snapshot exceeds {MAX_GIT_PACK_BYTES} Git pack bytes");
-    }
-    Ok(true)
-}
-
-fn remaining_git_time(deadline: Instant) -> anyhow::Result<Duration> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|remaining| !remaining.is_zero())
-        .ok_or_else(|| anyhow::anyhow!("dependency snapshot Git restoration timed out"))
 }
 
 fn files_without_symlinks(files: &[DependencySnapshotFile]) -> Vec<DependencySnapshotFile> {
@@ -313,12 +202,9 @@ fn validate_entries<'a>(
 
 fn write_files(
     snapshot: &Snapshot,
-    bare: &Path,
     files: &[DependencySnapshotFile],
     cancellation: &ProcessCancellation,
-) -> anyhow::Result<(Vec<(PathBuf, SourceBlob)>, NativeTargets)> {
-    let mut git_targets: BTreeMap<String, GitBlobTarget> = BTreeMap::new();
-    let mut stored = Vec::new();
+) -> anyhow::Result<NativeTargets> {
     let mut natives = NativeTargets::default();
     let mut manifest = SnapshotManifest {
         files: Vec::with_capacity(files.len()),
@@ -340,136 +226,13 @@ fn write_files(
             .parent()
             .ok_or_else(|| anyhow::anyhow!("snapshot file has no parent"))?;
         fs::create_dir_all(parent)?;
-        if let Some(native) = &file.native {
-            natives.add(native, file.blob.size_bytes, path)?;
-            continue;
-        }
-        match &file.blob.content_ref {
-            ContentRef::GitBlob { git_oid } => {
-                if git_oid != &file.blob.git_oid {
-                    anyhow::bail!("dependency source blob identity does not match its Git OID");
-                }
-                let target = git_targets
-                    .entry(git_oid.clone())
-                    .or_insert_with(|| GitBlobTarget {
-                        size_bytes: file.blob.size_bytes,
-                        paths: Vec::new(),
-                    });
-                if target.size_bytes != file.blob.size_bytes {
-                    anyhow::bail!("dependency source blob size does not match metadata");
-                }
-                target.paths.push(path);
-            }
-            ContentRef::BlobSha256(_) | ContentRef::GitBundleSha256(_) => {
-                stored.push((path, file.blob.clone()));
-            }
-        }
+        let native = file.native.as_ref().ok_or_else(|| {
+            deterministic_failure("dependency snapshot file has no native Scope VCS object")
+        })?;
+        natives.add(native, file.blob.size_bytes, path)?;
     }
-    write_git_blobs(bare, &git_targets, cancellation)?;
     write_snapshot_manifest(&snapshot.manifest, &manifest)?;
-    Ok((stored, natives))
-}
-
-struct GitBlobTarget {
-    size_bytes: u64,
-    paths: Vec<PathBuf>,
-}
-
-fn write_git_blobs(
-    bare: &Path,
-    targets: &BTreeMap<String, GitBlobTarget>,
-    cancellation: &ProcessCancellation,
-) -> anyhow::Result<()> {
-    if targets.is_empty() {
-        return Ok(());
-    }
-    for oid in targets.keys() {
-        if oid.len() != 40 || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            anyhow::bail!("dependency source has an invalid Git OID");
-        }
-    }
-    let input = targets
-        .keys()
-        .map(|oid| format!("{oid}\n"))
-        .collect::<String>()
-        .into_bytes();
-    let output = git(
-        Some(bare),
-        &["cat-file", "--batch"],
-        Some(input),
-        MAX_SOURCE_BYTES + MAX_FILES * 100,
-        GIT_TIMEOUT,
-        cancellation,
-    )?;
-    let expected = targets
-        .iter()
-        .map(|(oid, target)| (oid.as_str(), target.size_bytes));
-    parse_git_blobs(&output, expected, |oid, content| {
-        check_cancellation(cancellation)?;
-        for path in &targets[oid].paths {
-            fs::write(path, content)?;
-        }
-        Ok(())
-    })
-}
-
-fn parse_git_blobs<'a>(
-    output: &[u8],
-    expected: impl IntoIterator<Item = (&'a str, u64)>,
-    mut write: impl FnMut(&str, &[u8]) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
-    let mut remaining = output;
-    for (oid, size) in expected {
-        let header_end = remaining
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .ok_or_else(|| anyhow::anyhow!("Git blob batch response has no header"))?;
-        let header = std::str::from_utf8(&remaining[..header_end])?;
-        if header != format!("{oid} blob {size}") {
-            anyhow::bail!("Git blob batch response does not match source metadata");
-        }
-        remaining = &remaining[header_end + 1..];
-        let size = usize::try_from(size)?;
-        if remaining.get(size) != Some(&b'\n') {
-            anyhow::bail!("Git blob batch response is truncated");
-        }
-        write(oid, &remaining[..size])?;
-        remaining = &remaining[size + 1..];
-    }
-    if !remaining.is_empty() {
-        anyhow::bail!("unexpected trailing Git batch content");
-    }
-    Ok(())
-}
-
-fn git(
-    repo: Option<&Path>,
-    args: &[&str],
-    input: Option<Vec<u8>>,
-    limit: usize,
-    timeout: Duration,
-    cancellation: &ProcessCancellation,
-) -> anyhow::Result<Vec<u8>> {
-    let mut command = Command::new("git");
-    command.arg("-c").arg("core.hooksPath=/dev/null");
-    if let Some(repo) = repo {
-        command.arg("--git-dir").arg(repo);
-    }
-    command.args(args);
-    let output = run_cancellable(
-        &mut command,
-        input,
-        ProcessLimits::new(timeout).with_max_stdout_bytes(limit),
-        "materializing dependency snapshot",
-        cancellation,
-    )?;
-    if !output.status.success() {
-        anyhow::bail!(
-            "dependency snapshot Git operation failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(output.stdout)
+    Ok(natives)
 }
 
 fn freeze_tree(path: &Path) -> std::io::Result<()> {
@@ -501,15 +264,8 @@ fn set_tree_writable(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-mod commit;
 mod native;
-mod view_merge;
-pub(super) use commit::materialize_tree;
 use native::{NativeSource, NativeTargets};
-pub(super) use view_merge::{combined_object_repo, merge_view_request_tree};
-
-#[cfg(test)]
-mod restore_tests;
 
 #[cfg(test)]
 mod tests;

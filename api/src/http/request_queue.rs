@@ -62,7 +62,7 @@ pub(crate) async fn request_queue(
         .as_deref()
         .map(|cursor| {
             parse_cursor(
-                state.push_intent_signing_key.as_ref(),
+                state.cursor_signing_key.as_ref(),
                 &repo.record.id,
                 query.section,
                 cursor,
@@ -105,7 +105,7 @@ pub(crate) async fn request_queue(
             .last()
             .map(|row| {
                 encode_cursor(
-                    state.push_intent_signing_key.as_ref(),
+                    state.cursor_signing_key.as_ref(),
                     &repo.record.id,
                     query.section,
                     &row.cursor,

@@ -18,13 +18,9 @@ use scope_postgres::db::AddRequestInviteeCommand;
 const REQUEST_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 #[tokio::test]
-async fn request_reads_do_not_consume_git_projection_capacity() {
-    let mut state = test_state_with_readme().await;
+async fn request_lists_and_queues_read_request_metadata() {
+    let state = test_state_with_readme().await;
     cache_test_jwks(&state);
-    state.runtime_budgets = Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
-        git_materialization_concurrency: 0,
-        ..Default::default()
-    }));
     let app = router(state.clone());
 
     for uri in [
@@ -70,8 +66,8 @@ async fn request_reads_do_not_consume_git_projection_capacity() {
 }
 
 #[tokio::test]
-async fn private_request_reads_use_the_native_main_head_without_git_materialization() {
-    let mut state = test_state_with_readme().await;
+async fn private_request_reads_use_the_native_main_head() {
+    let state = test_state_with_readme().await;
     cache_test_jwks(&state);
     seed_main(&state, "second", &[("/notes.md", "second\n")]).await;
     create_owner_request(&state, "req_native_head", REQUEST_HEAD).await;
@@ -82,10 +78,6 @@ async fn private_request_reads_use_the_native_main_head_without_git_materializat
         .await
         .unwrap()
         .main_oid;
-    state.runtime_budgets = Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
-        git_materialization_concurrency: 0,
-        ..Default::default()
-    }));
 
     let response = api_request(
         router(state),

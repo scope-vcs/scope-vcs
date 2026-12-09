@@ -1,58 +1,7 @@
 use crate::{
-    error::ApiError,
-    git::content::source_content_bytes,
-    http::responses::{ReviewFileContentResponse, ReviewFileDiffResponse},
-    state::AppState,
+    http::responses::ReviewFileContentResponse,
     use_cases::request_diff_file::MAX_RENDERED_TEXT_BYTES,
 };
-use scope_domain::history::FileChangeKind;
-use scope_domain::{
-    content::SourceBlob, repository::RepositoryIncarnation, repository::git::GitHead,
-};
-
-pub(crate) async fn review_file_diff_response_for_blobs(
-    state: &AppState,
-    git_source: Option<(RepositoryIncarnation, &GitHead)>,
-    path: String,
-    kind: FileChangeKind,
-    old_content: Option<&SourceBlob>,
-    new_content: Option<&SourceBlob>,
-) -> Result<ReviewFileDiffResponse, ApiError> {
-    let old_mode = old_content.map(|blob| blob.git_file_mode.clone());
-    let new_mode = new_content.map(|blob| blob.git_file_mode.clone());
-    let old_response = match old_content {
-        Some(blob) => {
-            Some(review_content_response_for_blob(state, blob, git_source.clone()).await?)
-        }
-        None => None,
-    };
-    let new_response = match new_content {
-        Some(blob) => Some(review_content_response_for_blob(state, blob, git_source).await?),
-        None => None,
-    };
-    Ok(ReviewFileDiffResponse {
-        path,
-        old_path: None,
-        kind: kind.into(),
-        old_mode,
-        new_mode,
-        old_content: old_response,
-        new_content: new_response,
-    })
-}
-
-pub(crate) async fn review_content_response_for_blob(
-    state: &AppState,
-    blob: &SourceBlob,
-    git_source: Option<(RepositoryIncarnation, &GitHead)>,
-) -> Result<ReviewFileContentResponse, ApiError> {
-    if blob.size_bytes > MAX_RENDERED_TEXT_BYTES as u64 {
-        return Ok(binary_content_response(&blob.git_oid, blob.size_bytes));
-    }
-
-    let bytes = source_content_bytes(state, blob, git_source).await?;
-    Ok(review_content_response_for_bytes(&blob.git_oid, &bytes))
-}
 
 pub(crate) fn review_content_response_for_bytes(
     oid: &str,

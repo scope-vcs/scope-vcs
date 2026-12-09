@@ -1,11 +1,8 @@
 pub(crate) mod account_deletion;
 pub(crate) mod clerk_user_deletion;
 pub(crate) mod content_cleanup;
-pub(crate) mod git_receive;
 pub(crate) mod github;
 pub(crate) mod invite_email_delivery;
-pub(crate) mod native_commit_details;
-pub(crate) mod push_intent;
 pub(crate) mod repository_collaboration;
 pub(crate) mod request_anchor_projection;
 pub(crate) mod request_auto_merge;
@@ -25,11 +22,7 @@ pub(crate) mod request_start;
 pub(crate) mod request_submit;
 #[cfg(test)]
 pub(crate) mod request_test_fixtures;
-pub(crate) mod request_tree;
 pub(crate) mod request_work;
 pub(crate) mod scope_path_input;
-pub(crate) mod view_check_commits;
 
 pub(crate) mod request_base_publication;
-
-pub(crate) mod request_stack_landing;
