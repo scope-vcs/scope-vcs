@@ -54,7 +54,11 @@ import {
   type RequestAttachmentActions,
 } from '../attachments/request-attachment-context'
 import { useRequestWorkspace } from '../workspace/request-workspace-context'
-import { RepositoryRequestDependencyDiff } from '../../repo-detail/repository-request-dependency-diff'
+import {
+  RepositoryRequestDependencyDiffPanel,
+  RepositoryRequestDependencyDiffTrigger,
+  useRepositoryRequestDependencyDiff,
+} from '../../repo-detail/repository-request-dependency-diff'
 import './request-detail.css'
 import { Entrance } from '@/components/entrance'
 
@@ -180,6 +184,12 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
       main.style.removeProperty('--request-action-clearance')
     }
   }, [actionClearance])
+  const dependencyDiff = useRepositoryRequestDependencyDiff({
+    params,
+    repo: live.repo,
+    request,
+    viewerId,
+  })
   const canClaim = workspace?.selected?.attention.reason === 'unclaimed' &&
     workspace.selected.attention.can_claim
   const canRelease = workspace?.selected?.attention.can_release ?? false
@@ -285,15 +295,14 @@ export function RequestDetailPage(props: RequestDetailPageProps) {
           </p>
         ) : null}
         <RequestResolvedBy params={params} progress={sections.resolution} requests={state.detail.links.resolved_by} />
-        <RequestStackContext key={`stack:${request.id}`} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
-        {sections.checks ? (
-          <RequestChecksSection
-            checks={checks.checks}
-            error={checks.error}
-            params={params}
-          />
-        ) : null}
-        <RepositoryRequestDependencyDiff key={`dependencies:${request.id}`} params={params} repo={live.repo} request={request} viewerId={viewerId} />
+        <RequestStackContext key={request.id} detail={state.detail} params={params} childrenLoading={childrenLoading} childrenError={childrenError} onLoadChildren={() => { void loadChildren() }} />
+        <RequestChecksSection
+          checks={sections.checks ? checks.checks : null}
+          error={sections.checks ? checks.error : null}
+          extraItem={dependencyDiff ? <RepositoryRequestDependencyDiffTrigger diff={dependencyDiff} /> : null}
+          extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
+          params={params}
+        />
         <div className="min-w-0 pt-4">
           <RequestDescription
             ask={request.ask ? { asker: asker && requestAskerName(asker), text: request.ask.text_markdown } : null}

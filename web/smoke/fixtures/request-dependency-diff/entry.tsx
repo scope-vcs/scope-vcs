@@ -1,7 +1,11 @@
 import type { ReadableRepoSummary, RepoLiveState } from '@/api/types'
 import type { RequestChecksResponse, RequestSummaryResponse } from '@/api/types.generated'
 import { RepoLayoutProvider, useRepoLayout } from '@/features/repo-detail/repo-layout-context'
-import { RepositoryRequestDependencyDiff } from '@/features/repo-detail/repository-request-dependency-diff'
+import {
+  RepositoryRequestDependencyDiffPanel,
+  RepositoryRequestDependencyDiffTrigger,
+  useRepositoryRequestDependencyDiff,
+} from '@/features/repo-detail/repository-request-dependency-diff'
 import { RequestChecksSection } from '@/features/requests/checks/request-checks-section'
 import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from '@tanstack/react-router'
 import { useState } from 'react'
@@ -63,6 +67,13 @@ function RequestPage() {
   const repo = useRepoLayout().repo as ReadableRepoSummary
   const [showChecks, setShowChecks] = useState(true)
   const [request, setRequest] = useState(() => makeRequest('req_1', 'b'.repeat(40)))
+  const params = { owner: 'dev', repo: 'demo' }
+  const dependencyDiff = useRepositoryRequestDependencyDiff({
+    params,
+    repo,
+    request,
+    viewerId: 'owner',
+  })
   Object.assign(window, {
     setMode: (mode: 'edges' | 'crossings' | 'failed', requestId = request.id) => {
       window.dependencyDiffMode = mode
@@ -75,15 +86,12 @@ function RequestPage() {
       <header className="request-detail-header px-(--app-inset) pb-2 pt-3 min-[701px]:pt-6">
         <h1 className="text-[28px] font-semibold leading-[1.15]">Align request dependency diff</h1>
       </header>
-      {showChecks ? (
-        <RequestChecksSection checks={passedChecks} error={null} params={{ owner: 'dev', repo: 'demo' }} />
-      ) : null}
-      <RepositoryRequestDependencyDiff
-        key={request.id}
-        params={{ owner: 'dev', repo: 'demo' }}
-        repo={repo}
-        request={request}
-        viewerId="owner"
+      <RequestChecksSection
+        checks={showChecks ? passedChecks : null}
+        error={null}
+        extraItem={dependencyDiff ? <RepositoryRequestDependencyDiffTrigger diff={dependencyDiff} /> : null}
+        extraPanel={dependencyDiff ? <RepositoryRequestDependencyDiffPanel diff={dependencyDiff} /> : null}
+        params={params}
       />
       <div className="min-w-0 pt-4">
         <section className="px-(--app-inset) pb-6">

@@ -1,6 +1,7 @@
 import type { RepoParams } from '@/api/types'
 import type { RequestChecksResponse } from '@/api/types.generated'
 import { cn } from '@/lib/utils'
+import type { ReactNode } from 'react'
 import { requestChecksSummary, requestPullRequestView, requestReviewBotRows } from './request-check-rows'
 import { RequestCheckTrack } from './request-check-track'
 import { RequestReviewBots } from './request-review-bots'
@@ -14,31 +15,37 @@ import './request-checks.css'
 export function RequestChecksSection({
   checks,
   error,
+  extraItem,
+  extraPanel,
   params,
 }: {
-  checks: RequestChecksResponse
+  checks: RequestChecksResponse | null
   error: string | null
+  extraItem?: ReactNode
+  extraPanel?: ReactNode
   params: RepoParams
 }) {
-  const pullRequest = requestPullRequestView(checks.github_pull_request)
-  const reviewBots = requestReviewBotRows(checks.review_bots)
-  if (checks.state === 'no-checks' && !pullRequest && !reviewBots.length) return null
+  const pullRequest = checks ? requestPullRequestView(checks.github_pull_request) : null
+  const reviewBots = checks ? requestReviewBotRows(checks.review_bots) : []
+  const activeChecks = checks !== null && (checks.state !== 'no-checks' || pullRequest !== null || reviewBots.length > 0) ? checks : null
+  if (!activeChecks && !extraItem) return null
 
-  const note = requestCheckEvaluationNote(checks)
-  const warning = requestChecksWorkflowWarning(checks)
-  const summary = requestChecksSummary(checks)
-  const pullRequestNotice = pullRequest && (pullRequest.outOfStep || !reviewBots.length) ? pullRequest : null
+  const note = activeChecks ? requestCheckEvaluationNote(activeChecks) : null
+  const warning = activeChecks ? requestChecksWorkflowWarning(activeChecks) : null
+  const summary = activeChecks ? requestChecksSummary(activeChecks) : null
+  const pullRequestNotice = activeChecks && pullRequest && (pullRequest.outOfStep || !reviewBots.length) ? pullRequest : null
 
   return (
     <section
-      aria-label="CI"
+      aria-label={activeChecks ? 'CI' : 'Dependency changes'}
       className={CHECKS_SECTION_CLASS}
     >
       <div className="request-checks-line pt-2.5 text-[13px] leading-5">
-        <RequestCheckTrack params={params} summary={summary} />
-        <RequestReviewBots bots={reviewBots} pullRequest={pullRequest} />
+        {summary ? <RequestCheckTrack params={params} summary={summary} /> : null}
+        {activeChecks ? <RequestReviewBots bots={reviewBots} pullRequest={pullRequest} /> : null}
+        {extraItem}
       </div>
-      {error ? (
+      {activeChecks && error ? (
         <p className="mt-2 text-[13px] text-danger-strong" role="alert">
           {error}
         </p>
@@ -49,7 +56,7 @@ export function RequestChecksSection({
           {warning}
         </p>
       ) : null}
-      {summary.startError ? (
+      {summary?.startError ? (
         <p
           className={cn(
             'mt-1 break-words text-[13px]',
@@ -73,6 +80,7 @@ export function RequestChecksSection({
           {pullRequestNotice.note.text}
         </p>
       ) : null}
+      {extraPanel}
     </section>
   )
 }
