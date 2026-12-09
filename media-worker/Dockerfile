@@ -109,6 +109,7 @@ FROM apt-base
 LABEL org.opencontainers.image.source="https://github.com/scope-vcs/scope-vcs"
 
 ARG OPENSSL_VERSION=3.5.10-1~deb13u1
+ARG GLIBC_VERSION=2.41-12+deb13u6
 ARG PCRE2_VERSION=10.46-1~deb13u3
 ARG LIBRSVG_VERSION=2.60.0+dfsg-1+deb13u1
 ARG EXPAT_VERSION=2.9.0-1~deb13u1
@@ -121,6 +122,8 @@ RUN apt-get update \
         ca-certificates=20250419+deb13u1 \
         ffmpeg=7:7.1.6-0+deb13u1 \
         libaom3 libde265-0 libjpeg62-turbo libpng16-16t64 libx265-215 \
+        "libc-bin=${GLIBC_VERSION}" \
+        "libc6=${GLIBC_VERSION}" \
         "libssl3t64=${OPENSSL_VERSION}" \
         "openssl=${OPENSSL_VERSION}" \
         "openssl-provider-legacy=${OPENSSL_VERSION}" \
