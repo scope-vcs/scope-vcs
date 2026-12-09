@@ -2,6 +2,7 @@ import type {
   GitHubWorkflowJobLogResponse,
   GitHubWorkflowJobResponse,
   GitHubWorkflowRunDetailResponse,
+  GitHubWorkflowRunResponse,
   GitHubWorkflowStepResponse,
 } from '@/api/types.generated'
 import { githubRunResult } from './github-run-status'
@@ -17,6 +18,23 @@ export function githubJobKey(job: Pick<GitHubWorkflowJobResponse, 'id'>) {
 
 export function githubRunCanChange({ jobs, run }: GitHubWorkflowRunDetailResponse) {
   return run.status !== 'completed' || jobs.length === 0 || jobs.some((job) => job.status !== 'completed')
+}
+
+export function githubRunEnd({ status, updated_at_unix }: GitHubWorkflowRunResponse) {
+  return status === 'completed' ? updated_at_unix : null
+}
+
+export function githubSettledResult(
+  item: Pick<GitHubWorkflowStepResponse, 'status' | 'conclusion' | 'completed_at_unix'>,
+  settledEnd: number | null,
+  settled = settledEnd !== null,
+) {
+  const result = githubRunResult(item.status, item.conclusion)
+  return {
+    ...result,
+    state: settled && result.state === 'running' ? 'pending' : result.state,
+    completedAt: item.completed_at_unix ?? settledEnd,
+  }
 }
 
 export function githubJobFailedStep(job: GitHubWorkflowJobResponse) {
@@ -82,7 +100,7 @@ function firstLineFrom(stamps: readonly LogStamp[], second: number, previous: nu
 export function githubOpeningStep(job: GitHubWorkflowJobResponse): number | null {
   const failed = githubJobFailedStep(job)
   if (failed) return failed.number
-  const running = job.steps.find((step) => step.status === 'in_progress')
+  const running = job.status === 'completed' ? undefined : job.steps.find((step) => step.status === 'in_progress')
   if (running) return running.number
   let longest: GitHubWorkflowStepResponse | null = null
   for (const step of job.steps) {

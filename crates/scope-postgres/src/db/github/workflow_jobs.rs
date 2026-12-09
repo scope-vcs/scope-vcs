@@ -9,6 +9,7 @@ use super::super::{
 };
 use crate::error::PostgresError;
 use scope_domain::github::workflow_jobs::{GitHubJobLog, GitHubJobLogState, GitHubWorkflowJob};
+use scope_domain::requests::GitHubCheckStatus;
 use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement};
 
 #[derive(FromQueryResult)]
@@ -23,6 +24,11 @@ pub(super) struct JobRow {
     completed_at_unix: Option<i64>,
     html_url: String,
     steps: serde_json::Value,
+}
+
+#[derive(FromQueryResult)]
+struct UnfinishedRow {
+    unfinished: bool,
 }
 
 #[derive(FromQueryResult)]
@@ -196,6 +202,36 @@ impl RepositoryStore {
         .into_iter()
         .map(JobRow::into_domain)
         .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "has_unfinished_github_workflow_jobs"))]
+    pub async fn has_unfinished_github_workflow_jobs(
+        &self,
+        repo_id: &str,
+        github_repository_id: u64,
+        github_run_id: u64,
+        run_attempt: u32,
+    ) -> Result<bool, PostgresError> {
+        Ok(
+            UnfinishedRow::find_by_statement(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                "SELECT EXISTS (
+                SELECT 1 FROM scope_github_workflow_jobs
+                 WHERE repo_id = $1 AND github_repository_id = $2
+                   AND github_run_id = $3 AND run_attempt = $4
+                   AND status <> $5) AS unfinished",
+                [
+                    repo_id.into(),
+                    u64_to_i64(github_repository_id, "GitHub repository id")?.into(),
+                    u64_to_i64(github_run_id, "GitHub workflow run id")?.into(),
+                    u32_to_i32(run_attempt, "GitHub run attempt")?.into(),
+                    encode_enum(GitHubCheckStatus::Completed)?.into(),
+                ],
+            ))
+            .one(self.db.as_ref())
+            .await?
+            .is_some_and(|row| row.unfinished),
+        )
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_workflow_job"))]

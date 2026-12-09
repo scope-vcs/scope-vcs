@@ -40,11 +40,16 @@ export function startGitHubWorkflowRunDetail(
   load: GitHubWorkflowRunDetailLoad,
 ) {
   const identity = githubWorkflowRunDetailIdentity(scope, String(run.id))
-  githubWorkflowRunDetailResource.seed(
-    identity,
-    { run, jobs: [], jobs_not_read_yet: true, opening_job_id: null, opening_job_log: null },
-    'row',
-  )
+  const snapshot = githubWorkflowRunDetailResource.getSnapshot(identity)
+  const cached = snapshot.value?.run
+  const row = { run, jobs: [], jobs_not_read_yet: true, opening_job_id: null, opening_job_log: null }
+  if (!cached) {
+    githubWorkflowRunDetailResource.seed(identity, row, 'row')
+  } else if (cached.status !== 'completed' && run.status === 'completed') {
+    githubWorkflowRunDetailResource.write(identity, row, 'row')
+  } else if (!snapshot.pending && run.updated_at_unix > cached.updated_at_unix) {
+    githubWorkflowRunDetailResource.invalidate(identity)
+  }
   void githubWorkflowRunDetailResource.load(identity, '', recordingFetch(load)).catch(() => {})
 }
 

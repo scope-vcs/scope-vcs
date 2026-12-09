@@ -11,6 +11,8 @@ import {
   githubJobLogAbsence,
   githubOpeningStep,
   githubRunCanChange,
+  githubRunEnd,
+  githubSettledResult,
   isGitHubRunId,
 } from './github-workflow-run-detail-model'
 import { runJobLinkForHash, runJobPanelId, runLogLineId } from './run-job-ids'
@@ -77,6 +79,42 @@ test('a failed job names the step it stopped at', () => {
   assert.equal(githubJobFailedStep(job(1, { steps })), null)
   assert.equal(githubOpeningStep(job(1, { conclusion: 'failure', steps })), 2)
   assert.equal(githubOpeningStep(job(1, { steps })), 2, 'a passed job opens its longest step')
+})
+
+test('a job opens on its running step only while it is still running', () => {
+  const steps = [
+    { number: 1, name: 'Build', status: 'completed', conclusion: 'success', started_at_unix: 100, completed_at_unix: 150 },
+    { number: 2, name: 'Upload', status: 'in_progress', conclusion: null, started_at_unix: 150, completed_at_unix: null },
+  ] satisfies GitHubWorkflowJobResponse['steps']
+  assert.equal(githubOpeningStep(job(1, { status: 'in_progress', conclusion: null, steps })), 2)
+  assert.equal(githubOpeningStep(job(1, { steps })), 1)
+})
+
+test('a job a completed run left running shows as settled at the run end instead of still running', () => {
+  const running = job(1, { status: 'in_progress', conclusion: null, completed_at_unix: null })
+  const completedRun = githubRunEnd(detail({}, []).run)
+  assert.equal(completedRun, 200)
+  assert.deepEqual(
+    [githubSettledResult(running, completedRun).state, githubSettledResult(running, completedRun).completedAt],
+    ['pending', 200],
+  )
+  const openRun = githubRunEnd(detail({ status: 'in_progress', conclusion: null }, []).run)
+  assert.equal(openRun, null)
+  assert.deepEqual(
+    [githubSettledResult(running, openRun).state, githubSettledResult(running, openRun).completedAt],
+    ['running', null],
+  )
+  assert.equal(githubSettledResult(job(2), completedRun).completedAt, 160)
+  const stuckStep = { number: 2, name: 'Upload', status: 'in_progress' as const, conclusion: null, started_at_unix: 110, completed_at_unix: null }
+  const finishedJob = githubSettledResult(job(2, { completed_at_unix: 160 }), openRun)
+  assert.deepEqual(
+    [githubSettledResult(stuckStep, finishedJob.completedAt, true).state, githubSettledResult(stuckStep, finishedJob.completedAt, true).completedAt],
+    ['pending', 160],
+  )
+  assert.deepEqual(
+    [githubSettledResult(stuckStep, null, true).state, githubSettledResult(stuckStep, null, true).completedAt],
+    ['pending', null],
+  )
 })
 
 test('job log lines start each step at the next unclaimed group line in its start second, leaving earlier steps of that second the lines before it', () => {

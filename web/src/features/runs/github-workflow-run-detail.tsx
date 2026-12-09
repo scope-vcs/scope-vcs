@@ -17,7 +17,7 @@ import { useRepoLayout } from '../repo-detail/repo-layout-context'
 import { repoResourceScope } from '../repo-detail/repo-resource-scope'
 import { githubRunResult } from './github-run-status'
 import { GitHubWorkflowJobPane } from './github-workflow-job-pane'
-import { githubJobKey, githubRunCanChange } from './github-workflow-run-detail-model'
+import { githubJobKey, githubRunCanChange, githubRunEnd, githubSettledResult } from './github-workflow-run-detail-model'
 import {
   githubWorkflowRunDetailIdentity,
   githubWorkflowRunDetailResource,
@@ -105,13 +105,11 @@ function GitHubWorkflowRunView({
     ?? detail.jobs.find((job) => job.id === detail.opening_job_id)
     ?? null
   useRunLogAbsence(params.run_id, selectedJob === null && !detail.jobs_not_read_yet)
-  const summaries = useMemo(() => detail.jobs.map((job) => ({
-    key: githubJobKey(job),
-    name: job.name,
-    state: githubRunResult(job.status, job.conclusion).state,
-    startedAt: job.started_at_unix,
-    completedAt: job.completed_at_unix,
-  })), [detail.jobs])
+  const runEnd = githubRunEnd(detail.run)
+  const summaries = useMemo(() => detail.jobs.map((job) => {
+    const { state, completedAt } = githubSettledResult(job, runEnd)
+    return { key: githubJobKey(job), name: job.name, state, startedAt: job.started_at_unix, completedAt }
+  }), [detail.jobs, runEnd])
 
   function pickJob(key: string) {
     const job = detail.jobs.find((listed) => githubJobKey(listed) === key)
@@ -148,6 +146,7 @@ function GitHubWorkflowRunView({
                 key={githubJobKey(selectedJob)}
                 link={link?.key === githubJobKey(selectedJob) ? link : null}
                 loadLog={loadLog}
+                runEnd={runEnd}
                 runId={params.run_id}
                 scope={scope}
               />
@@ -201,7 +200,7 @@ function GitHubWorkflowRunHeader({
           ) : (
             <>
               {runDurationLead(result.state, result.label)}{' '}
-              <RunDuration end={run.status === 'completed' ? run.updated_at_unix : null} start={started} />
+              <RunDuration end={githubRunEnd(run)} start={started} />
             </>
           )}
         </RunHeaderStatus>

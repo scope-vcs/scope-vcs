@@ -474,3 +474,33 @@ async fn an_expired_reader_cannot_release_a_newer_generation_claim() {
         4
     );
 }
+
+#[tokio::test]
+async fn only_a_stored_unfinished_job_of_the_attempt_leaves_its_jobs_unfinished() {
+    use GitHubCheckStatus::{Completed, InProgress};
+    let store = postgres_store();
+    let repositories = store.repositories();
+    let unfinished = || repositories.has_unfinished_github_workflow_jobs(REPO, 42, 9, 2);
+    assert!(!unfinished().await.unwrap());
+    repositories
+        .save_github_workflow_jobs(
+            REPO,
+            42,
+            &[job(5, 1, InProgress, vec![]), job(12, 2, Completed, vec![])],
+            100,
+        )
+        .await
+        .unwrap();
+    assert!(!unfinished().await.unwrap());
+    repositories
+        .save_github_workflow_jobs(REPO, 42, &[job(11, 2, InProgress, vec![])], 100)
+        .await
+        .unwrap();
+    assert!(unfinished().await.unwrap());
+    assert!(
+        !repositories
+            .has_unfinished_github_workflow_jobs(REPO, 43, 9, 2)
+            .await
+            .unwrap()
+    );
+}
