@@ -1,14 +1,9 @@
 #[cfg(feature = "local-dev")]
 use super::connection::connect_postgres_store_with_options;
 use super::connection::{MetadataPoolConfig, connect_postgres_store};
+use super::repo_change_notifications::{MetadataNotifiers, QueuedNotifier};
 #[cfg(any(test, feature = "test-support"))]
 use super::test_support::{self, TestDatabaseTarget};
-use super::{
-    ContentRefFence, content_fences,
-    repo_change_notifications::{MetadataNotifiers, QueuedNotifier},
-};
-use crate::error::PostgresError;
-use scope_domain::content_ref::ContentRef;
 use sea_orm::DatabaseConnection;
 use std::sync::Arc;
 
@@ -40,11 +35,6 @@ pub struct AuthStore {
 }
 
 #[derive(Clone)]
-pub struct CleanupStore {
-    pub(super) db: Arc<DatabaseConnection>,
-}
-
-#[derive(Clone)]
 pub struct RepositoryStore {
     pub(super) db: Arc<DatabaseConnection>,
     pub(super) direct_database_url: Option<Arc<str>>,
@@ -67,19 +57,6 @@ pub struct NativeVcsStore {
 }
 
 impl MetadataStore {
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "acquire_content_ref_fence"))]
-    pub async fn acquire_content_ref_fence(
-        &self,
-        content_refs: &[ContentRef],
-    ) -> Result<ContentRefFence, PostgresError> {
-        content_fences::acquire_content_ref_fence(
-            self.db.as_ref(),
-            self.direct_database_url.as_ref(),
-            content_refs,
-        )
-        .await
-    }
-
     pub fn admin(&self) -> AdminStore {
         AdminStore {
             db: Arc::clone(&self.db),
@@ -90,12 +67,6 @@ impl MetadataStore {
         AuthStore {
             db: Arc::clone(&self.db),
             direct_database_url: self.direct_database_url.clone(),
-        }
-    }
-
-    pub fn cleanup(&self) -> CleanupStore {
-        CleanupStore {
-            db: Arc::clone(&self.db),
         }
     }
 

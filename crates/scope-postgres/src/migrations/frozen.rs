@@ -1,6 +1,15 @@
-use crate::error::PostgresError;
-use scope_domain::repo_config::REPO_CONFIG_VERSION;
+use crate::{
+    db::{
+        generated_ids::{GeneratedIdKind, generate_id},
+        integer_columns::u64_to_i64,
+    },
+    error::PostgresError,
+    job_trace::QueuedTrace,
+};
+use scope_domain::{content::SourceBlob, repo_config::REPO_CONFIG_VERSION};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+
+const SOURCE_BLOB_DELETE_GRACE_SECONDS: u64 = 600;
 
 const LEGACY_HISTORY_RETIRED: &str = "this Scope release no longer ships the legacy Git history engine; migrate the database with an older release that still does before deploying this one";
 
@@ -78,4 +87,51 @@ where
     .ok_or_else(|| PostgresError::internal_message("Postgres did not return a row"))?
     .try_get::<bool>("", "awaiting")
     .map_err(PostgresError::internal)
+}
+
+pub(crate) async fn queue_pending_source_blob_deletion_rows<C>(
+    conn: &C,
+    blobs: impl IntoIterator<Item = SourceBlob>,
+    now_unix: u64,
+) -> Result<(), PostgresError>
+where
+    C: ConnectionTrait,
+{
+    let first_attempt = now_unix
+        .checked_add(SOURCE_BLOB_DELETE_GRACE_SECONDS)
+        .ok_or_else(|| {
+            PostgresError::internal_message("source blob cleanup time exceeds u64 range")
+        })?;
+    let first_attempt = u64_to_i64(first_attempt, "source blob cleanup first attempt")?;
+    let now = u64_to_i64(now_unix, "cleanup creation time")?;
+    for blob in blobs {
+        let object_key =
+            serde_json::to_string(&blob.content_ref).map_err(PostgresError::internal)?;
+        conn.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "INSERT INTO scope_orphan_object_jobs (object_key, generation, sha256, git_oid, \
+                size_bytes, attempts, next_run_at_unix, last_error, completed_at_unix, \
+                created_at_unix, updated_at_unix, traceparent) \
+             VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, NULL, $7, $7, $8) \
+             ON CONFLICT (object_key) DO UPDATE SET generation = EXCLUDED.generation, \
+                sha256 = EXCLUDED.sha256, git_oid = EXCLUDED.git_oid, \
+                size_bytes = EXCLUDED.size_bytes, attempts = EXCLUDED.attempts, \
+                next_run_at_unix = EXCLUDED.next_run_at_unix, last_error = EXCLUDED.last_error, \
+                completed_at_unix = EXCLUDED.completed_at_unix, \
+                updated_at_unix = EXCLUDED.updated_at_unix, \
+                traceparent = COALESCE(EXCLUDED.traceparent, scope_orphan_object_jobs.traceparent)",
+            [
+                object_key.into(),
+                generate_id(GeneratedIdKind::CleanupGeneration)?.into(),
+                blob.sha256.into(),
+                blob.git_oid.into(),
+                u64_to_i64(blob.size_bytes, "source blob size")?.into(),
+                first_attempt.into(),
+                now.into(),
+                QueuedTrace::current().into_column().into(),
+            ],
+        ))
+        .await?;
+    }
+    Ok(())
 }

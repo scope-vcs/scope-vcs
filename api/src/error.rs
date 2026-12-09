@@ -205,20 +205,15 @@ impl From<scope_postgres::db::AccountDeletionError> for ApiError {
     }
 }
 
-impl From<scope_postgres::db::RepositoryCreationError<ApiError>> for ApiError {
-    fn from(error: scope_postgres::db::RepositoryCreationError<ApiError>) -> Self {
-        match error {
-            scope_postgres::db::RepositoryCreationError::Cleanup(error) => error,
-            scope_postgres::db::RepositoryCreationError::Persistence(error) => {
-                let error = Self::from(error);
-                if error.kind == ErrorKind::Conflict {
-                    error.with_instruction(
-                        "Use `scope init --name <new-name>` to create a different repository, or run `scope push --main` if this checkout is already linked to Scope.",
-                    )
-                } else {
-                    error
-                }
-            }
+impl ApiError {
+    pub(crate) fn repository_creation(error: scope_postgres::error::PostgresError) -> Self {
+        let error = Self::from(error);
+        if error.kind == ErrorKind::Conflict {
+            error.with_instruction(
+                "Use `scope init --name <new-name>` to create a different repository, or run `scope push --main` if this checkout is already linked to Scope.",
+            )
+        } else {
+            error
         }
     }
 }

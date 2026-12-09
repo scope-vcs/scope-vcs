@@ -1,7 +1,6 @@
 use crate::after_commit::{AfterCommit, Wakeup};
 use crate::{
     error::ApiError, persistence::unix_now, repo_events::RepoChangeReason, state::AppState,
-    use_cases::content_cleanup::best_effort_drain_pending_repo_storage_deletions,
 };
 use scope_domain::account::UserAccount;
 use scope_product_analytics::{EventSource, ProductEvent};
@@ -53,6 +52,5 @@ pub(crate) async fn delete_account(
         state,
         deleted.stopped_auto_merges,
     );
-    best_effort_drain_pending_repo_storage_deletions(state).await;
     Ok(())
 }

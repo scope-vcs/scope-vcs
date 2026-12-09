@@ -8,8 +8,6 @@ pub mod git_oid;
 pub mod github;
 pub mod history;
 pub mod policy;
-pub mod projection;
-pub mod projection_views;
 pub mod repo_actions;
 pub mod repo_collaboration;
 pub mod repo_config;
@@ -24,4 +22,3 @@ pub mod requests;
 #[cfg(test)]
 mod requests_tests;
 pub mod views;
-pub mod visibility_changes;

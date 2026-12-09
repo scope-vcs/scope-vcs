@@ -35,7 +35,6 @@ mod runtime_role;
 pub(crate) mod seed_user;
 #[cfg(feature = "smoke-seed")]
 pub mod smoke_seed;
-pub(crate) mod source_blob_cleanup;
 mod storage_runtime;
 pub(crate) mod use_cases;
 pub(crate) mod vcs;

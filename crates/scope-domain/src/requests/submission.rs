@@ -1,8 +1,8 @@
 use super::{
-    GitHubPullRequest, Request, RequestActor, RequestEvent, RequestEventKind, RequestEventPayload,
-    RequestState, validate_required,
+    Request, RequestActor, RequestEvent, RequestEventKind, RequestEventPayload, RequestState,
+    validate_required,
 };
-use crate::{error::DomainError, github::connection::GitHubConnection};
+use crate::error::DomainError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestLifecycleMutation {
@@ -18,39 +18,11 @@ pub struct SubmitRequestInput {
     pub now_unix: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MergeRequestLanding<'a> {
-    NativeMerge,
-    ContainingMain { contains_request_head: bool },
-    GitHubMerge(GitHubMergeLanding<'a>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GitHubMergeLanding<'a> {
-    pub connection: Option<&'a GitHubConnection>,
-    pub pull_request: Option<&'a GitHubPullRequest>,
-    pub commit_in_main: &'a str,
-}
-
-impl GitHubMergeLanding<'_> {
-    pub fn lands(self, request: &Request) -> bool {
-        self.pull_request
-            .filter(|pull_request| {
-                self.connection.is_some_and(|connection| {
-                    pull_request.destination.is_connected_through(connection)
-                })
-            })
-            .and_then(|pull_request| pull_request.merge_of(request))
-            .is_some_and(|merge| merge.merge_commit_oid == self.commit_in_main)
-    }
-}
-
 #[derive(Clone, Debug)]
-pub struct MergeRequestInput<'a> {
+pub struct MergeRequestInput {
     pub request_id: String,
     pub actor_user_id: String,
     pub actor_is_maintainer: bool,
-    pub landing: MergeRequestLanding<'a>,
     pub merged_head_oid: String,
     pub merged_main_oid: String,
     pub merged_onto_main_oid: Option<String>,
@@ -104,7 +76,7 @@ pub fn submit_request(
 
 pub fn merge_request(
     request: &Request,
-    input: MergeRequestInput<'_>,
+    input: MergeRequestInput,
 ) -> Result<RequestLifecycleMutation, DomainError> {
     validate_command(request, &input.request_id, &input.actor_user_id)?;
     validate_required("merged event id", &input.merged_event_id)?;
@@ -116,7 +88,7 @@ pub fn merge_request(
     if request.state() != RequestState::Open {
         return Err(DomainError::conflict("only open requests can be merged"));
     }
-    super::merge_gate::validate_request_merge_execution(request, input.landing)?;
+    super::merge_gate::validate_request_merge_execution(request)?;
     if request.head_oid() != Some(input.merged_head_oid.as_str()) {
         return Err(DomainError::conflict(
             "request branch changed before merge completed",

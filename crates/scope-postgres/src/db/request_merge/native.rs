@@ -12,7 +12,7 @@ use crate::{
     error::PostgresError,
 };
 use scope_domain::{
-    requests::{MergeGitHead, RequestBase, RequestLifecycleMutation, StoppedAutoMergeIntent},
+    requests::{RequestBase, RequestLifecycleMutation, StoppedAutoMergeIntent},
     views::ZoneId,
 };
 use scope_vcs::{CommittedZone, native_empty_main_oid};
@@ -103,7 +103,7 @@ async fn merge_in(
             &claim,
             &view_mains,
             MergeLanding {
-                git_head: MergeGitHead::AsPrepared { main_oid: &onto },
+                onto_main_oid: &onto,
                 prepared_request_head_oid: &command.expected_request_head_oid,
                 prepared_repository_change_version: command.prepared_repository_change_version,
                 merged_main_oid: &main_oid,

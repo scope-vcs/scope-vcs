@@ -109,12 +109,28 @@ impl RequestStore {
             super::repository_access::load_access(&tx, &repo_id(owner, name), viewer_user_id)
                 .await?
                 .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-        let reader_view = read.context.access.reader_view().cloned();
-        let files_visible = read.reader_files_visible(&tx, reader_view.as_ref()).await?;
+        let (files_view, files_probe) = read.reader_files_probe().unzip();
+        let row = rows::load(
+            &tx,
+            &read.context.record.id,
+            request_id,
+            viewer_user_id,
+            files_probe,
+        )
+        .await?;
+        let files_visible = read
+            .files_visible_after_probe(&tx, files_view.as_ref(), row.files_probe())
+            .await?;
+        if !read.context.can_read(files_visible) {
+            return Err(PostgresError::not_found("repo not found"));
+        }
+        if !row.request_found()? {
+            return Err(PostgresError::not_found("request not found"));
+        }
         read_request_state(
             tx,
             read.context,
-            (reader_view, files_visible),
+            row,
             request_id,
             viewer_user_id,
             children_after_id,
@@ -127,18 +143,13 @@ impl RequestStore {
 async fn read_request_state(
     tx: DatabaseTransaction,
     repository: RepositoryAccessContext,
-    (reader_view, files_visible): (Option<scope_domain::views::ViewId>, bool),
+    row: rows::StateRow,
     request_id: &str,
     viewer_user_id: Option<&str>,
     children_after_id: Option<&str>,
     children_limit: usize,
 ) -> Result<RequestStateSnapshot, PostgresError> {
-    if !repository.can_read(files_visible) {
-        return Err(PostgresError::not_found("repo not found"));
-    }
-    let row = rows::load(&tx, &repository.record.id, request_id, viewer_user_id)
-        .await?
-        .ok_or_else(|| PostgresError::not_found("request not found"))?;
+    let reader_view = repository.access.reader_view().cloned();
     let (current_main_oid, view_mains) = super::native_vcs::mains_from_frontiers(
         &repository.record.incarnation_id,
         &row.native_frontiers()?,

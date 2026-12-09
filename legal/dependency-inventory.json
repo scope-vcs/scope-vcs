@@ -1,6 +1,6 @@
 {
   "lockfiles": {
-    "Cargo.lock": "9b985a1e375fb4e45353a35b43e4b8cac8c046f73f71bf8202d1eb9b6544c70b",
+    "Cargo.lock": "adfbf0e489ed34d6d6876fa19f4dd65eaf10a66a503593a5880efe1d1b75b34f",
     "cli/Cargo.lock": "543d2a3d08a065380c700534b2fe950f2e503c14e6f15c4671f28a0a22012a26",
     "web/pnpm-lock.yaml": "cbac1bfddc93c74df0cff12f6d1ad160c57ed4e0e629ba9721f903c2f31fb7d3"
   },

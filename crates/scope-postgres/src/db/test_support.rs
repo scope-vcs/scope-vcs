@@ -1,9 +1,5 @@
 use super::{
-    AdminStore, CatalogFixture, acquire_aggregate_lock,
-    cleanup_queue::queue::{
-        save_pending_repo_storage_deletions, save_pending_source_blob_deletions,
-    },
-    entities,
+    AdminStore, CatalogFixture, acquire_aggregate_lock, entities,
     repository_rows::insert_repository,
     request_discussion_rows::{insert_discussion, insert_reply, save_read_state},
     request_revision_rows::insert_revision,
@@ -11,7 +7,7 @@ use super::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{
-    AuthStore, CleanupStore, MetadataStore, RepositoryStore, RequestStore, repository_from_model,
+    AuthStore, MetadataStore, RepositoryStore, RequestStore, repository_from_model,
     repository_rows::{save_repository_delta, save_repository_rows},
     request_rows::{request_by_id, save_request_row},
 };
@@ -19,7 +15,6 @@ use super::{
 use crate::db::locks::{RepositoryLock, lock_repository};
 #[cfg(any(test, feature = "test-support"))]
 use scope_domain::{
-    repo_actions::RepoStorageCleanup,
     repository::Repository,
     requests::{Request, RequestEvent, StoredRequest},
 };
@@ -244,23 +239,6 @@ impl AdminStore {
     pub fn seed_catalog_for_tests(&self, catalog: CatalogFixture) -> Result<(), PostgresError> {
         let db = Arc::clone(&self.db);
         run_test_future(async move { seed_catalog(db.as_ref(), catalog).await })
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl CleanupStore {
-    pub async fn pending_repo_storage_cleanups_for_tests(
-        &self,
-    ) -> Result<Vec<RepoStorageCleanup>, PostgresError> {
-        use sea_orm::{ColumnTrait, QueryFilter, QueryOrder};
-        entities::repo_storage_cleanup_job::Entity::find()
-            .filter(entities::repo_storage_cleanup_job::Column::CompletedAtUnix.is_null())
-            .order_by_asc(entities::repo_storage_cleanup_job::Column::RepoId)
-            .all(self.db.as_ref())
-            .await?
-            .into_iter()
-            .map(entities::repo_storage_cleanup_job::Model::try_into_domain)
-            .collect()
     }
 }
 
@@ -586,18 +564,6 @@ async fn seed_catalog_rows(
     for event in catalog.request_events.values() {
         insert_request_event_row(tx, event).await?;
     }
-    save_pending_repo_storage_deletions(
-        tx,
-        &catalog.pending_repo_storage_deletions,
-        CATALOG_SEED_NOW_UNIX,
-    )
-    .await?;
-    save_pending_source_blob_deletions(
-        tx,
-        &catalog.pending_source_blob_deletions,
-        CATALOG_SEED_NOW_UNIX,
-    )
-    .await?;
     Ok(())
 }
 

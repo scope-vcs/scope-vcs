@@ -4,13 +4,10 @@ use crate::{
     },
     db::{decode_json, encode_json},
     error::PostgresError,
-    job_trace::QueuedTrace,
 };
 use scope_domain::policy::Policy;
 use scope_domain::{
     account::UserAccount,
-    content::{DEFAULT_GIT_FILE_MODE, SourceBlob},
-    repo_actions::RepoStorageCleanup,
     repository::collaboration::{
         RepositoryCollaboration, RepositoryInvite, RepositoryMember, RepositoryMemberPermissions,
     },
@@ -34,8 +31,6 @@ pub(super) fn encode_enum<T: serde::Serialize>(value: T) -> Result<String, Postg
 mod auth;
 mod collaboration;
 mod github_accounts;
-mod jobs;
-mod references;
 mod repositories;
 mod request_auto_merge;
 mod requests;
@@ -54,8 +49,6 @@ pub(super) use collaboration::{
     repository_invite, repository_invite_email, repository_invite_link, repository_member,
 };
 pub(super) use github_accounts::{AuthorColumns, discussion_author, github_account};
-pub(super) use jobs::{repo_storage_cleanup_job, source_blob_cleanup_job};
-pub(super) use references::object_reference;
 pub(crate) use repositories::repository;
 pub(super) use request_auto_merge::request_auto_merge_intent;
 pub(super) use requests::{

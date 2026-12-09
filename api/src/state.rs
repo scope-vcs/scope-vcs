@@ -11,7 +11,6 @@ use crate::{
     repo_events::RepoChangeBus,
     runtime_budgets::RuntimeBudgets,
     runtime_role::RuntimeRole,
-    use_cases::content_cleanup::best_effort_drain_pending_repo_storage_deletions,
 };
 use scope_media_storage::MediaStorage;
 use scope_postgres::db::{MetadataStore, RepoChangeListener};
@@ -100,7 +99,7 @@ impl AppState {
         let git_public_url = git_public_url_from_env(None)?;
         let storage = StorageRuntime::from_env(StorageSource::S3)?;
         let metadata = MetadataStore::connect_with_config(metadata_pool_config_from_env()?).await?;
-        let state = Self::connect(
+        Self::connect(
             AppServices {
                 storage,
                 metadata,
@@ -109,11 +108,7 @@ impl AppState {
             },
             runtime_role,
         )
-        .await?;
-        if runtime_role.runs_workers() {
-            best_effort_drain_pending_repo_storage_deletions(&state).await;
-        }
-        Ok(state)
+        .await
     }
 
     pub(crate) async fn connect(
