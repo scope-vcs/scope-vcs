@@ -110,6 +110,9 @@ impl RequestStore {
                 .await?
                 .ok_or_else(|| PostgresError::not_found("repo not found"))?;
         let (files_view, files_probe) = read.reader_files_probe().unzip();
+        if files_view.is_none() && !read.context.can_read(false) {
+            return Err(PostgresError::not_found("repo not found"));
+        }
         let row = rows::load(
             &tx,
             &read.context.record.id,

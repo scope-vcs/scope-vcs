@@ -14,6 +14,6 @@ pub use file::FileBackend;
 pub use memory::MemoryBackend;
 pub use objects::{
     EncryptedObjectStore, OBJECT_FRAME_BYTES, ObjectFrames, ObjectStore, ObjectStoreError,
-    ObjectStoreErrorKind, ensure_object_size, object_too_large, read_bounded,
+    ObjectStoreErrorKind, ensure_object_size, object_too_large,
 };
 pub use s3::{S3Backend, S3Settings};

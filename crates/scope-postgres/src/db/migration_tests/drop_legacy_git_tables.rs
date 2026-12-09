@@ -26,13 +26,10 @@ const DROPPED: [&str; 21] = [
     "scope_repository_git_push_tokens",
 ];
 
-const KEPT: [&str; 12] = [
+const KEPT: [&str; 9] = [
     "scope_repositories",
     "scope_requests",
     "scope_request_revisions",
-    "scope_object_references",
-    "scope_orphan_object_jobs",
-    "scope_repo_storage_cleanup_jobs",
     "scope_vcs_main_states",
     "scope_vcs_zone_frontiers",
     "scope_vcs_objects",
@@ -54,8 +51,6 @@ async fn native_repository_before_the_drop() -> (Arc<DatabaseConnection>, Arc<Te
              'repoi_native', 'native');
          INSERT INTO scope_vcs_main_states (repo_id, main_oid, repo_seq)
             VALUES ('owner/native', repeat('a', 40), 1);
-         INSERT INTO scope_object_references (object_key, ref_kind, ref_id)
-            VALUES ('{\"kind\":\"blob_sha256\"}', 'file_change', 'owner/native:rv1:0:new');
          INSERT INTO scope_live_files (repo_id, path, content, view)
             VALUES ('owner/native', '/legacy.txt', '{}'::jsonb, 'public');",
     )
@@ -70,9 +65,7 @@ async fn kept_rows(db: &DatabaseConnection) -> String {
         "SELECT jsonb_build_object(
             'repositories', (SELECT jsonb_agg(to_jsonb(item) ORDER BY id) FROM scope_repositories item),
             'main_states', (SELECT jsonb_agg(to_jsonb(item) ORDER BY repo_id, main_oid)
-                FROM scope_vcs_main_states item),
-            'references', (SELECT jsonb_agg(to_jsonb(item) ORDER BY ref_id)
-                FROM scope_object_references item)
+                FROM scope_vcs_main_states item)
          )::text AS value"
             .to_string(),
     ))
@@ -107,10 +100,9 @@ async fn m0144_drops_every_legacy_git_table_and_keeps_native_data() {
     let before = kept_rows(&db).await;
     let business = representative_business_snapshot(&db).await;
 
-    migrations::Migrator::up(db.as_ref(), None).await.unwrap();
+    migrate_before_cleanup_table_drop(&db).await;
 
     assert!(applied_versions(&db).await.iter().any(|name| name == DROP));
-    migrations::assert_exact_state(db.as_ref()).await.unwrap();
     for table in DROPPED {
         assert!(!relation_exists(&db, table).await, "{table}");
     }

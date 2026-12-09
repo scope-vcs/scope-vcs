@@ -8,6 +8,7 @@ use sea_orm_migration::MigratorTrait;
 use std::sync::Arc;
 
 mod current_schema_baseline;
+mod drop_legacy_cleanup_tables;
 mod drop_legacy_git_tables;
 mod maintenance_cutover;
 mod require_native_vcs;
@@ -15,6 +16,7 @@ mod runtime_role_cluster;
 
 const NATIVE_VCS_GATE: &str = "m0143_require_native_vcs";
 const LEGACY_GIT_TABLE_DROP: &str = "m0144_drop_legacy_git_tables";
+const LEGACY_CLEANUP_TABLE_DROP: &str = "m0145_drop_legacy_cleanup_tables";
 
 pub(super) async fn migrate_before(db: &DatabaseConnection, name: &str) {
     let pending = migrations::Migrator::get_pending_migrations(db)
@@ -41,6 +43,10 @@ pub(super) async fn migrate_through_native_gate_keeping_legacy_tables(db: &Datab
         .await
         .unwrap();
     migrate_before(db, LEGACY_GIT_TABLE_DROP).await;
+}
+
+pub(super) async fn migrate_before_cleanup_table_drop(db: &DatabaseConnection) {
+    migrate_before(db, LEGACY_CLEANUP_TABLE_DROP).await;
 }
 
 pub(super) async fn isolated_database() -> (

@@ -3,10 +3,7 @@ pub const GITHUB_CHECK_MERGE_FRESHNESS_SECS: u64 = 60;
 use super::access::request_merger;
 use super::{Request, RequestChecksOutcome, RequestReviewsOutcome, RequestState, RequestViewer};
 use crate::error::DomainError;
-use crate::repository::{
-    RepoLifecycleState,
-    access::{MainPushMode, RepositoryAccess},
-};
+use crate::repository::RepoLifecycleState;
 use crate::views::{ViewId, Views};
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +41,6 @@ pub struct RequestMergeability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MergeGateAuthority {
     RequestMerge,
-    AuthorizedMainPush,
 }
 
 pub enum MergeGateInput<'a> {
@@ -56,18 +52,11 @@ pub enum MergeGateInput<'a> {
         checks: RequestChecksOutcome,
         reviews: RequestReviewsOutcome,
     },
-    AuthorizedMainPush {
-        repository_lifecycle: RepoLifecycleState,
-        access: &'a RepositoryAccess,
-        views: &'a Views,
-    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MergeGateDecision {
     RequestMerge(RequestMergeability),
-    AuthorizedMainPush,
-    MainPushDenied,
 }
 
 impl MergeGateDecision {
@@ -76,8 +65,7 @@ impl MergeGateDecision {
             Self::RequestMerge(decision) if decision.status == RequestMergeabilityStatus::Ready => {
                 Some(MergeGateAuthority::RequestMerge)
             }
-            Self::AuthorizedMainPush => Some(MergeGateAuthority::AuthorizedMainPush),
-            Self::RequestMerge(_) | Self::MainPushDenied => None,
+            Self::RequestMerge(_) => None,
         }
     }
 
@@ -89,15 +77,12 @@ impl MergeGateDecision {
                 super::RequestStackStatus::NeedsMainUpdate.merge_refusal()
             }
             Self::RequestMerge(decision) => decision.reason,
-            Self::AuthorizedMainPush => None,
-            Self::MainPushDenied => Some("full-view main push access required"),
         }
     }
 
     pub fn request_mergeability(self) -> Option<RequestMergeability> {
         match self {
             Self::RequestMerge(decision) => Some(decision),
-            Self::AuthorizedMainPush | Self::MainPushDenied => None,
         }
     }
 }
@@ -119,16 +104,6 @@ pub fn evaluate_merge_gate(input: MergeGateInput<'_>) -> MergeGateDecision {
             checks,
             reviews,
         )),
-        MergeGateInput::AuthorizedMainPush {
-            repository_lifecycle,
-            access,
-            views,
-        } => match access.main_push_mode(repository_lifecycle, views) {
-            MainPushMode::FirstPush | MainPushMode::Ready => MergeGateDecision::AuthorizedMainPush,
-            MainPushMode::Denied | MainPushMode::ThroughView(_) => {
-                MergeGateDecision::MainPushDenied
-            }
-        },
     }
 }
 

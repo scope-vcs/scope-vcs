@@ -31,7 +31,8 @@ pub trait ObjectStore: Send + Sync {
     }
 }
 
-pub async fn read_bounded(
+#[cfg(test)]
+async fn read_bounded(
     store: &dyn ObjectStore,
     key: &str,
     max_bytes: usize,

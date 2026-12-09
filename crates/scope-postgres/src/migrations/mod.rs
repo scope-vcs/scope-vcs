@@ -102,6 +102,7 @@ mod m0141_native_vcs_github_export;
 mod m0142_native_vcs_git_anchors;
 mod m0143_require_native_vcs;
 mod m0144_drop_legacy_git_tables;
+mod m0145_drop_legacy_cleanup_tables;
 
 #[cfg(test)]
 pub(crate) use baseline::schema_inventory;
@@ -199,6 +200,7 @@ fn migration_registry() -> Vec<Box<dyn MigrationTrait>> {
         Box::new(m0142_native_vcs_git_anchors::Migration),
         Box::new(m0143_require_native_vcs::Migration),
         Box::new(m0144_drop_legacy_git_tables::Migration),
+        Box::new(m0145_drop_legacy_cleanup_tables::Migration),
     ]
 }
 

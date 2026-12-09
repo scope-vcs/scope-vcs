@@ -132,7 +132,7 @@ fn state_sql() -> &'static str {
     static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SQL.get_or_init(|| {
         format!(
-            "SELECT {}, state.* FROM (SELECT 1) anchor LEFT JOIN LATERAL (
+            "WITH probe AS MATERIALIZED (SELECT {}) SELECT probe.*, state.* FROM probe LEFT JOIN LATERAL (
             SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
             claim.claimer_user_id AS claim_claimer_user_id,
             {} AS native_frontiers,
@@ -165,6 +165,8 @@ fn state_sql() -> &'static str {
            AND member.user_id = intent.actor_user_id AND member.user_id <> repo.owner_user_id
            AND intent.status = 'Active'
          WHERE request.id = $1 AND request.repo_id = $2
+           AND (NOT $4 OR probe.files_stale OR probe.files_present)
+         OFFSET 0
          ) state ON TRUE",
             crate::db::native_vcs::files_probe_columns("$4", "$2", "$5", "$6"),
             prefixed_columns::<entities::request::Column>("request", "r_"),
