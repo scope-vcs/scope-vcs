@@ -10,6 +10,9 @@ use std::{
 };
 use tokio::sync::{OnceCell, broadcast};
 
+mod changed_keys;
+use changed_keys::ChangedKeyLog;
+
 const REPO_CHANGE_CHANNEL_CAPACITY: usize = 128;
 const RECENT_CHANGE_RETENTION_MS: u64 = 120_000;
 const RECENT_CHANGES_PER_REPO: usize = 256;
@@ -250,6 +253,7 @@ impl Default for RepoChangeBus {
 struct RecentRepoChanges {
     complete_after_ms: u64,
     repos: BTreeMap<String, RecentChanges>,
+    changed_keys: ChangedKeyLog,
 }
 
 #[derive(Debug, Default)]
@@ -263,10 +267,12 @@ impl RecentRepoChanges {
         Self {
             complete_after_ms: now_ms,
             repos: BTreeMap::new(),
+            changed_keys: ChangedKeyLog::new(now_ms),
         }
     }
 
     fn record(&mut self, event: &RepoChangeEvent, now_ms: u64) {
+        self.changed_keys.record(event, now_ms);
         let repo = self.repos.entry(event.repo_id.clone()).or_default();
         repo.events.push_back((now_ms, event.clone()));
         if repo.events.len() > RECENT_CHANGES_PER_REPO
@@ -306,9 +312,20 @@ impl RecentRepoChanges {
         }))
     }
 
+    fn replay_since(
+        &self,
+        repo_id: &str,
+        since_ms: u64,
+        now_ms: u64,
+    ) -> Option<Vec<RepoChangeEvent>> {
+        self.since(repo_id, since_ms, now_ms)
+            .or_else(|| self.changed_keys.since(repo_id, since_ms))
+    }
+
     fn forget(&mut self, now_ms: u64) {
         self.complete_after_ms = now_ms;
         self.repos.clear();
+        self.changed_keys.forget(now_ms);
     }
 }
 
@@ -344,7 +361,7 @@ impl RepoChangeBus {
         repo_id: &str,
         since_ms: u64,
     ) -> Option<Vec<RepoChangeEvent>> {
-        self.recent().since(repo_id, since_ms, unix_now_ms())
+        self.recent().replay_since(repo_id, since_ms, unix_now_ms())
     }
 
     pub(crate) fn notifications_lost(&self) {

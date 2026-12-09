@@ -6,6 +6,7 @@ import type {
   RequestBacklogPageResponse,
   RequestChecksResponse,
   RequestComparisonMode,
+  RequestQueueBootstrapResponse,
   RequestQueuePageResponse,
   RequestRatingResponse,
   RequestRatingsResponse,
@@ -15,6 +16,7 @@ import { ApiRouteTemplates, buildApiPath } from './types.generated'
 import {
   RequestBacklogPageResponseValidator,
   RequestChecksResponseValidator,
+  RequestQueueBootstrapResponseValidator,
   RequestQueuePageResponseValidator,
   RequestRatingResponseValidator,
   RequestRatingsResponseValidator,
@@ -25,7 +27,10 @@ import {
 } from './validators.generated'
 import type { LoadRequestBacklogInput } from './request-backlog-input'
 import { setReviewDiffFormat } from './review-diff-budget-input'
-import type { LoadRequestQueueInput } from './request-queue-input'
+import type {
+  LoadRequestQueueBootstrapInput,
+  LoadRequestQueueInput,
+} from './request-queue-input'
 
 export async function loadRequestQueueForRequest(
   data: LoadRequestQueueInput,
@@ -34,6 +39,17 @@ export async function loadRequestQueueForRequest(
   return createApiClient().get(
     requestQueuePath(data),
     RequestQueuePageResponseValidator,
+    { auth: 'optional', signal },
+  )
+}
+
+export async function loadRequestQueueBootstrapForRequest(
+  data: LoadRequestQueueBootstrapInput,
+  signal?: AbortSignal,
+): Promise<RequestQueueBootstrapResponse> {
+  return createApiClient().get(
+    requestQueueScopedPath(ApiRouteTemplates.repoRequestQueueBootstrap, data),
+    RequestQueueBootstrapResponseValidator,
     { auth: 'optional', signal },
   )
 }
@@ -171,21 +187,23 @@ async function loadRequestRevisionCommitFileDiffForRequest(
 }
 
 function requestQueuePath(data: LoadRequestQueueInput) {
-  const path = buildApiPath(ApiRouteTemplates.repoRequestQueue, {
-    owner: data.owner,
-    repo: data.repo,
+  return requestQueueScopedPath(ApiRouteTemplates.repoRequestQueue, data, {
+    section: data.section,
+    ...data.cursor ? { cursor: data.cursor } : {},
   })
-  const search = new URLSearchParams({ section: data.section })
-  if (data.cursor) {
-    search.set('cursor', data.cursor)
-  }
-  if (data.search) {
-    search.set('search', data.search)
-  }
-  if (data.view) {
-    search.set('view', data.view)
-  }
-  return `${path}?${search}`
+}
+
+function requestQueueScopedPath(
+  template: string,
+  data: LoadRequestQueueBootstrapInput,
+  extra: Record<string, string> = {},
+) {
+  const path = buildApiPath(template, { owner: data.owner, repo: data.repo })
+  const search = new URLSearchParams(extra)
+  if (data.search) search.set('search', data.search)
+  if (data.view) search.set('view', data.view)
+  const query = search.toString()
+  return query ? `${path}?${query}` : path
 }
 
 function requestRevisionCommitRoute(

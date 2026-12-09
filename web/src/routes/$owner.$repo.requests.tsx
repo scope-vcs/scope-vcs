@@ -11,7 +11,7 @@ import { RequestsPagePending } from '@/features/requests/workspace/requests-page
 import { SESSION_READY_BOUND_MS } from '@/lib/session-retry-fetch'
 import { whenViewerActive } from '@/lib/viewer-state'
 import { loadRepoSummaryState } from '@/routes/-repo-summary-actions'
-import { requestQueuePageLoader } from '@/routes/-request-workspace-actions'
+import { requestQueueLoaders } from '@/routes/-request-workspace-actions'
 import { Outlet, createFileRoute } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/$owner/$repo/requests')({
@@ -35,7 +35,7 @@ async function warmRequestsPageQueue(params: RepoParams, requested: ViewId | und
   warmRequestQueue(
     requestQueueIdentity(repoResourceScope(live.repo, viewerId), view),
     String(live.repo.change_version),
-    requestQueuePageLoader(params, view),
+    requestQueueLoaders(params, view),
   )
 }
 

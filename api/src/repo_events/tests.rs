@@ -117,3 +117,130 @@ fn replay_is_refused_when_changes_since_then_may_be_missing() {
     }
     assert!(started_late.since("repo", 160_000, 250_000).is_some());
 }
+
+fn request_state(repo_id: &str, request_id: &str, view: &str) -> RepoChangeEvent {
+    RepoChangeEvent {
+        repo_id: repo_id.to_string(),
+        incarnation_id: incarnation(repo_id).incarnation_id().to_string(),
+        version: 0,
+        kind: RepoChangeKind::RequestStateChanged {
+            request_id: request_id.to_string(),
+            view: ViewId::parse(view).unwrap().into(),
+        },
+    }
+}
+
+fn replayed_request_ids(events: &[RepoChangeEvent]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| {
+            if let RepoChangeKind::RequestStateChanged { request_id, view } = &event.kind {
+                return format!("{request_id}@{}", view.as_str());
+            }
+            if let RepoChangeKind::RequestTimelineChanged {
+                through_position, ..
+            } = &event.kind
+            {
+                return format!("timeline@{through_position}");
+            }
+            format!("{:?}", event.kind)
+        })
+        .collect()
+}
+
+#[test]
+fn long_gap_replays_coalesced_changed_keys_instead_of_lagging() {
+    let mut recent = RecentRepoChanges::new(0);
+    recent.record(&request_state("repo", "req_a", "private"), 10_000);
+    recent.record(&request_state("repo", "req_b", "private"), 20_000);
+    recent.record(&request_state("repo", "req_a", "private"), 30_000);
+    recent.record(&request_state("other", "req_c", "private"), 30_500);
+    for position in 0..400 {
+        recent.record(&timeline("repo", position), 31_000 + position);
+    }
+
+    let now_ms = 900_000;
+    assert_eq!(recent.since("repo", 15_000, now_ms), None);
+    let replay = recent.replay_since("repo", 15_000, now_ms).unwrap();
+    assert_eq!(
+        replayed_request_ids(&replay),
+        ["req_b@private", "req_a@private", "timeline@399"]
+    );
+    assert_eq!(
+        replayed_request_ids(&recent.replay_since("repo", 500_000, now_ms).unwrap()),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn coalesced_replay_keeps_each_view_of_a_request_separately() {
+    let mut recent = RecentRepoChanges::new(0);
+    recent.record(&request_state("repo", "req_a", "public"), 10_000);
+    recent.record(&request_state("repo", "req_a", "private"), 20_000);
+    let replay = recent.replay_since("repo", 6_000, 600_000).unwrap();
+    assert_eq!(
+        replayed_request_ids(&replay),
+        ["req_a@public", "req_a@private"]
+    );
+}
+
+#[test]
+fn coalesced_replay_lags_on_eviction_restart_or_lost_notifications() {
+    let keys = u64::try_from(changed_keys::CHANGED_KEYS_PER_REPO).unwrap();
+    let mut evicted = RecentRepoChanges::new(0);
+    for index in 0..=keys {
+        evicted.record(
+            &request_state("repo", &format!("req_{index}"), "private"),
+            10_000 + index * 1_000,
+        );
+    }
+    let eviction_horizon_ms = 10_000 + 1;
+    assert!(
+        evicted
+            .replay_since("repo", eviction_horizon_ms + REPLAY_CLOCK_SKEW_MS, 900_000)
+            .is_some_and(|events| events.len() == usize::try_from(keys).unwrap())
+    );
+
+    let mut restarted = RecentRepoChanges::new(400_000);
+    restarted.record(&request_state("repo", "req_a", "private"), 410_000);
+
+    let mut lost = RecentRepoChanges::new(0);
+    lost.record(&request_state("repo", "req_a", "private"), 10_000);
+    lost.forget(20_000);
+    lost.record(&request_state("repo", "req_b", "private"), 30_000);
+
+    let mut crowded = RecentRepoChanges::new(0);
+    for index in 0..=u64::try_from(changed_keys::CHANGED_KEY_REPOS).unwrap() {
+        crowded.record(
+            &request_state(&format!("repo_{index}"), "req_a", "private"),
+            10_000 + index,
+        );
+    }
+
+    for (case, recent, since_ms) in [
+        ("a key was evicted after since", &evicted, 9_000),
+        ("since precedes this process", &restarted, 390_000),
+        ("since precedes lost notifications", &lost, 15_000),
+        ("since precedes an evicted repository", &crowded, 12_000),
+    ] {
+        assert_eq!(
+            recent.replay_since("repo", since_ms, 900_000),
+            None,
+            "{case}"
+        );
+    }
+    assert_eq!(
+        lost.replay_since("repo", 20_000 + REPLAY_CLOCK_SKEW_MS, 900_000),
+        None
+    );
+    assert!(
+        lost.replay_since("repo", 20_001 + REPLAY_CLOCK_SKEW_MS, 900_000)
+            .is_some()
+    );
+    let last_repo = format!("repo_{}", changed_keys::CHANGED_KEY_REPOS);
+    assert!(
+        crowded
+            .replay_since(&last_repo, 10_000 + REPLAY_CLOCK_SKEW_MS, 900_000)
+            .is_some()
+    );
+}

@@ -98,6 +98,8 @@ routes! {
         REPO_REQUEST_QUEUE = "/v1/repos/{owner}/{repo}/requests/queue"
             => "repoRequestQueue",
             repo_request_queue(owner: &str, repo: &str);
+        REPO_REQUEST_QUEUE_BOOTSTRAP = "/v1/repos/{owner}/{repo}/requests/queue/bootstrap"
+            => "repoRequestQueueBootstrap";
         REPO_REQUEST_BACKLOG = "/v1/repos/{owner}/{repo}/requests/backlog"
             => "repoRequestBacklog";
         REPO_REQUEST_ASKS = "/v1/repos/{owner}/{repo}/requests/asks"
