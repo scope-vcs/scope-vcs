@@ -81,6 +81,8 @@ impl NativeVcsStore {
                 vec![rebuild.repo_id.as_str().into()],
             ))
             .await?;
+            let now_unix = u64::try_from(rebuild.occurred_at_unix).unwrap_or_default();
+            super::advance_main(&tx, &rebuild.repo_id, now_unix).await?;
         }
         tx.commit().await?;
         Ok(heads)

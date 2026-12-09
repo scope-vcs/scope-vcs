@@ -152,6 +152,8 @@ pub(in crate::db) async fn commit_in(
             vec![commit.repo_id.as_str().into()],
         ))
         .await?;
+        let now_unix = u64::try_from(commit.occurred_at_unix).unwrap_or_default();
+        super::advance_main(tx, &commit.repo_id, now_unix).await?;
     }
     if let Some(ticket) = &commit.consume_ticket {
         consume_ticket(tx, &commit.repo_id, ticket).await?;

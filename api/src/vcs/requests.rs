@@ -330,6 +330,18 @@ pub(super) async fn upload_revision(
         state,
         mutation.stopped_auto_merges.iter().cloned(),
     );
+    if let Some(record) = state
+        .metadata
+        .repositories()
+        .repository_record(&repo.repo_id)
+        .await?
+    {
+        crate::use_cases::request_checks::refresh_checks_in_background(
+            state,
+            &record,
+            &mutation.request,
+        );
+    }
     Ok(NativeRequestRevisionResponse {
         request_id: request.id,
         revision_id: mutation.revision.id,

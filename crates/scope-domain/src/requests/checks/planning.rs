@@ -56,9 +56,10 @@ impl RequestCheckPlan {
                 "the tested commit does not fit the request's view",
             ));
         }
-        let check_commit = match tested {
-            GitHubTestedCommit::Head => None,
-            GitHubTestedCommit::CheckCommit { oid, base } => Some((oid, base)),
+        let (check_commit, exported) = match tested {
+            GitHubTestedCommit::Head => (None, None),
+            GitHubTestedCommit::Export { oid } => (None, Some(oid)),
+            GitHubTestedCommit::CheckCommit { oid, base } => (Some((oid, base)), None),
             GitHubTestedCommit::Conflict => {
                 let mut evaluation = RequestCheckEvaluation::configuration_error(
                     context,
@@ -90,6 +91,9 @@ impl RequestCheckPlan {
         if let Some((oid, base)) = check_commit {
             evaluation.test_check_commit(oid, base)?;
         }
+        if let Some(oid) = exported {
+            evaluation.test_export(oid)?;
+        }
         evaluation.renew_identity();
         Ok(Self {
             evaluation,
@@ -105,10 +109,9 @@ impl RequestCheckPlan {
     ) -> Result<Self, DomainError> {
         if !evaluation.matches_request(request)
             || evaluation.state != RequestCheckEvaluationState::Started
-            || !evaluation.tests_check_commit()
         {
             return Err(DomainError::conflict(
-                "request checks no longer test a check commit for this head",
+                "request checks no longer test a started commit for this head",
             ));
         }
         if now_unix < evaluation.created_at_unix {
@@ -117,8 +120,11 @@ impl RequestCheckPlan {
             ));
         }
         let (oid, base) = match tested {
-            GitHubTestedCommit::CheckCommit { oid, base } => (oid, base),
-            GitHubTestedCommit::Conflict => {
+            GitHubTestedCommit::CheckCommit { oid, base } if evaluation.tests_check_commit() => {
+                (oid, Some(base))
+            }
+            GitHubTestedCommit::Export { oid } if !evaluation.tests_check_commit() => (oid, None),
+            GitHubTestedCommit::Conflict if evaluation.tests_check_commit() => {
                 let mut conflict = RequestCheckEvaluation::configuration_error(
                     &evaluation.context(),
                     PRIVATE_CODE_CONFLICT_MESSAGE,
@@ -129,7 +135,10 @@ impl RequestCheckPlan {
                 conflict.renew_identity();
                 return Ok(Self::unpushed(conflict));
             }
-            GitHubTestedCommit::Head => {
+            GitHubTestedCommit::Head
+            | GitHubTestedCommit::Export { .. }
+            | GitHubTestedCommit::CheckCommit { .. }
+            | GitHubTestedCommit::Conflict => {
                 return Err(DomainError::invalid_input(
                     "the tested commit does not fit the request's view",
                 ));
@@ -137,7 +146,10 @@ impl RequestCheckPlan {
         };
         evaluation.tested_oid = evaluation.head_oid.clone();
         evaluation.check_commit_base = None;
-        evaluation.test_check_commit(oid, base)?;
+        match base {
+            Some(base) => evaluation.test_check_commit(oid, base)?,
+            None => evaluation.test_export(oid)?,
+        }
         evaluation.created_at_unix = now_unix;
         evaluation.updated_at_unix = now_unix;
         evaluation.renew_identity();

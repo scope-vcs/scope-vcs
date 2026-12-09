@@ -223,7 +223,8 @@ impl GitHubPushStatus {
 
 pub fn changes_github_workflows<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
     paths.into_iter().any(|path| {
-        path.trim_start_matches('/')
-            .starts_with(WORKFLOWS_DIRECTORY)
+        let path = path.trim_start_matches('/');
+        path.starts_with(WORKFLOWS_DIRECTORY)
+            || [".github", ".github/workflows"].contains(&path.trim_end_matches('/'))
     })
 }

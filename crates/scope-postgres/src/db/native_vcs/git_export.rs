@@ -22,6 +22,7 @@ pub struct NativeExportZone {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NativeExportSnapshot {
+    pub since_repo_seq: u64,
     pub zones: BTreeMap<ZoneId, NativeExportZone>,
     pub changes: Vec<NativeChange>,
 }
@@ -50,36 +51,48 @@ impl NativeVcsStore {
         zones: &[ZoneId],
         max_changes: usize,
     ) -> Result<NativeExportSnapshot, PostgresError> {
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let bounds = tx
-            .query_one_raw(statement(
-                &format!(
-                    "SELECT COALESCE(MAX(head), 0) AS head, COALESCE(MAX(pruned_through), 0) AS pruned_through
-                     FROM (
-                       SELECT MAX(log.repo_seq) AS head,
-                              CASE WHEN MAX(frontier.history_floor_seq) > 0
-                                   THEN MIN(log.repo_seq) - 1 END AS pruned_through
-                       {RETAINED}
-                       GROUP BY log.zone_id
-                     ) AS zones"
-                ),
-                vec![repo_id.into(), zone_ids(zones).into()],
-            ))
+        self.export_snapshot_from(repo_id, zones, (None, max_changes))
             .await?
-            .ok_or_else(|| PostgresError::internal_message("export bounds query was empty"))?;
-        let since = snapshot_repo_seq(
-            seq(bounds.try_get("", "head")?)?,
-            seq(bounds.try_get("", "pruned_through")?)?,
-            u64::try_from(max_changes).unwrap_or(u64::MAX),
-        );
-        let since = seq_column(since)?;
+            .ok_or_else(|| PostgresError::internal_message("export window was empty"))
+    }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_export_snapshot_since"))]
+    pub async fn export_snapshot_since(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+        (since_repo_seq, max_changes): (u64, usize),
+    ) -> Result<Option<NativeExportSnapshot>, PostgresError> {
+        self.export_snapshot_from(repo_id, zones, (Some(since_repo_seq), max_changes))
+            .await
+    }
+
+    async fn export_snapshot_from(
+        &self,
+        repo_id: &str,
+        zones: &[ZoneId],
+        (since, max_changes): (Option<u64>, usize),
+    ) -> Result<Option<NativeExportSnapshot>, PostgresError> {
+        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let since = match since {
+            Some(since)
+                if changes_since(&tx, (repo_id, zones), since, max_changes).await?
+                    > max_changes =>
+            {
+                return Ok(None);
+            }
+            Some(since) => since,
+            None => window_start(&tx, repo_id, zones, max_changes).await?,
+        };
         let mut snapshot = NativeExportSnapshot {
+            since_repo_seq: since,
             zones: zones
                 .iter()
                 .map(|zone| (zone.clone(), NativeExportZone::default()))
                 .collect(),
             changes: Vec::new(),
         };
+        let since = seq_column(since)?;
         for row in tx
             .query_all_raw(statement(
                 "SELECT frontier.zone_id, frontier.head_seq, frontier.history_floor_seq,
@@ -134,8 +147,63 @@ impl NativeVcsStore {
             .await?;
         snapshot.changes = group(rows)?.into_values().collect();
         tx.commit().await?;
-        Ok(snapshot)
+        Ok(Some(snapshot))
     }
+}
+
+async fn changes_since<C: ConnectionTrait>(
+    conn: &C,
+    (repo_id, zones): (&str, &[ZoneId]),
+    since: u64,
+    max_changes: usize,
+) -> Result<usize, PostgresError> {
+    let limit = i64::try_from(max_changes.saturating_add(1)).unwrap_or(i64::MAX);
+    let row = conn
+        .query_one_raw(statement(
+            &format!(
+                "SELECT COUNT(*) AS changes FROM (
+                   SELECT DISTINCT log.repo_seq {RETAINED} AND log.repo_seq > $3 LIMIT $4
+                 ) AS recent"
+            ),
+            vec![
+                repo_id.into(),
+                zone_ids(zones).into(),
+                seq_column(since)?.into(),
+                limit.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| PostgresError::internal_message("export change count was empty"))?;
+    Ok(usize::try_from(row.try_get::<i64>("", "changes")?).unwrap_or(usize::MAX))
+}
+
+async fn window_start<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    zones: &[ZoneId],
+    max_changes: usize,
+) -> Result<u64, PostgresError> {
+    let bounds = conn
+        .query_one_raw(statement(
+            &format!(
+                "SELECT COALESCE(MAX(head), 0) AS head, COALESCE(MAX(pruned_through), 0) AS pruned_through
+                 FROM (
+                   SELECT MAX(log.repo_seq) AS head,
+                          CASE WHEN MAX(frontier.history_floor_seq) > 0
+                               THEN MIN(log.repo_seq) - 1 END AS pruned_through
+                   {RETAINED}
+                   GROUP BY log.zone_id
+                 ) AS zones"
+            ),
+            vec![repo_id.into(), zone_ids(zones).into()],
+        ))
+        .await?
+        .ok_or_else(|| PostgresError::internal_message("export bounds query was empty"))?;
+    Ok(snapshot_repo_seq(
+        seq(bounds.try_get("", "head")?)?,
+        seq(bounds.try_get("", "pruned_through")?)?,
+        u64::try_from(max_changes).unwrap_or(u64::MAX),
+    ))
 }
 
 #[cfg(test)]

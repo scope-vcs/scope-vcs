@@ -6,6 +6,7 @@ use crate::{
     persistence::unix_now,
     state::AppState,
     use_cases::view_check_commits::view_tested_commit,
+    vcs::github_export,
 };
 use scope_domain::{
     repository::{RepoRecord, RepositoryIncarnation, VcsBackend},
@@ -22,7 +23,10 @@ use scope_postgres::db::{
 };
 use std::{collections::HashMap, future::Future, path::Path, time::Duration};
 
+mod single_flight;
 mod workflow_changes;
+
+pub(crate) use single_flight::CheckRefreshes;
 
 use workflow_changes::changes_github_workflow_files;
 
@@ -32,6 +36,7 @@ struct RequestCheckSource<'a> {
     request: &'a Request,
     revision: &'a RequestRevision,
     staging_repo: Option<&'a Path>,
+    exports_head: bool,
 }
 
 pub(crate) struct RequestChecksView {
@@ -40,38 +45,63 @@ pub(crate) struct RequestChecksView {
     pub(crate) outcome: RequestChecksOutcome,
 }
 
+fn renewal<'a>(
+    request: &Request,
+    view: &'a RequestChecksView,
+) -> Option<&'a RequestCheckEvaluation> {
+    let canonical_main_oid = view.results.canonical_main_oid.as_deref();
+    view.evaluation.as_ref().filter(|evaluation| {
+        !request.is_terminal() && evaluation.needs_new_check_commit(canonical_main_oid)
+    })
+}
+
+fn needs_refresh(request: &Request, view: &RequestChecksView) -> bool {
+    renewal(request, view).is_some() || request_head_awaits_evaluation(request, view.outcome)
+}
+
 pub(crate) async fn checks_view(
     state: &AppState,
     repo: &RepoRecord,
     request: &Request,
 ) -> Result<RequestChecksView, ApiError> {
     let view = recorded_checks_view(state, request).await?;
-    if let Some(evaluation) = view.evaluation.as_ref().filter(|evaluation| {
-        !request.is_terminal()
-            && repo.vcs_backend != VcsBackend::Native
-            && evaluation.needs_new_check_commit(view.results.canonical_main_oid.as_deref())
-    }) {
-        let git = RepositoryGit::load(state, &repo.incarnation()).await?;
-        Box::pin(renew_check_commit(
-            state,
-            &git,
-            request,
-            &evaluation.id,
-            &evaluation.tested_oid,
-        ))
-        .await?;
-        return recorded_checks_view(state, request).await;
-    }
-    if !request_head_awaits_evaluation(request, view.outcome) {
+    if !needs_refresh(request, &view) {
         return Ok(view);
     }
-    match evaluate_saved_head(state, repo, request).await? {
-        Some(mutation) => {
-            publish_request_checks_change(state, &repo.incarnation(), &mutation).await;
-            recorded_checks_view(state, request).await
+    let flight = state.check_refreshes.slot(repo, request);
+    let _flight = flight.lock().await;
+    Box::pin(refresh_checks(state, repo, request)).await?;
+    recorded_checks_view(state, request).await
+}
+
+pub(crate) fn refresh_checks_in_background(state: &AppState, repo: &RepoRecord, request: &Request) {
+    let Ok(flight) = state.check_refreshes.slot(repo, request).try_lock_owned() else {
+        return;
+    };
+    let (state, repo, request) = (state.clone(), repo.clone(), request.clone());
+    tokio::spawn(async move {
+        let _flight = flight;
+        if let Err(error) = Box::pin(refresh_checks(&state, &repo, &request)).await {
+            warn_evaluation_failed(&request, &error);
         }
-        None => Ok(view),
+    });
+}
+
+async fn refresh_checks(
+    state: &AppState,
+    repo: &RepoRecord,
+    request: &Request,
+) -> Result<(), ApiError> {
+    let view = recorded_checks_view(state, request).await?;
+    if let Some(evaluation) = renewal(request, &view) {
+        let replaced = (evaluation.id.as_str(), evaluation.tested_oid.as_str());
+        Box::pin(renew_check_commit(state, repo, request, replaced)).await?;
+    } else if request_head_awaits_evaluation(request, view.outcome)
+        && let Some(mutation) = evaluate_saved_head(state, repo, request).await?
+    {
+        publish_request_checks_change(state, &repo.incarnation(), &mutation).await;
     }
+    Ok(())
 }
 
 pub(crate) async fn recorded_checks_view(
@@ -132,42 +162,44 @@ async fn evaluate_saved_head(
     let reviewing_pusher = pusher_access
         .as_ref()
         .and_then(|context| RequestCheckReviewer::for_actor(&context.access, &context.views));
-    if repo.vcs_backend == VcsBackend::Native {
-        let unavailable = async { Err(ApiError::conflict("native requests have no check commit")) };
-        let views = state
-            .metadata
-            .repositories()
-            .repository_views(&repo.incarnation(), repo.content_version)
-            .await?;
-        return Box::pin(evaluate_request_checks(
-            state,
-            &repo.incarnation(),
-            RequestCheckSource {
-                request,
-                revision: &revision,
-                staging_repo: None,
-            },
-            &views,
-            reviewing_pusher,
-            unavailable,
-        ))
-        .await
-        .map(Some);
-    }
-    let git = RepositoryGit::load(state, &repo.incarnation()).await?;
-    let views = &git.views(state).await?;
-    let check_commit = Box::pin(view_tested_commit(state, &git, request, &revision));
+    let native = repo.vcs_backend == VcsBackend::Native;
+    let git = match native {
+        true => None,
+        false => Some(RepositoryGit::load(state, &repo.incarnation()).await?),
+    };
+    let views = match &git {
+        Some(git) => git.views(state).await?,
+        None => {
+            let repositories = state.metadata.repositories();
+            let incarnation = repo.incarnation();
+            repositories
+                .repository_views(&incarnation, repo.content_version)
+                .await?
+        }
+    };
+    let check_commit = async {
+        match &git {
+            Some(git) => Box::pin(view_tested_commit(state, git, request, &revision)).await,
+            None => {
+                let tested = (request, revision.id.as_str());
+                Box::pin(github_export::tested_commit(state, repo, &views, tested)).await
+            }
+        }
+    };
+    let source = RequestCheckSource {
+        request,
+        revision: &revision,
+        staging_repo: None,
+        exports_head: native,
+    };
+    let incarnation = repo.incarnation();
     Box::pin(evaluate_request_checks(
         state,
-        &git.incarnation,
-        RequestCheckSource {
-            request,
-            revision: &revision,
-            staging_repo: None,
-        },
-        views,
+        &incarnation,
+        source,
+        &views,
         reviewing_pusher,
-        check_commit,
+        Box::pin(check_commit),
     ))
     .await
     .map(Some)
@@ -250,6 +282,7 @@ pub(crate) async fn best_effort_evaluate_request_checks(
             request,
             revision,
             staging_repo: Some(staging_repo),
+            exports_head: false,
         },
         views,
         reviewing_pusher,
@@ -280,10 +313,9 @@ pub(crate) async fn best_effort_evaluate_saved_head(
 
 async fn renew_check_commit(
     state: &AppState,
-    git: &RepositoryGit,
+    repo: &RepoRecord,
     request: &Request,
-    expected_evaluation_id: &str,
-    replaced_tested_oid: &str,
+    (expected_evaluation_id, replaced_tested_oid): (&str, &str),
 ) -> Result<Option<RequestChecksMutation>, ApiError> {
     let revision = state
         .metadata
@@ -296,25 +328,67 @@ async fn renew_check_commit(
         .requests()
         .request_check_base(&request.repo_id)
         .await?;
-    let tested = Box::pin(view_tested_commit(state, git, request, &revision)).await?;
-    let mutation = state
-        .metadata
-        .requests()
-        .rebuild_request_check_commit(RebuildCheckCommitCommand {
-            repository_incarnation: git.incarnation.clone(),
-            request_id: request.id.clone(),
-            head_oid: request.change()?.head_oid.clone(),
-            expected_evaluation_id: expected_evaluation_id.to_string(),
-            replaced_tested_oid: replaced_tested_oid.to_string(),
-            expected_canonical_main_oid,
-            tested,
-            now_unix: unix_now()?,
-        })
-        .await?;
+    let tested = match repo.vcs_backend {
+        VcsBackend::Native => {
+            let views = state
+                .metadata
+                .repositories()
+                .current_repository_views(&repo.id)
+                .await?;
+            let tested = (request, revision.id.as_str());
+            Box::pin(github_export::tested_commit(state, repo, &views, tested)).await?
+        }
+        VcsBackend::Git => {
+            let git = RepositoryGit::load(state, &repo.incarnation()).await?;
+            Box::pin(view_tested_commit(state, &git, request, &revision)).await?
+        }
+    };
+    let command = RebuildCheckCommitCommand {
+        repository_incarnation: repo.incarnation(),
+        request_id: request.id.clone(),
+        head_oid: request.change()?.head_oid.clone(),
+        expected_evaluation_id: expected_evaluation_id.to_string(),
+        replaced_tested_oid: replaced_tested_oid.to_string(),
+        expected_canonical_main_oid,
+        tested,
+        now_unix: unix_now()?,
+    };
+    let requests = state.metadata.requests();
+    let mutation = requests.rebuild_request_check_commit(command).await?;
     if let Some(mutation) = &mutation {
-        publish_request_checks_change(state, &git.incarnation, mutation).await;
+        publish_request_checks_change(state, &repo.incarnation(), mutation).await;
     }
     Ok(mutation)
+}
+
+pub(crate) async fn retarget_tested_commit(
+    state: &AppState,
+    repo: &RepoRecord,
+    evaluation: &RequestCheckEvaluation,
+    oid: String,
+) -> Result<(), ApiError> {
+    let tested = match &evaluation.check_commit_base {
+        Some(base) => GitHubTestedCommit::CheckCommit {
+            oid,
+            base: base.clone(),
+        },
+        None => GitHubTestedCommit::Export { oid },
+    };
+    let requests = state.metadata.requests();
+    let command = RebuildCheckCommitCommand {
+        repository_incarnation: repo.incarnation(),
+        request_id: evaluation.request_id.clone(),
+        head_oid: evaluation.head_oid.clone(),
+        expected_evaluation_id: evaluation.id.clone(),
+        replaced_tested_oid: evaluation.tested_oid.clone(),
+        expected_canonical_main_oid: requests.request_check_base(&repo.id).await?,
+        tested,
+        now_unix: unix_now()?,
+    };
+    if let Some(mutation) = requests.retarget_request_tested_commit(command).await? {
+        publish_request_checks_change(state, &repo.incarnation(), &mutation).await;
+    }
+    Ok(())
 }
 
 pub(crate) fn renew_stale_check_commits_in_background(state: &AppState, owner: &str, name: &str) {
@@ -328,18 +402,11 @@ pub(crate) fn renew_stale_check_commits_in_background(state: &AppState, owner: &
                 .await?
                 .ok_or_else(|| ApiError::not_found(format!("repo {owner}/{name} not found")))?
                 .record;
-            if repo.vcs_backend == VcsBackend::Native {
-                return Ok(());
-            }
             let requests = state
                 .metadata
                 .requests()
                 .requests_needing_new_check_commit(&repo.id)
                 .await?;
-            if requests.is_empty() {
-                return Ok(());
-            }
-            let git = RepositoryGit::load(&state, &repo.incarnation()).await?;
             for request in requests {
                 let Some(head_oid) = request.head_oid() else {
                     continue;
@@ -352,15 +419,8 @@ pub(crate) fn renew_stale_check_commits_in_background(state: &AppState, owner: &
                 else {
                     continue;
                 };
-                if let Err(error) = renew_check_commit(
-                    &state,
-                    &git,
-                    &request,
-                    &evaluation.id,
-                    &evaluation.tested_oid,
-                )
-                .await
-                {
+                let replaced = (evaluation.id.as_str(), evaluation.tested_oid.as_str());
+                if let Err(error) = renew_check_commit(&state, &repo, &request, replaced).await {
                     tracing::warn!(
                         request_id = request.id,
                         error = %error.operator_diagnostic(),
@@ -402,16 +462,14 @@ async fn evaluate_request_checks(
         request,
         revision,
         staging_repo,
+        exports_head,
     } = source;
     let repositories = state.metadata.repositories();
     let repo = repositories
         .repository_record(&request.repo_id)
         .await?
         .ok_or_else(|| ApiError::not_found("repo not found"))?;
-    let connection = match repo.vcs_backend {
-        VcsBackend::Native => None,
-        _ => repositories.github_connection(&request.repo_id).await?,
-    };
+    let connection = repositories.github_connection(&request.repo_id).await?;
     if repo.incarnation() != *incarnation {
         return Err(ApiError::conflict("repository changed while evaluating CI"));
     }
@@ -428,8 +486,8 @@ async fn evaluate_request_checks(
                 .github_required_checks(&request.repo_id)
                 .await?;
             let tested = match GitHubCheckTarget::for_request(request, views) {
-                GitHubCheckTarget::Head => GitHubTestedCommit::Head,
-                GitHubCheckTarget::CheckCommit => check_commit.await?,
+                GitHubCheckTarget::Head if !exports_head => GitHubTestedCommit::Head,
+                GitHubCheckTarget::Head | GitHubCheckTarget::CheckCommit => check_commit.await?,
             };
             RequestCheckPlan::evaluate_github(
                 request,
@@ -576,8 +634,19 @@ pub(crate) async fn reconcile_request_checks_once(
             if let Some(evaluation) = view.evaluation.as_ref().filter(|evaluation| {
                 evaluation.asks_github() && evaluation.changes_github_workflows.is_none()
             }) {
-                let git = RepositoryGit::load(state, &repo.incarnation()).await?;
-                let views = git.views(state).await?;
+                let views = match repo.vcs_backend {
+                    VcsBackend::Native => {
+                        state
+                            .metadata
+                            .repositories()
+                            .current_repository_views(&repo.id)
+                            .await?
+                    }
+                    VcsBackend::Git => {
+                        let git = RepositoryGit::load(state, &repo.incarnation()).await?;
+                        git.views(state).await?
+                    }
+                };
                 let changed =
                     changes_github_workflow_files(state, &repo, &request, evaluation, &views, None)
                         .await?;

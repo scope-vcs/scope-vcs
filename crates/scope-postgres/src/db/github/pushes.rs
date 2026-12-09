@@ -200,9 +200,14 @@ impl RequestStore {
         request_id: &str,
         head_oid: &str,
     ) -> Result<Option<u64>, PostgresError> {
+        let tested =
+            crate::db::request_checks::evaluation_for_head(self.db.as_ref(), request_id, head_oid)
+                .await?
+                .filter(|evaluation| !evaluation.tests_check_commit())
+                .map_or_else(|| head_oid.to_string(), |evaluation| evaluation.tested_oid);
         Ok(latest_github_push(self.db.as_ref(), request_id)
             .await?
-            .and_then(|push| push.delivered_at(head_oid)))
+            .and_then(|push| push.delivered_at(&tested)))
     }
 
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "github_branch_push_pending"))]
@@ -480,9 +485,6 @@ pub(in crate::db) async fn queue_main_publication(
     main_oid: &str,
     now_unix: u64,
 ) -> Result<bool, PostgresError> {
-    if crate::db::native_vcs::is_native(conn, repo_id).await? {
-        return Ok(false);
-    }
     let Some(destination) = super::connections::repository_github_connection(conn, repo_id)
         .await?
         .as_ref()
@@ -500,6 +502,20 @@ pub(in crate::db) async fn queue_main_publication(
     )
     .await?;
     Ok(true)
+}
+
+pub(in crate::db) async fn queue_current_main_publication(
+    tx: &sea_orm::DatabaseTransaction,
+    repo_id: &str,
+    now_unix: u64,
+) -> Result<bool, PostgresError> {
+    if crate::db::native_vcs::is_native(tx, repo_id).await? {
+        return crate::db::native_vcs::advance_main(tx, repo_id, now_unix).await;
+    }
+    match crate::db::request_check_commits::canonical_main_oid(tx, repo_id).await? {
+        Some(main_oid) => queue_main_publication(tx, repo_id, &main_oid, now_unix).await,
+        None => Ok(false),
+    }
 }
 
 impl RepositoryStore {

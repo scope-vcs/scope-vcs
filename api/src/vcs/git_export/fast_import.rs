@@ -1,8 +1,8 @@
-use super::{BARE_REPO, Blobs, Content, Plan};
+use super::{BARE_REPO, Blobs, Content, Plan, Planned};
 use crate::{
     error::ApiError,
     git::command::{
-        git_command_output_with_timeout, prepare_git_subprocess, record_git_exit,
+        git_command_output_with_timeout, git_stdout_text, prepare_git_subprocess, record_git_exit,
         truncated_git_stderr,
     },
 };
@@ -48,24 +48,44 @@ pub(super) fn git_identity(author_id: &str) -> String {
     format!("{name} <{email}@scope.invalid>")
 }
 
-fn commit_stream(plan: &Plan, marks: &BTreeMap<ObjectId, usize>) -> Vec<u8> {
+fn commit_text(commit: &Planned) -> (String, i64, String) {
+    let mut message = commit.message.clone();
+    if !message.ends_with('\n') {
+        message.push('\n');
+    }
+    (git_identity(&commit.author), commit.time.max(0), message)
+}
+
+fn commit_stream(
+    plan: &Plan,
+    marks: &BTreeMap<ObjectId, usize>,
+    known: &BTreeMap<usize, String>,
+    bridges: bool,
+) -> Vec<u8> {
     let commit_mark = |index: usize| marks.len() + 1 + index;
     let mut stream = String::with_capacity(plan.commits.len() * 256);
     for (index, commit) in plan.commits.iter().enumerate() {
-        let identity = git_identity(&commit.author);
-        let time = commit.time.max(0);
-        let mut message = commit.message.clone();
-        if !message.ends_with('\n') {
-            message.push('\n');
+        let known_parent = commit.parent.and_then(|parent| known.get(&parent));
+        if known.contains_key(&index) || (bridges && known_parent.is_none()) {
+            continue;
         }
+        let git_ref = if bridges {
+            format!("refs/scope/bridges/{index}")
+        } else {
+            commit.git_ref.clone()
+        };
+        let (identity, time, message) = commit_text(commit);
         stream.push_str(&format!(
-            "commit {}\nmark :{}\nauthor {identity} {time} +0000\ncommitter {identity} {time} +0000\ndata {}\n{message}",
-            commit.git_ref,
+            "commit {git_ref}\nmark :{}\nauthor {identity} {time} +0000\ncommitter {identity} {time} +0000\ndata {}\n{message}",
             commit_mark(index),
             message.len(),
         ));
-        if let Some(parent) = commit.parent {
-            stream.push_str(&format!("from :{}\n", commit_mark(parent)));
+        match (bridges, known_parent, commit.parent) {
+            (true, ..) | (false, _, None) => {}
+            (false, Some(oid), _) => stream.push_str(&format!("from {oid}\n")),
+            (false, None, Some(parent)) => {
+                stream.push_str(&format!("from :{}\n", commit_mark(parent)));
+            }
         }
         let mut modify = |path: &ScopePath, entry: Option<&ZoneEntry>| match entry {
             Some(entry) => {
@@ -87,6 +107,7 @@ fn commit_stream(plan: &Plan, marks: &BTreeMap<ObjectId, usize>) -> Vec<u8> {
                     modify(path, entry.as_ref());
                 }
             }
+            Content::Existing(_) => {}
         }
         stream.push('\n');
     }
@@ -102,14 +123,9 @@ pub(super) struct FastImport {
 }
 
 impl FastImport {
-    pub(super) fn new(plan: &Plan, blobs: Blobs) -> Self {
-        let marks = blobs
-            .keys()
-            .enumerate()
-            .map(|(index, id)| (*id, index + 1))
-            .collect();
+    fn new(commits: Vec<u8>, blobs: Blobs) -> Self {
         Self {
-            commits: Some(commit_stream(plan, &marks)),
+            commits: Some(commits),
             blobs: blobs.into_iter(),
             mark: 0,
             pending: VecDeque::new(),
@@ -142,19 +158,28 @@ impl Read for FastImport {
     }
 }
 
-pub(super) fn materialize(
+fn write_commit(repo: &Path, object: &str, timeout: Duration) -> Result<String, ApiError> {
+    let output = git_command_output_with_timeout(
+        Command::new("git").arg("--git-dir").arg(repo).args([
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--stdin",
+        ]),
+        Some(object.as_bytes().to_vec()),
+        timeout,
+    )?;
+    Ok(String::from_utf8_lossy(&output).trim().to_string())
+}
+
+fn import(
     root: &Path,
     stream: FastImport,
+    continues: bool,
     timeout: Duration,
 ) -> Result<BTreeMap<usize, String>, ApiError> {
     let repo = root.join(BARE_REPO);
-    git_command_output_with_timeout(
-        Command::new("git")
-            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
-            .arg(&repo),
-        None,
-        timeout,
-    )?;
     let marks_file = root.join("marks");
     let mut command = Command::new("git");
     command
@@ -162,6 +187,9 @@ pub(super) fn materialize(
         .arg(&repo)
         .args(["fast-import", "--quiet", "--done"])
         .arg(format!("--export-marks={}", marks_file.display()));
+    if continues {
+        command.arg(format!("--import-marks-if-exists={}", marks_file.display()));
+    }
     let span = prepare_git_subprocess(&mut command)?;
     let output = {
         let _entered = span.enter();
@@ -195,4 +223,148 @@ pub(super) fn materialize(
             Ok((mark, oid.to_string()))
         })
         .collect()
+}
+
+fn existing_commits(
+    repo: &Path,
+    plan: &Plan,
+    timeout: Duration,
+) -> Result<BTreeMap<usize, String>, ApiError> {
+    let mut known = BTreeMap::new();
+    for (index, commit) in plan.commits.iter().enumerate() {
+        if let Content::Existing(anchor) = &commit.content {
+            if write_commit(repo, &anchor.object, timeout)? != anchor.oid {
+                return Err(ApiError::internal_message(
+                    "a published Git commit no longer matches its record",
+                ));
+            }
+            known.insert(index, anchor.oid.clone());
+        }
+    }
+    if !known.is_empty() {
+        let shallow = known
+            .values()
+            .map(|oid| format!("{oid}\n"))
+            .collect::<String>();
+        std::fs::write(repo.join("shallow"), shallow).map_err(ApiError::internal)?;
+    }
+    Ok(known)
+}
+
+fn bridge(
+    repo: &Path,
+    plan: &Plan,
+    (index, parent): (usize, &str),
+    scratch: &str,
+    timeout: Duration,
+) -> Result<String, ApiError> {
+    let tree = git_stdout_text(
+        repo,
+        &["rev-parse", &format!("{scratch}^{{tree}}")],
+        "reading a bridged commit tree",
+    )?;
+    let (identity, time, message) = commit_text(&plan.commits[index]);
+    let object = format!(
+        "tree {}\nparent {parent}\nauthor {identity} {time} +0000\ncommitter {identity} {time} +0000\n\n{message}",
+        tree.trim()
+    );
+    write_commit(repo, &object, timeout)
+}
+
+pub(super) fn materialize(
+    root: &Path,
+    plan: &Plan,
+    blobs: Blobs,
+    timeout: Duration,
+) -> Result<Vec<String>, ApiError> {
+    let repo = root.join(BARE_REPO);
+    git_command_output_with_timeout(
+        Command::new("git")
+            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
+            .arg(&repo),
+        None,
+        timeout,
+    )?;
+    let marks = blobs
+        .keys()
+        .enumerate()
+        .map(|(index, id)| (*id, index + 1))
+        .collect::<BTreeMap<_, _>>();
+    let commit_mark = |index: usize| marks.len() + 1 + index;
+    let mut known = existing_commits(&repo, plan, timeout)?;
+    let mut blobs = Some(blobs);
+    if !known.is_empty() {
+        let stream = commit_stream(plan, &marks, &known, true);
+        let scratch = import(
+            root,
+            FastImport::new(stream, blobs.take().unwrap_or_default()),
+            false,
+            timeout,
+        )?;
+        let bridged = plan
+            .commits
+            .iter()
+            .enumerate()
+            .filter_map(|(index, commit)| {
+                let parent = known.get(&commit.parent?)?;
+                (!known.contains_key(&index)).then(|| (index, parent.clone()))
+            })
+            .collect::<Vec<_>>();
+        for (index, parent) in bridged {
+            if !matches!(plan.commits[index].content, Content::Full(_)) {
+                return Err(ApiError::internal_message(
+                    "a bridged commit lacks its full tree",
+                ));
+            }
+            let scratch = scratch.get(&commit_mark(index)).ok_or_else(|| {
+                ApiError::internal_message("git fast-import lost a bridged commit")
+            })?;
+            known.insert(
+                index,
+                bridge(&repo, plan, (index, &parent), scratch, timeout)?,
+            );
+        }
+    }
+    let stream = commit_stream(plan, &marks, &known, false);
+    let continues = blobs.is_none();
+    let marks_out = import(
+        root,
+        FastImport::new(stream, blobs.unwrap_or_default()),
+        continues,
+        timeout,
+    )?;
+    (0..plan.commits.len())
+        .map(|index| {
+            known
+                .get(&index)
+                .or_else(|| marks_out.get(&commit_mark(index)))
+                .cloned()
+                .ok_or_else(|| {
+                    ApiError::internal_message("git fast-import lost an exported commit")
+                })
+        })
+        .collect()
+}
+
+pub(super) fn parse_commit_batch(output: &[u8], count: usize) -> Result<Vec<String>, ApiError> {
+    let malformed = || ApiError::internal_message("git cat-file returned malformed output");
+    let mut objects = Vec::with_capacity(count);
+    let mut rest = output;
+    for _ in 0..count {
+        let newline = rest
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .ok_or_else(malformed)?;
+        let header = std::str::from_utf8(&rest[..newline]).map_err(|_| malformed())?;
+        let size = match header.split(' ').collect::<Vec<_>>().as_slice() {
+            [_, "commit", size] => size.parse::<usize>().map_err(|_| malformed())?,
+            _ => return Err(malformed()),
+        };
+        let body = rest
+            .get(newline + 1..newline + 1 + size)
+            .ok_or_else(malformed)?;
+        objects.push(String::from_utf8(body.to_vec()).map_err(|_| malformed())?);
+        rest = rest.get(newline + 2 + size..).unwrap_or_default();
+    }
+    Ok(objects)
 }

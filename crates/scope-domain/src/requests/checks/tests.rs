@@ -558,16 +558,19 @@ fn scope_owns_its_request_branches_but_shares_main_with_github() {
 }
 
 #[test]
-fn only_paths_under_github_workflows_are_workflow_changes() {
+fn paths_under_or_replacing_github_workflows_are_workflow_changes() {
     assert!(changes_github_workflows([
         "/src/main.rs",
         "/.github/workflows/ci.yml"
     ]));
     assert!(changes_github_workflows([".github/workflows/nested/x.yml"]));
+    assert!(changes_github_workflows(["/.github/workflows"]));
+    assert!(changes_github_workflows(["/.github"]));
     assert!(!changes_github_workflows([
         "/.github/dependabot.yml",
         "/docs/.github/workflows/ci.yml",
-        "/.github/workflows"
+        "/.githubx",
+        "/.github/workflowsx"
     ]));
 }
 

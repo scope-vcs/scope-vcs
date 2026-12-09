@@ -167,6 +167,10 @@ impl NativeVcsStore {
             vec![commit.repo_id.as_str().into()],
         ))
         .await?;
+        if !heads.is_empty() {
+            let now_unix = u64::try_from(commit.occurred_at_unix).unwrap_or_default();
+            super::advance_main(&tx, &commit.repo_id, now_unix).await?;
+        }
         tx.commit().await?;
         Ok(heads)
     }

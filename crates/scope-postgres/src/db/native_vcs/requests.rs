@@ -93,9 +93,9 @@ fn revision_row(row: &sea_orm::QueryResult) -> Result<NativeRequestRevision, Pos
     })
 }
 
-type Frontier = (ZoneId, u64, Option<ObjectId>);
+pub(super) type Frontier = (ZoneId, u64, Option<ObjectId>);
 
-async fn frontiers<C: ConnectionTrait>(
+pub(super) async fn frontiers<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
     zones: Option<&[ZoneId]>,
@@ -127,7 +127,7 @@ async fn frontiers<C: ConnectionTrait>(
     Ok((incarnation, frontiers))
 }
 
-fn frontier_oid<'a>(
+pub(super) fn frontier_oid<'a>(
     incarnation: &str,
     frontiers: impl IntoIterator<Item = &'a Frontier>,
 ) -> Option<String> {

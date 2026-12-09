@@ -522,3 +522,44 @@ fn started_checks_move_to_a_check_commit_on_new_private_main_and_send_it_at_once
         );
     }
 }
+
+#[test]
+fn an_exported_head_tests_its_export_without_a_check_commit() {
+    let request = private_request();
+    let required = ["ci / test".to_string()];
+    let checks = |tested| GitHubRequestChecks {
+        github_repository_id: 123,
+        tested,
+        required_check_names: &required,
+    };
+    let export = |oid: String| GitHubTestedCommit::Export { oid };
+    let plan = RequestCheckPlan::evaluate_github(
+        &request,
+        &context(&request),
+        &Views::builtin(),
+        checks(export("b".repeat(40))),
+        Some(reviewer()),
+        30,
+    )
+    .unwrap();
+    assert!(plan.push_to_github);
+    let evaluation = plan.evaluation;
+    assert_eq!(evaluation.tested_oid, "b".repeat(40));
+    assert_eq!(evaluation.head_oid, "a".repeat(40));
+    assert!(!evaluation.tests_check_commit());
+    evaluation.ensure_identity().unwrap();
+    for (request, oid) in [
+        (private_request(), "short".to_string()),
+        (self::request(), "b".repeat(40)),
+    ] {
+        let refused = RequestCheckPlan::evaluate_github(
+            &request,
+            &context(&request),
+            &Views::builtin(),
+            checks(export(oid)),
+            None,
+            30,
+        );
+        assert!(refused.is_err());
+    }
+}

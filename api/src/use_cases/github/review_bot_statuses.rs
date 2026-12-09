@@ -88,9 +88,21 @@ async fn read_statuses(
     else {
         return Ok(None);
     };
-    let Some(head_oid) = request.head_oid() else {
+    let Some(scope_head) = request.head_oid() else {
         return Ok(None);
     };
+    let github_head = state
+        .metadata
+        .requests()
+        .request_check_evaluation(&request.id, scope_head)
+        .await
+        .map_err(ApiError::from)?
+        .filter(|evaluation| !evaluation.tests_check_commit())
+        .map_or_else(
+            || scope_head.to_string(),
+            |evaluation| evaluation.tested_oid,
+        );
+    let head_oid = github_head.as_str();
     let reviews = state
         .metadata
         .requests()
@@ -102,7 +114,7 @@ async fn read_statuses(
     let head_delivered_at_unix = state
         .metadata
         .requests()
-        .github_head_delivered_at(&request.id, head_oid)
+        .github_head_delivered_at(&request.id, scope_head)
         .await
         .map_err(ApiError::from)?;
     let imported_review_ids = state

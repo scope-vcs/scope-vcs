@@ -14,6 +14,7 @@ use crate::{
 use scope_domain::requests::main_publication_contains_merge;
 use scope_domain::{
     github::connection::{GitHubConnection, PRIVATE_REQUESTS_WITHHELD_MESSAGE},
+    repository::VcsBackend,
     requests::{
         GITHUB_MAIN_DIVERGED_MESSAGE, GitHubBranch, GitHubBranchDeletion,
         GitHubPullRequestsBasedOnBranch, GitHubPush, GitHubPushFailure, GitHubPushResult,
@@ -23,6 +24,8 @@ use scope_domain::{
 use scope_postgres::db::{GitHubJobOutcome, GitHubPushStanding};
 use std::path::Path;
 use std::time::Duration;
+
+mod native;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const BATCH_SIZE: usize = 4;
@@ -292,15 +295,24 @@ async fn send(
         }
         GitHubBranch::Main => None,
     };
+    let record = state
+        .metadata
+        .repositories()
+        .repository_record(&push.repo_id)
+        .await?
+        .ok_or_else(gone)?;
+    let native = record.vcs_backend == VcsBackend::Native;
     let views = state
         .metadata
         .repositories()
         .current_repository_views(&push.repo_id)
         .await?;
-    let tested_view = tested.as_ref().map_or_else(
-        || views.full().clone(),
-        |(request, evaluation)| evaluation.tested_code_view(&views, request.view.clone()),
-    );
+    let tested_view = match &tested {
+        Some((request, evaluation)) if !native => {
+            evaluation.tested_code_view(&views, request.view.clone())
+        }
+        _ => views.full().clone(),
+    };
     let carries_private_code = !views.is_anyone(&tested_view);
     ensure_current(state, push, claim_token, carries_private_code).await?;
     let github_full_name = if carries_private_code {
@@ -313,18 +325,12 @@ async fn send(
     let token = installation_token(&app, destination.installation_id).await?;
     let remote = app.push_remote(&github_full_name, &token);
     let git_ref = push.branch.git_ref();
-    let incarnation = state
-        .metadata
-        .repositories()
-        .repository_record(&push.repo_id)
-        .await?
-        .ok_or_else(gone)?
-        .incarnation();
+    let incarnation = record.incarnation();
     let (check_state, check_push, check_claim) =
         (state.clone(), push.clone(), claim_token.to_string());
     let expected_oid = target_oid.clone();
     let owned_by_scope = push.branch.owned_by_scope();
-    let push_when_current = move |repo: &Path| {
+    let push_when_current = move |repo: &Path, oid: &str| {
         crate::git::blocking::block_on(ensure_current(
             &check_state,
             &check_push,
@@ -333,17 +339,17 @@ async fn send(
         ))
         .and_then(|()| {
             if owned_by_scope {
-                remote
-                    .push(repo, &target_oid, &git_ref)
-                    .map_err(JobFailure::Retry)
+                remote.push(repo, oid, &git_ref).map_err(JobFailure::Retry)
             } else {
-                remote
-                    .publish(repo, &target_oid, &git_ref)
-                    .map_err(publish_failure)
+                remote.publish(repo, oid, &git_ref).map_err(publish_failure)
             }
         })
     };
     let Some((request, evaluation)) = tested else {
+        if native {
+            return native::publish_main(state, (push, claim_token), &record, push_when_current)
+                .await;
+        }
         let Some(head) = state
             .metadata
             .repositories()
@@ -362,48 +368,36 @@ async fn send(
             .repository_engine
             .materialize_repository(state, &incarnation, &head)
             .await?;
-        let retained = if push.branch == GitHubBranch::Main {
-            requests
-                .terminal_requests_with_pushed_branches(
-                    &push.repo_id,
-                    push.destination.github_repository_id,
-                )
-                .await?
-        } else {
-            Vec::new()
-        };
-        let released = crate::git::blocking::run(move || {
-            if let Err(failure) = push_when_current(repo.as_ref()) {
-                return Ok(Err(failure));
-            }
-            let mut released = Vec::new();
-            for request in &retained {
-                let contained = main_publication_contains_merge(request, |merged_main_oid| {
-                    git_is_ancestor(
-                        repo.as_ref(),
-                        merged_main_oid,
-                        &expected_oid,
-                        "find the merges a published main contains",
-                    )
-                })?;
-                if contained {
-                    released.push(request.id.clone());
-                }
-            }
-            Ok(Ok(released))
+        let target = expected_oid.clone();
+        let repo = crate::git::blocking::run(move || {
+            Ok(push_when_current(repo.as_ref(), &expected_oid).map(|()| repo))
         })
         .await??;
-        if !released.is_empty() {
-            requests
-                .release_published_merges(&push.repo_id, &released, unix_now()?)
-                .await?;
-        }
-        return Ok(());
+        return release_merges_in_main(state, push, async |merged: Vec<String>| {
+            let contained = crate::git::blocking::run(move || {
+                let mut contained = Vec::new();
+                for oid in merged {
+                    let action = "find the merges a published main contains";
+                    if git_is_ancestor(repo.as_ref(), &oid, &target, action)? {
+                        contained.push(oid);
+                    }
+                }
+                Ok(contained)
+            });
+            Ok(contained.await?)
+        })
+        .await;
     };
+    if native {
+        let tested = (&request, &evaluation);
+        let target = (expected_oid.as_str(), push_when_current);
+        return native::push_request(state, (push, claim_token), &record, tested, target).await;
+    }
     let revision = requests
         .request_revision_with_head(&request.id, &evaluation.head_oid)
         .await?
         .ok_or_else(gone)?;
+    let oid = expected_oid.clone();
     match &evaluation.check_commit_base {
         Some(base) => {
             Box::pin(with_check_commit(
@@ -413,7 +407,7 @@ async fn send(
                 &revision,
                 base,
                 &expected_oid,
-                push_when_current,
+                move |repo: &Path| push_when_current(repo, &oid),
             ))
             .await?
         }
@@ -423,11 +417,43 @@ async fn send(
                 &incarnation,
                 &request,
                 &revision,
-                move |repo, _| Ok(push_when_current(repo)),
+                move |repo, _| Ok(push_when_current(repo, &oid)),
             )
             .await?
         }
     }
+}
+
+async fn release_merges_in_main(
+    state: &AppState,
+    push: &GitHubPush,
+    published: impl AsyncFnOnce(Vec<String>) -> Result<Vec<String>, JobFailure>,
+) -> Result<(), JobFailure> {
+    let requests = state.metadata.requests();
+    let github_repository_id = push.destination.github_repository_id;
+    let retained = requests
+        .terminal_requests_with_pushed_branches(&push.repo_id, github_repository_id)
+        .await?;
+    let merged = retained
+        .iter()
+        .filter_map(|request| request.lifecycle().merged_main_oid.clone())
+        .collect::<Vec<_>>();
+    if merged.is_empty() {
+        return Ok(());
+    }
+    let published = published(merged).await?;
+    let contains = |oid: &str| Ok::<_, JobFailure>(published.iter().any(|main| main == oid));
+    let released = retained
+        .iter()
+        .filter(|request| main_publication_contains_merge(request, contains).unwrap_or(false))
+        .map(|request| request.id.clone())
+        .collect::<Vec<_>>();
+    if !released.is_empty() {
+        requests
+            .release_published_merges(&push.repo_id, &released, unix_now()?)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn wait_for_pull_requests_based_on(
