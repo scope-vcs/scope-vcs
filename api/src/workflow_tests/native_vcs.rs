@@ -18,6 +18,8 @@ mod policy;
 mod public;
 mod rebuild;
 mod request_hardening;
+mod request_parity;
+mod request_parity_policy;
 mod requests;
 mod slabs;
 mod web;

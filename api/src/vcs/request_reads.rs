@@ -24,13 +24,21 @@ use scope_api_contract::{
 use scope_domain::{
     history::FileChangeKind,
     policy::ScopePath,
-    requests::{Request, RequestRevision, select_request_review_revision},
+    requests::{Request, RequestDiffSide, RequestRevision, select_request_review_revision},
 };
 use scope_postgres::db::{NativeRequestRevision, RepositoryReadPolicy};
-use scope_vcs::ZoneEntry;
-use std::collections::{BTreeMap, BTreeSet};
+use scope_vcs::{ObjectId, ZoneEntry};
+use std::{
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    sync::Arc,
+};
 
 const MAX_LISTED_REQUEST_REVISIONS: u64 = 50;
+const MAX_ANCHOR_TEXT_BYTES: u64 = 16 * MAX_RENDERED_TEXT_BYTES as u64;
+
+pub(crate) type AnchorTarget<'a> = (&'a RequestDiffRange, &'a ScopePath, Option<RequestDiffSide>);
+pub(crate) type AnchorText = Option<Option<Arc<str>>>;
+type Inspected = (Vec<RevisionChange>, bool);
 
 struct Reader<'a> {
     state: &'a AppState,
@@ -77,6 +85,15 @@ impl<'a> Reader<'a> {
         native: &NativeRequestRevision,
         mode: RequestComparisonMode,
     ) -> Result<Vec<RevisionChange>, ApiError> {
+        Ok(self.inspect(revision, native, mode).await?.0)
+    }
+
+    async fn inspect(
+        &self,
+        revision: &RequestRevision,
+        native: &NativeRequestRevision,
+        mode: RequestComparisonMode,
+    ) -> Result<Inspected, ApiError> {
         let previous = match mode {
             RequestComparisonMode::Push => {
                 self.state
@@ -87,7 +104,7 @@ impl<'a> Reader<'a> {
             }
             RequestComparisonMode::Request | RequestComparisonMode::Commit => None,
         };
-        let (old, touched) = match &previous {
+        let (old, mut touched) = match &previous {
             Some(previous) => (
                 RevisionSide::head_of(previous),
                 revisions::touched(&[&previous.zone_ops, &native.zone_ops]),
@@ -97,6 +114,8 @@ impl<'a> Reader<'a> {
                 revisions::touched(&[&native.zone_ops]),
             ),
         };
+        let touched_zones = touched.len();
+        touched.retain(|zone, _| self.repo.zones.contains(zone));
         let changes = revisions::changes(
             self.state,
             &self.repo.repo_id,
@@ -107,12 +126,60 @@ impl<'a> Reader<'a> {
         let views = &self.policy.context.views;
         let reader = &self.repo.view;
         let config = &self.policy.repo_config;
-        Ok(changes
-            .into_iter()
-            .filter(|change| {
-                views.shows(reader, &change.path, &config.label_for_path(&change.path))
+        let (shown, hidden): (Vec<_>, Vec<_>) = changes.into_iter().partition(|change| {
+            views.shows(reader, &change.path, &change.zone)
+                && views.shows(reader, &change.path, &config.label_for_path(&change.path))
+        });
+        Ok((shown, touched_zones != touched.len() || !hidden.is_empty()))
+    }
+
+    fn shown<'c>(
+        &self,
+        native: &NativeRequestRevision,
+        range: &RequestDiffRange,
+        (changes, hidden): &'c Inspected,
+    ) -> Option<&'c [RevisionChange]> {
+        let reads_full = self
+            .policy
+            .context
+            .access
+            .reads_full_view(&self.policy.context.views);
+        let RequestDiffRange::Commit(commit) = range else {
+            return Some(changes);
+        };
+        let shown = *commit == native.head_oid && (reads_full || (!changes.is_empty() && !*hidden));
+        shown.then_some(changes.as_slice())
+    }
+
+    async fn texts<'e>(
+        &self,
+        entries: impl Iterator<Item = &'e ZoneEntry>,
+        max_bytes: u64,
+    ) -> Result<BTreeMap<ObjectId, Option<Arc<str>>>, ApiError> {
+        let ids = entries
+            .filter(|entry| entry.size_bytes <= MAX_RENDERED_TEXT_BYTES as u64)
+            .map(|entry| entry.object_id)
+            .collect::<BTreeSet<_>>();
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let _permit = self.state.runtime_budgets.admit_native_vcs_read().await?;
+        let mut blobs = storage::load_blobs(
+            self.state,
+            &self.repo,
+            ids.clone(),
+            &BTreeMap::new(),
+            max_bytes,
+        )
+        .await?;
+        ids.into_iter()
+            .map(|id| {
+                let bytes = blobs.remove(&id).ok_or_else(|| {
+                    ApiError::conflict("this request file content is no longer stored")
+                })?;
+                Ok((id, String::from_utf8(bytes).ok().map(Arc::from)))
             })
-            .collect())
+            .collect()
     }
 
     async fn files(
@@ -205,7 +272,7 @@ pub(crate) async fn list_revisions(
             if let Some(commit) = selection.commit.as_deref()
                 && (!visible || commit != native.head_oid)
             {
-                return Err(ApiError::not_found("request revision commit not found"));
+                return Err(commit_not_found());
             }
             let compared = match mode {
                 RequestComparisonMode::Push => reader.changes(&revision, &native, mode).await?,
@@ -278,53 +345,146 @@ pub(crate) async fn diff_file(
     range: RequestDiffRange,
     path: &ScopePath,
 ) -> Result<ReviewFileDiffResponse, ApiError> {
-    let not_found = || ApiError::not_found("request revision file not found");
-    let reader = Reader::open(state, policy, request)?;
-    let native = reader.revision(revision).await?.ok_or_else(not_found)?;
-    let mode = match range {
+    changed_file(state, policy, (request, revision), range, path)
+        .await?
+        .ok_or_else(|| ApiError::not_found("request revision file not found"))
+}
+
+fn mode_of(range: &RequestDiffRange) -> RequestComparisonMode {
+    match range {
         RequestDiffRange::Request => RequestComparisonMode::Request,
         RequestDiffRange::Push => RequestComparisonMode::Push,
-        RequestDiffRange::Commit(commit) if commit == native.head_oid => {
-            RequestComparisonMode::Commit
-        }
-        RequestDiffRange::Commit(_) => {
-            return Err(ApiError::not_found("request revision commit not found"));
-        }
-    };
-    let change = reader
-        .changes(revision, &native, mode)
+        RequestDiffRange::Commit(_) => RequestComparisonMode::Commit,
+    }
+}
+
+fn commit_not_found() -> ApiError {
+    ApiError::not_found("request revision commit not found")
+}
+
+pub(crate) async fn commit_visible(
+    state: &AppState,
+    policy: &RepositoryReadPolicy,
+    (request, revision): (&Request, &RequestRevision),
+    commit_oid: &str,
+) -> Result<bool, ApiError> {
+    let reader = Reader::open(state, policy, request)?;
+    let Some(native) = reader
+        .revision(revision)
         .await?
-        .into_iter()
-        .find(|change| &change.path == path)
-        .ok_or_else(not_found)?;
-    let ids = [&change.old, &change.new]
-        .into_iter()
-        .flatten()
-        .filter(|entry| entry.size_bytes <= MAX_RENDERED_TEXT_BYTES as u64)
-        .map(|entry| entry.object_id)
-        .collect::<BTreeSet<_>>();
-    let blobs = storage::load_blobs(
-        state,
-        &reader.repo,
-        ids,
-        &BTreeMap::new(),
-        2 * MAX_RENDERED_TEXT_BYTES as u64,
-    )
-    .await?;
-    let content = |entry: &Option<ZoneEntry>| {
-        entry.as_ref().map(|entry| {
-            let oid = entry.object_id.to_hex();
-            match blobs
-                .get(&entry.object_id)
-                .and_then(|bytes| String::from_utf8(bytes.clone()).ok())
-            {
-                Some(text) => ReviewFileContentResponse::Text { text },
-                None => binary_content_response(&oid, entry.size_bytes),
-            }
-        })
+        .filter(|native| native.head_oid == commit_oid)
+    else {
+        return Ok(false);
     };
-    let file = request_change(&change);
-    Ok(ReviewFileDiffResponse {
+    let range = RequestDiffRange::Commit(commit_oid.to_string());
+    let inspected = reader
+        .inspect(revision, &native, RequestComparisonMode::Commit)
+        .await?;
+    Ok(reader.shown(&native, &range, &inspected).is_some())
+}
+
+pub(crate) fn side_content(
+    file: ReviewFileDiffResponse,
+    side: RequestDiffSide,
+) -> Option<ReviewFileContentResponse> {
+    match side {
+        RequestDiffSide::Old => file.old_content,
+        RequestDiffSide::New => file.new_content,
+    }
+}
+
+fn side_entry(change: &RevisionChange, side: RequestDiffSide) -> Option<&ZoneEntry> {
+    match side {
+        RequestDiffSide::Old => change.old.as_ref(),
+        RequestDiffSide::New => change.new.as_ref(),
+    }
+}
+
+pub(crate) async fn anchor_texts(
+    state: &AppState,
+    policy: &RepositoryReadPolicy,
+    (request, revision): (&Request, &RequestRevision),
+    targets: &[AnchorTarget<'_>],
+) -> Result<Vec<AnchorText>, ApiError> {
+    let reader = Reader::open(state, policy, request)?;
+    let Some(native) = reader.revision(revision).await? else {
+        return Ok(vec![None; targets.len()]);
+    };
+    let mut inspected = BTreeMap::new();
+    for (range, ..) in targets {
+        if let Entry::Vacant(slot) = inspected.entry(matches!(range, RequestDiffRange::Push)) {
+            slot.insert(reader.inspect(revision, &native, mode_of(range)).await?);
+        }
+    }
+    let entries = targets
+        .iter()
+        .map(|(range, path, side)| {
+            let push = matches!(range, RequestDiffRange::Push);
+            let changes = reader.shown(&native, range, inspected.get(&push)?)?;
+            let change = changes.iter().find(|change| &change.path == *path)?;
+            Some(side.and_then(|side| side_entry(change, side)))
+        })
+        .collect::<Vec<_>>();
+    let texts = reader
+        .texts(
+            entries.iter().flatten().flatten().copied(),
+            MAX_ANCHOR_TEXT_BYTES,
+        )
+        .await?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| {
+            entry.map(|entry| entry.and_then(|entry| texts.get(&entry.object_id).cloned()?))
+        })
+        .collect())
+}
+
+pub(crate) async fn changed_file(
+    state: &AppState,
+    policy: &RepositoryReadPolicy,
+    (request, revision): (&Request, &RequestRevision),
+    range: RequestDiffRange,
+    path: &ScopePath,
+) -> Result<Option<ReviewFileDiffResponse>, ApiError> {
+    let reader = Reader::open(state, policy, request)?;
+    let Some(native) = reader.revision(revision).await? else {
+        return match range {
+            RequestDiffRange::Commit(_) => Err(commit_not_found()),
+            RequestDiffRange::Request | RequestDiffRange::Push => Ok(None),
+        };
+    };
+    if let RequestDiffRange::Commit(oid) = &range
+        && *oid != native.head_oid
+    {
+        return Err(commit_not_found());
+    }
+    let inspected = reader.inspect(revision, &native, mode_of(&range)).await?;
+    let Some(change) = reader
+        .shown(&native, &range, &inspected)
+        .ok_or_else(commit_not_found)?
+        .iter()
+        .find(|change| &change.path == path)
+    else {
+        return Ok(None);
+    };
+    let entries = [&change.old, &change.new].into_iter().flatten();
+    let texts = reader
+        .texts(entries, 2 * MAX_RENDERED_TEXT_BYTES as u64)
+        .await?;
+    let content = |entry: &Option<ZoneEntry>| {
+        entry
+            .as_ref()
+            .map(|entry| match texts.get(&entry.object_id) {
+                Some(Some(text)) if entry.size_bytes <= MAX_RENDERED_TEXT_BYTES as u64 => {
+                    ReviewFileContentResponse::Text {
+                        text: text.to_string(),
+                    }
+                }
+                _ => binary_content_response(&entry.object_id.to_hex(), entry.size_bytes),
+            })
+    };
+    let file = request_change(change);
+    Ok(Some(ReviewFileDiffResponse {
         path: file.path,
         old_path: None,
         kind: file.kind.into(),
@@ -332,5 +492,5 @@ pub(crate) async fn diff_file(
         new_mode: file.new_mode,
         old_content: content(&change.old),
         new_content: content(&change.new),
-    })
+    }))
 }

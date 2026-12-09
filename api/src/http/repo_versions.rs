@@ -18,7 +18,7 @@ use crate::{
 use scope_domain::{
     history::HistoryTreeFile,
     policy::ScopePath,
-    repository::access::RepositoryAccessContext,
+    repository::{VcsBackend, access::RepositoryAccessContext},
     requests::{Request, RequestRevision},
     views::ViewId,
 };
@@ -42,6 +42,13 @@ impl RepoVersion {
             (Some(request), None) => Ok(Some(Self::Request(request))),
             (None, Some(update)) => Ok(Some(Self::Update(update))),
             (None, None) => Ok(None),
+        }
+    }
+
+    pub(crate) fn update(&self) -> Option<&str> {
+        match self {
+            Self::Update(update) => Some(update),
+            Self::Request(_) => None,
         }
     }
 }
@@ -153,7 +160,6 @@ async fn request_reader(
 ) -> Result<RequestReader, ApiError> {
     let (repo, viewer_user_id) =
         repo_and_access(read.state, read.viewer, read.owner, read.repo).await?;
-    crate::vcs::reject_native(&repo.context.record, "Browsing request files")?;
     let access = repo.context.access.clone();
     let reader = match read.view.clone() {
         Some(view) => view,
@@ -194,6 +200,10 @@ async fn request_files(
         request,
         revision,
     } = request_reader(&read, request_id).await?;
+    if repo.context.record.vcs_backend == VcsBackend::Native {
+        let reading = (&reader, &request, &revision);
+        return crate::vcs::request_tree::files(read.state, &repo, reading).await;
+    }
     let state = read.state.clone();
     let incarnation = repo.context.incarnation();
     with_request_revision_store_repo(
@@ -232,6 +242,10 @@ async fn request_file(
         request,
         revision,
     } = request_reader(&read, request_id).await?;
+    if repo.context.record.vcs_backend == VcsBackend::Native {
+        let reading = (&reader, &request, &revision);
+        return crate::vcs::request_tree::file(read.state, &repo, reading, &path).await;
+    }
     let state = read.state.clone();
     let incarnation = repo.context.incarnation();
     with_request_revision_shelf_repo(

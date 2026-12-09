@@ -10,12 +10,13 @@ use crate::{
     repo_events::RepoChangeReason, state::AppState,
 };
 use scope_domain::{
-    repository::RepositoryIncarnation,
+    repository::{RepositoryIncarnation, access::RepositoryAccessContext},
     requests::{RecordRequestRevisionInput, Request, RequestBase, RequestRevisionGitFacts},
 };
 use scope_postgres::db::{
-    NativeRequestRevision, NativeRequestUpload, NativeZoneOps, RequestBasePublicationFacts,
-    RequestParentPublicationFacts, RequestStackChildFacts, compose_ops, ops_contain,
+    NativeRequestRevision, NativeRequestUpload, NativeZoneOps, RepositoryReadPolicy,
+    RequestBasePublicationFacts, RequestParentPublicationFacts, RequestStackChildFacts,
+    compose_ops, ops_contain,
 };
 use scope_product_analytics::{EventSource, ProductEvent, RequestRevisionKind};
 use scope_vcs::{NativeRequestRevisionRequest, NativeRequestRevisionResponse, native_revision_oid};
@@ -137,7 +138,26 @@ async fn base_seqs(
     Ok((base, current))
 }
 
-async fn child_facts(
+pub(crate) async fn current_policy(
+    state: &AppState,
+    context: &RepositoryAccessContext,
+) -> Result<RepositoryReadPolicy, ApiError> {
+    let policy = state
+        .metadata
+        .repositories()
+        .repository_policy_config(context)
+        .await?;
+    let repo = NativeRepo::new(
+        context.record.id.clone(),
+        context.record.incarnation_id.clone(),
+        policy.repo_config.clone(),
+        context.views.full(),
+    );
+    rebuild::ensure_current_policy(state, &repo).await?;
+    Ok(policy)
+}
+
+pub(crate) async fn child_facts(
     state: &AppState,
     request: &Request,
     (head_oid, tree): (&str, &NativeZoneOps),

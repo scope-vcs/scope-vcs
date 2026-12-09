@@ -1,11 +1,11 @@
 use super::{
     access::{NativeRepo, web_read_access},
     rebuild::{REBUILD_AUTHOR, ensure_current_policy},
+    revisions::applied,
     storage,
 };
 use crate::{
     error::ApiError,
-    http::repo_versions::RepoVersion,
     http::{
         file_diffs::{binary_content_response, review_content_response_for_bytes},
         responses::{
@@ -28,7 +28,7 @@ use scope_domain::{
 use scope_postgres::db::{
     NativeAuthorFilter, NativeChange, NativeChangeQuery, NativeChangeWindow, NativeChangeZone,
 };
-use scope_vcs::{ChangeId, DeltaOp, FileMode, UnionEntry, ZoneEntry, ZoneManifest};
+use scope_vcs::{ChangeId, FileMode, UnionEntry, ZoneEntry, ZoneManifest};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -125,21 +125,14 @@ fn file_responses(entries: Vec<UnionEntry>) -> Vec<RepoFileResponse> {
         .collect()
 }
 
-pub(crate) fn requests_unavailable() -> ApiError {
-    ApiError::conflict(
-        "requests are not available yet for repositories on native Scope VCS; push changes with scope workspace push",
-    )
-}
-
 pub(crate) async fn files(
     state: &AppState,
     repo: &WebRepo,
-    version: Option<RepoVersion>,
+    update: Option<&str>,
 ) -> Result<Vec<RepoFileResponse>, ApiError> {
-    let entries = match version {
+    let entries = match update {
         None => tree(state, &repo.0).await?,
-        Some(RepoVersion::Update(update)) => tree_at(state, &repo.0, &update).await?,
-        Some(RepoVersion::Request(_)) => return Err(requests_unavailable()),
+        Some(update) => tree_at(state, &repo.0, update).await?,
     };
     Ok(file_responses(entries))
 }
@@ -160,11 +153,11 @@ pub(crate) async fn file_sizes(
         .collect())
 }
 
-async fn rendered(
+pub(super) async fn rendered(
     state: &AppState,
     repo: &NativeRepo,
-    zone: &ZoneId,
-    entry: &ZoneEntry,
+    (zone, entry): (&ZoneId, &ZoneEntry),
+    published_only: bool,
 ) -> Result<ReviewFileContentResponse, ApiError> {
     let oid = entry.object_id.to_hex();
     if entry.size_bytes > MAX_RENDERED_TEXT_BYTES as u64 {
@@ -175,12 +168,12 @@ async fn rendered(
         zones: vec![zone.clone()],
         ..repo.clone()
     };
-    let bytes = storage::load_objects(state, &source, &[entry.object_id], entry.size_bytes, true)
+    let ids = [entry.object_id];
+    let loaded = storage::load_objects(state, &source, &ids, entry.size_bytes, published_only);
+    let bytes = loaded
         .await?
         .remove(&entry.object_id)
-        .ok_or_else(|| {
-            ApiError::internal_message(format!("native object {oid} is missing from zone {zone}"))
-        })?;
+        .ok_or_else(|| ApiError::conflict(format!("file content {oid} is no longer stored")))?;
     Ok(review_content_response_for_bytes(&oid, &bytes))
 }
 
@@ -209,24 +202,23 @@ async fn live_file(
 pub(crate) async fn file_content(
     state: &AppState,
     repo: &WebRepo,
-    version: Option<RepoVersion>,
+    update: Option<&str>,
     path: &ScopePath,
 ) -> Result<RepoFileContentResponse, ApiError> {
     let repo = &repo.0;
-    let found = match version {
+    let found = match update {
         None => live_file(state, repo, path).await?,
-        Some(RepoVersion::Update(update)) => tree_at(state, repo, &update)
+        Some(update) => tree_at(state, repo, update)
             .await?
             .into_iter()
             .find(|entry| entry.path() == path)
             .map(|entry| (entry.zone, entry.entry)),
-        Some(RepoVersion::Request(_)) => return Err(requests_unavailable()),
     };
     let (zone, entry) = found.ok_or_else(|| ApiError::not_found("file not found"))?;
     Ok(RepoFileContentResponse {
         path: path.as_str().to_string(),
         oid: entry.object_id.to_hex(),
-        content: rendered(state, repo, &zone, &entry).await?,
+        content: rendered(state, repo, (&zone, &entry), true).await?,
         label: zone.into(),
         size_bytes: entry.size_bytes,
     })
@@ -506,29 +498,12 @@ async fn file_changes(
                 zone: zone.zone.clone(),
                 path: op.path().clone(),
                 old: previous.remove(op.path()),
-                new: op_entry(op),
+                new: applied(op),
             });
         }
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(files)
-}
-
-fn op_entry(op: &DeltaOp) -> Option<ZoneEntry> {
-    match op {
-        DeltaOp::Upsert {
-            path,
-            mode,
-            object_id,
-            size_bytes,
-        } => Some(ZoneEntry {
-            path: path.clone(),
-            mode: *mode,
-            object_id: *object_id,
-            size_bytes: *size_bytes,
-        }),
-        DeltaOp::Delete { .. } => None,
-    }
 }
 
 async fn previous_entries(
@@ -627,11 +602,11 @@ async fn file_diff(
         (Some(_), Some(_)) => FileChangeKind::Modified,
     };
     let old_content = match old {
-        Some(entry) => Some(rendered(state, repo, zone, entry).await?),
+        Some(entry) => Some(rendered(state, repo, (zone, entry), true).await?),
         None => None,
     };
     let new_content = match new {
-        Some(entry) => Some(rendered(state, repo, zone, entry).await?),
+        Some(entry) => Some(rendered(state, repo, (zone, entry), true).await?),
         None => None,
     };
     Ok(ReviewFileDiffResponse {
@@ -667,6 +642,6 @@ pub(crate) async fn history_file_diff(
     let old = previous_entries(state, repo, zone, std::slice::from_ref(path))
         .await?
         .remove(path);
-    let new = op_entry(op);
+    let new = applied(op);
     file_diff(state, repo, &zone.zone, path, (old.as_ref(), new.as_ref())).await
 }

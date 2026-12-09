@@ -9,10 +9,11 @@ use crate::{
         },
         request_revision_inspection::{commit_belongs_to_revision, request_commit_visible_paths},
     },
+    vcs::request_reads,
 };
 use scope_domain::{
     policy::ScopePath,
-    repository::access::RepositoryAccessContext,
+    repository::{VcsBackend, access::RepositoryAccessContext},
     requests::{
         Request, RequestDiffSide, RequestDiscussion, RequestDiscussionAnchor,
         RequestDiscussionLines, RequestLinePosition, RequestRevision, carry_forward_line_range,
@@ -22,6 +23,7 @@ use scope_postgres::db::RepositoryReadPolicy;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path as FsPath,
+    sync::Arc,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,7 +58,7 @@ struct CarriedAnchor {
     discussion_id: String,
     path: ScopePath,
     lines: RequestDiscussionLines,
-    original: Option<String>,
+    original: Option<Arc<str>>,
 }
 
 pub(crate) async fn project_anchors<'a>(
@@ -72,12 +74,6 @@ pub(crate) async fn project_anchors<'a>(
         .collect::<Vec<_>>();
     if anchored.is_empty() {
         return AnchorProjections::new();
-    }
-    if repo.record.vcs_backend == scope_domain::repository::VcsBackend::Native {
-        return anchored
-            .into_iter()
-            .map(|(id, _)| (id.to_string(), AnchorProjection::HIDDEN))
-            .collect();
     }
     let visible_commits = visible_commits(
         state,
@@ -266,7 +262,7 @@ async fn repository_reader(
     }
 }
 
-type InspectedAnchor = (PathAnchor, Option<Option<String>>);
+type InspectedAnchor = (PathAnchor, request_reads::AnchorText);
 
 async fn inspect_revision_anchors(
     state: &AppState,
@@ -281,6 +277,21 @@ async fn inspect_revision_anchors(
         .request_revision(&request.id, revision_id)
         .await?
         .ok_or_else(|| ApiError::not_found("request revision not found"))?;
+    if is_native(reader) {
+        let targets = anchors
+            .iter()
+            .map(|anchor| {
+                (
+                    &anchor.range,
+                    &anchor.path,
+                    anchor.carried.map(|lines| lines.side),
+                )
+            })
+            .collect::<Vec<_>>();
+        let texts = request_reads::anchor_texts(state, reader, (request, &revision), &targets);
+        let texts = texts.await?;
+        return Ok(anchors.into_iter().zip(texts).collect());
+    }
     let inspection_state = state.clone();
     let reader = reader.clone();
     with_request_revision_shelf_repo(
@@ -316,6 +327,23 @@ async fn carry_to_latest(
     latest: &RequestRevision,
     anchors: Vec<CarriedAnchor>,
 ) -> Result<Vec<(String, RequestLinePosition)>, ApiError> {
+    if is_native(reader) {
+        let range = RequestDiffRange::Request;
+        let targets = anchors
+            .iter()
+            .map(|anchor| (&range, &anchor.path, Some(anchor.lines.side)))
+            .collect::<Vec<_>>();
+        let texts = request_reads::anchor_texts(state, reader, (request, latest), &targets);
+        let texts = texts.await?;
+        return Ok(anchors
+            .into_iter()
+            .zip(texts)
+            .map(|(anchor, newer)| {
+                let position = carried_position(anchor.lines, anchor.original, newer);
+                (anchor.discussion_id, position)
+            })
+            .collect());
+    }
     let inspection_state = state.clone();
     let reader = reader.clone();
     with_request_revision_shelf_repo(
@@ -339,20 +367,30 @@ async fn carry_to_latest(
                             Some(anchor.lines.side),
                         ),
                     )?;
-                    let position = match (anchor.original, newer) {
-                        (Some(original), Some(newer)) => carry_forward_line_range(
-                            anchor.lines.range,
-                            &original,
-                            newer.as_deref(),
-                        ),
-                        _ => RequestLinePosition::Outdated,
-                    };
+                    let position = carried_position(anchor.lines, anchor.original, newer);
                     Ok((anchor.discussion_id, position))
                 })
                 .collect()
         },
     )
     .await
+}
+
+fn carried_position(
+    lines: RequestDiscussionLines,
+    original: Option<Arc<str>>,
+    newer: request_reads::AnchorText,
+) -> RequestLinePosition {
+    match (original, newer) {
+        (Some(original), Some(newer)) => {
+            carry_forward_line_range(lines.range, &original, newer.as_deref())
+        }
+        _ => RequestLinePosition::Outdated,
+    }
+}
+
+fn is_native(reader: &RepositoryReadPolicy) -> bool {
+    reader.context.record.vcs_backend == VcsBackend::Native
 }
 
 fn side_text(
@@ -362,7 +400,7 @@ fn side_text(
     shelf: &FsPath,
     revision: &RequestRevision,
     (range, path, side): (&RequestDiffRange, &ScopePath, Option<RequestDiffSide>),
-) -> Result<Option<Option<String>>, ApiError> {
+) -> Result<request_reads::AnchorText, ApiError> {
     let Some(file) = request_diff_file(
         state,
         reader,
@@ -377,7 +415,7 @@ fn side_text(
     };
     let text = match side.and_then(|side| request_diff_side_oid(&file, side)) {
         Some(oid) => match request_blob_content(state, shelf, oid)? {
-            RequestBlobContent::Text(text) => Some(text),
+            RequestBlobContent::Text(text) => Some(Arc::from(text)),
             RequestBlobContent::Binary { .. } => None,
         },
         None => None,
@@ -477,6 +515,16 @@ async fn visible_commits_in_revision(
     else {
         return Ok(BTreeSet::new());
     };
+    if is_native(&reader) {
+        let mut visible = BTreeSet::new();
+        for commit_oid in commit_oids {
+            let target = (request, &revision);
+            if request_reads::commit_visible(state, &reader, target, &commit_oid).await? {
+                visible.insert(commit_oid);
+            }
+        }
+        return Ok(visible);
+    }
     let inspection_state = state.clone();
     with_request_revision_store_repo(
         state,

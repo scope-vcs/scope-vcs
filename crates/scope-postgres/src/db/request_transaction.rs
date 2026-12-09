@@ -20,7 +20,7 @@ use super::{
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::error::PostgresError;
 use scope_domain::{
-    repository::access::RepositoryAccessContext,
+    repository::{VcsBackend, access::RepositoryAccessContext},
     requests::{
         CloseRequestMutation, CreateRequestDiscussionMutation,
         CreateRequestDiscussionReplyMutation, GitHubPush, NamedRequest, REOPENED_REQUEST_EFFECTS,
@@ -28,8 +28,8 @@ use scope_domain::{
         RequestAutoMergeMutation, RequestDiscussion, RequestDiscussionMutation,
         RequestDiscussionReadState, RequestDiscussionReply, RequestEvent, RequestLifecycleMutation,
         RequestLink, RequestLinksMutation, RequestRevision, RequestTimelineMutation,
-        StoppedAutoMergeIntent, attachments::RequestAttachmentBindingTarget,
-        reopened_onto_landed_parent,
+        StoppedAutoMergeIntent, UNREADABLE_REOPEN_HEAD_MESSAGE,
+        attachments::RequestAttachmentBindingTarget, reopened_onto_landed_parent,
     },
 };
 use sea_orm::{DatabaseTransaction, TransactionTrait};
@@ -321,6 +321,16 @@ impl RequestTransaction {
         now_unix: u64,
     ) -> Result<(Request, Vec<StoppedAutoMergeIntent>), PostgresError> {
         let mut stopped = Vec::new();
+        if self.repository.record.vcs_backend == VcsBackend::Native
+            && !super::native_vcs::repin_request_head(
+                &self.tx,
+                &request.repo_id,
+                (&request.id, &request.view),
+            )
+            .await?
+        {
+            return Err(PostgresError::conflict(UNREADABLE_REOPEN_HEAD_MESSAGE));
+        }
         persist_lifecycle_mutation(&self.tx, &request, std::slice::from_ref(event)).await?;
         for effect in REOPENED_REQUEST_EFFECTS {
             match effect {

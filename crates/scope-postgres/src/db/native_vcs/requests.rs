@@ -20,7 +20,7 @@ use scope_domain::{
     requests::{RequestRevision, RequestViewMains, RevisionDiffStat},
     views::{ViewId, Views, ZoneId},
 };
-use scope_vcs::{DeltaOp, ObjectId, native_main_oid};
+use scope_vcs::{DeltaOp, ObjectId, authorize_op, native_main_oid};
 use sea_orm::{ConnectionTrait, DatabaseTransaction};
 use std::collections::BTreeMap;
 
@@ -74,9 +74,26 @@ pub fn ops_contain(tree: &NativeZoneOps, pinned: &NativeZoneOps) -> bool {
     })
 }
 
+fn layered<'a>(
+    base_ops: &'a NativeZoneOps,
+    zone_ops: &'a NativeZoneOps,
+) -> impl Iterator<Item = (&'a ZoneId, &'a [DeltaOp])> + Clone {
+    [base_ops, zone_ops]
+        .into_iter()
+        .flatten()
+        .map(|(zone, ops)| (zone, ops.as_slice()))
+}
+
 impl NativeRequestRevision {
     pub fn tree_ops(&self) -> NativeZoneOps {
         compose_ops(&[&self.base_ops, &self.zone_ops])
+    }
+
+    pub fn authorized(&self, config: &RepoConfig, view: &ViewId) -> bool {
+        layered(&self.base_ops, &self.zone_ops).all(|(zone, ops)| {
+            ops.iter()
+                .all(|op| authorize_op(config, view, op).is_ok_and(|label| label == *zone))
+        })
     }
 }
 
@@ -214,13 +231,8 @@ pub(in crate::db) async fn record_request_revision(
     )
     .await?;
     write_objects(tx, repo_id, &upload.objects).await?;
-    let zones = || {
-        upload
-            .zone_ops
-            .iter()
-            .map(|(zone, ops)| (zone, ops.as_slice()))
-    };
-    require_zone_objects(tx, repo_id, zones()).await?;
+    let zones = layered(&upload.base_ops, &upload.zone_ops);
+    require_zone_objects(tx, repo_id, zones.clone()).await?;
     tx.execute_raw(statement(
         "INSERT INTO scope_vcs_request_revisions (
             revision_id, repo_id, request_id, head_oid, base_zone_seqs_json, ops_json, message,
@@ -239,7 +251,7 @@ pub(in crate::db) async fn record_request_revision(
         ],
     ))
     .await?;
-    let (object_zones, object_ids) = upserted_objects(zones());
+    let (object_zones, object_ids) = upserted_objects(zones);
     tx.execute_raw(statement(
         "INSERT INTO scope_vcs_request_objects (revision_id, repo_id, zone_id, object_id)
          SELECT $1, $2, wanted.zone_id, wanted.object_id
@@ -275,7 +287,82 @@ pub(in crate::db) async fn latest_request_revision<C: ConnectionTrait>(
     .transpose()
 }
 
+async fn stored_revision_objects<C: ConnectionTrait>(
+    conn: &C,
+    repo_id: &str,
+    (config, view): (&RepoConfig, &ViewId),
+    revision: &NativeRequestRevision,
+    pin: bool,
+) -> Result<bool, PostgresError> {
+    if !revision.authorized(config, view) {
+        return Ok(false);
+    }
+    let (zones, ids) = upserted_objects(layered(&revision.base_ops, &revision.zone_ops));
+    if ids.is_empty() {
+        return Ok(true);
+    }
+    let wanted = ids.len();
+    let present = conn
+        .query_one_raw(statement(
+            "WITH present AS (
+               SELECT object.zone_id, object.object_id
+               FROM unnest($3::text[], $4::text[]) AS wanted(zone_id, object_id)
+               JOIN scope_vcs_objects object
+                 ON object.repo_id = $2 AND object.zone_id = wanted.zone_id
+                AND object.object_id = wanted.object_id
+             ),
+             pinned AS (
+               INSERT INTO scope_vcs_request_objects (revision_id, repo_id, zone_id, object_id)
+               SELECT $1, $2, zone_id, object_id FROM present WHERE $5
+               ON CONFLICT DO NOTHING
+             )
+             SELECT count(*) AS present FROM present",
+            vec![
+                revision.revision_id.as_str().into(),
+                repo_id.into(),
+                zones.into(),
+                ids.into(),
+                pin.into(),
+            ],
+        ))
+        .await?
+        .ok_or_else(|| PostgresError::internal_message("object count returned no row"))?
+        .try_get::<i64>("", "present")?;
+    Ok(usize::try_from(present).is_ok_and(|present| present == wanted))
+}
+
+pub(in crate::db) async fn repin_request_head(
+    tx: &DatabaseTransaction,
+    repo_id: &str,
+    (request_id, view): (&str, &ViewId),
+) -> Result<bool, PostgresError> {
+    lock_repository(tx, repo_id).await?;
+    let Some(revision) = latest_request_revision(tx, request_id).await? else {
+        return Ok(true);
+    };
+    let config: RepoConfig = decode_json(
+        tx.query_one_raw(statement(
+            "SELECT repo_config FROM scope_repositories WHERE id = $1",
+            vec![repo_id.into()],
+        ))
+        .await?
+        .ok_or_else(|| PostgresError::not_found("repository not found"))?
+        .try_get("", "repo_config")?,
+    )?;
+    stored_revision_objects(tx, repo_id, (&config, view), &revision, true).await
+}
+
 impl NativeVcsStore {
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_request_revision_stored"))]
+    pub async fn request_revision_stored(
+        &self,
+        repo_id: &str,
+        authorized: (&RepoConfig, &ViewId),
+        revision: &NativeRequestRevision,
+    ) -> Result<bool, PostgresError> {
+        stored_revision_objects(self.db.as_ref(), repo_id, authorized, revision, false).await
+    }
+
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_main_oid"))]
     pub async fn main_oid(
         &self,
