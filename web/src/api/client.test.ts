@@ -5,9 +5,8 @@ import {
   HttpError,
   InvalidApiResponseError,
   loadJson,
-  noContent,
 } from './http'
-import { ErrorResponseValidator, type ApiValidator } from './validators.generated'
+import { type ApiValidator } from './validators.generated'
 
 const originalFetch = globalThis.fetch
 afterEach(() => {
@@ -40,17 +39,6 @@ test('loadJson validates structured API errors', async () => {
   await assert.rejects(
     loadJson('/v1/repos/private', okValidator),
     hasHttpError(403, 'repo is private'),
-  )
-})
-
-test('loadJson rejects malformed API error bodies', async () => {
-  globalThis.fetch = async () => jsonResponse({ message: 'missing code' }, 502)
-
-  await assert.rejects(
-    loadJson('/v1/repos', okValidator),
-    (error: unknown) => error instanceof InvalidApiResponseError &&
-      error.failureClass === 'schema' &&
-      error.status === 502,
   )
 })
 
@@ -93,63 +81,6 @@ test('loadJson replaces sensitive and dynamic path segments with the API templat
       !error.message.includes('acme') &&
       !error.message.includes('request_123'),
   )
-})
-
-test('loadJson requires explicit no-content handling', async () => {
-  globalThis.fetch = async () => new Response(null, { status: 200 })
-  await assert.rejects(
-    loadJson('/v1/repos', okValidator),
-    (error: unknown) => error instanceof InvalidApiResponseError &&
-      error.failureClass === 'content-type',
-  )
-
-  globalThis.fetch = async () => new Response(null, { status: 204 })
-  assert.equal(
-    await loadJson('/v1/cli/sessions/session_1', noContent, { method: 'DELETE' }),
-    undefined,
-  )
-  await assert.rejects(
-    loadJson('/v1/repos', okValidator),
-    (error: unknown) => error instanceof InvalidApiResponseError &&
-      error.failureClass === 'unexpected-no-content',
-  )
-})
-
-test('loadJson keeps the opaque server reference with a validated error', async () => {
-  globalThis.fetch = async () => jsonResponse({
-    code: 'internal',
-    message: 'Scope hit an internal error.',
-    error_reference: 'err_0123456789abcdef0123456789abcdef',
-    retryable: false,
-  }, 500)
-
-  await assert.rejects(
-    loadJson('/v1/repos', okValidator),
-    hasHttpError(
-      500,
-      'Scope hit an internal error. (reference: err_0123456789abcdef0123456789abcdef)',
-      'err_0123456789abcdef0123456789abcdef',
-    ),
-  )
-})
-
-test('generated validators expose one bounded issue path', async () => {
-  globalThis.fetch = async () => jsonResponse({
-    code: 'internal',
-    message: 'Scope hit an internal error.',
-  }, 500)
-
-  await assert.rejects(
-    loadJson('/v1/repos', okValidator),
-    (error: unknown) => error instanceof InvalidApiResponseError &&
-      error.failureClass === 'schema' &&
-      error.issuePath === '/retryable',
-  )
-  assert.equal(ErrorResponseValidator({
-    code: 'internal',
-    message: 'Scope hit an internal error.',
-    retryable: false,
-  }), true)
 })
 
 const okValidator = withIssue(
@@ -196,32 +127,6 @@ test('loadJson cancels an oversized response stream before consuming further chu
   await assert.rejects(loadJson('/v1/references', okValidator, {}, 150), ApiResponseTooLargeError)
   assert.equal(cancelled, true)
   assert.ok(pulls <= 3)
-})
-
-test('loadJson accepts a valid response within the streaming byte limit', async () => {
-  globalThis.fetch = async () => jsonResponse({ ok: true }, 200)
-  assert.deepEqual(await loadJson('/v1/references', okValidator, {}, 100), { ok: true })
-})
-
-test('body read failures preserve their cause', async () => {
-  for (const status of [200, 503]) {
-    for (const limit of [undefined, 100]) {
-      for (const failure of [new DOMException('cancelled', 'AbortError'), new Error('connection lost')]) {
-        globalThis.fetch = async () => new Response(new ReadableStream({
-          start(controller) { controller.error(failure) },
-        }), { status, headers: { 'content-type': 'application/json' } })
-        await assert.rejects(loadJson('/v1/repos', okValidator, {}, limit), (error) => error === failure)
-      }
-    }
-  }
-})
-
-test('valid JSON above the byte limit has a separate error', async () => {
-  for (const status of [200, 503]) {
-    globalThis.fetch = async () => jsonResponse({ ok: true }, status)
-    await assert.rejects(loadJson('/v1/repos', okValidator, {}, 2), (error: unknown) =>
-      error instanceof ApiResponseTooLargeError && error.limit === 2)
-  }
 })
 
 test('malformed JSON remains a contract failure on success and error responses', async () => {

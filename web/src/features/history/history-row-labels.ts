@@ -31,14 +31,6 @@ export function historyCommitTitle(commit: Pick<CommitSummary, 'message'>) {
   return title === '' ? '(no message)' : title
 }
 
-export function historyEntryLabels(entry: HistoryEntrySummaryResponse, view: ViewId, views: RepoViews) {
-  return {
-    count: historyEntryCountLabel(entry, view, views),
-    kind: entry.kind === 'push' ? null : historyEntryKindLabel(entry.kind),
-    title: historyCommitTitle(entry),
-  }
-}
-
 export function historyEntryKindLabel(kind: HistoryEntryKind) {
   switch (kind) {
     case 'push':

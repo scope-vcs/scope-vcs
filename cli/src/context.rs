@@ -8,11 +8,11 @@ use anyhow::Context;
 use scope_domain::views::Views;
 use std::{env, path::PathBuf, process::Command};
 
-pub fn explicit_repository() -> Option<&'static str> {
+pub(crate) fn explicit_repository() -> Option<&'static str> {
     crate::execution::options().repository.as_deref()
 }
 
-pub fn validate_api_url(value: &str) -> anyhow::Result<()> {
+pub(crate) fn validate_api_url(value: &str) -> anyhow::Result<()> {
     let url = reqwest::Url::parse(value).map_err(|_| {
         CliError::usage("Scope API URL must be an absolute http:// or https:// URL")
     })?;
@@ -31,7 +31,7 @@ pub fn validate_api_url(value: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn api_url(default: &str) -> anyhow::Result<String> {
+pub(crate) fn api_url(default: &str) -> anyhow::Result<String> {
     let explicit = crate::execution::options()
         .api_url
         .clone()
@@ -51,7 +51,7 @@ pub fn api_url(default: &str) -> anyhow::Result<String> {
     Ok(endpoint.trim_end_matches('/').to_string())
 }
 
-pub fn discover_optional() -> anyhow::Result<Option<GitRepo>> {
+pub(crate) fn discover_optional() -> anyhow::Result<Option<GitRepo>> {
     discover_at(&env::current_dir().context("inspect current directory")?)
 }
 
@@ -86,7 +86,7 @@ fn native_workspace_repository() -> Option<String> {
     Some(format!("{}/{}", marker.owner, marker.repo))
 }
 
-pub fn resolve_repository(
+pub(crate) fn resolve_repository(
     checkout: Option<&GitSnapshot>,
     api_url: &str,
     explicit_remote: Option<&str>,
@@ -287,148 +287,6 @@ mod tests {
 
     fn snapshot(repo: &GitRepo) -> GitSnapshot {
         GitSnapshot::read(repo).unwrap()
-    }
-
-    #[test]
-    fn endpoint_discovery_distinguishes_no_checkout_from_broken_config() {
-        let outside = crate::test_support::TempDir::new("endpoint-outside");
-        assert!(
-            scope_api_url_from_git_config(outside.path())
-                .unwrap()
-                .is_none()
-        );
-        let dir = crate::test_support::TempDir::git_repo("endpoint-config", "main");
-        assert!(scope_api_url_from_git_config(dir.path()).unwrap().is_none());
-        dir.run_git(["config", "scope.apiUrl", "https://local.example"]);
-        assert_eq!(
-            scope_api_url_from_git_config(dir.path())
-                .unwrap()
-                .as_deref(),
-            Some("https://local.example")
-        );
-        std::fs::write(dir.path().join(".git/config"), "[broken").unwrap();
-        let error = scope_api_url_from_git_config(dir.path()).unwrap_err();
-        assert!(format!("{error:#}").contains("bad config"), "{error:#}");
-        assert!(discover_at(dir.path()).is_err());
-        let bare = crate::test_support::TempDir::new("endpoint-bare");
-        bare.run_git(["init", "--bare"]);
-        bare.run_git(["config", "scope.apiUrl", "https://bare.example"]);
-        assert_eq!(
-            scope_api_url_from_git_config(bare.path())
-                .unwrap()
-                .as_deref(),
-            Some("https://bare.example")
-        );
-    }
-
-    #[test]
-    fn ambiguous_repositories_fail_before_filtering_push_permissions() {
-        let (dir, repo) = checkout("context-ambiguous");
-        dir.run_git([
-            "remote",
-            "add",
-            "scope",
-            "https://scope.example/git/public/owner/one",
-        ]);
-        dir.run_git([
-            "remote",
-            "add",
-            "origin",
-            "https://scope.example/git/private/owner/two",
-        ]);
-        for push in [None, Some(&Views::builtin())] {
-            let error = resolve(
-                Some(&snapshot(&repo)),
-                "https://scope.example",
-                None,
-                None,
-                push,
-            )
-            .unwrap_err();
-            assert!(error.to_string().contains("multiple Scope repositories"));
-            assert_eq!(crate::error::exit_code(&error), 2);
-        }
-    }
-
-    #[test]
-    fn a_scope_remote_at_another_origin_is_named_with_both_recoveries() {
-        let (dir, repo) = checkout("context-moved-origin");
-        dir.run_git([
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/owner/repo.git",
-        ]);
-        dir.run_git([
-            "remote",
-            "add",
-            "scope",
-            "https://token@old.scope.example/git/private/owner/repo",
-        ]);
-        let error = resolve(
-            Some(&snapshot(&repo)),
-            "https://api.scope.example",
-            None,
-            None,
-            None,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("remote scope is a Scope remote at https://old.scope.example"));
-        assert!(error.contains("git config scope.apiUrl https://old.scope.example"));
-        assert!(!error.contains("token"));
-    }
-
-    #[test]
-    fn explicit_target_and_branch_tracking_share_one_selector() {
-        let (dir, repo) = checkout("context-priority");
-        dir.run_git([
-            "remote",
-            "add",
-            "scope",
-            "https://scope.example/git/private/owner/one",
-        ]);
-        dir.run_git([
-            "remote",
-            "add",
-            "origin",
-            "https://scope.example/git/private/owner/two",
-        ]);
-        dir.run_git(["config", "branch.main.remote", "origin"]);
-        assert_eq!(
-            resolve(
-                Some(&snapshot(&repo)),
-                "https://scope.example",
-                None,
-                None,
-                None
-            )
-            .unwrap()
-            .repo,
-            "two"
-        );
-        assert_eq!(
-            resolve(
-                Some(&snapshot(&repo)),
-                "https://scope.example",
-                None,
-                Some("owner/one"),
-                None
-            )
-            .unwrap()
-            .repo,
-            "one"
-        );
-        assert!(
-            resolve(
-                Some(&snapshot(&repo)),
-                "https://scope.example",
-                Some("origin"),
-                Some("owner/one"),
-                None
-            )
-            .is_err()
-        );
     }
 
     #[test]

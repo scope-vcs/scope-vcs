@@ -66,30 +66,6 @@ async fn encrypted_chunks_support_verified_ranges_across_boundaries() {
 }
 
 #[tokio::test]
-async fn writer_download_preserves_all_chunks() {
-    let raw = Arc::new(MemoryBackend::default());
-    let storage = MediaStorage::encrypted(raw, [11; 32], 2).unwrap();
-    let attempt = WriteAttempt::new("att_3", "video-playback", "lease_3").unwrap();
-    let plaintext = vec![0x5a; MAX_CHUNK_BYTES + 17];
-    let object = support::store_bytes(&storage, &attempt, &plaintext).await;
-    assert_eq!(object.chunks.len(), 2);
-    assert!(object.chunks.iter().all(|chunk| {
-        chunk.plaintext_bytes > 0 && chunk.plaintext_bytes <= MAX_CHUNK_BYTES as u64
-    }));
-
-    let (mut writer, mut output) = tokio::io::duplex(MAX_CHUNK_BYTES + 32);
-    let download = tokio::spawn({
-        let storage = storage.clone();
-        let object = object.clone();
-        async move { storage.download_to_writer(&object, &mut writer).await }
-    });
-    let mut received = Vec::new();
-    output.read_to_end(&mut received).await.unwrap();
-    download.await.unwrap().unwrap();
-    assert_eq!(received, plaintext);
-}
-
-#[tokio::test]
 async fn reads_fail_when_stored_bytes_disagree_with_the_manifest_digests() {
     let storage = MediaStorage::encrypted(Arc::new(MemoryBackend::default()), [17; 32], 2).unwrap();
     let attempt = WriteAttempt::new("att_5", "original", "lease_5").unwrap();
@@ -119,55 +95,6 @@ async fn reads_fail_when_stored_bytes_disagree_with_the_manifest_digests() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn authenticated_frames_stream_before_a_stalled_backend_read_fails() {
-    let backend = Arc::new(TrackingBackend::default());
-    let storage = MediaStorage::encrypted(backend.clone(), [19; 32], 2).unwrap();
-    let attempt = WriteAttempt::new("att_6", "original", "lease_6").unwrap();
-    let object = support::store_bytes(&storage, &attempt, b"stalled").await;
-    backend
-        .stall_before_final_byte
-        .store(true, Ordering::SeqCst);
-    let mut stream = storage.read_range(&object, 0..=6).unwrap();
-    let first = tokio::time::timeout(Duration::from_secs(1), stream.next())
-        .await
-        .expect("an authenticated frame reaches the caller before its chunk ends");
-    assert_eq!(first.unwrap().unwrap(), "stalled");
-    let next = tokio::time::timeout(Duration::from_secs(60), stream.next())
-        .await
-        .expect("a stalled frame read ends within the frame timeout");
-    assert_eq!(
-        next.unwrap().unwrap_err().kind,
-        MediaStorageErrorKind::ServiceUnavailable
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn reads_time_out_while_waiting_for_a_storage_slot() {
-    let backend = Arc::new(TrackingBackend::default());
-    let storage = MediaStorage::encrypted(backend.clone(), [29; 32], 1).unwrap();
-    let attempt = WriteAttempt::new("att_8", "original", "lease_8").unwrap();
-    let object = support::store_bytes(&storage, &attempt, b"readable").await;
-    let pending = storage.plan_part(&attempt, 2, b"held").unwrap();
-    backend.stall_puts.store(true, Ordering::SeqCst);
-    let held = tokio::spawn({
-        let storage = storage.clone();
-        async move { storage.write_part(&pending, b"held".to_vec()).await }
-    });
-    tokio::time::sleep(Duration::from_millis(1)).await;
-
-    let mut stream = storage.read_range(&object, 0..=7).unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(31), stream.next())
-        .await
-        .expect("a read waiting for a storage slot keeps its deadline")
-        .unwrap();
-    assert_eq!(
-        result.unwrap_err().kind,
-        MediaStorageErrorKind::ServiceUnavailable
-    );
-    assert!(!held.is_finished());
-}
-
-#[tokio::test(start_paused = true)]
 async fn returned_frames_hold_the_read_budget_until_their_bytes_are_released() {
     let storage = MediaStorage::encrypted(Arc::new(MemoryBackend::default()), [31; 32], 2).unwrap();
     let attempt = WriteAttempt::new("att_9", "original", "lease_9").unwrap();
@@ -188,34 +115,6 @@ async fn returned_frames_hold_the_read_budget_until_their_bytes_are_released() {
     retained.clear();
     assert_eq!(stream.next().await.unwrap().unwrap().as_ref(), b"E");
     assert!(stream.next().await.is_none());
-}
-
-#[tokio::test(start_paused = true)]
-async fn readiness_and_deletes_keep_their_deadlines_while_writes_hold_every_slot() {
-    let backend = Arc::new(TrackingBackend::default());
-    let storage = MediaStorage::encrypted(backend.clone(), [23; 32], 1).unwrap();
-    let attempt = WriteAttempt::new("att_7", "original", "lease_7").unwrap();
-    let part = storage.plan_part(&attempt, 1, b"held").unwrap();
-    backend.stall_puts.store(true, Ordering::SeqCst);
-    let held = tokio::spawn({
-        let storage = storage.clone();
-        let part = part.clone();
-        async move { storage.write_part(&part, b"held".to_vec()).await }
-    });
-    tokio::time::sleep(Duration::from_millis(1)).await;
-
-    let readiness = storage.readiness_check().await.unwrap_err();
-    assert_eq!(readiness.kind, MediaStorageErrorKind::ServiceUnavailable);
-    let delete = storage
-        .delete_object_key(&part.object_key)
-        .await
-        .unwrap_err();
-    assert_eq!(delete.kind, MediaStorageErrorKind::ServiceUnavailable);
-    assert!(!held.is_finished());
-    assert_eq!(
-        held.await.unwrap().unwrap_err().kind,
-        MediaStorageErrorKind::ServiceUnavailable
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

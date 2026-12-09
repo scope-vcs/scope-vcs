@@ -140,10 +140,6 @@ impl RepoConfig {
             .map(String::as_str)
     }
 
-    pub fn matches_configured_root(&self, rel_path: &str) -> bool {
-        self.configured_root_pattern(rel_path).is_some()
-    }
-
     pub fn views(&self) -> &Views {
         &self.views
     }

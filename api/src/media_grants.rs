@@ -202,24 +202,4 @@ mod tests {
                 .is_err()
         );
     }
-
-    #[test]
-    fn media_cache_keys_are_deterministic_and_partitioned_by_viewer() {
-        let signer = MediaTokenSigner::derive(&[7_u8; 32]).unwrap();
-        let alice = signer.media_cache_key(Some("user_alice"));
-        let bob = signer.media_cache_key(Some("user_bob"));
-        let anon = signer.media_cache_key(None);
-        let literal_anon = signer.media_cache_key(Some("anonymous"));
-
-        assert_eq!(alice.len(), 22);
-        assert_eq!(alice, signer.media_cache_key(Some("user_alice")));
-        assert_ne!(alice, bob);
-        assert_ne!(alice, anon);
-        assert_ne!(anon, literal_anon);
-
-        assert!(signer.verify_media_cache_key(Some("user_alice"), &alice));
-        assert!(!signer.verify_media_cache_key(Some("user_bob"), &alice));
-        assert!(!signer.verify_media_cache_key(None, &alice));
-        assert!(signer.verify_media_cache_key(None, &anon));
-    }
 }

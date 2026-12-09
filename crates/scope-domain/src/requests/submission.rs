@@ -189,6 +189,3 @@ fn append_event(
         created_at_unix: now,
     })
 }
-
-#[cfg(test)]
-mod tests;

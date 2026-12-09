@@ -82,7 +82,7 @@ export async function closeSession({ context }) {
   await context.close()
 }
 
-export async function waitForSignedIn(page, { handle, email }) {
+async function waitForSignedIn(page, { handle, email }) {
   await clerk.loaded({ page })
   await page.waitForFunction(() => window.Clerk?.user)
   const token = await clerkSessionToken(page)

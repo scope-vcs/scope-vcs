@@ -1,6 +1,3 @@
-import { setTimeout as delay } from 'node:timers/promises'
-import { serverFunctionName } from './server-functions-smoke.mjs'
-
 export async function controlRepositoryEvents(page) {
   await page.addInitScript(() => {
     const originalFetch = window.fetch.bind(window)
@@ -33,19 +30,4 @@ export async function controlRepositoryEvents(page) {
   return (kind) => page.evaluate((kind) => {
     window.__scopeEmitRepositoryEvent(kind)
   }, kind)
-}
-
-export async function delayInitialRepositoryReconciliation(page, milliseconds) {
-  let delayed = false
-  await page.route('**/_serverFn/**', async (route) => {
-    if (delayed || serverFunctionName(route.request()) !== 'loadRepoLiveState_createServerFn_handler') {
-      await route.fallback()
-      return
-    }
-    delayed = true
-    const response = await route.fetch()
-    await delay(milliseconds)
-    await route.fulfill({ response })
-  })
-  return () => delayed
 }

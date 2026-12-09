@@ -18,7 +18,7 @@ import {
 } from '../code-render/code-render-contract'
 import { CodeRenderTransientError } from '../code-render/code-render-worker-pool'
 
-export const REVIEW_FILE_DIFF_MAX_MIXED_TEXT_BYTES = 64 * 1024
+const REVIEW_FILE_DIFF_MAX_MIXED_TEXT_BYTES = 64 * 1024
 
 type ReviewFileDiffRenderBudget = Readonly<{
   cachePresentations: boolean
@@ -215,7 +215,7 @@ function textSide(
   return { content: excerpt, label, truncated }
 }
 
-export function boundedText(text: string, maxBytes: number) {
+function boundedText(text: string, maxBytes: number) {
   let bytes = 0
   let content = ''
   for (const character of text) {

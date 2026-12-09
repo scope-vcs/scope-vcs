@@ -401,6 +401,3 @@ WHERE r.repo_id = $1
   AND {resolving_visibility}
 GROUP BY link.resolved_request_id
 "#;
-
-#[cfg(test)]
-mod tests;

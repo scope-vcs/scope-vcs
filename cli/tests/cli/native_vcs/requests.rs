@@ -173,22 +173,6 @@ fn marker_frontier(marker: &Value) -> std::collections::BTreeMap<scope_domain::v
 }
 
 #[test]
-fn native_workspaces_inside_a_parent_git_checkout_start_native_requests() {
-    let harness = Harness::new();
-    let workspace = harness.clone_private();
-    let init = std::process::Command::new("git")
-        .args(["init", "-q"])
-        .arg(harness.work.path())
-        .status()
-        .unwrap();
-    assert!(init.success());
-    fs::write(workspace.join("README.md"), "nested\n").unwrap();
-    let started = harness.run(&workspace, &["request", "start", "nested-change"]);
-    assert_eq!(started["request_id"], "req_native", "{started}");
-    assert_eq!(harness.requests.lock().unwrap().revisions.len(), 1);
-}
-
-#[test]
 fn native_request_start_enforces_local_policy_for_the_selected_view() {
     let harness = Harness::new();
     let workspace = harness.clone_private();

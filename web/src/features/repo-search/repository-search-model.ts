@@ -25,7 +25,7 @@ export type RepositorySearchRow =
   | { id: string; kind: 'history'; entry: HistoryEntrySummaryResponse }
   | { id: string; kind: 'file'; path: string }
 
-export type RepositorySearchGroup = {
+type RepositorySearchGroup = {
   id: string
   label: string
   rows: RepositorySearchRow[]
@@ -48,7 +48,7 @@ export function repositorySearchFeed(filter: RepositorySearchFilter): HistoryFee
   return filter === 'visibility' ? 'visibility' : 'all'
 }
 
-export function repositoryFilesLabel(version: RepositoryVersion) {
+function repositoryFilesLabel(version: RepositoryVersion) {
   if (version.kind === 'request') return 'Files in this request'
   if (version.kind === 'update') return 'Files at this update'
   return 'Files on main'

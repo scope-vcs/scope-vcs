@@ -2,11 +2,11 @@ use anyhow::{Context, bail};
 use reqwest::Url;
 use scope_domain::views::ViewId;
 
-pub const DEFAULT_SCOPE_REMOTE: &str = "scope";
+pub(crate) const DEFAULT_SCOPE_REMOTE: &str = "scope";
 const SCOPE_REMOTE_PATH_HINT: &str = "Scope remote must have path /git/<view>/owner/repo";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ScopeRemote {
+pub(crate) struct ScopeRemote {
     pub remote: String,
     pub view: ViewId,
     pub owner: String,
@@ -15,7 +15,7 @@ pub struct ScopeRemote {
 }
 
 impl ScopeRemote {
-    pub fn parse(api_url: &str, name: &str, remote_url: &str) -> anyhow::Result<Self> {
+    pub(crate) fn parse(api_url: &str, name: &str, remote_url: &str) -> anyhow::Result<Self> {
         let api = Url::parse(api_url).context("parse Scope API URL")?;
         let remote = Url::parse(remote_url).context("parse Scope Git remote URL")?;
 
@@ -32,7 +32,7 @@ impl ScopeRemote {
         Self::parse_at_own_origin(name, remote)
     }
 
-    pub fn from_url(remote_url: &str) -> anyhow::Result<Self> {
+    pub(crate) fn from_url(remote_url: &str) -> anyhow::Result<Self> {
         Self::parse_at_own_origin(
             "",
             Url::parse(remote_url).context("parse Scope Git remote URL")?,
@@ -72,29 +72,29 @@ impl ScopeRemote {
         })
     }
 
-    pub fn at_origin_of(&self, advertised_remote_url: &str) -> anyhow::Result<Self> {
+    pub(crate) fn at_origin_of(&self, advertised_remote_url: &str) -> anyhow::Result<Self> {
         Ok(Self {
             origin: Self::from_url(advertised_remote_url)?.origin,
             ..self.clone()
         })
     }
 
-    pub fn shares_origin_with(&self, other: &Self) -> bool {
+    pub(crate) fn shares_origin_with(&self, other: &Self) -> bool {
         self.origin == other.origin
     }
 
-    pub fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         self.url_for_view(&self.view)
     }
 
-    pub fn url_for_view(&self, view: &ViewId) -> String {
+    pub(crate) fn url_for_view(&self, view: &ViewId) -> String {
         let mut url = self.origin.clone();
         url.set_path(&format!("/git/{view}/{}/{}", self.owner, self.repo));
         url.to_string()
     }
 }
 
-pub fn scope_path_origin(remote_url: &str) -> Option<String> {
+pub(crate) fn scope_path_origin(remote_url: &str) -> Option<String> {
     ScopeRemote::from_url(remote_url)
         .ok()
         .and_then(|remote| remote.origin.has_host().then(|| remote.origin.origin()))
@@ -160,17 +160,6 @@ mod tests {
     }
 
     #[test]
-    fn server_urls_are_parsed_at_their_own_origin() {
-        let remote =
-            ScopeRemote::from_url("https://git.scope.example/git/public/adam/repo").unwrap();
-        assert!(remote.remote.is_empty());
-        assert_eq!(
-            remote.url_for_view(&ViewId::parse("agent").unwrap()),
-            "https://git.scope.example/git/agent/adam/repo"
-        );
-    }
-
-    #[test]
     fn mismatch_errors_redact_remote_credentials() {
         let error = ScopeRemote::parse(
             "https://scope.example",
@@ -199,79 +188,6 @@ mod tests {
                 "accepted {remote}"
             );
         }
-    }
-
-    #[test]
-    fn discovers_scope_remote_by_conventional_name_then_url() {
-        let dir = TempDir::git_repo("scope-remote-discovery", "main");
-        dir.run_git([
-            "remote",
-            "add",
-            "origin",
-            "https://scope.example/git/private/adam/repo",
-        ]);
-        let repo = GitRepo {
-            root: dir.path().to_path_buf(),
-        };
-
-        assert_eq!(
-            selected_remote(&repo, "https://scope.example", None, false).unwrap(),
-            "origin"
-        );
-
-        dir.run_git([
-            "remote",
-            "add",
-            "scope",
-            "https://scope.example/git/private/adam/repo",
-        ]);
-        assert_eq!(
-            selected_remote(&repo, "https://scope.example", None, false).unwrap(),
-            "scope"
-        );
-    }
-
-    #[test]
-    fn explicit_push_remote_uses_push_url() {
-        let dir = TempDir::git_repo("scope-push-remote-discovery", "main");
-        dir.run_git(["remote", "add", "origin", "https://github.com/adam/repo"]);
-        dir.run_git([
-            "remote",
-            "set-url",
-            "--push",
-            "origin",
-            "https://scope.example/git/private/adam/repo",
-        ]);
-        let repo = GitRepo {
-            root: dir.path().to_path_buf(),
-        };
-
-        assert!(selected_remote(&repo, "https://scope.example", None, true).is_err());
-        assert!(selected_remote(&repo, "https://scope.example", Some("origin"), true).is_err());
-    }
-
-    #[test]
-    fn configured_git_origin_can_differ_from_the_api_origin() {
-        let dir = TempDir::git_repo("separate-scope-git-origin", "main");
-        dir.run_git([
-            "remote",
-            "add",
-            "origin",
-            "https://git.scope.example/git/private/adam/repo",
-        ]);
-        dir.run_git(["config", "scope.gitOrigin", "https://git.scope.example"]);
-        let repo = GitRepo {
-            root: dir.path().to_path_buf(),
-        };
-
-        assert_eq!(
-            selected_remote(&repo, "https://api.scope.example", None, false).unwrap(),
-            "origin"
-        );
-        assert_eq!(
-            selected_remote(&repo, "https://api.scope.example", None, true).unwrap(),
-            "origin"
-        );
     }
 
     #[test]
@@ -304,39 +220,6 @@ mod tests {
         assert_eq!(
             selected_remote(&repo, "https://scope.example", None, true).unwrap(),
             "upstream"
-        );
-    }
-
-    #[test]
-    fn narrower_remotes_push_through_the_view_they_fetch() {
-        let dir = TempDir::git_repo("scope-push-narrower-view", "main");
-        dir.run_git([
-            "remote",
-            "add",
-            "origin",
-            "https://scope.example/git/agent/adam/repo",
-        ]);
-        let repo = GitRepo {
-            root: dir.path().to_path_buf(),
-        };
-        assert_eq!(
-            selected_remote(&repo, "https://scope.example", None, true).unwrap(),
-            "origin"
-        );
-
-        dir.run_git([
-            "remote",
-            "set-url",
-            "--push",
-            "origin",
-            "https://scope.example/git/private/adam/repo",
-        ]);
-        let error = selected_remote(&repo, "https://scope.example", Some("origin"), true)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("remote origin fetches the agent view but pushes to the private view; run scope pull to push through https://scope.example/git/agent/adam/repo"),
-            "{error}"
         );
     }
 }

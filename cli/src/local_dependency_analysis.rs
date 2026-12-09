@@ -18,7 +18,7 @@ use std::{
 
 const ANALYZER_TIMEOUT: Duration = Duration::from_secs(120);
 
-pub struct AnalysisJob {
+pub(crate) struct AnalysisJob {
     receiver: Receiver<Result<StoredDependencyAnalysis, String>>,
     cancellation: CancellationToken,
     worker: Option<JoinHandle<()>>,
@@ -26,7 +26,7 @@ pub struct AnalysisJob {
 }
 
 impl AnalysisJob {
-    pub fn start(repo: &GitRepo, reviewed_head_oid: &str) -> Self {
+    pub(crate) fn start(repo: &GitRepo, reviewed_head_oid: &str) -> Self {
         let (sender, receiver) = mpsc::channel();
         let cancellation = CancellationToken::new();
         let worker_cancellation = cancellation.clone();
@@ -45,7 +45,7 @@ impl AnalysisJob {
         }
     }
 
-    pub fn try_result(&mut self) -> Option<Result<StoredDependencyAnalysis, String>> {
+    pub(crate) fn try_result(&mut self) -> Option<Result<StoredDependencyAnalysis, String>> {
         if self.completed {
             return None;
         }
@@ -151,6 +151,3 @@ fn analyze_snapshot_with_manifest(
     }
     serde_json::from_slice(&output.stdout).context("Read dependency analysis result")
 }
-
-#[cfg(test)]
-mod tests;

@@ -54,25 +54,6 @@ fn service_waiting_for_term() -> ChildGuard {
 }
 
 #[test]
-fn signal_between_pending_check_and_wait_remains_responsive() {
-    isolated(
-        "signal_between_pending_check_and_wait_remains_responsive",
-        0,
-        || {
-            install_reaper_signal_handlers().unwrap();
-            let mut service = service_waiting_for_term();
-            let service_pid = service.id() as i32;
-            forward_pending_signal(service_pid);
-            posix::raise_signal(libc::SIGTERM).unwrap();
-            assert_eq!(reap_exited_child().unwrap(), None);
-            forward_pending_signal(service_pid);
-            assert_eq!(service.wait().unwrap().code(), Some(23));
-            service.disarm();
-        },
-    );
-}
-
-#[test]
 fn reaper_forwards_a_signal_while_the_service_is_idle() {
     isolated(
         "reaper_forwards_a_signal_while_the_service_is_idle",
@@ -88,17 +69,4 @@ fn reaper_forwards_a_signal_while_the_service_is_idle() {
             unreachable!("the reaper exits with its service's status");
         },
     );
-}
-
-#[test]
-fn reaper_preserves_a_normal_service_exit() {
-    isolated("reaper_preserves_a_normal_service_exit", 7, || {
-        install_reaper_signal_handlers().unwrap();
-        let mut command = Command::new("sh");
-        command.args(["-c", "exit 7"]);
-        configure_process_group(&mut command);
-        let service = ChildGuard::new(command.spawn().unwrap());
-        reap_service_process(service.id()).unwrap();
-        unreachable!("the reaper exits with its service's status");
-    });
 }

@@ -3,8 +3,8 @@ import { parseRepoParams } from './repo-params'
 import type { RequestBacklogSort, RequestBacklogWorking, ViewId } from './types.generated'
 import { parseViewId } from './repo-views'
 
-export const REQUEST_BACKLOG_WORKING = ['anyone', 'nobody', 'me'] as const satisfies readonly RequestBacklogWorking[]
-export const REQUEST_BACKLOG_SORTS = ['oldest', 'newest'] as const satisfies readonly RequestBacklogSort[]
+const REQUEST_BACKLOG_WORKING = ['anyone', 'nobody', 'me'] as const satisfies readonly RequestBacklogWorking[]
+const REQUEST_BACKLOG_SORTS = ['oldest', 'newest'] as const satisfies readonly RequestBacklogSort[]
 
 export type RequestBacklogQuery = {
   search: string

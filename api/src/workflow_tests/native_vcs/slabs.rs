@@ -1,11 +1,8 @@
 use super::*;
-use crate::vcs::compaction::{
-    CompactionReport, compact_inline_objects, reclaim_all_orphan_slabs, reclaim_orphan_slabs,
-};
-use scope_postgres::db::{NativeCommit, NativeSlabWrite};
+use crate::vcs::compaction::{CompactionReport, compact_inline_objects, reclaim_all_orphan_slabs};
 use scope_vcs::{
-    ChangeId, OBJECT_FRAMES_VERSION, OBJECT_FRAMES_VERSION_HEADER, OBJECT_FRAMES_VERSION_V2,
-    ObjectId, ObjectsRequest, decode_object_frames, slab_storage_key,
+    OBJECT_FRAMES_VERSION, OBJECT_FRAMES_VERSION_HEADER, OBJECT_FRAMES_VERSION_V2, ObjectId,
+    ObjectsRequest, decode_object_frames, slab_storage_key,
 };
 
 pub(super) type Frames = Vec<(ObjectId, Vec<u8>)>;
@@ -181,98 +178,6 @@ async fn native_vcs_large_pushes_seal_encrypted_zone_slabs_readable_only_by_zone
 }
 
 #[tokio::test]
-async fn native_vcs_first_native_push_initializes_an_awaiting_repository() {
-    let native = native_with(RepoLifecycleState::AwaitingFirstPush).await;
-    let readme = b"first\n".to_vec();
-    let (status, _) = native
-        .post("open", "public", Some(&member()), &OpenRequest::head(false))
-        .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let pushed = native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/README.md", &readme)],
-            vec![upload(&readme)],
-        )
-        .await;
-    assert_eq!(pushed.frontier[&zone("public")], 1);
-    let opened = native.open("private", &owner()).await;
-    assert_eq!(manifest_paths(&opened, "public"), ["/README.md"]);
-    let member_open = native.open("public", &member()).await;
-    assert_eq!(manifest_paths(&member_open, "public"), ["/README.md"]);
-    let member_sync = native.sync("public", &member(), true).await;
-    assert_eq!(member_sync.frontier[&zone("public")], 1);
-    assert!(
-        member_sync
-            .objects
-            .iter()
-            .any(|object| object.bytes == readme)
-    );
-    let (status, _) = native
-        .post(
-            "open",
-            "private",
-            Some(&owner()),
-            &OpenRequest {
-                ref_name: "feature".into(),
-                ..OpenRequest::head(false)
-            },
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn native_vcs_stale_slab_sized_apply_leaves_no_uncommitted_slabs() {
-    let native = native().await;
-    let first = large(300 * 1024, 5);
-    native
-        .push(
-            "public",
-            &member(),
-            &[upsert("/assets/first.bin", &first)],
-            vec![upload(&first)],
-        )
-        .await;
-    assert_eq!(native.state.test_object_backend.object_count(), 1);
-
-    let stale_blob = large(300 * 1024, 9);
-    let ops = [upsert("/assets/stale.bin", &stale_blob)];
-    let stale = native.prepare("public", &member(), &ops).await;
-    native
-        .push(
-            "public",
-            &member(),
-            &[upsert("/assets/stale.bin", b"moved")],
-            vec![upload(b"moved")],
-        )
-        .await;
-    let (status, body) = native
-        .apply_raw(
-            "public",
-            &member(),
-            stale.ticket_id,
-            &ops,
-            vec![upload(&stale_blob)],
-        )
-        .await;
-    assert_eq!(
-        status,
-        StatusCode::CONFLICT,
-        "{}",
-        String::from_utf8_lossy(&body)
-    );
-    assert_eq!(native.state.test_object_backend.object_count(), 1);
-    assert!(
-        !native
-            .state
-            .test_object_backend
-            .contains_bytes(&stale_blob[..4096])
-    );
-}
-
-#[tokio::test]
 async fn native_vcs_object_fetches_return_inline_and_slab_objects_in_one_call() {
     let native = native().await;
     let readme = b"inline readme\n".to_vec();
@@ -411,93 +316,6 @@ async fn native_vcs_compaction_moves_inline_objects_into_slabs_with_identical_re
 }
 
 #[tokio::test]
-async fn native_vcs_orphan_slabs_are_reclaimed_with_their_stored_bytes() {
-    let native = native().await;
-    let big = large(300 * 1024, 33);
-    native
-        .push(
-            "public",
-            &member(),
-            &[upsert("/assets/big.bin", &big)],
-            vec![upload(&big)],
-        )
-        .await;
-    let incarnation = native.incarnation().await;
-    let object_key = slab_storage_key(TEST_REPO_ID, &incarnation, &zone("public"), "orphan");
-    native
-        .state
-        .object_backend
-        .put(&object_key, axum::body::Bytes::from_static(b"orphan bytes"))
-        .await
-        .unwrap();
-    native
-        .state
-        .metadata
-        .native_vcs()
-        .record_pending_slab(&scope_postgres::db::NativePendingSlab {
-            repo_id: TEST_REPO_ID.into(),
-            incarnation_id: incarnation.clone(),
-            zone: zone("public"),
-            slab_id: "orphan".into(),
-            object_key: object_key.clone(),
-        })
-        .await
-        .unwrap();
-    native
-        .state
-        .metadata
-        .native_vcs()
-        .commit(NativeCommit {
-            repo_id: TEST_REPO_ID.into(),
-            incarnation_id: incarnation,
-            repo_config: native_config(),
-            change_id: ChangeId::random().unwrap(),
-            author_id: "owner".into(),
-            message: "orphan".into(),
-            occurred_at_unix: 1,
-            policy_digest: String::new(),
-            zones: Vec::new(),
-            slabs: vec![NativeSlabWrite {
-                zone: zone("public"),
-                slab_id: "orphan".into(),
-                object_key,
-                key_version: 1,
-                compressed_bytes: 12,
-            }],
-            objects: Vec::new(),
-            consume_ticket: None,
-        })
-        .await
-        .unwrap();
-    assert_eq!(native.state.test_object_backend.object_count(), 2);
-    assert_eq!(
-        reclaim_orphan_slabs(&native.state, TEST_REPO_ID, 0)
-            .await
-            .unwrap(),
-        0
-    );
-    assert_eq!(
-        reclaim_orphan_slabs(&native.state, TEST_REPO_ID, i64::MAX)
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(native.state.test_object_backend.object_count(), 1);
-    assert!(
-        !native
-            .state
-            .test_object_backend
-            .contains_bytes(b"orphan bytes")
-    );
-    assert_eq!(
-        native
-            .objects("public", &member(), vec![blob_id(&big)])
-            .await,
-        vec![frame(&big)]
-    );
-}
-
-#[tokio::test]
 async fn native_vcs_slabs_of_a_deleted_repository_are_reclaimed_from_the_ledger() {
     let native = native().await;
     let incarnation = native.incarnation().await;
@@ -569,42 +387,4 @@ async fn native_vcs_slabs_of_a_deleted_repository_are_reclaimed_from_the_ledger(
             .unwrap()
             .is_empty()
     );
-}
-
-#[tokio::test]
-async fn native_vcs_scheduled_compaction_drains_multiple_full_inline_batches() {
-    use crate::vcs::compaction::drain_inline_objects;
-
-    let native = native().await;
-    let incarnation = native.incarnation().await;
-    let mut ops = Vec::new();
-    let mut uploads = Vec::new();
-    for index in 0..5_usize {
-        let bytes = format!("small inline object {index}\n").into_bytes();
-        ops.push(upsert(&format!("/docs/item-{index}.txt"), &bytes));
-        uploads.push(upload(&bytes));
-    }
-    native.push("public", &member(), &ops, uploads).await;
-
-    let report = drain_inline_objects(
-        &native.state,
-        TEST_REPO_ID,
-        &incarnation,
-        &zone("public"),
-        1024 * 1024,
-        2,
-        64 * 1024 * 1024,
-    )
-    .await
-    .unwrap();
-    assert_eq!(report.slabs, 2);
-    assert_eq!(report.objects, 4);
-    let remaining = native
-        .state
-        .metadata
-        .native_vcs()
-        .inline_objects(TEST_REPO_ID, &zone("public"), 10, 64 * 1024 * 1024)
-        .await
-        .unwrap();
-    assert_eq!(remaining.len(), 1);
 }

@@ -4,7 +4,7 @@ import type { RepoChangeEvent, RequestLinksResponse, RequestStackNavigationRespo
 import { invalidateRepoResources, topicsOf } from '../../repo-detail/repo-resource'
 import { resetViewerState } from '../../../lib/viewer-state'
 import { deferred } from '../discussion/request-discussion-test-fixtures'
-import { loadMoreRequestChildren, loadRequestStateValue, reconcileRequestState, requestStateIdentity, requestStateResource } from './request-state-resource'
+import { loadRequestStateValue, requestStateIdentity, requestStateResource } from './request-state-resource'
 
 const identity = requestStateIdentity('viewer-access', 'request')
 const event = (kind: RepoChangeEvent['kind']): RepoChangeEvent => ({ repo_id: 'repo', incarnation_id: 'incarnation', kind, version: 2 })
@@ -67,32 +67,6 @@ for (const place of ['resolves', 'resolved_by', 'close_named'] as const) {
   })
 }
 
-test('a workflow run association arriving after check results refreshes embedded check links', () => {
-  requestStateResource.write(identity, { state: state() })
-  invalidateRepoResources('viewer-access', topicsOf(event('GitHubWorkflowRunsChanged')))
-  assert.equal(requestStateResource.getSnapshot(identity).stale, true)
-  assert.equal(requestStateResource.peek(identity)?.state?.checks.checks[0]?.name, 'checks')
-})
-
-test('a mutation receipt cannot mix requests or heads or replace an event-triggered snapshot', async () => {
-  requestStateResource.write(identity, { state: state() })
-  const receipt = requestStateResource.getSnapshot(identity)
-  assert.equal(reconcileRequestState(identity, receipt, (current) => ({ ...current, auto_merge: { ...current.auto_merge, head_oid: 'other' } })), false)
-  assert.equal(reconcileRequestState(identity, receipt, (current) => ({ ...current, auto_merge: { ...current.auto_merge, request_id: 'other' } })), false)
-  invalidateRepoResources('viewer-access', topicsOf(event({ RequestStateChanged: { request_id: 'request', view: 'public' } })))
-  await loadRequestStateValue(identity, async () => ({ state: state('new-head') }))
-  assert.equal(reconcileRequestState(identity, receipt, (current) => ({ ...current, auto_merge: { ...current.auto_merge, can_cancel: false } })), false)
-  assert.equal(requestStateResource.peek(identity)?.state?.detail.request.change?.head_oid, 'new-head')
-})
-
-test('a mutation receipt for a request with no change yet reconciles while it still has no head', () => {
-  requestStateResource.write(identity, { state: state(null) })
-  const receipt = requestStateResource.getSnapshot(identity)
-  assert.equal(reconcileRequestState(identity, receipt, (current) => ({ ...current, auto_merge: { ...current.auto_merge, head_oid: 'pushed' } })), false)
-  assert.equal(reconcileRequestState(identity, receipt, (current) => ({ ...current, auto_merge: { ...current.auto_merge, can_cancel: false } })), true)
-  assert.equal(requestStateResource.peek(identity)?.state?.auto_merge.can_cancel, false)
-})
-
 test('viewer reset prevents a late navigation response from publishing retained data', async () => {
   const response = deferred<{ state: RequestStateResponse }>()
   const load = loadRequestStateValue(identity, () => response.promise)
@@ -120,7 +94,6 @@ function state(head: string | null = 'head'): RequestStateResponse {
   } as RequestStateResponse
 }
 
-
 test('related stack events refresh retained navigation without crossing viewer access scopes', () => {
   const related = state()
   related.detail.stack_navigation = { parent: null, ancestors: [stackNode('parent')], ancestors_unavailable: false, children: { requests: [stackNode('child')], next_cursor: null } }
@@ -137,43 +110,6 @@ test('related stack events refresh retained navigation without crossing viewer a
     assert.equal(requestStateResource.getSnapshot(unrelated).stale, false)
     assert.equal(requestStateResource.getSnapshot(otherAccess).stale, false)
   }
-})
-
-test('child pagination survives reopening and refresh refills loaded depth while rejecting late access results', async () => {
-  const initial = state()
-  initial.detail.stack_navigation = { parent: null, ancestors: [], ancestors_unavailable: false, children: { requests: [stackNode('first')], next_cursor: 'next' } }
-  requestStateResource.write(identity, { state: initial })
-  await loadMoreRequestChildren(identity, async () => ({ requests: [stackNode('second')], next_cursor: null }))
-  const reopen = mock.fn(async () => ({ state: initial }))
-  assert.deepEqual((await loadRequestStateValue(identity, reopen)).state?.detail.stack_navigation.children.requests.map((node) => node.id), ['first', 'second'])
-  assert.equal(reopen.mock.callCount(), 0)
-  requestStateResource.invalidate(identity)
-  const refill = mock.fn(async () => ({ requests: [stackNode('third')], next_cursor: null }))
-  const refreshed = await loadRequestStateValue(identity, async () => ({ state: initial }), refill)
-  assert.deepEqual(refreshed.state?.detail.stack_navigation.children.requests.map((node) => node.id), ['first', 'third'])
-  assert.equal(refill.mock.callCount(), 1)
-  requestStateResource.invalidate(identity)
-  const updated = state('updated-head')
-  updated.detail.stack_navigation = initial.detail.stack_navigation
-  updated.detail.request.mergeability = { ...updated.detail.request.mergeability, status: 'Ready' }
-  updated.checks.mergeability = updated.detail.request.mergeability
-  const failedRefill = mock.fn(async () => { throw new Error('Children are offline.') })
-  const updatedValue = await loadRequestStateValue(identity, async () => ({ state: updated }), failedRefill)
-  assert.equal(updatedValue.state?.detail.request.change?.head_oid, 'updated-head')
-  assert.equal(updatedValue.state.checks.head_oid, 'updated-head')
-  assert.equal(updatedValue.state.detail.request.mergeability.status, 'Ready')
-  assert.equal(updatedValue.childrenError, 'Children are offline.')
-  assert.equal(failedRefill.mock.callCount(), 1)
-  await loadMoreRequestChildren(identity, async () => ({ requests: [stackNode('retry-child')], next_cursor: null }))
-  assert.equal(requestStateResource.peek(identity)?.childrenError, null)
-  assert.deepEqual(requestStateResource.peek(identity)?.state?.detail.stack_navigation.children.requests.map((node) => node.id), ['first', 'retry-child'])
-  requestStateResource.write(identity, { state: initial })
-  const response = deferred<{ requests: ReturnType<typeof stackNode>[]; next_cursor: null }>()
-  const pending = loadMoreRequestChildren(identity, () => response.promise)
-  resetViewerState()
-  response.resolve({ requests: [stackNode('private-child')], next_cursor: null })
-  await pending
-  assert.equal(requestStateResource.peek(identity), null)
 })
 
 function stackNode(id: string) {

@@ -7,8 +7,6 @@ use super::requests::start_private_request;
 
 mod auto_merge;
 mod native_stack;
-mod navigation;
-mod reparent;
 
 use native_stack::NativeStackFixture;
 

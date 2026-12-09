@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { fetchRefspec, fetchedTipError, readerRef } from './agent-fetch.mjs';
 import { agentBranchName, parseMarks, slug, writeAgentHistoryStream, writeSeedStream } from './agent-fixtures.mjs';
 import { configuration, mergeBatchSize, publicConfig } from './agent-load-config.mjs';
-import { prepareNativeAgents, runNativeMergeStages, runNativePushStages, seedNativeMain } from './agent-native.mjs';
+import { prepareNativeAgents, runNativePushStages, seedNativeMain } from './agent-native.mjs';
 import { latencySummary, persistReport, reportPath, stageRow } from './agent-load-report.mjs';
 import { FixtureCleanup } from './fixture-cleanup.mjs';
 import { message } from './host.mjs';
@@ -129,8 +129,7 @@ async function runNative(context, repository, report) {
   const agents = prepareNativeAgents(config, repository);
   report.preparation = { protocol: 'native', agents: agents.length, commitsPerAgent: config.commits, deltaBytes: config.deltaBytes, ms: Math.round(performance.now() - started) };
   console.log(`seeded native main and prepared ${agents.length} native agents in ${report.preparation.ms} ms`);
-  if (config.mode === 'merge') await runNativeMergeStages(context, repository, agents, report, { record, mapConcurrent, batchSize: mergeBatchSize });
-  else await runNativePushStages(context, repository, agents, report, { record, sleep, pauseMs: STAGE_PAUSE_MS });
+  await runNativePushStages(context, repository, agents, report, { record, sleep, pauseMs: STAGE_PAUSE_MS });
 }
 
 async function prepareAgents(context, repository, root, report) {

@@ -2,7 +2,7 @@ import { displayRouteFilePath } from '../../lib/route-file'
 
 type RepositoryPath = { path: string }
 
-export const REPOSITORY_FILE_MATCH_LIMIT = 100
+const REPOSITORY_FILE_MATCH_LIMIT = 100
 
 export function matchingRepositoryFiles<T extends RepositoryPath>(files: readonly T[], query: string) {
   const needle = query.trim().toLowerCase()

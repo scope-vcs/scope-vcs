@@ -8,7 +8,7 @@ import type {
   RequestDiscussionSummaryResponse,
 } from '@/api/types.generated'
 
-export type RequestDiscussionReply = RequestDiscussionReplyResponse
+type RequestDiscussionReply = RequestDiscussionReplyResponse
 export type RequestDiscussion = RequestDiscussionSummaryResponse
 export type RequestDiscussionPage = RequestDiscussionPageResponse
 export type RequestDiscussionChanges = RequestDiscussionChangesResponse

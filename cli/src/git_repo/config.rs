@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn install_scope_fetch_auth(
+pub(crate) fn install_scope_fetch_auth(
     repo_root: &Path,
     remote_url: &str,
     api_url: &str,
@@ -33,7 +33,7 @@ pub fn install_scope_fetch_auth(
     Ok(())
 }
 
-pub fn scope_api_url_from_git_config(repo_root: &Path) -> anyhow::Result<Option<String>> {
+pub(crate) fn scope_api_url_from_git_config(repo_root: &Path) -> anyhow::Result<Option<String>> {
     let output = Command::new("git")
         .current_dir(repo_root)
         .env("LC_ALL", "C")
@@ -86,7 +86,7 @@ fn credential_config_key(remote_url: &str, name: &str) -> anyhow::Result<String>
     Ok(format!("credential.{remote_url}.{name}"))
 }
 
-pub fn clear_scope_push_address(repo_root: &Path, remote: &str) -> anyhow::Result<()> {
+pub(crate) fn clear_scope_push_address(repo_root: &Path, remote: &str) -> anyhow::Result<()> {
     let unset = Command::new("git")
         .current_dir(repo_root)
         .args([
@@ -103,7 +103,7 @@ pub fn clear_scope_push_address(repo_root: &Path, remote: &str) -> anyhow::Resul
     Ok(())
 }
 
-pub fn branch_config_value(
+pub(crate) fn branch_config_value(
     repo: &GitRepo,
     branch: &str,
     key: &str,
@@ -123,7 +123,16 @@ pub fn branch_config_value(
     )
 }
 
-pub fn set_branch_config_value(
+pub(crate) fn unset_branch_config_value(
+    repo: &GitRepo,
+    branch: &str,
+    key: &str,
+) -> anyhow::Result<()> {
+    let config_key = format!("branch.{branch}.{key}");
+    try_run_git_in_repo(repo, &["config", "--local", "--unset", &config_key]).map(drop)
+}
+
+pub(crate) fn set_branch_config_value(
     repo: &GitRepo,
     branch: &str,
     key: &str,

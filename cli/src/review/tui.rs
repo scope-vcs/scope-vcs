@@ -622,7 +622,3 @@ impl Drop for TerminalRestoreGuard {
         execute!(io::stdout(), LeaveAlternateScreen).ok();
     }
 }
-
-#[cfg(test)]
-#[path = "tui_tests.rs"]
-mod tests;

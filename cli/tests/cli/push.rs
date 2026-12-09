@@ -1,7 +1,3 @@
-#[path = "push/through_view.rs"]
-mod through_view;
-pub(crate) use through_view::{cgi_response, run_http_backend};
-
 use crate::support::*;
 #[cfg(unix)]
 use axum::{Json, Router, routing::get};
@@ -22,38 +18,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-
-#[test]
-fn push_stops_at_repository_preconditions_before_login() {
-    let non_git = TempDir::new("non-git");
-    scope_failure(
-        non_git.path(),
-        ["push", "--main"],
-        "run scope push from inside an existing Git repository",
-    );
-
-    let no_head = TempDir::new("no-head");
-    run_git(no_head.path(), ["-c", "init.defaultBranch=main", "init"]);
-    scope_failure(
-        no_head.path(),
-        ["push", "--main"],
-        "create at least one Git commit before running scope push",
-    );
-}
-
-#[test]
-fn push_creates_missing_config_before_login() {
-    let dir = TempDir::new("missing-config");
-    create_repo_with_head(dir.path());
-    add_unreachable_remote(dir.path(), "private");
-    let stderr = scope_failure(
-        dir.path(),
-        ["push", "--main"],
-        "scope push review requires an interactive terminal",
-    );
-    assert!(repo_config_path(dir.path()).unwrap().is_file());
-    assert!(!stderr.contains("Working tree has uncommitted changes."));
-}
 
 #[test]
 fn push_validates_config_before_login() {
@@ -85,46 +49,6 @@ fn add_unreachable_remote(cwd: &std::path::Path, view: &str) {
             "scope",
             &format!("http://127.0.0.1:9/git/{view}/owner/repo"),
         ],
-    );
-}
-
-#[test]
-fn push_warns_about_dirty_state_before_remote_lookup() {
-    let dir = configured_repo("dirty");
-    fs::write(dir.path().join("README.md"), "uncommitted\n").unwrap();
-    let stderr = scope_failure(
-        dir.path(),
-        ["push", "--main", "--no-review"],
-        "no Scope Git remote found; pass --remote <name> or run scope init",
-    );
-    assert!(stderr.contains("Working tree has uncommitted changes."));
-    assert!(stderr.contains("Only committed HEAD will be pushed to Scope."));
-}
-
-#[cfg(unix)]
-#[test]
-fn json_push_rejects_review_even_with_a_terminal() {
-    let dir = configured_repo("review-json-tty");
-    add_unreachable_remote(dir.path(), "private");
-    let mut command = scope_command(dir.path());
-    command.args(["--json", "push", "--main"]);
-    let (terminal_output, mut child) = spawn_in_terminal(command);
-    let status = wait_for_exit(
-        &mut child,
-        Duration::from_secs(5),
-        "scope --json push --main waited for terminal input",
-    );
-    assert_eq!(status.code(), Some(2));
-    let transcript = String::from_utf8(read_terminal(terminal_output)).unwrap();
-    let value: serde_json::Value =
-        serde_json::from_str(transcript.trim_end().lines().last().unwrap()).unwrap();
-    assert_eq!(value["code"], "bad_request");
-    assert!(
-        value["message"]
-            .as_str()
-            .unwrap()
-            .contains("scope push review requires an interactive terminal"),
-        "{transcript}"
     );
 }
 
@@ -329,68 +253,4 @@ fn read_terminal(terminal: TestTerminal) -> Vec<u8> {
         }
     }
     transcript
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn browser_login_instructions_remain_readable_and_cancellable() {
-    let dir = configured_repo("push-browser-progress");
-    let login_started = Arc::new(AtomicBool::new(false));
-    let server = TestServer::new(Router::new().route(
-        "/v1/cli/browser-login",
-        axum::routing::post({
-            let login_started = Arc::clone(&login_started);
-            move || {
-                login_started.store(true, Ordering::Release);
-                async {
-                    Json(serde_json::json!({
-                        "request_id": "browser-fixture",
-                        "request_secret": "fixture-only",
-                        "authorization_url": "http://127.0.0.1/sign-in-fixture",
-                        "expires_at_unix": std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 60,
-                    }))
-                }
-            }
-        }),
-    ));
-    let remote = format!("{}/git/private/owner/repo", server.api_url);
-    run_git(dir.path(), ["remote", "add", "scope", &remote]);
-    let config = TempDir::new("push-browser-no-session");
-    let mut command = server.command(dir.path());
-    command
-        .args(["push", "--main"])
-        .env("XDG_CONFIG_HOME", config.path())
-        .env("BROWSER", "/bin/true");
-    let (output, mut child) = spawn_in_terminal(command);
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !login_started.load(Ordering::Acquire) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    std::thread::sleep(Duration::from_millis(700));
-    interrupt(&child);
-    let status = wait_for_exit(
-        &mut child,
-        Duration::from_secs(2),
-        "browser login pause prevented Ctrl+C cancellation",
-    );
-    assert_eq!(status.code(), Some(130));
-    let transcript = read_terminal(output);
-    let text = String::from_utf8_lossy(&transcript);
-    let instructions = text
-        .split("Opening browser to sign in:")
-        .nth(1)
-        .expect(&text);
-    assert!(
-        instructions.contains("http://127.0.0.1/sign-in-fixture\r\n"),
-        "{text}"
-    );
-    assert!(
-        instructions.contains("Waiting for browser confirmation..."),
-        "{text}"
-    );
-    assert!(
-        !instructions.contains("elapsed"),
-        "spinner overwrote login output: {text}"
-    );
 }

@@ -21,7 +21,7 @@ use std::{
 };
 
 #[derive(Debug, Serialize)]
-pub struct CheckoutReport {
+pub(crate) struct CheckoutReport {
     pub repository: String,
     pub directory: PathBuf,
     pub view: ViewId,
@@ -35,7 +35,7 @@ pub struct CheckoutReport {
     pub round_trips: usize,
 }
 
-pub struct CloneTarget<'a> {
+pub(crate) struct CloneTarget<'a> {
     pub owner: &'a str,
     pub repo: &'a str,
     pub api_url: &'a str,
@@ -45,7 +45,7 @@ pub struct CloneTarget<'a> {
     pub destination: &'a Path,
 }
 
-pub struct Workspace {
+pub(crate) struct Workspace {
     pub root: PathBuf,
     pub marker: WorkspaceMarker,
     pub store: NativeStore,
@@ -54,7 +54,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn discover(start: &Path, store_base: &Path) -> anyhow::Result<Self> {
+    pub(crate) fn discover(start: &Path, store_base: &Path) -> anyhow::Result<Self> {
         let start = absolute(start)?;
         let root = find_workspace_root(&start.canonicalize().unwrap_or(start))?;
         let marker = WorkspaceMarker::load(&root)?;
@@ -75,7 +75,7 @@ impl Workspace {
         })
     }
 
-    pub fn added_zone(&self, path: &ScopePath) -> ZoneId {
+    pub(crate) fn added_zone(&self, path: &ScopePath) -> ZoneId {
         if self.labels_authoritative {
             return self.config.label_for_path(path);
         }
@@ -86,7 +86,7 @@ impl Workspace {
         }
     }
 
-    pub fn repository(&self) -> String {
+    pub(crate) fn repository(&self) -> String {
         format!("{}/{}", self.marker.owner, self.marker.repo)
     }
 }
@@ -157,7 +157,7 @@ fn require_view(config: &RepoConfig, view: &ViewId) -> anyhow::Result<()> {
     .into())
 }
 
-pub fn clone_native(
+pub(crate) fn clone_native(
     remote: &NativeRemote<'_>,
     store_base: &Path,
     target: CloneTarget<'_>,
@@ -198,7 +198,7 @@ pub fn clone_native(
     populate(&local, Some(&context), marker, stats)
 }
 
-pub fn add_is_cached(source: &Workspace, view: &ViewId) -> anyhow::Result<bool> {
+pub(crate) fn add_is_cached(source: &Workspace, view: &ViewId) -> anyhow::Result<bool> {
     require_view(&source.config, view)?;
     let views = source.config.views();
     if needs_open(&source.store, views, view)? {
@@ -208,7 +208,7 @@ pub fn add_is_cached(source: &Workspace, view: &ViewId) -> anyhow::Result<bool> 
     Ok(missing(&source.store, &entries).is_empty())
 }
 
-pub fn add_workspace(
+pub(crate) fn add_workspace(
     remote: Option<&NativeRemote<'_>>,
     source: &Workspace,
     destination: &Path,

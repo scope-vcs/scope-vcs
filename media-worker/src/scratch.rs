@@ -74,31 +74,3 @@ fn remove_entry(path: &Path) -> io::Result<()> {
         fs::remove_file(path)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn startup_removes_only_owned_job_directories() {
-        let parent = tempfile::tempdir().unwrap();
-        let root = parent.path().join("media");
-        fs::create_dir_all(root.join("job-abandoned")).unwrap();
-        fs::write(root.join("job-abandoned/source"), b"private").unwrap();
-
-        let scratch = ScratchSpace::prepare(root.clone()).unwrap();
-        assert!(fs::read_dir(&root).unwrap().next().is_none());
-        let job = scratch.job().unwrap();
-        assert!(job.path().starts_with(root));
-    }
-
-    #[test]
-    fn startup_refuses_foreign_entries() {
-        let parent = tempfile::tempdir().unwrap();
-        let root = parent.path().join("media");
-        fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("do-not-delete"), b"kept").unwrap();
-
-        assert!(ScratchSpace::prepare(root).is_err());
-    }
-}

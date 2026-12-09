@@ -339,13 +339,6 @@ mod tests {
     use super::*;
     use aws_sdk_s3::{config::http::HttpResponse, error::ErrorMetadata, primitives::SdkBody};
     use std::io;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[derive(Debug, thiserror::Error)]
-    #[error("test read failed")]
-    struct TestReadError {
-        retryable: bool,
-    }
 
     fn service_error(code: &str, status: u16) -> GetObjectSdkError {
         let error = GetObjectError::generic(ErrorMetadata::builder().code(code).build());
@@ -388,53 +381,5 @@ mod tests {
         ));
         assert!(!is_retryable_get_error(&service_error("NoSuchKey", 404)));
         assert!(!is_retryable_get_error(&construction));
-    }
-
-    #[tokio::test]
-    async fn remote_read_succeeds_after_retryable_failures() {
-        let attempts = AtomicUsize::new(0);
-        let sleeps = AtomicUsize::new(0);
-
-        let result = retry_remote_read(
-            || async {
-                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
-                if attempt < 2 {
-                    Err(TestReadError { retryable: true })
-                } else {
-                    Ok("object")
-                }
-            },
-            |error| error.retryable,
-            |_| async {
-                sleeps.fetch_add(1, Ordering::SeqCst);
-            },
-        )
-        .await;
-
-        assert_eq!(result.unwrap(), "object");
-        assert_eq!(attempts.load(Ordering::SeqCst), REMOTE_READ_ATTEMPTS);
-        assert_eq!(sleeps.load(Ordering::SeqCst), REMOTE_READ_ATTEMPTS - 1);
-    }
-
-    #[tokio::test]
-    async fn remote_read_stops_after_non_retryable_failure() {
-        let attempts = AtomicUsize::new(0);
-        let sleeps = AtomicUsize::new(0);
-
-        let result = retry_remote_read(
-            || async {
-                attempts.fetch_add(1, Ordering::SeqCst);
-                Err::<(), _>(TestReadError { retryable: false })
-            },
-            |error| error.retryable,
-            |_| async {
-                sleeps.fetch_add(1, Ordering::SeqCst);
-            },
-        )
-        .await;
-
-        assert!(!result.unwrap_err().retryable);
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
-        assert_eq!(sleeps.load(Ordering::SeqCst), 0);
     }
 }

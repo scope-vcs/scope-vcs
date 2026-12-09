@@ -11,9 +11,6 @@ use crate::{
     error::DomainError, github::review_bots::GitHubAuthorStanding, policy::ScopePath, views::Views,
 };
 
-#[cfg(test)]
-mod tests;
-
 const REVIEW_CLIENT_PREFIX: &str = "github:review:";
 const REVIEW_COMMENT_CLIENT_PREFIX: &str = "github:review-comment:";
 

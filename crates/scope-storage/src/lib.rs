@@ -5,7 +5,6 @@ mod error;
 mod file;
 mod memory;
 mod objects;
-mod presign;
 mod s3;
 
 pub use backend::{MultipartUpload, ObjectBackend, RemoteReader, UploadedPart};
@@ -19,5 +18,4 @@ pub use objects::{
     object_key, object_too_large, put_source_blob, read_bounded, source_blob_bytes,
     write_source_blob_to,
 };
-pub use presign::{PresignedRequest, S3Presigner};
 pub use s3::{S3Backend, S3Settings};

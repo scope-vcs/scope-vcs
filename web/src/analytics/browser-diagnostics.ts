@@ -37,7 +37,7 @@ export function installBrowserDiagnostics(options: Parameters<typeof installFron
   }
 }
 
-export function createDocumentVitalAttribution(capture: DiagnosticCapture) {
+function createDocumentVitalAttribution(capture: DiagnosticCapture) {
   let initialRouteName: string | null | undefined
   const pending = new Map<WebVitalMetric, number>()
 

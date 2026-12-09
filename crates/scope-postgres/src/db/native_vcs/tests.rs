@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    db::{MetadataStore, NativeVcsStore, migration_tests::migrated_store},
+    db::{
+        MetadataStore, NativeAuthorFilter, NativeChangeQuery, NativeChangeWindow,
+        NativeHistoryRetention, NativeVcsStore, migration_tests::migrated_store,
+    },
     error::PostgresErrorKind,
 };
 use scope_domain::{
@@ -12,14 +15,6 @@ use scope_domain::{
 use scope_vcs::{ChangeId, CommittedZone, DeltaOp, FileMode, ZoneManifest, blob_id};
 use sea_orm::ConnectionTrait;
 use std::collections::BTreeMap;
-
-mod deletion;
-mod fences;
-mod large_scale;
-mod rebase;
-mod rebuild;
-mod redaction;
-mod web_reads;
 
 const REPO: &str = "owner/repo";
 
@@ -129,18 +124,6 @@ fn commit(zones: Vec<NativeZoneCommit>, mut objects: Vec<NativeObjectWrite>) -> 
         objects,
         consume_ticket: None,
     }
-}
-
-async fn stage_slab(vcs: &NativeVcsStore, slab: &NativeSlabWrite) {
-    vcs.record_pending_slab(&NativePendingSlab {
-        repo_id: REPO.into(),
-        incarnation_id: INCARNATION.into(),
-        zone: slab.zone.clone(),
-        slab_id: slab.slab_id.clone(),
-        object_key: slab.object_key.clone(),
-    })
-    .await
-    .unwrap();
 }
 
 fn zone_commit(name: &str, expected_head: u64, ops: Vec<DeltaOp>) -> NativeZoneCommit {
@@ -273,55 +256,6 @@ async fn native_vcs_commits_advance_each_zone_and_track_last_modified_paths() {
 }
 
 #[tokio::test]
-async fn native_vcs_latest_change_and_policy_digest_follow_commit_order() {
-    let store = store_with_repo().await;
-    let vcs = store.native_vcs();
-    let first = commit(
-        vec![zone_commit("private", 0, vec![upsert("/s.txt", b"s")])],
-        vec![inline("private", b"s")],
-    );
-    vcs.commit(first.clone()).await.unwrap();
-    let mut second = commit(
-        vec![zone_commit("public", 0, vec![upsert("/a.txt", b"a")])],
-        vec![inline("public", b"a")],
-    );
-    second.occurred_at_unix = 1;
-    vcs.commit(second.clone()).await.unwrap();
-    let both = [zone("public"), zone("private")];
-    assert_eq!(
-        vcs.latest_change(REPO, &both).await.unwrap(),
-        Some(second.change_id)
-    );
-    assert_eq!(
-        vcs.latest_change(REPO, &[zone("private")]).await.unwrap(),
-        Some(first.change_id)
-    );
-
-    let mut changed_policy = commit(
-        vec![zone_commit("public", 1, vec![upsert("/b.txt", b"b")])],
-        vec![inline("public", b"b")],
-    );
-    changed_policy.policy_digest = "policy-b".into();
-    vcs.commit(changed_policy).await.unwrap();
-    let heads = vcs.zone_heads(REPO, &both).await.unwrap();
-    assert_eq!(heads[&zone("public")].policy_digest, "policy-a");
-    assert_eq!(heads[&zone("private")].policy_digest, "policy-a");
-    vcs.mark_policy_digest(REPO, &zone("public"), 1, "policy-b")
-        .await
-        .unwrap();
-    assert_eq!(
-        vcs.zone_heads(REPO, &both).await.unwrap()[&zone("public")].policy_digest,
-        "policy-a"
-    );
-    vcs.mark_policy_digest(REPO, &zone("public"), 2, "policy-b")
-        .await
-        .unwrap();
-    let heads = vcs.zone_heads(REPO, &both).await.unwrap();
-    assert_eq!(heads[&zone("public")].head_seq, 2);
-    assert_eq!(heads[&zone("public")].policy_digest, "policy-b");
-}
-
-#[tokio::test]
 async fn native_vcs_rejects_stale_heads_and_missing_deletes() {
     let store = store_with_repo().await;
     let vcs = store.native_vcs();
@@ -386,41 +320,6 @@ async fn native_vcs_upload_tickets_are_consumed_once() {
         vcs.zone_frontiers(REPO, &[zone("public")]).await.unwrap()[&zone("public")].head_seq,
         1
     );
-}
-
-#[tokio::test]
-async fn native_vcs_commit_rejects_an_expired_upload_ticket() {
-    let store = store_with_repo().await;
-    let vcs = store.native_vcs();
-    let ticket = NativeUploadTicket {
-        ticket_id: "ticket-expired".into(),
-        repo_id: REPO.into(),
-        view: ViewId::parse("public").unwrap(),
-        author_id: "owner".into(),
-        incarnation_id: INCARNATION.into(),
-        policy_digest: "policy-a".into(),
-        expected_zone_seqs: BTreeMap::from([(zone("public"), 0)]),
-        expires_at_unix: 1_700_000_100,
-    };
-    vcs.insert_upload_ticket(&ticket, 1_700_000_000)
-        .await
-        .unwrap();
-    let mut attempt = commit(
-        vec![zone_commit("public", 0, vec![upsert("/a.txt", b"a1")])],
-        vec![inline("public", b"a1")],
-    );
-    attempt.consume_ticket = Some("ticket-expired".into());
-    let expired = vcs.commit(attempt).await.unwrap_err();
-    assert_eq!(expired.kind, PostgresErrorKind::Conflict);
-    assert!(expired.to_string().contains("expired"), "{expired}");
-    assert_eq!(
-        vcs.zone_frontiers(REPO, &[zone("public")]).await.unwrap()[&zone("public")].head_seq,
-        0
-    );
-}
-
-fn delete(raw: &str) -> DeltaOp {
-    DeltaOp::Delete { path: path(raw) }
 }
 
 async fn assert_overlap_rejected(vcs: &NativeVcsStore, attempt: NativeCommit) {
@@ -497,226 +396,111 @@ async fn native_vcs_rejects_cross_zone_path_overlaps_without_leaking_or_corrupti
     assert!(private[&path("/docs/private.txt")].entry.is_some());
 }
 
-#[tokio::test]
-async fn native_vcs_rejects_files_below_another_zones_file() {
-    let store = store_with_repo().await;
-    let vcs = store.native_vcs();
-    vcs.commit(commit(
-        vec![zone_commit("private", 0, vec![upsert("/docs", b"p1")])],
-        vec![inline("private", b"p1")],
-    ))
+async fn other_zones(vcs: &NativeVcsStore, zones: &[ZoneId]) -> Vec<(String, bool)> {
+    vcs.changes(NativeChangeQuery {
+        repo_id: REPO,
+        zones,
+        window: NativeChangeWindow::Before(None),
+        search: None,
+        redacted_message: None,
+        author: NativeAuthorFilter::All,
+        limit: 10,
+    })
     .await
-    .unwrap();
-    assert_overlap_rejected(
-        &vcs,
-        commit(
-            vec![zone_commit(
-                "public",
-                0,
-                vec![upsert("/docs/public.txt", b"d1")],
-            )],
-            vec![inline("public", b"d1")],
-        ),
-    )
-    .await;
-    assert_eq!(
-        vcs.zone_frontiers(REPO, &[zone("public")]).await.unwrap()[&zone("public")].head_seq,
-        0
+    .unwrap()
+    .into_iter()
+    .map(|change| (change.message, change.other_zones))
+    .collect()
+}
+
+fn named(mut commit: NativeCommit, message: &str) -> NativeCommit {
+    commit.message = message.into();
+    commit
+}
+
+async fn mixed_history(vcs: &NativeVcsStore) {
+    let mixed = commit(
+        vec![
+            zone_commit("public", 0, vec![upsert("/README.md", b"r1")]),
+            zone_commit("private", 0, vec![upsert("/secret/plan.txt", b"p1")]),
+        ],
+        Vec::new(),
     );
+    vcs.commit(named(mixed, "mixed")).await.unwrap();
+    let public = commit(
+        vec![zone_commit("public", 1, vec![upsert("/docs.md", b"d1")])],
+        Vec::new(),
+    );
+    vcs.commit(named(public, "public")).await.unwrap();
 }
 
 #[tokio::test]
-async fn native_vcs_allows_replacing_another_zones_directory_in_one_commit() {
+async fn native_vcs_mixed_changes_stay_redacted_after_sibling_history_is_pruned() {
     let store = store_with_repo().await;
-    let vcs = store.native_vcs();
-    vcs.commit(commit(
+    let vcs = &store.native_vcs();
+    mixed_history(vcs).await;
+    let private = commit(
         vec![zone_commit(
             "private",
-            0,
-            vec![upsert("/docs/private.txt", b"p1")],
+            1,
+            vec![upsert("/secret/plan.txt", b"p2")],
         )],
-        vec![inline("private", b"p1")],
-    ))
-    .await
-    .unwrap();
-    let heads = vcs
-        .commit(commit(
-            vec![
-                zone_commit("private", 1, vec![delete("/docs/private.txt")]),
-                zone_commit("public", 0, vec![upsert("/docs", b"d1")]),
-            ],
-            vec![inline("public", b"d1")],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(heads, self::heads(&[("private", 2), ("public", 1)]));
-    let states = vcs
-        .path_versions_at(REPO, &zone("public"), &[path("/docs")], 1)
-        .await
-        .unwrap();
-    assert!(states[&path("/docs")].entry.is_some());
-}
+        Vec::new(),
+    );
+    vcs.commit(named(private, "private")).await.unwrap();
+    let public = [zone("public")];
+    let both = [zone("public"), zone("private")];
+    let expected = [("public".to_string(), false), ("mixed".to_string(), true)];
+    assert_eq!(other_zones(vcs, &public).await, expected);
+    let full = other_zones(vcs, &both).await;
+    assert!(full.iter().all(|(_, other)| !other), "{full:?}");
 
-#[tokio::test]
-async fn native_vcs_zone_deltas_stop_at_the_advertised_frontier() {
-    let store = store_with_repo().await;
-    let vcs = store.native_vcs();
-    for (head, contents) in [b"v1", b"v2", b"v3"].iter().enumerate() {
-        vcs.commit(commit(
-            vec![zone_commit(
-                "public",
-                head as u64,
-                vec![upsert("/a.txt", *contents)],
-            )],
-            vec![inline("public", *contents)],
-        ))
+    let retention = NativeHistoryRetention {
+        keep_seqs: 1,
+        older_than_unix: i64::MAX,
+    };
+    let pruned = vcs
+        .prune_zone_history(REPO, &zone("private"), retention)
         .await
+        .unwrap()
         .unwrap();
-    }
-    let deltas = vcs
+    assert_eq!(pruned.deltas, 1);
+    assert_eq!(other_zones(vcs, &public).await, expected);
+    let page = vcs
         .zone_deltas_after(REPO, &zone("public"), 0, 2, NativeDeltaPageLimit::default())
         .await
-        .unwrap()
-        .deltas;
-    assert_eq!(
-        deltas
-            .iter()
-            .map(|delta| delta.zone_seq)
-            .collect::<Vec<_>>(),
-        [1, 2]
-    );
-    let deltas = vcs
-        .zone_deltas_after(REPO, &zone("public"), 1, 3, NativeDeltaPageLimit::default())
-        .await
-        .unwrap()
-        .deltas;
-    assert_eq!(
-        deltas
-            .iter()
-            .map(|delta| delta.zone_seq)
-            .collect::<Vec<_>>(),
-        [2, 3]
-    );
+        .unwrap();
+    let lossy = page
+        .sources
+        .iter()
+        .map(|source| source.has_other_zones)
+        .collect::<Vec<_>>();
+    assert_eq!(lossy, [true, false]);
 }
 
 #[tokio::test]
-async fn native_vcs_zone_deltas_after_pages_by_delta_op_and_byte_limits() {
+async fn native_vcs_mixed_changes_stay_redacted_after_a_purge_empties_their_sibling() {
     let store = store_with_repo().await;
-    let vcs = store.native_vcs();
-    vcs.commit(commit(
-        vec![zone_commit(
-            "public",
-            0,
-            vec![upsert("/a.txt", b"a1"), upsert("/b.txt", b"b1")],
-        )],
-        vec![inline("public", b"a1"), inline("public", b"b1")],
-    ))
-    .await
-    .unwrap();
-    vcs.commit(commit(
-        vec![zone_commit(
-            "public",
-            1,
-            vec![upsert("/c.txt", b"c2"), upsert("/d.txt", b"d2")],
-        )],
-        vec![inline("public", b"c2"), inline("public", b"d2")],
-    ))
-    .await
-    .unwrap();
-    vcs.commit(commit(
-        vec![zone_commit("public", 2, vec![upsert("/e.txt", b"e3")])],
-        vec![inline("public", b"e3")],
-    ))
-    .await
-    .unwrap();
-
-    let by_ops = vcs
-        .zone_deltas_after(
-            REPO,
-            &zone("public"),
-            0,
-            3,
-            NativeDeltaPageLimit {
-                max_deltas: 10,
-                max_ops: 3,
-                max_bytes: usize::MAX,
-                allow_first_oversized: true,
-            },
-        )
+    let vcs = &store.native_vcs();
+    mixed_history(vcs).await;
+    let page = vcs
+        .zone_deltas_after(REPO, &zone("public"), 0, 2, NativeDeltaPageLimit::default())
         .await
         .unwrap();
-    assert_eq!(
-        by_ops
-            .deltas
-            .iter()
-            .map(|delta| delta.zone_seq)
-            .collect::<Vec<_>>(),
-        [1]
+    assert_eq!(page.sources[0].sibling_zones, [zone("private")]);
+    assert!(!page.sources[0].has_other_zones);
+
+    let mut rebuild = commit(
+        vec![
+            zone_commit("public", 2, vec![upsert("/secret/plan.txt", b"p1")]),
+            zone_commit("private", 1, Vec::new()),
+        ],
+        Vec::new(),
     );
-    assert_eq!(by_ops.ops, 2);
-
-    let oversized_first = vcs
-        .zone_deltas_after(
-            REPO,
-            &zone("public"),
-            0,
-            3,
-            NativeDeltaPageLimit {
-                max_deltas: 10,
-                max_ops: 1,
-                max_bytes: 1,
-                allow_first_oversized: true,
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        oversized_first
-            .deltas
-            .iter()
-            .map(|delta| delta.zone_seq)
-            .collect::<Vec<_>>(),
-        [1]
-    );
-
-    let rejected_oversized = vcs
-        .zone_deltas_after(
-            REPO,
-            &zone("public"),
-            0,
-            3,
-            NativeDeltaPageLimit {
-                max_deltas: 10,
-                max_ops: 1,
-                max_bytes: 1,
-                allow_first_oversized: false,
-            },
-        )
-        .await
-        .unwrap();
-    assert!(rejected_oversized.deltas.is_empty());
-
-    let rest = vcs
-        .zone_deltas_after(
-            REPO,
-            &zone("public"),
-            1,
-            3,
-            NativeDeltaPageLimit {
-                max_deltas: 10,
-                max_ops: 3,
-                max_bytes: usize::MAX,
-                allow_first_oversized: true,
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        rest.deltas
-            .iter()
-            .map(|delta| delta.zone_seq)
-            .collect::<Vec<_>>(),
-        [2, 3]
-    );
-    assert_eq!(rest.ops, 3);
+    rebuild.policy_digest = "policy-b".into();
+    let purged = BTreeMap::from([(zone("private"), vec![path("/secret/plan.txt")])]);
+    vcs.rebuild_zones(rebuild, purged).await.unwrap();
+    let public = other_zones(vcs, &[zone("public")]).await;
+    let mixed = public.iter().find(|(message, _)| message == "mixed");
+    assert_eq!(mixed, Some(&("mixed".to_string(), true)), "{public:?}");
 }

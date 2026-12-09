@@ -1,7 +1,6 @@
 use super::{
-    OpenRequestFromAskFacts, OpenRequestFromAskInput, Request, RequestActor, RequestActorRole,
-    RequestAsk, RequestAskOrigin, RequestViewer, StartRequestFacts, StartRequestInput,
-    SubmitRequestInput, open_request_from_ask, start_request, submit_request,
+    Request, RequestActor, RequestActorRole, StartRequestFacts, StartRequestInput,
+    SubmitRequestInput, start_request, submit_request,
 };
 use crate::repository::access::{RepositoryAccess, RepositoryActor};
 use crate::views::{ViewDefinition, ViewId, ViewReaders, ViewZones, Views, ZoneId};
@@ -31,31 +30,12 @@ pub(crate) fn author_actor() -> RequestActor<'static> {
     }
 }
 
-pub(crate) fn invitee_actor() -> RequestActor<'static> {
-    RequestActor {
-        is_invitee: true,
-        ..author_actor()
-    }
-}
-
 pub(crate) fn owner_actor() -> RequestActor<'static> {
     RequestActor {
         access: &OWNER_ACCESS,
         is_invitee: false,
         views: &VIEWS,
     }
-}
-
-pub(crate) fn owner_viewer(user_id: &'static str) -> RequestViewer<'static> {
-    RequestViewer::new(OWNER_ACCESS.clone(), Some(user_id), false)
-}
-
-pub(crate) fn public_viewer(user_id: &'static str) -> RequestViewer<'static> {
-    RequestViewer::new(PUBLIC_ACCESS.clone(), Some(user_id), false)
-}
-
-pub(crate) fn actor_views() -> &'static Views {
-    &VIEWS
 }
 
 pub(crate) fn agent() -> ViewId {
@@ -137,33 +117,6 @@ pub(crate) fn open_request() -> Request {
         &pushed_draft(RequestActorRole::Public),
         author_actor(),
         submit_input(),
-    )
-    .unwrap()
-    .request
-}
-
-pub(crate) fn asked_request() -> Request {
-    open_request_from_ask(
-        OpenRequestFromAskFacts::default(),
-        OpenRequestFromAskInput {
-            id: "request_1".to_string(),
-            repo_id: "owner/repo".to_string(),
-            title: "Login times out after 30 seconds".to_string(),
-            ask: RequestAsk {
-                number: 12,
-                origin: RequestAskOrigin::GitHubIssue {
-                    github_account_id: 7,
-                    github_issue_number: 142,
-                    source_url: "https://github.com/owner/repo/issues/142".to_string(),
-                },
-                text_markdown: "Sign-in gives up before the server answers.".to_string(),
-                asked_at_unix: 3,
-            },
-            view: ViewId::public(),
-            event_id: "event_started".to_string(),
-            now_unix: 10,
-        },
-        actor_views(),
     )
     .unwrap()
     .request

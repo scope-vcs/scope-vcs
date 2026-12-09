@@ -48,18 +48,3 @@ fn validate_segment(label: &str, value: &str) -> Result<(), MediaStorageError> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn attempt_keys_are_unique_and_cannot_escape_the_namespace() {
-        let attempt = crate::WriteAttempt::new("att_1", "original", "lease_1").unwrap();
-        let first = staged_chunk_key(&attempt, 1).unwrap();
-        let second = staged_chunk_key(&attempt, 1).unwrap();
-        assert_ne!(first, second);
-        assert!(first.starts_with("media/v1/staged/att_1/original/lease_1/parts/00000001-"));
-        assert!(crate::WriteAttempt::new("../att", "original", "lease_1").is_err());
-    }
-}

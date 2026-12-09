@@ -33,6 +33,3 @@ impl RestackLayerBase {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

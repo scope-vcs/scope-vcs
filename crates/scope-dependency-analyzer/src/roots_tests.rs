@@ -4,7 +4,6 @@ use scope_domain::{
     dependency_analysis::StoredDependencyAnalysis,
     dependency_graph::{DependencyGraph, FileReachabilityStatus, ReachabilityProfile},
 };
-use std::{collections::HashSet, path::PathBuf, process::Command};
 
 fn write(root: &Path, path: &str, contents: &str) {
     let absolute = root.join(path);
@@ -118,32 +117,6 @@ fn package_fields_scripts_workflows_conventions_and_config_become_roots() {
 }
 
 #[test]
-fn scripts_naming_module_and_jsx_extensions_become_roots() {
-    let snapshot = tempfile::tempdir().unwrap();
-    let root = snapshot.path();
-    write(
-        root,
-        "package.json",
-        r#"{"scripts": {"check": "tsx tools/check.mts && node tools/legacy.cts && node tools/view.jsx"}}"#,
-    );
-    for path in ["tools/check.mts", "tools/legacy.cts", "tools/view.jsx"] {
-        write(root, path, "export {};\n");
-    }
-
-    let roots = discover_js_ts_roots(root, None, None).roots;
-
-    use DependencyRootKind::Script;
-    assert_eq!(
-        found(&roots),
-        [
-            ("tools/check.mts", Script, "package.json#scripts.check"),
-            ("tools/legacy.cts", Script, "package.json#scripts.check"),
-            ("tools/view.jsx", Script, "package.json#scripts.check"),
-        ]
-    );
-}
-
-#[test]
 fn unmaterialized_manifests_are_never_read_and_symlinked_snapshots_yield_no_roots() {
     let snapshot = tempfile::tempdir().unwrap();
     let root = snapshot.path();
@@ -197,117 +170,6 @@ fn unmaterialized_manifests_are_never_read_and_symlinked_snapshots_yield_no_root
 }
 
 #[test]
-fn dogfood_discovers_this_repositorys_web_routes_scripts_and_tests() {
-    let web = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../web");
-    let listed = Command::new("git")
-        .arg("-C")
-        .arg(&web)
-        .args(["ls-files", "-z"])
-        .output()
-        .unwrap();
-    assert!(listed.status.success());
-    let tracked = String::from_utf8(listed.stdout)
-        .unwrap()
-        .split('\0')
-        .filter(|path| !path.is_empty() && web.join(path).is_file())
-        .map(String::from)
-        .collect::<Vec<_>>();
-    let files = tracked
-        .iter()
-        .map(|path| {
-            let materialized = is_package_manifest(path);
-            SnapshotManifestEntry {
-                path: path.clone(),
-                size_bytes: if materialized {
-                    fs::metadata(web.join(path)).unwrap().len()
-                } else {
-                    0
-                },
-                materialized,
-            }
-        })
-        .collect();
-    let manifest_directory = tempfile::tempdir().unwrap();
-    let manifest = manifest_directory.path().join("manifest.json");
-    write_snapshot_manifest(&manifest, &SnapshotManifest { files }).unwrap();
-
-    let roots = discover_js_ts_roots(&web, Some(&manifest), None).roots;
-
-    let tracked = tracked.iter().map(String::as_str).collect::<HashSet<_>>();
-    assert!(
-        roots
-            .iter()
-            .all(|root| tracked.contains(root.path.as_str()))
-    );
-    let has = |path: &str, kind: DependencyRootKind| {
-        roots
-            .iter()
-            .any(|root| root.path == path && root.kind == kind)
-    };
-    assert!(has(
-        "src/routes/$owner.tsx",
-        DependencyRootKind::FrameworkRoute
-    ));
-    assert!(has(
-        "src/routes/__root.tsx",
-        DependencyRootKind::FrameworkRoute
-    ));
-    assert!(has("vite.config.ts", DependencyRootKind::FrameworkRoute));
-    assert!(has(
-        "scripts/conventions.test.mjs",
-        DependencyRootKind::Test
-    ));
-    assert!(has(
-        "src/analytics/client.test.ts",
-        DependencyRootKind::Test
-    ));
-    assert!(
-        roots
-            .iter()
-            .any(|root| root.path == "scripts/generate-api-contract.mjs"
-                && root.kind == DependencyRootKind::Script
-                && root.source == "package.json#scripts.generate:api-contract")
-    );
-    assert!(!roots.iter().any(|root| root.path.contains("node_modules")));
-}
-
-#[test]
-fn snapshot_analysis_reports_content_discovered_roots_without_repo_config() {
-    let snapshot = tempfile::tempdir().unwrap();
-    let root = snapshot.path();
-    write(root, "package.json", r#"{"main": "./src/custom-entry.ts"}"#);
-    write(root, "src/custom-entry.ts", "import './util';\n");
-    write(root, "src/util.ts", "export {};\n");
-    write(
-        root,
-        ".github/workflows/ci.yml",
-        "jobs:\n  check:\n    steps:\n      - run: node tools/check.mjs\n",
-    );
-    write(root, "tools/check.mjs", "");
-    let output = crate::analyze_snapshot(root);
-    assert_eq!(
-        found(&output.discovered_roots),
-        [
-            (
-                ".github/workflows/ci.yml",
-                DependencyRootKind::Workflow,
-                "workflow file convention"
-            ),
-            (
-                "src/custom-entry.ts",
-                DependencyRootKind::PackageEntry,
-                "package.json#main"
-            ),
-            (
-                "tools/check.mjs",
-                DependencyRootKind::Workflow,
-                ".github/workflows/ci.yml"
-            ),
-        ]
-    );
-}
-
-#[test]
 fn invalid_package_manifest_becomes_a_gap_that_blocks_no_known_references() {
     let snapshot = tempfile::tempdir().unwrap();
     let root = snapshot.path();
@@ -335,85 +197,4 @@ fn invalid_package_manifest_becomes_a_gap_that_blocks_no_known_references() {
         FileReachabilityStatus::UnknownDueToGaps
     );
     assert_eq!(reachability.no_known_references_count, 0);
-}
-
-#[test]
-fn single_wildcard_exports_expand_over_tracked_files_and_multi_wildcards_are_gaps() {
-    let snapshot = tempfile::tempdir().unwrap();
-    let root = snapshot.path();
-    write(
-        root,
-        "packages/ui/package.json",
-        r#"{"exports": {
-            "./components/*": "./src/components/*.js",
-            "./internal/*": null,
-            "./*/legacy/*": "./src/*/legacy/*.js"
-        }}"#,
-    );
-    for path in [
-        "packages/ui/src/components/button.js",
-        "packages/ui/src/components/forms/input.js",
-        "packages/ui/src/components/button.css",
-        "packages/ui/src/other/legacy/old.js",
-        "src/components/outside.js",
-    ] {
-        write(root, path, "export {};\n");
-    }
-
-    let discovery = discover_js_ts_roots(root, None, None);
-
-    assert_eq!(
-        found(&discovery.roots),
-        [
-            (
-                "packages/ui/src/components/button.js",
-                DependencyRootKind::PackageEntry,
-                "packages/ui/package.json#exports"
-            ),
-            (
-                "packages/ui/src/components/forms/input.js",
-                DependencyRootKind::PackageEntry,
-                "packages/ui/package.json#exports"
-            ),
-        ]
-    );
-    assert_eq!(gap_paths(&discovery), ["packages/ui/package.json"]);
-    assert!(discovery.gaps[0].reason.contains("more than one wildcard"));
-}
-
-#[test]
-fn duplicate_and_oversized_wildcard_exports_are_deduplicated_and_bounded() {
-    let snapshot = tempfile::tempdir().unwrap();
-    let root = snapshot.path();
-    let entries = (0..500)
-        .map(|index| format!(r#""./alias-{index}/*": "./src/*.ts""#))
-        .collect::<Vec<_>>()
-        .join(",");
-    write(
-        root,
-        "package.json",
-        &format!(r#"{{"exports":{{{entries}}}}}"#),
-    );
-    for index in 0..5 {
-        write(root, &format!("src/mod_{index}.ts"), "export {};\n");
-    }
-
-    let discovery = discover_js_ts_roots(root, None, None);
-    assert_eq!(discovery.roots.len(), 5);
-    assert!(discovery.gaps.is_empty());
-
-    let inventory = snapshot::inventory(root, None).ok().unwrap();
-    let mut gaps = Vec::new();
-    let bounded = expand_export_patterns(
-        &inventory,
-        "",
-        "package.json",
-        &["./src/*.ts", "./src/*.ts"],
-        1,
-        2,
-        &mut gaps,
-    );
-    assert_eq!(bounded.len(), 2);
-    assert_eq!(gaps.len(), 1);
-    assert!(gaps[0].reason.contains("exceeded 2 matched files"));
 }

@@ -126,6 +126,3 @@ pub(crate) async fn persist_close(
     tx.commit().await?;
     Ok((mutation, stopped_auto_merges))
 }
-
-#[cfg(test)]
-mod tests;

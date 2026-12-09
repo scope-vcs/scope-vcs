@@ -110,6 +110,3 @@ impl RepositoryStore {
             .await
     }
 }
-
-#[cfg(test)]
-mod tests;

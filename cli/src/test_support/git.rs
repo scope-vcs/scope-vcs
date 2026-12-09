@@ -17,23 +17,3 @@ pub(crate) fn run_git<const N: usize>(cwd: &Path, args: [&str; N]) -> Output {
     );
     output
 }
-
-pub(crate) fn commit_all(cwd: &Path, message: &str) -> String {
-    run_git(cwd, ["add", "-A"]);
-    run_git(
-        cwd,
-        [
-            "-c",
-            "user.name=Scope Test",
-            "-c",
-            "user.email=scope@example.test",
-            "commit",
-            "-qm",
-            message,
-        ],
-    );
-    String::from_utf8(run_git(cwd, ["rev-parse", "HEAD"]).stdout)
-        .unwrap()
-        .trim()
-        .to_owned()
-}

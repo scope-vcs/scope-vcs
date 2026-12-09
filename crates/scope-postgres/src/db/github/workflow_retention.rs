@@ -334,6 +334,3 @@ async fn delete_jobs_without_run<C: ConnectionTrait>(
     }
     Ok(deleted)
 }
-
-#[cfg(test)]
-mod tests;

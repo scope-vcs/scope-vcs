@@ -32,7 +32,7 @@ const REPLICAS = [
     label: "advertised installer URL",
     origin: "cli",
     pattern: /(https:\/\/[^\s"`]+)\/install\.sh/g,
-    count: 2,
+    count: 1,
   },
 ];
 

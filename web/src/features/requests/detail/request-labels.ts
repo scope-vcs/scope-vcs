@@ -108,7 +108,7 @@ export function eventKindLabel(kind: RequestEventKind) {
   return EVENT_LABELS[kind]
 }
 
-export function requestStatusLabel(status: RequestMergeabilityStatus) {
+function requestStatusLabel(status: RequestMergeabilityStatus) {
   return MERGEABILITY[status].label
 }
 

@@ -2,7 +2,7 @@ import type { RepositoryActor } from '@/api/types.generated'
 
 type RepoSection = 'home' | 'requests' | 'runs' | 'settings'
 
-export const REPO_SECTIONS = [
+const REPO_SECTIONS = [
   { key: 'home', label: 'Home', to: '/$owner/$repo' },
   { key: 'requests', label: 'Requests', to: '/$owner/$repo/requests' },
   { key: 'runs', label: 'Runs', to: '/$owner/$repo/runs' },

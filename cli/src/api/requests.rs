@@ -2,13 +2,13 @@ use super::*;
 use crate::api::ApiSession;
 
 #[derive(Clone, Copy)]
-pub struct RequestTarget<'a> {
+pub(crate) struct RequestTarget<'a> {
     pub owner: &'a str,
     pub repo: &'a str,
     pub request_id: &'a str,
 }
 
-pub struct StartRequestParams<'a> {
+pub(crate) struct StartRequestParams<'a> {
     pub base: Option<RequestBase>,
     pub owner: &'a str,
     pub repo: &'a str,
@@ -18,41 +18,28 @@ pub struct StartRequestParams<'a> {
     pub resolves: Vec<String>,
 }
 
-pub struct CreateRequestDiscussionParams<'a> {
+pub(crate) struct CreateRequestDiscussionParams<'a> {
     pub target: RequestTarget<'a>,
     pub body_markdown: String,
     pub client_discussion_id: String,
     pub anchor: Option<RequestDiscussionAnchorInput>,
 }
 
-pub struct CreateRequestDiscussionReplyParams<'a> {
+pub(crate) struct CreateRequestDiscussionReplyParams<'a> {
     pub target: RequestTarget<'a>,
     pub discussion_id: &'a str,
     pub body_markdown: String,
     pub client_reply_id: String,
 }
 
-pub struct RequestActivityParams<'a> {
+pub(crate) struct RequestActivityParams<'a> {
     pub target: RequestTarget<'a>,
     pub after: Option<u64>,
     pub latest: bool,
     pub limit: Option<usize>,
 }
 
-pub fn list_requests(
-    api: ApiSession<'_>,
-    owner: &str,
-    repo: &str,
-    cursor: Option<&str>,
-) -> anyhow::Result<RequestListResponse> {
-    let mut request = api.request(reqwest::Method::GET, routes::repo_requests(owner, repo));
-    if let Some(cursor) = cursor {
-        request = request.query(&[("cursor", cursor)]);
-    }
-    execute(request, format!("list requests for {owner}/{repo}"))
-}
-
-pub fn request_named(
+pub(crate) fn request_named(
     api: ApiSession<'_>,
     owner: &str,
     repo: &str,
@@ -72,7 +59,7 @@ pub fn request_named(
 }
 
 #[derive(serde::Serialize)]
-pub struct QueuePageQuery<'a> {
+pub(crate) struct QueuePageQuery<'a> {
     pub section: RequestQueueSection,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search: Option<&'a str>,
@@ -81,7 +68,7 @@ pub struct QueuePageQuery<'a> {
     pub limit: u32,
 }
 
-pub fn request_queue_page(
+pub(crate) fn request_queue_page(
     api: ApiSession<'_>,
     owner: &str,
     repo: &str,
@@ -97,7 +84,7 @@ pub fn request_queue_page(
     )
 }
 
-pub fn apply_request_attention(
+pub(crate) fn apply_request_attention(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     action: &RequestAttentionActionRequest,
@@ -115,7 +102,7 @@ pub fn apply_request_attention(
     )
 }
 
-pub fn get_request(
+pub(crate) fn get_request(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
 ) -> anyhow::Result<RequestDetailResponse> {
@@ -128,7 +115,7 @@ pub fn get_request(
     )
 }
 
-pub fn request_revisions(
+pub(crate) fn request_revisions(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     revision: Option<&str>,
@@ -157,7 +144,7 @@ pub fn request_revisions(
     )
 }
 
-pub struct RequestFileDiffParams<'a> {
+pub(crate) struct RequestFileDiffParams<'a> {
     pub target: RequestTarget<'a>,
     pub revision: &'a str,
     pub commit: Option<&'a str>,
@@ -165,7 +152,7 @@ pub struct RequestFileDiffParams<'a> {
     pub path: &'a str,
 }
 
-pub fn request_file_diff(
+pub(crate) fn request_file_diff(
     api: ApiSession<'_>,
     params: RequestFileDiffParams<'_>,
 ) -> anyhow::Result<ReviewFileDiffResponse> {
@@ -196,7 +183,7 @@ pub fn request_file_diff(
     )
 }
 
-pub fn request_checks(
+pub(crate) fn request_checks(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
 ) -> anyhow::Result<RequestChecksResponse> {
@@ -212,7 +199,7 @@ pub fn request_checks(
     )
 }
 
-pub fn approve_request_checks(
+pub(crate) fn approve_request_checks(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     expected_head_oid: GitOid,
@@ -230,7 +217,7 @@ pub fn approve_request_checks(
     )
 }
 
-pub fn close_request(
+pub(crate) fn close_request(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     query: CloseRequestQuery,
@@ -245,7 +232,7 @@ pub fn close_request(
     )
 }
 
-pub fn start_request(
+pub(crate) fn start_request(
     api: ApiSession<'_>,
     params: StartRequestParams<'_>,
 ) -> anyhow::Result<RequestMutationResponse> {
@@ -264,7 +251,7 @@ pub fn start_request(
     )
 }
 
-pub fn create_request_ask(
+pub(crate) fn create_request_ask(
     api: ApiSession<'_>,
     owner: &str,
     repo: &str,
@@ -280,7 +267,7 @@ pub fn create_request_ask(
     )
 }
 
-pub fn attach_request_change(
+pub(crate) fn attach_request_change(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     name: String,
@@ -298,7 +285,7 @@ pub fn attach_request_change(
     )
 }
 
-pub fn submit_request(
+pub(crate) fn submit_request(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
 ) -> anyhow::Result<RequestMutationResponse> {
@@ -312,7 +299,7 @@ pub fn submit_request(
     )
 }
 
-pub fn reopen_request(
+pub(crate) fn reopen_request(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
 ) -> anyhow::Result<RequestMutationResponse> {
@@ -328,7 +315,7 @@ pub fn reopen_request(
     )
 }
 
-pub fn merge_request(
+pub(crate) fn merge_request(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     expected_head_oid: GitOid,
@@ -343,7 +330,7 @@ pub fn merge_request(
     )
 }
 
-pub fn get_request_auto_merge(
+pub(crate) fn get_request_auto_merge(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
 ) -> anyhow::Result<RequestAutoMergeResponse> {
@@ -359,7 +346,7 @@ pub fn get_request_auto_merge(
     )
 }
 
-pub fn authorize_request_auto_merge(
+pub(crate) fn authorize_request_auto_merge(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     expected_revision_id: String,
@@ -381,7 +368,7 @@ pub fn authorize_request_auto_merge(
     )
 }
 
-pub fn cancel_request_auto_merge(
+pub(crate) fn cancel_request_auto_merge(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     expected_intent_id: String,
@@ -399,7 +386,7 @@ pub fn cancel_request_auto_merge(
     )
 }
 
-pub fn rate_request(
+pub(crate) fn rate_request(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     score: u8,
@@ -418,7 +405,7 @@ pub fn rate_request(
     )
 }
 
-pub fn edit_request_identity(
+pub(crate) fn edit_request_identity(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     title: Option<String>,
@@ -439,7 +426,7 @@ pub fn edit_request_identity(
     )
 }
 
-pub fn edit_request_links(
+pub(crate) fn edit_request_links(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     links: EditRequestLinksRequest,
@@ -457,7 +444,7 @@ pub fn edit_request_links(
     )
 }
 
-pub fn add_request_invitee(
+pub(crate) fn add_request_invitee(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     handle: String,
@@ -475,7 +462,7 @@ pub fn add_request_invitee(
     )
 }
 
-pub fn remove_request_invitee(
+pub(crate) fn remove_request_invitee(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     handle: String,
@@ -493,7 +480,7 @@ pub fn remove_request_invitee(
     )
 }
 
-pub fn leave_request(
+pub(crate) fn leave_request(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
 ) -> anyhow::Result<LeaveRequestResponse> {
@@ -509,7 +496,7 @@ pub fn leave_request(
     )
 }
 
-pub fn get_request_activity(
+pub(crate) fn get_request_activity(
     api: ApiSession<'_>,
     params: RequestActivityParams<'_>,
 ) -> anyhow::Result<RequestActivityPageResponse> {
@@ -535,7 +522,7 @@ pub fn get_request_activity(
     )
 }
 
-pub fn list_request_discussions(
+pub(crate) fn list_request_discussions(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     cursor: Option<&str>,
@@ -558,7 +545,7 @@ pub fn list_request_discussions(
     )
 }
 
-pub fn create_request_discussion(
+pub(crate) fn create_request_discussion(
     api: ApiSession<'_>,
     params: CreateRequestDiscussionParams<'_>,
 ) -> anyhow::Result<RequestDiscussionMutationResponse> {
@@ -580,7 +567,7 @@ pub fn create_request_discussion(
     )
 }
 
-pub fn create_request_discussion_reply(
+pub(crate) fn create_request_discussion_reply(
     api: ApiSession<'_>,
     params: CreateRequestDiscussionReplyParams<'_>,
 ) -> anyhow::Result<RequestDiscussionReplyMutationResponse> {
@@ -602,7 +589,7 @@ pub fn create_request_discussion_reply(
     )
 }
 
-pub fn resolve_request_discussion(
+pub(crate) fn resolve_request_discussion(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     discussion_id: &str,
@@ -619,7 +606,7 @@ pub fn resolve_request_discussion(
     )
 }
 
-pub fn reopen_and_reply_to_request_discussion(
+pub(crate) fn reopen_and_reply_to_request_discussion(
     api: ApiSession<'_>,
     params: CreateRequestDiscussionReplyParams<'_>,
 ) -> anyhow::Result<RequestDiscussionReplyMutationResponse> {
@@ -662,7 +649,3 @@ fn request_discussion_action_path(
         action,
     )
 }
-
-#[cfg(test)]
-#[path = "requests_tests.rs"]
-mod tests;

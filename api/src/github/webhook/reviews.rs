@@ -124,9 +124,8 @@ pub(super) fn parse(event: &str, body: &[u8]) -> Result<Option<GitHubReviewDeliv
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+
     use crate::github::webhook::GitHubWebhookEvent;
-    use scope_domain::github::account::GitHubAccountType;
 
     fn payload(action: &str, head_repo: u64, branch: &str) -> serde_json::Value {
         serde_json::json!({
@@ -148,49 +147,6 @@ mod tests {
 
     fn parse(event: &str, body: serde_json::Value) -> GitHubWebhookEvent {
         GitHubWebhookEvent::parse(event, body.to_string().as_bytes()).unwrap()
-    }
-
-    fn delivery(subject: GitHubReviewImportSubject) -> GitHubWebhookEvent {
-        GitHubWebhookEvent::ReviewActivity(GitHubReviewDelivery {
-            github_repository_id: 42,
-            pull_number: 7,
-            request_id: "req_1".to_string(),
-            accounts: match subject {
-                GitHubReviewImportSubject::Thread { .. } => {
-                    vec![GitHubAccount::new(5, "octocat", GitHubAccountType::User, None).unwrap()]
-                }
-                GitHubReviewImportSubject::Review { .. }
-                | GitHubReviewImportSubject::Reply { .. } => Vec::new(),
-            },
-            subject,
-        })
-    }
-
-    #[test]
-    fn review_events_on_request_branches_name_what_to_import() {
-        let branch = "scope/requests/req_1";
-        assert_eq!(
-            parse("pull_request_review", payload("submitted", 42, branch)),
-            delivery(GitHubReviewImportSubject::Review { review_id: 70 })
-        );
-        assert_eq!(
-            parse(
-                "pull_request_review_comment",
-                payload("created", 42, branch)
-            ),
-            delivery(GitHubReviewImportSubject::Reply { comment_id: 71 })
-        );
-        for (action, resolved) in [("resolved", true), ("unresolved", false)] {
-            assert_eq!(
-                parse("pull_request_review_thread", payload(action, 42, branch)),
-                delivery(GitHubReviewImportSubject::Thread {
-                    root_comment_id: 69,
-                    node_id: "PRRT_thread".to_string(),
-                    resolved,
-                    github_account_id: 5,
-                })
-            );
-        }
     }
 
     #[test]

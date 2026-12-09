@@ -420,6 +420,3 @@ async fn visible_commits_in_revision(
     }
     Ok(visible)
 }
-
-#[cfg(test)]
-mod tests;

@@ -5,13 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const workspaceFile = 'web/pnpm-workspace.yaml'
 const expiryByPackage = new Map([['@pierre/theme', '2027-01-28']])
 const advisoryExceptions = new Map()
-const releaseAgeExceptions = new Map([
-  ['@tanstack/oracles@0.0.1', {
-    expiry: '2026-12-11',
-    approver: 'Adam Blumoff',
-    reason: 'oracle testing dev dependency published 2026-12-03 within the 7-day minimumReleaseAge window',
-  }],
-])
+const releaseAgeExceptions = new Map()
 
 function blockList(lines, start, name) {
   const indent = lines[start].length - lines[start].trimStart().length

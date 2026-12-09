@@ -3,7 +3,6 @@ use super::{
     slabs::{frame, large, sorted},
     *,
 };
-use scope_vcs::{MergeRequest, MergeResponse};
 
 #[tokio::test]
 async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
@@ -93,26 +92,6 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
         "{}",
         String::from_utf8_lossy(&body)
     );
-    let (status, body) = native
-        .post(
-            "merge",
-            "public",
-            Some(&member()),
-            &MergeRequest {
-                base_zone_seqs: before.frontier.clone(),
-                request_ops: vec![upsert("/README.md", b"stale merge\n")],
-                uploaded_objects: vec![upload(b"stale merge\n")],
-                message: "stale merge".into(),
-                expected_incarnation_id: None,
-            },
-        )
-        .await;
-    assert_eq!(
-        status,
-        StatusCode::CONFLICT,
-        "{}",
-        String::from_utf8_lossy(&body)
-    );
     let public_history: OpenResponse = native
         .ok("open", "public", &member(), &OpenRequest::head(true))
         .await;
@@ -141,19 +120,18 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
         [&zone("private")]
     );
     let merged_readme = b"# readme, merged\n".to_vec();
-    let request = MergeRequest {
-        base_zone_seqs: BTreeMap::from([(zone("public"), rebuilt[&zone("public")])]),
-        request_ops: vec![upsert("/README.md", &merged_readme)],
-        uploaded_objects: vec![upload(&merged_readme)],
-        message: "merge after rebuild".into(),
-        expected_incarnation_id: None,
-    };
-    let (status, body) = native
-        .post("merge", "public", Some(&member()), &request)
+    let pushed = native
+        .push(
+            "public",
+            &member(),
+            &[upsert("/README.md", &merged_readme)],
+            vec![upload(&merged_readme)],
+        )
         .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-    let merged: MergeResponse = serde_json::from_slice(&body).unwrap();
-    assert_eq!(merged.merged_paths, 1);
+    assert_eq!(
+        pushed.committed_zones.keys().collect::<Vec<_>>(),
+        [&zone("public")]
+    );
     let synced: SyncResponse = native
         .ok(
             "sync",
@@ -171,33 +149,5 @@ async fn native_vcs_rebuild_moves_reclassified_paths_into_their_new_zone() {
             .objects
             .iter()
             .any(|object| object.bytes == merged_readme)
-    );
-}
-
-#[tokio::test]
-async fn native_vcs_rebuild_publishes_paths_that_turn_public() {
-    let native = native().await;
-    let notes = b"private notes, soon public\n".to_vec();
-    native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/secret/notes.md", &notes)],
-            vec![upload(&notes)],
-        )
-        .await;
-    assert!(manifest_paths(&native.open("public", &member()).await, "public").is_empty());
-
-    native.set_rules(&[]).await;
-    let opened = native.open("public", &member()).await;
-    assert_eq!(manifest_paths(&opened, "public"), ["/secret/notes.md"]);
-    let synced = native.sync("public", &member(), true).await;
-    assert!(synced.objects.iter().any(|object| object.bytes == notes));
-    let full = native.open("private", &owner()).await;
-    assert!(manifest_paths(&full, "private").is_empty());
-    let frontier = native.frontier().await;
-    assert_eq!(
-        frontier,
-        BTreeMap::from([(zone("private"), 2), (zone("public"), 1)])
     );
 }

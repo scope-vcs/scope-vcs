@@ -21,6 +21,10 @@ export function configuration(env = process.env) {
   const targetKind = nonEmpty('SCOPE_BENCH_TARGET_KIND', 'loadtest', env);
   validateTargetKind(targetKind);
   const mode = enumValue('SCOPE_AGENT_MODE', 'push', MODES, env);
+  const protocol = enumValue('SCOPE_AGENT_PROTOCOL', env.SCOPE_LOAD_PROTOCOL_LABEL?.trim() === 'native' ? 'native' : 'current', PROTOCOLS, env);
+  if (protocol === 'native' && mode === 'merge') {
+    throw new Error('SCOPE_AGENT_MODE=merge is not supported with SCOPE_AGENT_PROTOCOL=native; use SCOPE_AGENT_PROTOCOL=current');
+  }
   const stages = stageList(env.SCOPE_AGENT_STAGES || '1,8,32,128');
   const agents = positiveInteger('SCOPE_AGENT_COUNT', Math.max(...stages), env);
   if (mode === 'push' && agents < Math.max(...stages)) {
@@ -37,7 +41,7 @@ export function configuration(env = process.env) {
     token: required('SCOPE_BENCH_AUTH_TOKEN', env),
     targetKind,
     mode,
-    protocol: enumValue('SCOPE_AGENT_PROTOCOL', env.SCOPE_LOAD_PROTOCOL_LABEL?.trim() === 'native' ? 'native' : 'current', PROTOCOLS, env),
+    protocol,
     stages,
     stageSeconds: positiveNumber('SCOPE_AGENT_STAGE_SECONDS', 30, env),
     agents,

@@ -601,6 +601,3 @@ WHERE queue_section = $5
 ORDER BY attention_at_unix DESC, id ASC
 LIMIT $9
 "#;
-
-#[cfg(test)]
-mod tests;

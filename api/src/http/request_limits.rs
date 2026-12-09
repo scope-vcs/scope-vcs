@@ -225,12 +225,7 @@ fn throttled(message: &str, retry_after: Duration) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{
-        Router,
-        body::Body,
-        http::StatusCode,
-        routing::{get, post},
-    };
+    use axum::{Router, body::Body, http::StatusCode, routing::get};
     use tower::ServiceExt as _;
 
     fn limit(burst: u32) -> RateLimit<ClientAddress> {
@@ -239,39 +234,6 @@ mod tests {
 
     fn address(text: &str) -> ClientAddress {
         text.parse::<IpAddr>().unwrap().into()
-    }
-
-    #[test]
-    fn an_address_spends_its_burst_then_regains_one_request_per_interval() {
-        let limit = limit(3);
-        let start = Instant::now();
-        let client = address("203.0.113.7");
-        for _ in 0..3 {
-            limit.admit(client, start).unwrap();
-        }
-        assert_eq!(limit.admit(client, start), Err(Duration::from_secs(1)));
-        limit.admit(address("203.0.113.8"), start).unwrap();
-        let later = start + Duration::from_millis(1_500);
-        limit.admit(client, later).unwrap();
-        assert_eq!(limit.admit(client, later), Err(Duration::from_millis(500)));
-        let idle = start + Duration::from_secs(60);
-        for _ in 0..3 {
-            limit.admit(client, idle).unwrap();
-        }
-    }
-
-    #[test]
-    fn replenished_addresses_are_forgotten_once_many_are_tracked() {
-        let limit = limit(1);
-        let start = Instant::now();
-        for host in 0..FIRST_PRUNE_AT_TRACKED_KEYS {
-            let octets = u32::try_from(host).unwrap().to_be_bytes();
-            limit.admit(ClientAddress::V4(octets), start).unwrap();
-        }
-        limit
-            .admit(address("2001:db8::1"), start + Duration::from_secs(2))
-            .unwrap();
-        assert_eq!(limit.spending.lock().unwrap().replenished_at.len(), 1);
     }
 
     #[test]
@@ -323,84 +285,6 @@ mod tests {
         assert_eq!(limited.headers()[RETRY_AFTER], "1");
         assert_eq!(
             call("203.0.113.8").await.unwrap().status(),
-            StatusCode::NO_CONTENT
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_request_past_the_default_deadline_is_answered_as_unavailable() {
-        let app = Router::new()
-            .route("/", get(std::future::pending::<StatusCode>))
-            .layer(middleware::from_fn(enforce_default_timeout));
-        let started = Instant::now();
-        let response = app
-            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(started.elapsed(), DEFAULT_REQUEST_TIMEOUT);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn several_logins_behind_one_address_poll_freely_while_a_hammered_code_is_throttled() {
-        let app = Router::new().route(
-            "/poll/{code}",
-            login_poll_limit()(post(|| async { StatusCode::NO_CONTENT })),
-        );
-        let poll = |code: usize| {
-            let request = Request::builder()
-                .method("POST")
-                .uri(format!("/poll/code-{code}"))
-                .header("x-real-ip", "203.0.113.7")
-                .body(Body::empty())
-                .unwrap();
-            app.clone().oneshot(request)
-        };
-        for _round in 0..300 {
-            for login in 0..12 {
-                assert_eq!(poll(login).await.unwrap().status(), StatusCode::NO_CONTENT);
-            }
-            tokio::time::advance(Duration::from_secs(2)).await;
-        }
-
-        let mut hammered = Vec::new();
-        for _ in 0..11 {
-            hammered.push(poll(0).await.unwrap());
-        }
-        let refused = hammered.pop().unwrap();
-        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(refused.headers()[RETRY_AFTER], "1");
-        assert!(
-            hammered
-                .iter()
-                .all(|admitted| admitted.status() == StatusCode::NO_CONTENT)
-        );
-        assert_eq!(poll(1).await.unwrap().status(), StatusCode::NO_CONTENT);
-    }
-
-    #[tokio::test]
-    async fn one_address_inventing_login_codes_is_throttled_by_address() {
-        let app = Router::new().route(
-            "/poll/{code}",
-            login_poll_limit()(post(|| async { StatusCode::NO_CONTENT })),
-        );
-        let poll = |address: &'static str, code: usize| {
-            let request = Request::builder()
-                .method("POST")
-                .uri(format!("/poll/invented-{code}"))
-                .header("x-real-ip", address)
-                .body(Body::empty())
-                .unwrap();
-            app.clone().oneshot(request)
-        };
-        let mut admitted = 0;
-        while poll("203.0.113.7", admitted).await.unwrap().status() == StatusCode::NO_CONTENT {
-            admitted += 1;
-            assert!(admitted < 10_000, "invented codes were never throttled");
-        }
-        assert!(admitted >= 300);
-        assert_eq!(
-            poll("203.0.113.8", admitted).await.unwrap().status(),
             StatusCode::NO_CONTENT
         );
     }

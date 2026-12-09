@@ -27,8 +27,6 @@ use scope_product_analytics::{EventSource, ProductEvent};
 
 mod anchor;
 mod commands;
-#[cfg(test)]
-mod tests;
 
 pub(crate) struct DiscussionAnchorInput {
     pub(crate) revision_id: String,

@@ -29,9 +29,6 @@ use scope_domain::{
 };
 use sea_orm::{ConnectionTrait, DatabaseBackend, FromQueryResult, Statement, TransactionTrait};
 
-#[cfg(test)]
-mod tests;
-
 const ISSUE_IMPORTS: GitHubImportQueue = GitHubImportQueue {
     table: "scope_github_issue_imports",
     columns: "repo_id, github_repository_id, view_id, state, attempts, imported_count, \

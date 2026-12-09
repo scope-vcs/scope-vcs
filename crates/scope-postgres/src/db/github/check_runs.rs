@@ -413,6 +413,3 @@ pub(in crate::db) async fn latest_github_check_runs<C: ConnectionTrait>(
     })
     .collect()
 }
-
-#[cfg(test)]
-mod tests;

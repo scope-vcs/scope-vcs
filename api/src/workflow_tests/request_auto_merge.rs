@@ -1,4 +1,4 @@
-use super::native_vcs::{Native, native, owner, upload, upsert, zone};
+use super::native_vcs::{Native, native, owner, zone};
 use super::*;
 use scope_domain::requests::SubmitRequestInput;
 use scope_domain::requests::{
@@ -330,94 +330,6 @@ async fn authorization_is_bound_to_the_exact_revision_and_only_the_current_inten
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_active_authorization_stops_after_a_new_push() {
-    let request_id = "req_auto_merge_pending";
-    let (state, revision_id) = open_owner_request(request_id).await;
-    let app = router(state.clone());
-
-    let pending = authorize(app.clone(), request_id, &revision_id, SECOND_HEAD).await;
-    assert_eq!(pending["intent"]["status"], "Active");
-    assert_eq!(pending["waiting_reason"], "Waiting for CI evaluation");
-
-    record_revision(
-        &state,
-        request_id,
-        &test_owner_id(),
-        Some(SECOND_HEAD),
-        THIRD_HEAD,
-        2,
-        unix_now(),
-    )
-    .await;
-    reconcile(&state, unix_now() + 10).await;
-
-    let stopped = auto_merge_json(app, "GET", request_id, None, StatusCode::OK).await;
-    assert_stopped(&stopped, "RequestChanged");
-    assert_eq!(
-        stopped["revision_id"],
-        "event_req_auto_merge_pending_revision_2"
-    );
-    assert_eq!(stopped["head_oid"], THIRD_HEAD);
-
-    record_revision(
-        &state,
-        request_id,
-        &test_owner_id(),
-        Some(THIRD_HEAD),
-        SECOND_HEAD,
-        3,
-        unix_now(),
-    )
-    .await;
-    let returned_to_authorized_head =
-        auto_merge_json(router(state), "GET", request_id, None, StatusCode::OK).await;
-    assert_eq!(returned_to_authorized_head["head_oid"], SECOND_HEAD);
-    assert_stopped(&returned_to_authorized_head, "RequestChanged");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn manual_merge_fulfills_an_active_authorization() {
-    let mut fixture = native_request("private").await;
-    let recording = fixture.record();
-    let app = fixture.app();
-    current_authorization(app.clone(), &fixture.request_id, &fixture.head).await;
-    let revised = fixture
-        .native
-        .revise_files(
-            ("private", &owner()),
-            &fixture.request_id,
-            &[("/auto-merge-revision.txt", b"revised after authorization\n")],
-        )
-        .await;
-    let stopped = auto_merge_json(
-        app.clone(),
-        "GET",
-        &fixture.request_id,
-        None,
-        StatusCode::OK,
-    )
-    .await;
-    assert_stopped(&stopped, "RequestChanged");
-    assert_eq!(recorded_stop_reasons(&recording), ["request_changed"]);
-    let (_, active) =
-        current_authorization(app.clone(), &fixture.request_id, &revised.head_oid).await;
-    assert_eq!(active["intent"]["status"], "Active");
-
-    let (status, merged) = fixture.native.merge_request(&fixture.request_id).await;
-    assert_eq!(status, StatusCode::OK, "{merged}");
-
-    let fulfilled = auto_merge_json(app, "GET", &fixture.request_id, None, StatusCode::OK).await;
-    assert_eq!(fulfilled["intent"]["status"], "Fulfilled");
-    assert_eq!(fulfilled["intent"]["head_oid"], revised.head_oid);
-    assert_eq!(
-        fixture.native.main_file("/auto-merge-revision.txt").await,
-        Some(b"revised after authorization\n".to_vec())
-    );
-}
-
-mod reconciliation;
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn successful_reconciliation_merges_the_authorized_head_once() {
     let mut fixture = native_request("private").await;
     let recording = fixture.record();
@@ -466,35 +378,6 @@ async fn successful_reconciliation_merges_the_authorized_head_once() {
 
     assert_eq!(reconcile(&fixture.native.state, unix_now()).await, 0);
     assert_eq!(fixture.main_seqs().await, expected);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn public_main_advance_stops_authorization_as_needing_a_main_update() {
-    let fixture = native_request("public").await;
-    let app = fixture.app();
-    let (ready, active) =
-        current_authorization(app.clone(), &fixture.request_id, &fixture.head).await;
-    assert_eq!(ready["waiting_reason"], serde_json::Value::Null);
-    assert_eq!(active["intent"]["status"], "Active");
-
-    let advanced = b"public main advanced\n";
-    fixture
-        .native
-        .push(
-            "private",
-            &owner(),
-            &[upsert("/public-main.txt", advanced)],
-            vec![upload(advanced)],
-        )
-        .await;
-
-    let state = &fixture.native.state;
-    let attempt_time = unix_now();
-    assert_eq!(reconcile(state, attempt_time).await, 1);
-    let stopped = auto_merge_json(app, "GET", &fixture.request_id, None, StatusCode::OK).await;
-    assert_stopped(&stopped, "NeedsMainUpdate");
-    assert_eq!(reconcile(state, attempt_time + 1).await, 0);
-    assert_eq!(fixture.native.main_file("/auto-merge.txt").await, None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

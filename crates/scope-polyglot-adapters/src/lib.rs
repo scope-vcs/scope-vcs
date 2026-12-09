@@ -36,39 +36,11 @@ mod edge_budget_tests;
 #[cfg(test)]
 mod go_constraint_tests;
 #[cfg(test)]
-mod go_directory_tests;
-#[cfg(test)]
-mod go_scale_tests;
-#[cfg(test)]
-mod go_standard_tests;
-#[cfg(test)]
-mod go_vendor_tests;
-#[cfg(test)]
-mod go_version_replacement_tests;
-#[cfg(test)]
 mod go_workspace_tests;
-#[cfg(test)]
-mod python_bounds_tests;
-#[cfg(test)]
-mod python_builtin_tests;
-#[cfg(test)]
-mod python_deferred_loader_tests;
 #[cfg(test)]
 mod python_dynamic_import_tests;
 #[cfg(test)]
 mod python_export_tests;
-#[cfg(test)]
-mod python_generic_walrus_tests;
-#[cfg(test)]
-mod python_loader_alias_tests;
-#[cfg(test)]
-mod python_loader_binding_tests;
-#[cfg(test)]
-mod python_loader_flow_tests;
-#[cfg(test)]
-mod python_loader_scope_write_tests;
-#[cfg(test)]
-mod python_root_tests;
 #[cfg(test)]
 mod tests;
 

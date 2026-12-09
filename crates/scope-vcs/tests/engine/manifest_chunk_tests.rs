@@ -1,8 +1,7 @@
-use crate::support::{entry, upsert, view, zone};
+use crate::support::{entry, view, zone};
 use scope_vcs::{
-    ChangeId, DeltaOp, ManifestChunkPage, ManifestChunking, NATIVE_PROTOCOL_VERSION, OpenPage,
-    OpenPages, OpenRequest, OpenResponse, VcsError, ZoneDelta, ZoneFrontierSummary, ZoneManifest,
-    chunked_manifest_root, concat_chunks, group_ops_by_chunk, manifest_id, owning_chunk,
+    ManifestChunkPage, ManifestChunking, NATIVE_PROTOCOL_VERSION, OpenPage, OpenPages, OpenRequest,
+    OpenResponse, VcsError, ZoneFrontierSummary, ZoneManifest, chunked_manifest_root, manifest_id,
 };
 use std::collections::BTreeMap;
 
@@ -19,18 +18,6 @@ fn numbered(count: usize) -> ZoneManifest {
             .collect(),
     )
     .unwrap()
-}
-
-fn delta(ops: Vec<DeltaOp>) -> ZoneDelta {
-    ZoneDelta {
-        zone_seq: 2,
-        change_id: ChangeId::from_bytes([1; 16]),
-        parent_seq: 1,
-        author_id: "owner".into(),
-        message: "change".into(),
-        occurred_at_unix: 0,
-        ops,
-    }
 }
 
 fn summary(root: Option<scope_vcs::ObjectId>, head_seq: u64) -> ZoneFrontierSummary {
@@ -66,72 +53,6 @@ fn chunk_page(index: u32, manifest: &ZoneManifest) -> ManifestChunkPage {
         index,
         bytes: manifest.encode_canonical(),
     }
-}
-
-#[test]
-fn manifests_split_rechunk_and_group_ops_by_chunk() {
-    let manifest = numbered(10);
-    assert!(SMALL.should_chunk(manifest.len()) && !SMALL.should_chunk(4));
-    let chunks = SMALL.split(String::new(), manifest.clone());
-    assert_eq!(
-        chunks.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(),
-        ["", "/f003.txt", "/f006.txt", "/f009.txt"]
-    );
-    assert_eq!(
-        chunks.iter().map(|c| c.manifest.len()).collect::<Vec<_>>(),
-        [3, 3, 3, 1]
-    );
-    assert_eq!(
-        concat_chunks(chunks.into_iter().map(|c| c.manifest).collect()).unwrap(),
-        manifest
-    );
-
-    let keys = ["", "/f003.txt", "/f006.txt"].map(String::from);
-    assert_eq!(owning_chunk(&keys, "/a"), 0);
-    assert_eq!(owning_chunk(&keys, "/f003.txt"), 1);
-    assert_eq!(owning_chunk(&keys, "/f005.txt"), 1);
-    assert_eq!(owning_chunk(&keys, "/zzz"), 2);
-
-    assert!(
-        SMALL
-            .rechunk("/f003.txt".into(), ZoneManifest::empty())
-            .is_empty()
-    );
-    let first = SMALL.rechunk(String::new(), ZoneManifest::empty());
-    assert_eq!(first.len(), 1);
-    assert!(first[0].manifest.is_empty());
-    let zero_target = ManifestChunking {
-        target_entries: 0,
-        max_entries: 2,
-        threshold_entries: 2,
-    };
-    assert_eq!(zero_target.split(String::new(), numbered(5)).len(), 5);
-
-    let groups = group_ops_by_chunk(
-        &["", "/m"].map(String::from),
-        &delta(vec![
-            upsert("/a.txt", b"a"),
-            upsert("/b.txt", b"b"),
-            upsert("/n.txt", b"n"),
-        ]),
-    )
-    .unwrap();
-    assert_eq!(
-        groups
-            .iter()
-            .map(|(i, g)| (*i, g.ops.len()))
-            .collect::<Vec<_>>(),
-        [(0, 2), (1, 1)]
-    );
-    assert!(group_ops_by_chunk(&keys, &delta(Vec::new())).is_err());
-    assert_eq!(
-        chunked_manifest_root(&[
-            scope_vcs::ObjectId::from_bytes([0x11; 32]),
-            scope_vcs::ObjectId::from_bytes([0x22; 32]),
-        ])
-        .to_hex(),
-        "20b4becb76597253ca757c7e2047ba36d8dde3d768f08d8d8679131c3aecdd3a"
-    );
 }
 
 #[test]

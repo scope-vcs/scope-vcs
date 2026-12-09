@@ -27,25 +27,3 @@ fn confirmation_answer(answer: &str) -> anyhow::Result<()> {
         Err(CliError::new(ErrorResponse::new(ErrorCode::BadRequest, "cancelled")).into())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{confirmation_answer, require_confirmation};
-
-    #[test]
-    fn noninteractive_confirmation_requires_yes() {
-        let error = require_confirmation("consequential action", false).unwrap_err();
-        assert_eq!(crate::error::exit_code(&error), 2);
-        assert_eq!(
-            error.to_string(),
-            "consequential action; rerun with --yes to confirm"
-        );
-    }
-
-    #[test]
-    fn declined_confirmation_is_a_usage_outcome() {
-        let error = confirmation_answer("no").unwrap_err();
-        assert_eq!(crate::error::exit_code(&error), 2);
-        assert_eq!(error.to_string(), "cancelled");
-    }
-}

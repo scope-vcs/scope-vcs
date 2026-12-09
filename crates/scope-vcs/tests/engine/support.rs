@@ -3,10 +3,7 @@ use scope_domain::{
     repo_config::{RepoConfig, RepoConfigFileRule},
     views::{ViewDefinition, ViewId, ViewReaders, ViewZones, Views, ZoneId},
 };
-use scope_vcs::{
-    ChangeId, DeltaOp, FileMode, MainHistory, VersionSide, ZoneDelta, ZoneEntry, ZoneManifest,
-    blob_id,
-};
+use scope_vcs::{DeltaOp, FileMode, MainHistory, VersionSide, ZoneEntry, ZoneManifest, blob_id};
 
 pub(crate) struct ManifestHistory<'a, F> {
     pub(crate) base: &'a ZoneManifest,
@@ -70,18 +67,6 @@ pub(crate) fn manifest(entries: &[(&str, &[u8])]) -> ZoneManifest {
             .collect(),
     )
     .unwrap()
-}
-
-pub(crate) fn delta(parent_seq: u64, ops: Vec<DeltaOp>) -> ZoneDelta {
-    ZoneDelta {
-        zone_seq: parent_seq + 1,
-        change_id: ChangeId::from_bytes([7; 16]),
-        parent_seq,
-        author_id: "author".into(),
-        message: "change".into(),
-        occurred_at_unix: 1_700_000_000,
-        ops: ZoneDelta::sorted_ops(ops),
-    }
 }
 
 pub(crate) fn deterministic_bytes(len: usize, seed: u64) -> Vec<u8> {

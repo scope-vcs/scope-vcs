@@ -1,9 +1,9 @@
 use crate::error::ApiError;
+use crate::languages::language_breakdown;
 use scope_api_contract::ZoneId;
 use scope_domain::{
     policy::ScopePath, projection_views::repo_scope_path as domain_repo_scope_path,
 };
-use scope_languages::language_breakdown;
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]

@@ -6,7 +6,6 @@ use scope_domain::{
 };
 use std::process::Output;
 
-mod open_views;
 mod reads;
 
 pub(super) const MEMBER_SUBJECT: &str = "user_agent_member";
@@ -221,10 +220,6 @@ impl ViewRepo {
             _server: server,
             root: tempfile::tempdir().unwrap(),
         }
-    }
-
-    pub(super) async fn start(config: RepoConfig, files: &[(&str, &str)]) -> Self {
-        Self::serve(seeded(config, files).await).await
     }
 
     pub(super) async fn agent() -> Self {

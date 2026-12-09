@@ -1,9 +1,9 @@
 import type { GitHubConnectionResponse } from '../../api/types.generated'
 import { formatUnixMonthDay } from '../../lib/date-format'
 
-export const MAIN_PUBLICATION_NOT_ALLOWED =
+const MAIN_PUBLICATION_NOT_ALLOWED =
   'Only a maintainer who reads the full view and can change file visibility can turn this on.'
-export const MAIN_PUBLICATION_UNCONFIRMED =
+const MAIN_PUBLICATION_UNCONFIRMED =
   'This GitHub repository is public and not confirmed. Allow it above before publishing main.'
 
 type GitHubMainPublicationView = {

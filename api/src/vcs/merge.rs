@@ -1,24 +1,20 @@
 use super::{
     access::{NativeRepo, NativeWriter},
-    compaction,
     objects::{self, Uploads, ZoneObjects},
-    paths::{self, ZoneOps},
+    paths::ZoneOps,
     read, rebuild,
     storage::{self, StagedObjects},
-    write::{current_frontier, notify_repo_change, random_change_id, unix_now, validate_message},
+    write::{random_change_id, unix_now},
 };
-use crate::{error::ApiError, repo_events::RepoChangeReason, state::AppState};
+use crate::{error::ApiError, state::AppState};
 use scope_domain::{policy::ScopePath, views::ZoneId};
-use scope_postgres::{
-    db::{
-        NativeCommit, NativeObjectWrite, NativePathState, NativeSlabWrite, NativeZoneCommit,
-        NativeZoneHead,
-    },
-    error::{PostgresError, PostgresErrorKind},
+use scope_postgres::db::{
+    NativeCommit, NativeObjectWrite, NativePathState, NativeSlabWrite, NativeZoneCommit,
+    NativeZoneHead,
 };
 use scope_vcs::{
-    ChangeId, CommittedZone, DeltaOp, FileMode, MainHistory, MergeConflict, MergeRequest,
-    MergeResponse, ObjectId, VcsError, VersionSide, merge_zone_deltas,
+    DeltaOp, FileMode, MainHistory, MergeConflict, ObjectId, VcsError, VersionSide,
+    merge_zone_deltas,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -258,65 +254,6 @@ async fn merged_objects(
     Ok(needed)
 }
 
-pub(super) enum MergeOutcome {
-    Landed(MergeResponse),
-    Conflicted(MergeResponse),
-}
-
-enum Landing {
-    Committed(MergeResponse),
-    NotCommitted(MergeOutcome),
-}
-
-enum Abort {
-    Api(ApiError),
-    Commit(PostgresError),
-}
-
-impl From<ApiError> for Abort {
-    fn from(error: ApiError) -> Self {
-        Self::Api(error)
-    }
-}
-
-impl From<PostgresError> for Abort {
-    fn from(error: PostgresError) -> Self {
-        Self::Api(error.into())
-    }
-}
-
-#[derive(Debug)]
-enum SlabCleanup<'a> {
-    Keep,
-    Discard,
-    DiscardUnlessAmbiguous(&'a PostgresError),
-}
-
-fn slab_cleanup(result: &Result<Landing, Abort>) -> SlabCleanup<'_> {
-    match result {
-        Ok(Landing::Committed(_)) => SlabCleanup::Keep,
-        Ok(Landing::NotCommitted(_)) | Err(Abort::Api(_)) => SlabCleanup::Discard,
-        Err(Abort::Commit(error)) => SlabCleanup::DiscardUnlessAmbiguous(error),
-    }
-}
-
-fn committed_response(
-    mut frontier: BTreeMap<ZoneId, u64>,
-    committed_zones: &BTreeMap<ZoneId, CommittedZone>,
-    change_id: ChangeId,
-    merged_paths: usize,
-) -> MergeResponse {
-    for (zone, committed) in committed_zones {
-        frontier.insert(zone.clone(), committed.zone_seq);
-    }
-    MergeResponse {
-        change_id: Some(change_id),
-        frontier,
-        merged_paths,
-        conflicts: Vec::new(),
-    }
-}
-
 pub(super) struct MergeInput<'a> {
     pub(super) writer: &'a NativeWriter,
     pub(super) zone_ops: &'a ZoneOps,
@@ -325,53 +262,6 @@ pub(super) struct MergeInput<'a> {
     pub(super) base_zone_seqs: &'a BTreeMap<ZoneId, u64>,
     pub(super) base_overlay: Option<&'a ZoneOps>,
     pub(super) message: &'a str,
-}
-
-pub(super) async fn merge(
-    state: &AppState,
-    writer: NativeWriter,
-    request: MergeRequest,
-) -> Result<MergeOutcome, ApiError> {
-    let repo = &writer.repo;
-    if request
-        .expected_incarnation_id
-        .as_ref()
-        .is_some_and(|expected| *expected != repo.incarnation_id)
-    {
-        return Err(ApiError::conflict(
-            "repository was recreated; clone again with scope clone --native",
-        ));
-    }
-    validate_message(&request.message)?;
-    let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &request.request_ops)?;
-    rebuild::ensure_current_policy(state, repo).await?;
-    let uploads = Uploads::verify(request.uploaded_objects)?;
-    let uploaded =
-        objects::verify_possession(state, (&repo.repo_id, None), &zone_ops, &uploads).await?;
-    let staged = storage::stage(state, repo.incarnation(), uploaded).await?;
-    let input = MergeInput {
-        writer: &writer,
-        zone_ops: &zone_ops,
-        uploads: &uploads,
-        staged: &staged,
-        base_zone_seqs: &request.base_zone_seqs,
-        base_overlay: None,
-        message: &request.message,
-    };
-    let result = land(state, &input).await;
-    match slab_cleanup(&result) {
-        SlabCleanup::Keep => {}
-        SlabCleanup::Discard => storage::discard(state, &staged.slabs).await,
-        SlabCleanup::DiscardUnlessAmbiguous(error) => {
-            storage::discard_unless_ambiguous(state, &staged.slabs, error).await;
-        }
-    }
-    match result {
-        Ok(Landing::Committed(response)) => Ok(MergeOutcome::Landed(response)),
-        Ok(Landing::NotCommitted(outcome)) => Ok(outcome),
-        Err(Abort::Api(error)) => Err(error),
-        Err(Abort::Commit(error)) => Err(error.into()),
-    }
 }
 
 async fn merge_zones(
@@ -472,7 +362,6 @@ pub(super) enum Planned {
 pub(super) struct ReadyCommit {
     pub(super) commit: NativeCommit,
     pub(super) merged_slabs: Vec<NativeSlabWrite>,
-    pub(super) merged_paths: usize,
 }
 
 pub(super) fn native_commit(
@@ -531,69 +420,12 @@ pub(super) async fn plan_commit(
         Ok(commit) => Ok(Planned::Ready(Box::new(ReadyCommit {
             commit,
             merged_slabs,
-            merged_paths,
         }))),
         Err(error) => {
             storage::discard(state, &merged_slabs).await;
             Err(error)
         }
     }
-}
-
-async fn not_committed(
-    state: &AppState,
-    repo: &NativeRepo,
-    conflicts: Vec<MergeConflict>,
-) -> Result<Landing, Abort> {
-    let response = MergeResponse {
-        change_id: None,
-        frontier: current_frontier(state, repo).await?,
-        merged_paths: 0,
-        conflicts,
-    };
-    Ok(Landing::NotCommitted(if response.conflicts.is_empty() {
-        MergeOutcome::Landed(response)
-    } else {
-        MergeOutcome::Conflicted(response)
-    }))
-}
-
-async fn land(state: &AppState, input: &MergeInput<'_>) -> Result<Landing, Abort> {
-    let repo = &input.writer.repo;
-    for attempt in 1..=MERGE_ATTEMPTS {
-        let ready = match plan_commit(state, input).await? {
-            Planned::Ready(ready) => ready,
-            Planned::Conflicted(conflicts) => return not_committed(state, repo, conflicts).await,
-            Planned::Unchanged => return not_committed(state, repo, Vec::new()).await,
-        };
-        let ReadyCommit {
-            commit,
-            merged_slabs,
-            merged_paths,
-        } = *ready;
-        let change_id = commit.change_id;
-        let frontier = current_frontier(state, repo).await?;
-        match state.metadata.native_vcs().commit(commit).await {
-            Ok(committed_zones) => {
-                notify_repo_change(state, repo, RepoChangeReason::PushReceived).await;
-                compaction::schedule(state, repo, &committed_zones);
-                return Ok(Landing::Committed(committed_response(
-                    frontier,
-                    &committed_zones,
-                    change_id,
-                    merged_paths,
-                )));
-            }
-            Err(error) => {
-                storage::discard_unless_ambiguous(state, &merged_slabs, &error).await;
-                if error.kind != PostgresErrorKind::Conflict || attempt == MERGE_ATTEMPTS {
-                    return Err(Abort::Commit(error));
-                }
-                tracing::debug!(%error, attempt, "native merge raced another push; retrying");
-            }
-        }
-    }
-    Err(ApiError::conflict("main kept moving during the merge; retry").into())
 }
 
 #[cfg(test)]

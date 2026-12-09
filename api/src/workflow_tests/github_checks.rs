@@ -11,18 +11,13 @@ use scope_api_contract::routes::{repo_request_checks, repo_request_merge};
 use scope_domain::requests::{Request as ScopeRequest, RequestCheckEvaluation};
 use std::sync::{Mutex, atomic::Ordering};
 
+mod approval;
 mod carrier_pull_requests;
-mod checks;
-mod delivery_queue;
-mod github_connection_and_runs;
 mod github_main_publication;
 mod public;
-mod public_repositories;
-mod push_failures;
 mod results;
 mod review_bot_gate;
 mod review_imports;
-mod run_page;
 
 pub(super) const REQUIRED_CHECK: &str = "ci / test";
 pub(super) const REQUEST_FILE: &str = "/request.txt";
@@ -270,10 +265,6 @@ impl OwnerRequest {
             Some(&serde_json::json!({ "expected_head_oid": self.head() }).to_string()),
         )
         .await
-    }
-
-    pub(super) async fn merge(&self) -> Response {
-        merge(&self.state, &self.request_id).await
     }
 }
 

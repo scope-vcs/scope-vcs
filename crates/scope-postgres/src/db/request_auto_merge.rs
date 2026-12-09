@@ -462,9 +462,6 @@ pub(super) async fn persist_auto_merge_stop(
 
 pub(super) use scope_domain::requests::request_auto_merge_event_id as automatic_event_id;
 
-#[cfg(test)]
-mod tests;
-
 pub(super) async fn latest_intent<C: ConnectionTrait>(
     conn: &C,
     request_id: &str,

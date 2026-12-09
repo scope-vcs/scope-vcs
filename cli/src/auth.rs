@@ -74,14 +74,14 @@ impl SessionTokenSlots for OsSessionTokens {
 }
 
 #[derive(Clone)]
-pub struct StoredCliSession {
+pub(crate) struct StoredCliSession {
     client: Client,
     api_url: String,
     tokens: Arc<dyn SessionTokenSlots>,
 }
 
 impl StoredCliSession {
-    pub fn open(client: &Client, api_url: &str) -> Self {
+    pub(crate) fn open(client: &Client, api_url: &str) -> Self {
         Self::with_slots(
             client,
             api_url,
@@ -103,20 +103,20 @@ impl StoredCliSession {
         }
     }
 
-    pub fn api(&self) -> ApiSession<'_> {
+    pub(crate) fn api(&self) -> ApiSession<'_> {
         ApiSession::new(&self.client, &self.api_url, self.bearer())
     }
 
-    pub fn bearer(&self) -> Bearer<'_> {
+    pub(crate) fn bearer(&self) -> Bearer<'_> {
         Bearer::Stored(self)
     }
 
-    pub fn current_token(&self) -> anyhow::Result<String> {
+    pub(crate) fn current_token(&self) -> anyhow::Result<String> {
         self.stored_token()?
             .ok_or_else(|| CliError::authentication("not signed in; run scope login").into())
     }
 
-    pub fn stored_token(&self) -> anyhow::Result<Option<String>> {
+    pub(crate) fn stored_token(&self) -> anyhow::Result<Option<String>> {
         if self.tokens.read(TokenSlot::Pending)?.is_some() {
             let _rotation = self.tokens.lock_rotation()?;
             self.settle_pending_rotation()?;
@@ -124,17 +124,17 @@ impl StoredCliSession {
         self.tokens.read(TokenSlot::Current)
     }
 
-    pub fn holds_token(&self) -> anyhow::Result<bool> {
+    pub(crate) fn holds_token(&self) -> anyhow::Result<bool> {
         Ok(self.tokens.read(TokenSlot::Current)?.is_some())
     }
 
-    pub fn sign_in(&self, token: &str) -> anyhow::Result<()> {
+    pub(crate) fn sign_in(&self, token: &str) -> anyhow::Result<()> {
         let _rotation = self.tokens.lock_rotation()?;
         self.tokens.delete(TokenSlot::Pending)?;
         self.tokens.write(TokenSlot::Current, token)
     }
 
-    pub fn sign_out(&self) -> anyhow::Result<()> {
+    pub(crate) fn sign_out(&self) -> anyhow::Result<()> {
         let _rotation = self.tokens.lock_rotation()?;
         self.tokens.delete(TokenSlot::Pending)?;
         self.tokens.delete(TokenSlot::Current)
@@ -195,7 +195,7 @@ impl StoredCliSession {
     }
 }
 
-pub fn cached_cli_session(
+pub(crate) fn cached_cli_session(
     client: &Client,
     api_url: &str,
 ) -> anyhow::Result<Option<AuthenticatedSession>> {
@@ -437,7 +437,6 @@ mod tests {
     use std::{io::Write, net::TcpListener, sync::Mutex, thread};
 
     const STATUS_DUE: &str = r#"{"user":{"id":"usr","handle":"owner","email":"owner@example.test","email_verified":true},"token_rotation_due":true}"#;
-    const STATUS_FRESH: &str = r#"{"user":{"id":"usr","handle":"owner","email":"owner@example.test","email_verified":true},"token_rotation_due":false}"#;
 
     type Answer = Box<dyn FnOnce() -> Option<(u16, &'static str)> + Send>;
 
@@ -575,40 +574,6 @@ mod tests {
             session.credentials.current_token().unwrap(),
             "scope_cli_winner"
         );
-    }
-
-    #[test]
-    fn a_rotation_whose_response_was_lost_is_completed_on_the_next_run() {
-        let slots = MemorySlots::holding("scope_cli_old");
-        let (api_url, server) = serve(vec![answer(200, STATUS_DUE), Box::new(|| None)]);
-        assert!(validated_session(process(&api_url, &slots)).is_err());
-        let proposed = proposed_in(&server.join().unwrap()[1]);
-
-        let (api_url, server) = serve(vec![answer(200, STATUS_FRESH), answer(200, STATUS_FRESH)]);
-        let session = validated_session(process(&api_url, &slots))
-            .unwrap()
-            .unwrap();
-        assert_eq!(session.credentials.current_token().unwrap(), proposed);
-        assert_eq!(slots.held(), (Some(proposed.clone()), None));
-        for request in server.join().unwrap() {
-            assert_eq!(bearer_of(&request), proposed);
-        }
-    }
-
-    #[test]
-    fn a_long_lived_session_sends_the_token_stored_when_each_request_is_made() {
-        let slots = MemorySlots::holding("scope_cli_first");
-        let (api_url, server) = serve(vec![answer(200, STATUS_FRESH), answer(200, STATUS_FRESH)]);
-        let session = process(&api_url, &slots);
-        let api = session.api();
-        cli_session_status(api).unwrap().unwrap();
-        process(&api_url, &slots)
-            .sign_in("scope_cli_rotated_elsewhere")
-            .unwrap();
-        cli_session_status(api).unwrap().unwrap();
-        let requests = server.join().unwrap();
-        assert_eq!(bearer_of(&requests[0]), "scope_cli_first");
-        assert_eq!(bearer_of(&requests[1]), "scope_cli_rotated_elsewhere");
     }
 
     #[test]

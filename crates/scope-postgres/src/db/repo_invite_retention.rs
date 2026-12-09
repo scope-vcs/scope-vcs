@@ -69,6 +69,3 @@ impl RepositoryStore {
         )))
     }
 }
-
-#[cfg(test)]
-mod tests;

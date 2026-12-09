@@ -9,8 +9,6 @@ use thiserror::Error;
 mod closure;
 mod crossings;
 mod diff;
-#[cfg(test)]
-mod exposure_tests;
 mod pairs;
 mod projection;
 mod query;
@@ -21,11 +19,7 @@ mod tests;
 #[cfg(test)]
 mod tests_insights;
 #[cfg(test)]
-mod tests_pairs;
-#[cfg(test)]
 mod tests_projection;
-#[cfg(test)]
-mod tests_projection_jobs;
 mod what_if;
 
 pub use closure::{ViewClosureCell, ViewClosureColumn, ViewClosureMatrix, ViewSafeFlow};

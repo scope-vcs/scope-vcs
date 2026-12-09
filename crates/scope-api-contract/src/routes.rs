@@ -283,8 +283,6 @@ routes! {
             vcs_slab(view: &str, owner: &str, repo: &str, zone: &str, slab_id: &str);
         VCS_OBJECTS = "/vcs/v1/{view}/{owner}/{repo}/objects",
             vcs_objects(view: &str, owner: &str, repo: &str);
-        VCS_MERGE = "/vcs/v1/{view}/{owner}/{repo}/merge",
-            vcs_merge(view: &str, owner: &str, repo: &str);
         VCS_REQUEST_REVISIONS = "/vcs/v1/{view}/{owner}/{repo}/requests/{request_id}/revisions",
             vcs_request_revisions(view: &str, owner: &str, repo: &str, request_id: &str);
         DEV_BENCH_CLI_SESSION = "/v1/dev/bench/cli-session";

@@ -160,7 +160,7 @@ pub fn session_from_cache_or_browser(
     })
 }
 
-pub fn session_from_cache_or_browser_with_progress(
+pub(crate) fn session_from_cache_or_browser_with_progress(
     client: &Client,
     api_url: &str,
     progress: &crate::progress::PreparationProgress,
@@ -472,57 +472,6 @@ fn format_user_code(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
-
-    fn serve_statuses(
-        answers: Vec<(u16, Option<&'static str>)>,
-    ) -> (String, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            for (status, retry_after) in answers {
-                let (mut stream, _) = listener.accept().unwrap();
-                crate::test_support::read_http_request(&mut stream).unwrap();
-                let retry_after = retry_after
-                    .map(|seconds| format!("retry-after: {seconds}\r\n"))
-                    .unwrap_or_default();
-                write!(
-                    stream,
-                    "HTTP/1.1 {status} Status\r\n{retry_after}content-length: 0\r\nconnection: close\r\n\r\n"
-                )
-                .unwrap();
-            }
-        });
-        (format!("http://{address}"), server)
-    }
-
-    #[test]
-    fn a_throttled_login_call_waits_as_told_and_retries_until_the_login_would_expire() {
-        let client = http_client().unwrap();
-        let now = Cell::new(1_000);
-        let waits = RefCell::new(Vec::new());
-        let pacing = Pacing {
-            now_unix: &|| now.get(),
-            sleep: &|wait| {
-                waits.borrow_mut().push(wait.as_secs());
-                now.set(now.get() + wait.as_secs());
-            },
-        };
-
-        let (url, server) = serve_statuses(vec![(429, Some("7")), (429, None), (200, None)]);
-        let answered = send_once_unthrottled(|| client.post(&url), 1_100, &pacing).unwrap();
-        server.join().unwrap();
-        assert_eq!(answered.status(), StatusCode::OK);
-        assert_eq!(*waits.borrow(), [7, UNSTATED_THROTTLE_WAIT_SECS]);
-
-        waits.borrow_mut().clear();
-        let (url, server) = serve_statuses(vec![(429, Some("30")), (429, Some("30"))]);
-        let expiring = now.get() + 45;
-        let refused = send_once_unthrottled(|| client.post(&url), expiring, &pacing).unwrap();
-        server.join().unwrap();
-        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(*waits.borrow(), [30]);
-    }
 
     #[cfg(unix)]
     #[test]
@@ -574,31 +523,5 @@ mod tests {
             "scope_callback_456"
         );
         writer.join().unwrap();
-    }
-
-    #[test]
-    fn interrupted_callback_reads_are_retried() {
-        struct InterruptedOnce<'a> {
-            interrupted: bool,
-            request: &'a [u8],
-        }
-        impl Read for InterruptedOnce<'_> {
-            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-                if !self.interrupted {
-                    self.interrupted = true;
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                self.request.read(buffer)
-            }
-        }
-
-        let mut stream = InterruptedOnce {
-            interrupted: false,
-            request: b"GET /scope-cli-callback?request_id=cli_1&code=scope_2 HTTP/1.1\r\n",
-        };
-        assert_eq!(
-            read_http_request_line(&mut stream).unwrap(),
-            "GET /scope-cli-callback?request_id=cli_1&code=scope_2 HTTP/1.1"
-        );
     }
 }

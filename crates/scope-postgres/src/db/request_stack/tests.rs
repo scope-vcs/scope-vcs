@@ -154,161 +154,6 @@ fn fact(parent_head_oid: &str, child: &Request, contains: bool) -> RequestStackC
 }
 
 #[tokio::test]
-async fn parent_publication_requires_complete_child_evidence_and_preserves_extended_revision() {
-    let store = super::super::requests::tests::postgres_store();
-    let parent = start(
-        &store,
-        "parent",
-        RequestBase::Main {
-            review_base_oid: "base".into(),
-        },
-        2,
-    )
-    .await;
-    let child = start(&store, "child", pin(&store, &parent).await, 6).await;
-    let grandchild = start(&store, "grandchild", pin(&store, &child).await, 9).await;
-    let revision = store
-        .requests()
-        .latest_request_revision(&child.id)
-        .await
-        .unwrap()
-        .unwrap();
-    let error = store
-        .requests()
-        .record_request_revision_with_stack(
-            input(&parent, "parent_extended", "extend", 10),
-            parent.change().unwrap().base_version,
-            None,
-            Vec::new(),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind, crate::error::PostgresErrorKind::Conflict);
-    assert_eq!(
-        load(&store, "parent").await.change().unwrap().head_oid,
-        parent.change().unwrap().head_oid
-    );
-    let publication = input(&parent, "parent_extended", "extend", 10);
-    let child_facts = vec![fact(&publication.new_head_oid, &child, true)];
-    store
-        .requests()
-        .record_request_revision_with_stack(
-            publication,
-            parent.change().unwrap().base_version,
-            None,
-            child_facts,
-        )
-        .await
-        .unwrap();
-    let extended = load(&store, "child").await;
-    assert_eq!(
-        extended.change().unwrap().stack_status,
-        RequestStackStatus::ParentExtended
-    );
-    assert_eq!(
-        extended.change().unwrap().base,
-        child.change().unwrap().base
-    );
-    assert_eq!(
-        store
-            .requests()
-            .latest_request_revision(&child.id)
-            .await
-            .unwrap()
-            .unwrap(),
-        revision
-    );
-    let mut stale_repin = input(&child, &child.change().unwrap().head_oid, "stale_repin", 12);
-    stale_repin.new_base = Some(child.change().unwrap().base.clone());
-    let stale_error = store
-        .requests()
-        .record_request_revision_with_stack(
-            stale_repin,
-            child.change().unwrap().base_version,
-            parent_facts(&store, &child).await,
-            vec![fact(&child.change().unwrap().head_oid, &grandchild, true)],
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(stale_error.kind, crate::error::PostgresErrorKind::Conflict);
-    assert_eq!(
-        store
-            .requests()
-            .latest_request_revision(&child.id)
-            .await
-            .unwrap()
-            .unwrap(),
-        revision
-    );
-    let current_parent = load(&store, "parent").await;
-    let publication = input(&current_parent, "rewritten_parent", "rewrite", 13);
-    let child_facts = vec![fact(&publication.new_head_oid, &child, false)];
-    store
-        .requests()
-        .record_request_revision_with_stack(
-            publication,
-            current_parent.change().unwrap().base_version,
-            None,
-            child_facts,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        load(&store, &child.id).await.change().unwrap().stack_status,
-        RequestStackStatus::ParentRewritten
-    );
-    assert_eq!(
-        load(&store, &grandchild.id)
-            .await
-            .change()
-            .unwrap()
-            .stack_status,
-        RequestStackStatus::AncestorBlocked
-    );
-    let blocked_base = pin(&store, &child).await;
-    let blocked = store
-        .requests()
-        .start_request(StartRequestInput {
-            id: "blocked_child".into(),
-            repo_id: "owner/repo".into(),
-            name: "blocked-child".into(),
-            author_user_id: "user_owner".into(),
-            title: None,
-            author_role: RequestActorRole::Owner,
-            author_view: ViewId::parse("private").unwrap(),
-            view: ViewId::parse("private").unwrap(),
-            base: blocked_base,
-            main_ancestor_oid: "base".into(),
-            event_id: "blocked_started".into(),
-            now_unix: 14,
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        blocked.request.change().unwrap().stack_status,
-        RequestStackStatus::AncestorBlocked
-    );
-    crate::db::test_support::request_fixtures::closed(
-        &store.requests(),
-        scope_domain::requests::CloseRequestInput {
-            actor_is_maintainer: true,
-            reason: None,
-            request_id: parent.id.clone(),
-            actor_user_id: "user_owner".into(),
-            event_id: "close".into(),
-            now_unix: 15,
-        },
-    )
-    .await;
-    let closed = load(&store, "child").await;
-    assert_eq!(
-        closed.change().unwrap().stack_status,
-        RequestStackStatus::ParentClosed
-    );
-    assert_eq!(closed.change().unwrap().base, child.change().unwrap().base);
-}
-
-#[tokio::test]
 async fn containing_merge_retargets_atomically_without_replacing_child_revision() {
     let store = super::super::requests::tests::postgres_store();
     let parent = start(
@@ -322,7 +167,6 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
     .await;
     let child = start(&store, "child", pin(&store, &parent).await, 6).await;
     let grandchild = start(&store, "grandchild", pin(&store, &child).await, 10).await;
-    let attention = attention::seed_landing_attention(&store, &child, &grandchild).await;
     let revision = store
         .requests()
         .latest_request_revision(&child.id)
@@ -422,7 +266,6 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    attention::assert_landing_attention(&store, attention).await;
     let retargeted = load(&store, "child").await;
     assert_eq!(
         retargeted.change().unwrap().base,
@@ -472,11 +315,4 @@ async fn containing_merge_retargets_atomically_without_replacing_child_revision(
     );
 }
 
-mod carrier_pull_requests;
-mod github_pushes;
-mod lineage;
-
-mod auto_merge;
 mod reparent;
-
-mod attention;

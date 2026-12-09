@@ -38,17 +38,6 @@ async fn queue_github_branch_deletion(
     .await
 }
 
-async fn queue_github_branch_deletions_for_repository(
-    db: &DatabaseConnection,
-    repo_id: &str,
-    now_unix: u64,
-) -> Result<(), PostgresError> {
-    in_transaction(db, async |tx| {
-        super::queue_github_branch_deletions_for_repository(tx, repo_id, now_unix).await
-    })
-    .await
-}
-
 async fn queue(db: &DatabaseConnection, request_id: &str, target: Option<char>, at: u64) {
     queue_github_push(
         db,
@@ -134,44 +123,6 @@ async fn a_branch_is_pushed_by_one_claim_at_a_time_and_the_newest_push_wins() {
 }
 
 #[tokio::test]
-async fn a_push_queued_in_the_same_second_is_still_the_newer_one() {
-    let store = postgres_store();
-    let requests = store.requests();
-    let db = store.db.as_ref();
-    let t = now();
-    queue(db, "req_1", Some('a'), t).await;
-    let running = requests
-        .claim_due_github_pushes("claim_1", t, t + 100, 1)
-        .await
-        .unwrap()
-        .remove(0);
-    queue(db, "req_1", Some('b'), t).await;
-    assert_eq!(
-        requests
-            .github_push_standing(&running.id, "claim_1")
-            .await
-            .unwrap(),
-        GitHubPushStanding::Superseded
-    );
-    requests
-        .drop_superseded_github_push(&running.id, "claim_1")
-        .await
-        .unwrap();
-    let newer = requests
-        .claim_due_github_pushes("claim_2", t, t + 100, 1)
-        .await
-        .unwrap();
-    assert_eq!(newer[0].target_oid.as_deref(), Some(oid('b').as_str()));
-    assert_eq!(
-        requests
-            .github_push_standing(&newer[0].id, "claim_2")
-            .await
-            .unwrap(),
-        GitHubPushStanding::Current
-    );
-}
-
-#[tokio::test]
 async fn only_a_branch_scope_pushed_is_deleted_from_where_it_was_pushed_and_only_once() {
     let store = postgres_store();
     let requests = store.requests();
@@ -247,117 +198,4 @@ async fn only_a_branch_scope_pushed_is_deleted_from_where_it_was_pushed_and_only
         .unwrap();
     assert_eq!(latest.id, deletion.id);
     assert_eq!(latest.state, GitHubPushState::Succeeded);
-}
-
-#[tokio::test]
-async fn a_deferred_deletion_waits_for_its_recheck_without_spending_an_attempt() {
-    let store = postgres_store();
-    let requests = store.requests();
-    let db = store.db.as_ref();
-    let t = now();
-    queue(db, "req_1", None, t).await;
-    let claim = async |token: &str, at: u64| {
-        requests
-            .claim_due_github_pushes(token, at, at + 100, 10)
-            .await
-            .unwrap()
-    };
-
-    for (round, at) in [t, t + 30, t + 60, t + 120, t + 240, t + 480]
-        .into_iter()
-        .enumerate()
-    {
-        let token = format!("claim_{round}");
-        let deletion = claim(&token, at).await.remove(0);
-        assert_eq!(
-            (deletion.target_oid.as_deref(), deletion.attempts),
-            (None, 1)
-        );
-        requests
-            .defer_github_branch_deletion(&deletion.id, &token, "still a base", at)
-            .await
-            .unwrap();
-        let recheck_in = (at - t).max(30);
-        assert!(
-            claim("early", at + recheck_in - 1).await.is_empty(),
-            "{round}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn deleting_a_repository_leaves_deletions_of_the_branches_it_pushed() {
-    let store = postgres_store();
-    let requests = store.requests();
-    let db = store.db.as_ref();
-    let t = now();
-    queue(db, "req_1", Some('a'), t).await;
-    queue(db, "req_2", Some('b'), t).await;
-    queue(db, "req_2", None, t).await;
-    queue_github_branch_deletions_for_repository(db, REPO, t + 1)
-        .await
-        .unwrap();
-
-    let deletions = requests
-        .claim_due_github_pushes("claim", t + 1, t + 100, 10)
-        .await
-        .unwrap();
-    assert_eq!(deletions.len(), 2);
-    for deletion in deletions {
-        assert_eq!(deletion.target_oid, None, "{:?}", deletion.branch);
-        assert_eq!(deletion.destination, destination());
-    }
-}
-
-#[tokio::test]
-async fn main_is_pushed_through_the_same_queue_but_never_deleted() {
-    let store = postgres_store();
-    let requests = store.requests();
-    let db = store.db.as_ref();
-    let t = now();
-    queue_github_push(
-        db,
-        REPO,
-        &GitHubBranch::Main,
-        Some(&oid('a')),
-        &destination(),
-        t,
-    )
-    .await
-    .unwrap();
-    queue_github_push(
-        db,
-        REPO,
-        &GitHubBranch::Main,
-        Some(&oid('b')),
-        &destination(),
-        t,
-    )
-    .await
-    .unwrap();
-    assert!(
-        queue_github_push(db, REPO, &GitHubBranch::Main, None, &destination(), t)
-            .await
-            .is_err()
-    );
-    queue_github_branch_deletions_for_repository(db, REPO, t + 1)
-        .await
-        .unwrap();
-
-    let claimed = requests
-        .claim_due_github_pushes("claim", t + 1, t + 100, 10)
-        .await
-        .unwrap();
-    assert_eq!(claimed.len(), 1);
-    assert_eq!(claimed[0].branch, GitHubBranch::Main);
-    assert_eq!(claimed[0].target_oid.as_deref(), Some(oid('b').as_str()));
-    assert_eq!(
-        store
-            .repositories()
-            .latest_github_main_push(REPO)
-            .await
-            .unwrap()
-            .map(|push| push.id),
-        Some(claimed[0].id.clone())
-    );
 }

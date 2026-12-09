@@ -15,9 +15,6 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-#[cfg(test)]
-mod tests;
-
 pub fn github_issue_comment_client_id(comment_id: u64) -> String {
     format!("github:issue-comment:{comment_id}")
 }

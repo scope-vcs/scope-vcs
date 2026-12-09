@@ -1,8 +1,8 @@
 use scope_api_contract::CLI_PROTOCOL_VERSION;
 use std::sync::OnceLock;
 
-pub const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_SHA: &str = match option_env!("SCOPE_BUILD_SHA") {
+pub(crate) const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const BUILD_SHA: &str = match option_env!("SCOPE_BUILD_SHA") {
     Some(sha) => sha,
     None => "development",
 };

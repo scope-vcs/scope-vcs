@@ -5,7 +5,6 @@ use crate::{
     auth::{clerk::*, tokens::*},
     config::*,
     git::command::*,
-    runtime_budgets::{BudgetedObjectStore, RuntimeBudgetConfig, RuntimeBudgets},
     state::*,
 };
 use axum::{
@@ -18,7 +17,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode, jwk::JwkSet};
-use scope_domain::policy::{LabelRule, Policy, ScopePath};
+use scope_domain::policy::{Policy, ScopePath};
 use scope_domain::{
     account::UserAccount,
     repo_config::RepoConfig,
@@ -39,7 +38,6 @@ mod account_deletion;
 mod auth;
 mod auth_fixtures;
 mod cli_auth;
-mod cli_downloads;
 mod clone_access;
 mod cross_repo_isolation;
 mod custom_views;
@@ -51,27 +49,20 @@ mod fake_github;
 mod git_client;
 mod github_checks;
 mod github_connection;
-mod github_issue_imports;
-mod github_run_imports;
 mod history;
 mod http;
 mod mcp;
 mod native_vcs;
 mod repo_cleanup;
-mod repo_collaboration_access;
 mod repo_events;
 mod repo_invites;
 mod repo_lifecycle;
-mod repo_metadata;
-mod repo_route_reads;
 mod repo_visibility;
 mod request_attachments;
-mod request_attention;
 mod request_auto_merge;
 mod request_discussions;
 mod request_stacks_publication;
 mod requests;
-mod runtime_budgets;
 
 use auth_fixtures::*;
 use git_client::*;

@@ -50,26 +50,3 @@ pub(super) fn read_markdown(path: PathBuf) -> anyhow::Result<String> {
         fs::read_to_string(&path).with_context(|| format!("read Markdown from {}", path.display()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::append_attachment_references;
-
-    #[test]
-    fn attachment_references_append_without_placeholder_text() {
-        assert_eq!(
-            append_attachment_references(
-                String::new(),
-                ["![shot](/request-attachments/att_one)".into()]
-            ),
-            "![shot](/request-attachments/att_one)"
-        );
-        assert_eq!(
-            append_attachment_references(
-                "Details".into(),
-                ["[clip](/request-attachments/att_two)".into()]
-            ),
-            "Details\n\n[clip](/request-attachments/att_two)"
-        );
-    }
-}

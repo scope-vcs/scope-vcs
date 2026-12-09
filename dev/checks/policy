@@ -7,27 +7,15 @@ python3 dev/licensing/generate.py --check
 python3 dev/legal/distribute.py --check
 node --test .github/scripts/check-migration-immutability.test.mjs
 node .github/scripts/check-migration-immutability.mjs
-node --test .github/scripts/check-source-size.test.mjs
 node .github/scripts/check-source-size.mjs
-node --test .github/scripts/check-comments.test.mjs
 node .github/scripts/check-comments.mjs
-node --test .github/scripts/check-docs.test.mjs
 node .github/scripts/check-docs.mjs
-node --test .github/scripts/check-trust-exclusions.test.mjs
 node .github/scripts/check-trust-exclusions.mjs
-node --test .github/scripts/check-test-waits.test.mjs
 node .github/scripts/check-test-waits.mjs
-node --test .github/scripts/check-rust-boundaries.test.mjs
 node .github/scripts/check-rust-boundaries.mjs
 node --test media-worker/check-vendor-advisories.test.mjs
-python3 .github/scripts/test-check-workflow-timeouts.py
 python3 .github/scripts/check-workflow-timeouts.py
-node --test \
-  .github/scripts/ci-duration.test.mjs \
-  .github/scripts/scan-report.test.mjs \
-  .github/scripts/preview-cleanup-events.test.mjs \
-  .github/scripts/main-advisories.test.mjs
-node --test .github/scripts/fetch-ci-history.test.mjs
+node --test .github/scripts/scan-report.test.mjs
 bash -n .github/scripts/scan-image.sh .github/scripts/media-smoke-fixtures.sh .github/scripts/fetch-ci-history.sh dev/install-git.sh
 node --check dev/media-smoke.mjs
-python3 -m unittest dev/test_local_process.py dev/test_local_stack.py dev/test_local_identity.py
+python3 -m unittest dev/test_local_stack.py

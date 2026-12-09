@@ -4,8 +4,8 @@ use crate::{
     error::CliError,
     execution::emit,
     git_repo::{
-        GitRepo, StaleRefLease, fetch_scope_remote_with_bearer, git_output_in_repo,
-        push_head_to_ref_with_bearer, scope_remote_head_oid, try_run_git_in_repo,
+        GitRepo, StaleRefLease, fetch_scope_remote_with_bearer, is_ancestor,
+        push_head_to_ref_with_bearer, scope_remote_head_oid, tree_oid, try_run_git_in_repo,
     },
     git_transport::ScopeRemote,
 };
@@ -52,16 +52,8 @@ fn refresh_main(
     scope_remote_head_oid(git_repo, &target.remote, DEFAULT_SCOPE_BRANCH)
 }
 
-fn tree(git_repo: &GitRepo, commit: &str) -> anyhow::Result<String> {
-    let output = git_output_in_repo(git_repo, &["rev-parse", &format!("{commit}^{{tree}}")])?;
-    if !output.status.success() {
-        anyhow::bail!("read the tree of {commit} failed");
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_string())
-}
-
 fn align_head(git_repo: &GitRepo, pushed: &str, main: &str) -> anyhow::Result<bool> {
-    if main == pushed || tree(git_repo, main)? != tree(git_repo, pushed)? {
+    if main == pushed || tree_oid(git_repo, main)? != tree_oid(git_repo, pushed)? {
         return Ok(false);
     }
     try_run_git_in_repo(
@@ -97,7 +89,7 @@ pub(super) fn push(
     head: &str,
 ) -> anyhow::Result<()> {
     if let Some(main) = &main
-        && !try_run_git_in_repo(git_repo, &["merge-base", "--is-ancestor", main, head])?
+        && !is_ancestor(git_repo, main, head)?
     {
         return Err(CliError::conflict(
             "Scope main has commits this branch does not contain; run git pull --rebase, then rerun scope push --main",

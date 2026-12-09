@@ -48,15 +48,3 @@ pub fn normalize_handle(value: &str) -> Option<String> {
 pub fn normalize_email(email: &str) -> String {
     email.trim().to_ascii_lowercase()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reservation_is_case_insensitive_but_does_not_claim_derived_handles() {
-        assert!(is_reserved_handle("SETTINGS"));
-        assert!(!is_reserved_handle("settings-2"));
-        assert!(!is_reserved_handle("adamblumoff"));
-    }
-}

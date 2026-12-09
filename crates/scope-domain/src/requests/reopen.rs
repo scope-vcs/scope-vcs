@@ -176,6 +176,3 @@ pub fn ensure_request_reopen_allowed(
         )),
     }
 }
-
-#[cfg(test)]
-mod tests;

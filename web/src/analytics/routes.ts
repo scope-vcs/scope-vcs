@@ -66,13 +66,9 @@ const routesByName = new Map(
   )),
 )
 
-export function analyticsRouteDecisionForId(routeId: string | undefined) {
+function analyticsRouteDecisionForId(routeId: string | undefined) {
   if (!routeId || !(routeId in routeDecisions)) return null
   return routeDecisions[routeId as keyof typeof routeDecisions]
-}
-
-export function analyticsRouteIds() {
-  return Object.keys(routeDecisions)
 }
 
 export function analyticsRouteForId(routeId: string | undefined) {

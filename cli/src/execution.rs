@@ -22,19 +22,19 @@ pub fn configure(options: Options) -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("CLI execution options were already configured"))
 }
 
-pub fn options() -> &'static Options {
+pub(crate) fn options() -> &'static Options {
     OPTIONS.get_or_init(Options::default)
 }
 
-pub fn json() -> bool {
+pub(crate) fn json() -> bool {
     options().json
 }
 
-pub fn interactive() -> bool {
+pub(crate) fn interactive() -> bool {
     !options().non_interactive && io::stdin().is_terminal() && io::stderr().is_terminal()
 }
 
-pub fn emit<T: Serialize>(
+pub(crate) fn emit<T: Serialize>(
     command: &'static str,
     result: &T,
     human_lines: Vec<String>,

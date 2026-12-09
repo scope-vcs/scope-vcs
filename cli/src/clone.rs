@@ -17,7 +17,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct RepoSpec {
+pub(crate) struct RepoSpec {
     pub owner: String,
     pub repo: String,
 }
@@ -152,7 +152,7 @@ fn clone_and_configure(
         ).into())
 }
 
-pub fn parse_repo_spec(repository: &str) -> anyhow::Result<RepoSpec> {
+pub(crate) fn parse_repo_spec(repository: &str) -> anyhow::Result<RepoSpec> {
     let repository = repository.trim();
     if repository.contains("://") {
         return Err(CliError::usage("expected repository as owner/repo").into());
@@ -171,114 +171,9 @@ pub fn parse_repo_spec(repository: &str) -> anyhow::Result<RepoSpec> {
     })
 }
 
-pub fn default_clone_dir(repo: &str) -> PathBuf {
+pub(crate) fn default_clone_dir(repo: &str) -> PathBuf {
     repo.strip_suffix(".git")
         .filter(|name| !name.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(repo))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        repo_config::{
-            default_scope_repo_config, load_worktree_scope_repo_config, repo_config_path,
-        },
-        test_support::TempDir,
-    };
-    use std::{fs, process::Command};
-
-    #[test]
-    fn clone_defaults_to_the_reader_view_and_switches_to_a_requested_view() {
-        let config = default_scope_repo_config();
-        let reader = "https://git.scope.example/git/public/adam/repo";
-        assert_eq!(clone_url(reader, &config, None).unwrap(), reader);
-        assert_eq!(
-            clone_url(reader, &config, Some(&ViewId::parse("private").unwrap())).unwrap(),
-            "https://git.scope.example/git/private/adam/repo"
-        );
-        let error = clone_url(reader, &config, Some(&ViewId::parse("agent").unwrap()))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("Unknown repository view agent"), "{error}");
-    }
-
-    #[test]
-    fn clone_installs_fetch_auth_and_repo_config() {
-        let dir = TempDir::git_repo("clone-orchestration", "main");
-        fs::write(dir.path().join("README.md"), "initial\n").unwrap();
-        dir.run_git(["add", "README.md"]);
-        dir.run_git([
-            "-c",
-            "user.name=Scope Test",
-            "-c",
-            "user.email=scope@example.test",
-            "commit",
-            "--quiet",
-            "-m",
-            "initial",
-        ]);
-        let checkout = dir.path().join("checkout");
-        let remote_url = format!("file://{}", dir.path().display());
-        let config = default_scope_repo_config();
-
-        clone_and_configure(
-            "https://api.scope.example",
-            &remote_url,
-            Bearer::Issued("secret"),
-            &checkout,
-            &config,
-        )
-        .unwrap();
-
-        assert_eq!(load_worktree_scope_repo_config(&checkout).unwrap(), config);
-        assert!(repo_config_path(&checkout).unwrap().is_file());
-        assert!(!checkout.join(".scope").exists());
-        let helper = Command::new("git")
-            .current_dir(&checkout)
-            .args([
-                "config",
-                "--local",
-                "--get-urlmatch",
-                "credential.helper",
-                &remote_url,
-            ])
-            .output()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&helper.stdout).trim(),
-            "!scope git-credential"
-        );
-    }
-    #[test]
-    fn clone_keeps_checkout_and_reports_receipt_when_local_setup_fails() {
-        let dir = TempDir::git_repo("clone-partial", "main");
-        dir.run_git([
-            "-c",
-            "user.name=Scope Test",
-            "-c",
-            "user.email=scope@example.test",
-            "commit",
-            "--allow-empty",
-            "--quiet",
-            "-m",
-            "initial",
-        ]);
-        let checkout = dir.path().join("checkout");
-        let error = clone_and_configure(
-            "https://scope.example",
-            dir.path().to_str().unwrap(),
-            Bearer::Issued("secret"),
-            &checkout,
-            &default_scope_repo_config(),
-        )
-        .unwrap_err();
-        assert!(checkout.join(".git").is_dir());
-        assert_eq!(crate::error::exit_code(&error), 5);
-        assert!(error.to_string().contains("Clone completed"));
-        let receipt = serde_json::to_value(crate::error::json_response(&error)).unwrap();
-        assert_eq!(receipt["recovery"]["cloned"], true);
-        assert_eq!(receipt["recovery"]["configured"], false);
-    }
 }

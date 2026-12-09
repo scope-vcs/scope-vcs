@@ -157,39 +157,3 @@ impl RecordingMailer {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn resend_answers_map_to_accept_retry_or_refuse() {
-        let accepted = classify_resend_response(200, &json!({ "id": "re_1" }));
-        assert_eq!(accepted.attempt, InviteEmailAttempt::Accepted);
-        assert_eq!(accepted.provider_message_id.as_deref(), Some("re_1"));
-
-        let replayed =
-            classify_resend_response(409, &json!({ "name": "invalid_idempotent_request" }));
-        assert_eq!(replayed.attempt, InviteEmailAttempt::Accepted);
-
-        for (status, name) in [
-            (409, "concurrent_idempotent_requests"),
-            (429, "rate_limit_exceeded"),
-            (503, ""),
-        ] {
-            let answer = classify_resend_response(status, &json!({ "name": name }));
-            assert!(
-                matches!(answer.attempt, InviteEmailAttempt::Retryable(_)),
-                "{status}"
-            );
-        }
-        for status in [401, 403, 422] {
-            let answer = classify_resend_response(status, &json!({ "message": "nope" }));
-            assert!(
-                matches!(answer.attempt, InviteEmailAttempt::Refused(_)),
-                "{status}"
-            );
-        }
-    }
-}

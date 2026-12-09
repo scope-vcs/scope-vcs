@@ -19,7 +19,7 @@ use tree::ProcessTree;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_STDERR_BYTES: usize = 1024 * 1024;
 
-pub fn run_cancellable(
+pub(crate) fn run_cancellable(
     command: &mut Command,
     input: Option<Vec<u8>>,
     token: &CancellationToken,

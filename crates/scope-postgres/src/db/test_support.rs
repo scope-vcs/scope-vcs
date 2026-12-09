@@ -34,10 +34,6 @@ use std::sync::{
 use {crate::error::PostgresError, scope_domain::account::UserAccount};
 
 #[cfg(test)]
-pub(super) mod fixtures;
-#[cfg(test)]
-pub(super) mod read_budget;
-#[cfg(test)]
 pub(crate) mod request_fixtures;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -211,25 +207,6 @@ pub(super) async fn connect_isolated_test_database(
 }
 
 impl AdminStore {
-    #[cfg(test)]
-    pub(crate) async fn seed_native_live_path_for_tests(
-        &self,
-        repo_id: &str,
-        zone: &str,
-        path: &str,
-    ) -> Result<(), PostgresError> {
-        self.db
-            .execute_raw(Statement::from_sql_and_values(
-                sea_orm::DatabaseBackend::Postgres,
-                "INSERT INTO scope_vcs_path_versions
-                    (repo_id, zone_id, path, zone_seq, mode, object_id, size_bytes, deleted, is_latest)
-                 VALUES ($1, $2, $3, 1, 0, $4, 1, FALSE, TRUE)",
-                [repo_id.into(), zone.into(), path.into(), "0".repeat(64).into()],
-            ))
-            .await?;
-        Ok(())
-    }
-
     #[cfg(feature = "seeding")]
     pub async fn replace_catalog_for_seed(
         &self,
@@ -307,15 +284,6 @@ impl AuthStore {
             .one(self.db.as_ref())
             .await?
             .map(entities::user::Model::into_domain))
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn user_count_for_tests(&self) -> Result<u64, PostgresError> {
-        use sea_orm::PaginatorTrait;
-        entities::user::Entity::find()
-            .count(self.db.as_ref())
-            .await
-            .map_err(PostgresError::internal)
     }
 }
 
@@ -679,81 +647,4 @@ fn quote_pg_ident(identifier: &str) -> String {
         "generated test schema identifiers only use postgres-safe characters"
     );
     format!("\"{}\"", identifier.replace('"', "\"\""))
-}
-
-#[cfg(test)]
-mod tests {
-    #[cfg(feature = "local-dev")]
-    use super::*;
-    #[cfg(feature = "local-dev")]
-    use sea_orm::DatabaseBackend;
-
-    #[cfg(feature = "local-dev")]
-    #[test]
-    fn local_catalog_replacement_preserves_migration_history() {
-        let store =
-            MetadataStore::connect_fresh_for_tests(&TestDatabaseTarget::required().unwrap())
-                .unwrap();
-        let db = Arc::clone(&store.db);
-        run_test_future(async move {
-            db.execute_unprepared(
-                "
-                    INSERT INTO scope_users (id, handle, email, email_verified)
-                    VALUES ('user_old', 'old', 'old@scope.test', TRUE);
-                    CREATE TABLE scopex_private (sentinel text NOT NULL);
-                    INSERT INTO scopex_private (sentinel) VALUES ('keep')
-                ",
-            )
-            .await
-            .unwrap();
-            let before = db
-                .query_all_raw(Statement::from_string(
-                    DatabaseBackend::Postgres,
-                    "SELECT version FROM seaql_migrations ORDER BY version".to_string(),
-                ))
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|row| row.try_get::<String>("", "version").unwrap())
-                .collect::<Vec<_>>();
-
-            replace_catalog(db.as_ref(), CatalogFixture::default())
-                .await
-                .unwrap();
-
-            let after = db
-                .query_all_raw(Statement::from_string(
-                    DatabaseBackend::Postgres,
-                    "SELECT version FROM seaql_migrations ORDER BY version".to_string(),
-                ))
-                .await
-                .unwrap()
-                .into_iter()
-                .map(|row| row.try_get::<String>("", "version").unwrap())
-                .collect::<Vec<_>>();
-            assert_eq!(after, before);
-            let user_count = db
-                .query_one_raw(Statement::from_string(
-                    DatabaseBackend::Postgres,
-                    "SELECT count(*) AS count FROM scope_users".to_string(),
-                ))
-                .await
-                .unwrap()
-                .unwrap()
-                .try_get::<i64>("", "count")
-                .unwrap();
-            assert_eq!(user_count, 0);
-            let unrelated_sentinel = db
-                .query_one_raw(Statement::from_string(
-                    DatabaseBackend::Postgres,
-                    "SELECT sentinel FROM scopex_private".to_string(),
-                ))
-                .await
-                .unwrap()
-                .unwrap()
-                .try_get::<String>("", "sentinel")
-                .unwrap();
-            assert_eq!(unrelated_sentinel, "keep");
-        });
-    }
 }

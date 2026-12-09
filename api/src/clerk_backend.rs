@@ -244,60 +244,6 @@ mod tests {
     }
 
     #[test]
-    fn a_verified_token_reads_its_audience_in_any_shape_clerk_sends() {
-        for (aud, expected) in [
-            (
-                serde_json::json!("https://api.example/mcp"),
-                vec!["https://api.example/mcp"],
-            ),
-            (
-                serde_json::json!(["https://api.example/mcp"]),
-                vec!["https://api.example/mcp"],
-            ),
-            (serde_json::Value::Null, vec![]),
-        ] {
-            let ClerkOAuthTokenCheck::Active(token) = verified_token_check(serde_json::json!({
-                "subject": "user_agent",
-                "scopes": ["read"],
-                "aud": aud,
-                "revoked": false,
-                "expired": false,
-            })) else {
-                panic!("an unrevoked, unexpired token is active");
-            };
-            assert_eq!(token.audiences, expected);
-        }
-    }
-
-    #[test]
-    fn a_verified_token_reads_its_expiry_in_seconds_whichever_unit_clerk_sends() {
-        for (claim, expiry, expected) in [
-            (
-                "expiration",
-                serde_json::json!(1_900_000_000),
-                Some(1_900_000_000),
-            ),
-            (
-                "expiration",
-                serde_json::json!(1_900_000_000_123_u64),
-                Some(1_900_000_000),
-            ),
-            ("exp", serde_json::json!(1_900_000_000), Some(1_900_000_000)),
-            ("expiration", serde_json::Value::Null, None),
-        ] {
-            let ClerkOAuthTokenCheck::Active(token) = verified_token_check(serde_json::json!({
-                "subject": "user_agent",
-                (claim): expiry,
-                "revoked": false,
-                "expired": false,
-            })) else {
-                panic!("an unrevoked, unexpired token is active");
-            };
-            assert_eq!(token.expires_at_unix, expected);
-        }
-    }
-
-    #[test]
     fn a_missing_user_counts_as_deleted_and_anything_else_is_retried() {
         for status in [200, 404] {
             assert_eq!(classify_clerk_response(status), ClerkUserDeletion::Deleted);

@@ -34,7 +34,7 @@ struct RepoStatePaths {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WorktreeRepoConfigPresence {
+pub(crate) enum WorktreeRepoConfigPresence {
     Absent,
     ConfigOnly,
     StateOnly,
@@ -42,14 +42,14 @@ pub enum WorktreeRepoConfigPresence {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WorktreeRepoConfigSync {
+pub(crate) enum WorktreeRepoConfigSync {
     Created,
     BaseRecovered,
     Unchanged,
 }
 
 impl WorktreeRepoConfigSync {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Created => "created",
             Self::BaseRecovered => "base_recovered",
@@ -58,7 +58,7 @@ impl WorktreeRepoConfigSync {
     }
 }
 
-pub fn worktree_scope_repo_config_presence(
+pub(crate) fn worktree_scope_repo_config_presence(
     git_root: &Path,
 ) -> anyhow::Result<WorktreeRepoConfigPresence> {
     let paths = repo_state_paths(git_root)?;
@@ -87,7 +87,7 @@ pub fn worktree_scope_repo_config_presence(
     })
 }
 
-pub fn sync_missing_worktree_scope_repo_config(
+pub(crate) fn sync_missing_worktree_scope_repo_config(
     git_root: &Path,
     server_config: &RepoConfig,
 ) -> anyhow::Result<WorktreeRepoConfigSync> {
@@ -152,12 +152,12 @@ fn outdated_repo_config(bytes: &[u8]) -> Option<serde_json::Value> {
         })
 }
 
-pub fn is_linked_worktree(git_root: &Path) -> anyhow::Result<bool> {
+pub(crate) fn is_linked_worktree(git_root: &Path) -> anyhow::Result<bool> {
     let [git_dir, common_dir] = git_paths(git_root, &["--git-dir", "--git-common-dir"])?;
     Ok(git_dir.canonicalize()? != common_dir.canonicalize()?)
 }
 
-pub fn ensure_scope_repo_config_exists(git_root: &Path) -> anyhow::Result<bool> {
+pub(crate) fn ensure_scope_repo_config_exists(git_root: &Path) -> anyhow::Result<bool> {
     let paths = repo_state_paths(git_root)?;
     ensure_safe_state_directory_exists(&paths.directory)?;
     discard_outdated_worktree_scope_repo_config(&paths)?;
@@ -181,13 +181,13 @@ pub fn ensure_scope_repo_config_exists(git_root: &Path) -> anyhow::Result<bool> 
     }
 }
 
-pub struct SyncedWorktreeRepoConfig {
+pub(crate) struct SyncedWorktreeRepoConfig {
     pub path: PathBuf,
     pub config: RepoConfig,
     pub base_hash: String,
 }
 
-pub fn load_synced_worktree_scope_repo_config(
+pub(crate) fn load_synced_worktree_scope_repo_config(
     git_root: &Path,
 ) -> anyhow::Result<SyncedWorktreeRepoConfig> {
     let paths = repo_state_paths(git_root)?;
@@ -198,7 +198,7 @@ pub fn load_synced_worktree_scope_repo_config(
     })
 }
 
-pub fn load_worktree_scope_repo_config(git_root: &Path) -> anyhow::Result<RepoConfig> {
+pub(crate) fn load_worktree_scope_repo_config(git_root: &Path) -> anyhow::Result<RepoConfig> {
     read_repo_config(&repo_config_path(git_root)?)
 }
 
@@ -207,7 +207,7 @@ fn read_repo_config(path: &Path) -> anyhow::Result<RepoConfig> {
     RepoConfig::parse_json(&bytes).context("parse Scope repo config")
 }
 
-pub fn load_worktree_scope_repo_config_base_hash(git_root: &Path) -> anyhow::Result<String> {
+pub(crate) fn load_worktree_scope_repo_config_base_hash(git_root: &Path) -> anyhow::Result<String> {
     read_repo_config_base_hash(&repo_state_paths(git_root)?.state)
 }
 
@@ -231,11 +231,11 @@ pub fn repo_config_path(git_root: &Path) -> anyhow::Result<PathBuf> {
     Ok(repo_state_paths(git_root)?.config)
 }
 
-pub fn default_scope_repo_config() -> RepoConfig {
+pub(crate) fn default_scope_repo_config() -> RepoConfig {
     RepoConfig::with_default_zone(Views::builtin().full_only_zone().clone())
 }
 
-pub fn worktree_views(git_root: &Path) -> anyhow::Result<Views> {
+pub(crate) fn worktree_views(git_root: &Path) -> anyhow::Result<Views> {
     let paths = repo_state_paths(git_root)?;
     let bytes = match fs::read(&paths.config) {
         Ok(bytes) => bytes,
@@ -254,7 +254,7 @@ pub fn worktree_views(git_root: &Path) -> anyhow::Result<Views> {
         .views)
 }
 
-pub fn write_worktree_scope_repo_config(
+pub(crate) fn write_worktree_scope_repo_config(
     git_root: &Path,
     config: &RepoConfig,
 ) -> anyhow::Result<()> {
@@ -273,7 +273,7 @@ pub fn write_worktree_scope_repo_config_with_base(
     mark_worktree_scope_repo_config_synced(git_root, config)
 }
 
-pub fn mark_worktree_scope_repo_config_synced(
+pub(crate) fn mark_worktree_scope_repo_config_synced(
     git_root: &Path,
     config: &RepoConfig,
 ) -> anyhow::Result<()> {
@@ -293,7 +293,7 @@ pub fn mark_worktree_scope_repo_config_synced(
     write_config_atomically(&paths.state, &json, "Scope repo config state")
 }
 
-pub fn canonical_repo_config_json(config: &RepoConfig) -> anyhow::Result<String> {
+pub(crate) fn canonical_repo_config_json(config: &RepoConfig) -> anyhow::Result<String> {
     let mut json = serde_json::to_string_pretty(config).context("serialize Scope repo config")?;
     json.push('\n');
     Ok(json)

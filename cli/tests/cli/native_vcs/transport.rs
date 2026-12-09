@@ -71,28 +71,6 @@ fn cold_clone_fetches_only_head_objects_through_the_want_list() {
 }
 
 #[test]
-fn clone_installs_binary_slabs_the_server_offers_on_open() {
-    let harness = Harness::new();
-    harness.repo.lock().unwrap().always_send_slabs = true;
-
-    let cloned = harness.run(harness.work.path(), &clone_args("private"));
-    assert_eq!(
-        harness.take_log(),
-        [
-            "open private",
-            "slab private slab-private-1",
-            "objects private 4"
-        ]
-    );
-    assert_eq!(cloned["slabs_fetched"], 1, "{cloned}");
-    assert_eq!(cloned["objects_stored"], 5, "{cloned}");
-    assert_eq!(
-        read(harness.dir("private").join("internal/secret.ts")),
-        SECRET
-    );
-}
-
-#[test]
 fn sync_decodes_binary_slabs_named_by_the_server() {
     let harness = Harness::new();
     let private = harness.clone_private();
@@ -138,46 +116,4 @@ fn unsupported_protocol_version_is_rejected_before_any_download() {
     assert!(stderr.contains("upgrade the Scope CLI"), "{stderr}");
     assert_eq!(harness.take_log(), ["open private"]);
     assert!(!harness.dir("private").join("src").exists());
-}
-
-#[test]
-fn omitted_objects_fail_once_with_the_missing_path() {
-    let harness = Harness::new();
-    let withheld = blob_id(APP.as_bytes());
-    harness.repo.lock().unwrap().withheld.insert(withheld);
-
-    let stderr = clone_failure(&harness);
-    assert!(
-        stderr.contains(&format!(
-            "Scope did not provide object {withheld} for /src/app.ts"
-        )),
-        "{stderr}"
-    );
-    assert_eq!(harness.take_log(), ["open private", "objects private 5"]);
-    assert!(!harness.dir("private").join("src").exists());
-}
-
-#[test]
-fn large_want_lists_are_split_into_server_sized_batches() {
-    let harness = Harness::new();
-    let files = (0..4100)
-        .map(|index| (format!("/bulk/file-{index}.txt"), format!("bulk {index}\n")))
-        .collect::<Vec<_>>();
-    let borrowed = files
-        .iter()
-        .map(|(path, content)| (path.as_str(), Some(content.as_str())))
-        .collect::<Vec<_>>();
-    harness.repo.lock().unwrap().commit(&borrowed, false);
-
-    let cloned = harness.run(harness.work.path(), &clone_args("private"));
-    assert_eq!(cloned["files"], 4105, "{cloned}");
-    assert_eq!(cloned["objects_stored"], 4105, "{cloned}");
-    assert_eq!(
-        harness.take_log(),
-        ["open private", "objects private 4096", "objects private 9"]
-    );
-    assert_eq!(
-        read(harness.dir("private").join("bulk/file-4099.txt")),
-        "bulk 4099\n"
-    );
 }

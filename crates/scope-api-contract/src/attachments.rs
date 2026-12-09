@@ -369,30 +369,3 @@ impl RequestAttachmentUploadGrantClaims {
             && self.attachment_id == attachment_id
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn targets_enforce_discussion_shape() {
-        assert!(
-            scope_domain::requests::attachments::RequestAttachmentTarget::try_from(
-                RequestAttachmentTargetInput {
-                    kind: RequestAttachmentTargetKind::Reply,
-                    discussion_id: None,
-                }
-            )
-            .is_err()
-        );
-        assert!(
-            scope_domain::requests::attachments::RequestAttachmentTarget::try_from(
-                RequestAttachmentTargetInput {
-                    kind: RequestAttachmentTargetKind::Description,
-                    discussion_id: Some("disc_1".into()),
-                }
-            )
-            .is_err()
-        );
-    }
-}

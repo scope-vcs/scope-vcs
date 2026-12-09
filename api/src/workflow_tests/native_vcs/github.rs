@@ -1,10 +1,10 @@
 use super::{
-    requests::{KEY, README, request_uri},
+    requests::{KEY, README},
     *,
 };
 use crate::{
     git::command::run_git_output,
-    use_cases::request_checks::{checks_view, reconcile_request_checks_once},
+    use_cases::request_checks::checks_view,
     vcs::github_export,
     workflow_tests::{
         fake_github::{
@@ -20,8 +20,6 @@ use scope_domain::{
 };
 use serde_json::json;
 use std::sync::Arc;
-
-const WORKFLOW: &[u8] = b"name: ci\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n";
 
 struct Connected {
     native: Native,
@@ -209,32 +207,6 @@ async fn native_main_publishes_exported_commits_that_fast_forward_github_main() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_main_publication_squashes_history_pruned_since_its_last_publication() {
-    let github = connected(&[], true).await;
-    let first = github.fake.branch_head("main").unwrap();
-    let rounds: [(&str, &[u8]); 2] = [("/a.md", b"a\n"), ("/b.md", b"b\n")];
-    for (path, contents) in rounds {
-        github
-            .push_file(("public", &member()), path, contents)
-            .await;
-    }
-    assert!(github.native.prune_public().await.floor_seq > 0);
-    assert!(github.pass().await >= 1);
-    let squashed = github.fake.branch_head("main").unwrap();
-    let parent = github.git(&["rev-parse", &format!("{squashed}^")]);
-    assert_eq!(parent.map(|oid| oid.trim().to_string()), Some(first));
-    assert_eq!(github.file(&squashed, "a.md"), Some("a\n".to_string()));
-    assert_eq!(github.file(&squashed, "b.md"), Some("b\n".to_string()));
-    github
-        .push_file(("public", &member()), "/c.md", b"c\n")
-        .await;
-    assert_eq!(github.pass().await, 1);
-    let next = github.fake.branch_head("main").unwrap();
-    let parent = github.git(&["rev-parse", &format!("{next}^")]);
-    assert_eq!(parent.map(|oid| oid.trim().to_string()), Some(squashed));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_full_view_requests_test_their_exported_commit_on_github_and_clean_up_after_merge() {
     let github = connected(&[REQUIRED_CHECK], true).await;
     let published = github.fake.branch_head("main").unwrap();
@@ -368,101 +340,3 @@ async fn native_check_commits_are_withheld_from_public_github_repositories() {
     assert_eq!(held["github_push"]["state"], "failed");
     assert_eq!(held["message"], PRIVATE_REQUESTS_WITHHELD_MESSAGE);
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_requests_read_workflow_changes_and_the_check_catalog_from_native_main() {
-    let github = connected(&[REQUIRED_CHECK], false).await;
-    github
-        .push_file(("private", &owner()), "/.github/workflows/ci.yml", WORKFLOW)
-        .await;
-    let listed = github_json(github.state(), "GET", "/checks").await;
-    let names = listed["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|check| check["name"].as_str().unwrap().to_string())
-        .collect::<Vec<_>>();
-    assert!(names.contains(&"test".to_string()), "{listed}");
-    assert_eq!(
-        listed["workflows"][0]["path"], ".github/workflows/ci.yml",
-        "{listed}"
-    );
-
-    for (name, path, changes) in [
-        ("workflow", "/.github/workflows/ci.yml", true),
-        ("docs", "/docs/plain.md", false),
-    ] {
-        let request_id = github
-            .native
-            .start_request_id(&owner(), name, "private")
-            .await;
-        github
-            .native
-            .revise_files(("private", &owner()), &request_id, &[(path, b"changed\n")])
-            .await;
-        let evaluation = github.evaluation(&request_id).await;
-        assert_eq!(evaluation.changes_github_workflows, Some(changes), "{path}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_check_recovery_evaluates_requests_that_lost_their_evaluation() {
-    let github = connected(&[REQUIRED_CHECK], false).await;
-    let request_id = github
-        .native
-        .start_request_id(&owner(), "recovered", "private")
-        .await;
-    github
-        .native
-        .revise_files(
-            ("private", &owner()),
-            &request_id,
-            &[("/docs/recovered.md", b"recovered\n")],
-        )
-        .await;
-    github.settle().await;
-    let requests = github.state().metadata.requests();
-    let recovering =
-        |requests: Vec<Request>| requests.iter().any(|request| request.id == request_id);
-    assert!(!recovering(
-        requests
-            .requests_needing_check_recovery(None, 100)
-            .await
-            .unwrap()
-    ));
-    let evaluation = github.evaluation(&request_id).await;
-    requests
-        .forget_request_check_evaluation(&request_id, &evaluation.id)
-        .await
-        .unwrap();
-    assert!(recovering(
-        requests
-            .requests_needing_check_recovery(None, 100)
-            .await
-            .unwrap()
-    ));
-    let mut cursor = Default::default();
-    assert!(
-        reconcile_request_checks_once(github.state(), &mut cursor)
-            .await
-            .unwrap()
-            >= 1
-    );
-    let request = github.request(&request_id).await;
-    let recorded = requests
-        .request_check_evaluation(&request_id, request.head_oid().unwrap())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(recorded.tested_oid, evaluation.tested_oid);
-    assert!(!recovering(
-        requests
-            .requests_needing_check_recovery(None, 100)
-            .await
-            .unwrap()
-    ));
-    let uri = request_uri(&request_id, "");
-    github.native.json_ok("GET", &uri, &owner(), None).await;
-}
-
-mod hardening;

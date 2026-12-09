@@ -1,4 +1,4 @@
-use super::{FakeGitHub, github_time};
+use super::FakeGitHub;
 use axum::{
     Json, Router,
     extract::{Query as AxumQuery, State as AxumState},
@@ -25,65 +25,7 @@ pub(in crate::workflow_tests) struct FakeIssues {
     pub(in crate::workflow_tests) repository_gone: AtomicBool,
 }
 
-pub(in crate::workflow_tests) fn github_user(id: u64, login: &str) -> serde_json::Value {
-    serde_json::json!({ "id": id, "login": login, "type": "User", "avatar_url": null })
-}
-
-pub(in crate::workflow_tests) fn issue(
-    number: u64,
-    title: &str,
-    user: serde_json::Value,
-    created_at_unix: u64,
-) -> serde_json::Value {
-    serde_json::json!({
-        "number": number,
-        "title": title,
-        "body": format!("Body of issue {number}."),
-        "user": user,
-        "html_url": format!("https://github.com/{}/issues/{number}", super::GITHUB_FULL_NAME),
-        "created_at": github_time(created_at_unix),
-        "state": "open",
-    })
-}
-
-pub(in crate::workflow_tests) fn pull_request(
-    number: u64,
-    created_at_unix: u64,
-) -> serde_json::Value {
-    let mut listed = issue(
-        number,
-        "A pull request",
-        github_user(1, "octo-author"),
-        created_at_unix,
-    );
-    listed["pull_request"] = serde_json::json!({ "url": "https://api.github.com/pulls" });
-    listed
-}
-
-impl FakeIssues {
-    pub(in crate::workflow_tests) fn report_comments(
-        &self,
-        issue_number: u64,
-        comments: Vec<(u64, serde_json::Value, &str, u64)>,
-    ) {
-        let comments = comments
-            .into_iter()
-            .map(|(id, user, body, created_at_unix)| {
-                serde_json::json!({
-                    "id": id,
-                    "user": user,
-                    "body": body,
-                    "html_url": format!(
-                        "https://github.com/{}/issues/{issue_number}#issuecomment-{id}",
-                        super::GITHUB_FULL_NAME
-                    ),
-                    "created_at": github_time(created_at_unix),
-                })
-            })
-            .collect();
-        self.comments.lock().unwrap().insert(issue_number, comments);
-    }
-}
+impl FakeIssues {}
 
 fn not_found() -> Response {
     (

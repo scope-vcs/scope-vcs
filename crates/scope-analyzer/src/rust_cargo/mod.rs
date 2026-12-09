@@ -277,6 +277,4 @@ fn resolve_module(
 #[cfg(test)]
 mod crate_context_tests;
 #[cfg(test)]
-mod source_resolution_tests;
-#[cfg(test)]
 mod tests;

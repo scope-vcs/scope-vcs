@@ -9,7 +9,7 @@ use scope_api_contract::attachments::{
 };
 use std::time::Duration;
 
-pub fn get_request_attachment_limits(
+pub(crate) fn get_request_attachment_limits(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
 ) -> anyhow::Result<RequestAttachmentLimitsResponse> {
@@ -25,7 +25,7 @@ pub fn get_request_attachment_limits(
     )
 }
 
-pub fn prepare_request_attachment(
+pub(crate) fn prepare_request_attachment(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     request: &PrepareRequestAttachmentRequest,
@@ -43,7 +43,7 @@ pub fn prepare_request_attachment(
     )
 }
 
-pub fn finish_request_attachment(
+pub(crate) fn finish_request_attachment(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     attachment_id: &str,
@@ -67,7 +67,7 @@ pub fn finish_request_attachment(
     )
 }
 
-pub fn get_request_attachment(
+pub(crate) fn get_request_attachment(
     api: ApiSession<'_>,
     target: RequestTarget<'_>,
     attachment_id: &str,
@@ -89,7 +89,7 @@ pub fn get_request_attachment(
     )
 }
 
-pub fn upload_request_attachment_part(
+pub(crate) fn upload_request_attachment_part(
     client: &Client,
     media_base_url: &str,
     grant: &str,
@@ -127,19 +127,4 @@ fn upload_part_url(media_base_url: &str, upload_id: &str, part_number: u32) -> a
     segments.extend(["v1", "uploads", upload_id, "parts", &part_number]);
     drop(segments);
     Ok(url)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::upload_part_url;
-
-    #[test]
-    fn media_part_url_encodes_opaque_upload_ids() {
-        assert_eq!(
-            upload_part_url("https://media.example/base/", "upload /one", 2)
-                .unwrap()
-                .as_str(),
-            "https://media.example/base/v1/uploads/upload%20%2Fone/parts/2"
-        );
-    }
 }

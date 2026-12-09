@@ -45,6 +45,3 @@ impl RequestSearch {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

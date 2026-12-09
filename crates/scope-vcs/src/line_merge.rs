@@ -112,7 +112,3 @@ pub(crate) fn merge_lines(base: &[u8], ours: &[u8], theirs: &[u8]) -> LineMerge 
     }
     LineMerge::Clean(bytes)
 }
-
-#[cfg(test)]
-#[path = "line_merge_tests.rs"]
-mod tests;

@@ -8,7 +8,7 @@ import { affectsRequestKey, createRepoResource, repoResourceKey, repoResourceKey
 import { onViewerChange } from '../../../lib/viewer-state'
 import { repoResourceScopeOwner } from '../../repo-detail/repo-resource-scope'
 
-export type RequestAttachmentResourceValue = {
+type RequestAttachmentResourceValue = {
   attachments: RequestAttachmentResponse[]
   limits: RequestAttachmentLimitsResponse
   mediaCacheKey: string

@@ -79,6 +79,7 @@ dependencies = [
  "chacha20poly1305",
  "flate2",
  "futures-util",
+ "gengo-language",
  "getrandom 0.3.4",
  "hex",
  "hmac",
@@ -90,7 +91,6 @@ dependencies = [
  "scope-dependency-analyzer",
  "scope-domain",
  "scope-git-process",
- "scope-languages",
  "scope-media-storage",
  "scope-postgres",
  "scope-product-analytics",
@@ -3660,13 +3660,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scope-languages"
-version = "0.1.0"
-dependencies = [
- "gengo-language",
-]
-
-[[package]]
 name = "scope-media-storage"
 version = "0.1.0"
 dependencies = [
@@ -3676,7 +3669,6 @@ dependencies = [
  "hex",
  "scope-domain",
  "scope-storage",
- "serde_json",
  "sha2",
  "thiserror",
  "tokio",
@@ -3688,14 +3680,12 @@ name = "scope-media-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "hex",
  "libc",
  "scope-domain",
  "scope-media-storage",
  "scope-postgres",
  "scope-service-runtime",
- "scope-storage",
  "serde",
  "serde_json",
  "sha2",
@@ -3737,7 +3727,6 @@ name = "scope-product-analytics"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
  "reqwest",
  "scope-domain",
  "serde_json",
@@ -3759,7 +3748,6 @@ dependencies = [
  "hex",
  "http",
  "http-body",
- "log",
  "opentelemetry",
  "opentelemetry-http",
  "opentelemetry-otlp",
@@ -3779,20 +3767,15 @@ name = "scope-storage"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "aws-credential-types",
  "aws-sdk-s3",
- "aws-sigv4",
- "aws-smithy-http",
  "base64 0.22.1",
  "bytes",
  "chacha20poly1305",
  "getrandom 0.3.4",
  "hex",
  "hmac",
- "http",
  "scope-domain",
  "sha2",
- "tempfile",
  "thiserror",
  "tokio",
  "tracing",

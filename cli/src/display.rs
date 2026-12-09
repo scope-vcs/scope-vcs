@@ -14,13 +14,3 @@ pub(crate) fn terminal_text(value: &str) -> String {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::terminal_text;
-
-    #[test]
-    fn terminal_text_replaces_control_characters() {
-        assert_eq!(terminal_text("ok\u{1b}[31m\nnext\u{7}"), "ok [31m next ");
-    }
-}

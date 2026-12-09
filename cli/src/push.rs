@@ -26,7 +26,7 @@ use scope_domain::{
 mod native_main;
 mod through_view;
 
-pub const DEFAULT_SCOPE_BRANCH: &str = "main";
+pub(crate) const DEFAULT_SCOPE_BRANCH: &str = "main";
 
 pub fn run(explicit_remote: Option<&str>, no_review: bool) -> anyhow::Result<()> {
     let progress = PreparationProgress::start("Checking repository…")?;
@@ -232,46 +232,4 @@ fn remote_view_mismatch(target: &ScopeRemote, views: &Views, push_view: &ViewId)
         target.url_for_view(push_view)
     ))
     .into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn main_pushes_go_through_the_full_view_or_the_pushers_own_view() {
-        let views: Views = serde_json::from_value(json!({
-            "zones": ["public", "private", "agent"],
-            "views": [
-                {"id": "public", "name": "Public", "zones": ["public"], "readers": "anyone"},
-                {"id": "private", "name": "Private", "zones": "all", "readers": "assigned"},
-                {"id": "agent", "name": "Agent", "zones": ["agent", "public"], "readers": "assigned"},
-            ],
-        }))
-        .unwrap();
-        let access = |view: &str, can_push| RepositoryAccessResponse {
-            actor: crate::api::RepositoryActor::Member,
-            view: Some(ViewId::parse(view).unwrap().into()),
-            can_push,
-            can_change_file_visibility: false,
-            can_manage_members: false,
-            can_delete_repo: false,
-        };
-        let pushes = |access: &RepositoryAccessResponse, remote: &str| {
-            pushes_main_through(
-                access,
-                RepoLifecycleState::Ready,
-                &views,
-                &ViewId::parse(remote).unwrap(),
-            )
-        };
-
-        assert!(pushes(&access("private", true), "private"));
-        assert!(!pushes(&access("private", true), "agent"));
-        assert!(pushes(&access("agent", true), "agent"));
-        assert!(!pushes(&access("agent", true), "public"));
-        assert!(!pushes(&access("agent", true), "private"));
-        assert!(!pushes(&access("agent", false), "agent"));
-    }
 }

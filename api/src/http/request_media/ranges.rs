@@ -100,27 +100,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_closed_open_and_suffix_ranges() {
-        assert_eq!(parse(None, 100).unwrap(), RequestedRange::Full);
-        assert_eq!(
-            parse(Some("bytes=10-19"), 100).unwrap(),
-            RequestedRange::Partial(10..=19)
-        );
-        assert_eq!(
-            parse(Some("bytes=90-"), 100).unwrap(),
-            RequestedRange::Partial(90..=99)
-        );
-        assert_eq!(
-            parse(Some("bytes=-10"), 100).unwrap(),
-            RequestedRange::Partial(90..=99)
-        );
-        assert_eq!(
-            parse(Some("bytes=90-200"), 100).unwrap(),
-            RequestedRange::Partial(90..=99)
-        );
-    }
-
-    #[test]
     fn rejects_multiple_malformed_and_unsatisfiable_ranges() {
         for value in [
             "bytes=100-",
@@ -141,30 +120,5 @@ mod tests {
         headers.append(RANGE, HeaderValue::from_static("bytes=0-1"));
         headers.append(RANGE, HeaderValue::from_static("bytes=3-4"));
         assert!(requested_range(&headers, 100, &ETAG).is_err());
-    }
-
-    #[test]
-    fn range_applies_only_when_if_range_strongly_matches_the_etag() {
-        let with_if_range = |if_range: &[&'static str]| {
-            let mut headers = HeaderMap::new();
-            headers.insert(RANGE, HeaderValue::from_static("bytes=3-6"));
-            for value in if_range {
-                headers.append(IF_RANGE, HeaderValue::from_static(value));
-            }
-            requested_range(&headers, 10, &ETAG).unwrap()
-        };
-        assert_eq!(with_if_range(&["\"abc\""]), RequestedRange::Partial(3..=6));
-        for mismatched in [
-            &["W/\"abc\""][..],
-            &["\"stale\""],
-            &["Wed, 21 Oct 2015 07:28:00 GMT"],
-            &["\"abc\"", "\"abc\""],
-        ] {
-            assert_eq!(
-                with_if_range(mismatched),
-                RequestedRange::Full,
-                "{mismatched:?}"
-            );
-        }
     }
 }

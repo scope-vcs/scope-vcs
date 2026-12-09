@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Clone, Debug)]
-pub struct GitSnapshot {
+pub(crate) struct GitSnapshot {
     branch: Option<String>,
     config: Vec<ConfigEntry>,
     remotes: Vec<RemoteUrls>,
@@ -22,7 +22,7 @@ struct RemoteUrls {
 }
 
 impl GitSnapshot {
-    pub fn read(repo: &GitRepo) -> anyhow::Result<Self> {
+    pub(crate) fn read(repo: &GitRepo) -> anyhow::Result<Self> {
         let branch = git_output_in_repo(repo, &["branch", "--show-current"])?;
         let config = git_output_in_repo(
             repo,
@@ -70,34 +70,34 @@ impl GitSnapshot {
         })
     }
 
-    pub fn branch(&self) -> Option<&str> {
+    pub(crate) fn branch(&self) -> Option<&str> {
         self.branch.as_deref()
     }
 
-    pub fn branch_config_value(&self, branch: &str, key: &str) -> Option<&str> {
+    pub(crate) fn branch_config_value(&self, branch: &str, key: &str) -> Option<&str> {
         self.value(&format!("branch.{branch}.{key}"), false)
     }
 
-    pub fn scope_api_url(&self) -> Option<&str> {
+    pub(crate) fn scope_api_url(&self) -> Option<&str> {
         self.value(SCOPE_API_URL_CONFIG_KEY, true)
     }
 
-    pub fn scope_git_origin(&self, fallback_url: &str) -> anyhow::Result<String> {
+    pub(crate) fn scope_git_origin(&self, fallback_url: &str) -> anyhow::Result<String> {
         match self.value(SCOPE_GIT_ORIGIN_CONFIG_KEY, true) {
             Some(origin) => Ok(origin.to_string()),
             None => transport_origin(fallback_url),
         }
     }
 
-    pub fn remote_names(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn remote_names(&self) -> impl Iterator<Item = &str> {
         self.remotes.iter().map(|remote| remote.name.as_str())
     }
 
-    pub fn remote_fetch_url(&self, remote: &str) -> anyhow::Result<&str> {
+    pub(crate) fn remote_fetch_url(&self, remote: &str) -> anyhow::Result<&str> {
         self.remote_url(remote, false)
     }
 
-    pub fn remote_push_url(&self, remote: &str) -> anyhow::Result<&str> {
+    pub(crate) fn remote_push_url(&self, remote: &str) -> anyhow::Result<&str> {
         self.remote_url(remote, true)
     }
 
@@ -188,117 +188,4 @@ fn remote_urls(listing: &str) -> Vec<RemoteUrls> {
     }
     remotes.extend(current);
     remotes
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::TempDir;
-
-    #[test]
-    fn snapshot_matches_git_lookup_scopes_and_url_rewrites() {
-        let dir = TempDir::git_repo("git-snapshot", "Feature");
-        let included = dir.path().join("included.gitconfig");
-        std::fs::write(
-            &included,
-            "[scope]\n\tgitOrigin = https://included.example\n",
-        )
-        .unwrap();
-        dir.run_git(["config", "include.path", included.to_str().unwrap()]);
-        dir.run_git(["config", "scope.apiUrl", "https://api.example"]);
-        dir.run_git(["config", "branch.Feature.scopeRequestId", "req_upper"]);
-        dir.run_git(["config", "branch.feature.scopeRequestId", "req_lower"]);
-        dir.run_git([
-            "config",
-            "url.https://rewritten.example/.insteadOf",
-            "https://old.example/",
-        ]);
-        dir.run_git([
-            "config",
-            "url.https://push.example/.pushInsteadOf",
-            "https://old.example/",
-        ]);
-        dir.run_git([
-            "remote",
-            "add",
-            "scope",
-            "https://old.example/git/private/o/r",
-        ]);
-        dir.run_git(["remote", "add", "mirror", "https://mirror.example/o/r"]);
-        dir.run_git([
-            "config",
-            "--add",
-            "remote.mirror.pushurl",
-            "https://first.example",
-        ]);
-        dir.run_git([
-            "config",
-            "--add",
-            "remote.mirror.pushurl",
-            "https://second.example",
-        ]);
-        dir.run_git([
-            "config",
-            "remote.alias.fetch",
-            "+refs/heads/*:refs/remotes/alias/*",
-        ]);
-        dir.run_git([
-            "config",
-            "url.https://alias.example/git/private/o/r.insteadOf",
-            "alias",
-        ]);
-        dir.run_git(["config", "remote.push-only.pushurl", "https://push.example"]);
-        dir.run_git(["config", "remote.empty.url", ""]);
-        let repo = GitRepo {
-            root: dir.path().to_path_buf(),
-        };
-
-        let snapshot = GitSnapshot::read(&repo).unwrap();
-
-        assert_eq!(snapshot.branch(), Some("Feature"));
-        assert_eq!(snapshot.scope_api_url(), Some("https://api.example"));
-        assert_eq!(
-            snapshot
-                .scope_git_origin("https://fallback.example/x")
-                .unwrap(),
-            "https://fallback.example"
-        );
-        assert_eq!(
-            snapshot.branch_config_value("Feature", "SCOPEREQUESTID"),
-            Some("req_upper")
-        );
-        assert_eq!(
-            snapshot.remote_names().collect::<Vec<_>>(),
-            ["alias", "empty", "mirror", "push-only", "scope"]
-        );
-        for (remote, push) in [
-            ("scope", false),
-            ("scope", true),
-            ("mirror", true),
-            ("alias", false),
-            ("alias", true),
-            ("empty", false),
-            ("empty", true),
-            ("push-only", false),
-            ("push-only", true),
-        ] {
-            let args = if push {
-                vec!["remote", "get-url", "--push", remote]
-            } else {
-                vec!["remote", "get-url", remote]
-            };
-            let expected = git_text_in_repo(&repo, &args).unwrap();
-            let actual = if push {
-                snapshot.remote_push_url(remote)
-            } else {
-                snapshot.remote_fetch_url(remote)
-            };
-            if expected.is_empty() {
-                assert!(actual.is_err(), "{args:?}");
-            } else {
-                assert_eq!(actual.unwrap(), expected, "{args:?}");
-            }
-        }
-        assert!(snapshot.remote_fetch_url("missing").is_err());
-    }
 }

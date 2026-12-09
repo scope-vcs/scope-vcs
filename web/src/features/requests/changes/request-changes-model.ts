@@ -54,7 +54,7 @@ function selectionError(
   return 'No commits in this revision are visible to you.'
 }
 
-export function orderedRequestCommits(
+function orderedRequestCommits(
   revisions: RequestRevisionListResponse['revisions'],
 ): CommitSummary[] {
   return [...revisions].reverse().flatMap((revision) =>
@@ -79,7 +79,7 @@ export function requestRevisionPin(
   }
 }
 
-export function requestRevisionCommitId(revisionId: string, commitOid: string) {
+function requestRevisionCommitId(revisionId: string, commitOid: string) {
   return `${revisionId}:${commitOid}`
 }
 

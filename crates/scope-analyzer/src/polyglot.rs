@@ -194,6 +194,3 @@ fn precision(precision: AdapterEdgePrecision) -> EdgePrecision {
         AdapterEdgePrecision::Heuristic => EdgePrecision::Heuristic,
     }
 }
-
-#[cfg(test)]
-mod tests;

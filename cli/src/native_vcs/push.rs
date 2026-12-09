@@ -22,7 +22,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
-pub struct LocalPolicyBlocked(pub String);
+pub(crate) struct LocalPolicyBlocked(pub String);
 
 impl std::fmt::Display for LocalPolicyBlocked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -33,7 +33,7 @@ impl std::fmt::Display for LocalPolicyBlocked {
 impl std::error::Error for LocalPolicyBlocked {}
 
 #[derive(Debug, Serialize)]
-pub struct PushReport {
+pub(crate) struct PushReport {
     pub change_id: ChangeId,
     pub frontier: BTreeMap<ZoneId, u64>,
     pub operations: usize,
@@ -270,7 +270,7 @@ fn settle_with_server(
     Ok(())
 }
 
-pub fn push_workspace(
+pub(crate) fn push_workspace(
     remote: &NativeRemote<'_>,
     workspace: &mut Workspace,
     message: &str,

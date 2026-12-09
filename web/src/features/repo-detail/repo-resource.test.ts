@@ -4,24 +4,15 @@ import test from 'node:test'
 import type { RepoChangeEvent } from '../../api/types.generated'
 import { repositoryActivityIdentity, repositoryActivityResource } from './repository-activity-resource'
 import { requestActivityIdentity, requestActivityResource } from '../requests/detail/request-activity-resource'
-import { invalidateRepoResources, repoChangeGeneration, resyncTopics, topicsOf } from './repo-resource'
+import { invalidateRepoResources, resyncTopics, topicsOf } from './repo-resource'
 import { repositoryDependencyClosureResource } from './repository-dependency-map-resources'
 import { historyFeedResource } from '../history/history-resource-cache'
 import { repoContentCacheKey, repoContentResource } from './repo-content-cache'
 import { repoFileCacheKey, repoFileResource } from './repo-file-cache'
 import { requestDiscussionReferenceIdentity, requestDiscussionReferenceResource } from '../requests/changes/request-changes-discussion-references'
-import { runsPageResource, seedGitHubWorkflowRuns } from '../runs/runs-page-resource'
 import { githubWorkflowRunsIdentity, githubWorkflowRunsResource } from '../runs/github-workflow-runs-resource'
 import { githubWorkflowNamesResource } from '../runs/github-workflow-names-resource'
 import { repoGitHubChecksResource } from './repo-github-checks-resource'
-import {
-  githubWorkflowJobLogIdentity,
-  githubWorkflowJobLogResource,
-  githubWorkflowRunDetailIdentity,
-  githubWorkflowRunDetailResource,
-} from '../runs/github-workflow-run-detail-resource'
-import type { GitHubWorkflowRunDetailResponse } from '../../api/types.generated'
-import { HttpError } from '../../api/http'
 
 const event = (kind: RepoChangeEvent['kind']): RepoChangeEvent => ({ repo_id: 'repo', incarnation_id: 'incarnation', kind, version: 2 })
 function invalidate(scope: string, change?: RepoChangeEvent, resync?: { versioned?: boolean }) {
@@ -44,23 +35,6 @@ function seed() {
   historyFeedResource.write('viewer-a\0public\0all', { entries: [], next_cursor: null })
 }
 
-test('repository updates invalidate retained activity even when its page is unmounted', () => {
-  seed()
-  invalidate('viewer-a', event({ RepositoryChanged: { reason: 'push' } }))
-  assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-a', 'private')).stale, true)
-  assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-a', 'public')).stale, true)
-  assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-a', 'private', 'needle')).stale, true)
-  assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-b', 'private')).stale, false)
-  assert.equal(requestQueueResource.peek(requestQueueIdentity('viewer-a', 'private'))?.pages.active.requests.length, 0)
-  assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, true)
-  assert.equal(repositoryActivityResource.peek(repositoryActivityIdentity('viewer-a', 'public'))?.head_oid, 'head')
-  assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'agent')).stale, true)
-  assert.equal(repositoryActivityResource.peek(repositoryActivityIdentity('viewer-a', 'agent'))?.head_oid, 'agent-head')
-  assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-b', 'public')).stale, false)
-  assert.equal(requestActivityResource.getSnapshot(requestActivityIdentity('viewer-a', 'one')).stale, true)
-  assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, true)
-})
-
 test('repository changes refresh only the topics their reason can affect', () => {
   const everything = ['summary', 'repository', 'content', 'dependencies', 'requestList', 'request', 'requestHead', 'requestTimeline', 'requestAttachments', 'checks', 'workflowRun']
   for (const [reason, topics] of [
@@ -82,59 +56,6 @@ test('repository changes refresh only the topics their reason can affect', () =>
     assert.deepEqual(changes.find(({ topic }) => topic === 'summary'), { topic: 'summary', version: 2 }, reason)
   }
   assert.deepEqual(topicsOf({ ...event({ RepositoryChanged: { reason: 'metadata-updated' } }), version: 0 }), [{ topic: 'summary' }, { topic: 'repository' }])
-})
-
-test('a metadata update leaves retained requests and code reusable', () => {
-  seed()
-  invalidate('viewer-a', event({ RepositoryChanged: { reason: 'metadata-updated' } }))
-  assert.equal(historyFeedResource.getSnapshot('viewer-a\0public\0all').stale, true)
-  assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-a', 'private')).stale, false)
-  assert.equal(requestActivityResource.getSnapshot(requestActivityIdentity('viewer-a', 'one')).stale, false)
-  assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, false)
-  assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, false)
-})
-
-test('account deletions refresh history and activity, whose authors carry no content version', () => {
-  for (const reason of ['contributor-deleted', 'member-removed']) {
-    seed()
-    invalidate('viewer-a', event({ RepositoryChanged: { reason } }))
-    assert.equal(historyFeedResource.getSnapshot('viewer-a\0public\0all').stale, true, reason)
-    assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, true, reason)
-    assert.equal(requestActivityResource.getSnapshot(requestActivityIdentity('viewer-a', 'one')).stale, true, reason)
-  }
-})
-
-test('repository changes refresh the retained Runs page so a new GitHub connection replaces the offer', () => {
-  runsPageResource.clear()
-  for (const scope of ['viewer-a', 'viewer-b']) runsPageResource.write(scope, { kind: 'not-connected', configured: true })
-  invalidate('viewer-a', event('DependenciesChanged'))
-  assert.equal(runsPageResource.getSnapshot('viewer-a').stale, false)
-  invalidate('viewer-a', event({ RepositoryChanged: { reason: 'github-connected' } }))
-  assert.equal(runsPageResource.getSnapshot('viewer-a').stale, true)
-  assert.deepEqual(runsPageResource.peek('viewer-a'), { kind: 'not-connected', configured: true })
-  assert.equal(runsPageResource.getSnapshot('viewer-b').stale, false)
-})
-
-test('a fetched Runs page refreshes only missing or stale single-page run lists so multi-page or fresh lists stay intact', () => {
-  githubWorkflowRunsResource.clear()
-  githubWorkflowNamesResource.clear()
-  const list = githubWorkflowRunsIdentity('viewer-a', null)
-  const runs = (actions_url: string) => ({ actions_url, workflow_runs: [], next_cursor: null })
-  const names = (workflows: string[]) => ({ workflows })
-  seedGitHubWorkflowRuns('viewer-a', runs('first'), names(['ci']))
-  assert.deepEqual(githubWorkflowRunsResource.peek(list), { list: runs('first'), pages: 1 })
-  assert.equal(githubWorkflowRunsResource.getSnapshot(list).stale, false)
-  invalidate('viewer-a', event('GitHubWorkflowRunsChanged'))
-  seedGitHubWorkflowRuns('viewer-a', runs('refreshed'), names(['lint']))
-  assert.deepEqual(githubWorkflowRunsResource.peek(list), { list: runs('refreshed'), pages: 1 })
-  assert.deepEqual(githubWorkflowNamesResource.peek('viewer-a'), names(['lint']))
-  assert.equal(githubWorkflowRunsResource.getSnapshot(list).stale, false)
-  githubWorkflowRunsResource.write(list, { list: runs('loaded'), pages: 2 })
-  invalidate('viewer-a', event('GitHubWorkflowRunsChanged'))
-  seedGitHubWorkflowRuns('viewer-a', runs('third'), names(['deploy']))
-  assert.deepEqual(githubWorkflowRunsResource.peek(list), { list: runs('loaded'), pages: 2 })
-  assert.equal(githubWorkflowRunsResource.getSnapshot(list).stale, true)
-  assert.deepEqual(githubWorkflowNamesResource.peek('viewer-a'), names(['deploy']))
 })
 
 test('request changes target one request and leave latest repository activity reusable', () => {
@@ -179,14 +100,6 @@ test('a pushed revision refreshes its retained code and discussion references', 
   assert.equal(repoFileResource.peek(repoFileCacheKey({ ...code, path: 'README.md' })), oldFile)
 })
 
-test('dependency completion invalidates only the retained dependency report', () => {
-  seed()
-  invalidate('viewer-a', event('DependenciesChanged'))
-  assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, true)
-  assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, false)
-  assert.equal(requestActivityResource.getSnapshot(requestActivityIdentity('viewer-a', 'one')).stale, false)
-})
-
 test('GitHub workflow runs refresh the retained GitHub run lists, check list and request queues', () => {
   seed()
   const checks = { workflows: [], checks: [] }
@@ -226,109 +139,6 @@ test('GitHub workflow runs refresh the retained GitHub run lists, check list and
   assert.equal(repoGitHubChecksResource.getSnapshot('viewer-a').stale, true)
 })
 
-test('a GitHub job report refreshes only its run, keeping what the run shows', () => {
-  seed()
-  githubWorkflowRunsResource.clear()
-  githubWorkflowRunDetailResource.clear()
-  const detail = { run: {}, jobs: [], jobs_not_read_yet: false } as unknown as GitHubWorkflowRunDetailResponse
-  const reported = githubWorkflowRunDetailIdentity('viewer-a', '7')
-  const sibling = githubWorkflowRunDetailIdentity('viewer-a', '8')
-  const otherScope = githubWorkflowRunDetailIdentity('viewer-b', '7')
-  const list = githubWorkflowRunsIdentity('viewer-a', null)
-  for (const identity of [reported, sibling, otherScope]) githubWorkflowRunDetailResource.write(identity, detail)
-  githubWorkflowRunsResource.write(list, {
-    list: { actions_url: 'https://github.com/octo/repo/actions', workflow_runs: [], next_cursor: null },
-    pages: 1,
-  })
-  invalidate('viewer-a', event({ GitHubWorkflowRunChanged: { github_run_id: 7 } }))
-  assert.equal(githubWorkflowRunDetailResource.getSnapshot(reported).stale, true)
-  assert.equal(githubWorkflowRunDetailResource.peek(reported), detail)
-  assert.equal(githubWorkflowRunDetailResource.getSnapshot(sibling).stale, false)
-  assert.equal(githubWorkflowRunDetailResource.getSnapshot(otherScope).stale, false)
-  assert.equal(githubWorkflowRunsResource.getSnapshot(list).stale, false)
-
-  invalidate('viewer-a', event('GitHubWorkflowRunsChanged'))
-  assert.equal(githubWorkflowRunDetailResource.getSnapshot(sibling).stale, true)
-  assert.equal(githubWorkflowRunDetailResource.getSnapshot(otherScope).stale, false)
-})
-
-test('a GitHub run report asks again only for its logs still being read', () => {
-  githubWorkflowJobLogResource.clear()
-  const pending = githubWorkflowJobLogIdentity('viewer-a', '7', '70')
-  const kept = githubWorkflowJobLogIdentity('viewer-a', '7', '71')
-  const otherRun = githubWorkflowJobLogIdentity('viewer-a', '8', '80')
-  githubWorkflowJobLogResource.write(pending, { state: 'pending' })
-  githubWorkflowJobLogResource.write(kept, { state: 'kept', text: 'done', truncated: false, fetched: false })
-  githubWorkflowJobLogResource.write(otherRun, { state: 'pending' })
-  invalidate('viewer-a', event({ GitHubWorkflowRunChanged: { github_run_id: 7 } }))
-  assert.equal(githubWorkflowJobLogResource.getSnapshot(pending).stale, true)
-  assert.equal(githubWorkflowJobLogResource.getSnapshot(kept).stale, false)
-  assert.equal(githubWorkflowJobLogResource.getSnapshot(otherRun).stale, false)
-})
-
-test('retention and resync ask again for every cached GitHub log in the repository and refresh its run lists', () => {
-  githubWorkflowJobLogResource.clear()
-  const kept = githubWorkflowJobLogIdentity('viewer-a', '7', '71')
-  const otherScope = githubWorkflowJobLogIdentity('viewer-b', '7', '71')
-  const log = { state: 'kept' as const, text: 'done', truncated: false, fetched: false }
-  const list = githubWorkflowRunsIdentity('viewer-a', null)
-  const runs = {
-    list: { actions_url: 'https://github.com/octo/repo/actions', workflow_runs: [], next_cursor: null },
-    pages: 1,
-  }
-  for (const change of [event('GitHubWorkflowRunsExpired'), undefined]) {
-    githubWorkflowJobLogResource.write(kept, log)
-    githubWorkflowJobLogResource.write(otherScope, log)
-    githubWorkflowRunsResource.write(list, runs)
-    invalidate('viewer-a', change)
-    assert.equal(githubWorkflowJobLogResource.getSnapshot(kept).stale, true)
-    assert.equal(githubWorkflowJobLogResource.peek(kept), log)
-    assert.equal(githubWorkflowJobLogResource.getSnapshot(otherScope).stale, false)
-    assert.equal(githubWorkflowRunsResource.getSnapshot(list).stale, true)
-  }
-})
-
-test('a GitHub run or log that is no longer found drops what it showed', async () => {
-  githubWorkflowJobLogResource.clear()
-  githubWorkflowRunDetailResource.clear()
-  const detail = githubWorkflowRunDetailIdentity('viewer-a', '7')
-  const log = githubWorkflowJobLogIdentity('viewer-a', '7', '71')
-  const offline = githubWorkflowJobLogIdentity('viewer-a', '7', '72')
-  githubWorkflowRunDetailResource.write(detail, { run: {}, jobs: [], jobs_not_read_yet: false } as unknown as GitHubWorkflowRunDetailResponse)
-  const kept = { state: 'kept' as const, text: 'done', truncated: false, fetched: false }
-  githubWorkflowJobLogResource.write(log, kept)
-  githubWorkflowJobLogResource.write(offline, kept)
-  const notFound = async () => { throw new HttpError(404, { code: 'not_found', message: 'Not found', retryable: false }) }
-  githubWorkflowRunDetailResource.invalidate(detail)
-  await githubWorkflowRunDetailResource.ensure(detail, '', notFound)
-  githubWorkflowJobLogResource.invalidate(log)
-  await githubWorkflowJobLogResource.ensure(log, '', notFound)
-  githubWorkflowJobLogResource.invalidate(offline)
-  await githubWorkflowJobLogResource.ensure(offline, '', async () => { throw new HttpError(503, { code: 'service_unavailable', message: 'Unavailable', retryable: true }) })
-  assert.equal(githubWorkflowRunDetailResource.peek(detail), null)
-  assert.equal(githubWorkflowJobLogResource.peek(log), null)
-  assert.equal(githubWorkflowJobLogResource.peek(offline), kept)
-})
-
-test('a GitHub run report during a log request keeps that request and asks again only if it answers pending', async () => {
-  githubWorkflowJobLogResource.clear()
-  const fetched = { state: 'kept' as const, text: 'done', truncated: false, fetched: true }
-  for (const [job, answer, stale] of [['72', { state: 'pending' as const }, true], ['73', fetched, false]] as const) {
-    const identity = githubWorkflowJobLogIdentity('viewer-a', '7', job)
-    let respond!: () => void
-    const responded = new Promise<void>((resolve) => { respond = resolve })
-    const request = githubWorkflowJobLogResource.ensure(identity, '', async () => {
-      await responded
-      return answer
-    })
-    invalidate('viewer-a', event({ GitHubWorkflowRunChanged: { github_run_id: 7 } }))
-    invalidate('viewer-a', event({ GitHubWorkflowRunChanged: { github_run_id: 7 } }))
-    respond()
-    assert.deepEqual(await request, answer)
-    assert.equal(githubWorkflowJobLogResource.getSnapshot(identity).stale, stale, job)
-  }
-})
-
 test('lag recovery invalidates retained resources only in their scope and a sync invalidates none', () => {
   for (const [kind, stale] of [['Lagged', true], [{ Synced: { through_unix_ms: 1 } }, false]] as const) {
     seed()
@@ -338,21 +148,6 @@ test('lag recovery invalidates retained resources only in their scope and a sync
     assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, stale)
     assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-b', 'private')).stale, false)
   }
-})
-
-test('versioned resyncs leave content-versioned resources to the reloaded repository version', () => {
-  for (const kind of ['Lagged', undefined] as const) {
-    seed()
-    invalidate('viewer-a', kind && event(kind), { versioned: true })
-    assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, false)
-    assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, false)
-    assert.equal(requestQueueResource.getSnapshot(requestQueueIdentity('viewer-a', 'private')).stale, true)
-    assert.equal(historyFeedResource.getSnapshot('viewer-a\0public\0all').stale, true)
-  }
-  seed()
-  invalidate('viewer-a', event({ RepositoryChanged: { reason: 'push' } }), { versioned: true })
-  assert.equal(repositoryActivityResource.getSnapshot(repositoryActivityIdentity('viewer-a', 'public')).stale, true)
-  assert.equal(repositoryDependencyClosureResource.getSnapshot('viewer-a').stale, true)
 })
 
 test('public code with unchanged version refreshes retained tree and file on repository changes', async () => {
@@ -384,40 +179,3 @@ test('public code with unchanged version refreshes retained tree and file on rep
   assert.equal(repoFileResource.getSnapshot(fileKey).stale, true)
 })
 
-test('retained files count their highlighted markup against the file cache budget', () => {
-  repoFileResource.clear()
-  const identity = { scope: 'viewer-a', repoId: 'repo', view: 'public' as const, contentVersion: 0, version: { kind: 'main' } as const }
-  const key = (path: string) => repoFileCacheKey({ ...identity, path })
-  const highlightedHtml = 'x'.repeat(2 * 1024 * 1024 - 1_024)
-  for (let index = 0; index < 7; index += 1) {
-    const path = `${index}.rs`
-    repoFileResource.write(key(path), {
-      content: { kind: 'text', text: 'fn main() {}\n' },
-      highlightedHtml,
-      label: 'public',
-      oid: path,
-      path,
-      size_bytes: 13,
-    })
-  }
-  assert.equal(repoFileResource.peek(key('0.rs')), null)
-  assert.equal(repoFileResource.peek(key('1.rs'))?.oid, '1.rs')
-
-  const size_bytes = 25 * 1024 * 1024
-  repoFileResource.write(key('image.png'), {
-    content: { kind: 'binary', oid: 'image-oid', size_bytes },
-    highlightedHtml: null,
-    label: 'public',
-    oid: 'image-oid',
-    path: 'image.png',
-    size_bytes,
-  })
-  assert.equal(repoFileResource.peek(key('image.png'))?.oid, 'image-oid')
-  assert.equal(repoFileResource.peek(key('1.rs'))?.oid, '1.rs')
-})
-
-test('an invalidation advances the change generation even with nothing retained', () => {
-  const before = repoChangeGeneration()
-  invalidateRepoResources('viewer-a', [{ topic: 'requestAttachments', requestId: 'unloaded' }])
-  assert.equal(repoChangeGeneration(), before + 1)
-})

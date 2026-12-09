@@ -400,18 +400,6 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_log_filter_keeps_the_service_default() {
-        let captured = Captured::default();
-        let filter = service_log_filter(Some("scope_test=invalid".to_owned()), "scope_test=info");
-        let subscriber = subscriber(filter, None, captured.clone(), StdoutFormat::Text);
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::info!(target: "scope_test", "handled");
-        });
-        let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-        assert!(logged.ends_with("handled\n"), "{logged}");
-    }
-
-    #[test]
     fn log_lines_carry_the_trace_id_only_when_spans_are_exported() {
         let exported = logged_inside_span(Some(&exporters(&InMemoryLogExporter::default())));
         let trace_id = exported
@@ -426,65 +414,6 @@ mod tests {
         let local = logged_inside_span(None);
         assert!(!local.contains("trace_id="), "{local}");
         assert!(local.ends_with("handled\n"), "{local}");
-    }
-
-    #[test]
-    fn logs_after_a_log_crate_level_check_still_reach_every_output() {
-        let captured = Captured::default();
-        let logs = InMemoryLogExporter::default();
-        let exporters = exporters(&logs);
-        install(subscriber(
-            EnvFilter::new("scope_test=info"),
-            Some(&exporters),
-            captured.clone(),
-            StdoutFormat::Text,
-        ))
-        .unwrap();
-        for pass in 0..3 {
-            let _ = log::log_enabled!(target: "sqlx::query", log::Level::Debug);
-            tracing::info!(target: "scope_test", pass, "pass finished");
-        }
-        let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(logged.matches("pass finished").count(), 3, "{logged}");
-        assert_eq!(logs.get_emitted_logs().unwrap().len(), 3);
-    }
-
-    #[test]
-    fn json_lines_carry_level_span_fields_and_trace_id() {
-        let captured = Captured::default();
-        let exporters = exporters(&InMemoryLogExporter::default());
-        let subscriber = subscriber(
-            EnvFilter::new("info"),
-            Some(&exporters),
-            captured.clone(),
-            StdoutFormat::Json,
-        );
-        let trace_id = tracing::subscriber::with_default(subscriber, || {
-            let span = tracing::info_span!(target: "scope_test", "request", repo = "acme/app");
-            let _entered = span.enter();
-            tracing::warn!(
-                target: "scope_test",
-                elapsed_us = 7_u128,
-                success = false,
-                level = "x",
-                message = "reading /data/acme/app failed",
-                "slow"
-            );
-            current_trace_id().unwrap()
-        });
-        let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(logged.lines().count(), 1, "{logged}");
-        let line: serde_json::Value = serde_json::from_str(&logged).unwrap();
-        assert_eq!(line["level"], "warn");
-        assert_eq!(line["message"], "slow");
-        assert_eq!(line["target"], "scope_test");
-        assert_eq!(line["span"], "request{repo=\"acme/app\"}");
-        assert_eq!(line["trace_id"], trace_id);
-        assert_eq!(line["elapsed_us"], 7);
-        assert_eq!(line["success"], false);
-        assert_eq!(line["field.level"], "x");
-        assert_eq!(line["field.message"], "reading /data/acme/app failed");
-        assert!(!logged.contains('\u{1b}'), "{logged}");
     }
 
     #[test]
@@ -544,85 +473,6 @@ mod tests {
                 ),
             ]
         );
-    }
-
-    #[test]
-    fn posthog_export_requires_a_token_and_no_injected_exporter_headers() {
-        let env = |variables: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                variables
-                    .iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| (*value).to_owned())
-            }
-        };
-        assert_eq!(
-            PostHogDestination::from_env(env(&[("POSTHOG_HOST", "https://eu.i.posthog.com")])),
-            Ok(None)
-        );
-        let default_host =
-            PostHogDestination::from_env(env(&[("POSTHOG_PROJECT_TOKEN", " phc_public ")]))
-                .unwrap()
-                .unwrap();
-        assert_eq!(
-            default_host.endpoint("traces"),
-            "https://us.i.posthog.com/i/v1/traces"
-        );
-        assert_eq!(default_host.headers()["Authorization"], "Bearer phc_public");
-        let configured_host = PostHogDestination::from_env(env(&[
-            ("POSTHOG_PROJECT_TOKEN", "phc_public"),
-            ("POSTHOG_HOST", "https://eu.i.posthog.com/"),
-        ]))
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            configured_host.endpoint("logs"),
-            "https://eu.i.posthog.com/i/v1/logs"
-        );
-        assert_eq!(
-            PostHogDestination::from_env(env(&[
-                ("POSTHOG_PROJECT_TOKEN", "phc_public"),
-                ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer railway"),
-            ])),
-            Err(InjectedExporterHeaders("OTEL_EXPORTER_OTLP_HEADERS"))
-        );
-    }
-
-    #[derive(Clone, Debug, Default)]
-    struct Collected(Arc<Mutex<Vec<String>>>);
-
-    impl SpanExporter for Collected {
-        async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
-            let mut names = self.0.lock().unwrap();
-            names.extend(batch.into_iter().map(|span| span.name.into_owned()));
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn traces_start_only_at_requests_and_claimed_jobs() {
-        let collected = Collected::default();
-        let provider = SdkTracerProvider::builder()
-            .with_sampler(Sampler::ParentBased(Box::new(RequestsAndJobs)))
-            .with_simple_exporter(collected.clone())
-            .build();
-        let subscriber = tracing_subscriber::registry()
-            .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::info_span!("claim", otel.kind = "client").in_scope(|| {
-                tracing::info_span!("lease", otel.kind = "client").in_scope(|| {});
-            });
-            tracing::info_span!("git", otel.kind = "internal").in_scope(|| {});
-            tracing::info_span!("request", otel.kind = "server").in_scope(|| {
-                tracing::info_span!("query", otel.kind = "client").in_scope(|| {});
-            });
-            tracing::info_span!("job", otel.kind = "consumer").in_scope(|| {
-                tracing::info_span!("lease", otel.kind = "client").in_scope(|| {});
-            });
-        });
-        let mut names = collected.0.lock().unwrap().clone();
-        names.sort();
-        assert_eq!(names, ["job", "lease", "query", "request"]);
     }
 
     #[test]

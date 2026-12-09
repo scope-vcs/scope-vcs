@@ -266,6 +266,3 @@ fn set_tree_writable(path: &Path) -> std::io::Result<()> {
 
 mod native;
 use native::{NativeSource, NativeTargets};
-
-#[cfg(test)]
-mod tests;

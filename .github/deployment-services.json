@@ -139,8 +139,7 @@
         "deploy/scripts/railway-artifact.mjs",
         "dev/local-process.py",
         "dev/local-identity.py",
-        "dev/dotenv.sh",
-        "deploy/railway/reconcile-media.mjs"
+        "dev/dotenv.sh"
       ],
       "prefixes": [
         "media-worker/",
@@ -175,7 +174,6 @@
         "deploy/scripts/prepare-railway-artifact.sh",
         "deploy/scripts/extract-railway-release.py",
         "deploy/scripts/railway-artifact.mjs",
-        "deploy/railway/reconcile-media.mjs",
         "dev/checks/contract",
         "dev/media-smoke.mjs",
         ".github/scripts/media-smoke-fixtures.sh",
@@ -204,7 +202,6 @@
         ".github/actions/install-media-codecs/action.yml",
         ".github/actions/install-playwright-chromium/action.yml",
         "dev/checks/web",
-        "dev/checks/web-components",
         "dev/checks/integration",
         "deploy/scripts/deploy-railway.sh",
         "deploy/scripts/prepare-railway-artifact.sh",

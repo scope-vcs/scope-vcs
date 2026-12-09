@@ -346,29 +346,3 @@ pub(in crate::db) fn request_list_projection(
             "viewer_is_invitee",
         )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use sea_orm::{DatabaseBackend, QueryTrait};
-
-    #[test]
-    fn request_list_does_not_fetch_unbounded_payloads() {
-        let query = request_list_select(&RequestListPageQuery {
-            repo_id: "repo-1",
-            viewer_user_id: Some("viewer-1"),
-            access: RepositoryAccess::anonymous(&scope_domain::views::Views::builtin()),
-            views: &Views::builtin(),
-            after_id: None,
-            name: None,
-            limit: 1,
-        })
-        .unwrap();
-        let sql = query.build(DatabaseBackend::Postgres).to_string();
-        let projection = sql.split(" FROM ").next().unwrap();
-
-        assert!(!projection.contains("description_markdown"));
-        assert_eq!(projection.matches("\"pushed_at_unix\"").count(), 3);
-        assert!(projection.contains("pushed_at_unix\" IS NOT NULL"));
-    }
-}

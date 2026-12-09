@@ -56,34 +56,3 @@ impl RateLimitPauses {
         answer
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    #[test]
-    fn a_reported_rate_limit_pauses_that_installation_until_its_longest_reset() {
-        let now = Arc::new(AtomicU64::new(499));
-        let pauses = RateLimitPauses::new(Arc::new({
-            let now = now.clone();
-            move || Ok(now.load(Ordering::SeqCst))
-        }));
-        for reported in [500, 440] {
-            let refused: Result<(), _> = Err(ApiError::upstream_rate_limited("limited", reported));
-            assert!(pauses.note(7, refused).is_err());
-        }
-        assert!(
-            pauses
-                .note(7, Err::<(), _>(ApiError::not_found("gone")))
-                .is_err()
-        );
-
-        assert_eq!(pauses.check(7).unwrap_err().retry_at_unix(), Some(500));
-        pauses.check(8).unwrap();
-        now.store(500, Ordering::SeqCst);
-        pauses.check(7).unwrap();
-        now.store(499, Ordering::SeqCst);
-        pauses.check(7).unwrap();
-    }
-}

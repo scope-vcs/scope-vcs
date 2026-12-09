@@ -84,7 +84,7 @@ export function reportFrontendError(
   if (!installation || !captureError(installation, report)) retainPending(pendingErrors, report)
 }
 
-export function classifyFrontendError(error: unknown): FrontendErrorKind {
+function classifyFrontendError(error: unknown): FrontendErrorKind {
   if (error instanceof AggregateError) return 'aggregate_error'
   if (error instanceof EvalError) return 'eval_error'
   if (error instanceof RangeError) return 'range_error'

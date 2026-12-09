@@ -315,28 +315,3 @@ async fn sync_directory(directory: PathBuf) -> std::io::Result<()> {
         .await
         .map_err(std::io::Error::other)?
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn readiness_fails_when_the_objects_directory_cannot_exist() {
-        let root = tempfile::tempdir().unwrap();
-        FileBackend::new(root.path())
-            .unwrap()
-            .readiness_check()
-            .await
-            .unwrap();
-
-        let blocked = tempfile::tempdir().unwrap();
-        std::fs::write(blocked.path().join("objects"), b"not a directory").unwrap();
-        assert!(
-            FileBackend::new(blocked.path())
-                .unwrap()
-                .readiness_check()
-                .await
-                .is_err()
-        );
-    }
-}

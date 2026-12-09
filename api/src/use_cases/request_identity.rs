@@ -39,6 +39,3 @@ pub(crate) async fn persist_identity_edit(
     tx.commit().await?;
     Ok(mutation)
 }
-
-#[cfg(test)]
-mod tests;

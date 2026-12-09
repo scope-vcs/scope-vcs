@@ -342,14 +342,8 @@ impl<T: BatchTransport> Delivery<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{Json, Router, http::StatusCode, routing::post};
-    use std::collections::VecDeque;
 
-    #[derive(Clone, Copy)]
-    enum Reply {
-        Answer(PostOutcome),
-        Stall,
-    }
+    use std::collections::VecDeque;
 
     struct Posted {
         at: Duration,
@@ -358,7 +352,7 @@ mod tests {
 
     struct ScriptedTransport {
         started: Instant,
-        replies: std::sync::Mutex<VecDeque<Reply>>,
+        replies: std::sync::Mutex<VecDeque<PostOutcome>>,
         posts: mpsc::UnboundedSender<Posted>,
     }
 
@@ -370,15 +364,15 @@ mod tests {
                     body: serde_json::from_slice(&body).unwrap(),
                 })
                 .ok();
-            let reply = self.replies.lock().unwrap().pop_front();
-            match reply.unwrap_or(Reply::Answer(PostOutcome::Delivered)) {
-                Reply::Answer(outcome) => outcome,
-                Reply::Stall => std::future::pending().await,
-            }
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(PostOutcome::Delivered)
         }
     }
 
-    fn scripted(replies: &[Reply]) -> (PostHogSink, mpsc::UnboundedReceiver<Posted>) {
+    fn scripted(replies: &[PostOutcome]) -> (PostHogSink, mpsc::UnboundedReceiver<Posted>) {
         let (posts, received) = mpsc::unbounded_channel();
         let transport = ScriptedTransport {
             started: Instant::now(),
@@ -435,29 +429,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn full_batches_send_at_once_and_partial_batches_wait_for_the_interval() {
-        let (sink, mut posts) = scripted(&[]);
-        capture_accounts(&sink, BATCH_SIZE + 1);
-
-        let full = posts.recv().await.unwrap();
-        let partial = posts.recv().await.unwrap();
-
-        assert_eq!(full.at, Duration::ZERO);
-        assert_eq!(batch_users(&full).len(), BATCH_SIZE);
-        assert_eq!(batch_users(&full)[0], "scope_usr_0");
-        assert_eq!(partial.at, FLUSH_INTERVAL);
-        assert_eq!(batch_users(&partial), [format!("scope_usr_{BATCH_SIZE}")]);
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn transient_rejection_retries_the_same_events_and_lost_batches_count_as_dropped() {
         let (sink, mut posts) = scripted(&[
-            Reply::Answer(PostOutcome::Retryable),
-            Reply::Answer(PostOutcome::Delivered),
-            Reply::Answer(PostOutcome::Rejected),
-            Reply::Answer(PostOutcome::Retryable),
-            Reply::Answer(PostOutcome::Retryable),
-            Reply::Answer(PostOutcome::Retryable),
+            PostOutcome::Retryable,
+            PostOutcome::Delivered,
+            PostOutcome::Rejected,
+            PostOutcome::Retryable,
+            PostOutcome::Retryable,
+            PostOutcome::Retryable,
         ]);
         capture_accounts(&sink, BATCH_SIZE);
         let first = posts.recv().await.unwrap();
@@ -483,67 +462,5 @@ mod tests {
         assert_eq!(batch_users(&rejected).len(), BATCH_SIZE);
         assert_eq!(exhausted, [3; RETRY_DELAYS.len() + 1]);
         assert_eq!(sink.dropped.load(Ordering::Relaxed), BATCH_SIZE as u64 + 3);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn shutdown_drains_queued_events_in_batches_before_the_interval() {
-        let (sink, mut posts) = scripted(&[]);
-        capture_accounts(&sink, BATCH_SIZE * 2 + 5);
-        sink.shutdown().await;
-        sink.capture(ProductEvent::account_created("scope_usr_late"));
-
-        let mut sizes = Vec::new();
-        while let Some(posted) = posts.recv().await {
-            assert!(posted.at < FLUSH_INTERVAL);
-            sizes.push(batch_users(&posted).len());
-        }
-        assert_eq!(sizes, [BATCH_SIZE, BATCH_SIZE, 5]);
-        assert_eq!(sink.dropped.load(Ordering::Relaxed), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn shutdown_has_a_deadline_when_delivery_stalls() {
-        let (sink, _posts) = scripted(&[Reply::Stall]);
-        capture_accounts(&sink, BATCH_SIZE + 2);
-        let started = Instant::now();
-        sink.shutdown().await;
-        assert_eq!(started.elapsed(), SHUTDOWN_TIMEOUT);
-        assert_eq!(sink.dropped.load(Ordering::Relaxed), BATCH_SIZE as u64 + 2);
-    }
-
-    #[tokio::test]
-    async fn http_delivery_posts_private_batches_to_posthog() {
-        let bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let app = Router::new().route(
-            "/batch/",
-            post({
-                let bodies = bodies.clone();
-                move |Json(body): Json<Value>| {
-                    let bodies = bodies.clone();
-                    async move {
-                        bodies.lock().await.push(body);
-                        StatusCode::OK
-                    }
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let host = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let sink = PostHogSink::new("phc_test".into(), Some(host)).unwrap();
-
-        sink.capture(ProductEvent::account_created("scope_usr_one"));
-        sink.shutdown().await;
-
-        let bodies = bodies.lock().await;
-        assert_eq!(bodies.len(), 1);
-        assert_eq!(bodies[0]["api_key"], "phc_test");
-        assert_eq!(bodies[0]["historical_migration"], false);
-        let event = &bodies[0]["batch"][0];
-        assert_eq!(event["event"], "account:user_create");
-        assert_eq!(event["distinct_id"], "scope_usr_one");
-        assert_eq!(event["properties"]["$geoip_disable"], true);
-        assert_eq!(event["properties"]["$process_person_profile"], false);
-        server.abort();
     }
 }

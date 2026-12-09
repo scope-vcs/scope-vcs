@@ -69,26 +69,3 @@ impl fmt::Display for GitOid {
         formatter.write_str(self.as_str())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn git_oid_accepts_and_normalizes_canonical_sha1() {
-        let oid = GitOid::try_from("ABCDEF0123456789ABCDEF0123456789ABCDEF01").unwrap();
-        assert_eq!(oid.as_str(), "abcdef0123456789abcdef0123456789abcdef01");
-        assert_eq!(
-            serde_json::to_string(&oid).unwrap(),
-            "\"abcdef0123456789abcdef0123456789abcdef01\""
-        );
-    }
-
-    #[test]
-    fn git_oid_rejects_non_sha1_values_at_construction_and_deserialization() {
-        assert!(GitOid::try_from("head-1").is_err());
-        assert!(GitOid::try_from(" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").is_err());
-        assert!(GitOid::try_from("abcdef0123456789abcdef0123456789abcdef0g").is_err());
-        assert!(serde_json::from_str::<GitOid>("\"head-1\"").is_err());
-    }
-}

@@ -1,7 +1,6 @@
 use crate::{
     delta::{DeltaOp, ZoneDelta},
     id::{ChangeId, ObjectId},
-    merge::MergeConflict,
 };
 use scope_domain::views::{ViewId, ZoneId};
 use serde::{Deserialize, Serialize};
@@ -155,26 +154,6 @@ pub struct ApplyResponse {
     pub merged_paths: usize,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub policy_digest: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MergeRequest {
-    #[serde(default)]
-    pub base_zone_seqs: BTreeMap<ZoneId, u64>,
-    pub request_ops: Vec<DeltaOp>,
-    #[serde(default)]
-    pub uploaded_objects: Vec<UploadedObject>,
-    pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_incarnation_id: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MergeResponse {
-    pub change_id: Option<ChangeId>,
-    pub frontier: BTreeMap<ZoneId, u64>,
-    pub merged_paths: usize,
-    pub conflicts: Vec<MergeConflict>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

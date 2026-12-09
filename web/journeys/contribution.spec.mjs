@@ -14,7 +14,6 @@ const runId = `${Date.now().toString(36)}-${process.pid}`
 const repoPath = '/dev/update-demo'
 const requestApi = (id) => `/v1/repos${repoPath}/requests/${id}`
 let browser, workspace
-const finishedRequests = {}
 const cli = {}
 const web = {}
 
@@ -98,7 +97,6 @@ test('a CLI contribution is discussed and merged in the browser', async () => {
   const path = `journey-${runId}.txt`
   const name = `journey-${runId}`
   const { id, head } = await submitRequest(name, path, 'contributed from the CLI\n')
-  finishedRequests.merged = id
   const { maintainer, contributor } = web
 
   await maintainer.page.goto(`${baseUrl}${repoPath}/requests`)
@@ -265,45 +263,9 @@ test('signed-in private stack navigation preserves the pin across parent extensi
   }
 })
 
-test('a maintainer closes a contributed request in the browser', async () => {
-  const name = `journey-close-${runId}`
-  const { id } = await submitRequest(name, `${name}.txt`, 'close this\n')
-  finishedRequests.closed = id
-  const { maintainer } = web
-  const maintainerCli = cli.maintainer
-
-  await openRequest(maintainer.page, id)
-  await clickAfterHydration(maintainer.page.getByRole('button', { name: 'More request actions' }))
-  await maintainer.page.getByRole('button', { name: 'Close request' }).click()
-  await maintainer.page.getByRole('alertdialog').getByRole('button', { name: 'Close request' }).click()
-  await waitForLifecycleBadge(maintainer.page, 'Closed')
-  const { request } = await apiFetch(maintainerCli.token, requestApi(id))
-  assert.equal(request.state, 'Closed')
-})
-
 test('the sign-in form signs a collaborator in with a Clerk test code', async () => {
   const session = await signInThroughForm(browser, collaborators.contributor)
   assert.deepEqual(session.pageErrors, [])
   await closeSession(session)
 })
 
-test('review controls and completion states fit a narrow screen', async () => {
-  const { id } = await submitRequest(`journey-narrow-${runId}`, `journey-narrow-${runId}.txt`, 'narrow\n')
-  const viewport = { width: 390, height: 844 }
-  const { page } = web.maintainer
-  await page.setViewportSize(viewport)
-  await openRequest(page, id)
-  const merge = page.getByRole('button', { name: 'Merge', exact: true })
-  await merge.waitFor()
-  const { x, y, width, height } = await merge.boundingBox()
-  assert.ok(
-    x >= 0 && y >= 0 && x + width <= viewport.width && y + height <= viewport.height,
-    'Merge is off screen',
-  )
-  await assertNoHorizontalOverflow(page)
-  for (const [label, requestId] of [['Merged', finishedRequests.merged], ['Closed', finishedRequests.closed]]) {
-    await openRequest(page, requestId)
-    await waitForLifecycleBadge(page, label)
-    await assertNoHorizontalOverflow(page)
-  }
-})

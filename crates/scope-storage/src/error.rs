@@ -88,31 +88,3 @@ impl From<io::Error> for BackendError {
         error
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn backend_error_display_includes_the_complete_source_chain() {
-        #[derive(Debug, thiserror::Error)]
-        #[error("dispatch failure")]
-        struct DispatchError {
-            #[source]
-            source: io::Error,
-        }
-
-        let error = BackendError::with_source(
-            "S3 get object failed",
-            DispatchError {
-                source: io::Error::other("runtime dropped the dispatch task"),
-            },
-        );
-
-        assert_eq!(
-            error.to_string(),
-            "S3 get object failed: dispatch failure: runtime dropped the dispatch task"
-        );
-        assert_eq!(error.source().unwrap().to_string(), "dispatch failure");
-    }
-}

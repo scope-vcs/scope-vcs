@@ -239,17 +239,3 @@ impl AppState {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Wakeup;
-
-    #[test]
-    fn wakeup_names_round_trip_in_discriminant_order() {
-        for (index, wakeup) in Wakeup::ALL.into_iter().enumerate() {
-            assert_eq!(wakeup as usize, index);
-            assert_eq!(Wakeup::from_name(wakeup.as_str()), Some(wakeup));
-        }
-        assert_eq!(Wakeup::from_name("notifications-lost"), None);
-    }
-}

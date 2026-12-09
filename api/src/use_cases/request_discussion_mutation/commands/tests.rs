@@ -3,27 +3,10 @@ use crate::use_cases::request_test_fixtures::{
     public_start_input, public_upload_input, seeded, start_public_request,
 };
 use scope_domain::{
-    requests::{
-        RequestActorRole, RequestAttentionAction, RequestAttentionReason, RequestAttentionState,
-        RequestDiscussionReadState, RequestDiscussionStatus, RequestQueueSection,
-    },
+    requests::{RequestActorRole, RequestDiscussionReadState, RequestDiscussionStatus},
     views::ViewId,
 };
-use scope_postgres::{
-    db::{ApplyRequestAttentionCommand, MetadataStore, RequestQueuePageQuery},
-    error::PostgresErrorKind,
-};
-
-async fn read_through(store: &MetadataStore, discussion_id: &str, user_id: &str) -> u64 {
-    store
-        .requests()
-        .request_discussion("req_1", discussion_id, Some(user_id))
-        .await
-        .unwrap()
-        .unwrap()
-        .0
-        .read_through_position
-}
+use scope_postgres::{db::MetadataStore, error::PostgresErrorKind};
 
 #[tokio::test]
 async fn discussion_transactions_are_idempotent_atomic_and_self_read() {
@@ -287,145 +270,6 @@ async fn discussion_commands_derive_actor_permissions_from_persisted_private_req
     );
 }
 
-#[tokio::test]
-async fn transitions_on_a_closed_private_request_persist_nothing() {
-    let state = seeded(false);
-    let store = &state.metadata;
-    let requests = store.requests();
-    let mut start = public_start_input();
-    start.author_user_id = "user_owner".into();
-    start.author_role = RequestActorRole::Owner;
-    start.view = ViewId::parse("private").unwrap();
-    requests.start_request(start).await.unwrap();
-    let mut upload = public_upload_input();
-    upload.actor_user_id = "user_owner".into();
-    requests
-        .record_working_request_upload(upload)
-        .await
-        .unwrap();
-    for id in [
-        "discussion_open",
-        "discussion_resolved",
-        "discussion_retried",
-    ] {
-        persist_discussion(
-            &requests,
-            CreateRequestDiscussionInput {
-                request_id: "req_1".into(),
-                id: id.into(),
-                actor_user_id: "user_owner".into(),
-                client_discussion_id: format!("client_{id}"),
-                body_markdown: "Review this invariant".into(),
-                anchor: None,
-                now_unix: 4,
-            },
-        )
-        .await
-        .unwrap();
-    }
-    let transition = |id: &str, transition, now_unix| TransitionRequestDiscussionCommand {
-        request_id: "req_1".into(),
-        discussion_id: id.into(),
-        actor_user_id: "user_owner".into(),
-        event_id: format!("event_{id}_{now_unix}"),
-        now_unix,
-        transition,
-    };
-    for id in ["discussion_resolved", "discussion_retried"] {
-        persist_discussion_transition(&requests, transition(id, DiscussionTransition::Resolve, 5))
-            .await
-            .unwrap();
-    }
-    let retry = ReopenAndReplyToRequestDiscussionCommand {
-        request_id: "req_1".into(),
-        discussion_id: "discussion_retried".into(),
-        reply_id: "reply_before_close".into(),
-        actor_user_id: "user_owner".into(),
-        event_id: "event_retry_reopened".into(),
-        client_reply_id: "client_retry_reopened".into(),
-        body_markdown: "Reopen before close".into(),
-        reply_to_reply_id: None,
-        wait_after_reply: false,
-        now_unix: 6,
-    };
-    persist_reopen_and_reply(&requests, retry.clone())
-        .await
-        .unwrap();
-    requests
-        .mutate_request_for_tests("req_1", |request| {
-            request.lifecycle.submitted_at_unix = Some(7);
-            request.lifecycle.closed_at_unix = Some(8);
-            request.lifecycle.closed_by_user_id = Some("user_owner".into());
-            request.updated_at_unix = 8;
-        })
-        .await
-        .unwrap();
-    let request = requests.request_for_tests("req_1").await.unwrap();
-    let events = requests
-        .request_events_by_request_id("req_1")
-        .await
-        .unwrap();
-    let mut discussions = Vec::new();
-    for id in [
-        "discussion_open",
-        "discussion_resolved",
-        "discussion_retried",
-    ] {
-        discussions.push(
-            requests
-                .request_discussion("req_1", id, Some("user_owner"))
-                .await
-                .unwrap()
-                .unwrap()
-                .0,
-        );
-    }
-
-    for (id, kind) in [
-        ("discussion_open", DiscussionTransition::Resolve),
-        ("discussion_resolved", DiscussionTransition::Reopen),
-    ] {
-        assert_eq!(
-            persist_discussion_transition(&requests, transition(id, kind, 9))
-                .await
-                .unwrap_err()
-                .kind,
-            PostgresErrorKind::PermissionDenied
-        );
-    }
-    assert_eq!(
-        persist_reopen_and_reply(
-            &requests,
-            ReopenAndReplyToRequestDiscussionCommand {
-                now_unix: 10,
-                ..retry
-            },
-        )
-        .await
-        .unwrap_err()
-        .kind,
-        PostgresErrorKind::PermissionDenied
-    );
-
-    assert_eq!(requests.request_for_tests("req_1").await.unwrap(), request);
-    assert_eq!(
-        requests
-            .request_events_by_request_id("req_1")
-            .await
-            .unwrap(),
-        events
-    );
-    for expected in discussions {
-        let (actual, _) = requests
-            .request_discussion("req_1", &expected.discussion.id, Some("user_owner"))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(actual.discussion, expected.discussion);
-        assert_eq!(actual.unread_count, expected.unread_count);
-    }
-}
-
 async fn create_discussion_and_reply(
     store: &MetadataStore,
     actor: &str,
@@ -464,42 +308,4 @@ async fn create_discussion_and_reply(
     (discussion, reply, saved.read_state)
 }
 
-#[tokio::test]
-async fn visible_private_discussion_replays_survive_terminal_transition() {
-    let state = seeded(false);
-    let store = &state.metadata;
-    let mut start = public_start_input();
-    start.author_user_id = "user_owner".into();
-    start.view = ViewId::parse("private").unwrap();
-    store.requests().start_request(start).await.unwrap();
-    let (create, reply, _) = create_discussion_and_reply(store, "user_owner", 3).await;
-    store
-        .requests()
-        .mutate_request_for_tests("req_1", |request| {
-            request.lifecycle = scope_domain::requests::RequestLifecycle {
-                submitted_at_unix: Some(5),
-                closed_at_unix: Some(6),
-                closed_by_user_id: Some("user_owner".into()),
-                ..request.lifecycle.clone()
-            };
-            request.updated_at_unix = 6;
-        })
-        .await
-        .unwrap();
-    assert!(
-        !persist_discussion(&store.requests(), create)
-            .await
-            .unwrap()
-            .created
-    );
-    assert!(
-        persist_reply(&store.requests(), reply)
-            .await
-            .unwrap()
-            .activity_event
-            .is_none()
-    );
-}
-
-mod attention;
 mod revocation;

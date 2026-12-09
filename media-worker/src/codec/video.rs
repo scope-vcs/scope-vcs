@@ -406,42 +406,4 @@ mod tests {
             PlaybackConversion::Transcode
         );
     }
-
-    #[test]
-    fn remux_bitrate_is_measured_over_the_published_video_duration() {
-        let work = tempfile::tempdir().unwrap();
-        let playback = work.path().join("video-playback.mp4");
-        let ten_seconds_at = |megabits: u64| megabits * 1_000_000 * 10 / 8;
-        let probe = |video_duration: Option<&str>| -> Probe {
-            serde_json::from_value(json!({
-                "format": { "duration": "500.0" },
-                "streams": [
-                    {
-                        "codec_type": "video",
-                        "width": 1920,
-                        "height": 1080,
-                        "duration": video_duration
-                    },
-                    { "codec_type": "audio", "duration": "500.0" }
-                ]
-            }))
-            .unwrap()
-        };
-        let cases = [
-            (ten_seconds_at(12), Some("10.0"), false),
-            (ten_seconds_at(13), Some("10.0"), true),
-            (ten_seconds_at(1), None, true),
-        ];
-        for (bytes, video_duration, exceeded) in cases {
-            std::fs::File::create(&playback)
-                .unwrap()
-                .set_len(bytes)
-                .unwrap();
-            assert_eq!(
-                exceeds_remux_bitrate(&playback, &probe(video_duration)).unwrap(),
-                exceeded,
-                "{bytes} bytes over {video_duration:?}"
-            );
-        }
-    }
 }

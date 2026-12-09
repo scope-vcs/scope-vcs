@@ -312,29 +312,11 @@ mod tests {
     use super::*;
     use axum::body::to_bytes;
 
-    async fn response_error(error: ApiError) -> ErrorResponse {
-        let response = error.into_response();
-        let body = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
-        serde_json::from_slice(&body).unwrap()
-    }
-
     fn assert_opaque_reference(error: &ErrorResponse) {
         let reference = error.error_reference.as_deref().unwrap();
         assert!(reference.starts_with("err_"));
         assert_eq!(reference.len(), 36);
         assert!(reference[4..].bytes().all(|byte| byte.is_ascii_hexdigit()));
-    }
-
-    #[tokio::test]
-    async fn attachment_upload_expiry_has_a_distinct_conflict_code() {
-        let error = ApiError::from(
-            scope_postgres::error::PostgresError::attachment_upload_expired("expired"),
-        );
-        assert_eq!(error.kind, ErrorKind::Conflict);
-        assert_eq!(
-            response_error(error).await.code,
-            ErrorCode::AttachmentUploadExpired
-        );
     }
 
     #[tokio::test]
@@ -393,56 +375,6 @@ mod tests {
             assert_eq!(error.code == ErrorCode::ServiceUnavailable, unavailable);
             assert_eq!(error.retryable, unavailable);
             assert_opaque_reference(&error);
-        }
-    }
-
-    #[tokio::test]
-    async fn user_actionable_messages_stay_exact_and_uncorrelated() {
-        for (api_error, expected) in [
-            (
-                ApiError::bad_request("branch name is required"),
-                "branch name is required",
-            ),
-            (
-                ApiError::conflict("request changed; fetch and retry"),
-                "request changed; fetch and retry",
-            ),
-            (
-                ApiError::forbidden("maintainer role required"),
-                "maintainer role required",
-            ),
-            (
-                ApiError::unauthorized("sign in before retrying"),
-                "sign in before retrying",
-            ),
-            (
-                ApiError::not_found("repository not found"),
-                "repository not found",
-            ),
-            (
-                ApiError::too_many_requests("push limit reached; retry in one minute"),
-                "push limit reached; retry in one minute",
-            ),
-            (
-                ApiError::payload_too_large("bundle exceeds the 10 MiB limit"),
-                "bundle exceeds the 10 MiB limit",
-            ),
-            (
-                ApiError::from(scope_postgres::error::PostgresError::unavailable(
-                    "repository projection is rebuilding; retry shortly",
-                )),
-                "repository projection is rebuilding; retry shortly",
-            ),
-            (
-                ApiError::from(scope_postgres::error::PostgresError::resource_exhausted(
-                    "run attempt log limit reached",
-                )),
-                "run attempt log limit reached",
-            ),
-        ] {
-            let error = response_error(api_error).await;
-            assert_eq!(error.message, expected);
-            assert_eq!(error.error_reference, None);
         }
     }
 

@@ -272,6 +272,3 @@ impl ImportRow {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

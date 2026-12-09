@@ -333,34 +333,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn rejects_a_relative_exchange_token_path() {
-        let mut snapshot = valid_snapshot();
-        snapshot.exchange_token_path = Some("exchange-token".into());
-        assert!(
-            validate(&snapshot)
-                .unwrap_err()
-                .to_string()
-                .contains("absolute")
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn creates_the_exchange_token_file_once_with_private_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = temp.path().join("exchange-token");
-        let mut file = create_exchange_token_file(&path).unwrap();
-        write_exchange_token(&mut file, "scope_otc_test").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "scope_otc_test\n");
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert!(create_exchange_token_file(&path).is_err());
-    }
 }

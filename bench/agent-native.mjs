@@ -125,37 +125,3 @@ export async function runNativePushStages(context, repository, agents, report, {
     if (position < config.stages.length - 1) await sleep(pauseMs);
   }
 }
-
-export function nativeMergeChanges(config, agent) {
-  return agent.commits.map((_, commit) => ({ path: agentFilePath(agent.name, commit), bytes: randomBytes(config.deltaBytes) }));
-}
-
-export async function runNativeMergeStages(context, repository, agents, report, { record, mapConcurrent, batchSize }) {
-  const { config } = context;
-  const writer = nativeAgentClient(config, repository);
-  const prepared = agents.map((agent) => ({ agent, changes: nativeMergeChanges(config, agent) }));
-  report.preparation = { ...report.preparation, protocol: 'native', mergeRequests: prepared.length };
-  let cursor = 0;
-  for (const concurrency of config.stages) {
-    if (context.interrupted) break;
-    const batch = prepared.slice(cursor, cursor + batchSize(config.mergesPerStage, concurrency));
-    cursor += batch.length;
-    const samples = [];
-    const startedAt = new Date().toISOString();
-    const started = performance.now();
-    await mapConcurrent(batch, concurrency, async ({ agent, changes }) => {
-      const operationStarted = performance.now();
-      const result = await writer.mergeChanges({
-        changes, message: `Merge ${agent.name}`, baseZoneSeqs: agent.frontier,
-      }, operationStarted);
-      const durationMs = performance.now() - operationStarted;
-      const conflicts = result.json?.conflicts?.length || 0;
-      const ok = result.ok && conflicts === 0 && Boolean(result.json?.change_id);
-      samples.push({ ok, durationMs, ...(!ok && { error: result.error || `merge reported ${conflicts} conflict(s)` }) });
-    });
-    record(report, {
-      ...stageRow({ mode: 'merge', concurrency, samples, wallSeconds: (performance.now() - started) / 1000, startedAt, completedAt: new Date().toISOString() }),
-      protocol: 'native',
-    });
-  }
-}

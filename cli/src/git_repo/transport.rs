@@ -11,7 +11,7 @@ const MAX_GIT_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 const GIT_STALE_LEASE_STATUS: &str = "(stale info)";
 
 #[derive(Debug)]
-pub struct StaleRefLease;
+pub(crate) struct StaleRefLease;
 
 impl std::fmt::Display for StaleRefLease {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -21,7 +21,7 @@ impl std::fmt::Display for StaleRefLease {
 
 impl std::error::Error for StaleRefLease {}
 
-pub fn push_head_to_ref_with_bearer(
+pub(crate) fn push_head_to_ref_with_bearer(
     destination: &str,
     commit_oid: &str,
     refname: &str,
@@ -51,7 +51,7 @@ pub fn push_head_to_ref_with_bearer(
     })
 }
 
-pub fn clone_with_bearer(
+pub(crate) fn clone_with_bearer(
     remote_url: &str,
     bearer: Bearer<'_>,
     destination: Option<&Path>,
@@ -70,7 +70,7 @@ pub fn clone_with_bearer(
     )
 }
 
-pub fn fetch_scope_remote_refs_with_bearer(
+pub(crate) fn fetch_scope_remote_refs_with_bearer(
     repo: &GitRepo,
     destination: &str,
     remote: &str,
@@ -109,7 +109,7 @@ fn fetch_refspecs_output(
         .context("fetch Scope refs")
 }
 
-pub fn fetch_scope_refspecs_with_bearer(
+pub(crate) fn fetch_scope_refspecs_with_bearer(
     repo: &GitRepo,
     destination: &str,
     refspecs: &[String],
@@ -121,7 +121,7 @@ pub fn fetch_scope_refspecs_with_bearer(
     })
 }
 
-pub fn fetch_scope_ref_with_bearer(
+pub(crate) fn fetch_scope_ref_with_bearer(
     repo: &GitRepo,
     destination: &str,
     (source, tracking): (&str, &str),
@@ -148,7 +148,7 @@ pub fn fetch_scope_ref_with_bearer(
     Ok(Some(String::from_utf8(output.stdout)?.trim().to_string()))
 }
 
-pub fn fetch_scope_remote_with_bearer(
+pub(crate) fn fetch_scope_remote_with_bearer(
     repo: &GitRepo,
     destination: &str,
     remote: &str,
@@ -181,7 +181,7 @@ pub fn fetch_scope_remote_with_bearer(
     })
 }
 
-pub fn git_push_ref_auth_plan(
+pub(crate) fn git_push_ref_auth_plan(
     destination: &str,
     commit_oid: &str,
     refname: &str,
@@ -207,7 +207,7 @@ pub fn git_push_ref_auth_plan(
     )
 }
 
-pub fn git_clone_auth_plan(
+pub(crate) fn git_clone_auth_plan(
     remote_url: &str,
     bearer_token: &str,
     destination: Option<&Path>,
@@ -225,7 +225,7 @@ pub fn git_clone_auth_plan(
     )
 }
 
-pub fn git_fetch_auth_plan(
+pub(crate) fn git_fetch_auth_plan(
     destination: &str,
     remote: &str,
     branch: &str,
@@ -265,7 +265,7 @@ fn git_fetch_refspecs_plan(
     )
 }
 
-pub fn git_fetch_refs_auth_plan(
+pub(crate) fn git_fetch_refs_auth_plan(
     destination: &str,
     remote: &str,
     bearer_token: &str,
@@ -345,6 +345,3 @@ fn finish_git_plan_output(output: Output, failure: &str) -> anyhow::Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

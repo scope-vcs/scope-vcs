@@ -14,7 +14,7 @@ const MAX_WANTED_OBJECTS: usize = 4096;
 const MAX_WANTED_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug)]
-pub struct ViewDefinitionsChanged;
+pub(crate) struct ViewDefinitionsChanged;
 
 impl std::fmt::Display for ViewDefinitionsChanged {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

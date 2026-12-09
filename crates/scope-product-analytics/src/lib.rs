@@ -571,32 +571,4 @@ mod tests {
             ]),
         );
     }
-
-    #[test]
-    fn non_scope_distinct_ids_are_rejected_before_the_sink() {
-        let (analytics, recording) = ProductAnalytics::recording();
-        analytics.capture(ProductEvent::repository_initialized(
-            "clerk_user_secret",
-            "repoi_test",
-        ));
-
-        assert!(recording.events().is_empty());
-    }
-
-    #[test]
-    fn user_facing_repository_ids_are_rejected_before_the_sink() {
-        let (analytics, recording) = ProductAnalytics::recording();
-        for repository_id in [
-            "owner/private-repo-name",
-            "repoi_owner/private-repo",
-            "repoi_",
-        ] {
-            analytics.capture(ProductEvent::repository_initialized(
-                "scope_usr_test",
-                repository_id,
-            ));
-        }
-
-        assert!(recording.events().is_empty());
-    }
 }

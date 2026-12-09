@@ -4,8 +4,6 @@ use scope_domain::dependency_analysis::DEPENDENCY_ANALYZER_VERSION;
 use scope_postgres::db::DependencyAnalysisClaim;
 use serde_json::{Value, json};
 
-mod hardening;
-
 const A: &[u8] = b"import { value } from './b';\nexport const shown = value;\n";
 const B: &[u8] = b"import { secret } from '../secret/c';\nexport const value = secret;\n";
 const C: &[u8] = b"export const secret = 42;\n";
@@ -130,26 +128,6 @@ async fn native_main_writes_analyze_dependencies_and_isolate_views() {
         keys(&moved["file"]["direct_dependents"]),
         ["src/a.ts", "src/b.ts"]
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn native_backfill_enqueues_main_without_a_current_graph() {
-    let native = native().await;
-    native.seed_sources().await;
-    native
-        .state
-        .metadata
-        .admin()
-        .execute_for_tests("DELETE FROM scope_dependency_analysis_jobs")
-        .await
-        .unwrap();
-    assert!(native.claim().await.is_none());
-    let jobs = native.state.metadata.jobs();
-    let backfill =
-        || jobs.enqueue_dependency_analysis_backfill(DEPENDENCY_ANALYZER_VERSION, unix_now(), 10);
-    assert_eq!(backfill().await.unwrap(), 1);
-    native.analyze_main().await;
-    assert_eq!(backfill().await.unwrap(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

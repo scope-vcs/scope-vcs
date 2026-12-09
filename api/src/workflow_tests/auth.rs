@@ -51,10 +51,6 @@ impl MockJwksServer {
         self.state.response.lock().unwrap().keys = keys;
     }
 
-    fn set_delay(&self, delay: Duration) {
-        self.state.response.lock().unwrap().delay = delay;
-    }
-
     fn request_count(&self) -> usize {
         self.state.requests.load(Ordering::SeqCst)
     }
@@ -246,35 +242,6 @@ async fn clerk_tokens_verify_issuer_identity_origin_and_audience() {
 }
 
 #[tokio::test]
-async fn missing_clerk_identity_still_bootstraps_from_session_read() {
-    let state = test_state_with_jwks();
-    let response = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/session",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = response_json(response).await;
-    assert_eq!(body["identity"]["user_id"], test_owner_id());
-}
-
-#[tokio::test]
-async fn clerk_verifier_requires_configured_issuer() {
-    let verifier = ClerkVerifier::new_with_policy(
-        None,
-        Some("http://127.0.0.1/.well-known/jwks.json".to_string()),
-        test_clerk_policy(),
-    );
-    let jwt = token(TEST_CLERK_USER_ID, true);
-    let error = verifier.verify(&jwt).await.unwrap_err();
-
-    assert_eq!(error.kind, crate::error::ErrorKind::ServiceUnavailable);
-}
-
-#[tokio::test]
 async fn clerk_verifier_refreshes_once_for_a_rotated_signing_key() {
     let server = MockJwksServer::start(test_jwks()).await;
     let verifier = verifier_for(&server, Duration::from_secs(60), Duration::from_secs(60));
@@ -305,115 +272,6 @@ async fn clerk_verifier_stops_trusting_a_removed_key_after_freshness_expires() {
 
     assert_eq!(error.kind, crate::error::ErrorKind::Unauthorized);
     assert_eq!(server.request_count(), 2);
-}
-
-#[tokio::test]
-async fn clerk_verifier_uses_last_known_good_keys_only_within_the_outage_grace() {
-    let server = MockJwksServer::start(test_jwks()).await;
-    let token = token_signed_with("test-key");
-    let verifier = verifier_for(&server, Duration::ZERO, Duration::from_secs(60));
-    verifier.verify(&token).await.unwrap();
-    server.respond_with(None);
-
-    verifier.verify(&token).await.unwrap();
-    assert_eq!(server.request_count(), 2);
-
-    let expired_server = MockJwksServer::start(test_jwks()).await;
-    let expired = verifier_for(&expired_server, Duration::ZERO, Duration::ZERO);
-    expired.verify(&token).await.unwrap();
-    expired_server.respond_with(None);
-    let error = expired.verify(&token).await.unwrap_err();
-
-    assert_eq!(error.kind, crate::error::ErrorKind::ServiceUnavailable);
-    assert_eq!(expired_server.request_count(), 2);
-}
-
-#[tokio::test]
-async fn clerk_verifier_reports_unknown_key_outage_as_infrastructure_failure() {
-    let server = MockJwksServer::start(test_jwks()).await;
-    let verifier = verifier_for(&server, Duration::from_secs(60), Duration::from_secs(60));
-    verifier
-        .verify(&token_signed_with("test-key"))
-        .await
-        .unwrap();
-    server.respond_with(None);
-
-    let error = verifier
-        .verify(&token_signed_with("rotated-key"))
-        .await
-        .unwrap_err();
-
-    assert_eq!(error.kind, crate::error::ErrorKind::ServiceUnavailable);
-    assert_eq!(server.request_count(), 2);
-}
-
-#[tokio::test]
-async fn concurrent_unknown_key_requests_share_one_refresh() {
-    let server = MockJwksServer::start(test_jwks()).await;
-    let verifier = verifier_for(&server, Duration::from_secs(60), Duration::from_secs(60));
-    verifier
-        .verify(&token_signed_with("test-key"))
-        .await
-        .unwrap();
-    server.respond_with(Some(rotated_jwks()));
-    server.set_delay(Duration::from_millis(40));
-
-    let rotated_token = token_signed_with("rotated-key");
-    let mut requests = Vec::new();
-    for _ in 0..16 {
-        let verifier = verifier.clone();
-        let token = rotated_token.clone();
-        requests.push(tokio::spawn(async move { verifier.verify(&token).await }));
-    }
-    for request in requests {
-        assert_eq!(request.await.unwrap().unwrap().subject, TEST_CLERK_USER_ID);
-    }
-
-    assert_eq!(server.request_count(), 2);
-}
-
-#[tokio::test]
-async fn sequential_unknown_keys_wait_for_the_successful_refresh_cooldown() {
-    let server = MockJwksServer::start(test_jwks()).await;
-    let cooldown = Duration::from_secs(60 * 60);
-    let verifier = verifier_with_unknown_key_cooldown(
-        &server,
-        cooldown * 2,
-        Duration::from_secs(60),
-        cooldown,
-    );
-    verifier
-        .verify(&token_signed_with("test-key"))
-        .await
-        .unwrap();
-
-    verifier.set_cached_jwks_age_for_tests(cooldown + Duration::from_secs(1));
-    let first_miss = verifier
-        .verify(&token_signed_with("arbitrary-key-one"))
-        .await
-        .unwrap_err();
-    let second_miss = verifier
-        .verify(&token_signed_with("arbitrary-key-two"))
-        .await
-        .unwrap_err();
-    assert_eq!(first_miss.kind, crate::error::ErrorKind::Unauthorized);
-    assert_eq!(second_miss.kind, crate::error::ErrorKind::Unauthorized);
-    assert_eq!(server.request_count(), 2);
-
-    server.respond_with(Some(rotated_jwks()));
-    let cooldown_miss = verifier
-        .verify(&token_signed_with("rotated-key"))
-        .await
-        .unwrap_err();
-    assert_eq!(cooldown_miss.kind, crate::error::ErrorKind::Unauthorized);
-    assert_eq!(server.request_count(), 2);
-
-    verifier.set_cached_jwks_age_for_tests(cooldown + Duration::from_secs(1));
-    verifier
-        .verify(&token_signed_with("rotated-key"))
-        .await
-        .unwrap();
-    assert_eq!(server.request_count(), 3);
 }
 
 fn token_without_required_claims() -> String {

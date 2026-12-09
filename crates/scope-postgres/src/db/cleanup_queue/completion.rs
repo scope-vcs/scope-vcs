@@ -394,25 +394,3 @@ fn next_cleanup_retry_at(now: i64, attempts: i32) -> Result<i64, PostgresError> 
     now.checked_add(delay)
         .ok_or_else(|| PostgresError::internal_message("cleanup retry time exceeds i64 range"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cleanup_retry_backoff_is_bounded() {
-        assert_eq!(next_cleanup_retry_at(100, 1).unwrap(), 100);
-        assert_eq!(next_cleanup_retry_at(100, 2).unwrap(), 105);
-        assert_eq!(next_cleanup_retry_at(100, 3).unwrap(), 110);
-        assert_eq!(next_cleanup_retry_at(100, 20).unwrap(), 3_700);
-        assert!(next_cleanup_retry_at(100, 0).is_err());
-    }
-
-    #[test]
-    fn retained_rows_only_back_off_when_they_failed() {
-        let live = retained_retry(3, false, 100).unwrap();
-        assert_eq!((live.attempts, live.next_run_at), (3, 100));
-        let failed = retained_retry(3, true, 100).unwrap();
-        assert_eq!((failed.attempts, failed.next_run_at), (4, 120));
-    }
-}

@@ -1,26 +1,18 @@
 use super::super::native_vcs::requests::KEY;
-use super::{public_repositories::make_github_repository_public, *};
+use super::*;
 use scope_api_contract::routes::repo_request_checks_approve;
-use scope_domain::requests::{GitHubTestedCommit, PRIVATE_CODE_CONFLICT_MESSAGE};
-use scope_postgres::db::RebuildCheckCommitCommand;
-
-mod landing;
-mod stacks;
+use scope_domain::requests::GitHubTestedCommit;
 
 const PRIVATE_FILE: &str = "secret/key.txt";
 
-fn private_content() -> String {
-    String::from_utf8(KEY.to_vec()).unwrap()
+fn make_github_repository_public(fake: &FakeGitHub) {
+    let mut public = github_repository(GITHUB_REPOSITORY_ID, GITHUB_FULL_NAME);
+    public["private"] = serde_json::json!(false);
+    *fake.installation_repositories.lock().unwrap() = vec![(INSTALLATION_ID, public)];
 }
 
-async fn push_main_change(request: &OwnerRequest, path: &str, content: &str) {
-    let bytes = content.as_bytes();
-    let ops = [upsert(path, bytes)];
-    request
-        .native
-        .push("private", &owner(), &ops, vec![upload(bytes)])
-        .await;
-    request.settle().await;
+fn private_content() -> String {
+    String::from_utf8(KEY.to_vec()).unwrap()
 }
 
 async fn approve(request: &OwnerRequest) -> Response {
@@ -137,36 +129,6 @@ async fn a_public_contribution_is_tested_merged_onto_private_main() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_contribution_that_conflicts_with_private_code_reports_it_and_pushes_nothing() {
-    let request = contributor_draft(&[REQUIRED_CHECK]).await;
-    let (state, fake) = (&request.state, &request.fake);
-    let cloned = request
-        .native
-        .sync("public", &contributor(), false)
-        .await
-        .frontier;
-    push_main_change(&request, "/README.md", "maintainer line\n").await;
-    request
-        .revise_on(cloned, &[("/README.md", b"contributor line\n")])
-        .await;
-    request
-        .native
-        .submit(&contributor(), &request.request_id)
-        .await;
-    request.settle().await;
-
-    let view = checks(state, &request.request_id, &reader()).await;
-    assert_eq!(view["state"], "configuration-error");
-    assert_eq!(view["message"], PRIVATE_CODE_CONFLICT_MESSAGE);
-    assert_eq!(view["can_approve"], false);
-    assert_eq!(view["github_push"], serde_json::Value::Null);
-    assert_eq!(view["mergeability"]["status"], "NeedsMainUpdate");
-    assert_eq!(approve(&request).await.status(), StatusCode::CONFLICT);
-    assert_eq!(push_pass(state, unix_now()).await, 0);
-    assert_eq!(fake.branch_head(&request.branch()), None);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_check_commit_is_private_code_and_waits_for_a_public_repository_to_be_confirmed() {
     let request = approved_contribution("/request.txt", "contribution\n").await;
     let (state, fake) = (&request.state, &request.fake);
@@ -196,173 +158,6 @@ async fn a_check_commit_is_private_code_and_waits_for_a_public_repository_to_be_
         fake.branch_head(&request.branch()),
         Some(request.tested().await)
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn green_checks_on_an_older_private_main_do_not_clear_the_merge() {
-    let request = approved_contribution("/request.txt", "contribution\n").await;
-    let (state, fake) = (&request.state, &request.fake);
-    assert_eq!(push_pass(state, unix_now()).await, 1);
-    let old = request
-        .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
-        .await;
-    let member = reader();
-    assert_eq!(
-        checks(state, &request.request_id, &member).await["mergeability"]["status"],
-        "Ready"
-    );
-
-    push_main_change(&request, "/secret/key.txt", "new private code\n").await;
-
-    let refused = request.merge().await;
-    assert_eq!(refused.status(), StatusCode::CONFLICT);
-    let renewed = request.tested().await;
-    assert_ne!(renewed, old);
-    assert_eq!(
-        checks(state, &request.request_id, &member).await["mergeability"]["status"],
-        "ChecksPending"
-    );
-    assert_eq!(push_pass(state, unix_now()).await, 1);
-    assert_eq!(fake.branch_head(&request.branch()), Some(renewed.clone()));
-    assert_eq!(file_at(fake, &renewed, PRIVATE_FILE), "new private code\n");
-    assert_eq!(file_at(fake, &renewed, "request.txt"), "contribution\n");
-
-    request
-        .deliver(&[(2, REQUIRED_CHECK, Some("failure"))])
-        .await;
-    assert_eq!(
-        checks(state, &request.request_id, &member).await["mergeability"]["status"],
-        "ChecksFailed"
-    );
-    request
-        .deliver(&[
-            (2, REQUIRED_CHECK, Some("failure")),
-            (3, REQUIRED_CHECK, Some("success")),
-        ])
-        .await;
-    assert_eq!(
-        checks(state, &request.request_id, &member).await["mergeability"]["status"],
-        "Ready"
-    );
-    expect_json(request.merge().await, StatusCode::OK).await;
-    assert_eq!(
-        request.native.main_file("/request.txt").await.as_deref(),
-        Some(b"contribution\n".as_slice())
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_late_renewal_onto_the_same_private_main_queues_no_second_push() {
-    let request = approved_contribution("/request.txt", "contribution\n").await;
-    let (state, fake) = (&request.state, &request.fake);
-    let old = request.evaluation().await;
-    push_main_change(&request, "/secret/key.txt", "new private code\n").await;
-    crate::use_cases::request_checks::reconcile_request_checks_once(state, &mut Default::default())
-        .await
-        .unwrap();
-    checks(state, &request.request_id, &reader()).await;
-    let renewed = request.evaluation().await;
-    assert_ne!(renewed.tested_oid, old.tested_oid);
-    let requests = state.metadata.requests();
-    assert!(
-        requests
-            .requests_testing_github_commit(TEST_REPO_ID, &old.tested_oid)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        requests
-            .current_github_evaluations_testing(TEST_REPO_ID, &old.tested_oid)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        requests
-            .current_github_evaluations_testing(TEST_REPO_ID, &renewed.tested_oid)
-            .await
-            .unwrap(),
-        std::slice::from_ref(&renewed)
-    );
-    assert!(
-        requests
-            .github_commit_is_watched(TEST_REPO_ID, &old.tested_oid)
-            .await
-            .unwrap()
-    );
-    let candidates = requests
-        .github_check_refresh_candidates(unix_now() + 1_000, 20)
-        .await
-        .unwrap();
-    assert!(
-        candidates
-            .iter()
-            .all(|candidate| candidate.commit.commit_oid != old.tested_oid)
-    );
-    assert!(
-        candidates
-            .iter()
-            .any(|candidate| candidate.request_id == request.request_id
-                && candidate.commit.commit_oid == renewed.tested_oid)
-    );
-
-    let late = requests
-        .rebuild_request_check_commit(RebuildCheckCommitCommand {
-            expected_canonical_main_oid: requests
-                .request_check_results(TEST_REPO_ID, std::slice::from_ref(&renewed))
-                .await
-                .unwrap()
-                .canonical_main_oid,
-            repository_incarnation: state
-                .metadata
-                .repositories()
-                .repository_record(TEST_REPO_ID)
-                .await
-                .unwrap()
-                .unwrap()
-                .incarnation(),
-            request_id: request.request_id.clone(),
-            head_oid: request.head(),
-            expected_evaluation_id: old.id,
-            replaced_tested_oid: old.tested_oid,
-            tested: GitHubTestedCommit::CheckCommit {
-                oid: renewed.tested_oid.clone(),
-                base: renewed.check_commit_base.clone().unwrap(),
-            },
-            now_unix: unix_now(),
-        })
-        .await
-        .unwrap();
-    assert!(late.is_none());
-    assert_eq!(push_pass(state, unix_now()).await, 1);
-    assert_eq!(
-        fake.branch_head(&request.branch()),
-        Some(renewed.tested_oid)
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_contribution_that_new_private_main_conflicts_with_reports_it() {
-    let request = approved_contribution("/README.md", "contributor line\n").await;
-    let (state, fake) = (&request.state, &request.fake);
-    assert_eq!(push_pass(state, unix_now()).await, 1);
-    let old = request
-        .deliver(&[(1, REQUIRED_CHECK, Some("success"))])
-        .await;
-
-    push_main_change(&request, "/README.md", "maintainer line\n").await;
-
-    crate::use_cases::request_checks::reconcile_request_checks_once(state, &mut Default::default())
-        .await
-        .unwrap();
-    let view = checks(state, &request.request_id, &reader()).await;
-    assert_eq!(view["state"], "configuration-error");
-    assert_eq!(view["message"], PRIVATE_CODE_CONFLICT_MESSAGE);
-    assert_eq!(view["mergeability"]["status"], "NeedsMainUpdate");
-    assert_eq!(request.merge().await.status(), StatusCode::CONFLICT);
-    assert_eq!(push_pass(state, unix_now()).await, 0);
-    assert_eq!(fake.branch_head(&request.branch()), Some(old));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

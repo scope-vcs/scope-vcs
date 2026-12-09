@@ -149,7 +149,7 @@ export type LoadRequestRevisionCommitInput = RequestParams & {
   revision_id: string
 }
 
-export async function loadRequestRevisionCommitFileDiffForRequest(
+async function loadRequestRevisionCommitFileDiffForRequest(
   data: LoadRequestRevisionCommitInput & { budget: ReviewDiffRenderBudget; path: string },
   signal?: AbortSignal,
 ): Promise<ReviewFileDiff> {

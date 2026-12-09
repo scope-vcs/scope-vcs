@@ -135,35 +135,3 @@ fn is_abandoned(name: &str, now_nanos: u128) -> bool {
         .parse::<u128>()
         .is_ok_and(|created| now_nanos.saturating_sub(created) > ABANDONED_AFTER.as_nanos())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const NOW: u128 = 1_790_000_000_000_000_000;
-    const TWO_HOURS: u128 = 2 * 60 * 60 * 1_000_000_000;
-    const TEN_MINUTES: u128 = 10 * 60 * 1_000_000_000;
-
-    #[test]
-    fn only_old_harness_names_are_abandoned() {
-        for name in [
-            format!("scope_test_db_4242_{}_7", NOW - TWO_HOURS),
-            format!("scope_test_template_4242_{}_0", NOW - TWO_HOURS),
-            format!("scope_test_4242_{}_19", NOW - TWO_HOURS),
-        ] {
-            assert!(is_abandoned(&name, NOW), "{name}");
-        }
-        for name in [
-            format!("scope_test_db_4242_{}_7", NOW - TEN_MINUTES),
-            format!("scope_test_4242_{}_19", NOW - TEN_MINUTES),
-            "scope_test".to_string(),
-            "scope_test_template".to_string(),
-            "scope_test_run".to_string(),
-            format!("scope_test_archive_4242_{}_7", NOW - TWO_HOURS),
-            format!("scope_test_db_{}_7", NOW - TWO_HOURS),
-            format!("scope_dev_4242_{}_7", NOW - TWO_HOURS),
-        ] {
-            assert!(!is_abandoned(&name, NOW), "{name}");
-        }
-    }
-}

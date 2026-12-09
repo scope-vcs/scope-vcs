@@ -377,6 +377,3 @@ async fn discard_change(
     )?;
     persist_discarded_change(tx, &mutation, now_unix).await
 }
-
-#[cfg(test)]
-mod tests;

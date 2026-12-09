@@ -5,8 +5,9 @@ use crate::{
     error::CliError,
     git_repo::{
         active_rebase_branch, branch_config_value, current_branch, fetch_scope_ref_with_bearer,
-        git_output_in_repo, push_head_to_ref_with_bearer, rebase_layer, rebase_original_head,
-        require_rebase_ready, resume_rebase, set_branch_config_value,
+        git_line, git_output_in_repo, is_ancestor, push_head_to_ref_with_bearer, rebase_layer,
+        rebase_original_head, require_rebase_ready, resume_rebase, set_branch_config_value,
+        tree_oid, unset_branch_config_value,
     },
 };
 use outcome::{CheckoutResult, RestackResult};
@@ -55,44 +56,11 @@ fn require_request(
     })
 }
 
-fn git_line(repo: &GitRepo, args: &[&str]) -> anyhow::Result<String> {
-    let output = git_output_in_repo(repo, args)?;
-    if !output.status.success() {
-        bail!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8(output.stdout)?.trim().to_string())
-}
-
-fn is_ancestor(repo: &GitRepo, ancestor: &str, head: &str) -> anyhow::Result<bool> {
-    try_run_git_in_repo(repo, &["merge-base", "--is-ancestor", ancestor, head])
-}
-
-fn tree(repo: &GitRepo, commit: &str) -> anyhow::Result<String> {
-    git_line(repo, &["rev-parse", &format!("{commit}^{{tree}}")])
-}
-
 fn has_changes(repo: &GitRepo, fork: &str, head: &str) -> anyhow::Result<bool> {
     Ok(!try_run_git_in_repo(
         repo,
         &["diff", "--quiet", fork, head],
     )?)
-}
-
-fn unset_branch_config(repo: &GitRepo, branch: &str, key: &str) -> anyhow::Result<()> {
-    try_run_git_in_repo(
-        repo,
-        &[
-            "config",
-            "--local",
-            "--unset",
-            &format!("branch.{branch}.{key}"),
-        ],
-    )
-    .map(drop)
 }
 
 pub(super) fn parent_base(
@@ -137,7 +105,7 @@ fn local_parent(
             r"^branch\..*\.scoperequestid$",
         ],
     )?;
-    let wanted = tree(repo, parent_tip)?;
+    let wanted = tree_oid(repo, parent_tip)?;
     for line in String::from_utf8_lossy(&linked.stdout).lines() {
         let Some((key, id)) = line.split_once(' ') else {
             continue;
@@ -156,7 +124,7 @@ fn local_parent(
         )
         .ok();
         for candidate in pushed.into_iter().chain(tip) {
-            if is_ancestor(repo, &candidate, "HEAD")? && tree(repo, &candidate)? == wanted {
+            if is_ancestor(repo, &candidate, "HEAD")? && tree_oid(repo, &candidate)? == wanted {
                 return Ok(Some(candidate));
             }
         }
@@ -274,7 +242,7 @@ pub(super) fn push_revision(
         )?;
         let pushed = (branch, head, onto.as_str());
         push_reparented(repo, api, (context, request), pushed, &target)?;
-        return unset_branch_config(repo, branch, RESTACK_BASE_KEY);
+        return unset_branch_config_value(repo, branch, RESTACK_BASE_KEY);
     }
     let (base, parent) = current_base(repo, api, context, request)?;
     if let Some(parent) = &parent
@@ -371,7 +339,7 @@ fn checkout_target(
         ))
         .into());
     }
-    if current && tree(repo, local)? == tree(repo, fetched)? {
+    if current && tree_oid(repo, local)? == tree_oid(repo, fetched)? {
         return Ok(local.to_string());
     }
     Ok(fetched.to_string())
@@ -437,7 +405,7 @@ pub(super) fn checkout(
             let fork = git_line(repo, &["merge-base", &base, &head])?;
             set_branch_config_value(repo, &branch, BASE_KEY, &fork)?;
         }
-        Err(_) if !keep_existing_base => unset_branch_config(repo, &branch, BASE_KEY)?,
+        Err(_) if !keep_existing_base => unset_branch_config_value(repo, &branch, BASE_KEY)?,
         Ok(_) | Err(_) => {}
     }
     Ok(RequestCommandOutcome::new(
@@ -570,7 +538,7 @@ pub(super) fn restack(
     set_branch_config_value(repo, &branch, RESTACK_ONTO_KEY, &new_base)?;
     match &target {
         Some(target) => set_branch_config_value(repo, &branch, RESTACK_BASE_KEY, target)?,
-        None => unset_branch_config(repo, &branch, RESTACK_BASE_KEY)?,
+        None => unset_branch_config_value(repo, &branch, RESTACK_BASE_KEY)?,
     }
     let output = rebase_layer(repo, &new_base, &old_base, &branch)?;
     if !output.status.success() {
@@ -589,8 +557,8 @@ fn settle_rebase(repo: &GitRepo, branch: &str) -> anyhow::Result<()> {
     if let Some(onto) = branch_config_value(repo, branch, RESTACK_ONTO_KEY)? {
         set_branch_config_value(repo, branch, BASE_KEY, &onto)?;
     }
-    unset_branch_config(repo, branch, RESTACK_FROM_KEY)?;
-    unset_branch_config(repo, branch, RESTACK_ONTO_KEY)
+    unset_branch_config_value(repo, branch, RESTACK_FROM_KEY)?;
+    unset_branch_config_value(repo, branch, RESTACK_ONTO_KEY)
 }
 
 fn finish(
@@ -655,7 +623,7 @@ pub(super) fn resume(
     }
     if abort {
         for key in [RESTACK_FROM_KEY, RESTACK_ONTO_KEY, RESTACK_BASE_KEY] {
-            unset_branch_config(repo, &branch, key)?;
+            unset_branch_config_value(repo, &branch, key)?;
         }
     } else {
         settle_rebase(repo, &branch)?;

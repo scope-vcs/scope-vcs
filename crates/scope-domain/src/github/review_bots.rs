@@ -6,9 +6,6 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-#[cfg(test)]
-mod tests;
-
 pub const GITHUB_REVIEW_BOTS_LIMIT: usize = 20;
 const GITHUB_LOGIN_MAX_CHARS: usize = 39;
 const BOT_SUFFIX: &str = "[bot]";

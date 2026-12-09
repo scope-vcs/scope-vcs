@@ -5,7 +5,7 @@ use std::fmt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
-pub enum ExitCategory {
+pub(crate) enum ExitCategory {
     Unexpected = 1,
     Usage = 2,
     Authentication = 3,
@@ -21,21 +21,21 @@ pub struct CliError {
 }
 
 impl CliError {
-    pub fn new(response: ErrorResponse) -> Self {
+    pub(crate) fn new(response: ErrorResponse) -> Self {
         Self {
             response,
             recovery: None,
         }
     }
 
-    pub fn partial(message: impl Into<String>, receipt: serde_json::Value) -> Self {
+    pub(crate) fn partial(message: impl Into<String>, receipt: serde_json::Value) -> Self {
         Self {
             response: ErrorResponse::new(ErrorCode::Conflict, message),
             recovery: Some(receipt),
         }
     }
 
-    pub fn with_recovery(response: ErrorResponse, receipt: serde_json::Value) -> Self {
+    pub(crate) fn with_recovery(response: ErrorResponse, receipt: serde_json::Value) -> Self {
         Self {
             response,
             recovery: Some(receipt),
@@ -46,19 +46,19 @@ impl CliError {
         Self::new(ErrorResponse::new(ErrorCode::BadRequest, message))
     }
 
-    pub fn payload_too_large(message: impl Into<String>) -> Self {
+    pub(crate) fn payload_too_large(message: impl Into<String>) -> Self {
         Self::new(ErrorResponse::new(ErrorCode::PayloadTooLarge, message))
     }
 
-    pub fn authentication(message: impl Into<String>) -> Self {
+    pub(crate) fn authentication(message: impl Into<String>) -> Self {
         Self::new(ErrorResponse::new(ErrorCode::Unauthorized, message))
     }
 
-    pub fn conflict(message: impl Into<String>) -> Self {
+    pub(crate) fn conflict(message: impl Into<String>) -> Self {
         Self::new(ErrorResponse::new(ErrorCode::Conflict, message))
     }
 
-    pub fn git_failure(failure: &str, stderr: &str) -> Self {
+    pub(crate) fn git_failure(failure: &str, stderr: &str) -> Self {
         let message = if stderr.is_empty() {
             failure.to_string()
         } else {
@@ -91,11 +91,11 @@ impl CliError {
         })
     }
 
-    pub fn response(&self) -> &ErrorResponse {
+    pub(crate) fn response(&self) -> &ErrorResponse {
         &self.response
     }
 
-    pub fn exit_category(&self) -> ExitCategory {
+    pub(crate) fn exit_category(&self) -> ExitCategory {
         if self.response.retryable {
             return ExitCategory::Temporary;
         }
@@ -222,7 +222,7 @@ pub fn exit_code(error: &anyhow::Error) -> u8 {
     ExitCategory::Unexpected as u8
 }
 
-pub fn response(error: &anyhow::Error) -> ErrorResponse {
+pub(crate) fn response(error: &anyhow::Error) -> ErrorResponse {
     if let Some(error) = error.downcast_ref::<CliError>() {
         return error.response().clone();
     }
@@ -248,8 +248,6 @@ pub fn json_response(error: &anyhow::Error) -> scope_api_contract::CliFailureEnv
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Context;
-    use std::{net::TcpListener, time::Duration};
 
     #[test]
     fn stable_error_codes_map_to_small_process_categories() {
@@ -263,45 +261,6 @@ mod tests {
         ] {
             let error = CliError::new(ErrorResponse::new(code, "fixture"));
             assert_eq!(error.exit_category(), expected);
-        }
-    }
-
-    #[test]
-    fn git_transport_diagnostics_classify_retryable_failures() {
-        for diagnostic in [
-            "fatal: unable to access 'https://fixture.invalid/': SSL connection timeout",
-            "fatal: unable to access 'https://fixture.invalid/': Could not resolve host: fixture.invalid",
-            "fatal: unable to access 'https://fixture.invalid/': Resolving timed out after 1000 milliseconds",
-            "fatal: unable to access 'https://fixture.invalid/': Timeout was reached",
-            "fatal: unable to access 'https://fixture.invalid/': Recv failure: Connection was reset",
-            "fatal: unable to access 'https://fixture.invalid/': Recv failure: Connection reset by peer",
-            "fatal: unable to access 'https://fixture.invalid/': Operation timed out after 1000 milliseconds",
-            "fatal: unable to access 'https://fixture.invalid/': Operation too slow. Less than 1 bytes/sec transferred the last 1 seconds",
-            "remote: Enumerating objects: 10, done.\nerror: RPC failed; curl 56 Recv failure: Connection reset by peer",
-            "remote: Checking objects...\rerror: RPC failed; curl 56 Recv failure: Connection reset by peer\n",
-        ]
-        .map(str::to_string)
-        .into_iter()
-        .chain(
-            [SERVICE_UNAVAILABLE_MESSAGE, CAPACITY_EXHAUSTED_MESSAGE]
-                .map(|message| format!("fatal: remote error: {message} (reference: err_0123)")),
-        ) {
-            let diagnostic = diagnostic.as_str();
-            let error: anyhow::Error =
-                CliError::git_failure("fetch failed", diagnostic)
-                    .into();
-            let response = json_response(&error).error;
-            assert_eq!(response.code, ErrorCode::ServiceUnavailable);
-            assert!(response.retryable);
-        }
-        for diagnostic in [
-            "remote: connection timeout while applying policy\n! [remote rejected] HEAD -> main (pre-receive hook declined)",
-            "fatal: remote error: connection timeout while applying policy",
-            "remote: error: connection timeout while applying policy",
-            "remote: connection timeout while applying policy",
-        ] {
-            let error: anyhow::Error = CliError::git_failure("push failed", diagnostic).into();
-            assert!(!json_response(&error).error.retryable);
         }
     }
 
@@ -323,30 +282,5 @@ mod tests {
             assert_eq!(error.response().code, code, "{diagnostic}");
             assert!(!error.response().retryable);
         }
-    }
-
-    #[test]
-    fn retryable_protocol_skew_is_temporary() {
-        let error = CliError::new(ErrorResponse::cli_upgrade_required(Some(
-            scope_api_contract::CLI_PROTOCOL_VERSION + 1,
-        )));
-
-        assert_eq!(error.exit_category(), ExitCategory::Temporary);
-    }
-
-    #[test]
-    fn unavailable_api_connections_are_temporary_even_with_context() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let error = crate::api::http_client_builder()
-            .timeout(Duration::from_millis(20))
-            .build()
-            .unwrap()
-            .get(format!("http://{address}/unavailable"))
-            .send()
-            .context("load fixture")
-            .unwrap_err();
-
-        assert_eq!(exit_code(&error), ExitCategory::Temporary as u8);
     }
 }

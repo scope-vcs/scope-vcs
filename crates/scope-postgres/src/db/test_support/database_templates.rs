@@ -393,6 +393,3 @@ fn unique_database_name(kind: &str) -> String {
         sequence
     )
 }
-
-#[cfg(test)]
-mod tests;

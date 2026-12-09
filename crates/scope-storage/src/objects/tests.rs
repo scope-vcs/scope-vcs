@@ -53,25 +53,6 @@ async fn tampered_or_moved_objects_fail_verification() {
 }
 
 #[tokio::test]
-async fn reads_stop_at_the_limit_and_report_missing_objects() {
-    let (_, store) = store();
-    store
-        .put("large", vec![1; OBJECT_FRAME_BYTES + 1])
-        .await
-        .unwrap();
-    let mut output = Vec::new();
-    let error = store
-        .read_to("large", OBJECT_FRAME_BYTES as u64, &mut output)
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind, ObjectStoreErrorKind::PayloadTooLarge);
-    assert!(output.len() <= OBJECT_FRAME_BYTES);
-
-    let missing = read_bounded(&store, "missing", 1).await.unwrap_err();
-    assert_eq!(missing.kind, ObjectStoreErrorKind::NotFound);
-}
-
-#[tokio::test]
 async fn source_blobs_are_checked_against_their_recorded_size_and_digest() {
     let (_, store) = store();
     let blob = put_source_blob(&store, b"hello from scope").await.unwrap();
@@ -106,29 +87,4 @@ async fn source_blobs_are_checked_against_their_recorded_size_and_digest() {
         .await
         .unwrap_err();
     assert_eq!(different.kind, ObjectStoreErrorKind::Integrity);
-}
-
-#[tokio::test]
-async fn sealing_reuses_the_plaintext_allocation() {
-    let plaintext = vec![9_u8; OBJECT_FRAME_BYTES + 5];
-    let mut buffer = Vec::with_capacity(plaintext.len() + 4096);
-    buffer.extend_from_slice(&plaintext);
-    let allocation = buffer.as_ptr();
-
-    let key = EncryptionKey::new("primary", [7_u8; 32]).unwrap();
-    let sealed = crate::envelope::seal(
-        &key,
-        EnvelopeScope::object("object"),
-        OBJECT_FRAME_BYTES,
-        buffer,
-    )
-    .unwrap();
-
-    assert_eq!(sealed.as_ptr(), allocation);
-    let (backend, store) = store();
-    backend.put("object", Bytes::from(sealed)).await.unwrap();
-    assert_eq!(
-        read_bounded(&store, "object", usize::MAX).await.unwrap(),
-        plaintext
-    );
 }

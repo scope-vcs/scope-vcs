@@ -1,6 +1,6 @@
 use super::*;
 
-pub fn changed_paths_since_scope_base_at_commit(
+pub(crate) fn changed_paths_since_scope_base_at_commit(
     repo: &GitRepo,
     base_oid_or_ref: Option<&str>,
     commit_oid: &str,
@@ -35,7 +35,7 @@ pub fn changed_paths_since_scope_base_at_commit(
     }
 }
 
-pub fn worktree_file_paths(repo: &GitRepo) -> anyhow::Result<Vec<String>> {
+pub(crate) fn worktree_file_paths(repo: &GitRepo) -> anyhow::Result<Vec<String>> {
     let output = git_output_in_repo(
         repo,
         &[
@@ -61,7 +61,7 @@ pub fn worktree_file_paths(repo: &GitRepo) -> anyhow::Result<Vec<String>> {
     ))
 }
 
-pub fn committed_file_paths_at_commit(
+pub(crate) fn committed_file_paths_at_commit(
     repo: &GitRepo,
     commit_oid: &str,
 ) -> anyhow::Result<Vec<String>> {

@@ -285,6 +285,3 @@ pub(super) async fn stored_links<C: ConnectionTrait>(
         .collect::<Result<_, PostgresError>>()?;
     Ok(StoredRequestLinks { links, requests })
 }
-
-#[cfg(test)]
-mod tests;

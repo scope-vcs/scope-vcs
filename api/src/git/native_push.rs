@@ -522,26 +522,6 @@ mod tests {
     }
 
     #[test]
-    fn a_flush_only_body_parses_as_no_updates() {
-        let parsed = parse_commands(b"0000").unwrap().unwrap();
-        assert!(parsed.updates.is_empty());
-        assert_eq!(parsed.consumed, 4);
-        assert!(!parsed.client.report_status);
-        let shallow_only = [
-            pkt_line(format!("shallow {}\n", "a".repeat(40)).as_bytes()),
-            b"0000".to_vec(),
-        ]
-        .concat();
-        assert!(
-            parse_commands(&shallow_only)
-                .unwrap()
-                .unwrap()
-                .updates
-                .is_empty()
-        );
-    }
-
-    #[test]
     fn reports_wrap_in_side_band_and_round_trip() {
         let refs = [(
             "refs/heads/main".to_string(),

@@ -1,14 +1,7 @@
 use scope_domain::{
     policy::{LabelRule, ScopePath},
-    repository::{
-        RepoLifecycleState,
-        access::{RepositoryAccess, repository_access_for_user_id},
-        collaboration::RepositoryMemberPermissions,
-    },
     views::{ViewDefinition, ViewId, ViewReaders, ViewZones, Views, ZoneId},
 };
-
-pub(crate) const OWNER: &str = "user_owner";
 
 pub(crate) fn public() -> ViewId {
     ViewId::parse("public").unwrap()
@@ -59,34 +52,4 @@ pub(crate) fn private_rule(path: ScopePath) -> LabelRule {
         path,
         zone: private_zone(),
     }
-}
-
-pub(crate) fn owner() -> RepositoryAccess {
-    repository_access_for_user_id(
-        OWNER,
-        RepoLifecycleState::Ready,
-        None,
-        OWNER,
-        &Views::builtin(),
-    )
-}
-
-pub(crate) fn member() -> RepositoryAccess {
-    repository_access_for_user_id(
-        OWNER,
-        RepoLifecycleState::Ready,
-        Some(RepositoryMemberPermissions::read_only(private())),
-        "user_member",
-        &Views::builtin(),
-    )
-}
-
-pub(crate) fn outsider() -> RepositoryAccess {
-    repository_access_for_user_id(
-        OWNER,
-        RepoLifecycleState::Ready,
-        None,
-        "user_outsider",
-        &Views::builtin(),
-    )
 }

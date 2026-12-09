@@ -8,7 +8,7 @@ use std::{
 };
 
 #[derive(Debug)]
-pub struct GitRepo {
+pub(crate) struct GitRepo {
     pub root: PathBuf,
 }
 
@@ -20,13 +20,13 @@ impl std::ops::Deref for GitRepo {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GitCommandPlan {
+pub(crate) struct GitCommandPlan {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct GitChangedPath {
+pub(crate) struct GitChangedPath {
     pub status: String,
     pub path: String,
     pub previous_path: Option<String>,
@@ -39,15 +39,15 @@ const SCOPE_GIT_ORIGIN_CONFIG_KEY: &str = "scope.gitOrigin";
 mod changes;
 mod config;
 mod rebase;
-pub use rebase::*;
+pub(crate) use rebase::*;
 mod snapshot;
-pub use snapshot::*;
+pub(crate) use snapshot::*;
 mod transport;
-pub use changes::*;
-pub use config::*;
-pub use transport::*;
+pub(crate) use changes::*;
+pub(crate) use config::*;
+pub(crate) use transport::*;
 
-pub fn discover_git_repo(command_name: &str) -> anyhow::Result<GitRepo> {
+pub(crate) fn discover_git_repo(command_name: &str) -> anyhow::Result<GitRepo> {
     crate::context::discover_optional()?.ok_or_else(|| {
         crate::error::CliError::usage(format!(
             "run {command_name} from inside an existing Git repository"
@@ -56,7 +56,7 @@ pub fn discover_git_repo(command_name: &str) -> anyhow::Result<GitRepo> {
     })
 }
 
-pub fn ensure_git_repo_ready(command_name: &str) -> anyhow::Result<GitRepo> {
+pub(crate) fn ensure_git_repo_ready(command_name: &str) -> anyhow::Result<GitRepo> {
     let repo = discover_git_repo(command_name)?;
     if !git_repo_has_head(&repo) {
         return Err(crate::error::CliError::usage(format!(
@@ -68,11 +68,11 @@ pub fn ensure_git_repo_ready(command_name: &str) -> anyhow::Result<GitRepo> {
     Ok(repo)
 }
 
-pub fn git_repo_has_head(repo: &GitRepo) -> bool {
+pub(crate) fn git_repo_has_head(repo: &GitRepo) -> bool {
     git_success_in_repo(repo, &["rev-parse", "--verify", "HEAD"])
 }
 
-pub fn warn_if_dirty_working_tree(repo: &GitRepo) -> anyhow::Result<()> {
+pub(crate) fn warn_if_dirty_working_tree(repo: &GitRepo) -> anyhow::Result<()> {
     if dirty_working_tree(repo)? {
         eprintln!("Working tree has uncommitted changes.");
         eprintln!("Only committed HEAD will be pushed to Scope.");
@@ -80,7 +80,7 @@ pub fn warn_if_dirty_working_tree(repo: &GitRepo) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn ensure_clean_working_tree(repo: &GitRepo, command_name: &str) -> anyhow::Result<()> {
+pub(crate) fn ensure_clean_working_tree(repo: &GitRepo, command_name: &str) -> anyhow::Result<()> {
     if dirty_working_tree(repo)? {
         return Err(crate::error::CliError::usage(format!(
             "commit or stash local changes before running {command_name}"
@@ -104,7 +104,7 @@ fn dirty_working_tree(repo: &GitRepo) -> anyhow::Result<bool> {
         .any(|line| !line.trim().is_empty()))
 }
 
-pub fn scope_remote_head_oid(
+pub(crate) fn scope_remote_head_oid(
     repo: &GitRepo,
     remote: &str,
     branch: &str,
@@ -127,7 +127,7 @@ pub fn scope_remote_head_oid(
     }
 }
 
-pub fn run_git_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<()> {
+pub(crate) fn run_git_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<()> {
     finish_git_output(git_output_in_repo(repo, args)?, args)
 }
 
@@ -141,7 +141,7 @@ fn finish_git_output(output: Output, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn try_run_git_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
+pub(crate) fn try_run_git_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
     let output = git_output_in_repo(repo, args)?;
     use std::io::Write;
     std::io::stderr().write_all(&output.stdout)?;
@@ -149,7 +149,7 @@ pub fn try_run_git_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<bool> {
     Ok(output.status.success())
 }
 
-pub fn git_text_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
+pub(crate) fn git_text_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
     let output = git_output_in_repo(repo, args)?;
     if !output.status.success() {
         bail!("git {} failed", args.join(" "));
@@ -157,7 +157,31 @@ pub fn git_text_in_repo(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-pub fn current_branch(repo: &GitRepo) -> anyhow::Result<String> {
+pub(crate) fn git_line(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
+    let output = git_output_in_repo(repo, args)?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
+pub(crate) fn tree_oid(repo: &Path, commit: &str) -> anyhow::Result<String> {
+    git_line(repo, &["rev-parse", &format!("{commit}^{{tree}}")])
+}
+
+pub(crate) fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> anyhow::Result<bool> {
+    Ok(
+        git_output_in_repo(repo, &["merge-base", "--is-ancestor", ancestor, descendant])?
+            .status
+            .success(),
+    )
+}
+
+pub(crate) fn current_branch(repo: &GitRepo) -> anyhow::Result<String> {
     let branch = git_text_in_repo(repo, &["branch", "--show-current"])?;
     if branch.is_empty() {
         return Err(crate::error::CliError::usage(
@@ -168,7 +192,7 @@ pub fn current_branch(repo: &GitRepo) -> anyhow::Result<String> {
     Ok(branch)
 }
 
-pub fn head_oid(repo: &GitRepo) -> anyhow::Result<String> {
+pub(crate) fn head_oid(repo: &GitRepo) -> anyhow::Result<String> {
     let output = git_output_in_repo(repo, &["rev-parse", "HEAD"])?;
     if !output.status.success() {
         return Err(

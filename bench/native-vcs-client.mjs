@@ -272,10 +272,6 @@ export class NativeVcsClient {
     };
   }
 
-  merge({ requestOps, message, baseZoneSeqs = {}, uploads = [] }, started) {
-    return this.request('POST', 'merge', encodeUpload({ base_zone_seqs: baseZoneSeqs, request_ops: requestOps, message }, uploads), started);
-  }
-
   async push({ changes, message, expectedZoneSeqs = {} }, started = performance.now()) {
     const staged = stageChanges(changes);
     const ops = staged.map(({ op }) => op);
@@ -289,14 +285,6 @@ export class NativeVcsClient {
       uploadedBytes: uploads.reduce((total, { bytes }) => total + bytes.length, 0),
       bytes: prepared.bytes + applied.bytes, ttfbMs: prepared.ttfbMs,
     };
-  }
-
-  async mergeChanges({ changes, message, baseZoneSeqs = {} }, started) {
-    const staged = stageChanges(changes);
-    return this.merge({
-      requestOps: staged.map(({ op }) => op), message, baseZoneSeqs,
-      uploads: uniqueUploads(staged.filter(({ upload }) => upload)),
-    }, started);
   }
 
   async clone(started = performance.now(), { maxManifestEntries } = {}) {
