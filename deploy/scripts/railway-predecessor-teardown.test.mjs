@@ -58,7 +58,7 @@ test('an idempotent resumed activation does not wait for its own serving ID', as
 test('one deadline covers slow teardown across all services', async (t) => withScope(async () => {
   const directory = fixture(t);
   recordPredecessors(directory, 'api', 'api-id', ['old-api']);
-  recordPredecessors(directory, 'media-api', 'media-id', ['old-media']);
+  recordPredecessors(directory, 'media-worker', 'media-id', ['old-media']);
   let time = 0;
   const calls = [];
   await waitForPredecessors(directory, {

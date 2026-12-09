@@ -14,36 +14,10 @@
     "nativeAutodeploy": false
   },
   "services": {
-    "media-api": {
-      "name": "scope-media-api",
-      "id": "6d7b48da-e52e-47bb-b4af-d6fc2d03aec3",
-      "dependsOn": [],
-      "deployment": {
-        "backend": true,
-        "runtimeConfig": "media-service/railway.json",
-        "verifyTransitionConfig": true,
-        "artifact": {
-          "kind": "binary",
-          "binary": "scope-media-service",
-          "imageName": "media",
-          "dockerfile": "deploy/railway/prebuilt.Dockerfile",
-          "installGit": false,
-          "sourceBinary": "scope-media-service",
-          "maxBytes": 27262976
-        },
-        "reconcile": {
-          "replicas": 1,
-          "restartPolicyType": "ON_FAILURE",
-          "restartPolicyMaxRetries": 10
-        }
-      }
-    },
     "media-worker": {
       "name": "scope-media-worker",
       "id": "8aaade33-a730-408b-bab3-298119369420",
-      "dependsOn": [
-        "media-api"
-      ],
+      "dependsOn": [],
       "deployment": {
         "backend": true,
         "runtimeConfig": "media-worker/railway.json",
@@ -63,7 +37,6 @@
       "name": "scope-api",
       "id": "9456cd8d-40bd-489a-a181-72b7f777c4a8",
       "dependsOn": [
-        "media-api",
         "media-worker"
       ],
       "deployment": {
@@ -116,13 +89,6 @@
       "name": "scope-request-media",
       "id": "78ec5cd6-5f4a-48b6-b76f-2e3f84bdb4f9",
       "region": "iad"
-    },
-    "production": {
-      "gatewayDomain": "scope-media-production.up.railway.app",
-      "webOrigin": "https://scopevcs.com"
-    },
-    "staging": {
-      "gatewayDomain": "scope-media-api-staging.up.railway.app"
     },
     "workerImage": "ghcr.io/scope-vcs/scope-media-worker"
   },
@@ -209,16 +175,8 @@
         "deploy/scripts/prepare-railway-artifact.sh",
         "deploy/scripts/extract-railway-release.py",
         "deploy/scripts/railway-artifact.mjs",
+        "deploy/railway/reconcile-media.mjs",
         "dev/checks/contract",
-        "cli/distribution/targets.json"
-      ],
-      "prefixes": [
-        "api/",
-        "crates/"
-      ]
-    },
-    "media-api": {
-      "files": [
         "dev/media-smoke.mjs",
         ".github/scripts/media-smoke-fixtures.sh",
         ".github/workflows/scope-integration-ci.yml",
@@ -226,27 +184,13 @@
         "dev/local-stack.sh",
         "dev/scope-dev",
         "dev/cargo-target-dir",
-        "Cargo.lock",
-        "Cargo.toml",
-        "rust-toolchain.toml",
-        ".github/workflows/scope-api-ci.yml",
-        ".github/workflows/rust-workspace-checks.yml",
-        "dev/checks/backend",
-        "dev/checks/advisories",
-        "deny.toml",
-        "dev/install-cargo-tools.sh",
-        "deploy/scripts/deployment-components.mjs",
-        "deploy/scripts/check-backend-binary-sizes.mjs",
-        "deploy/scripts/prepare-railway-artifact.sh",
-        "deploy/scripts/extract-railway-release.py",
-        "deploy/scripts/railway-artifact.mjs",
-        "deploy/railway/reconcile-media.mjs",
         "dev/local-process.py",
         "dev/local-identity.py",
-        "dev/dotenv.sh"
+        "dev/dotenv.sh",
+        "cli/distribution/targets.json"
       ],
       "prefixes": [
-        "media-service/",
+        "api/",
         "crates/"
       ]
     },

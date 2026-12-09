@@ -20,7 +20,6 @@ function repositoryJson(path) {
 function deploymentSelection(overrides = {}) {
   return {
     "media-worker": false,
-    "media-api": false,
     api: false,
     web: false,
     "cli-release": false,
@@ -32,7 +31,6 @@ function deploymentSelection(overrides = {}) {
 test("changes select the required deployment lanes", () => {
   const allLanes = {
     "media-worker": true,
-    "media-api": true,
     api: true,
     web: true,
     "cli-release": true,
@@ -48,7 +46,6 @@ test("changes select the required deployment lanes", () => {
       ["rust-toolchain.toml"],
       {
         "media-worker": true,
-        "media-api": true,
         api: true,
         "cli-release": true,
         "cli-distribution": true,
@@ -74,7 +71,7 @@ test("changes select the required deployment lanes", () => {
       "dependency analyzer crate changes rebuild crate consumers and the CLI bundle",
       ["crates/scope-dependency-analyzer/src/lib.rs"],
       {
-        "media-api": true, "media-worker": true,
+        "media-worker": true,
         api: true, web: true, "cli-release": true, "cli-distribution": true,
       },
     ],
@@ -113,7 +110,6 @@ test("changes select the required deployment lanes", () => {
       ["crates/scope-postgres/src/lib.rs"],
       {
         "media-worker": true,
-        "media-api": true,
         api: true,
         web: true,
         "cli-release": true,
@@ -142,7 +138,7 @@ test("changes select the required deployment lanes", () => {
     [
       "release preparation scripts rebuild every prepared image",
       ["deploy/scripts/prepare-railway-artifact.sh", "deploy/scripts/deployment-components.mjs"],
-      { "media-api": true, api: true, web: true },
+      { api: true, web: true },
     ],
     [
       "check entrypoints select the lane they gate",
@@ -157,7 +153,7 @@ test("changes select the required deployment lanes", () => {
     [
       "local stack tooling reruns the integration consumers",
       ["dev/scope-dev"],
-      { "media-worker": true, "media-api": true, web: true, "cli-release": true },
+      { "media-worker": true, api: true, web: true, "cli-release": true },
     ],
     [
       "deploy-time and operations scripts are gated by the always-on operations checks",
@@ -231,16 +227,14 @@ test("an unseeded production ledger deploys every component", () => {
 
 test("skipped components remain selected across a later backend-only change", () => {
   const selection = planFromDeploymentProgress(manifest, {
-    "media-worker": [],
-    "media-api": ["media-service/src/main.rs"],
+    "media-worker": ["media-worker/src/main.rs"],
     api: [],
-    web: ["web/src/routes/+page.svelte", "media-service/src/main.rs"],
+    web: ["web/src/routes/+page.svelte", "media-worker/src/main.rs"],
     "cli-release": [],
   });
 
   assert.deepEqual(selection, {
-    "media-worker": false,
-    "media-api": true,
+    "media-worker": true,
     api: false,
     web: true,
     "cli-release": false,
@@ -251,14 +245,12 @@ test("skipped components remain selected across a later backend-only change", ()
 test("CLI deployment progress selects distribution builds only for binary inputs", () => {
   const broadOnly = planFromDeploymentProgress(manifest, {
     "media-worker": [],
-    "media-api": [],
     api: [],
     web: [],
     "cli-release": ["api/src/main.rs"],
   });
   const binaryChange = planFromDeploymentProgress(manifest, {
     "media-worker": [],
-    "media-api": [],
     api: [],
     web: [],
     "cli-release": ["cli/src/main.rs"],
@@ -283,7 +275,6 @@ test("release orchestration changes redeploy every component without selecting p
 test("manual scopes ignore pending production components", () => {
   assert.deepEqual(planFromDeploymentProgress(manifest, {}, "web"), {
     "media-worker": false,
-    "media-api": false,
     api: false,
     web: true,
     "cli-release": false,
@@ -292,15 +283,10 @@ test("manual scopes ignore pending production components", () => {
 });
 
 test("deployment manifest is a single coherent production graph", () => {
-  const order = ["media-api", "media-worker", "api", "web"];
+  const order = ["media-worker", "api", "web"];
   const serviceIds = order.map((service) => manifest.services[service].id).filter(Boolean);
 
   assert.equal(new Set(serviceIds).size, serviceIds.length);
-  const mediaDomains = ["production", "staging"].map((environment) => (
-    manifest.mediaResources[environment].gatewayDomain
-  ));
-  for (const domain of mediaDomains) assert.match(domain, /^[a-z0-9-]+\.up\.railway\.app$/);
-  assert.equal(new Set(mediaDomains).size, mediaDomains.length);
   for (const [service, configuration] of Object.entries(manifest.services)) {
     for (const dependency of configuration.dependsOn) {
       assert.ok(order.indexOf(dependency) < order.indexOf(service));
@@ -311,7 +297,6 @@ test("deployment manifest is a single coherent production graph", () => {
 test("service config does not override Railway scaling or restart defaults", () => {
   const configs = {
     "api/railway.json": "/readyz",
-    "media-service/railway.json": "/readyz",
     "media-worker/railway.json": "/readyz",
     "web/railway.json": "/readyz",
   };
@@ -335,6 +320,6 @@ test("migration changes promote every application participant", () => {
   assert.deepEqual(includeMigrationParticipants(apiOnly, ["api/src/main.rs"]), apiOnly);
   const webOnly = deploymentSelection({ web: true });
   assert.deepEqual(includeMigrationParticipants(webOnly, null), webOnly);
-  assert.equal(planFromDeploymentProgress(manifest, { api: ["crates/scope-postgres/src/migrations/999_next.rs"] }, "media-api").web, true);
-  assert.deepEqual(planFromDeploymentProgress(manifest, { api: [] }, "media-api"), deploymentSelection({ "media-api": true }));
+  assert.equal(planFromDeploymentProgress(manifest, { api: ["crates/scope-postgres/src/migrations/999_next.rs"] }, "media-worker").web, true);
+  assert.deepEqual(planFromDeploymentProgress(manifest, { api: [] }, "media-worker"), deploymentSelection({ "media-worker": true }));
 });

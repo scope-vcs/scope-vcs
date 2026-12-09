@@ -50,7 +50,6 @@ case "$ACTION" in
     ;;
   slot) echo "$SLOT" ;;
   origin) slot_tailnet_origin "$WEB_PORT" ;;
-  media-origin) slot_tailnet_origin "$MEDIA_PORT" ;;
   database) isolated_database url ;;
   release) release_isolated_stack ;;
 esac
@@ -176,7 +175,7 @@ class LocalStackClaimTests(unittest.TestCase):
         self.assertEqual(self.database_commands(),
                          [f'{replacement}: DROP DATABASE IF EXISTS "scope_dev_stack1" WITH (FORCE)'])
         self.assertEqual(self.tailscale_commands(),
-                         [f"{replacement}: tailscale serve --https={port} off" for port in (43010, 48090, 48093)])
+                         [f"{replacement}: tailscale serve --https={port} off" for port in (43010, 48090)])
         self.assertEqual(self.run_stack("origin", replacement).stdout.strip(), "")
         self.assertFalse((self.runtime / "scope-dev-stacks/slot-1").exists())
 
@@ -187,7 +186,6 @@ class LocalStackClaimTests(unittest.TestCase):
         self.assertEqual([command for command in self.tailscale_commands() if "--bg" in command],
                          [f"{root}: tailscale serve --bg --https=48090 http://127.0.0.1:8090"])
         self.assertEqual(self.run_stack("origin", root).stdout.strip(), "")
-        self.assertEqual(self.run_stack("media-origin", root).stdout.strip(), "")
 
     def test_reclaiming_a_slot_removes_the_previous_claims_tailnet_ports(self):
         stale, replacement = self.worktree("stale"), self.worktree("replacement")
@@ -198,18 +196,18 @@ class LocalStackClaimTests(unittest.TestCase):
         self.claimed(replacement, TAILNET_HOST="host.tailnet.ts.net", WITH_MEDIA="0", SCOPE_DEV_HEADLESS_E2E="1")
 
         self.assertEqual([command for command in self.tailscale_commands() if "--bg" not in command],
-                         [f"{replacement}: tailscale serve --https={port} off" for port in (43010, 48090, 48093)])
+                         [f"{replacement}: tailscale serve --https={port} off" for port in (43010, 48090)])
 
     def test_a_partly_published_slot_can_still_remove_its_tailnet_ports(self):
         root = self.worktree("partial")
-        result = self.claim(root, TAILNET_HOST="host.tailnet.ts.net", TAILSCALE_FAILS="--https=48093")
+        result = self.claim(root, TAILNET_HOST="host.tailnet.ts.net", TAILSCALE_FAILS="--https=48090")
         self.assertNotEqual(result.returncode, 0)
         self.tailscale_log.unlink()
 
         self.release(root)
 
         self.assertEqual(self.tailscale_commands(),
-                         [f"{root}: tailscale serve --https={port} off" for port in (43010, 48090)])
+                         [f"{root}: tailscale serve --https=43010 off"])
 
     def test_a_startup_that_outlived_its_claim_cannot_recreate_the_replacement_database(self):
         stale, replacement = self.worktree("stale"), self.worktree("replacement")

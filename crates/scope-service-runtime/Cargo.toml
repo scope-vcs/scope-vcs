@@ -19,7 +19,6 @@ getrandom.workspace = true
 hex.workspace = true
 http.workspace = true
 http-body = "1.0"
-jsonwebtoken.workspace = true
 opentelemetry.workspace = true
 opentelemetry-http.workspace = true
 opentelemetry-otlp.workspace = true
@@ -27,14 +26,11 @@ opentelemetry_sdk.workspace = true
 reqwest = { workspace = true, features = ["blocking", "rustls", "stream"] }
 scope_api_contract.workspace = true
 scope_postgres = { workspace = true, optional = true }
-serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
 tracing.workspace = true
 tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
-url = "2.5.8"
 
 [dev-dependencies]
 log = "0.4"

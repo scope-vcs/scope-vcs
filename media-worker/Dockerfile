@@ -54,7 +54,6 @@ FROM chef AS planner
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY api ./api
 COPY crates ./crates
-COPY media-service ./media-service
 COPY media-worker/Cargo.toml ./media-worker/Cargo.toml
 COPY media-worker/src ./media-worker/src
 COPY media-worker/tests ./media-worker/tests

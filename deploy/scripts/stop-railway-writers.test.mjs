@@ -26,7 +26,6 @@ async function fixture() {
     },
     services: {
       api: { id: 'api' },
-      'media-api': { id: 'media' },
       'media-worker': { id: 'media-worker' },
     },
   }))
@@ -61,7 +60,7 @@ elif [[ "$*" == *"service list"* ]]; then
     printf '%s\\n' "$SCOPE_TEST_REPLICA_STATE"
     exit 0
   fi
-  printf '%s\\n' '[{"id":"api","replicas":{"running":0,"crashed":0}},{"id":"media","replicas":{"running":0,"crashed":0}},{"id":"media-worker","replicas":{"running":0,"crashed":0}}]'
+  printf '%s\\n' '[{"id":"api","replicas":{"running":0,"crashed":0}},{"id":"media-worker","replicas":{"running":0,"crashed":0}}]'
 else
   exit 2
 fi
@@ -79,10 +78,10 @@ if [[ "\${SCOPE_TEST_SCENARIO:-}" == "concurrent-removal" ]]; then
   node -e '
     const fs = require("node:fs");
     const path = process.env.SCOPE_TEST_REMOVALS;
-    const guard = setTimeout(() => { throw new Error("All three removals must be in flight"); }, 30_000);
+    const guard = setTimeout(() => { throw new Error("All writers must be in flight"); }, 30_000);
     const watcher = fs.watch(require("node:path").dirname(path), check);
     function check() {
-      if (fs.readFileSync(path, "utf8").trim().split("\\n").length < 3) return;
+      if (fs.readFileSync(path, "utf8").trim().split("\\n").length < 2) return;
       watcher.close();
       clearTimeout(guard);
     }
@@ -128,7 +127,6 @@ test('stops every reviewed staging writer with all removals in flight', async ()
   const requests = (await readFile(removals, 'utf8')).trim().split('\n').map(JSON.parse)
   assert.deepEqual(requests.map(({ variables }) => variables.id).sort(), [
     'api-deployment',
-    'media-deployment',
     'media-worker-deployment',
   ])
 })
@@ -193,7 +191,7 @@ test('staging shutdown rejects a writer without replica evidence', async () => {
 
 test('already removed staging writers allow baseline capture without another removal', async () => {
   const { manifest, removals, root } = await fixture()
-  const services = ['api', 'media', 'media-worker'].map(id => ({
+  const services = ['api', 'media-worker'].map(id => ({
     id, status: null, deploymentId: null, latestDeployment: null, replicas: null,
   }))
   const result = spawnSync('bash', ['-c', 'bash deploy/scripts/stop-railway-writers.sh && echo capture-baseline'], {
@@ -231,7 +229,7 @@ test('stops writers in a named preview environment', async () => {
 
   assert.equal(result.status, 0, result.stderr)
   const requests = (await readFile(removals, 'utf8')).trim().split('\n').map(JSON.parse)
-  assert.equal(requests.length, 3)
+  assert.equal(requests.length, 2)
 })
 
 for (const preview of ['production', 'staging']) {

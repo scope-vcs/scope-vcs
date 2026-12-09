@@ -352,53 +352,6 @@ impl From<&scope_domain::requests::attachments::RequestAttachmentFailure>
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(rename_all = "snake_case"))]
-pub enum RequestAttachmentMediaTarget {
-    Original,
-    Derivative { derivative_id: String },
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct CreateRequestAttachmentMediaGrantRequest {
-    pub target: RequestAttachmentMediaTarget,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct CreateRequestAttachmentMediaGrantResponse {
-    pub media_url: String,
-    pub grant: String,
-    pub expires_at_unix: u64,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestAttachmentMediaGrantClaims {
-    pub attachment_id: String,
-    pub repository_id: String,
-    pub request_id: String,
-    pub viewer_user_id: Option<String>,
-    pub target: RequestAttachmentMediaTarget,
-    pub expires_at_unix: u64,
-}
-
-impl RequestAttachmentMediaGrantClaims {
-    pub fn allows(
-        &self,
-        attachment_id: &str,
-        target: &RequestAttachmentMediaTarget,
-        now_unix: u64,
-    ) -> bool {
-        now_unix < self.expires_at_unix
-            && self.attachment_id == attachment_id
-            && &self.target == target
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
 pub struct RequestAttachmentUploadGrantClaims {
     pub attachment_id: String,

@@ -20,7 +20,7 @@ jobs:
       web: ${{ steps.plan.outputs.web }}
       cli: ${{ steps.plan.outputs.cli }}
       cli_distribution: ${{ steps.plan.outputs.cli_distribution }}
-      media_smoke: ${{ steps.plan.outputs.api == 'true' || steps.plan.outputs.media == 'true' || steps.plan.outputs.media_worker == 'true' }}
+      media_smoke: ${{ steps.plan.outputs.api == 'true' || steps.plan.outputs.media_worker == 'true' }}
     steps:
       - name: Checkout revision
         timeout-minutes: 1

@@ -32,7 +32,6 @@ pub async fn app_state_from_env(runtime_role: crate::RuntimeRole) -> anyhow::Res
         AppServices {
             storage,
             metadata,
-            media_grants: crate::media_grants::MediaGrantIssuer::local()?,
             product_analytics: ProductAnalytics::disabled(),
             git_public_url,
         },

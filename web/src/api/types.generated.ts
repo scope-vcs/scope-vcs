@@ -166,14 +166,6 @@ export type RequestAttachmentDerivativeResponse = { id: string, kind: RequestAtt
 
 export type RequestAttachmentFailureResponse = { code: RequestAttachmentFailureCode, message: string, retryable: boolean, };
 
-export type RequestAttachmentMediaTarget = { "kind": "original" } | { "kind": "derivative", derivative_id: string, };
-
-export type CreateRequestAttachmentMediaGrantRequest = { target: RequestAttachmentMediaTarget, };
-
-export type CreateRequestAttachmentMediaGrantResponse = { media_url: string, grant: string, expires_at_unix: number, };
-
-export type RequestAttachmentMediaGrantClaims = { attachment_id: string, repository_id: string, request_id: string, viewer_user_id: string | null, target: RequestAttachmentMediaTarget, expires_at_unix: number, };
-
 export type RequestAttachmentUploadGrantClaims = { attachment_id: string, repository_id: string, request_id: string, uploader_user_id: string, upload_id: string, expires_at_unix: number, };
 
 export type GitOid = string;
@@ -696,7 +688,6 @@ export const ApiRouteTemplates = {
   repoRequestAttachment: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}",
   repoRequestAttachmentFinish: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/finish",
   repoRequestAttachmentRetry: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/retry",
-  repoRequestAttachmentMediaGrant: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/media-grant",
   repoRequestAttachmentOriginal: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/original",
   repoRequestAttachmentDerivative: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/derivatives/{derivative_id}",
   repoFiles: "/v1/repos/{owner}/{repo}/files",

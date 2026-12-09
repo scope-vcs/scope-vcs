@@ -227,11 +227,6 @@ pub(super) fn write_bodies(params: &BTreeMap<&'static str, String>) -> WriteBodi
         ),
         (
             "POST",
-            format!("{attachment}/media-grant"),
-            json!({ "target": { "kind": "original" } }),
-        ),
-        (
-            "POST",
             format!("{attachment}/retry"),
             json!({ "operation_id": "isolation" }),
         ),

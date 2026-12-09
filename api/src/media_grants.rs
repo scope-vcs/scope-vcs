@@ -1,11 +1,8 @@
-use crate::{config::non_empty_env, error::ApiError};
+use crate::error::ApiError;
 use axum::http::HeaderMap;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
-use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
-use scope_api_contract::attachments::{
-    RequestAttachmentMediaTarget, RequestAttachmentUploadGrantClaims,
-};
+use scope_api_contract::attachments::RequestAttachmentUploadGrantClaims;
 use scope_service_runtime::{
     grants::{BearerError, bearer_token},
     http::ServiceError,
@@ -134,96 +131,6 @@ fn sign_hmac(key: &[u8], payload: &[u8]) -> Result<[u8; 32], hmac::digest::Inval
     Ok(mac.finalize().into_bytes().into())
 }
 
-#[cfg(any(test, feature = "local-dev"))]
-const TEST_PRIVATE_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIGrD/e7uKYqSY4twDEsRfMMuLSrODf14dpTiTK6K1YI0\n-----END PRIVATE KEY-----\n";
-
-#[cfg(test)]
-pub(crate) const TEST_PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA2+Jj2UvNCvQiUPNYRgSi0cJSPiJI6Rs6D0UTeEpQVj8=\n-----END PUBLIC KEY-----\n";
-
-#[derive(Clone)]
-pub(crate) struct MediaGrantIssuer {
-    endpoint: Arc<str>,
-    signing_key: Arc<EncodingKey>,
-}
-
-fn required_env(name: &str) -> anyhow::Result<String> {
-    non_empty_env(name).ok_or_else(|| anyhow::anyhow!("{name} is required"))
-}
-
-impl MediaGrantIssuer {
-    pub(crate) fn from_env() -> anyhow::Result<Self> {
-        Self::new(
-            required_env("SCOPE_MEDIA_PUBLIC_URL")?,
-            required_env("SCOPE_MEDIA_GRANT_PRIVATE_KEY")?,
-        )
-    }
-
-    fn new(endpoint: String, private_key_pem: String) -> anyhow::Result<Self> {
-        let endpoint = scope_service_runtime::http::ServiceEndpoint::parse_origin(&endpoint)
-            .map_err(|error| anyhow::anyhow!("SCOPE_MEDIA_PUBLIC_URL: {error}"))?;
-        Ok(Self {
-            endpoint: Arc::from(endpoint.as_str()),
-            signing_key: Arc::new(EncodingKey::from_ed_pem(private_key_pem.as_bytes())?),
-        })
-    }
-
-    pub(crate) fn sign(&self, claims: &impl serde::Serialize) -> anyhow::Result<String> {
-        Ok(encode(
-            &Header::new(Algorithm::EdDSA),
-            claims,
-            &self.signing_key,
-        )?)
-    }
-
-    pub(crate) fn endpoint(&self) -> &str {
-        &self.endpoint
-    }
-
-    pub(crate) fn media_url(
-        &self,
-        attachment_id: &str,
-        target: &RequestAttachmentMediaTarget,
-        token: &str,
-    ) -> anyhow::Result<String> {
-        let mut url = url::Url::parse(self.endpoint())?;
-        {
-            let mut segments = url
-                .path_segments_mut()
-                .map_err(|()| anyhow::anyhow!("media URL cannot contain path segments"))?;
-            segments.extend(["v1", "attachments", attachment_id]);
-            match target {
-                RequestAttachmentMediaTarget::Original => {
-                    segments.push("original");
-                }
-                RequestAttachmentMediaTarget::Derivative { derivative_id } => {
-                    segments.extend(["derivatives", derivative_id]);
-                }
-            }
-        }
-        url.query_pairs_mut().append_pair("grant", token);
-        Ok(url.to_string())
-    }
-
-    #[cfg(any(test, feature = "local-dev"))]
-    #[expect(clippy::expect_used)]
-    pub(crate) fn test() -> Self {
-        Self::new("http://127.0.0.1:8083".into(), TEST_PRIVATE_KEY.into())
-            .expect("the bundled test media grant key is a valid Ed25519 key")
-    }
-
-    #[cfg(feature = "local-dev")]
-    pub(crate) fn local() -> anyhow::Result<Self> {
-        match (
-            crate::config::non_empty_env("SCOPE_MEDIA_PUBLIC_URL"),
-            crate::config::non_empty_env("SCOPE_MEDIA_GRANT_PRIVATE_KEY"),
-        ) {
-            (Some(endpoint), Some(key)) => Self::new(endpoint, key),
-            (None, None) => Ok(Self::test()),
-            _ => anyhow::bail!("local media configuration requires both URL and signing key"),
-        }
-    }
-}
-
 pub(crate) fn media_grant_expires_at(now: u64) -> anyhow::Result<u64> {
     now.checked_add(MEDIA_GRANT_LIFETIME_SECONDS)
         .ok_or_else(|| anyhow::anyhow!("media grant expiry overflow"))
@@ -232,54 +139,7 @@ pub(crate) fn media_grant_expires_at(now: u64) -> anyhow::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
     use scope_api_contract::attachments::RequestAttachmentUploadGrantClaims;
-
-    #[test]
-    fn upload_grant_preserves_exact_attachment_and_viewer_scope() {
-        let issuer = MediaGrantIssuer::test();
-        let claims = RequestAttachmentUploadGrantClaims {
-            attachment_id: "attachment-a".into(),
-            repository_id: "repo-a".into(),
-            request_id: "request-a".into(),
-            uploader_user_id: "uploader-a".into(),
-            upload_id: "upload-a".into(),
-            expires_at_unix: media_grant_expires_at(10).unwrap(),
-        };
-        let token = issuer.sign(&claims).unwrap();
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.required_spec_claims.clear();
-        validation.validate_exp = false;
-        let decoded = decode::<RequestAttachmentUploadGrantClaims>(
-            &token,
-            &DecodingKey::from_ed_pem(TEST_PUBLIC_KEY.as_bytes()).unwrap(),
-            &validation,
-        )
-        .unwrap()
-        .claims;
-        assert_eq!(decoded.attachment_id, "attachment-a");
-        assert_eq!(decoded.uploader_user_id, "uploader-a");
-        assert_eq!(decoded.upload_id, "upload-a");
-        assert_eq!(decoded.expires_at_unix, 310);
-    }
-
-    #[test]
-    fn media_paths_cannot_turn_ids_into_query_or_path_injection() {
-        let issuer = MediaGrantIssuer::test();
-        let url = issuer
-            .media_url(
-                "attachment/a?b",
-                &RequestAttachmentMediaTarget::Derivative {
-                    derivative_id: "preview/a".into(),
-                },
-                "signed-token",
-            )
-            .unwrap();
-        assert_eq!(
-            url,
-            "http://127.0.0.1:8083/v1/attachments/attachment%2Fa%3Fb/derivatives/preview%2Fa?grant=signed-token"
-        );
-    }
 
     #[test]
     fn hmac_upload_grants_enforce_signature_target_and_expiry() {

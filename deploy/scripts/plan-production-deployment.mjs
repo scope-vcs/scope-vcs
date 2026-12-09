@@ -125,7 +125,6 @@ function main() {
   for (const [component, selected] of Object.entries(selection)) {
     if (!SELECTIONS.includes(component) || typeof selected !== "boolean") throw new Error(`Invalid deployment selection for ${component}`);
     const outputName = {
-      "media-api": "media",
       "cli-release": "cli",
       "cli-distribution": "cli_distribution",
       "media-worker": "media_worker",

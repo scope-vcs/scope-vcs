@@ -10,7 +10,7 @@ Supported local-development entrypoint.
 
 commands:
   doctor  validate required tools, local environment, and Clerk development keys
-  up      migrate and seed Postgres, then start API, media, and web
+  up      migrate and seed Postgres, then start API, media worker, and web
   down    stop processes started by this script and release an isolated stack
   status  show which checkout, revision, and sign-in mode each port serves, the
           private preview URLs, and the actor to use (default)
@@ -24,8 +24,7 @@ options for up and doctor:
   --signed-in  serve the web app with Clerk sign-in instead of forcing the
                anonymous viewer, so you can sign in as the seed user who owns
                the seeded repositories
-  --no-media   skip the media gateway and media worker, and the ffmpeg and
-               HEIF tools they need
+  --no-media   skip the media worker and the ffmpeg and HEIF tools it needs
 
 options for up:
   --isolated   run beside other stacks on this host: claim a free isolated
@@ -34,7 +33,7 @@ options for up:
                suffix. down drops that database and releases the slot, and the
                stack runs down by itself one hour after up. When Tailscale
                is running, the claim adds tailnet-only `tailscale serve`
-               HTTPS ports at 40000 plus the web, API, and media ports, such
+               HTTPS ports at 40000 plus the web and API ports, such
                as https://HOST.TAILNET.ts.net:43010, and down removes them.
 
 required configuration:
@@ -48,7 +47,6 @@ optional configuration in .env.local, for reaching the primary stack from
 another device through a proxy such as `tailscale serve`:
   SCOPE_DEV_TAILNET_WEB_ORIGIN    origin that proxies to http://localhost:3000
   SCOPE_DEV_TAILNET_API_ORIGIN    origin that proxies to http://localhost:8080
-  SCOPE_DEV_TAILNET_MEDIA_ORIGIN  origin that proxies to http://localhost:8083
 The web dev server accepts the web origin's host automatically.
 
 optional configuration in .env.local, for connecting repositories to GitHub
@@ -66,7 +64,6 @@ since GitHub must reach it:
 local services of the primary stack; isolated slot N adds 10*N to each port:
   web  http://localhost:3000
   API  http://localhost:8080
-  media gateway  http://localhost:8083
   media worker health  http://localhost:8084
 Isolated stacks ignore these origins. GitHub setup callbacks work on any stack
 whose web origin is registered on the GitHub App; webhooks reach only the stack
@@ -131,8 +128,6 @@ DATA_DIR="$ROOT/.scope/dev"
 OBJECT_DIR="$DATA_DIR/objects"
 KEY_FILE="$DATA_DIR/object-key.txt"
 MEDIA_KEY_FILE="$DATA_DIR/media-key.txt"
-MEDIA_PRIVATE_KEY_FILE="$DATA_DIR/media-grant-private.pem"
-MEDIA_PUBLIC_KEY_FILE="$DATA_DIR/media-grant-public.pem"
 MEDIA_OBJECT_DIR="$DATA_DIR/media-objects"
 LOCAL_CARGO_TARGET_DIR=""
 SERVICES=(media-worker media api web expiry)
@@ -217,7 +212,6 @@ get_tailnet_origin() {
     case "$name" in
       SCOPE_DEV_TAILNET_WEB_ORIGIN) slot_tailnet_origin "$WEB_PORT" ;;
       SCOPE_DEV_TAILNET_API_ORIGIN) slot_tailnet_origin "$API_PORT" ;;
-      SCOPE_DEV_TAILNET_MEDIA_ORIGIN) slot_tailnet_origin "$MEDIA_PORT" ;;
     esac
     return
   fi
@@ -243,12 +237,7 @@ ensure_media_keys() {
   if [[ ! -f "$MEDIA_KEY_FILE" ]]; then
     openssl rand -base64 32 > "$MEDIA_KEY_FILE"
   fi
-  if [[ ! -f "$MEDIA_PRIVATE_KEY_FILE" || ! -f "$MEDIA_PUBLIC_KEY_FILE" ]]; then
-    rm -f -- "$MEDIA_PRIVATE_KEY_FILE" "$MEDIA_PUBLIC_KEY_FILE"
-    openssl genpkey -algorithm ED25519 -out "$MEDIA_PRIVATE_KEY_FILE"
-    openssl pkey -in "$MEDIA_PRIVATE_KEY_FILE" -pubout -out "$MEDIA_PUBLIC_KEY_FILE"
-  fi
-  chmod 0600 "$MEDIA_KEY_FILE" "$MEDIA_PRIVATE_KEY_FILE" "$MEDIA_PUBLIC_KEY_FILE"
+  chmod 0600 "$MEDIA_KEY_FILE"
 }
 
 assert_command() {
@@ -313,11 +302,10 @@ write_api_runner() {
   local dev_email="$2"
   local dev_handle="$3"
   local object_key="$4"
-  local database_url tailnet_api_origin tailnet_web_origin tailnet_media_origin
+  local database_url tailnet_api_origin tailnet_web_origin
   database_url="$(stack_database_url)"
   tailnet_api_origin="$(get_tailnet_origin SCOPE_DEV_TAILNET_API_ORIGIN)"
   tailnet_web_origin="$(get_tailnet_origin SCOPE_DEV_TAILNET_WEB_ORIGIN)"
-  tailnet_media_origin="$(get_tailnet_origin SCOPE_DEV_TAILNET_MEDIA_ORIGIN)"
   local runner="$STATE_DIR/api.sh"
 
   if [[ -z "$database_url" ]]; then
@@ -337,8 +325,6 @@ export SCOPE_OBJECT_ENCRYPTION_KEY="$object_key"
 export PORT="$API_PORT"
 export SCOPE_APP_ORIGIN="$LOCAL_WEB_ORIGIN"
 export SCOPE_API_PUBLIC_URL="${tailnet_api_origin:-$LOCAL_API_ORIGIN}"
-export SCOPE_MEDIA_PUBLIC_URL="${tailnet_media_origin:-http://localhost:$MEDIA_PORT}"
-export SCOPE_MEDIA_GRANT_PRIVATE_KEY="\$(cat "$MEDIA_PRIVATE_KEY_FILE")"
 export SCOPE_MEDIA_OBJECT_STORE="filesystem"
 export SCOPE_MEDIA_OBJECT_STORE_DIR="$MEDIA_OBJECT_DIR"
 if [[ -f "$MEDIA_KEY_FILE" ]]; then
@@ -371,27 +357,6 @@ EOF
 fi
 EOF
   printf 'exec %q\n' "$LOCAL_CARGO_TARGET_DIR/debug/api" >> "$runner"
-}
-
-write_media_runner() {
-  local database_url runner tailnet_web_origin
-  database_url="$(stack_database_url)"
-  tailnet_web_origin="$(get_tailnet_origin SCOPE_DEV_TAILNET_WEB_ORIGIN)"
-  runner="$STATE_DIR/media.sh"
-  [[ -n "$database_url" ]] || { echo "DATABASE_URL is required for the media gateway" >&2; exit 1; }
-
-  write_runner_preamble "$runner" "$ROOT"
-  cat >> "$runner" <<EOF
-export PORT="$MEDIA_PORT"
-export SCOPE_MEDIA_OBJECT_STORE="filesystem"
-export SCOPE_MEDIA_OBJECT_STORE_DIR="$MEDIA_OBJECT_DIR"
-export SCOPE_MEDIA_ENCRYPTION_KEY="\$(tr -d '\\r\\n' < "$MEDIA_KEY_FILE")"
-export SCOPE_MEDIA_GRANT_PUBLIC_KEY="\$(cat "$MEDIA_PUBLIC_KEY_FILE")"
-export SCOPE_MEDIA_ALLOWED_ORIGIN="${tailnet_web_origin:-$LOCAL_WEB_ORIGIN}"
-EOF
-  printf 'export DATABASE_URL=%q\n' "$database_url" >> "$runner"
-  printf 'exec %q\n' "$LOCAL_CARGO_TARGET_DIR/debug/scope-media-service" >> "$runner"
-  chmod +x "$runner"
 }
 
 write_media_worker_runner() {
@@ -460,8 +425,8 @@ prepare_local_schema() {
 build_local_services() {
   local packages=(-p api) binaries=(api scope-maintenance)
   if (( WITH_MEDIA )); then
-    packages+=(-p scope-media-service -p scope-media-worker)
-    binaries+=(scope-media-service scope-media-worker)
+    packages+=(-p scope-media-worker)
+    binaries+=(scope-media-worker)
   fi
   LOCAL_CARGO_TARGET_DIR="$(cd "$ROOT" && ./dev/cargo-target-dir Cargo.toml)"
   python3 "$ROOT/dev/local-identity.py" build-start "$ROOT" "$STATE_DIR"
@@ -478,8 +443,7 @@ build_local_services() {
   done
   local services=("api=$LOCAL_CARGO_TARGET_DIR/debug/api")
   if (( WITH_MEDIA )); then
-    services+=("media=$LOCAL_CARGO_TARGET_DIR/debug/scope-media-service"
-      "media-worker=$LOCAL_CARGO_TARGET_DIR/debug/scope-media-worker")
+    services+=("media-worker=$LOCAL_CARGO_TARGET_DIR/debug/scope-media-worker")
   fi
   if [[ "${SCOPE_DEV_HEADLESS_E2E:-0}" != "1" ]]; then
     services+=(web)
@@ -594,7 +558,6 @@ up() {
   fi
   assert_port_free "$API_PORT" "api"
   if (( WITH_MEDIA )); then
-    assert_port_free "$MEDIA_PORT" "media gateway"
     assert_port_free "$MEDIA_WORKER_PORT" "media worker health"
   fi
   if [[ "${SCOPE_DEV_HEADLESS_E2E:-0}" != "1" ]]; then
@@ -603,7 +566,7 @@ up() {
   mkdir -p "$STATE_DIR" "$DATA_DIR" "$MEDIA_OBJECT_DIR"
   ensure_media_keys
   local service
-  for service in api web media media-worker; do
+  for service in api web media-worker; do
     rm -f "$STATE_DIR/$service.out.log" "$STATE_DIR/$service.err.log"
   done
   build_local_services
@@ -613,8 +576,6 @@ up() {
   prepare_local_schema
   start_service api "$LOCAL_API_ORIGIN/readyz" 45
   if (( WITH_MEDIA )); then
-    write_media_runner
-    start_service media "http://localhost:$MEDIA_PORT/healthz" 90
     write_media_worker_runner
     start_service media-worker "http://localhost:$MEDIA_WORKER_PORT/readyz" 90
   fi
@@ -634,11 +595,10 @@ up() {
 
 identity_arguments() {
   printf '%s\n' --root "$ROOT" --state "$STATE_DIR" \
-    --port "api=$API_PORT" --port "media=$MEDIA_PORT" \
+    --port "api=$API_PORT" \
     --port "media-worker=$MEDIA_WORKER_PORT" --port "web=$WEB_PORT" \
     --private "web=$(get_tailnet_origin SCOPE_DEV_TAILNET_WEB_ORIGIN)" \
-    --private "api=$(get_tailnet_origin SCOPE_DEV_TAILNET_API_ORIGIN)" \
-    --private "media=$(get_tailnet_origin SCOPE_DEV_TAILNET_MEDIA_ORIGIN)"
+    --private "api=$(get_tailnet_origin SCOPE_DEV_TAILNET_API_ORIGIN)"
 }
 
 stack_header() {

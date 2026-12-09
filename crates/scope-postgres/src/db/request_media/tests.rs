@@ -868,7 +868,6 @@ async fn expired_upload_operations_report_expiry_before_and_after_cleanup_discov
 
 mod access;
 mod cleanup;
-mod media_api_role;
 mod processing_queue;
 mod queued_traces;
 mod upload_parts;

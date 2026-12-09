@@ -3688,28 +3688,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scope-media-service"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "bytes",
- "hex",
- "scope-api-contract",
- "scope-domain",
- "scope-media-storage",
- "scope-postgres",
- "scope-service-runtime",
- "scope-storage",
- "serde",
- "sha2",
- "tokio",
- "tokio-stream",
- "tower-http",
- "tracing",
-]
-
-[[package]]
 name = "scope-media-storage"
 version = "0.1.0"
 dependencies = [
@@ -3803,7 +3781,6 @@ dependencies = [
  "hex",
  "http",
  "http-body",
- "jsonwebtoken",
  "log",
  "opentelemetry",
  "opentelemetry-http",
@@ -3812,14 +3789,11 @@ dependencies = [
  "reqwest",
  "scope-api-contract",
  "scope-postgres",
- "serde",
  "serde_json",
- "thiserror",
  "tokio",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
- "url",
 ]
 
 [[package]]

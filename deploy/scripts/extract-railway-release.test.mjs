@@ -33,13 +33,13 @@ function extract(kind, { archive, destination }) {
 }
 
 test('extracts backend executables and notices with sanitized permissions', (t) => {
-  const f = fixture(t, [{ name: './', type: 'directory' }, { name: './scope-vcs', mode: 0o6755, data: 'binary' }, { name: './scope-media-service', mode: 0o755, data: 'media gateway' }, { name: './scope-analyzer', mode: 0o755, data: 'analyzer' }, { name: './LICENSE', data: 'license' }]);
+  const f = fixture(t, [{ name: './', type: 'directory' }, { name: './scope-vcs', mode: 0o6755, data: 'binary' }, { name: './scope-maintenance', mode: 0o755, data: 'maintenance' }, { name: './scope-analyzer', mode: 0o755, data: 'analyzer' }, { name: './LICENSE', data: 'license' }]);
   const result = extract('backend', f);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(readFileSync(join(f.destination, 'scope-vcs'), 'utf8'), 'binary');
   assert.equal(statSync(join(f.destination, 'scope-vcs')).mode & 0o7777, 0o755);
-  assert.equal(readFileSync(join(f.destination, 'scope-media-service'), 'utf8'), 'media gateway');
-  assert.equal(statSync(join(f.destination, 'scope-media-service')).mode & 0o7777, 0o755);
+  assert.equal(readFileSync(join(f.destination, 'scope-maintenance'), 'utf8'), 'maintenance');
+  assert.equal(statSync(join(f.destination, 'scope-maintenance')).mode & 0o7777, 0o755);
   assert.equal(readFileSync(join(f.destination, 'scope-analyzer'), 'utf8'), 'analyzer');
   assert.equal(statSync(join(f.destination, 'scope-analyzer')).mode & 0o7777, 0o755);
   assert.equal(readFileSync(join(f.destination, 'LICENSE'), 'utf8'), 'license');

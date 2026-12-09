@@ -1,23 +1,16 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { deploymentComponent, loadComponentConfig } from "../../deploy/scripts/deployment-components.mjs";
 
 const IMAGE_DIGEST = /^ghcr\.io\/scope-vcs\/scope-media-worker@sha256:[0-9a-f]{64}$/;
-const HOSTNAME = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 const SECRET_VARIABLES = Object.freeze({
-  api: ["SCOPE_MEDIA_GRANT_PRIVATE_KEY", "SCOPE_MEDIA_ENCRYPTION_KEY"],
-  gateway: ["SCOPE_MEDIA_ENCRYPTION_KEY"],
   worker: ["SCOPE_MEDIA_ENCRYPTION_KEY"],
 });
 const STAGING_KEY_VARIABLES = Object.freeze([
-  ["api", "SCOPE_MEDIA_GRANT_PRIVATE_KEY"],
-  ["api", "SCOPE_MEDIA_ENCRYPTION_KEY"],
-  ["gateway", "SCOPE_MEDIA_GRANT_PUBLIC_KEY"],
-  ["gateway", "SCOPE_MEDIA_ENCRYPTION_KEY"],
   ["worker", "SCOPE_MEDIA_ENCRYPTION_KEY"],
 ]);
 const TOPOLOGY_ACTIONS = new Set([
@@ -76,10 +69,7 @@ export function desiredMediaState(manifest, environmentName, image = "") {
     : "";
   requiredString(environmentId, `Railway ${environmentName} environment ID`);
   const bucketName = requiredString(resources.bucket?.name, "media bucket name");
-  const gatewayName = requiredString(manifest.services?.["media-api"]?.name, "media gateway service name");
-  const allowedOrigin = environmentName === "production"
-    ? requiredString(resources.production?.webOrigin, "production web origin")
-    : `https://${requiredString(manifest.environments.staging?.webDomain, "staging web domain")}`;
+  const workerName = requiredString(manifest.services?.["media-worker"]?.name, "media worker service name");
   if (environmentName === "production" && !image) {
     throw new Error("Production media reconciliation requires --worker-image pinned by sha256 digest");
   }
@@ -103,23 +93,12 @@ export function desiredMediaState(manifest, environmentName, image = "") {
         name: requiredString(manifest.services?.api?.name, "API service name"),
         variables: {
           ...bucketVariables(bucketName),
-          SCOPE_MEDIA_PUBLIC_URL: `https://\${{${gatewayName}.RAILWAY_PUBLIC_DOMAIN}}`,
+          SCOPE_MEDIA_ENCRYPTION_KEY: `\${{${workerName}.SCOPE_MEDIA_ENCRYPTION_KEY}}`,
         },
-      },
-      gateway: {
-        id: manifest.services?.["media-api"]?.id ?? null,
-        name: gatewayName,
-        variables: {
-          ...serviceVariables(bucketName),
-          SCOPE_MEDIA_GRANT_PUBLIC_KEY: null,
-          SCOPE_MEDIA_ALLOWED_ORIGIN: allowedOrigin,
-        },
-        config: mediaRuntimeConfig("media-api", railway.regionId),
-        publicDomain: true,
       },
       worker: {
         id: manifest.services?.["media-worker"]?.id ?? null,
-        name: requiredString(manifest.services?.["media-worker"]?.name, "media worker service name"),
+        name: workerName,
         variables: serviceVariables(bucketName),
         config: {
           ...mediaRuntimeConfig("media-worker", railway.regionId),
@@ -128,8 +107,6 @@ export function desiredMediaState(manifest, environmentName, image = "") {
         publicDomain: false,
       },
     },
-    expectedManifestDomain: resources[environmentName === "production" ? "production" : "staging"]
-      ?.gatewayDomain ?? null,
   };
 }
 
@@ -226,71 +203,37 @@ export function planMediaReconcile(desired, current, { requireManifestIds = fals
       oneNamed(current.services ?? [], wanted.name, "service"),
     ]));
     if (STAGING_KEY_VARIABLES.every(([role]) => keyedServices[role])) {
-      const present = STAGING_KEY_VARIABLES.filter(([role, name]) => (
-        name in (keyedServices[role].variables ?? {})
-      ));
-      const missing = STAGING_KEY_VARIABLES.filter(([role, name]) => (
-        !(name in (keyedServices[role].variables ?? {}))
-      ));
-      if (present.length === 0) {
-        operations.push({
-          action: "generateStagingSecrets",
-          services: Object.fromEntries(Object.entries(keyedServices).map(([role, service]) => [role, service.id])),
-        });
-      } else if (
-        missing.length === 1
-        && missing[0][0] === "api"
-        && missing[0][1] === "SCOPE_MEDIA_ENCRYPTION_KEY"
-      ) {
-        const readableSources = ["worker", "gateway"]
-          .map((role) => {
-            const service = keyedServices[role];
-            const isSealed = (service.variableMetadata ?? []).some(
-              ({ name, isSealed: sealed }) => name === "SCOPE_MEDIA_ENCRYPTION_KEY" && sealed === true,
-            );
-            const value = service.variables?.SCOPE_MEDIA_ENCRYPTION_KEY;
-            return !isSealed && typeof value === "string" && value.length > 0 && value !== "<sealed>"
-              ? { role, serviceId: service.id, value }
-              : null;
-          })
-          .filter(Boolean);
-        const distinctValues = new Set(readableSources.map(({ value }) => value));
-        if (readableSources.length > 0 && distinctValues.size === 1) {
-          operations.push({
-            action: "copyStagingEncryptionKey",
-            sourceServiceId: readableSources[0].serviceId,
-            targetServiceId: keyedServices.api.id,
-            targetServiceName: desired.services.api.name,
+      const workerKey = keyedServices.worker.variables?.SCOPE_MEDIA_ENCRYPTION_KEY;
+      const apiKey = keyedServices.api?.variables?.SCOPE_MEDIA_ENCRYPTION_KEY;
+      const workerRef = desired.services.api.variables.SCOPE_MEDIA_ENCRYPTION_KEY;
+      if (!workerKey || workerKey === workerRef) {
+        if (apiKey && apiKey !== workerRef) {
+          operations.unshift({
+            action: "setVariable",
+            serviceId: keyedServices.worker.id,
+            serviceName: desired.services.worker.name,
+            name: "SCOPE_MEDIA_ENCRYPTION_KEY",
+            value: apiKey,
           });
-        } else if (distinctValues.size > 1) {
-          blockers.push("staging SCOPE_MEDIA_ENCRYPTION_KEY differs between gateway and worker");
         } else {
-          manualActions.push(
-            `copy existing SCOPE_MEDIA_ENCRYPTION_KEY to ${desired.services.api.name}.SCOPE_MEDIA_ENCRYPTION_KEY without rotating existing keys`,
-          );
+          operations.push({
+            action: "generateStagingSecrets",
+            services: Object.fromEntries(Object.entries(keyedServices).map(([role, service]) => [role, service.id])),
+          });
         }
-      } else if (present.length !== STAGING_KEY_VARIABLES.length) {
-        blockers.push("staging media key set is incomplete; remove the partial key set before retrying");
+      } else if (apiKey && apiKey !== workerRef && apiKey !== workerKey) {
+        blockers.push(`${desired.services.api.name} and ${desired.services.worker.name} hold different SCOPE_MEDIA_ENCRYPTION_KEY values`);
       }
     }
   }
 
-  const gateway = oneNamed(current.services ?? [], desired.services.gateway.name, "service");
-  const liveDomain = gateway?.domains?.find(({ type }) => type === "service")?.domain ?? null;
-  if (liveDomain && !HOSTNAME.test(liveDomain)) blockers.push("gateway domain is invalid");
-  if (desired.expectedManifestDomain && liveDomain && desired.expectedManifestDomain !== liveDomain) {
-    blockers.push(`gateway domain differs from manifest: ${liveDomain}`);
-  }
   if (requireManifestIds) {
     if (!desired.bucket.id) blockers.push("manifest media bucket ID is not recorded");
-    if (!desired.services.gateway.id) blockers.push("manifest media gateway service ID is not recorded");
     if (!desired.services.worker.id) blockers.push("manifest media worker service ID is not recorded");
-    if (!desired.expectedManifestDomain) blockers.push("manifest media gateway domain is not recorded");
   }
   return {
     blockers: [...new Set(blockers)].sort(),
     manualActions: [...new Set(manualActions)].sort(),
-    liveDomain,
     operations,
   };
 }
@@ -313,15 +256,7 @@ export function normalizeLiveVariables(variables = {}) {
 }
 
 export async function generateStagingSecrets(serviceIds, setVariable) {
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519", {
-    privateKeyEncoding: { type: "pkcs8", format: "pem" },
-    publicKeyEncoding: { type: "spki", format: "pem" },
-  });
   const encryptionKey = randomBytes(32).toString("base64");
-  await setVariable(serviceIds.api, "SCOPE_MEDIA_GRANT_PRIVATE_KEY", privateKey);
-  await setVariable(serviceIds.api, "SCOPE_MEDIA_ENCRYPTION_KEY", encryptionKey);
-  await setVariable(serviceIds.gateway, "SCOPE_MEDIA_GRANT_PUBLIC_KEY", publicKey);
-  await setVariable(serviceIds.gateway, "SCOPE_MEDIA_ENCRYPTION_KEY", encryptionKey);
   await setVariable(serviceIds.worker, "SCOPE_MEDIA_ENCRYPTION_KEY", encryptionKey);
 }
 
@@ -493,7 +428,7 @@ function liveAdapter(desired) {
   };
 }
 
-async function applyConfigurationOperations(operations, desired, current) {
+async function applyConfigurationOperations(operations, desired) {
   for (const operation of operations) {
     if (operation.action === "setVariable") {
       railway([
@@ -512,28 +447,16 @@ async function applyConfigurationOperations(operations, desired, current) {
       await generateStagingSecrets(operation.services, (serviceId, name, value) => {
         setRailwayVariable(desired, serviceId, name, value);
       });
-    } else if (operation.action === "copyStagingEncryptionKey") {
-      const source = (current?.services ?? []).find(({ id }) => id === operation.sourceServiceId);
-      const value = source?.variables?.SCOPE_MEDIA_ENCRYPTION_KEY;
-      if (typeof value !== "string" || value.length === 0 || value === "<sealed>") {
-        throw new Error(`Cannot read SCOPE_MEDIA_ENCRYPTION_KEY from ${operation.sourceServiceId}`);
-      }
-      setRailwayVariable(desired, operation.targetServiceId, "SCOPE_MEDIA_ENCRYPTION_KEY", value);
     }
   }
 }
 
 function updateManifest(path, manifest, desired, current) {
   const bucket = oneNamed(current.buckets, desired.bucket.name, "bucket");
-  const gateway = oneNamed(current.services, desired.services.gateway.name, "service");
   const worker = oneNamed(current.services, desired.services.worker.name, "service");
-  const domain = gateway?.domains?.find(({ type }) => type === "service")?.domain;
-  if (!bucket || !gateway || !worker || !domain) throw new Error("Cannot record incomplete media resources");
+  if (!bucket || !worker) throw new Error("Cannot record incomplete media resources");
   manifest.mediaResources.bucket.id = bucket.id;
-  manifest.services["media-api"].id = gateway.id;
   manifest.services["media-worker"].id = worker.id;
-  const key = desired.environmentName === "production" ? "production" : "staging";
-  manifest.mediaResources[key].gatewayDomain = domain;
   writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
@@ -563,7 +486,7 @@ async function main() {
       plan = planMediaReconcile(desired, current);
       assertConfigurationReady(plan);
       if (configurationCanApply(plan)) {
-        await applyConfigurationOperations(plan.operations, desired, current);
+        await applyConfigurationOperations(plan.operations, desired);
         current = loadLiveMediaState(desired);
         plan = planMediaReconcile(desired, current);
       }
@@ -584,9 +507,7 @@ async function main() {
     manualActions: plan.manualActions,
     discovered: {
       bucketId: oneNamed(current.buckets ?? [], desired.bucket.name, "bucket")?.id ?? null,
-      gatewayServiceId: oneNamed(current.services ?? [], desired.services.gateway.name, "service")?.id ?? null,
       workerServiceId: oneNamed(current.services ?? [], desired.services.worker.name, "service")?.id ?? null,
-      gatewayDomain: plan.liveDomain,
     },
   }, null, 2)}\n`);
   if (plan.blockers.length > 0 || plan.manualActions.length > 0 || (action === "verify" && plan.operations.length > 0)) {

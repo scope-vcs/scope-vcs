@@ -1,4 +1,4 @@
-import { createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { renderPolicy } from '../../deploy/postgres/runtime-roles.mjs';
 import { serviceIds } from './deployment-components.mjs';
 import { previewPullRequestNumber } from './preview-environment-identity.mjs';
@@ -7,10 +7,9 @@ const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const ROLE_PASSWORD = /^[a-f0-9]{64}$/;
 const POSTGRES = 'scope-postgres';
 const ADMIN_DATABASE_URL = `\${{${POSTGRES}.DATABASE_URL}}`;
-const PUBLIC_COMPONENTS = ['api', 'web', 'media-api'];
+const PUBLIC_COMPONENTS = ['api', 'web'];
 export const RUNTIME_ROLES = Object.freeze({
   api: 'scope_api',
-  'media-api': 'scope_media_api',
   'media-worker': 'scope_media_worker',
 });
 
@@ -48,14 +47,6 @@ function roleDatabaseUrl(role, password) {
   return `postgresql://${role}:${password}@\${{${POSTGRES}.RAILWAY_PRIVATE_DOMAIN}}:\${{${POSTGRES}.PGPORT}}/\${{${POSTGRES}.PGDATABASE}}`;
 }
 
-function signingKeyPair() {
-  const { privateKey, publicKey } = generateKeyPairSync('ed25519', {
-    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-    publicKeyEncoding: { type: 'spki', format: 'pem' },
-  });
-  return { privateKey, publicKey };
-}
-
 export function generatePreviewSecrets() {
   const password = () => randomBytes(32).toString('hex');
   return {
@@ -63,7 +54,6 @@ export function generatePreviewSecrets() {
     rolePasswords: Object.fromEntries(Object.keys(RUNTIME_ROLES).map((component) => [component, password()])),
     objectEncryptionKey: randomBytes(32).toString('base64'),
     mediaEncryptionKey: randomBytes(32).toString('base64'),
-    mediaGrant: signingKeyPair(),
   };
 }
 
@@ -87,11 +77,6 @@ export function previewVariables({ manifest, domains, current, secrets, clerk })
     const retained = [...new Set(components.map((component) => current[ids[component]]?.[name]).filter(Boolean))];
     if (retained.length > 1) throw new Error(`Preview ${name} differs between services; repair it by hand.`);
     for (const component of components) set(component, { [name]: retained[0] ?? generated });
-  };
-  const signingPair = ([privateComponent, privateName], [publicComponent, publicName], generated) => {
-    const privateKey = current[ids[privateComponent]]?.[privateName] || generated.privateKey;
-    set(privateComponent, { [privateName]: privateKey });
-    set(publicComponent, { [publicName]: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }) });
   };
 
   set('postgres', {
@@ -121,10 +106,6 @@ export function previewVariables({ manifest, domains, current, secrets, clerk })
     SCOPE_API_HOST: domains.api,
     SCOPE_API_PUBLIC_URL: url('api'),
   });
-  set('media-api', {
-    SCOPE_MEDIA_ALLOWED_ORIGIN: url('web'),
-    SCOPE_MEDIA_BUCKET_SECRET_ACCESS_KEY: '${{scope-request-media.SECRET_ACCESS_KEY}}',
-  });
   set('media-worker', { SCOPE_MEDIA_BUCKET_SECRET_ACCESS_KEY: '${{scope-request-media.SECRET_ACCESS_KEY}}' });
   set('maintenance', {
     SCOPE_BUCKET_NAME: blobs('BUCKET'),
@@ -134,8 +115,21 @@ export function previewVariables({ manifest, domains, current, secrets, clerk })
   });
 
   shared(['api', 'maintenance'], 'SCOPE_OBJECT_ENCRYPTION_KEY', secrets.objectEncryptionKey);
-  shared(['api', 'media-api', 'media-worker'], 'SCOPE_MEDIA_ENCRYPTION_KEY', secrets.mediaEncryptionKey);
-  signingPair(['api', 'SCOPE_MEDIA_GRANT_PRIVATE_KEY'], ['media-api', 'SCOPE_MEDIA_GRANT_PUBLIC_KEY'], secrets.mediaGrant);
+  const mediaEncryptionKeyRef = `\${{${manifest.services['media-worker'].name}.SCOPE_MEDIA_ENCRYPTION_KEY}}`;
+  const mediaWorkerKey = current[ids['media-worker']]?.SCOPE_MEDIA_ENCRYPTION_KEY;
+  if (mediaWorkerKey === mediaEncryptionKeyRef) {
+    throw new Error('Preview SCOPE_MEDIA_ENCRYPTION_KEY on media-worker cannot reference itself.');
+  }
+  const apiMediaKey = current[ids.api]?.SCOPE_MEDIA_ENCRYPTION_KEY;
+  const concreteMediaKeys = [...new Set([
+    mediaWorkerKey,
+    apiMediaKey === mediaEncryptionKeyRef ? null : apiMediaKey,
+  ].filter(Boolean))];
+  if (concreteMediaKeys.length > 1) {
+    throw new Error('Preview SCOPE_MEDIA_ENCRYPTION_KEY differs between services; repair it by hand.');
+  }
+  set('media-worker', { SCOPE_MEDIA_ENCRYPTION_KEY: concreteMediaKeys[0] ?? secrets.mediaEncryptionKey });
+  set('api', { SCOPE_MEDIA_ENCRYPTION_KEY: mediaEncryptionKeyRef });
 
   return Object.fromEntries(Object.entries(variables).filter(([, values]) => Object.keys(values).length > 0));
 }
@@ -174,12 +168,11 @@ export const KEPT_STAGING_SETTINGS = Object.freeze({
     'SCOPE_GIT_ADMISSION_WAIT_MS', 'SCOPE_GIT_COMMAND_TIMEOUT_SECS', 'SCOPE_GIT_COMPACTION_CONCURRENCY',
     'SCOPE_GIT_MATERIALIZATION_CONCURRENCY',
     'SCOPE_GIT_RECEIVE_PACK_CONCURRENCY', 'SCOPE_GIT_SEGMENT_INGEST_CONCURRENCY', 'SCOPE_GIT_UPLOAD_PACK_CONCURRENCY',
-    'SCOPE_MEDIA_PUBLIC_URL', 'SCOPE_OBJECT_STORE_CONCURRENCY', 'SCOPE_OBJECT_STORE_MAX_BYTES', ...GIT_SEGMENT_SETTINGS,
+    'SCOPE_OBJECT_STORE_CONCURRENCY', 'SCOPE_OBJECT_STORE_MAX_BYTES', ...GIT_SEGMENT_SETTINGS,
     ...BLOB_REFERENCES, ...MEDIA_BUCKET],
   web: ['PAGENT_ENABLED', 'SCOPE_API_INTERNAL_URL', 'SCOPE_CLI_INSTALL_URL', 'VITE_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL',
     'VITE_CLERK_SIGN_IN_URL', 'VITE_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL', 'VITE_CLERK_SIGN_UP_URL',
     'VITE_SCOPE_WEB_FORCE_SIGNED_OUT'],
-  'media-api': MEDIA_BUCKET,
   'media-worker': MEDIA_BUCKET,
   maintenance: ['SCOPE_BUCKET_REGION'],
   postgres: ['PGDATA', 'PGDATABASE', 'PGHOST', 'PGPORT', 'PGUSER', 'POSTGRES_DB', 'POSTGRES_USER', 'SSL_CERT_DAYS',

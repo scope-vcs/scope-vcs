@@ -180,14 +180,6 @@ routes! {
                 request_id: &str,
                 attachment_id: &str,
             );
-        REPO_REQUEST_ATTACHMENT_MEDIA_GRANT = "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/media-grant"
-            => "repoRequestAttachmentMediaGrant",
-            repo_request_attachment_media_grant(
-                owner: &str,
-                repo: &str,
-                request_id: &str,
-                attachment_id: &str,
-            );
         REPO_REQUEST_ATTACHMENT_ORIGINAL = "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/original"
             => "repoRequestAttachmentOriginal",
             repo_request_attachment_original(
@@ -278,10 +270,6 @@ routes! {
         GITHUB_WEBHOOKS = "/v1/github/webhooks";
         MEDIA_UPLOAD_PART = "/v1/uploads/{upload_id}/parts/{part_number}",
             media_upload_part(upload_id: &str, part_number: u32);
-        MEDIA_ATTACHMENT_ORIGINAL = "/v1/attachments/{attachment_id}/original",
-            media_attachment_original(attachment_id: &str);
-        MEDIA_ATTACHMENT_DERIVATIVE = "/v1/attachments/{attachment_id}/derivatives/{derivative_id}",
-            media_attachment_derivative(attachment_id: &str, derivative_id: &str);
         GIT_INFO_REFS = "/git/{view}/{org}/{repo}/info/refs";
         GIT_RECEIVE_PACK = "/git/{view}/{org}/{repo}/git-receive-pack";
         GIT_UPLOAD_PACK = "/git/{view}/{org}/{repo}/git-upload-pack";
@@ -404,21 +392,18 @@ mod tests {
                 "/v1/repos/owner/repo/requests/req%2Fone/changes/rev%2Fold/commits/commit%3F%231/file-diff",
             ),
             (
-                repo_request_attachment_media_grant(
+                repo_request_attachment_derivative(
                     "an owner",
                     "r/name",
                     "request?#1",
                     "attachment/#1",
+                    "preview #1",
                 ),
-                "/v1/repos/an%20owner/r%2Fname/requests/request%3F%231/attachments/attachment%2F%231/media-grant",
+                "/v1/repos/an%20owner/r%2Fname/requests/request%3F%231/attachments/attachment%2F%231/derivatives/preview%20%231",
             ),
             (
                 media_upload_part("upload/with space", 4),
                 "/v1/uploads/upload%2Fwith%20space/parts/4",
-            ),
-            (
-                media_attachment_derivative("attachment/#1", "preview #1"),
-                "/v1/attachments/attachment%2F%231/derivatives/preview%20%231",
             ),
             (
                 cli_device_login_poll("code/with space"),
