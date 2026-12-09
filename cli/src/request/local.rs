@@ -104,7 +104,7 @@ fn fetch_main_projection(
         .context("Scope main projection did not produce a local remote ref")
 }
 
-enum RequestLeaseConflict<'a> {
+pub(super) enum RequestLeaseConflict<'a> {
     MovedOnServer,
     UnseenOnBranch {
         request_id: &'a str,

@@ -23,7 +23,16 @@ pub(super) fn start_request_branch(
         .map(|reference| get_request(api, api_target(&context, reference)))
         .transpose()?
         .map(|detail| detail.request);
-    let (view, base, base_oid, rebase_onto) = if let Some(selector) = args.base {
+    let native = native_git::is_native(&context);
+    let mut native_parent = None;
+    let (view, base, base_oid, rebase_onto) = if let Some(selector) = args.base.clone()
+        && native
+    {
+        let (parent, pin, oid) =
+            native_git::parent_base(git_repo, api, &context, selector, args.view.as_ref())?;
+        native_parent = Some(parent.id);
+        (parent.view, Some(pin), oid.clone(), oid)
+    } else if let Some(selector) = args.base {
         let (parent, pin) =
             stack::current_parent(git_repo, api, &context, selector, args.view.as_ref(), None)?;
         let oid = stack::base_head(&pin.base).to_string();
@@ -42,6 +51,9 @@ pub(super) fn start_request_branch(
         (view, None, oid, rebase_onto)
     };
     let branch = if args.current_branch {
+        if let Some(parent_id) = &native_parent {
+            native_git::replay_onto_parent(git_repo, parent_id, &base_oid)?;
+        }
         local::adoptable_current_branch(git_repo, &base_oid, &rebase_onto)?
     } else {
         name.clone()
@@ -102,42 +114,53 @@ pub(super) fn start_request_branch(
     store_request_metadata(git_repo, &branch, &context, &response.request)
         .map_err(|error| recover("save_local_metadata", error))?;
     let request_head_oid = head_oid(git_repo).map_err(|error| recover("read_local_head", error))?;
-    push_request_head(
-        &context.target,
-        &view,
-        api.bearer,
-        &request_head_oid,
-        change.head_oid.as_str(),
-        &response.request.id,
-        &change.branch_name,
-    )
-    .map_err(|error| recover("push_request_head", error))?;
-    if args.current_branch {
-        update_request_remote_ref(
+    if native {
+        native_git::publish_start(
             git_repo,
-            &context.target,
-            &change.branch_name,
-            &request_head_oid,
+            api,
+            &context,
+            &response.request,
+            (&branch, &base_oid, &request_head_oid),
         )
-        .map_err(|error| recover("update_remote_ref", error))?;
+        .map_err(|error| recover("push_request_head", error))?;
     } else {
-        track_request_branch_ref(
-            git_repo,
-            &branch,
+        push_request_head(
             &context.target,
-            &change.branch_name,
+            &view,
+            api.bearer,
             &request_head_oid,
+            change.head_oid.as_str(),
+            &response.request.id,
+            &change.branch_name,
         )
-        .map_err(|error| {
-            recovery::request_partial(
-                &context,
-                &response.request,
-                &branch,
-                "configure_tracking",
-                true,
-                error,
+        .map_err(|error| recover("push_request_head", error))?;
+        if args.current_branch {
+            update_request_remote_ref(
+                git_repo,
+                &context.target,
+                &change.branch_name,
+                &request_head_oid,
             )
-        })?;
+            .map_err(|error| recover("update_remote_ref", error))?;
+        } else {
+            track_request_branch_ref(
+                git_repo,
+                &branch,
+                &context.target,
+                &change.branch_name,
+                &request_head_oid,
+            )
+            .map_err(|error| {
+                recovery::request_partial(
+                    &context,
+                    &response.request,
+                    &branch,
+                    "configure_tracking",
+                    true,
+                    error,
+                )
+            })?;
+        }
     }
     let detail = get_request(api, api_target(&context, &response.request.id)).map_err(|error| {
         recovery::request_partial(
@@ -192,7 +215,7 @@ pub(super) fn push_request_branch(
     local::require_git_remote(&context)?;
     let request_id = request_id_for_context(api, &context, request_id)?;
     let detail = get_request(api, api_target(&context, &request_id))?;
-    let change = change::request_change(&detail.request)?.clone();
+    change::request_change(&detail.request)?;
     if !detail.request.permissions.can_push_branch {
         return Err(crate::error::CliError::new(ErrorResponse::new(
             ErrorCode::Forbidden,
@@ -205,69 +228,33 @@ pub(super) fn push_request_branch(
     }
     let branch = current_branch(git_repo)?;
     let request_head_oid = head_oid(git_repo)?;
-    let current_main_oid =
-        refresh_main_projection(git_repo, &context.target, &detail.request.view, api.bearer)?;
-    ensure_request_paths_allowed(
-        git_repo,
-        &context.views,
-        &detail.request,
-        &current_main_oid,
-        &request_head_oid,
-    )?;
-    let pending = restack::state::load(git_repo)?.filter(|pending| {
-        pending.owner == context.target.owner
-            && pending.repository == context.target.repo
-            && pending.remote == context.target.remote
-            && pending.request_id == detail.request.id
-    });
-    if let Some(pending) = &pending
-        && (pending.branch != branch || crate::git_repo::active_rebase_branch(git_repo)?.is_some())
-    {
-        return Err(restack::recovery(
+    let pending = if native_git::is_native(&context) {
+        if base.is_some() || base_revision.is_some() {
+            return Err(crate::error::CliError::usage(
+                "--base and --base-revision do not apply to native Scope VCS requests; run scope request restack to rebuild on the parent",
+            )
+            .into());
+        }
+        native_git::push_revision(
             git_repo,
-            pending,
-            "verify_local_restack",
-            "finish the restack on its original branch before publishing",
-        ));
-    }
-    let selected = publication::selected_for_push(
-        git_repo,
-        api,
-        &context,
-        &detail.request,
-        &request_head_oid,
-        base.as_deref()
-            .map(publication::ExplicitBase::Base)
-            .or_else(|| {
-                base_revision
-                    .as_deref()
-                    .map(publication::ExplicitBase::Revision)
-            }),
-        pending.as_ref(),
-    )?;
-    publication::publish_selected(
-        git_repo,
-        api,
-        &context,
-        &detail.request,
-        (&branch, &request_head_oid),
-        selected.as_ref(),
-        pending.as_ref(),
-    )
-    .map_err(|error| match &pending {
-        Some(pending) => restack::publication_failure(git_repo, pending, error),
-        None => error,
-    })?;
+            api,
+            &context,
+            &detail.request,
+            (&branch, &request_head_oid),
+        )?;
+        None
+    } else {
+        publish_git_revision(
+            git_repo,
+            api,
+            (&context, &detail.request),
+            (&branch, &request_head_oid),
+            (base, base_revision),
+        )?
+    };
     let recover = |stage, error| {
         recovery::request_partial(&context, &detail.request, &branch, stage, true, error)
     };
-    update_request_remote_ref(
-        git_repo,
-        &context.target,
-        &change.branch_name,
-        &request_head_oid,
-    )
-    .map_err(|error| recover("update_remote_ref", error))?;
     let detail = get_request(api, api_target(&context, &request_id))
         .map_err(|error| recover("refresh_request", error))?;
     let checks = crate::api::request_checks(api, api_target(&context, &request_id))
@@ -291,6 +278,78 @@ pub(super) fn push_request_branch(
         RequestCommandResult::Detail(Box::new(result)),
         human_lines,
     ))
+}
+
+fn publish_git_revision(
+    git_repo: &GitRepo,
+    api: ApiSession<'_>,
+    (context, request): (&local::RequestContext, &crate::api::RequestSummaryResponse),
+    (branch, request_head_oid): (&str, &str),
+    (base, base_revision): (Option<String>, Option<String>),
+) -> anyhow::Result<Option<restack::state::PendingRestack>> {
+    let current_main_oid =
+        refresh_main_projection(git_repo, &context.target, &request.view, api.bearer)?;
+    ensure_request_paths_allowed(
+        git_repo,
+        &context.views,
+        request,
+        &current_main_oid,
+        request_head_oid,
+    )?;
+    let pending = restack::state::load(git_repo)?.filter(|pending| {
+        pending.owner == context.target.owner
+            && pending.repository == context.target.repo
+            && pending.remote == context.target.remote
+            && pending.request_id == request.id
+    });
+    if let Some(pending) = &pending
+        && (pending.branch != branch || crate::git_repo::active_rebase_branch(git_repo)?.is_some())
+    {
+        return Err(restack::recovery(
+            git_repo,
+            pending,
+            "verify_local_restack",
+            "finish the restack on its original branch before publishing",
+        ));
+    }
+    let selected = publication::selected_for_push(
+        git_repo,
+        api,
+        context,
+        request,
+        request_head_oid,
+        base.as_deref()
+            .map(publication::ExplicitBase::Base)
+            .or_else(|| {
+                base_revision
+                    .as_deref()
+                    .map(publication::ExplicitBase::Revision)
+            }),
+        pending.as_ref(),
+    )?;
+    publication::publish_selected(
+        git_repo,
+        api,
+        context,
+        request,
+        (branch, request_head_oid),
+        selected.as_ref(),
+        pending.as_ref(),
+    )
+    .map_err(|error| match &pending {
+        Some(pending) => restack::publication_failure(git_repo, pending, error),
+        None => error,
+    })?;
+    update_request_remote_ref(
+        git_repo,
+        &context.target,
+        &change::request_change(request)?.branch_name,
+        request_head_oid,
+    )
+    .map_err(|error| {
+        recovery::request_partial(context, request, branch, "update_remote_ref", true, error)
+    })?;
+    Ok(pending)
 }
 
 pub(super) fn ensure_request_paths_allowed(

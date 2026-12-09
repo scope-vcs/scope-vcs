@@ -11,12 +11,18 @@ use crate::{
 use axum::http::{HeaderMap, header::AUTHORIZATION};
 use scope_domain::{
     repository::{VcsBackend, access::RepositoryAccess},
-    requests::{Request, RequestBase},
+    requests::{
+        GitFetchAsk, GitFetchCandidates, Request, RequestState, RequestViewer,
+        request_readable_in_git,
+    },
     views::ViewId,
 };
-use scope_postgres::db::{GitReadSource, NativeAnchorScope, NativeAnchorTarget};
+use scope_postgres::db::{
+    GitReadSource, NativeAnchorScope, NativeAnchorTarget, NativeRequestRevision,
+};
 use scope_product_analytics::EventSource;
 use scope_vcs::{DeltaOp, NativeRequestRevisionRequest, UploadedObject};
+use std::collections::BTreeSet;
 
 pub(crate) use super::{paths::MAX_OPS, write::MAX_MESSAGE_BYTES};
 pub(crate) use git_export::{ExportedRepo, MAIN_GIT_REF, REQUEST_GIT_REF_PREFIX, ZoneSeqs};
@@ -156,32 +162,190 @@ async fn editable_requests(
         .collect())
 }
 
-async fn export_with_requests(
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RequestRefs {
+    Skip,
+    Every,
+    Editable,
+    Prefixed(BTreeSet<String>),
+    Named(BTreeSet<String>),
+}
+
+impl RequestRefs {
+    pub(crate) fn asked(ask: &GitFetchAsk) -> Self {
+        match ask {
+            GitFetchAsk::Listing { named_refs } => Self::listed(named_refs),
+            GitFetchAsk::Advertisement | GitFetchAsk::Transfer { .. } => Self::Every,
+        }
+    }
+
+    fn listed(named_refs: &BTreeSet<String>) -> Self {
+        if named_refs.is_empty() {
+            return Self::Every;
+        }
+        let prefixes = named_refs
+            .iter()
+            .filter(|prefix| {
+                REQUEST_GIT_REF_PREFIX.starts_with(prefix.as_str())
+                    || prefix.starts_with(REQUEST_GIT_REF_PREFIX)
+            })
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        if prefixes.is_empty() {
+            Self::Skip
+        } else {
+            Self::Prefixed(prefixes)
+        }
+    }
+
+    pub(crate) fn pushed<'a>(refnames: impl IntoIterator<Item = &'a str>) -> Self {
+        let branches = refnames
+            .into_iter()
+            .filter_map(|refname| refname.strip_prefix(REQUEST_GIT_REF_PREFIX))
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>();
+        if branches.is_empty() {
+            Self::Skip
+        } else {
+            Self::Named(branches)
+        }
+    }
+
+    fn selects(&self, request: &Request, editable: &BTreeSet<String>) -> bool {
+        let Some(change) = request.change.as_ref() else {
+            return false;
+        };
+        let branch = change.branch_name.as_str();
+        match self {
+            Self::Skip => false,
+            Self::Every => true,
+            Self::Editable => editable.contains(&request.id),
+            Self::Prefixed(prefixes) => {
+                let git_ref = format!("{REQUEST_GIT_REF_PREFIX}{branch}");
+                prefixes
+                    .iter()
+                    .any(|prefix| git_ref.starts_with(prefix.as_str()))
+            }
+            Self::Named(branches) => branches.contains(branch),
+        }
+    }
+}
+
+async fn readable_requests(
+    state: &AppState,
+    repo: &NativeRepo,
+    access: &RepositoryAccess,
+    user_id: Option<&str>,
+) -> Result<Vec<Request>, ApiError> {
+    let views = repo.repo_config.views();
+    Ok(state
+        .metadata
+        .requests()
+        .git_fetch_requests(&repo.repo_id, user_id, &GitFetchCandidates::Every, &[])
+        .await?
+        .into_iter()
+        .filter(|(request, invitee)| {
+            let viewer = RequestViewer::new(access.clone(), user_id, *invitee);
+            request.view == repo.view && request_readable_in_git(request, viewer, views, &repo.view)
+        })
+        .map(|(request, _)| request)
+        .collect())
+}
+
+fn with_parents(readable: Vec<Request>, selected: impl Fn(&Request) -> bool) -> Vec<Request> {
+    let mut chosen = readable
+        .iter()
+        .filter(|request| selected(request))
+        .map(|request| request.id.clone())
+        .collect::<BTreeSet<_>>();
+    let mut pending = chosen.iter().cloned().collect::<Vec<_>>();
+    while let Some(id) = pending.pop() {
+        let parent = readable
+            .iter()
+            .find(|request| request.id == id)
+            .and_then(|request| request.change.as_ref()?.base.parent_request_id());
+        if let Some(parent) = parent
+            && readable.iter().any(|request| request.id == parent)
+            && chosen.insert(parent.to_string())
+        {
+            pending.push(parent.to_string());
+        }
+    }
+    readable
+        .into_iter()
+        .filter(|request| chosen.contains(&request.id))
+        .collect()
+}
+
+fn stacked_parent(
+    request: &Request,
+    revision: &NativeRequestRevision,
+    latest: &[(Request, NativeRequestRevision)],
+) -> Option<String> {
+    let parent_id = request.change.as_ref()?.base.parent_request_id()?;
+    let (_, parent) = latest.iter().find(|(parent, _)| parent.id == parent_id)?;
+    (parent.base_zone_seqs == revision.base_zone_seqs && parent.tree_ops() == revision.base_ops)
+        .then(|| parent_id.to_string())
+}
+
+async fn request_tips(
     state: &AppState,
     repo: &NativeRepo,
     (access, user_id): (&RepositoryAccess, Option<&str>),
-    haves: Option<&[String]>,
-) -> Result<ExportedRepo, ApiError> {
+    refs: &RequestRefs,
+) -> Result<Vec<RequestTip>, ApiError> {
+    if *refs == RequestRefs::Skip {
+        return Ok(Vec::new());
+    }
+    let editable = match (refs, user_id) {
+        (RequestRefs::Editable, Some(user_id)) => editable_requests(state, repo, access, user_id)
+            .await?
+            .into_iter()
+            .map(|request| request.id)
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+    let readable = readable_requests(state, repo, access, user_id).await?;
+    let chosen = with_parents(readable, |request| refs.selects(request, &editable));
+    let ids = chosen
+        .iter()
+        .map(|request| request.id.clone())
+        .collect::<Vec<_>>();
+    let mut revisions = state
+        .metadata
+        .native_vcs()
+        .latest_request_revisions(&ids)
+        .await?;
+    let latest = chosen
+        .into_iter()
+        .filter_map(|request| {
+            let revision = revisions.remove(&request.id)?;
+            Some((request, revision))
+        })
+        .collect::<Vec<_>>();
     let mut tips = Vec::new();
-    if let Some(user_id) = user_id {
-        let store = state.metadata.native_vcs();
-        for request in editable_requests(state, repo, access, user_id).await? {
-            let Some(change) = request.change.as_ref() else {
-                continue;
-            };
-            let Some(revision) = store.latest_request_revision(&request.id).await? else {
-                continue;
-            };
-            let author_id = request.author_user_id.clone().unwrap_or_default();
-            match RequestTip::for_branch(&change.branch_name, author_id, revision) {
-                Some(tip) => tips.push(tip),
-                None => tracing::warn!(
-                    request_id = %request.id,
-                    "skipping a request whose branch is not a valid Git ref"
-                ),
-            }
+    for (request, revision) in &latest {
+        let parent = stacked_parent(request, revision, &latest);
+        let author_id = request.author_user_id.clone().unwrap_or_default();
+        let branch = request.change()?.branch_name.as_str();
+        match RequestTip::for_branch(branch, author_id, revision.clone()) {
+            Some(tip) => tips.push(tip.stacked_on(parent)),
+            None => tracing::warn!(
+                request_id = %request.id,
+                "skipping a request whose branch is not a valid Git ref"
+            ),
         }
     }
+    Ok(tips)
+}
+
+async fn export_with_requests(
+    state: &AppState,
+    repo: &NativeRepo,
+    viewer: (&RepositoryAccess, Option<&str>),
+    (refs, haves): (&RequestRefs, Option<&[String]>),
+) -> Result<ExportedRepo, ApiError> {
+    let tips = request_tips(state, repo, viewer, refs).await?;
     let target = NativeAnchorTarget {
         repo_id: &repo.repo_id,
         incarnation_id: &repo.incarnation_id,
@@ -201,19 +365,19 @@ async fn export_with_requests(
 pub(crate) async fn export_for_read(
     state: &AppState,
     reader: &NativeGitReader,
-    haves: Option<&[String]>,
+    wanted: (&RequestRefs, Option<&[String]>),
 ) -> Result<ExportedRepo, ApiError> {
     let viewer = (&reader.access, reader.viewer_user_id.as_deref());
-    export_with_requests(state, &reader.repo, viewer, haves).await
+    export_with_requests(state, &reader.repo, viewer, wanted).await
 }
 
 pub(crate) async fn export_for_push(
     state: &AppState,
     pusher: &NativeGitPusher,
-    haves: Option<&[String]>,
+    wanted: (&RequestRefs, Option<&[String]>),
 ) -> Result<ExportedRepo, ApiError> {
     let viewer = (&pusher.access, Some(pusher.user_id.as_str()));
-    export_with_requests(state, &pusher.repo, viewer, haves).await
+    export_with_requests(state, &pusher.repo, viewer, wanted).await
 }
 
 pub(crate) async fn push_main(
@@ -246,19 +410,12 @@ pub(crate) async fn push_main(
     .await
 }
 
-pub(crate) async fn push_request(
+pub(crate) async fn editable_request(
     state: &AppState,
     pusher: &NativeGitPusher,
     branch: &str,
-    base_zone_seqs: ZoneSeqs,
-    change: GitPushChange,
-) -> Result<(), ApiError> {
-    let not_found = || {
-        ApiError::not_found(format!(
-            "no open request named {branch} accepts pushes from this account through this view"
-        ))
-    };
-    let request = editable_requests(state, &pusher.repo, &pusher.access, &pusher.user_id)
+) -> Result<Request, ApiError> {
+    editable_requests(state, &pusher.repo, &pusher.access, &pusher.user_id)
         .await?
         .into_iter()
         .find(|request| {
@@ -267,12 +424,37 @@ pub(crate) async fn push_request(
                 .as_ref()
                 .is_some_and(|change| change.branch_name == branch)
         })
-        .ok_or_else(not_found)?;
-    if matches!(request.change()?.base, RequestBase::Request { .. }) {
-        return Err(ApiError::conflict(
-            "stacked requests cannot be pushed over Git yet; push them with scope workspace push",
-        ));
-    }
+        .ok_or_else(|| {
+            ApiError::not_found(format!(
+                "no open request named {branch} accepts pushes from this account through this view"
+            ))
+        })
+}
+
+pub(crate) async fn unbuildable_parent(state: &AppState, parent_id: &str) -> ApiError {
+    let parent = match state.metadata.requests().request_by_id(parent_id).await {
+        Ok(parent) => parent,
+        Err(error) => return error.into(),
+    };
+    ApiError::conflict(match parent.map(|parent| parent.state()) {
+        Some(RequestState::Closed) => format!(
+            "the parent request {parent_id} is closed, so this stacked request cannot take new revisions; reopen the parent, then push again"
+        ),
+        Some(RequestState::Merged) => format!(
+            "the parent request {parent_id} was merged without the revision this request builds on; open a new request from main for this work"
+        ),
+        _ => "the parent request has no revision this view can build on; push the parent first"
+            .to_string(),
+    })
+}
+
+pub(crate) async fn push_request(
+    state: &AppState,
+    pusher: &NativeGitPusher,
+    request: Request,
+    (base_zone_seqs, base_revision_id): (ZoneSeqs, Option<String>),
+    change: GitPushChange,
+) -> Result<(), ApiError> {
     let author = access::request_author_for_user(
         state,
         pusher.user_id.clone(),
@@ -287,7 +469,7 @@ pub(crate) async fn push_request(
         message: change.message,
         expected_incarnation_id: Some(pusher.repo.incarnation_id.clone()),
         expected_base_version: None,
-        base_revision_id: None,
+        base_revision_id,
     };
     requests::upload_revision(state, author, body, pusher.event_source)
         .await

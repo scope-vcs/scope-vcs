@@ -522,7 +522,7 @@ async fn git_http_backend(
     cgi_response(&output)
 }
 
-fn run_http_backend(environment: &[(&str, String)], body: &[u8]) -> Vec<u8> {
+pub(crate) fn run_http_backend(environment: &[(&str, String)], body: &[u8]) -> Vec<u8> {
     let mut child = Command::new("git")
         .arg("http-backend")
         .envs(environment.iter().map(|(key, value)| (*key, value)))
@@ -534,7 +534,7 @@ fn run_http_backend(environment: &[(&str, String)], body: &[u8]) -> Vec<u8> {
     child.wait_with_output().unwrap().stdout
 }
 
-fn cgi_response(output: &[u8]) -> Response {
+pub(crate) fn cgi_response(output: &[u8]) -> Response {
     let split = output
         .windows(4)
         .position(|window| window == b"\r\n\r\n")

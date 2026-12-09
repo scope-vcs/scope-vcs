@@ -35,6 +35,15 @@ pub(crate) struct RequestTip {
     author_id: String,
     revision: NativeRequestRevision,
     blobs: Blobs,
+    parent: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ExportedTip {
+    pub(crate) git_ref: String,
+    pub(crate) oid: String,
+    pub(crate) revision_id: String,
+    pub(crate) base_zone_seqs: ZoneSeqs,
 }
 
 #[derive(Clone, Debug)]
@@ -91,7 +100,12 @@ impl RequestTip {
             author_id,
             revision,
             blobs: Blobs::new(),
+            parent: None,
         })
+    }
+
+    pub(crate) fn stacked_on(self, parent: Option<String>) -> Self {
+        Self { parent, ..self }
     }
 
     pub(crate) fn with_blobs(self, blobs: Blobs) -> Self {
@@ -125,6 +139,7 @@ pub(crate) struct ExportedRepo {
     pub(crate) zone_heads: ZoneSeqs,
     pub(crate) ref_heads: BTreeMap<String, String>,
     pub(crate) commit_seqs: BTreeMap<String, ZoneSeqs>,
+    pub(crate) request_tips: BTreeMap<String, ExportedTip>,
     pub(crate) main_states: Vec<(ZoneSeqs, u64, String)>,
     invalid: Vec<InvalidAnchor>,
     rerooted: bool,
@@ -383,6 +398,19 @@ fn repo_dir(state: &AppState) -> Result<tempfile::TempDir, ApiError> {
         .map_err(ApiError::internal)
 }
 
+fn stack_depth(tip: &RequestTip, tips: &[RequestTip]) -> usize {
+    let mut depth = 0;
+    let mut parent = tip.parent.as_deref();
+    while let Some(id) = parent.filter(|_| depth < tips.len()) {
+        depth += 1;
+        parent = tips
+            .iter()
+            .find(|tip| tip.revision.request_id == id)
+            .and_then(|tip| tip.parent.as_deref());
+    }
+    depth
+}
+
 async fn export(
     state: &AppState,
     repo: &NativeRepo,
@@ -397,8 +425,9 @@ async fn export(
         .collect::<ZoneSeqs>();
     let mut blobs = load_main_blobs(state, &repo, &plan).await?;
     let mut tips = requests.iter().collect::<Vec<_>>();
-    tips.sort_by(|left, right| left.git_ref.cmp(&right.git_ref));
+    tips.sort_by_cached_key(|tip| (stack_depth(tip, requests), tip.git_ref.clone()));
     let mut refs = BTreeSet::from([MAIN_GIT_REF]);
+    let mut planned_tips = BTreeMap::<&str, &RequestTip>::new();
     let mut requests = Vec::new();
     for tip in tips {
         let git_ref = tip.git_ref.as_str();
@@ -410,13 +439,16 @@ async fn export(
             continue;
         }
         let planned = (&plan, &snapshot, anchors);
-        let Some(request) = plan::plan_request(state, &repo, planned, tip).await? else {
+        let parent = tip.parent.as_deref().and_then(|id| planned_tips.get(id));
+        let parent = parent.map(|parent| parent.git_ref.clone());
+        let Some(request) = plan::plan_request(state, &repo, planned, tip, parent).await? else {
             continue;
         };
         match load_request_blobs(state, &repo, &request, &blobs).await {
             Ok(loaded) => {
                 blobs.extend(loaded);
                 refs.insert(git_ref);
+                planned_tips.insert(&tip.revision.request_id, tip);
                 requests.push(request);
             }
             Err(reason) => {
@@ -443,6 +475,18 @@ async fn export(
     for (git_ref, index) in &plan.request_tips {
         ref_heads.insert(git_ref.clone(), oids[*index].clone());
     }
+    let request_tips = planned_tips
+        .into_iter()
+        .filter_map(|(id, tip)| {
+            let exported = ExportedTip {
+                git_ref: tip.git_ref.clone(),
+                oid: ref_heads.get(&tip.git_ref)?.clone(),
+                revision_id: tip.revision.revision_id.clone(),
+                base_zone_seqs: tip.revision.base_zone_seqs.clone(),
+            };
+            Some((id.to_string(), exported))
+        })
+        .collect();
     let mut commit_seqs = BTreeMap::new();
     let mut main_states = Vec::new();
     for (seqs, repo_seq, tip) in &plan.states {
@@ -458,6 +502,7 @@ async fn export(
         zone_heads,
         ref_heads,
         commit_seqs,
+        request_tips,
         main_states,
         invalid,
         rerooted: false,

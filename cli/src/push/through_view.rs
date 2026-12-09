@@ -52,6 +52,12 @@ pub(super) fn push(
         }
     }
     progress.finish()?;
+    if repo.vcs_backend == crate::api::VcsBackend::Native {
+        let bearer = session.credentials.bearer();
+        let main =
+            super::native_main::refreshed_main(git_repo, target, bearer, repo.lifecycle_state)?;
+        return super::native_main::push(git_repo, bearer, (target, main), head_oid);
+    }
     let intent = create_push_intent(
         api,
         CreatePushIntentParams {

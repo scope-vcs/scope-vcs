@@ -3,6 +3,7 @@ use std::{path::PathBuf, process::Output};
 
 mod anchors;
 mod cutover;
+mod stacks;
 
 struct GitBridge {
     native: Native,

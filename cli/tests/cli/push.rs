@@ -1,5 +1,6 @@
 #[path = "push/through_view.rs"]
 mod through_view;
+pub(crate) use through_view::{cgi_response, run_http_backend};
 
 use crate::support::*;
 #[cfg(unix)]

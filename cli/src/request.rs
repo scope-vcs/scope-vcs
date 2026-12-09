@@ -42,6 +42,7 @@ mod inspect;
 mod line_counts;
 mod local;
 mod native;
+mod native_git;
 pub(crate) use local::{RequestComparison, RequestContext, resolve_request_comparison_ref};
 mod outcome;
 mod queue;

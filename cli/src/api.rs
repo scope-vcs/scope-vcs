@@ -111,6 +111,7 @@ pub struct RepoConfigContext {
     pub lifecycle_state: RepoLifecycleState,
     pub access: RepositoryAccessResponse,
     pub head_oid: Option<String>,
+    pub vcs_backend: VcsBackend,
 }
 
 pub fn api_url() -> anyhow::Result<String> {
@@ -357,6 +358,7 @@ pub fn get_repo_config(
         lifecycle_state: response.lifecycle_state,
         access: response.access,
         head_oid: response.head_oid,
+        vcs_backend: response.vcs_backend,
     })
 }
 

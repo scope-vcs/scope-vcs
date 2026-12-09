@@ -15,16 +15,25 @@ use scope_postgres::db::{NativeChange, NativeExportSnapshot, native_state_key};
 use scope_vcs::{DeltaOp, ObjectId, ZoneEntry};
 use std::collections::BTreeMap;
 
+enum Parent {
+    Commit(Option<usize>),
+    Snapshot(Planned),
+    Request(String),
+}
+
 pub(super) struct PlannedRequest {
     git_ref: String,
-    base: Result<Option<usize>, Planned>,
+    base: Parent,
     tip: Planned,
     pub(super) blobs: Blobs,
 }
 
 impl PlannedRequest {
     pub(super) fn sizes(&self) -> BTreeMap<ObjectId, u64> {
-        let snapshot = self.base.as_ref().err().map(|base| base.content.entries());
+        let snapshot = match &self.base {
+            Parent::Snapshot(base) => Some(base.content.entries()),
+            Parent::Commit(_) | Parent::Request(_) => None,
+        };
         snapshot
             .into_iter()
             .flatten()
@@ -36,8 +45,13 @@ impl PlannedRequest {
 
     pub(super) fn append_to(self, plan: &mut Plan) {
         let parent = match self.base {
-            Ok(parent) => parent,
-            Err(base) => Some(plan.push(base)),
+            Parent::Commit(parent) => parent,
+            Parent::Snapshot(base) => Some(plan.push(base)),
+            Parent::Request(git_ref) => plan
+                .request_tips
+                .iter()
+                .find(|(planned, _)| *planned == git_ref)
+                .map(|(_, index)| *index),
         };
         let index = plan.push(Planned { parent, ..self.tip });
         plan.request_tips.push((self.git_ref, index));
@@ -318,8 +332,26 @@ pub(super) async fn plan_request(
     repo: &NativeRepo,
     (plan, snapshot, anchors): (&Plan, &NativeExportSnapshot, &Anchors),
     tip: &RequestTip,
+    stacked_on: Option<String>,
 ) -> Result<Option<PlannedRequest>, ApiError> {
     let git_ref = tip.git_ref.as_str();
+    let commit = |base, content| PlannedRequest {
+        git_ref: git_ref.to_string(),
+        base,
+        tip: Planned {
+            git_ref: git_ref.to_string(),
+            parent: None,
+            author: tip.author_id.clone(),
+            time: i64::try_from(tip.revision.created_at_unix).unwrap_or(i64::MAX),
+            message: tip.revision.message.clone(),
+            content,
+        },
+        blobs: tip.blobs.clone(),
+    };
+    if let Some(parent) = stacked_on {
+        let edits = visible_edits(repo, &tip.revision.zone_ops);
+        return Ok(Some(commit(Parent::Request(parent), Content::Edits(edits))));
+    }
     let base = normalized(repo, &tip.revision.base_zone_seqs);
     let parent = plan.base_of(&base);
     let anchor = parent
@@ -336,10 +368,13 @@ pub(super) async fn plan_request(
         None
     };
     let (base, tree) = match (parent, anchor) {
-        (Some(parent), _) => (Ok(parent), tree),
-        (None, Some(anchor)) => (Err(existing_commit(git_ref, anchor, tree.clone())), tree),
+        (Some(parent), _) => (Parent::Commit(parent), tree),
+        (None, Some(anchor)) => (
+            Parent::Snapshot(existing_commit(git_ref, anchor, tree.clone())),
+            tree,
+        ),
         (None, None) => (
-            Err(snapshot_commit(git_ref, tree.unwrap_or_default())),
+            Parent::Snapshot(snapshot_commit(git_ref, tree.unwrap_or_default())),
             None,
         ),
     };
@@ -351,17 +386,5 @@ pub(super) async fn plan_request(
         }
         None => Content::Edits(edits),
     };
-    Ok(Some(PlannedRequest {
-        git_ref: git_ref.to_string(),
-        base,
-        tip: Planned {
-            git_ref: git_ref.to_string(),
-            parent: None,
-            author: tip.author_id.clone(),
-            time: i64::try_from(tip.revision.created_at_unix).unwrap_or(i64::MAX),
-            message: tip.revision.message.clone(),
-            content,
-        },
-        blobs: tip.blobs.clone(),
-    }))
+    Ok(Some(commit(base, content)))
 }

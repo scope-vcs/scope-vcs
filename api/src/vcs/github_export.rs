@@ -22,7 +22,7 @@ const WORKFLOWS: &str = "/.github/workflows/";
 const MAX_WORKFLOW_BUDGET: u64 = 8 * 1024 * 1024;
 
 pub(crate) enum ExportedTested {
-    Exported(ExportedRepo, String),
+    Exported(Box<ExportedRepo>, String),
     Untestable,
     MainMoved,
 }
@@ -234,7 +234,7 @@ pub(crate) async fn export_tested(
     };
     let exporting = (record, github_repository_id);
     let (exported, oid) = export_tip(state, exporting, config, tip).await?;
-    Ok(ExportedTested::Exported(exported, oid))
+    Ok(ExportedTested::Exported(Box::new(exported), oid))
 }
 
 pub(crate) async fn main_workflow_files(

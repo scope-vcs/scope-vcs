@@ -3,11 +3,11 @@ mod remote_migration;
 use crate::api::ApiSession;
 use crate::display::short_oid;
 use crate::{
-    api::{RepoSummaryResponse, api_url, get_repo, http_client},
+    api::{RepoSummaryResponse, VcsBackend, api_url, get_repo, http_client},
     git_repo::{
         GitRepo, GitSnapshot, branch_config_value, clear_scope_push_address, current_branch,
-        ensure_git_repo_ready, fetch_scope_remote_refs_with_bearer, head_oid,
-        install_scope_fetch_auth, run_git_in_repo,
+        ensure_git_repo_ready, fetch_scope_refspecs_with_bearer,
+        fetch_scope_remote_refs_with_bearer, head_oid, install_scope_fetch_auth, run_git_in_repo,
     },
     git_transport::ScopeRemote,
     login::session_from_cache_or_browser,
@@ -50,7 +50,6 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
         run_git_in_repo(&repo, &["remote", "set-url", &remote, &target.url()])?;
         install_scope_fetch_auth(&repo.root, &target.url(), &api_url)?;
         clear_scope_push_address(&repo.root, &remote)?;
-
         let before = remote_refs(&repo, &remote)?;
         fetch_scope_remote_refs_with_bearer(
             &repo,
@@ -58,6 +57,14 @@ pub fn run(explicit_remote: Option<&str>) -> anyhow::Result<()> {
             &remote,
             session.credentials.bearer(),
         )?;
+        if summary.vcs_backend == VcsBackend::Native {
+            let refspec = format!(
+                "+refs/requests/*:refs/scope/requests/{remote}/{}/*",
+                target.view
+            );
+            let bearer = session.credentials.bearer();
+            fetch_scope_refspecs_with_bearer(&repo, &target.url(), &[refspec], bearer)?;
+        }
         let after = remote_refs(&repo, &remote)?;
         let mut lines = ref_change_lines(&remote, &before, &after);
         if visibility_sync == WorktreeRepoConfigSync::Created {

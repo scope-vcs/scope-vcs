@@ -119,6 +119,7 @@ async fn advertised(
             .map(|anchor| (anchor.commit.oid.clone(), anchor.seqs.clone()))
             .collect(),
         zone_heads: heads,
+        request_tips: BTreeMap::new(),
         main_states: Vec::new(),
         invalid: Vec::new(),
         rerooted: false,

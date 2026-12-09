@@ -134,33 +134,78 @@ pub fn fetch_scope_parent_with_bearer(
     bearer: Bearer<'_>,
 ) -> anyhow::Result<String> {
     let parent_ref = format!("refs/scope/parents/{request_id}");
-    with_git_retries(GitRetrySafety::Idempotent, || {
-        let plan = git_auth_plan(
-            vec![
-                "-c".into(),
-                "protocol.version=2".into(),
-                "fetch".into(),
-                "--no-tags".into(),
-                destination.into(),
-                format!("+refs/heads/{request_name}:{parent_ref}"),
-            ],
-            destination,
-            &[format!("Authorization: Bearer {}", bearer.current()?)],
-            inherited_git_config_count(),
-        );
-        run_git_plan_output(
-            plan,
-            Some(&repo.root),
-            "fetch pinned Scope parent",
-            "fetch Scope parent failed",
-            GitRetrySafety::Idempotent,
-        )
-    })?;
+    let refspec = format!("+refs/heads/{request_name}:{parent_ref}");
+    fetch_scope_refspecs_with_bearer(repo, destination, &[refspec], bearer)?;
     let output = git_output_in_repo(repo, &["rev-parse", "--verify", &parent_ref])?;
     if !output.status.success() {
         anyhow::bail!("parent fetch did not produce its ref");
     }
     Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
+fn fetch_refspecs_output(
+    repo: &GitRepo,
+    destination: &str,
+    refspecs: &[String],
+    bearer: Bearer<'_>,
+) -> anyhow::Result<Output> {
+    let plan = git_fetch_refspecs_plan(
+        destination,
+        refspecs,
+        &bearer.current()?,
+        inherited_git_config_count(),
+    );
+    git_command(plan, Some(&repo.root))
+        .output()
+        .context("fetch Scope refs")
+}
+
+pub fn fetch_scope_refspecs_with_bearer(
+    repo: &GitRepo,
+    destination: &str,
+    refspecs: &[String],
+    bearer: Bearer<'_>,
+) -> anyhow::Result<()> {
+    with_git_retries(GitRetrySafety::Idempotent, || {
+        let output = fetch_refspecs_output(repo, destination, refspecs, bearer)?;
+        finish_git_plan_output(
+            output,
+            "git fetch from Scope failed",
+            GitRetrySafety::Idempotent,
+        )
+    })
+}
+
+pub fn fetch_scope_ref_with_bearer(
+    repo: &GitRepo,
+    destination: &str,
+    (source, tracking): (&str, &str),
+    bearer: Bearer<'_>,
+) -> anyhow::Result<Option<String>> {
+    let refspecs = [format!("+{source}:{tracking}")];
+    let found = with_git_retries(GitRetrySafety::Idempotent, || {
+        let output = fetch_refspecs_output(repo, destination, &refspecs, bearer)?;
+        if !output.status.success()
+            && String::from_utf8_lossy(&output.stderr).contains("couldn't find remote ref")
+        {
+            return Ok(false);
+        }
+        finish_git_plan_output(
+            output,
+            "git fetch from Scope failed",
+            GitRetrySafety::Idempotent,
+        )
+        .map(|()| true)
+    })?;
+    if !found {
+        git_output_in_repo(repo, &["update-ref", "-d", tracking])?;
+        return Ok(None);
+    }
+    let output = git_output_in_repo(repo, &["rev-parse", "--verify", tracking])?;
+    if !output.status.success() {
+        anyhow::bail!("the fetch did not produce {tracking}");
+    }
+    Ok(Some(String::from_utf8(output.stdout)?.trim().to_string()))
 }
 
 pub fn fetch_scope_remote_with_bearer(
@@ -272,15 +317,33 @@ pub fn git_fetch_auth_plan(
     bearer_token: &str,
     inherited_config_count: Option<usize>,
 ) -> GitCommandPlan {
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}");
+    git_fetch_refspecs_plan(
+        destination,
+        &[refspec],
+        bearer_token,
+        inherited_config_count,
+    )
+}
+
+fn git_fetch_refspecs_plan(
+    destination: &str,
+    refspecs: &[String],
+    bearer_token: &str,
+    inherited_config_count: Option<usize>,
+) -> GitCommandPlan {
+    let mut args = [
+        "-c",
+        "protocol.version=2",
+        "fetch",
+        "--no-tags",
+        destination,
+    ]
+    .map(String::from)
+    .to_vec();
+    args.extend_from_slice(refspecs);
     git_auth_plan(
-        vec![
-            "-c".to_string(),
-            "protocol.version=2".to_string(),
-            "fetch".to_string(),
-            "--no-tags".to_string(),
-            destination.to_string(),
-            format!("+refs/heads/{branch}:refs/remotes/{remote}/{branch}"),
-        ],
+        args,
         destination,
         &[format!("Authorization: Bearer {bearer_token}")],
         inherited_config_count,
