@@ -20,6 +20,7 @@ use crate::{
     state::AppState,
     vcs::git_bridge::{
         self, ExportedRepo, MAIN_GIT_REF, NativeGitPusher, NativeGitReader, REQUEST_GIT_REF_PREFIX,
+        RequestRefs,
     },
 };
 use axum::{extract::Request, response::Response};
@@ -43,11 +44,11 @@ async fn export_read(
     state: &AppState,
     read: AuthorizedGitRead,
     view: &ViewId,
-    haves: Option<&[String]>,
+    wanted: (&RequestRefs, Option<&[String]>),
 ) -> Result<HeldExport, ApiError> {
     let permit = state.runtime_budgets.admit_native_vcs_read().await?;
     let reader = NativeGitReader::new(read.source, read.viewer_user_id, view);
-    let exported = git_bridge::export_for_read(state, &reader, haves).await?;
+    let exported = git_bridge::export_for_read(state, &reader, wanted).await?;
     Ok(HeldExport {
         exported,
         _permit: permit,
@@ -61,7 +62,11 @@ pub(super) async fn upload_advertisement(
     protocol: GitProtocol,
     permit: RuntimePermit,
 ) -> Response {
-    let held = match export_read(state, read, view, None).await {
+    let refs = match protocol {
+        GitProtocol::V2 => RequestRefs::Skip,
+        GitProtocol::V0 => RequestRefs::Every,
+    };
+    let held = match export_read(state, read, view, (&refs, None)).await {
         Ok(held) => held,
         Err(error) => return git_advertisement_error(error.into_public_message()),
     };
@@ -85,8 +90,8 @@ pub(super) async fn upload_pack(
     (body, protocol): (Vec<u8>, GitProtocol),
     permit: RuntimePermit,
 ) -> Response {
-    let exported = match protocol.upload_pack_haves(&body) {
-        Ok(haves) => export_read(state, read, view, haves.as_deref()).await,
+    let exported = match upload_wants(protocol, &body) {
+        Ok((refs, haves)) => export_read(state, read, view, (&refs, haves.as_deref())).await,
         Err(error) => Err(error),
     };
     let held = match exported {
@@ -99,11 +104,20 @@ pub(super) async fn upload_pack(
         .unwrap_or_else(|error| git_upload_pack_error(error.into_public_message()))
 }
 
+fn upload_wants(
+    protocol: GitProtocol,
+    body: &[u8],
+) -> Result<(RequestRefs, Option<Vec<String>>), ApiError> {
+    let refs = RequestRefs::asked(&protocol.upload_pack_ask(body)?);
+    Ok((refs, protocol.upload_pack_haves(body)?))
+}
+
 pub(super) async fn receive_advertisement(state: AppState, pusher: NativeGitPusher) -> Response {
     let work = async move {
         let receive = state.runtime_budgets.admit_receive_pack().await?;
         let read = state.runtime_budgets.admit_native_vcs_read().await?;
-        let exported = git_bridge::export_for_push(&state, &pusher, None).await?;
+        let wanted = (&RequestRefs::Editable, None);
+        let exported = git_bridge::export_for_push(&state, &pusher, wanted).await?;
         let remote_user = pusher.user_id().to_string();
         blocking::run(move || {
             let _permits = (receive, read);
@@ -142,7 +156,14 @@ async fn receive_push(
     if commands.updates.is_empty() {
         return Ok(git_response(RECEIVE_RESULT, Vec::new()));
     }
-    let exported = git_bridge::export_for_push(state, pusher, Some(&commands.haves)).await?;
+    let refs = RequestRefs::pushed(
+        commands
+            .updates
+            .iter()
+            .map(|update| update.refname.as_str()),
+    );
+    let wanted = (&refs, Some(commands.haves.as_slice()));
+    let exported = git_bridge::export_for_push(state, pusher, wanted).await?;
     let cgi = receive_pack::receive_pack(
         state,
         ReceivePackRun {
@@ -226,22 +247,57 @@ async fn settle(
             )
         })?
         .to_string();
-    let main = exported.main_oid().cloned().ok_or_else(|| {
-        ApiError::conflict("fetch refs/heads/main before pushing a request branch")
-    })?;
+    let request = git_bridge::editable_request(state, pusher, &branch).await?;
+    let parent = request
+        .change()?
+        .base
+        .parent_request_id()
+        .map(str::to_string);
+    let parent = match parent {
+        Some(parent_id) => match exported.request_tips.get(&parent_id) {
+            Some(tip) => Some(tip.clone()),
+            None => return Err(git_bridge::unbuildable_parent(state, &parent_id).await),
+        },
+        None => None,
+    };
+    let tip = match &parent {
+        Some(parent) => parent.oid.clone(),
+        None => exported.main_oid().cloned().ok_or_else(|| {
+            ApiError::conflict("fetch refs/heads/main before pushing a request branch")
+        })?,
+    };
+    let stacked_ref = parent.as_ref().map(|parent| parent.git_ref.clone());
     let (base, change) = blocking::run(move || {
         native_push::ensure_commit(&repo, &new)?;
-        let base = native_push::merge_base(&repo, &main, &new, timeout)?.ok_or_else(|| {
-            ApiError::conflict("request branches must be based on refs/heads/main")
-        })?;
+        let base = native_push::merge_base(&repo, &tip, &new, timeout)?;
+        let base = match (base, stacked_ref) {
+            (Some(base), None) => base,
+            (Some(base), Some(_)) if base == tip => base,
+            (_, Some(parent_ref)) => {
+                return Err(ApiError::conflict(format!(
+                    "this request is stacked on {parent_ref}, which moved to {tip}; run scope request restack, or rebase onto {parent_ref}, then push again"
+                )));
+            }
+            (None, None) => {
+                return Err(ApiError::conflict(
+                    "request branches must be based on refs/heads/main",
+                ));
+            }
+        };
         let change = native_push::read_change(&repo, Some(&base), &new, timeout)?;
         Ok((base, change))
     })
     .await?;
-    let base_zone_seqs = exported.commit_seqs.get(&base).cloned().ok_or_else(|| {
-        ApiError::conflict(
-            "request branches must start from a fetched refs/heads/main commit; fetch and rebase",
-        )
-    })?;
-    git_bridge::push_request(state, pusher, &branch, base_zone_seqs, change).await
+    let revision_base = match parent {
+        Some(parent) => (parent.base_zone_seqs, Some(parent.revision_id)),
+        None => (
+            exported.commit_seqs.get(&base).cloned().ok_or_else(|| {
+                ApiError::conflict(
+                    "request branches must start from a fetched refs/heads/main commit; fetch and rebase",
+                )
+            })?,
+            None,
+        ),
+    };
+    git_bridge::push_request(state, pusher, request, revision_base, change).await
 }

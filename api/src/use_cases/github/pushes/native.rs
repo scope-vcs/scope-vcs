@@ -63,7 +63,7 @@ pub(super) async fn push_request(
     match github_export::export_tested(state, exporting, request, evaluation).await? {
         ExportedTested::Exported(exported, oid) if oid == expected_oid => {
             return crate::git::blocking::run(move || {
-                Ok(push_when_current(exported.as_ref(), &oid))
+                Ok(push_when_current((*exported).as_ref(), &oid))
             })
             .await?;
         }

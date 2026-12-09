@@ -204,6 +204,8 @@ pub struct RepoConfigResponse {
     pub lifecycle_state: RepoLifecycleState,
     pub access: RepositoryAccessResponse,
     pub head_oid: Option<String>,
+    #[serde(default)]
+    pub vcs_backend: VcsBackend,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

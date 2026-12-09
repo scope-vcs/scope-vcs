@@ -2,7 +2,8 @@ use crate::unix_now;
 use crate::{
     api::{
         CreatePushIntentParams, CreatePushIntentResponse, RepoLifecycleState,
-        RepositoryAccessResponse, api_url, create_push_intent, get_repo_config, http_client,
+        RepositoryAccessResponse, VcsBackend, api_url, create_push_intent, get_repo_config,
+        http_client,
     },
     git_repo::{
         GitRepo, GitSnapshot, changed_paths_since_scope_base_at_commit, ensure_git_repo_ready,
@@ -31,6 +32,7 @@ use scope_domain::{
 };
 use serde_json::json;
 
+mod native_main;
 mod through_view;
 
 pub const DEFAULT_SCOPE_BRANCH: &str = "main";
@@ -121,7 +123,14 @@ pub(super) fn push_to_main(
         eprintln!("Created {}", config_path.display());
     } else {
         let local_config_hash = repo_config_fingerprint(&config)?;
-        match load_worktree_scope_repo_config_base_hash(&git_repo.root) {
+        let base_hash = load_worktree_scope_repo_config_base_hash(&git_repo.root);
+        if push_context.vcs_backend == VcsBackend::Native
+            && local_config_hash != push_context.config_hash
+            && base_hash.as_ref().ok() != Some(&local_config_hash)
+        {
+            return Err(native_main::config_edits_error(target, &config_path));
+        }
+        match base_hash {
             Ok(hash) if hash == push_context.config_hash => {}
             Ok(_) | Err(_) if local_config_hash == push_context.config_hash => {
                 mark_worktree_scope_repo_config_synced(&git_repo.root, &config)?;
@@ -143,9 +152,10 @@ pub(super) fn push_to_main(
             )).into()),
         }
     }
+    let native = push_context.vcs_backend == VcsBackend::Native;
     let local_remote_head = scope_remote_head_oid(git_repo, remote, DEFAULT_SCOPE_BRANCH)?;
     if push_context.lifecycle_state == RepoLifecycleState::Ready
-        && local_remote_head.as_deref() != push_context.head_oid.as_deref()
+        && (native || local_remote_head.as_deref() != push_context.head_oid.as_deref())
     {
         progress.set_stage("Refreshing Scope main…")?;
         fetch_scope_remote_with_bearer(
@@ -158,6 +168,11 @@ pub(super) fn push_to_main(
             "refresh Scope main before push review failed; main was not changed",
         )?;
     }
+    let scope_main = if native && push_context.lifecycle_state == RepoLifecycleState::Ready {
+        scope_remote_head_oid(git_repo, remote, DEFAULT_SCOPE_BRANCH)?
+    } else {
+        None
+    };
     progress.set_stage("Preparing review…")?;
     let reviewed_base_oid = if no_review {
         None
@@ -179,6 +194,11 @@ pub(super) fn push_to_main(
         config = run_push_review(git_repo, reviewed_head_oid, &changed_paths, &mut progress)?;
     } else {
         progress.finish()?;
+    }
+    if native {
+        native_main::reject_config_edits(target, &config, &push_context.config_hash, &config_path)?;
+        let bearer = session.credentials.bearer();
+        return native_main::push(git_repo, bearer, (target, scope_main), reviewed_head_oid);
     }
     let base_config_hash = load_worktree_scope_repo_config_base_hash(&git_repo.root)?;
     let intent = create_push_intent(

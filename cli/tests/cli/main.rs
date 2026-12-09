@@ -5,6 +5,7 @@ mod error_contract;
 mod git_credential;
 mod init;
 mod inspection;
+mod native_git;
 mod native_vcs;
 mod pull;
 mod push;

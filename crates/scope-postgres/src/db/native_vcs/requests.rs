@@ -420,4 +420,30 @@ impl NativeVcsStore {
     ) -> Result<Option<NativeRequestRevision>, PostgresError> {
         latest_request_revision(self.db.as_ref(), request_id).await
     }
+
+    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "native_vcs_latest_request_revisions"))]
+    pub async fn latest_request_revisions(
+        &self,
+        request_ids: &[String],
+    ) -> Result<BTreeMap<String, NativeRequestRevision>, PostgresError> {
+        if request_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        self.db
+            .query_all_raw(statement(
+                &format!(
+                    "SELECT DISTINCT ON (request_id) {REVISION_COLUMNS} FROM scope_vcs_request_revisions
+                     WHERE request_id = ANY($1::text[])
+                       AND (request_id, head_oid) IN (
+                         SELECT id, head_oid FROM scope_requests WHERE id = ANY($1::text[])
+                       )
+                     ORDER BY request_id, created_at_unix DESC, revision_id DESC"
+                ),
+                vec![request_ids.to_vec().into()],
+            ))
+            .await?
+            .iter()
+            .map(|row| revision_row(row).map(|revision| (revision.request_id.clone(), revision)))
+            .collect()
+    }
 }

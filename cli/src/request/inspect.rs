@@ -31,6 +31,9 @@ pub(super) fn checkout_request(
         ))
         .into());
     }
+    if super::native_git::is_native(&context) {
+        return super::native_git::checkout(git_repo, api, context, detail.request, args.branch);
+    }
     let branch = args.branch.unwrap_or_else(|| change.branch_name.clone());
     if !try_run_git_in_repo(git_repo, &["check-ref-format", "--branch", &branch])? {
         return Err(crate::error::CliError::usage("invalid local branch name").into());

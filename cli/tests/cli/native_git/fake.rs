@@ -1,0 +1,548 @@
+use crate::{
+    push::{cgi_response, run_http_backend},
+    support::*,
+};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{OriginalUri, Path as UriPath, State},
+    http::{HeaderMap, Method, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{any, get, post},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex},
+};
+
+pub(super) const NATIVE_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub(super) const VIEWS: [&str; 2] = ["private", "public"];
+
+#[derive(Clone)]
+struct Revision {
+    tree: String,
+    message: String,
+    main: String,
+    parent: Option<(String, usize)>,
+    number: usize,
+}
+
+#[derive(Default)]
+struct Exports {
+    main: String,
+    revisions: BTreeMap<String, Revision>,
+    refs: BTreeMap<(String, String), String>,
+    heads: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct Fake {
+    git_root: PathBuf,
+    pub(super) requests: Arc<Mutex<BTreeMap<String, Value>>>,
+    pub(super) seen: Arc<Mutex<Vec<String>>>,
+    exports: Arc<Mutex<Exports>>,
+}
+
+pub(super) struct Native {
+    workspace: TempDir,
+    pub(super) fake: Fake,
+    server: TestServer,
+}
+
+fn config_json() -> Value {
+    json!({
+        "kind": "scope.repo-config",
+        "version": 5,
+        "zones": ["public", "private"],
+        "views": [
+            {"id": "public", "name": "Public", "zones": ["public"], "readers": "anyone"},
+            {"id": "private", "name": "Private", "zones": "all", "readers": "assigned"},
+        ],
+        "files": {"default": "private", "rules": []},
+        "history": {"rewrites": []},
+    })
+}
+
+fn access() -> Value {
+    json!({"actor": "Owner", "view": "private", "can_push": true, "can_change_file_visibility": true, "can_manage_members": true, "can_delete_repo": true})
+}
+
+pub(super) fn summary(name: &str, base: Value, author: &str, view: &str) -> Value {
+    let own = author == "usr_test";
+    json!({
+        "id": format!("req_{name}"), "handle": name, "title": name, "description_markdown": "",
+        "author_user_id": author, "author_role": "Owner", "view": view,
+        "change": {"branch_name": name, "base": base, "base_version": 1, "stack_status": "main", "stack_depth": 1, "main_ancestor_oid": NATIVE_HEAD, "head_oid": NATIVE_HEAD, "pushed_at_unix": 1},
+        "state": "Open", "activity_version": 0, "submitted_at_unix": 1, "closed_at_unix": null, "closed_by_user_id": null,
+        "merged_at_unix": null, "merged_by_user_id": null, "merged_head_oid": null, "merged_main_oid": null,
+        "created_at_unix": 1, "updated_at_unix": 2, "invitees": [],
+        "permissions": {"can_view_activity": false, "can_open_discussion": false, "can_reply_to_discussion": false, "can_wait_after_reply": false, "can_comment_on_change": false, "can_edit_identity": own, "can_read_change": true, "can_pull_branch": true, "can_push_branch": own, "can_submit": own, "can_start_work": false, "can_release_work": false, "can_attach_change": false, "can_manage_invitees": false, "can_leave_request": false, "can_close": own, "can_reopen": false, "can_merge": true},
+        "mergeability": {"status": "ChecksPending", "current_main_oid": NATIVE_HEAD, "request_head_oid": NATIVE_HEAD, "reason": null},
+    })
+}
+
+fn detail(request: &Value) -> Value {
+    json!({"request": request, "links": {"resolves": [], "resolved_by": [], "close_named": null}, "resolution_rollup": {"total": 0, "merged": 0, "open": 0}, "stack_navigation": {"parent": null, "ancestors": [], "ancestors_unavailable": false, "children": {"requests": [], "next_cursor": null}}})
+}
+
+fn checks(id: &str) -> Value {
+    json!({"request_id": id, "head_oid": NATIVE_HEAD, "state": "started", "message": null, "outcome": "pending", "checks": [], "can_approve": false, "github_push": null, "changes_github_workflows": false, "private_request_on_public_github": false, "review_bots": [], "review_bots_enforced": false, "mergeability": {"status": "ChecksPending", "current_main_oid": NATIVE_HEAD, "request_head_oid": NATIVE_HEAD, "reason": null}})
+}
+
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .envs([
+            ("GIT_AUTHOR_NAME", "Scope"),
+            ("GIT_AUTHOR_EMAIL", "scope@example.test"),
+            ("GIT_AUTHOR_DATE", "1700000000 +0000"),
+            ("GIT_COMMITTER_NAME", "Scope"),
+            ("GIT_COMMITTER_EMAIL", "scope@example.test"),
+            ("GIT_COMMITTER_DATE", "1700000000 +0000"),
+        ])
+        .output()
+        .unwrap();
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8(output.stdout).unwrap().trim().to_string())
+}
+
+impl Fake {
+    fn record(&self, entry: String) {
+        self.seen.lock().unwrap().push(entry);
+    }
+
+    pub(super) fn find(&self, reference: &str) -> Option<Value> {
+        let requests = self.requests.lock().unwrap();
+        requests
+            .values()
+            .find(|request| request["id"] == reference || request["handle"] == reference)
+            .cloned()
+    }
+
+    fn bare(&self, view: &str) -> PathBuf {
+        self.git_root.join(view).join("owner/repo")
+    }
+
+    fn sync_main(&self, exports: &mut Exports) {
+        let moved = VIEWS.iter().find_map(|view| {
+            let main = git(&self.bare(view), &["rev-parse", "refs/heads/main"])?;
+            (main != exports.main).then_some((*view, main))
+        });
+        let Some((source, main)) = moved else {
+            return;
+        };
+        for view in VIEWS.iter().filter(|view| **view != source) {
+            let destination = self.bare(view);
+            let refspec = "refs/heads/main:refs/heads/main";
+            git(
+                &self.bare(source),
+                &[
+                    "push",
+                    "--quiet",
+                    "--force",
+                    destination.to_str().unwrap(),
+                    refspec,
+                ],
+            )
+            .unwrap();
+        }
+        exports.main = main;
+    }
+
+    fn record_revision(&self, exports: &mut Exports, view: &str, name: &str, pushed: &str) {
+        let bare = self.bare(view);
+        let mut requests = self.requests.lock().unwrap();
+        let base = requests
+            .get(name)
+            .map(|request| request["change"]["base"].clone());
+        let parent = base
+            .filter(|base| base["kind"] == "request")
+            .and_then(|base| {
+                let id = base["request_id"].as_str()?.to_string();
+                requests
+                    .values()
+                    .find(|request| request["id"] == id.as_str())
+                    .cloned()
+            })
+            .and_then(|parent| {
+                let parent_name = parent["handle"].as_str()?.to_string();
+                let revision = exports.revisions.get(&parent_name)?;
+                Some((parent_name, revision.number, revision.main.clone()))
+            });
+        let main = match &parent {
+            Some((_, _, main)) => main.clone(),
+            None => git(&bare, &["merge-base", "refs/heads/main", pushed]).unwrap(),
+        };
+        let number = exports
+            .revisions
+            .get(name)
+            .map_or(1, |known| known.number + 1);
+        let revision = Revision {
+            tree: git(&bare, &["rev-parse", &format!("{pushed}^{{tree}}")]).unwrap(),
+            message: git(&bare, &["log", "-1", "--format=%B", pushed]).unwrap(),
+            main,
+            parent: parent.map(|(name, number, _)| (name, number)),
+            number,
+        };
+        exports.revisions.insert(name.to_string(), revision);
+        exports.heads += 1;
+        if let Some(request) = requests.get_mut(name) {
+            request["change"]["head_oid"] = json!(format!("{:040x}", exports.heads));
+        }
+    }
+
+    fn view_of(&self, name: &str) -> String {
+        let requests = self.requests.lock().unwrap();
+        requests
+            .get(name)
+            .and_then(|request| request["view"].as_str())
+            .unwrap_or("private")
+            .to_string()
+    }
+
+    fn depth(exports: &Exports, name: &str) -> usize {
+        let mut depth = 0;
+        let mut current = exports.revisions.get(name);
+        while let Some((parent, _)) = current.and_then(|revision| revision.parent.as_ref()) {
+            depth += 1;
+            current = exports.revisions.get(parent);
+        }
+        depth
+    }
+
+    fn export(&self, exports: &mut Exports) {
+        let mut names = exports.revisions.keys().cloned().collect::<Vec<_>>();
+        names.sort_by_key(|name| Self::depth(exports, name));
+        for name in names {
+            let view = self.view_of(&name);
+            let revision = exports.revisions[&name].clone();
+            let parent = revision
+                .parent
+                .as_ref()
+                .filter(|(parent, number)| exports.revisions[parent].number == *number)
+                .and_then(|(parent, _)| {
+                    let key = (view.clone(), format!("refs/requests/{parent}"));
+                    exports.refs.get(&key).cloned()
+                })
+                .unwrap_or(revision.main.clone());
+            let bare = self.bare(&view);
+            let args = [
+                "commit-tree",
+                &revision.tree,
+                "-p",
+                &parent,
+                "-m",
+                &revision.message,
+            ];
+            let commit = git(&bare, &args).unwrap();
+            let git_ref = format!("refs/requests/{name}");
+            git(&bare, &["update-ref", &git_ref, &commit]).unwrap();
+            exports.refs.insert((view, git_ref), commit);
+        }
+    }
+
+    pub(super) fn sync(&self) {
+        let mut exports = self.exports.lock().unwrap();
+        self.sync_main(&mut exports);
+        for view in VIEWS {
+            let bare = self.bare(view);
+            let listed = git(
+                &bare,
+                &[
+                    "for-each-ref",
+                    "--format=%(refname) %(objectname)",
+                    "refs/requests",
+                ],
+            )
+            .unwrap();
+            for line in listed.lines() {
+                let (git_ref, oid) = line.split_once(' ').unwrap();
+                let key = (view.to_string(), git_ref.to_string());
+                if exports.refs.get(&key).map(String::as_str) != Some(oid) {
+                    let name = git_ref.strip_prefix("refs/requests/").unwrap();
+                    self.record_revision(&mut exports, view, name, oid);
+                }
+            }
+        }
+        self.export(&mut exports);
+    }
+}
+
+async fn repository(State(fake): State<Fake>, headers: HeaderMap) -> Json<Value> {
+    fake.record("GET repo".into());
+    let host = headers[axum::http::header::HOST].to_str().unwrap();
+    Json(repository_response(json!({
+        "vcs_backend": "native",
+        "git_remote_url": format!("http://{host}/git/private/owner/repo"),
+        "access": access(),
+    })))
+}
+
+async fn repo_config(State(fake): State<Fake>) -> Json<Value> {
+    fake.record("GET config".into());
+    let parsed = scope_domain::repo_config::RepoConfig::parse_json(
+        &serde_json::to_vec(&config_json()).unwrap(),
+    )
+    .unwrap();
+    Json(json!({
+        "config": config_json(),
+        "config_hash": scope_domain::repo_config::repo_config_fingerprint(&parsed).unwrap(),
+        "lifecycle_state": "Ready",
+        "access": access(),
+        "head_oid": null,
+        "vcs_backend": "native",
+    }))
+}
+
+async fn start(State(fake): State<Fake>, Json(body): Json<Value>) -> Json<Value> {
+    fake.record(format!("POST request {body}"));
+    let name = body["name"].as_str().unwrap();
+    let base = if body["base"].is_null() {
+        json!({"kind": "main", "review_base_oid": NATIVE_HEAD})
+    } else {
+        body["base"].clone()
+    };
+    let view = body["view"].as_str().unwrap_or("private");
+    let request = summary(name, base, "usr_test", view);
+    fake.requests
+        .lock()
+        .unwrap()
+        .insert(name.to_string(), request.clone());
+    Json(json!({"request": request}))
+}
+
+async fn show(State(fake): State<Fake>, UriPath(reference): UriPath<String>) -> Response {
+    match fake.find(&reference) {
+        Some(request) => Json(detail(&request)).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn revisions(UriPath(reference): UriPath<String>) -> Json<Value> {
+    Json(
+        json!({"comparison": null, "review_revision_id": format!("rev_{reference}"), "revisions": [], "has_earlier_revisions": false}),
+    )
+}
+
+async fn request_checks(UriPath(reference): UriPath<String>) -> Json<Value> {
+    Json(checks(&reference))
+}
+
+async fn refuse(State(fake): State<Fake>, OriginalUri(uri): OriginalUri) -> Response {
+    fake.record(format!("legacy {}", uri.path()));
+    let body = json!({"code": "conflict", "message": "native Scope VCS does not take this call"});
+    (StatusCode::CONFLICT, Json(body)).into_response()
+}
+
+async fn git_route(
+    State(fake): State<Fake>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let path_info = format!("/{}", uri.path().splitn(3, '/').nth(2).unwrap());
+    let receives = uri.path().ends_with("/git-receive-pack");
+    let environment = [
+        ("GIT_PROJECT_ROOT", fake.git_root.display().to_string()),
+        ("GIT_HTTP_EXPORT_ALL", "1".into()),
+        ("REMOTE_USER", "owner".into()),
+        ("PATH_INFO", path_info),
+        ("REQUEST_METHOD", method.to_string()),
+        ("QUERY_STRING", uri.query().unwrap_or_default().into()),
+        ("CONTENT_TYPE", header("content-type")),
+        ("CONTENT_LENGTH", body.len().to_string()),
+        ("HTTP_CONTENT_ENCODING", header("content-encoding")),
+        ("GIT_PROTOCOL", header("git-protocol")),
+    ];
+    let output = tokio::task::spawn_blocking(move || {
+        let output = run_http_backend(&environment, &body);
+        if receives {
+            fake.sync();
+        }
+        output
+    })
+    .await
+    .unwrap();
+    cgi_response(&output)
+}
+
+impl Native {
+    pub(super) fn start() -> Self {
+        let workspace = TempDir::new("native-git");
+        let git_root = workspace.path().join("server");
+        let fake = Fake {
+            git_root,
+            requests: Arc::default(),
+            seen: Arc::default(),
+            exports: Arc::default(),
+        };
+        for view in VIEWS {
+            let bare = fake.bare(view);
+            fs::create_dir_all(&bare).unwrap();
+            run_git(&bare, ["init", "--quiet", "--bare", "-b", "main"]);
+        }
+        let state = fake.clone();
+        let repo = "/v1/repos/owner/repo";
+        let server = TestServer::new(
+            Router::new()
+                .route(
+                    "/v1/cli/session",
+                    get(|| async { Json(session_response("usr_test", "owner", "o@example.test")) }),
+                )
+                .route(repo, get(repository))
+                .route(&format!("{repo}/config"), get(repo_config))
+                .route(&format!("{repo}/push-intents"), post(refuse))
+                .route(&format!("{repo}/requests"), post(start))
+                .route(&format!("{repo}/requests/{{reference}}"), get(show))
+                .route(
+                    &format!("{repo}/requests/{{reference}}/changes"),
+                    get(revisions),
+                )
+                .route(
+                    &format!("{repo}/requests/{{reference}}/checks"),
+                    get(request_checks),
+                )
+                .route(
+                    &format!("{repo}/requests/{{reference}}/revision-context"),
+                    post(refuse),
+                )
+                .route("/git/{*path}", any(git_route))
+                .with_state(state),
+        );
+        let native = Self {
+            workspace,
+            fake,
+            server,
+        };
+        let seed = native.dir("seed");
+        fs::create_dir_all(&seed).unwrap();
+        create_repo_with_head(&seed);
+        native.publish("seed", "HEAD:refs/heads/main");
+        native
+    }
+
+    pub(super) fn dir(&self, name: &str) -> PathBuf {
+        self.workspace.path().join(name)
+    }
+
+    pub(super) fn bare(&self) -> PathBuf {
+        self.fake.bare("private")
+    }
+
+    pub(super) fn bare_in(&self, view: &str) -> PathBuf {
+        self.fake.bare(view)
+    }
+
+    pub(super) fn url(&self) -> String {
+        format!("{}/git/private/owner/repo", self.server.api_url)
+    }
+
+    pub(super) fn insert(&self, name: &str, request: Value) {
+        self.fake
+            .requests
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), request);
+    }
+
+    pub(super) fn publish(&self, dir: &str, refspec: &str) {
+        let bare = self.bare();
+        run_git(
+            &self.dir(dir),
+            [
+                "push",
+                "--quiet",
+                "--force",
+                bare.to_str().unwrap(),
+                refspec,
+            ],
+        );
+        self.fake.sync();
+    }
+
+    pub(super) fn fetch_into(&self, dir: &Path, git_ref: &str) {
+        let bare = self.bare();
+        run_git(dir, ["fetch", "--quiet", bare.to_str().unwrap(), git_ref]);
+        run_git(dir, ["switch", "--quiet", "--detach", "FETCH_HEAD"]);
+    }
+
+    pub(super) fn remote_ref(&self, name: &str) -> Option<String> {
+        self.remote_ref_in("private", name)
+    }
+
+    pub(super) fn remote_ref_in(&self, view: &str, name: &str) -> Option<String> {
+        git(
+            &self.bare_in(view),
+            &["rev-parse", "--verify", "--quiet", name],
+        )
+    }
+
+    pub(super) fn checkout(&self, name: &str) -> PathBuf {
+        let dir = self.dir(name);
+        run_git(
+            self.workspace.path(),
+            ["clone", "--quiet", "-o", "scope", &self.url(), name],
+        );
+        run_git(&dir, ["config", "user.email", "scope@example.test"]);
+        run_git(&dir, ["config", "user.name", "Scope Test"]);
+        dir
+    }
+
+    pub(super) fn scope<const N: usize>(&self, dir: &Path, args: [&str; N]) -> Value {
+        let output = self
+            .server
+            .command(dir)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_success(&output, &format!("scope {args:?}"));
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    pub(super) fn scope_error<const N: usize>(&self, dir: &Path, args: [&str; N]) -> Value {
+        let output = self
+            .server
+            .command(dir)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_failure(&output, &format!("scope {args:?}"));
+        serde_json::from_slice(&output.stderr).unwrap()
+    }
+
+    pub(super) fn assert_native_only(&self) {
+        let seen = self.fake.seen.lock().unwrap();
+        assert!(
+            seen.iter().all(|entry| !entry.starts_with("legacy")),
+            "{seen:?}"
+        );
+        for view in VIEWS {
+            let refs = git_stdout(
+                &self.fake.bare(view),
+                ["for-each-ref", "--format=%(refname)"],
+            );
+            assert!(
+                refs.lines()
+                    .all(|name| name == "refs/heads/main" || name.starts_with("refs/requests/")),
+                "{refs}"
+            );
+        }
+    }
+}

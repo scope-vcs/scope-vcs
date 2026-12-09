@@ -15,6 +15,12 @@ pub(super) fn run(
     args: RequestRestackArgs,
 ) -> anyhow::Result<RequestCommandOutcome> {
     let pending = state::load(repo)?;
+    if pending.is_none()
+        && (args.continue_rebase || args.abort)
+        && let Some(branch) = super::native_git::restacking_branch(repo)?
+    {
+        return super::native_git::resume(repo, api, args.remote.as_deref(), branch, args.abort);
+    }
     if args.continue_rebase || args.abort || args.discard_selection {
         let pending = pending.ok_or_else(|| {
             crate::error::CliError::usage("there is no pending restack selection")
@@ -49,6 +55,9 @@ pub(super) fn run(
     })?;
     let context = load_context(Some(repo), api, args.remote.as_deref())?;
     local::require_git_remote(&context)?;
+    if super::native_git::is_native(&context) {
+        return super::native_git::restack(repo, api, context, branch, args.onto);
+    }
     let id = local::attached_request_id(&branch, &context)?;
     let request = get_request(api, api_target(&context, &id))?.request;
     if !request.permissions.can_push_branch {

@@ -54,7 +54,7 @@ pub(crate) async fn create_push_intent(
             return Err(crate::vcs::git_bridge::native_disabled(owner, repo_name));
         }
         return Err(ApiError::conflict(format!(
-            "{owner}/{repo_name} uses native Scope VCS, which does not take Git push intents; push with git push or scope workspace push"
+            "{owner}/{repo_name} uses native Scope VCS, which does not take Git push intents; update the Scope CLI and rerun scope push --main, or push with git push"
         )));
     }
     let head_oid = GitOid::try_from(input.head_oid.trim())
