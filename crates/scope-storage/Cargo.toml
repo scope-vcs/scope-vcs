@@ -24,7 +24,6 @@ hex.workspace = true
 hmac.workspace = true
 http.workspace = true
 scope_domain.workspace = true
-scope_git_process.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread", "sync", "time"] }
@@ -33,7 +32,6 @@ url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

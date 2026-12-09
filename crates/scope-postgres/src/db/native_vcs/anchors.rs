@@ -77,15 +77,6 @@ pub struct NativeGitAnchors {
     pub exact: Vec<NativeGitAnchor>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NativeAnchorSeed {
-    pub view_id: String,
-    pub zones: Vec<ZoneId>,
-    pub github_repository_id: Option<u64>,
-    pub git_oid: String,
-    pub commit_object: String,
-}
-
 pub fn native_state_key(seqs: &NativeZoneSeqs) -> String {
     let set = seqs
         .iter()
@@ -180,50 +171,6 @@ pub(super) async fn forget_view_anchors(
         vec![repo_id.into(), views.into()],
     ))
     .await?;
-    Ok(())
-}
-
-pub(super) async fn seed_anchors(
-    conn: &impl ConnectionTrait,
-    (repo_id, incarnation_id): (&str, &str),
-    heads: &NativeZoneSeqs,
-    seeds: &[NativeAnchorSeed],
-) -> Result<(), PostgresError> {
-    let row = conn
-        .query_one_raw(statement(
-            "SELECT COALESCE(MAX(last_repo_seq), 0) AS repo_seq
-             FROM scope_vcs_zone_frontiers WHERE repo_id = $1",
-            vec![repo_id.into()],
-        ))
-        .await?
-        .ok_or_else(|| PostgresError::internal_message("native frontier query was empty"))?;
-    let repo_seq = seq(row.try_get("", "repo_seq")?)?;
-    for seed in seeds {
-        let zone_seqs = seed
-            .zones
-            .iter()
-            .filter_map(|zone| heads.get(zone).map(|seq| (zone.clone(), *seq)))
-            .collect::<NativeZoneSeqs>();
-        if zone_seqs.is_empty() {
-            continue;
-        }
-        let anchors = [NativeGitAnchor {
-            zone_seqs,
-            repo_seq,
-            git_oid: seed.git_oid.clone(),
-            commit_object: seed.commit_object.clone(),
-        }];
-        let scopes = std::iter::once(NativeAnchorScope::View(&seed.view_id))
-            .chain(seed.github_repository_id.map(NativeAnchorScope::GitHub));
-        for scope in scopes {
-            let target = NativeAnchorTarget {
-                repo_id,
-                incarnation_id,
-                scope,
-            };
-            insert_anchors(conn, target, &anchors).await?;
-        }
-    }
     Ok(())
 }
 

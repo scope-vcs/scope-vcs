@@ -3,10 +3,10 @@ use std::fmt;
 use thiserror::Error;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct GitTreePath(String);
+pub(crate) struct GitTreePath(String);
 
 impl GitTreePath {
-    pub fn parse(path: impl Into<String>) -> Result<Self, GitTreePathError> {
+    pub(crate) fn parse(path: impl Into<String>) -> Result<Self, GitTreePathError> {
         let path = path.into();
         if path.is_empty()
             || path.starts_with('/')
@@ -32,7 +32,7 @@ impl GitTreePath {
         Ok(Self(path))
     }
 
-    pub fn from_scope_path(path: &ScopePath) -> Result<Self, GitTreePathError> {
+    pub(crate) fn from_scope_path(path: &ScopePath) -> Result<Self, GitTreePathError> {
         let Some(relative) = path.as_str().strip_prefix('/') else {
             return Err(GitTreePathError::Unrepresentable {
                 path: path.as_str().to_string(),
@@ -41,12 +41,12 @@ impl GitTreePath {
         Self::parse(relative)
     }
 
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 
     #[expect(clippy::expect_used)]
-    pub fn to_scope_path(&self) -> ScopePath {
+    pub(crate) fn to_scope_path(&self) -> ScopePath {
         ScopePath::parse(format!("/{}", self.0))
             .expect("Git tree paths are canonical Scope file paths")
     }
@@ -103,7 +103,7 @@ impl fmt::Display for GitTreePath {
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
-pub enum GitTreePathError {
+pub(crate) enum GitTreePathError {
     #[error("Git tree path {path:?} cannot be represented safely")]
     Unrepresentable { path: String },
     #[error("Git tree path {path:?} contains the reserved .git component")]

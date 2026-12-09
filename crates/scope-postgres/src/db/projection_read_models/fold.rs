@@ -6,6 +6,9 @@ use super::{
     },
     PROJECTION_KEY_BATCH_SIZE, load_projection_files, load_projection_trees, repository_views,
 };
+use crate::db::projection_read_models::identity::{
+    ProjectionHead, ProjectionIdentityError, ProjectionTreeDirectory,
+};
 use crate::error::PostgresError;
 use scope_domain::{
     history::{HistoryCursor, history_entries_after},
@@ -18,7 +21,6 @@ use scope_domain::{
     views::{ViewId, Views},
     visibility_changes::VisibilityChangeSet,
 };
-use scope_git::{ProjectionHead, ProjectionIdentityError, ProjectionTreeDirectory};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter, sea_query::OnConflict,
 };
@@ -90,7 +92,8 @@ impl FoldInput {
                 .cloned()
                 .collect::<BTreeSet<_>>();
             let directories =
-                scope_git::projection_tree_ancestors(&paths).map_err(PostgresError::internal)?;
+                crate::db::projection_read_models::identity::projection_tree_ancestors(&paths)
+                    .map_err(PostgresError::internal)?;
             (
                 load_projection_files(conn, repo_id, Some(&paths)).await?,
                 load_projection_trees(conn, repo_id, audiences, Some(&directories)).await?,
@@ -441,7 +444,7 @@ where
         repo_id: repo_id.to_string(),
         audience: view.as_str().to_string(),
         repo_version: u64_to_i64(content_version, "projection repository version")?,
-        identity_version: scope_git::PROJECTION_IDENTITY_VERSION,
+        identity_version: crate::db::projection_read_models::identity::PROJECTION_IDENTITY_VERSION,
         history_version: scope_domain::history::HISTORY_GENERATION_VERSION.to_string(),
         folded_commits: usize_to_i64(
             position.commits + graph.commits.len(),

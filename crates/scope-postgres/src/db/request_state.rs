@@ -7,7 +7,6 @@ use scope_domain::{
     account::UserAccount,
     github::connection::GitHubConnection,
     repository::{
-        RepoLifecycleState,
         access::{RepositoryAccess, RepositoryAccessContext},
         repo_id,
     },
@@ -105,43 +104,23 @@ impl RequestStore {
         children_after_id: Option<&str>,
         children_limit: usize,
     ) -> Result<RequestStateSnapshot, PostgresError> {
-        for _ in 0..3 {
-            let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-            let read =
-                super::repository_access::load_access(&tx, &repo_id(owner, name), viewer_user_id)
-                    .await?
-                    .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-            let reader_view = read.context.access.reader_view().cloned();
-            let (reader_main, view_mains) = read.reader_main(&tx, reader_view.as_ref()).await?;
-            let repository = read.context;
-            if let Some(view) = reader_view.as_ref()
-                && reader_main.is_none()
-                && repository.record.lifecycle_state == RepoLifecycleState::Ready
-                && repository.can_read_view(view)
-            {
-                tx.commit().await?;
-                super::history_reads::ensure_live_projection_read_models(
-                    self.db.as_ref(),
-                    &repository.incarnation(),
-                    view,
-                )
-                .await?;
-                continue;
-            }
-            return read_request_state(
-                tx,
-                repository,
-                (reader_main, view_mains),
-                request_id,
-                viewer_user_id,
-                children_after_id,
-                children_limit,
-            )
-            .await;
-        }
-        Err(PostgresError::conflict(
-            "repository kept changing while reading the request; retry",
-        ))
+        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
+        let read =
+            super::repository_access::load_access(&tx, &repo_id(owner, name), viewer_user_id)
+                .await?
+                .ok_or_else(|| PostgresError::not_found("repo not found"))?;
+        let reader_view = read.context.access.reader_view().cloned();
+        let (reader_main, view_mains) = read.reader_main(&tx, reader_view.as_ref()).await?;
+        read_request_state(
+            tx,
+            read.context,
+            (reader_main, view_mains),
+            request_id,
+            viewer_user_id,
+            children_after_id,
+            children_limit,
+        )
+        .await
     }
 }
 

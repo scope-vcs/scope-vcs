@@ -81,9 +81,6 @@ pub(super) async fn persist_deleted_draft(
 ) -> Result<(), PostgresError> {
     for effect in DELETED_DRAFT_EFFECTS {
         match effect {
-            DeletedDraftEffect::RetirePoolPacks => {
-                super::git_segments::retire_request_pool_packs(tx, &request.id, now_unix).await?;
-            }
             DeletedDraftEffect::DeleteGitHubBranch => {
                 super::github::pushes::queue_github_branch_deletion(
                     tx,
@@ -115,9 +112,6 @@ pub(super) async fn persist_discarded_change(
     let request = &mutation.request;
     for effect in DISCARDED_CHANGE_EFFECTS {
         match effect {
-            DiscardedChangeEffect::RetirePoolPacks => {
-                super::git_segments::retire_request_pool_packs(tx, &request.id, now_unix).await?;
-            }
             DiscardedChangeEffect::DeleteGitHubBranch => {
                 super::github::pushes::queue_github_branch_deletion(
                     tx,

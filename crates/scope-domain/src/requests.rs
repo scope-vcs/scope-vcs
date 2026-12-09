@@ -1,8 +1,5 @@
 mod git_fetch;
-pub use git_fetch::{
-    GitFetchAsk, GitFetchCandidates, GitFetchHead, GitFetchRequest, request_readable_in_git,
-    retain_git_fetch_heads,
-};
+pub use git_fetch::{GitFetchAsk, GitFetchCandidates, request_readable_in_git};
 mod navigation;
 use crate::error::DomainError;
 pub use navigation::*;
@@ -174,13 +171,6 @@ mod invitees;
 pub use invitees::{
     AddRequestInviteeInput, LeaveRequestInput, REQUEST_ACTIVE_INVITEE_LIMIT,
     RemoveRequestInviteeInput, add_request_invitee, leave_request, remove_request_invitee,
-};
-mod main_push;
-pub use main_push::{
-    MAIN_PUSH_REQUEST_NAME_PREFIX, MainPushRequestFacts, MainPushRequestMutation,
-    MainPushRequestName, MainPushRequestOutcome, StartMainPushRequestInput,
-    is_main_push_request_name, main_push_request_attempt, main_push_request_names,
-    main_push_request_title, start_main_push_draft, start_main_push_request,
 };
 mod limits;
 pub use limits::{

@@ -3614,16 +3614,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "scope-content-lifecycle"
-version = "0.1.0"
-dependencies = [
- "scope-domain",
- "scope-postgres",
- "scope-storage",
- "tracing",
-]
-
-[[package]]
 name = "scope-dependency-analyzer"
 version = "0.1.0"
 dependencies = [
@@ -3657,15 +3647,6 @@ dependencies = [
  "thiserror",
  "unicase",
  "url",
-]
-
-[[package]]
-name = "scope-git"
-version = "0.1.0"
-dependencies = [
- "hex",
- "scope-domain",
- "thiserror",
 ]
 
 [[package]]
@@ -3738,7 +3719,6 @@ dependencies = [
  "hex",
  "libc",
  "scope-domain",
- "scope-git",
  "scope-vcs",
  "sea-orm",
  "sea-orm-migration",
@@ -3811,13 +3791,11 @@ dependencies = [
  "hmac",
  "http",
  "scope-domain",
- "scope-git-process",
  "sha2",
  "tempfile",
  "thiserror",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "url",
 ]
 

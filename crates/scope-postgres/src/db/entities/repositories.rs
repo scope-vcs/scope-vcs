@@ -55,7 +55,7 @@ pub(crate) mod repository {
             })
         }
 
-        pub(crate) fn try_into_domain(
+        pub(in crate::db) fn try_into_domain(
             self,
             facts: RepositoryFacts,
             collaboration: RepositoryCollaboration,
@@ -78,20 +78,6 @@ pub(crate) mod repository {
             })
         }
 
-        pub(crate) fn into_main_tip(
-            self,
-            git_head: Option<GitHead>,
-        ) -> Result<MainTip, PostgresError> {
-            let repo_config = decode_json(self.repo_config.clone())?;
-            let policy = decode_json::<Policy>(self.policy.clone())?;
-            Ok(MainTip::open(
-                self.into_record()?,
-                repo_config,
-                policy,
-                git_head,
-            ))
-        }
-
         fn into_record(self) -> Result<RepoRecord, PostgresError> {
             Ok(RepoRecord {
                 lifecycle_state: decode_enum::<RepoLifecycleState>(self.publication_state)?,
@@ -106,69 +92,6 @@ pub(crate) mod repository {
                 description: self.description,
                 website_url: self.website_url,
             })
-        }
-    }
-}
-
-pub(crate) mod repository_landing_file {
-    use super::*;
-    use scope_domain::landing_file::{REPOSITORY_LANDING_FILE_PATH, RepositoryLandingFile};
-
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_repository_landing_files")]
-    pub(crate) struct Model {
-        #[sea_orm(primary_key, auto_increment = false)]
-        pub repo_id: String,
-        pub path: String,
-        pub oid: String,
-        pub sha256: String,
-        pub size_bytes: i64,
-        pub git_file_mode: String,
-        pub content_bytes: Vec<u8>,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
-
-    impl Model {
-        pub(crate) fn from_domain(
-            repo_id: &str,
-            landing_file: RepositoryLandingFile,
-        ) -> Result<Self, PostgresError> {
-            landing_file
-                .validate_integrity()
-                .map_err(PostgresError::internal)?;
-            Ok(Self {
-                repo_id: repo_id.to_string(),
-                path: REPOSITORY_LANDING_FILE_PATH.to_string(),
-                oid: landing_file.oid,
-                sha256: landing_file.sha256,
-                size_bytes: u64_to_i64(landing_file.size_bytes, "repository landing file size")?,
-                git_file_mode: landing_file.git_file_mode,
-                content_bytes: landing_file.content_bytes,
-            })
-        }
-
-        pub(crate) fn try_into_domain(self) -> Result<RepositoryLandingFile, PostgresError> {
-            if self.path != REPOSITORY_LANDING_FILE_PATH {
-                return Err(PostgresError::internal_message(
-                    "repository landing file has an unexpected path",
-                ));
-            }
-            let size_bytes = i64_to_u64(self.size_bytes, "repository landing file size")?;
-            let landing_file = RepositoryLandingFile {
-                oid: self.oid,
-                sha256: self.sha256,
-                size_bytes,
-                git_file_mode: self.git_file_mode,
-                content_bytes: self.content_bytes,
-            };
-            landing_file
-                .validate_integrity()
-                .map_err(PostgresError::internal)?;
-            Ok(landing_file)
         }
     }
 }
@@ -304,94 +227,6 @@ pub(crate) mod git_head {
                 frontier: scope_domain::repository::git::GitFrontier::from_digest(
                     self.frontier_digest,
                 ),
-            })
-        }
-    }
-}
-
-pub(crate) mod git_segment_upload {
-    use super::*;
-
-    #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
-    #[sea_orm(table_name = "scope_git_segment_uploads")]
-    pub(crate) struct Model {
-        #[sea_orm(primary_key, auto_increment = false)]
-        pub segment_id: String,
-        pub repo_id: String,
-        pub object_key: String,
-        pub state: String,
-        pub sha256: Option<String>,
-        pub plaintext_bytes: Option<i64>,
-        pub encrypted_bytes: Option<i64>,
-        pub encoding_version: i32,
-        pub created_at_unix: i64,
-        pub updated_at_unix: i64,
-    }
-
-    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-    pub(crate) enum Relation {}
-
-    impl ActiveModelBehavior for ActiveModel {}
-
-    impl Model {
-        #[cfg(any(test, feature = "seeding"))]
-        pub(crate) fn from_domain(upload: &GitSegmentUpload) -> Result<Self, PostgresError> {
-            Ok(Self {
-                segment_id: upload.segment_id.clone(),
-                repo_id: upload.repository_id.clone(),
-                object_key: upload.object_key.clone(),
-                state: encode_enum(upload.state)?,
-                sha256: upload.sha256.clone(),
-                plaintext_bytes: optional_u64_to_i64(
-                    upload.plaintext_bytes,
-                    "Git segment plaintext size",
-                )?,
-                encrypted_bytes: optional_u64_to_i64(
-                    upload.encrypted_bytes,
-                    "Git segment encrypted size",
-                )?,
-                encoding_version: u32_to_i32(
-                    upload.encoding_version,
-                    "Git segment encoding version",
-                )?,
-                created_at_unix: u64_to_i64(
-                    upload.created_at_unix,
-                    "Git segment upload creation time",
-                )?,
-                updated_at_unix: u64_to_i64(
-                    upload.updated_at_unix,
-                    "Git segment upload update time",
-                )?,
-            })
-        }
-
-        pub(crate) fn try_into_domain(self) -> Result<GitSegmentUpload, PostgresError> {
-            Ok(GitSegmentUpload {
-                segment_id: self.segment_id,
-                repository_id: self.repo_id,
-                object_key: self.object_key,
-                state: decode_enum(self.state)?,
-                sha256: self.sha256,
-                plaintext_bytes: optional_i64_to_u64(
-                    self.plaintext_bytes,
-                    "Git segment plaintext size",
-                )?,
-                encrypted_bytes: optional_i64_to_u64(
-                    self.encrypted_bytes,
-                    "Git segment encrypted size",
-                )?,
-                encoding_version: i32_to_u32(
-                    self.encoding_version,
-                    "Git segment encoding version",
-                )?,
-                created_at_unix: i64_to_u64(
-                    self.created_at_unix,
-                    "Git segment upload creation time",
-                )?,
-                updated_at_unix: i64_to_u64(
-                    self.updated_at_unix,
-                    "Git segment upload update time",
-                )?,
             })
         }
     }

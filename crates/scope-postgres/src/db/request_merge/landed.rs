@@ -40,23 +40,6 @@ pub struct LandedRequestCompletion {
     pub candidates: Vec<LandedRequestCandidate>,
 }
 
-pub(in crate::db) async fn complete_main_push(
-    tx: &DatabaseTransaction,
-    repo_id: &str,
-    main_oid: &str,
-    completion: LandedRequestCompletion,
-    now_unix: u64,
-    stopped: &mut Vec<StoppedAutoMergeIntent>,
-) -> Result<usize, PostgresError> {
-    let advanced_by_user_id = completion.actor_user_id.clone();
-    let kind = MainAdvanceKind::Push;
-    let completed =
-        complete_landed_requests(tx, repo_id, main_oid, kind, completion, now_unix, stopped)
-            .await?;
-    record_main_advance(tx, repo_id, &advanced_by_user_id, kind, now_unix).await?;
-    Ok(completed)
-}
-
 pub(super) async fn record_main_advance(
     tx: &DatabaseTransaction,
     repo_id: &str,

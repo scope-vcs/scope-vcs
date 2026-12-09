@@ -50,7 +50,7 @@
           "dockerfile": "deploy/railway/prebuilt.Dockerfile",
           "installGit": true,
           "sourceBinary": "api",
-          "maxBytes": 88080384,
+          "maxBytes": 69206016,
           "maintenance": {
             "binary": "scope-maintenance",
             "maxBytes": 27262976

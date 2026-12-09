@@ -3,27 +3,20 @@ use super::{
         insert_repository_collaboration, load_repository_collaboration,
         save_repository_collaboration_delta,
     },
-    dependency_analysis::enqueue_dependency_analysis_for_repository,
     entities,
     git_heads::advance_git_head,
     history_rows::{
         RepositoryHistoryDelta, insert_repository_history, insert_repository_live_files,
         load_repository_histories, save_repository_history_delta,
     },
-    integer_columns::i64_to_u64,
-    projection_read_models::{
-        eager_projection_read_models_missing, fold_live_projection_read_models, repository_views,
-    },
+    projection_read_models::fold_live_projection_read_models,
 };
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait,
-    IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, Statement,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel,
+    QueryFilter, QueryOrder,
 };
 use std::collections::BTreeMap;
-use {
-    crate::error::PostgresError,
-    scope_domain::{repo_config::REPO_CONFIG_VERSION, repository::Repository},
-};
+use {crate::error::PostgresError, scope_domain::repository::Repository};
 
 pub(super) async fn insert_repository<C>(conn: &C, repo: &Repository) -> Result<(), PostgresError>
 where
@@ -41,6 +34,7 @@ where
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn save_repository_delta<C>(
     conn: &C,
     before: &Repository,
@@ -63,7 +57,7 @@ where
     Ok(())
 }
 
-pub(super) async fn save_repository_rows<C>(
+pub(crate) async fn save_repository_rows<C>(
     conn: &C,
     before: &Repository,
     after: &Repository,
@@ -170,6 +164,7 @@ where
     .await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) async fn refresh_content_read_models<C>(
     conn: &C,
     repo: &Repository,
@@ -179,7 +174,8 @@ where
     C: ConnectionTrait,
 {
     fold_live_projection_read_models(conn, &repo.record.id, repo.record.content_version).await?;
-    enqueue_dependency_analysis_for_repository(conn, repo, now_unix).await
+    super::dependency_analysis::enqueue_dependency_analysis_for_repository(conn, repo, now_unix)
+        .await
 }
 
 async fn insert_repository_fact_rows<C>(conn: &C, repo: &Repository) -> Result<(), PostgresError>
@@ -302,7 +298,7 @@ where
     Ok(facts)
 }
 
-pub(super) async fn repository_from_model<C>(
+pub(crate) async fn repository_from_model<C>(
     conn: &C,
     repository: entities::repository::Model,
 ) -> Result<Repository, PostgresError>
@@ -331,139 +327,6 @@ where
     Ok(repository)
 }
 
-pub(crate) async fn reconcile_drifted_visibility_labels<C>(
-    conn: &C,
-    now_unix: i64,
-) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    use entities::repository::{Column, Entity};
-    let candidates = Entity::find()
-        .select_only()
-        .columns([Column::Id, Column::RepoConfig, Column::Policy])
-        .filter(sea_orm::sea_query::Expr::cust(
-            "jsonb_typeof(repo_config->'files'->'rules') = 'array' AND jsonb_array_length(repo_config->'files'->'rules') > 0",
-        ))
-        .order_by_asc(Column::Id)
-        .into_tuple::<(String, serde_json::Value, serde_json::Value)>()
-        .all(conn)
-        .await?;
-    let now_u64 = u64::try_from(now_unix)
-        .map_err(|_| PostgresError::internal_message("migration timestamp cannot be negative"))?;
-    for (repo_id, repo_config, policy) in candidates {
-        let config: scope_domain::repo_config::RepoConfig =
-            serde_json::from_value(repo_config).map_err(PostgresError::internal)?;
-        config.validate().map_err(PostgresError::internal)?;
-        if !super::git_push_reads::live_file_labels_drifted(conn, &repo_id, &policy, &config)
-            .await?
-        {
-            continue;
-        }
-        let row = load_reconciliation_repository_model(conn, &repo_id).await?;
-        let mut repo = repository_from_model(conn, row).await?;
-        let before = repo.clone();
-        let author_id = repo.record.owner_user_id.clone();
-        let changed = scope_domain::reviewed_updates::config::apply_reviewed_config_to_repo(
-            &mut repo,
-            scope_domain::reviewed_updates::config::ReviewedConfigUpdateInput {
-                occurred_at_unix: now_unix,
-                author_id,
-                config,
-                open_requests_by_view: BTreeMap::new(),
-            },
-        )
-        .map_err(scope_domain::repo_actions::reviewed_update_domain_error)?;
-        if changed {
-            save_repository_rows(conn, &before, &repo).await?;
-            enqueue_dependency_analysis_for_repository(conn, &repo, now_u64).await?;
-        }
-    }
-    Ok(())
-}
-
-async fn load_reconciliation_repository_model<C>(
-    conn: &C,
-    repo_id: &str,
-) -> Result<entities::repository::Model, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    let row = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            "SELECT id, incarnation_id, owner_handle, name, owner_user_id, description, \
-                    website_url, publication_state, change_version, content_version, \
-                    repo_config, policy \
-             FROM scope_repositories WHERE id = $1",
-            [repo_id.into()],
-        ))
-        .await?
-        .ok_or_else(|| PostgresError::internal_message("drifted repository disappeared"))?;
-    Ok(entities::repository::Model {
-        id: row.try_get("", "id")?,
-        incarnation_id: row.try_get("", "incarnation_id")?,
-        owner_handle: row.try_get("", "owner_handle")?,
-        name: row.try_get("", "name")?,
-        owner_user_id: row.try_get("", "owner_user_id")?,
-        description: row.try_get("", "description")?,
-        website_url: row.try_get("", "website_url")?,
-        publication_state: row.try_get("", "publication_state")?,
-        vcs_backend: "git".to_string(),
-        change_version: row.try_get("", "change_version")?,
-        content_version: row.try_get("", "content_version")?,
-        repo_config: row.try_get("", "repo_config")?,
-        policy: row.try_get("", "policy")?,
-    })
-}
-
-pub(crate) async fn fold_stale_projection_read_models<C>(conn: &C) -> Result<(), PostgresError>
-where
-    C: ConnectionTrait,
-{
-    if repository_configs_await_upgrade(conn).await? {
-        return Ok(());
-    }
-    let repositories = entities::repository::Entity::find()
-        .select_only()
-        .column(entities::repository::Column::Id)
-        .column(entities::repository::Column::ContentVersion)
-        .filter(sea_orm::sea_query::Expr::cust(
-            "EXISTS (SELECT 1 FROM scope_projection_read_models projection \
-                WHERE projection.repo_id = scope_repositories.id \
-                AND projection.repo_version < scope_repositories.content_version) \
-             OR (NOT EXISTS (SELECT 1 FROM scope_projection_read_models projection \
-                WHERE projection.repo_id = scope_repositories.id) \
-                AND EXISTS (SELECT 1 FROM scope_logical_commits commit \
-                WHERE commit.repo_id = scope_repositories.id))",
-        ))
-        .order_by_asc(entities::repository::Column::Id)
-        .into_tuple::<(String, i64)>()
-        .all(conn)
-        .await?;
-    for (repo_id, content_version) in repositories {
-        let content_version = i64_to_u64(content_version, "repository content version")?;
-        let views = repository_views(conn, &repo_id).await?;
-        if eager_projection_read_models_missing(conn, &repo_id, content_version, &views).await? {
-            fold_live_projection_read_models(conn, &repo_id, content_version).await?;
-        }
-    }
-    Ok(())
-}
-
-async fn repository_configs_await_upgrade<C>(conn: &C) -> Result<bool, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    conn.query_one_raw(Statement::from_string(
-        DatabaseBackend::Postgres,
-        format!(
-            "SELECT EXISTS (SELECT 1 FROM scope_repositories \
-                WHERE COALESCE((repo_config->>'version')::int, 0) < {REPO_CONFIG_VERSION}) AS awaiting"
-        ),
-    ))
-    .await?
-    .ok_or_else(|| PostgresError::internal_message("Postgres did not return a row"))?
-    .try_get::<bool>("", "awaiting")
-    .map_err(PostgresError::internal)
-}
+pub(crate) use crate::migrations::frozen::{
+    fold_stale_projection_read_models, reconcile_drifted_visibility_labels,
+};

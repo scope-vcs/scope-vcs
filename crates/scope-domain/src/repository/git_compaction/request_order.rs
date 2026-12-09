@@ -56,3 +56,46 @@ pub fn order_request_packs(
     }
     ordered
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unordered(id: &str, head: &str, prerequisites: &[&str]) -> UnorderedRequestPack {
+        UnorderedRequestPack {
+            id: id.to_string(),
+            scope: RequestPackScope::Full,
+            head_oid: head.to_string(),
+            prerequisites: prerequisites.iter().map(|oid| oid.to_string()).collect(),
+            created_at_unix: 7,
+        }
+    }
+
+    #[test]
+    fn same_second_request_packs_order_by_dependencies_then_revisions() {
+        let revisions = ["a", "x", "b", "a", "c"].map(str::to_string);
+        let ordered = order_request_packs(
+            vec![
+                unordered("1-rewind", "a", &["b"]),
+                unordered("2-x", "x", &["a"]),
+                unordered("3-c", "c", &["main"]),
+                unordered("4-original", "a", &["main"]),
+                unordered("5-b", "b", &["x"]),
+            ],
+            &revisions,
+        );
+        assert_eq!(ordered, ["4-original", "2-x", "5-b", "1-rewind", "3-c"]);
+
+        let views = order_request_packs(
+            vec![
+                UnorderedRequestPack {
+                    scope: RequestPackScope::View(crate::views::ViewId::parse("public").unwrap()),
+                    ..unordered("0-view", "a", &["main"])
+                },
+                unordered("9-full", "a", &["main"]),
+            ],
+            &revisions[..1],
+        );
+        assert_eq!(views, ["0-view", "9-full"]);
+    }
+}

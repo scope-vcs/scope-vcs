@@ -1,15 +1,6 @@
-use super::{
-    ViewId, discussion::collect_discussions, ensure_request_paths_allowed, new_client_mutation_id,
-    start_view,
-};
-use crate::{
-    api::RepositoryActor,
-    error::CliError,
-    git_repo::GitRepo,
-    test_support::{TempDir, commit_all},
-};
+use super::{ViewId, discussion::collect_discussions, new_client_mutation_id, start_view};
+use crate::{api::RepositoryActor, git_repo::GitRepo, test_support::TempDir};
 use scope_domain::views::Views;
-use std::fs;
 
 fn discussion_page(
     discussions: &[(&str, &str)],
@@ -78,90 +69,6 @@ fn client_mutation_ids_are_unique_across_kinds() {
 }
 
 #[test]
-fn request_preflight_rejects_protected_add_edit_delete_and_rename_outside_the_full_view() {
-    let dir = TempDir::git_repo("request-protected-path-operations", "main");
-    fs::write(dir.path().join("README.md"), "base\n").unwrap();
-    fs::create_dir_all(dir.path().join(".scope")).unwrap();
-    fs::write(dir.path().join(".scope/edited.md"), "before\n").unwrap();
-    fs::write(dir.path().join(".scope/deleted.md"), "delete me\n").unwrap();
-    fs::write(dir.path().join(".scope/renamed.md"), "rename me\n").unwrap();
-    let base_oid = commit_all(dir.path(), "base");
-
-    fs::write(dir.path().join(".scope/added.md"), "added\n").unwrap();
-    fs::write(dir.path().join(".scope/edited.md"), "after\n").unwrap();
-    fs::remove_file(dir.path().join(".scope/deleted.md")).unwrap();
-    fs::create_dir_all(dir.path().join("docs")).unwrap();
-    dir.run_git(["mv", ".scope/renamed.md", "docs/renamed.md"]);
-    fs::write(dir.path().join("AGENTS.md"), "agent\n").unwrap();
-    let head_oid = commit_all(dir.path(), "change protected paths");
-    let repo = GitRepo {
-        root: dir.path().to_path_buf(),
-    };
-    let views = agent_views();
-
-    for (view, name) in [("public", "Public"), ("agent", "Agent")] {
-        let request = request_summary(view, &base_oid, &head_oid);
-        let error = ensure_request_paths_allowed(&repo, &views, &request, &base_oid, &head_oid)
-            .unwrap_err();
-        let structured = error.downcast_ref::<CliError>().unwrap();
-
-        assert_eq!(
-            structured.response().code,
-            scope_api_contract::ErrorCode::ProtectedPath
-        );
-        assert_eq!(
-            structured.response().fields.paths,
-            [
-                ".scope/added.md",
-                ".scope/deleted.md",
-                ".scope/edited.md",
-                ".scope/renamed.md",
-                "AGENTS.md",
-            ]
-        );
-        assert!(
-            error.to_string().starts_with(&format!(
-                "{name} requests cannot change maintainer-controlled paths: "
-            )),
-            "{error}"
-        );
-        assert!(error.to_string().contains(".scope/renamed.md"));
-        assert_eq!(crate::error::exit_code(&error), 4);
-    }
-    let private = request_summary("private", &base_oid, &head_oid);
-    ensure_request_paths_allowed(&repo, &views, &private, &base_oid, &head_oid).unwrap();
-}
-
-#[test]
-fn public_request_preflight_excludes_main_only_protected_paths_after_true_divergence() {
-    let dir = TempDir::git_repo("request-current-public-main", "main");
-    fs::write(dir.path().join("README.md"), "base\n").unwrap();
-    let original_base_oid = commit_all(dir.path(), "base");
-    dir.run_git(["branch", "request"]);
-
-    fs::create_dir_all(dir.path().join(".scope")).unwrap();
-    fs::write(dir.path().join(".scope/RULES.md"), "maintainer change\n").unwrap();
-    let current_main_oid = commit_all(dir.path(), "advance public main");
-
-    dir.run_git(["checkout", "request"]);
-    fs::write(dir.path().join("README.md"), "request change\n").unwrap();
-    let head_oid = commit_all(dir.path(), "request change");
-    let request = request_summary("public", &original_base_oid, &head_oid);
-    let repo = GitRepo {
-        root: dir.path().to_path_buf(),
-    };
-
-    ensure_request_paths_allowed(
-        &repo,
-        &agent_views(),
-        &request,
-        &current_main_oid,
-        &head_oid,
-    )
-    .unwrap();
-}
-
-#[test]
 fn a_new_request_takes_the_current_branch_only_when_it_holds_scope_main() {
     let dir = TempDir::git_repo("request-current-branch", "main");
     dir.run_git(["config", "user.email", "scope@example.test"]);
@@ -195,42 +102,6 @@ fn a_new_request_takes_the_current_branch_only_when_it_holds_scope_main() {
     assert!(refusal(&old_main).contains("already belongs to request req_taken"));
 }
 
-#[test]
-fn tracking_a_request_keeps_an_upstream_on_another_remote() {
-    let dir = TempDir::git_repo("request-keeps-upstream", "main");
-    dir.run_git(["config", "user.email", "scope@example.test"]);
-    dir.run_git(["config", "user.name", "Scope Test"]);
-    dir.run_git(["commit", "--allow-empty", "-m", "base"]);
-    let head = git_oid(&dir);
-    dir.run_git(["config", "branch.main.remote", "origin"]);
-    dir.run_git(["config", "branch.main.merge", "refs/heads/docs/rules"]);
-    let repo = GitRepo {
-        root: dir.path().to_path_buf(),
-    };
-    let target = crate::git_transport::ScopeRemote::parse(
-        "https://scope.example",
-        "scope",
-        "https://scope.example/git/private/owner/repo",
-    )
-    .unwrap();
-    let config = |key: &str| {
-        String::from_utf8(dir.run_git(["config", "--get", key]).stdout)
-            .unwrap()
-            .trim()
-            .to_string()
-    };
-
-    super::local::track_request_branch_ref(&repo, "main", &target, "rules", &head).unwrap();
-    assert_eq!(config("branch.main.remote"), "origin");
-    assert_eq!(config("branch.main.merge"), "refs/heads/docs/rules");
-    dir.run_git(["rev-parse", "--verify", "refs/remotes/scope/rules"]);
-
-    dir.run_git(["config", "--unset", "branch.main.remote"]);
-    super::local::track_request_branch_ref(&repo, "main", &target, "rules", &head).unwrap();
-    assert_eq!(config("branch.main.remote"), "scope");
-    assert_eq!(config("branch.main.merge"), "refs/heads/rules");
-}
-
 fn git_oid(dir: &TempDir) -> String {
     String::from_utf8(dir.run_git(["rev-parse", "HEAD"]).stdout)
         .unwrap()
@@ -248,37 +119,6 @@ fn agent_views() -> Views {
         ],
     }))
     .unwrap()
-}
-
-fn request_summary(
-    view: &str,
-    base_oid: &str,
-    head_oid: &str,
-) -> crate::api::RequestSummaryResponse {
-    let permissions = serde_json::json!({"can_view_activity":false,"can_open_discussion":false,
-                "can_reply_to_discussion":false,"can_wait_after_reply":false, "can_comment_on_change":false,"can_edit_identity":false,"can_read_change":true,
-                "can_pull_branch":false,"can_push_branch":true,"can_submit":false, "can_start_work":false,"can_release_work":false,"can_attach_change":false,
-                "can_manage_invitees":false,"can_leave_request":false,
-                "can_close":false, "can_reopen":false,"can_merge":false});
-    let detail: crate::api::RequestDetailResponse = serde_json::from_value(serde_json::json!({
-        "links":{"resolves":[],"resolved_by":[],"close_named":null},"resolution_rollup":{"total":0,"merged":0,"open":0},"stack_navigation":{"parent":null,"ancestors":[],"ancestors_unavailable":false,"children":{"requests":[],"next_cursor":null}},
-        "request": {
-            "id":"req_one","handle":"change","title":"Change",
-            "description_markdown":"","author_user_id":"scope_usr_author",
-            "author_role":"Member","view":view,
-            "change":{"branch_name":"change","base":{"kind":"main","review_base_oid":base_oid},"base_version":1,"stack_status":"main","stack_depth":1,"main_ancestor_oid":base_oid,"head_oid":head_oid,"pushed_at_unix":null},
-            "state":"Draft",
-            "activity_version":1,"submitted_at_unix":null,"closed_at_unix":null,
-            "closed_by_user_id":null,"merged_at_unix":null,"merged_by_user_id":null,
-            "merged_head_oid":null,"merged_main_oid":null,"created_at_unix":1,
-            "updated_at_unix":2,"invitees":[],
-            "permissions":permissions,
-            "mergeability":{"status":"Draft","current_main_oid":base_oid,
-                "request_head_oid":head_oid,"reason":null}
-        }
-    }))
-    .unwrap();
-    detail.request
 }
 
 fn access(actor: RepositoryActor, view: &str) -> crate::api::RepositoryAccessResponse {

@@ -4,8 +4,6 @@ use super::{
         save_pending_repo_storage_deletions, save_pending_source_blob_deletions,
     },
     entities,
-    git_segments::register_git_pool_pack,
-    landing_files::apply_repository_landing_file_mutation,
     repository_rows::insert_repository,
     request_discussion_rows::{insert_discussion, insert_reply, save_read_state},
     request_revision_rows::insert_revision,
@@ -21,7 +19,6 @@ use super::{
 use crate::db::locks::{RepositoryLock, lock_repository};
 #[cfg(any(test, feature = "test-support"))]
 use scope_domain::{
-    content::SourceBlob,
     repo_actions::RepoStorageCleanup,
     repository::Repository,
     requests::{Request, RequestEvent, StoredRequest},
@@ -217,6 +214,25 @@ pub(super) async fn connect_isolated_test_database(
 }
 
 impl AdminStore {
+    #[cfg(test)]
+    pub(crate) async fn seed_native_live_path_for_tests(
+        &self,
+        repo_id: &str,
+        zone: &str,
+        path: &str,
+    ) -> Result<(), PostgresError> {
+        self.db
+            .execute_raw(Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Postgres,
+                "INSERT INTO scope_vcs_path_versions
+                    (repo_id, zone_id, path, zone_seq, mode, object_id, size_bytes, deleted, is_latest)
+                 VALUES ($1, $2, $3, 1, 0, $4, 1, FALSE, TRUE)",
+                [repo_id.into(), zone.into(), path.into(), "0".repeat(64).into()],
+            ))
+            .await?;
+        Ok(())
+    }
+
     #[cfg(feature = "seeding")]
     pub async fn replace_catalog_for_seed(
         &self,
@@ -259,19 +275,6 @@ impl AdminStore {
 
 #[cfg(any(test, feature = "test-support"))]
 impl CleanupStore {
-    pub async fn expire_source_blob_cleanup_grace_for_tests(&self) -> Result<(), PostgresError> {
-        use sea_orm::{ColumnTrait, QueryFilter};
-        entities::source_blob_cleanup_job::Entity::update_many()
-            .filter(entities::source_blob_cleanup_job::Column::CompletedAtUnix.is_null())
-            .col_expr(
-                entities::source_blob_cleanup_job::Column::NextRunAtUnix,
-                sea_orm::sea_query::Expr::value(0_i64),
-            )
-            .exec(self.db.as_ref())
-            .await?;
-        Ok(())
-    }
-
     pub async fn pending_repo_storage_cleanups_for_tests(
         &self,
     ) -> Result<Vec<RepoStorageCleanup>, PostgresError> {
@@ -283,20 +286,6 @@ impl CleanupStore {
             .await?
             .into_iter()
             .map(entities::repo_storage_cleanup_job::Model::try_into_domain)
-            .collect()
-    }
-
-    pub async fn pending_source_blob_cleanups_for_tests(
-        &self,
-    ) -> Result<Vec<SourceBlob>, PostgresError> {
-        use sea_orm::{ColumnTrait, QueryFilter, QueryOrder};
-        entities::source_blob_cleanup_job::Entity::find()
-            .filter(entities::source_blob_cleanup_job::Column::CompletedAtUnix.is_null())
-            .order_by_asc(entities::source_blob_cleanup_job::Column::ObjectKey)
-            .all(self.db.as_ref())
-            .await?
-            .into_iter()
-            .map(|blob| blob.try_into_domain())
             .collect()
     }
 }
@@ -323,7 +312,8 @@ impl AuthStore {
             .map(entities::user::Model::into_domain))
     }
 
-    pub async fn user_count_for_tests(&self) -> Result<u64, PostgresError> {
+    #[cfg(test)]
+    pub(crate) async fn user_count_for_tests(&self) -> Result<u64, PostgresError> {
         use sea_orm::PaginatorTrait;
         entities::user::Entity::find()
             .count(self.db.as_ref())
@@ -394,14 +384,6 @@ impl RepositoryStore {
         op(&mut repo);
         save_repository_delta(&tx, &before, &repo, CATALOG_SEED_NOW_UNIX).await?;
         tx.commit().await.map_err(PostgresError::internal)
-    }
-
-    pub async fn register_main_pool_pack_for_tests(
-        &self,
-        repo_id: &str,
-        pack: &scope_domain::repository::git::GitPoolPack,
-    ) -> Result<(), PostgresError> {
-        register_git_pool_pack(self.db.as_ref(), repo_id, pack, CATALOG_SEED_NOW_UNIX).await
     }
 
     pub async fn repository_for_tests(
@@ -590,32 +572,8 @@ async fn seed_catalog_rows(
             .insert(tx)
             .await?;
     }
-    for upload in &catalog.git_segment_uploads {
-        entities::git_segment_upload::Model::from_domain(upload)?
-            .into_active_model()
-            .insert(tx)
-            .await?;
-    }
     for repo in catalog.repositories.values().filter(|_| new_repositories) {
         insert_repository(tx, repo).await?;
-        if let Some(landing) = catalog.repository_landing_files.remove(&repo.record.id) {
-            let path = scope_domain::policy::ScopePath::parse(
-                scope_domain::landing_file::REPOSITORY_LANDING_FILE_PATH,
-            )
-            .map_err(PostgresError::internal)?;
-            let source = repo.live_files.get(&path).ok_or_else(|| {
-                PostgresError::internal_message("seeded landing snapshot has no live file")
-            })?;
-            landing
-                .verify_source(source)
-                .map_err(PostgresError::internal)?;
-            apply_repository_landing_file_mutation(
-                tx,
-                &repo.record.id,
-                scope_domain::landing_file::RepositoryLandingFileMutation::Upsert(landing),
-            )
-            .await?;
-        }
     }
     super::request_discussion_actors::save_github_accounts(
         tx,
@@ -643,11 +601,6 @@ async fn seed_catalog_rows(
         },
     )
     .await?;
-    for (repo_id, packs) in catalog.git_pool_packs {
-        for pack in packs {
-            register_git_pool_pack(tx, &repo_id, &pack, CATALOG_SEED_NOW_UNIX).await?;
-        }
-    }
     for revision in catalog.request_revisions.values() {
         insert_revision(tx, revision).await?;
     }

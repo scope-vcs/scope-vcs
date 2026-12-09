@@ -61,7 +61,6 @@ pub(super) enum Refusal {
 
 pub(super) struct FinishedMerge {
     pub(super) request: RequestLifecycleMutation,
-    pub(super) checks: evidence::LockedMergeChecks,
     pub(super) stopped_auto_merges: Vec<StoppedAutoMergeIntent>,
 }
 
@@ -244,7 +243,7 @@ impl LockedMerge {
         main_oid: &str,
         (stack_children, now_unix): (&[RequestStackChildFacts], u64),
     ) -> Result<FinishedMerge, PostgresError> {
-        let checks = self.checks?;
+        self.checks?;
         let repo_id = &self.context.record.id;
         persist_lifecycle_mutation(tx, &outcome.request.request, &outcome.request.events).await?;
         crate::db::request_links::close_requests_resolved_by_merge(
@@ -290,7 +289,6 @@ impl LockedMerge {
         .await?;
         Ok(FinishedMerge {
             request,
-            checks,
             stopped_auto_merges,
         })
     }

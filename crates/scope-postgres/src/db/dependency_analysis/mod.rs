@@ -1,7 +1,4 @@
-use super::{
-    GeneratedIdKind, JobStore, decode_json, generated_ids::generate_id,
-    git_segments::load_main_pool_packs,
-};
+use super::{GeneratedIdKind, JobStore, decode_json, generated_ids::generate_id};
 use crate::db::locks::{RepositoryLock, lock_repository};
 use crate::{error::PostgresError, job_trace::QueuedTrace};
 use files::{HEAD_LATERAL, live_snapshot_files};
@@ -11,7 +8,7 @@ use scope_domain::{
     dependency_graph::{DependencyGraph, bounded_dependency_error},
     policy::ScopePath,
     repo_config::RepoConfig,
-    repository::{Repository, RepositoryIncarnation, VcsBackend, git::GitPoolPack},
+    repository::{Repository, RepositoryIncarnation, VcsBackend},
     views::ZoneId,
 };
 use scope_vcs::ObjectId;
@@ -52,7 +49,6 @@ pub struct DependencyAnalysisClaim {
     pub content_version: u64,
     pub change_version: u64,
     pub head_oid: String,
-    pub main_packs: Vec<GitPoolPack>,
     pub native: bool,
     pub analyzer_version: String,
     pub lease_generation: String,
@@ -132,11 +128,6 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
         incarnation,
         content_version,
         change_version: current.change_version,
-        main_packs: if current.native {
-            Vec::new()
-        } else {
-            load_main_pool_packs(conn, &repo_id).await?
-        },
         native: current.native,
         head_oid,
         analyzer_version,
@@ -147,7 +138,7 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
     }))
 }
 
-pub(super) async fn enqueue_dependency_analysis_for_repository<C: ConnectionTrait>(
+pub(crate) async fn enqueue_dependency_analysis_for_repository<C: ConnectionTrait>(
     conn: &C,
     repository: &Repository,
     now_unix: u64,

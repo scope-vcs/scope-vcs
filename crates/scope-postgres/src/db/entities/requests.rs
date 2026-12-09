@@ -566,4 +566,3 @@ pub(crate) mod request_discussion_read_state {
 pub(crate) mod request_check_evaluation;
 
 pub(crate) mod base;
-pub(crate) mod revision_context_receipt;

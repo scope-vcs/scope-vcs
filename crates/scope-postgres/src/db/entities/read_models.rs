@@ -45,7 +45,8 @@ pub(crate) mod projection_read_model {
 
     impl Model {
         pub(crate) fn current(&self) -> bool {
-            self.identity_version == scope_git::PROJECTION_IDENTITY_VERSION
+            self.identity_version
+                == crate::db::projection_read_models::identity::PROJECTION_IDENTITY_VERSION
                 && self.history_version == scope_domain::history::HISTORY_GENERATION_VERSION
         }
 
@@ -173,10 +174,6 @@ pub(crate) mod projection_file {
                 },
             })
         }
-
-        pub(crate) fn try_into_view(self) -> Result<ProjectionViewFile, PostgresError> {
-            Ok(self.try_into_content()?.file)
-        }
     }
 }
 
@@ -211,7 +208,7 @@ pub(crate) mod projection_tree {
         pub(crate) fn of(
             repo_id: &str,
             audience: &ViewId,
-            directory: scope_git::ProjectionTreeDirectory,
+            directory: crate::db::projection_read_models::identity::ProjectionTreeDirectory,
         ) -> Self {
             Self {
                 repo_id: repo_id.to_string(),
@@ -222,8 +219,10 @@ pub(crate) mod projection_tree {
             }
         }
 
-        pub(crate) fn into_directory(self) -> scope_git::ProjectionTreeDirectory {
-            scope_git::ProjectionTreeDirectory {
+        pub(crate) fn into_directory(
+            self,
+        ) -> crate::db::projection_read_models::identity::ProjectionTreeDirectory {
+            crate::db::projection_read_models::identity::ProjectionTreeDirectory {
                 path: self.path,
                 entries: self.entries,
             }

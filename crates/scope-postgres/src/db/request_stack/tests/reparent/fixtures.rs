@@ -27,63 +27,22 @@ pub(super) async fn selected_parent_facts(
     parent_facts(store, &selected).await
 }
 
-pub(super) async fn context_for(
-    store: &MetadataStore,
-    child: &Request,
-    base: RequestBase,
-    facts: Option<&RequestBasePublicationFacts>,
-    key: &str,
-) -> RequestRevisionContextPublication {
-    RequestRevisionContextPublication {
-        operation_key: key.into(),
-        expected_revision_id: store
-            .requests()
-            .latest_request_revision(&child.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
-        expected_head_oid: child.change().unwrap().head_oid.clone(),
-        expected_base_version: child.change().unwrap().base_version,
-        base,
-        expected_parent_base_version: match facts {
-            Some(RequestBasePublicationFacts::Request(parent)) => Some(parent.base_version),
-            _ => None,
-        },
-    }
-}
-
 pub(super) async fn publish(
     store: &MetadataStore,
     child: &Request,
     publication: RecordRequestRevisionInput,
     facts: Option<RequestBasePublicationFacts>,
-    same_head: bool,
+    _same_head: bool,
 ) -> Result<scope_domain::requests::RequestRevisionMutation, PostgresError> {
-    if same_head {
-        let context = context_for(
-            store,
-            child,
-            publication.new_base.clone().unwrap(),
-            facts.as_ref(),
-            &publication.event_id,
+    store
+        .requests()
+        .record_request_revision_with_stack(
+            publication,
+            child.change().unwrap().base_version,
+            facts,
+            Vec::new(),
         )
-        .await;
-        store
-            .requests()
-            .record_request_revision_context(publication, context, facts, Vec::new())
-            .await
-    } else {
-        store
-            .requests()
-            .record_request_revision_with_stack(
-                publication,
-                child.change().unwrap().base_version,
-                facts,
-                Vec::new(),
-            )
-            .await
-    }
+        .await
 }
 
 pub(super) async fn seed_checks(

@@ -15,10 +15,9 @@ use super::{
     },
 };
 use crate::db::locks::{RepositoryLock, lock_repository};
-use sea_orm::{EntityTrait, QuerySelect, TransactionTrait};
+use sea_orm::TransactionTrait;
 use {
     crate::error::PostgresError,
-    scope_domain::repository::git::{GitPoolPackOwner, RequestPackScope},
     scope_domain::requests::{
         RecordRequestRevisionInput, RecordWorkingRequestUploadInput, Request,
         RequestAutoMergeStopReason, RequestEvent, RequestRevisionMutation, StartRequestFacts,
@@ -29,6 +28,27 @@ use {
 };
 
 impl RequestStore {
+    #[cfg(test)]
+    pub(crate) async fn record_request_revision_with_stack(
+        &self,
+        input: RecordRequestRevisionInput,
+        expected_base_version: u64,
+        facts: Option<super::RequestBasePublicationFacts>,
+        children: Vec<super::RequestStackChildFacts>,
+    ) -> Result<RequestRevisionMutation, PostgresError> {
+        let observed = self.observed_request(&input.request_id).await?;
+        self.publish_request_revision(
+            input,
+            ObservedRevisionBase {
+                repo_id: &observed.repo_id,
+                base_version: expected_base_version,
+            },
+            facts,
+            children,
+            None,
+        )
+        .await
+    }
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "request_list_page"))]
     pub async fn request_list_page(
         &self,
@@ -189,51 +209,6 @@ impl RequestStore {
             None,
             Vec::new(),
             None,
-            None,
-        )
-        .await
-    }
-
-    pub async fn record_request_revision_with_stack(
-        &self,
-        input: RecordRequestRevisionInput,
-        expected_base_version: u64,
-        facts: Option<super::RequestBasePublicationFacts>,
-        children: Vec<super::RequestStackChildFacts>,
-    ) -> Result<RequestRevisionMutation, PostgresError> {
-        let observed = self.observed_request(&input.request_id).await?;
-        self.publish_request_revision(
-            input,
-            ObservedRevisionBase {
-                repo_id: &observed.repo_id,
-                base_version: expected_base_version,
-            },
-            facts,
-            children,
-            None,
-            None,
-        )
-        .await
-    }
-
-    pub async fn record_pushed_request_revision(
-        &self,
-        input: RecordRequestRevisionInput,
-        observed: &Request,
-        facts: Option<super::RequestBasePublicationFacts>,
-        children: Vec<super::RequestStackChildFacts>,
-        objects: PushedRevisionObjects,
-    ) -> Result<RequestRevisionMutation, PostgresError> {
-        self.publish_request_revision(
-            input,
-            ObservedRevisionBase {
-                repo_id: &observed.repo_id,
-                base_version: observed.change()?.base_version,
-            },
-            facts,
-            children,
-            None,
-            Some(RevisionObjects::Git(Box::new(objects))),
         )
         .await
     }
@@ -257,30 +232,7 @@ impl RequestStore {
             },
             facts,
             children,
-            None,
-            Some(RevisionObjects::Native(Box::new(upload))),
-        )
-        .await
-    }
-
-    pub async fn record_request_revision_context(
-        &self,
-        input: RecordRequestRevisionInput,
-        context: super::RequestRevisionContextPublication,
-        facts: Option<super::RequestBasePublicationFacts>,
-        children: Vec<super::RequestStackChildFacts>,
-    ) -> Result<RequestRevisionMutation, PostgresError> {
-        let observed = self.observed_request(&input.request_id).await?;
-        self.publish_request_revision(
-            input,
-            ObservedRevisionBase {
-                repo_id: &observed.repo_id,
-                base_version: context.expected_base_version,
-            },
-            facts,
-            children,
-            Some(context),
-            None,
+            Some(upload),
         )
         .await
     }
@@ -297,8 +249,7 @@ impl RequestStore {
         observed: ObservedRevisionBase<'_>,
         facts: Option<super::RequestBasePublicationFacts>,
         children: Vec<super::RequestStackChildFacts>,
-        context: Option<super::RequestRevisionContextPublication>,
-        pushed: Option<RevisionObjects>,
+        upload: Option<super::NativeRequestUpload>,
     ) -> Result<RequestRevisionMutation, PostgresError> {
         let expected_base_version = observed.base_version;
         let tx = self.db.begin().await.map_err(PostgresError::internal)?;
@@ -308,34 +259,8 @@ impl RequestStore {
             .filter(|request| request.repo_id == observed.repo_id)
             .ok_or_else(|| PostgresError::not_found("request not found"))?;
         let repo = repo_by_id(&tx, &request.repo_id, &input.actor_user_id).await?;
-        if let Some(RevisionObjects::Git(pushed)) = &pushed {
-            ensure_object_generation(&tx, &request.repo_id, pushed).await?;
-        }
         let request =
             super::request_stack::lock_graph(&tx, &request, input.new_base.as_ref()).await?;
-        if let Some(context) = &context
-            && let Some(accepted) = super::request_revision_context::receipt(
-                &tx,
-                &repo,
-                &request,
-                &input.actor_user_id,
-                context,
-            )
-            .await?
-        {
-            tx.commit().await.map_err(PostgresError::internal)?;
-            return Ok(accepted);
-        }
-        if let Some(context) = &context {
-            super::request_revision_context::validate(
-                &tx,
-                &request,
-                &input,
-                context,
-                facts.as_ref(),
-            )
-            .await?;
-        }
         let publication = super::request_stack::validate_publication(
             &tx,
             &request,
@@ -376,28 +301,15 @@ impl RequestStore {
         save_request_row(&tx, &mutation.request).await?;
         insert_request_event_row(&tx, &mutation.event).await?;
         insert_revision(&tx, &mutation.revision).await?;
-        let compaction = match &pushed {
-            Some(RevisionObjects::Git(objects)) => {
-                super::git_segments::register_request_pool_pack(
-                    &tx,
-                    &mutation.request,
-                    &objects.pool_pack,
-                    now_unix,
-                )
-                .await?
-            }
-            Some(RevisionObjects::Native(upload)) => {
-                super::native_vcs::record_request_revision(
-                    &tx,
-                    &mutation.request.repo_id,
-                    &mutation.revision,
-                    upload,
-                )
-                .await?;
-                super::git_segments::RequestPackCompactionDue::none()
-            }
-            None => super::git_segments::RequestPackCompactionDue::none(),
-        };
+        if let Some(upload) = &upload {
+            super::native_vcs::record_request_revision(
+                &tx,
+                &mutation.request.repo_id,
+                &mutation.revision,
+                upload,
+            )
+            .await?;
+        }
         super::request_checks::clear_current_evaluation(&tx, &mutation.request.id).await?;
         let mut mutation = if let Some(stored) = active_auto_merge {
             let stopped = stop_request_auto_merge(
@@ -433,56 +345,8 @@ impl RequestStore {
             &mut mutation.stopped_auto_merges,
         )
         .await?;
-        if let Some(context) = &context {
-            super::request_revision_context::save_receipt(&tx, context, &mutation).await?;
-        }
-        compaction.commit(tx, now_unix).await?;
+        tx.commit().await?;
         Ok(mutation)
-    }
-}
-
-enum RevisionObjects {
-    Git(Box<PushedRevisionObjects>),
-    Native(Box<super::NativeRequestUpload>),
-}
-
-#[derive(Clone, Debug)]
-pub struct PushedRevisionObjects {
-    pub object_generation: String,
-    pub pool_pack: scope_domain::repository::git::GitPoolPack,
-}
-
-pub(super) async fn ensure_object_generation<C: sea_orm::ConnectionTrait>(
-    tx: &C,
-    repo_id: &str,
-    objects: &PushedRevisionObjects,
-) -> Result<(), PostgresError> {
-    let config = super::entities::repository::Entity::find_by_id(repo_id)
-        .select_only()
-        .column(super::entities::repository::Column::RepoConfig)
-        .into_tuple::<serde_json::Value>()
-        .one(tx)
-        .await?
-        .ok_or_else(|| PostgresError::not_found("repo not found"))?;
-    let config: scope_domain::repo_config::RepoConfig =
-        serde_json::from_value(config).map_err(PostgresError::internal)?;
-    let view = match &objects.pool_pack.owner {
-        GitPoolPackOwner::Request {
-            scope: RequestPackScope::View(view),
-            ..
-        } => view,
-        GitPoolPackOwner::Request {
-            scope: RequestPackScope::Full,
-            ..
-        }
-        | GitPoolPackOwner::Main { .. } => config.views.full(),
-    };
-    if config.object_generation_for_view(view) == objects.object_generation {
-        Ok(())
-    } else {
-        Err(PostgresError::conflict(
-            "repository visibility changed during the push; retry",
-        ))
     }
 }
 

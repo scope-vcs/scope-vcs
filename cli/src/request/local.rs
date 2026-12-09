@@ -8,8 +8,8 @@ use crate::{
     error::CliError,
     git_repo::{
         GitRepo, GitSnapshot, StaleRefLease, branch_config_value, current_branch,
-        fetch_scope_remote_with_bearer, git_output_in_repo, push_head_to_ref_with_bearer,
-        run_git_in_repo, scope_remote_head_oid, set_branch_config_value, try_run_git_in_repo,
+        fetch_scope_remote_with_bearer, scope_remote_head_oid, set_branch_config_value,
+        try_run_git_in_repo,
     },
     git_transport::ScopeRemote,
     push::DEFAULT_SCOPE_BRANCH,
@@ -104,111 +104,16 @@ fn fetch_main_projection(
         .context("Scope main projection did not produce a local remote ref")
 }
 
-pub(super) enum RequestLeaseConflict<'a> {
-    MovedOnServer,
-    UnseenOnBranch {
-        request_id: &'a str,
-        request_head_oid: &'a str,
-    },
-}
-
-impl From<RequestLeaseConflict<'_>> for CliError {
-    fn from(conflict: RequestLeaseConflict<'_>) -> Self {
-        match conflict {
-            RequestLeaseConflict::MovedOnServer => {
-                Self::conflict("Someone else updated this request. Fetch it and try again.")
-            }
-            RequestLeaseConflict::UnseenOnBranch {
-                request_id,
-                request_head_oid,
-            } => Self::conflict(format!(
-                "This branch has no record of request head {}, which happens when a rebase was prepared on a different branch. Run `scope request checkout --request {request_id}`, rebase there with `scope request restack`, and push again.",
-                short_oid(request_head_oid)
-            )),
-        }
-    }
-}
-
-pub(super) fn push_request_head(
-    target: &ScopeRemote,
-    request_view: &ViewId,
-    bearer: crate::api::Bearer<'_>,
-    request_head_oid: &str,
-    expected_head_oid: &str,
-    request_id: &str,
-    request_name: &str,
-) -> anyhow::Result<()> {
-    let request_ref = format!("refs/heads/{request_name}");
-    push_head_to_ref_with_bearer(
-        &target.url_for_view(&request_view.clone().into()),
-        request_head_oid,
-        &request_ref,
-        expected_head_oid,
-        bearer,
-        &[],
-    )
-    .map_err(|error| request_push_error(error, request_id))
+pub(super) fn request_moved_on_server() -> CliError {
+    CliError::conflict("Someone else updated this request. Fetch it and try again.")
 }
 
 pub(super) fn request_push_error(error: anyhow::Error, request_id: &str) -> anyhow::Error {
     if error.is::<StaleRefLease>() {
-        CliError::from(RequestLeaseConflict::MovedOnServer).into()
+        request_moved_on_server().into()
     } else {
         error.context(format!("push request branch for {request_id}"))
     }
-}
-
-pub(super) fn last_seen_request_head(
-    git_repo: &GitRepo,
-    target: &ScopeRemote,
-    request: &RequestSummaryResponse,
-    branch: &str,
-    request_head_oid: &str,
-) -> anyhow::Result<String> {
-    let change = super::change::request_change(request)?;
-    let lease = scope_remote_head_oid(git_repo, &target.remote, &change.branch_name)?
-        .unwrap_or_else(|| change.head_oid.as_str().to_string());
-    if git_is_ancestor(git_repo, &lease, request_head_oid)?
-        || branch_reflog_includes(git_repo, branch, &lease)?
-    {
-        return Ok(lease);
-    }
-    Err(CliError::from(RequestLeaseConflict::UnseenOnBranch {
-        request_id: &request.id,
-        request_head_oid: &lease,
-    })
-    .into())
-}
-
-fn branch_reflog_includes(git_repo: &GitRepo, branch: &str, oid: &str) -> anyhow::Result<bool> {
-    let entries = git_output_in_repo(
-        git_repo,
-        &[
-            "log",
-            "--walk-reflogs",
-            "--format=%H",
-            &format!("refs/heads/{branch}"),
-        ],
-    )?;
-    if !entries.status.success() {
-        return Ok(false);
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    for entry in String::from_utf8_lossy(&entries.stdout).lines() {
-        if seen.insert(entry) && git_is_ancestor(git_repo, oid, entry)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn git_is_ancestor(git_repo: &GitRepo, ancestor: &str, descendant: &str) -> anyhow::Result<bool> {
-    Ok(git_output_in_repo(
-        git_repo,
-        &["merge-base", "--is-ancestor", ancestor, descendant],
-    )?
-    .status
-    .success())
 }
 
 pub(super) fn attached_request_id(
@@ -445,38 +350,6 @@ pub(super) fn adoptable_current_branch(
         .into());
     }
     Ok(branch)
-}
-
-pub(super) fn track_request_branch_ref(
-    git_repo: &GitRepo,
-    branch: &str,
-    target: &ScopeRemote,
-    request_name: &str,
-    request_head_oid: &str,
-) -> anyhow::Result<()> {
-    update_request_remote_ref(git_repo, target, request_name, request_head_oid)?;
-    if branch_config_value(git_repo, branch, "remote")?
-        .is_some_and(|remote| remote != target.remote)
-    {
-        return Ok(());
-    }
-    set_branch_config_value(git_repo, branch, "remote", &target.remote)?;
-    set_branch_config_value(
-        git_repo,
-        branch,
-        "merge",
-        &format!("refs/heads/{request_name}"),
-    )
-}
-
-pub(super) fn update_request_remote_ref(
-    git_repo: &GitRepo,
-    target: &ScopeRemote,
-    request_name: &str,
-    request_head_oid: &str,
-) -> anyhow::Result<()> {
-    let remote_ref = request_remote_ref(&target.remote, request_name);
-    run_git_in_repo(git_repo, &["update-ref", &remote_ref, request_head_oid])
 }
 
 pub(super) fn request_remote_ref(remote: &str, request_name: &str) -> String {

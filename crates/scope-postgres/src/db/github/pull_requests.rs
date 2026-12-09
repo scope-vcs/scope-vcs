@@ -294,26 +294,6 @@ impl RequestStore {
         Ok(row.try_get::<bool>("", "holds")?)
     }
 
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "merged_github_pull_requests"))]
-    pub async fn merged_github_pull_requests(
-        &self,
-        repo_id: &str,
-    ) -> Result<Vec<GitHubPullRequest>, PostgresError> {
-        PullRequestRow::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            format!(
-                "SELECT {SELECT_PULL_REQUEST} FROM scope_github_pull_requests
-                  WHERE repo_id = $1 AND state = 'merged'"
-            ),
-            [repo_id.into()],
-        ))
-        .all(self.db.as_ref())
-        .await?
-        .into_iter()
-        .map(PullRequestRow::into_domain)
-        .collect()
-    }
-
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "requeue_github_pull_request"))]
     pub async fn requeue_github_pull_request(
         &self,

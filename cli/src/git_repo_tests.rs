@@ -31,28 +31,6 @@ fn authenticated_git_plans_keep_secrets_in_numbered_environment_config() {
         &["Authorization: Bearer scope_cli_secret"],
     );
     assert_auth_plan(
-        git_push_auth_plan(
-            REMOTE,
-            "1234567890123456789012345678901234567890",
-            "main",
-            "scope_cli_secret",
-            "scope_pi_secret",
-            Some(2),
-        ),
-        &[
-            "-c",
-            "push.recurseSubmodules=no",
-            "push",
-            REMOTE,
-            "1234567890123456789012345678901234567890:refs/heads/main",
-        ],
-        2,
-        &[
-            "Authorization: Bearer scope_cli_secret",
-            "X-Scope-Push-Intent: scope_pi_secret",
-        ],
-    );
-    assert_auth_plan(
         git_push_ref_auth_plan(
             REMOTE,
             "1234567890123456789012345678901234567890",

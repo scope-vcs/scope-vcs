@@ -36,14 +36,14 @@ impl<T> RepoMutation<T> {
     }
 }
 
-pub fn ensure_repo_owner(repo: &Repository, user_id: &str) -> Result<(), DomainError> {
+pub(crate) fn ensure_repo_owner(repo: &Repository, user_id: &str) -> Result<(), DomainError> {
     if !repo.is_owner_user(user_id) {
         return Err(DomainError::forbidden("owner role required"));
     }
     Ok(())
 }
 
-pub fn ensure_repo_delete_owner(
+pub(crate) fn ensure_repo_delete_owner(
     repo: &Repository,
     user_id: &str,
     owner: &str,
@@ -59,12 +59,12 @@ pub fn hidden_repo_not_found(owner: &str, name: &str) -> DomainError {
     DomainError::not_found(format!("repo {owner}/{name} not found"))
 }
 
-pub fn secretless_first_push_token(mut token: FirstPushToken) -> FirstPushToken {
+pub(crate) fn secretless_first_push_token(mut token: FirstPushToken) -> FirstPushToken {
     token.secret = None;
     token
 }
 
-pub fn catalog_error(error: CatalogError) -> DomainError {
+pub(crate) fn catalog_error(error: CatalogError) -> DomainError {
     match error {
         CatalogError::InvalidRepositoryName(message)
         | CatalogError::InvalidRepositoryIdentity(message) => DomainError::invalid_input(message),

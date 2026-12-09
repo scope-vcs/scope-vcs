@@ -1,4 +1,5 @@
 mod baseline;
+pub(crate) mod frozen;
 #[expect(unreachable_pub)]
 mod m0084_request_review_bases;
 #[expect(unreachable_pub)]

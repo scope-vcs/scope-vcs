@@ -14,12 +14,6 @@ pub enum ExitCategory {
     Temporary = 6,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum GitRetrySafety {
-    Idempotent,
-    MayCreateRequest,
-}
-
 #[derive(Debug)]
 pub struct CliError {
     response: ErrorResponse,
@@ -64,7 +58,7 @@ impl CliError {
         Self::new(ErrorResponse::new(ErrorCode::Conflict, message))
     }
 
-    pub fn git_failure(failure: &str, stderr: &str, retry_safety: GitRetrySafety) -> Self {
+    pub fn git_failure(failure: &str, stderr: &str) -> Self {
         let message = if stderr.is_empty() {
             failure.to_string()
         } else {
@@ -89,16 +83,6 @@ impl CliError {
         } else {
             ErrorCode::Internal
         };
-        if code == ErrorCode::ServiceUnavailable
-            && matches!(retry_safety, GitRetrySafety::MayCreateRequest)
-        {
-            return Self::new(ErrorResponse::new(
-                ErrorCode::Conflict,
-                format!(
-                    "{message}; the push may have been applied as a request. Do not push again before checking `scope request list` and `scope request show`"
-                ),
-            ));
-        }
         let response = ErrorResponse::new(code, message);
         Self::new(if code == ErrorCode::ServiceUnavailable {
             response.retryable()
@@ -283,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn git_transport_diagnostics_preserve_retry_safety() {
+    fn git_transport_diagnostics_classify_retryable_failures() {
         for diagnostic in [
             "fatal: unable to access 'https://fixture.invalid/': SSL connection timeout",
             "fatal: unable to access 'https://fixture.invalid/': Could not resolve host: fixture.invalid",
@@ -304,18 +288,11 @@ mod tests {
         ) {
             let diagnostic = diagnostic.as_str();
             let error: anyhow::Error =
-                CliError::git_failure("fetch failed", diagnostic, GitRetrySafety::Idempotent)
+                CliError::git_failure("fetch failed", diagnostic)
                     .into();
             let response = json_response(&error).error;
             assert_eq!(response.code, ErrorCode::ServiceUnavailable);
             assert!(response.retryable);
-            let error: anyhow::Error =
-                CliError::git_failure("push failed", diagnostic, GitRetrySafety::MayCreateRequest)
-                    .into();
-            let response = json_response(&error).error;
-            assert_eq!(response.code, ErrorCode::Conflict);
-            assert!(!response.retryable);
-            assert!(response.message.contains("the push may have been applied"));
         }
         for diagnostic in [
             "remote: connection timeout while applying policy\n! [remote rejected] HEAD -> main (pre-receive hook declined)",
@@ -323,8 +300,7 @@ mod tests {
             "remote: error: connection timeout while applying policy",
             "remote: connection timeout while applying policy",
         ] {
-            let error: anyhow::Error =
-                CliError::git_failure("push failed", diagnostic, GitRetrySafety::Idempotent).into();
+            let error: anyhow::Error = CliError::git_failure("push failed", diagnostic).into();
             assert!(!json_response(&error).error.retryable);
         }
     }
@@ -343,7 +319,7 @@ mod tests {
             ("remote: Permission denied", ErrorCode::Forbidden),
             ("remote: error: Permission denied", ErrorCode::Forbidden),
         ] {
-            let error = CliError::git_failure("git failed", diagnostic, GitRetrySafety::Idempotent);
+            let error = CliError::git_failure("git failed", diagnostic);
             assert_eq!(error.response().code, code, "{diagnostic}");
             assert!(!error.response().retryable);
         }

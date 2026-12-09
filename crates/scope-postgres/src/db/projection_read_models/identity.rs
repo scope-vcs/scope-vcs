@@ -1,24 +1,26 @@
-use crate::{GitTreePath, GitTreePathError};
+mod tree_path;
+
 use scope_domain::{
     content::{SourceBlob, is_supported_git_file_mode},
     content_ref::git_object_oid,
     policy::ScopePath,
-    projection::{ProjectedCommit, Projection, ProjectionMaterialization},
+    projection::{ProjectedCommit, ProjectionMaterialization},
 };
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
 };
 use thiserror::Error;
+use tree_path::{GitTreePath, GitTreePathError};
 
-pub const PROJECTION_IDENTITY_VERSION: i16 = 2;
+pub(crate) const PROJECTION_IDENTITY_VERSION: i16 = 2;
 
 const GENERATED_COMMIT_NAME: &str = "Scope";
 const GENERATED_COMMIT_EMAIL: &str = "scope@example.invalid";
 const GENERATED_COMMIT_TIME: &str = "946684800 +0000";
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
-pub enum ProjectionIdentityError {
+pub(crate) enum ProjectionIdentityError {
     #[error(transparent)]
     InvalidPath(#[from] GitTreePathError),
     #[error("projected Git path {path} conflicts with another file or directory")]
@@ -42,7 +44,7 @@ pub enum ProjectionIdentityError {
 }
 
 impl ProjectionIdentityError {
-    pub fn is_stored_tree_mismatch(&self) -> bool {
+    pub(crate) fn is_stored_tree_mismatch(&self) -> bool {
         matches!(
             self,
             Self::StoredTreeMismatch { .. } | Self::StoredTreeNotLoaded { .. }
@@ -50,31 +52,33 @@ impl ProjectionIdentityError {
     }
 }
 
-pub fn projection_head_oid(
-    projection: &Projection,
+#[cfg(test)]
+pub(crate) fn projection_head_oid(
+    projection: &scope_domain::projection::Projection,
 ) -> Result<Option<String>, ProjectionIdentityError> {
     Ok(projection_commit_oids(projection)?.pop())
 }
 
-pub fn projection_commit_oids(
-    projection: &Projection,
+#[cfg(test)]
+pub(crate) fn projection_commit_oids(
+    projection: &scope_domain::projection::Projection,
 ) -> Result<Vec<String>, ProjectionIdentityError> {
     ProjectionHead::default().apply_each(&projection.commits)
 }
 
 #[derive(Clone, Default)]
-pub struct ProjectionHead {
+pub(crate) struct ProjectionHead {
     tree: Tree,
     pub oid: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectionTreeDirectory {
+pub(crate) struct ProjectionTreeDirectory {
     pub path: String,
     pub entries: Vec<u8>,
 }
 
-pub fn projection_tree_ancestors<'a>(
+pub(crate) fn projection_tree_ancestors<'a>(
     paths: impl IntoIterator<Item = &'a ScopePath>,
 ) -> Result<BTreeSet<String>, ProjectionIdentityError> {
     let mut directories = BTreeSet::from([String::new()]);
@@ -90,7 +94,7 @@ pub fn projection_tree_ancestors<'a>(
 }
 
 impl ProjectionHead {
-    pub fn resume(
+    pub(crate) fn resume(
         oid: Option<String>,
         root_tree_oid: Option<&str>,
         directories: impl IntoIterator<Item = ProjectionTreeDirectory>,
@@ -116,19 +120,6 @@ impl ProjectionHead {
         Ok(head)
     }
 
-    pub fn load(
-        &mut self,
-        directories: impl IntoIterator<Item = ProjectionTreeDirectory>,
-    ) -> Result<(), ProjectionIdentityError> {
-        self.load_sorted(
-            directories
-                .into_iter()
-                .filter(|directory| !directory.path.is_empty())
-                .map(|directory| (directory.path, directory.entries))
-                .collect(),
-        )
-    }
-
     fn load_sorted(
         &mut self,
         directories: BTreeMap<String, Vec<u8>>,
@@ -139,26 +130,20 @@ impl ProjectionHead {
         Ok(())
     }
 
-    pub fn unloaded_directories(&self, directories: &BTreeSet<String>) -> BTreeSet<String> {
-        directories
-            .iter()
-            .filter(|path| !path.is_empty() && self.tree.reaches_stored(path))
-            .cloned()
-            .collect()
-    }
-
-    pub fn root_tree_oid(&mut self) -> Result<String, ProjectionIdentityError> {
+    pub(crate) fn root_tree_oid(&mut self) -> Result<String, ProjectionIdentityError> {
         Ok(hex::encode(self.tree.oid()?))
     }
 
-    pub fn directories(&mut self) -> Result<Vec<ProjectionTreeDirectory>, ProjectionIdentityError> {
+    pub(crate) fn directories(
+        &mut self,
+    ) -> Result<Vec<ProjectionTreeDirectory>, ProjectionIdentityError> {
         let mut directories = Vec::new();
         self.tree
             .collect_directories(String::new(), &mut directories)?;
         Ok(directories)
     }
 
-    pub fn top_level_paths(&self) -> Result<Vec<ScopePath>, ProjectionIdentityError> {
+    pub(crate) fn top_level_paths(&self) -> Result<Vec<ScopePath>, ProjectionIdentityError> {
         self.tree
             .entries
             .keys()
@@ -166,11 +151,14 @@ impl ProjectionHead {
             .collect()
     }
 
-    pub fn apply(&mut self, commits: &[ProjectedCommit]) -> Result<(), ProjectionIdentityError> {
+    pub(crate) fn apply(
+        &mut self,
+        commits: &[ProjectedCommit],
+    ) -> Result<(), ProjectionIdentityError> {
         self.apply_each(commits).map(|_| ())
     }
 
-    pub fn apply_each(
+    pub(crate) fn apply_each(
         &mut self,
         commits: &[ProjectedCommit],
     ) -> Result<Vec<String>, ProjectionIdentityError> {
@@ -410,17 +398,6 @@ impl Tree {
         }
         *entry = TreeEntry::Directory(directory);
         Ok(())
-    }
-
-    fn reaches_stored(&self, path: &str) -> bool {
-        let (name, rest) = path.split_once('/').unwrap_or((path, ""));
-        match self.entries.get(name) {
-            Some(TreeEntry::Stored(_)) => true,
-            Some(TreeEntry::Directory(directory)) => {
-                !rest.is_empty() && directory.reaches_stored(rest)
-            }
-            Some(TreeEntry::File(_)) | None => false,
-        }
     }
 
     fn insert(&mut self, path: &str, file: TreeFile) -> Result<(), ProjectionIdentityError> {

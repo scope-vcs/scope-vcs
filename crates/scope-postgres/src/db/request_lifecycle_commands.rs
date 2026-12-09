@@ -26,22 +26,3 @@ pub struct ExpectedGitHubCheckRead {
     pub github_repository_id: u64,
     pub applied_read: u64,
 }
-
-#[derive(Clone, Debug)]
-pub struct MergeRequestContentCommand {
-    pub stack_children: Vec<super::RequestStackChildFacts>,
-    pub owner: String,
-    pub name: String,
-    pub request_id: String,
-    pub actor_user_id: String,
-    pub merged_event_id: String,
-    pub expected_git_frontier: scope_domain::repository::git::GitFrontier,
-    pub expected_repo_change_version: u64,
-    pub expected_request_head_oid: String,
-    pub expected_auto_merge: Option<ExpectedRequestAutoMerge>,
-    pub expected_merge_evidence: ExpectedRequestMergeEvidence,
-    pub update: scope_domain::reviewed_updates::content::ReviewedUpdateInput,
-    pub landing_file_mutation: scope_domain::landing_file::RepositoryLandingFileMutation,
-    pub origin: scope_domain::repository::updates::RequestMergeOrigin,
-    pub now_unix: u64,
-}

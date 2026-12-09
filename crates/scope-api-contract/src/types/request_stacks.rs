@@ -1,4 +1,4 @@
-use crate::{CommitFileResponse, GitOid, RequestRevisionInspectionState, RequestSummaryResponse};
+use crate::{CommitFileResponse, GitOid, RequestRevisionInspectionState};
 use scope_domain::requests::RequestStackStatus as DomainRequestStackStatus;
 use serde::{Deserialize, Serialize};
 
@@ -79,29 +79,6 @@ crate::wire::wire_enum!(
         NeedsMainUpdate,
     }
 );
-
-#[derive(Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestRevisionContextRequest {
-    pub operation_key: String,
-    pub base: RequestBase,
-    #[cfg_attr(
-        feature = "ts",
-        schemars(with = "crate::git_oid::GitOidSchema"),
-        ts(as = "crate::git_oid::GitOidSchema")
-    )]
-    pub expected_head_oid: GitOid,
-    pub expected_revision_id: String,
-    pub expected_base_version: u64,
-    pub expected_parent_base_version: Option<u64>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]
-pub struct RequestRevisionContextResponse {
-    pub request: RequestSummaryResponse,
-    pub revision_id: String,
-}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "ts", derive(schemars::JsonSchema, ts_rs::TS))]

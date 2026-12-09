@@ -1,5 +1,4 @@
 use super::*;
-use crate::error::GitRetrySafety;
 use crate::error::{ExitCategory, exit_code, json_response};
 use scope_api_contract::ErrorCode;
 use std::{io::Write, net::TcpListener, thread};
@@ -106,26 +105,15 @@ fn applied_push_retries_leave_main_and_leased_request_refs_unchanged() {
         };
         let head = head_oid(&repo).unwrap();
         let plan = || {
-            if refname == "refs/heads/main" {
-                git_push_auth_plan(
-                    destination,
-                    &head,
-                    "main",
-                    "fixture-token",
-                    "fixture-intent",
-                    None,
-                )
-            } else {
-                git_push_ref_auth_plan(
-                    destination,
-                    &head,
-                    refname,
-                    &expected_oid,
-                    "fixture-token",
-                    &[],
-                    None,
-                )
-            }
+            git_push_ref_auth_plan(
+                destination,
+                &head,
+                refname,
+                &expected_oid,
+                "fixture-token",
+                &[],
+                None,
+            )
         };
         let first = git_command(plan(), Some(&repo.root)).output().unwrap();
         assert!(first.status.success(), "{:?}", first);
@@ -246,17 +234,13 @@ fn git_http_failures_preserve_response_classification() {
             true,
         ),
     ] {
-        let push_safeties: &[Option<GitRetrySafety>] =
-            if matches!(status, Some("403 Forbidden" | "503 Service Unavailable")) {
-                &[
-                    None,
-                    Some(GitRetrySafety::Idempotent),
-                    Some(GitRetrySafety::MayCreateRequest),
-                ]
-            } else {
-                &[None]
-            };
-        for &push_safety in push_safeties {
+        let pushes: &[bool] = if matches!(status, Some("403 Forbidden" | "503 Service Unavailable"))
+        {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        for &push in pushes {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
             let server = thread::spawn(move || {
@@ -271,39 +255,29 @@ fn git_http_failures_preserve_response_classification() {
                 }
             });
             let destination = format!("http://{address}/repo");
-            let error = match push_safety {
-                None => fetch_error(&destination),
-                Some(safety) => {
-                    let (_directory, repo) = test_repo();
-                    commit(&repo);
-                    run_git_plan_output(
-                        git_push_auth_plan(
-                            &destination,
-                            "HEAD",
-                            "main",
-                            "fixture-token",
-                            "fixture-intent",
-                            None,
-                        ),
-                        Some(&repo.root),
-                        "push fixture",
-                        "git push to Scope failed",
-                        safety,
-                    )
-                    .unwrap_err()
-                }
+            let error = if push {
+                let (_directory, repo) = test_repo();
+                commit(&repo);
+                run_git_plan_output(
+                    git_push_ref_auth_plan(
+                        &destination,
+                        "HEAD",
+                        "refs/heads/main",
+                        "",
+                        "fixture-token",
+                        &[],
+                        None,
+                    ),
+                    Some(&repo.root),
+                    "push fixture",
+                    "git push to Scope failed",
+                )
+                .unwrap_err()
+            } else {
+                fetch_error(&destination)
             };
             server.join().unwrap();
             let response = json_response(&error).error;
-            if retryable && matches!(push_safety, Some(GitRetrySafety::MayCreateRequest)) {
-                assert_eq!(response.code, ErrorCode::Conflict, "{status:?}: {error:#}");
-                assert!(!response.retryable);
-                assert!(response.message.contains("the push may have been applied"));
-                assert!(response.message.contains("scope request list"));
-                assert!(response.message.contains("scope request show"));
-                assert_eq!(exit_code(&error), ExitCategory::StateConflict as u8);
-                continue;
-            }
             assert_eq!(response.code, code, "{status:?}: {error:#}");
             assert_eq!(response.retryable, retryable);
             assert_eq!(exit_code(&error), category as u8);

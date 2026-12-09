@@ -44,7 +44,6 @@ impl Native {
 
     async fn analyze_main(&self) {
         let claim = self.claim().await.expect("native main enqueues analysis");
-        assert!(claim.main_packs.is_empty());
         assert!(claim.files.iter().all(|file| file.native.is_some()));
         assert_eq!(claim.head_oid, self.main_oid().await);
         analyze_claim_for_tests(&self.state, claim).await.unwrap();

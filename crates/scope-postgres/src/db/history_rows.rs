@@ -5,8 +5,8 @@ use crate::error::PostgresError;
 use scope_domain::content::SourceBlob;
 use scope_domain::{
     policy::{Policy, ScopePath},
-    projection::{FileChange, LogicalCommit, Projection, SourceGraph, project_graph},
-    views::{ViewId, Views, ViewsTransition},
+    projection::{FileChange, LogicalCommit, SourceGraph},
+    views::ViewsTransition,
     visibility_changes::{VisibilityChange, VisibilityChangeSet},
 };
 use sea_orm::{
@@ -21,8 +21,7 @@ mod appended;
 mod live_files;
 pub(crate) use appended::{history_position_matches, load_repository_history_after};
 pub(crate) use live_files::{
-    LiveFileRow, file_rules, load_live_file_rules, load_live_files_at, policy_without_file_rules,
-    save_live_files,
+    LiveFileRow, file_rules, load_live_file_rules, policy_without_file_rules, save_live_files,
 };
 pub(super) use live_files::{LiveFiles, insert_repository_live_files};
 use live_files::{load_repositories_live_files, replace_live_files};
@@ -34,16 +33,12 @@ pub(super) struct RepositoryHistory {
 }
 
 #[derive(Clone, Debug)]
-pub struct RepositoryProjectionSource {
+pub(super) struct RepositoryProjectionSource {
     pub graph: SourceGraph,
     pub visibility_change_sets: Vec<VisibilityChangeSet>,
 }
 
-impl RepositoryProjectionSource {
-    pub fn project(&self, views: &Views, view: &ViewId) -> Projection {
-        project_graph(&self.graph, &self.visibility_change_sets, views, view)
-    }
-}
+impl RepositoryProjectionSource {}
 
 pub(super) async fn insert_repository_history<C>(
     conn: &C,

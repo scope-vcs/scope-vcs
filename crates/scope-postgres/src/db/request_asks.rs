@@ -42,6 +42,13 @@ pub struct OpenNativeAskCommand {
 }
 
 impl RequestStore {
+    #[cfg(test)]
+    pub(crate) async fn request_asker(
+        &self,
+        request: &Request,
+    ) -> Result<Option<GitHubAccount>, PostgresError> {
+        asker(self.db.as_ref(), request).await
+    }
     #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "open_request_from_ask"))]
     pub async fn open_request_from_ask(
         &self,
@@ -150,14 +157,6 @@ impl RequestStore {
         ask_number: u64,
     ) -> Result<Option<Request>, PostgresError> {
         request_by_ask_number(self.db.as_ref(), repo_id, ask_number).await
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "request_asker"))]
-    pub async fn request_asker(
-        &self,
-        request: &Request,
-    ) -> Result<Option<GitHubAccount>, PostgresError> {
-        asker(self.db.as_ref(), request).await
     }
 
     pub async fn begin_request_change_attach(

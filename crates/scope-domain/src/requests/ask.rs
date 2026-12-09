@@ -1,16 +1,17 @@
 use super::{
-    MAIN_PUSH_REQUEST_NAME_PREFIX, PUBLIC_OPEN_ASK_LIMIT, REQUEST_ASK_TEXT_MAX_BYTES,
-    REQUEST_TITLE_MAX_BYTES, Request, RequestActor, RequestActorRole, RequestChange, RequestEvent,
-    RequestEventKind, RequestEventPayload, RequestTimelineMutation, StartRequestMutation,
-    advance_request_activity, ensure_event_id_available, ensure_request_matches,
-    links::RESOLVE_INSTEAD_OF_ATTACHING, request_actor_role, request_identity_audit_fact,
-    validate_body_size, validate_chosen_request_name, validate_required,
-    validate_start_request_view,
+    PUBLIC_OPEN_ASK_LIMIT, REQUEST_ASK_TEXT_MAX_BYTES, REQUEST_TITLE_MAX_BYTES, Request,
+    RequestActor, RequestActorRole, RequestChange, RequestEvent, RequestEventKind,
+    RequestEventPayload, RequestTimelineMutation, StartRequestMutation, advance_request_activity,
+    ensure_event_id_available, ensure_request_matches, links::RESOLVE_INSTEAD_OF_ATTACHING,
+    request_actor_role, request_identity_audit_fact, validate_body_size,
+    validate_chosen_request_name, validate_required, validate_start_request_view,
 };
 use crate::{
     error::DomainError,
     views::{ViewId, Views},
 };
+
+const MAIN_PUSH_REQUEST_NAME_PREFIX: &str = "main-push-";
 
 pub const NATIVE_ASK_REQUEST_NAME_PREFIX: &str = "r-";
 pub const GITHUB_ISSUE_REQUEST_NAME_PREFIX: &str = "gh-";

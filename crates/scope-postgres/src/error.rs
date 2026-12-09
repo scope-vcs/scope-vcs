@@ -32,19 +32,12 @@ macro_rules! message_errors {
 }
 
 impl PostgresError {
-    pub fn invalid_input(error: impl std::fmt::Display) -> Self {
+    pub(crate) fn invalid_input(error: impl std::fmt::Display) -> Self {
         Self::new(PostgresErrorKind::InvalidInput, error.to_string())
     }
 
     pub fn internal(error: impl std::error::Error + 'static) -> Self {
         Self::new(failure_kind(&error), error.to_string())
-    }
-
-    pub fn is_retryable(&self) -> bool {
-        matches!(
-            self.kind,
-            PostgresErrorKind::Deadlock | PostgresErrorKind::SerializationFailure
-        )
     }
 
     message_errors! {

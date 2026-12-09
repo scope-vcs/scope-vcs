@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    api::{Bearer, RequestSummaryResponse, VcsBackend},
+    api::{Bearer, RequestSummaryResponse},
     display::terminal_text,
     error::CliError,
     git_repo::{
@@ -19,10 +19,6 @@ const RESTACK_ONTO_KEY: &str = "scopeRequestRestackOnto";
 const RESTACK_BASE_KEY: &str = "scopeRequestRestackBase";
 const REVISION_KEY: &str = "scopeRequestRevision";
 const PUSHED_KEY: &str = "scopePushedLocal";
-
-pub(super) fn is_native(context: &local::RequestContext) -> bool {
-    context.repo.vcs_backend == VcsBackend::Native
-}
 
 fn view_url(context: &local::RequestContext, view: &ViewId) -> String {
     context.target.url_for_view(&view.clone().into())
@@ -230,7 +226,7 @@ fn push_ref(
     let fresh_change = change::request_change(&fresh)?;
     let seen = branch_config_value(repo, branch, REVISION_KEY)?;
     if seen.is_some_and(|seen| seen != fresh_change.head_oid.as_str()) {
-        return Err(CliError::from(local::RequestLeaseConflict::MovedOnServer).into());
+        return Err(local::request_moved_on_server().into());
     }
     push_head_to_ref_with_bearer(
         &view_url(context, &request.view),

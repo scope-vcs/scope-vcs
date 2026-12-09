@@ -247,8 +247,6 @@ routes! {
         REPO_MEMBER = "/v1/repos/{owner}/{repo}/members/{member_user_id}" => "repoMember";
         REPOSITORY_INVITE = "/v1/repository-invites/{token}" => "repositoryInvite";
         REPOSITORY_INVITE_ACCEPT = "/v1/repository-invites/{token}/accept" => "repositoryInviteAccept";
-        REPO_PROJECTION_PREVIEW = "/v1/repos/{owner}/{repo}/projection-preview"
-            => "repoProjectionPreview";
         GIT_REPO = "/git/{view}/{org}/{repo}" => "gitRepo", git_repo(view: &str, org: &str, repo: &str);
     }
     internal {

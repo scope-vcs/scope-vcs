@@ -1,7 +1,4 @@
-use crate::{
-    BackendError, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart, is_hex_id_32,
-    random_hex_id, sync_directory,
-};
+use crate::{BackendError, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart};
 use async_trait::async_trait;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
@@ -298,6 +295,25 @@ fn validate_upload_id(upload_id: &str) -> Result<(), BackendError> {
 fn random_upload_id() -> Result<String, BackendError> {
     random_hex_id()
         .map_err(|error| BackendError::new(format!("creating multipart upload id: {error}")))
+}
+
+fn is_hex_id_32(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn random_hex_id() -> Result<String, getrandom::Error> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes)?;
+    Ok(hex::encode(bytes))
+}
+
+async fn sync_directory(directory: PathBuf) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || std::fs::File::open(directory)?.sync_all())
+        .await
+        .map_err(std::io::Error::other)?
 }
 
 #[cfg(test)]

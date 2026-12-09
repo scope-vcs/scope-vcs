@@ -1,11 +1,5 @@
 use super::{
-    RepositoryStore, begin_metadata_read_snapshot, entities,
-    integer_columns::i64_to_u64,
-    landing_files::repository_landing_file,
-    projection_read_models::{
-        ProjectionFileLookup, load_live_projection_file_for_view,
-        load_live_projection_file_sizes_for_view, load_live_projection_files_for_view,
-    },
+    RepositoryStore, begin_metadata_read_snapshot, entities, integer_columns::i64_to_u64,
     repository_from_model,
 };
 use sea_orm::{
@@ -16,20 +10,12 @@ use std::collections::BTreeMap;
 use {
     crate::error::PostgresError,
     scope_domain::{
-        landing_file::{REPOSITORY_LANDING_FILE_PATH, RepositoryLandingFile},
-        policy::ScopePath,
-        projection_views::{
-            ProjectionViewFile, ProjectionViewFileContent, has_visible_projected_non_control_files,
-            projected_file_content as domain_projected_file_content,
-            projected_file_contents as domain_projected_file_contents,
-            projected_files as domain_projected_files,
-        },
         repository::access::{
             RepositoryAccess, RepositoryActor, can_read_repository, repository_access_for_user_id,
         },
         repository::collaboration::RepositoryMemberPermissions,
         repository::{RepoLifecycleState, Repository, VcsBackend, repo_id},
-        views::{ViewId, Views},
+        views::Views,
     },
 };
 
@@ -53,12 +39,6 @@ pub struct RepoSummaryRead {
 pub struct OwnerProfileRead {
     pub handle: String,
     pub repositories: Vec<RepoSummaryRead>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RepoLiveFileWithLandingContent {
-    pub projected: ProjectionViewFileContent,
-    pub landing_file: Option<RepositoryLandingFile>,
 }
 
 #[derive(Clone, Debug, FromQueryResult)]
@@ -125,51 +105,6 @@ impl RepositoryStore {
         tx.commit().await?;
         Ok(summary)
     }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repo_live_files"))]
-    pub async fn repo_live_files(
-        &self,
-        owner: &str,
-        name: &str,
-        viewer_user_id: Option<&str>,
-        view: Option<&ViewId>,
-    ) -> Result<Option<Vec<ProjectionViewFile>>, PostgresError> {
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let files = repo_live_files_tx(&tx, owner, name, viewer_user_id, view).await?;
-        tx.commit().await?;
-        Ok(files)
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repo_live_file_sizes"))]
-    pub async fn repo_live_file_sizes(
-        &self,
-        owner: &str,
-        name: &str,
-        viewer_user_id: Option<&str>,
-        view: Option<&ViewId>,
-    ) -> Result<Option<Vec<(String, u64)>>, PostgresError> {
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let sizes = repo_live_file_sizes_tx(&tx, owner, name, viewer_user_id, view).await?;
-        tx.commit().await?;
-        Ok(sizes)
-    }
-
-    #[tracing::instrument(skip_all, fields(otel.kind = "client", db.system.name = "postgresql", db.operation.name = "repo_live_file_with_landing_content"))]
-    pub async fn repo_live_file_with_landing_content(
-        &self,
-        owner: &str,
-        name: &str,
-        viewer_user_id: Option<&str>,
-        view: Option<&ViewId>,
-        path: &ScopePath,
-    ) -> Result<Option<RepoLiveFileWithLandingContent>, PostgresError> {
-        let tx = begin_metadata_read_snapshot(self.db.as_ref()).await?;
-        let content =
-            repo_live_file_with_landing_content_tx(&tx, owner, name, viewer_user_id, view, path)
-                .await?;
-        tx.commit().await?;
-        Ok(content)
-    }
 }
 
 async fn owner_profile_tx<C>(
@@ -222,122 +157,6 @@ where
     let mut summary = summary_from_row(row, access)?;
     load_open_request_counts(conn, std::slice::from_mut(&mut summary)).await?;
     Ok(Some(summary))
-}
-
-async fn repo_live_files_tx<C>(
-    conn: &C,
-    owner: &str,
-    name: &str,
-    viewer_user_id: Option<&str>,
-    requested_view: Option<&ViewId>,
-) -> Result<Option<Vec<ProjectionViewFile>>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    let Some((row, access)) = readable_repo_row(conn, owner, name, viewer_user_id).await? else {
-        return Ok(None);
-    };
-
-    let view = readable_view(&access, &row.views()?, requested_view)?;
-    if let Some(files) =
-        load_live_projection_files_for_view(conn, &row.id, row.content_version()?, view).await?
-    {
-        return Ok(Some(files));
-    }
-
-    let repo = hydrate_repo_from_row_id(conn, &row.id).await?;
-    Ok(Some(domain_projected_files(
-        &repo,
-        repo.repo_config.views(),
-        view,
-    )))
-}
-
-async fn repo_live_file_sizes_tx<C>(
-    conn: &C,
-    owner: &str,
-    name: &str,
-    viewer_user_id: Option<&str>,
-    requested_view: Option<&ViewId>,
-) -> Result<Option<Vec<(String, u64)>>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    let Some((row, access)) = readable_repo_row(conn, owner, name, viewer_user_id).await? else {
-        return Ok(None);
-    };
-
-    let view = readable_view(&access, &row.views()?, requested_view)?;
-    if let Some(sizes) =
-        load_live_projection_file_sizes_for_view(conn, &row.id, row.content_version()?, view)
-            .await?
-    {
-        return Ok(Some(sizes));
-    }
-
-    let repo = hydrate_repo_from_row_id(conn, &row.id).await?;
-    Ok(Some(
-        domain_projected_file_contents(&repo, repo.repo_config.views(), view)
-            .into_iter()
-            .map(|content| {
-                (
-                    content.file.path.as_str().to_string(),
-                    content.blob.size_bytes,
-                )
-            })
-            .collect(),
-    ))
-}
-
-async fn repo_live_file_with_landing_content_tx<C>(
-    conn: &C,
-    owner: &str,
-    name: &str,
-    viewer_user_id: Option<&str>,
-    requested_view: Option<&ViewId>,
-    path: &ScopePath,
-) -> Result<Option<RepoLiveFileWithLandingContent>, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    let Some((row, access)) = readable_repo_row(conn, owner, name, viewer_user_id).await? else {
-        return Ok(None);
-    };
-    let view = readable_view(&access, &row.views()?, requested_view)?;
-    let lookup =
-        load_live_projection_file_for_view(conn, &row.id, row.content_version()?, view, path)
-            .await?;
-    let content = match lookup {
-        ProjectionFileLookup::Found(content) => Some(content),
-        ProjectionFileLookup::Missing => None,
-        ProjectionFileLookup::NotReady => {
-            let repo = hydrate_repo_from_row_id(conn, &row.id).await?;
-            domain_projected_file_content(&repo, repo.repo_config.views(), view, path)
-        }
-    };
-    let Some(projected) = content else {
-        return Ok(None);
-    };
-    let landing_file = if path.as_str() == REPOSITORY_LANDING_FILE_PATH {
-        repository_landing_file(conn, &row.id).await?
-    } else {
-        None
-    };
-    Ok(Some(RepoLiveFileWithLandingContent {
-        projected,
-        landing_file,
-    }))
-}
-
-fn readable_view<'a>(
-    access: &'a RepositoryAccess,
-    views: &Views,
-    requested: Option<&'a ViewId>,
-) -> Result<&'a ViewId, PostgresError> {
-    match requested.or(access.reader_view()) {
-        Some(view) if access.can_read_view(views, view) => Ok(view),
-        Some(_) | None => Err(PostgresError::permission_denied("view access required")),
-    }
 }
 
 async fn repo_read_row_by_owner_name<C>(
@@ -449,19 +268,6 @@ where
     Ok(permissions)
 }
 
-async fn hydrate_repo_from_row_id<C>(conn: &C, repo_id: &str) -> Result<Repository, PostgresError>
-where
-    C: ConnectionTrait,
-{
-    let row = entities::repository::Entity::find_by_id(repo_id.to_string())
-        .one(conn)
-        .await?
-        .ok_or_else(|| {
-            PostgresError::internal_message("repository row disappeared while reading")
-        })?;
-    repository_from_model(conn, row).await
-}
-
 async fn readable_repo_row<C>(
     conn: &C,
     owner: &str,
@@ -563,33 +369,8 @@ async fn public_repository_visible<C: ConnectionTrait>(
     conn: &C,
     row: &RepoReadRow,
 ) -> Result<bool, PostgresError> {
-    let repo_id = row.id.as_str();
-    let content_version = row.content_version()?;
-    if row.vcs_backend == "native" {
-        let config = super::decode_json(row.repo_config.clone())?;
-        return super::native_vcs::public_files_visible(conn, repo_id, &config).await;
-    }
-    let views = super::projection_read_models::repository_views(conn, repo_id).await?;
-    let Some(public_view) = views.anyone() else {
-        return Ok(false);
-    };
-    if let Some(view) = super::projection_read_models::live_projection_read_model(
-        conn,
-        repo_id,
-        content_version,
-        public_view,
-    )
-    .await?
-    {
-        return Ok(view.visible_files);
-    }
-
-    let repo = hydrate_repo_from_row_id(conn, repo_id).await?;
-    Ok(has_visible_projected_non_control_files(
-        &repo,
-        repo.repo_config.views(),
-        public_view,
-    ))
+    let config = super::decode_json(row.repo_config.clone())?;
+    super::native_vcs::public_files_visible(conn, row.id.as_str(), &config).await
 }
 
 impl RepoReadRow {

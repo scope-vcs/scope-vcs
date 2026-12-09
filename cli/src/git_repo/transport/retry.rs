@@ -1,4 +1,4 @@
-use crate::error::{CliError, GitRetrySafety};
+use crate::error::CliError;
 use std::time::Duration;
 
 const RETRY_DELAYS: [Duration; 3] = [
@@ -9,7 +9,6 @@ const RETRY_DELAYS: [Duration; 3] = [
 const IMMEDIATE_RETRY_DELAYS: [Duration; 3] = [Duration::ZERO; 3];
 
 pub(super) fn with_git_retries<T>(
-    retry_safety: GitRetrySafety,
     operation: impl FnMut() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     let delays = if cfg!(test) {
@@ -17,13 +16,7 @@ pub(super) fn with_git_retries<T>(
     } else {
         &RETRY_DELAYS
     };
-    retry_with_delays(
-        delays,
-        retry_safety,
-        std::thread::sleep,
-        announce_retry,
-        operation,
-    )
+    retry_with_delays(delays, std::thread::sleep, announce_retry, operation)
 }
 
 fn announce_retry(delay: Duration, next_attempt: usize, attempts: usize) {
@@ -37,7 +30,6 @@ fn announce_retry(delay: Duration, next_attempt: usize, attempts: usize) {
 
 fn retry_with_delays<T>(
     delays: &[Duration],
-    retry_safety: GitRetrySafety,
     mut wait: impl FnMut(Duration),
     mut announce: impl FnMut(Duration, usize, usize),
     mut operation: impl FnMut() -> anyhow::Result<T>,
@@ -52,7 +44,7 @@ fn retry_with_delays<T>(
         let Some(&delay) = delays.next() else {
             return Err(error);
         };
-        if !may_retry(retry_safety, &error) {
+        if !may_retry(&error) {
             return Err(error);
         }
         let next_attempt = attempts - delays.len();
@@ -61,11 +53,10 @@ fn retry_with_delays<T>(
     }
 }
 
-fn may_retry(retry_safety: GitRetrySafety, error: &anyhow::Error) -> bool {
-    matches!(retry_safety, GitRetrySafety::Idempotent)
-        && error
-            .downcast_ref::<CliError>()
-            .is_some_and(|error| error.response().retryable)
+fn may_retry(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<CliError>()
+        .is_some_and(|error| error.response().retryable)
 }
 
 #[cfg(test)]
@@ -77,7 +68,6 @@ mod tests {
         CliError::git_failure(
             "git fetch failed",
             "fatal: unable to access: The requested URL returned error: 503",
-            GitRetrySafety::Idempotent,
         )
         .into()
     }
@@ -93,18 +83,13 @@ mod tests {
         result: anyhow::Result<usize>,
     }
 
-    fn run(
-        retry_safety: GitRetrySafety,
-        mut outcomes: Vec<anyhow::Result<()>>,
-        delays: &[Duration],
-    ) -> Run {
+    fn run(mut outcomes: Vec<anyhow::Result<()>>, delays: &[Duration]) -> Run {
         outcomes.reverse();
         let mut calls = 0;
         let mut waits = Vec::new();
         let mut announcements = 0;
         let result = retry_with_delays(
             delays,
-            retry_safety,
             |delay| waits.push(delay),
             |_, _, _| announcements += 1,
             || {
@@ -123,7 +108,6 @@ mod tests {
     #[test]
     fn a_temporary_failure_is_retried_until_it_succeeds() {
         let run = run(
-            GitRetrySafety::Idempotent,
             vec![Err(unavailable()), Err(unavailable()), Ok(())],
             &RETRY_DELAYS,
         );
@@ -134,11 +118,7 @@ mod tests {
 
     #[test]
     fn exhausted_attempts_return_the_last_error() {
-        let run = run(
-            GitRetrySafety::Idempotent,
-            (0..4).map(|_| Err(unavailable())).collect(),
-            &RETRY_DELAYS,
-        );
+        let run = run((0..4).map(|_| Err(unavailable())).collect(), &RETRY_DELAYS);
         let error = run.result.unwrap_err();
         assert_eq!(run.calls, 4);
         assert_eq!(run.waits, RETRY_DELAYS);
@@ -149,24 +129,8 @@ mod tests {
     }
 
     #[test]
-    fn a_push_that_may_create_a_request_is_never_retried() {
-        let run = run(
-            GitRetrySafety::MayCreateRequest,
-            vec![Err(unavailable()), Ok(())],
-            &RETRY_DELAYS,
-        );
-        assert!(run.result.is_err());
-        assert_eq!(run.calls, 1);
-        assert!(run.waits.is_empty());
-    }
-
-    #[test]
     fn a_permanent_failure_is_not_retried() {
-        let run = run(
-            GitRetrySafety::Idempotent,
-            vec![Err(rejected()), Ok(())],
-            &RETRY_DELAYS,
-        );
+        let run = run(vec![Err(rejected()), Ok(())], &RETRY_DELAYS);
         assert!(run.result.is_err());
         assert_eq!(run.calls, 1);
         assert!(run.waits.is_empty());
