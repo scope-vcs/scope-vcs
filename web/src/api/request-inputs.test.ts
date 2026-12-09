@@ -215,15 +215,6 @@ test('attachment inputs enforce generated transfer and media target shapes', () 
     parsers.parseRetryAttachmentInput({ ...request, attachment_id: 'attachment-one', operation_id: 'retry-one' }),
     { ...request, attachment_id: 'attachment-one', operation_id: 'retry-one' },
   )
-  assert.deepEqual(
-    parsers.parseGrantAttachmentInput({ ...request, attachment_id: 'attachment-one', target: { kind: 'original' } }),
-    { ...request, attachment_id: 'attachment-one', target: { kind: 'original' } },
-  )
-  assert.throws(() => parsers.parseGrantAttachmentInput({
-    ...request,
-    attachment_id: 'attachment-one',
-    target: { kind: 'derivative' },
-  }))
 })
 
 test('every route server function binds at most one validator, taken from an API input module', () => {

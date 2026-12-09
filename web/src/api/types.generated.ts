@@ -154,7 +154,7 @@ export type FinishRequestAttachmentRequest = { upload_id: string, parts: Array<R
 
 export type RetryRequestAttachmentRequest = { operation_id: string, };
 
-export type RequestAttachmentListResponse = { attachments: Array<RequestAttachmentResponse>, };
+export type RequestAttachmentListResponse = { attachments: Array<RequestAttachmentResponse>, media_cache_key: string, };
 
 export type RequestAttachmentResponse = { id: string, request_id: string, uploader_user_id: string, filename: string, declared_media_type: string, detected_media_type: string | null, kind: RequestAttachmentKind, size_bytes: number, sha256: string, state: RequestAttachmentState, original_download_available: boolean, failure: RequestAttachmentFailureResponse | null, image: RequestAttachmentImageMetadataResponse | null, video: RequestAttachmentVideoMetadataResponse | null, derivatives: Array<RequestAttachmentDerivativeResponse>, created_at_unix: number, updated_at_unix: number, };
 
@@ -697,6 +697,8 @@ export const ApiRouteTemplates = {
   repoRequestAttachmentFinish: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/finish",
   repoRequestAttachmentRetry: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/retry",
   repoRequestAttachmentMediaGrant: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/media-grant",
+  repoRequestAttachmentOriginal: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/original",
+  repoRequestAttachmentDerivative: "/v1/repos/{owner}/{repo}/requests/{request_id}/attachments/{attachment_id}/derivatives/{derivative_id}",
   repoFiles: "/v1/repos/{owner}/{repo}/files",
   repoFileContent: "/v1/repos/{owner}/{repo}/files/content",
   repoLanguages: "/v1/repos/{owner}/{repo}/languages",

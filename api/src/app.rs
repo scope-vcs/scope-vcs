@@ -7,12 +7,16 @@ use axum::{
     Router,
     http::{
         Method,
-        header::{AUTHORIZATION, CONTENT_TYPE},
+        header::{
+            ACCEPT_RANGES, AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
+            CONTENT_TYPE, ETAG, IF_NONE_MATCH, RANGE,
+        },
     },
     middleware,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 use scope_api_contract::routes;
+use std::time::Duration;
 use tower_http::{
     cors::{Any, CorsLayer},
     limit::RequestBodyLimitLayer,
@@ -50,7 +54,19 @@ fn self_limited_routes(native_vcs_enabled: bool) -> Router<AppState> {
         .route(routes::REPO_EVENTS, get(http::repo_events::repo_events))
         .route(routes::GIT_INFO_REFS, get(git::git_info_refs))
         .route(routes::GIT_RECEIVE_PACK, post(git::git_receive_pack))
-        .route(routes::GIT_UPLOAD_PACK, post(git::git_upload_pack_rpc));
+        .route(routes::GIT_UPLOAD_PACK, post(git::git_upload_pack_rpc))
+        .route(
+            routes::MEDIA_UPLOAD_PART,
+            put(http::request_media::put_upload_part),
+        )
+        .route(
+            routes::REPO_REQUEST_ATTACHMENT_ORIGINAL,
+            get(http::request_media::get_original).head(http::request_media::get_original),
+        )
+        .route(
+            routes::REPO_REQUEST_ATTACHMENT_DERIVATIVE,
+            get(http::request_media::get_derivative).head(http::request_media::get_derivative),
+        );
     if native_vcs_enabled {
         router.merge(crate::vcs::routes())
     } else {
@@ -470,7 +486,16 @@ pub fn router(state: AppState) -> Router {
                     Method::PUT,
                     Method::DELETE,
                 ])
-                .allow_headers([AUTHORIZATION, CONTENT_TYPE]),
+                .allow_headers([AUTHORIZATION, CONTENT_TYPE, IF_NONE_MATCH, RANGE])
+                .max_age(Duration::from_secs(2 * 60 * 60))
+                .expose_headers([
+                    ACCEPT_RANGES,
+                    CONTENT_DISPOSITION,
+                    CONTENT_LENGTH,
+                    CONTENT_RANGE,
+                    CONTENT_TYPE,
+                    ETAG,
+                ]),
         )
         .layer(scope_service_runtime::request_tracing())
 }

@@ -72,7 +72,7 @@ try {
     }
     const prepared = await api(`${attachmentsPath}/prepare`, intent)
     const mediaOrigin = origin(prepared.transfer.media_base_url, 'media')
-    if (expectedMediaOrigin) assert.equal(mediaOrigin, expectedMediaOrigin)
+    assert.equal(mediaOrigin, expectedMediaOrigin ?? apiOrigin)
     const receipts = []
     const partBytes = prepared.transfer.preferred_part_bytes
     assert(partBytes > 0 && partBytes <= 8 * 1024 * 1024, 'part size must remain bounded')
@@ -119,23 +119,25 @@ try {
     const repeatedFinish = await api(`${attachmentPath}/finish`, finishBody)
     assert.equal(repeatedFinish.id, attachment.id)
     assert.equal(repeatedFinish.state, 'Ready', 'finish retry must preserve conversion')
-    const original = await api(`${attachmentPath}/media-grant`, { target: { kind: 'original' } })
-    assert.equal(new URL(original.media_url).origin, mediaOrigin)
-    const head = await mediaFetch(original.media_url, { method: 'HEAD' })
+    const listed = await api(attachmentsPath)
+    assert(typeof listed.media_cache_key === 'string' && listed.media_cache_key.length > 0, 'media_cache_key is required')
+    const originalUrl = `${apiOrigin}${attachmentPath}/original`
+    const mediaAuth = { Authorization: `Bearer ${token}`, 'x-scope-cli-protocol': '5' }
+    const head = await mediaFetch(originalUrl, { method: 'HEAD', headers: mediaAuth })
     assert.equal(head.status, 200)
     assert.equal(Number(head.headers.get('content-length')), size)
     assert.equal(head.headers.get('accept-ranges'), 'bytes')
-    assert.match(head.headers.get('cache-control') ?? '', /no-store|private/)
+    assert.match(head.headers.get('cache-control') ?? '', /no-store/)
     assert(head.headers.get('etag'), 'original ETag is required')
     const playbackStartBegan = performance.now()
-    const playbackStart = await mediaFetch(original.media_url, { headers: { Range: 'bytes=0-15' } })
+    const playbackStart = await mediaFetch(originalUrl, { headers: { ...mediaAuth, Range: 'bytes=0-15' } })
     assert.equal(playbackStart.status, 206)
     assert.equal((await playbackStart.arrayBuffer()).byteLength, Math.min(16, size))
     const playbackStartMillis = performance.now() - playbackStartBegan
     const rangeStart = Math.min(size - 1, Math.max(0, partBytes - 3))
     const rangeEnd = Math.min(size - 1, rangeStart + 8)
     const seekBegan = performance.now()
-    const range = await mediaFetch(original.media_url, { headers: { Range: `bytes=${rangeStart}-${rangeEnd}` } })
+    const range = await mediaFetch(originalUrl, { headers: { ...mediaAuth, Range: `bytes=${rangeStart}-${rangeEnd}` } })
     assert.equal(range.status, 206)
     assert.equal(range.headers.get('content-range'), `bytes ${rangeStart}-${rangeEnd}/${size}`)
     const expected = Buffer.alloc(rangeEnd - rangeStart + 1)
@@ -143,11 +145,11 @@ try {
     try { await local.read(expected, 0, expected.length, rangeStart) } finally { await local.close() }
     assert.deepEqual(Buffer.from(await range.arrayBuffer()), expected)
     const seekMillis = performance.now() - seekBegan
-    const unsatisfiable = await mediaFetch(original.media_url, { headers: { Range: `bytes=${size}-` } })
+    const unsatisfiable = await mediaFetch(originalUrl, { headers: { ...mediaAuth, Range: `bytes=${size}-` } })
     assert.equal(unsatisfiable.status, 416)
     assert.equal(unsatisfiable.headers.get('content-range'), `bytes */${size}`)
     const fullDownloadBegan = performance.now()
-    const full = await mediaFetch(original.media_url)
+    const full = await mediaFetch(originalUrl, { headers: mediaAuth })
     assert.equal(full.status, 200)
     const returnedDigest = createHash('sha256')
     for await (const bytes of full.body) returnedDigest.update(bytes)
@@ -155,13 +157,24 @@ try {
     const fullDownloadMillis = performance.now() - fullDownloadBegan
     const derivatives = []
     for (const derivative of attachment.derivatives) {
-      const grant = await api(`${attachmentPath}/media-grant`, {
-        target: { kind: 'derivative', derivative_id: derivative.id },
-      })
-      const response = await mediaFetch(grant.media_url, { headers: { Range: 'bytes=0-15' } })
+      const derivativeUrl = `${apiOrigin}${attachmentPath}/derivatives/${encodeURIComponent(derivative.id)}?k=${encodeURIComponent(listed.media_cache_key)}`
+      const response = await mediaFetch(derivativeUrl, { headers: { ...mediaAuth, Range: 'bytes=0-15' } })
       assert.equal(response.status, 206)
       assert.equal(response.headers.get('content-type'), derivative.media_type)
+      assert.match(response.headers.get('cache-control') ?? '', /immutable/)
+      const etag = response.headers.get('etag')
+      assert(etag, 'derivative ETag is required')
       assert.equal((await response.arrayBuffer()).byteLength, Math.min(16, derivative.size_bytes))
+      const notModified = await mediaFetch(derivativeUrl, { headers: { ...mediaAuth, 'If-None-Match': etag } })
+      assert.equal(notModified.status, 304)
+      await notModified.body?.cancel()
+      const wrongKey = await mediaFetch(
+        `${apiOrigin}${attachmentPath}/derivatives/${encodeURIComponent(derivative.id)}?k=invalid-key`,
+        { headers: mediaAuth },
+      )
+      assert.equal(wrongKey.status, 200)
+      assert.equal(wrongKey.headers.get('cache-control'), 'private, no-cache, no-transform')
+      await wrongKey.body?.cancel()
       derivatives.push({ id: derivative.id, kind: derivative.kind, size_bytes: derivative.size_bytes })
     }
     assert(derivatives.length > 0, 'processing must create a preview')

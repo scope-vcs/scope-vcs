@@ -49,13 +49,11 @@ type MarkdownNode = {
   children?: MarkdownNode[]
 }
 
-export function requestAttachmentContentCount(
-  text: string,
-  attachments: ReadonlyArray<{ localId: string; attachmentId: string | null }>,
-) {
+export function requestAttachmentIdsInMarkdown(text: string): string[] {
   const root = fromMarkdown(text)
   const definitions = new Map<string, string>()
-  const ids = new Set<string>()
+  const ids: string[] = []
+  const seen = new Set<string>()
   function visit(node: MarkdownNode, read: (node: MarkdownNode) => void) {
     read(node)
     for (const child of node.children ?? []) visit(child, read)
@@ -72,8 +70,19 @@ export function requestAttachmentContentCount(
         ? definitions.get(node.identifier.toUpperCase())
         : undefined
     const id = requestAttachmentIdFromUrl(url)
-    if (id) ids.add(id)
+    if (id && !seen.has(id)) {
+      seen.add(id)
+      ids.push(id)
+    }
   })
+  return ids
+}
+
+export function requestAttachmentContentCount(
+  text: string,
+  attachments: ReadonlyArray<{ localId: string; attachmentId: string | null }>,
+) {
+  const ids = new Set(requestAttachmentIdsInMarkdown(text))
   for (const attachment of attachments) ids.add(attachment.attachmentId ?? attachment.localId)
   return ids.size
 }

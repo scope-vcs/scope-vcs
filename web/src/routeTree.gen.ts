@@ -36,6 +36,8 @@ import { Route as OwnerRepoUpdatesEntryIdRouteImport } from './routes/$owner.$re
 import { Route as OwnerRepoRequestsRequestIdDiscussionRouteImport } from './routes/$owner.$repo.requests.$requestId._discussion'
 import { Route as OwnerRepoRequestsRequestIdChangesRouteImport } from './routes/$owner.$repo.requests.$requestId.changes'
 import { Route as OwnerRepoRequestsRequestIdDiscussionIndexRouteImport } from './routes/$owner.$repo.requests.$requestId._discussion.index'
+import { Route as ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRouteImport } from './routes/api.media.$owner.$repo.$requestId.$attachmentId.original'
+import { Route as ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRouteImport } from './routes/api.media.$owner.$repo.$requestId.$attachmentId.derivatives.$derivativeId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -174,6 +176,20 @@ const OwnerRepoRequestsRequestIdDiscussionIndexRoute =
     path: '/',
     getParentRoute: () => OwnerRepoRequestsRequestIdDiscussionRoute,
   } as any)
+const ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRoute =
+  ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRouteImport.update({
+    id: '/api/media/$owner/$repo/$requestId/$attachmentId/original',
+    path: '/api/media/$owner/$repo/$requestId/$attachmentId/original',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRoute =
+  ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRouteImport.update(
+    {
+      id: '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId',
+      path: '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId',
+      getParentRoute: () => rootRouteImport,
+    } as any,
+  )
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -201,6 +217,8 @@ export interface FileRoutesByFullPath {
   '/$owner/$repo/runs/': typeof OwnerRepoRunsIndexRoute
   '/$owner/$repo/requests/$requestId/changes': typeof OwnerRepoRequestsRequestIdChangesRoute
   '/$owner/$repo/requests/$requestId/': typeof OwnerRepoRequestsRequestIdDiscussionIndexRoute
+  '/api/media/$owner/$repo/$requestId/$attachmentId/original': typeof ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRoute
+  '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId': typeof ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -223,6 +241,8 @@ export interface FileRoutesByTo {
   '/$owner/$repo/requests': typeof OwnerRepoRequestsIndexRoute
   '/$owner/$repo/runs': typeof OwnerRepoRunsIndexRoute
   '/$owner/$repo/requests/$requestId/changes': typeof OwnerRepoRequestsRequestIdChangesRoute
+  '/api/media/$owner/$repo/$requestId/$attachmentId/original': typeof ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRoute
+  '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId': typeof ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -253,6 +273,8 @@ export interface FileRoutesById {
   '/$owner/$repo/requests/$requestId/_discussion': typeof OwnerRepoRequestsRequestIdDiscussionRouteWithChildren
   '/$owner/$repo/requests/$requestId/changes': typeof OwnerRepoRequestsRequestIdChangesRoute
   '/$owner/$repo/requests/$requestId/_discussion/': typeof OwnerRepoRequestsRequestIdDiscussionIndexRoute
+  '/api/media/$owner/$repo/$requestId/$attachmentId/original': typeof ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRoute
+  '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId': typeof ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -282,6 +304,8 @@ export interface FileRouteTypes {
     | '/$owner/$repo/runs/'
     | '/$owner/$repo/requests/$requestId/changes'
     | '/$owner/$repo/requests/$requestId/'
+    | '/api/media/$owner/$repo/$requestId/$attachmentId/original'
+    | '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -304,6 +328,8 @@ export interface FileRouteTypes {
     | '/$owner/$repo/requests'
     | '/$owner/$repo/runs'
     | '/$owner/$repo/requests/$requestId/changes'
+    | '/api/media/$owner/$repo/$requestId/$attachmentId/original'
+    | '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId'
   id:
     | '__root__'
     | '/'
@@ -333,6 +359,8 @@ export interface FileRouteTypes {
     | '/$owner/$repo/requests/$requestId/_discussion'
     | '/$owner/$repo/requests/$requestId/changes'
     | '/$owner/$repo/requests/$requestId/_discussion/'
+    | '/api/media/$owner/$repo/$requestId/$attachmentId/original'
+    | '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -347,6 +375,8 @@ export interface RootRouteChildren {
   InvitesTokenRoute: typeof InvitesTokenRoute
   SignInSplatRoute: typeof SignInSplatRoute
   SignUpSplatRoute: typeof SignUpSplatRoute
+  ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRoute: typeof ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRoute
+  ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRoute: typeof ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -540,6 +570,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OwnerRepoRequestsRequestIdDiscussionIndexRouteImport
       parentRoute: typeof OwnerRepoRequestsRequestIdDiscussionRoute
     }
+    '/api/media/$owner/$repo/$requestId/$attachmentId/original': {
+      id: '/api/media/$owner/$repo/$requestId/$attachmentId/original'
+      path: '/api/media/$owner/$repo/$requestId/$attachmentId/original'
+      fullPath: '/api/media/$owner/$repo/$requestId/$attachmentId/original'
+      preLoaderRoute: typeof ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId': {
+      id: '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId'
+      path: '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId'
+      fullPath: '/api/media/$owner/$repo/$requestId/$attachmentId/derivatives/$derivativeId'
+      preLoaderRoute: typeof ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -661,6 +705,10 @@ const rootRouteChildren: RootRouteChildren = {
   InvitesTokenRoute: InvitesTokenRoute,
   SignInSplatRoute: SignInSplatRoute,
   SignUpSplatRoute: SignUpSplatRoute,
+  ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRoute:
+    ApiMediaOwnerRepoRequestIdAttachmentIdOriginalRoute,
+  ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRoute:
+    ApiMediaOwnerRepoRequestIdAttachmentIdDerivativesDerivativeIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

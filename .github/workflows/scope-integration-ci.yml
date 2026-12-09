@@ -307,7 +307,6 @@ jobs:
           SCOPE_MEDIA_SMOKE_TOKEN="$(curl -fsS -X POST http://localhost:8080/v1/dev/cli-session/dev | jq -er '.session_token')" \
             node dev/media-smoke.mjs \
               --api http://localhost:8080 \
-              --media-origin http://localhost:8083 \
               --repo dev/update-demo \
               --source-sha "$SOURCE_SHA" \
               --file "$fixture_dir/fixture.png" \

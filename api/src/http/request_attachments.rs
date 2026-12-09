@@ -51,8 +51,10 @@ pub(crate) async fn list(
         .media()
         .list_request_attachments_for_viewer(&request_id, viewer.as_deref())
         .await?;
+    let media_cache_key = state.media_tokens.media_cache_key(viewer.as_deref());
     Ok(Json(RequestAttachmentListResponse {
         attachments: attachments.into_iter().map(Into::into).collect(),
+        media_cache_key,
     }))
 }
 
@@ -101,8 +103,8 @@ pub(crate) async fn prepare(
         .await?;
     let expires_at_unix = crate::media_grants::media_grant_expires_at(now)?;
     let grant = state
-        .media_grants
-        .sign(&RequestAttachmentUploadGrantClaims {
+        .media_tokens
+        .sign_upload_grant(&RequestAttachmentUploadGrantClaims {
             attachment_id: prepared.attachment.id.clone(),
             repository_id: prepared.attachment.repository_id.clone(),
             request_id: prepared.attachment.request_id.clone(),
@@ -114,7 +116,7 @@ pub(crate) async fn prepare(
         attachment: prepared.attachment.into(),
         transfer: RequestAttachmentTransferResponse {
             upload_id: prepared.upload_id,
-            media_base_url: state.media_grants.endpoint().into(),
+            media_base_url: state.git_public_url.to_string(),
             grant,
             expires_at_unix,
             preferred_part_bytes: limits.preferred_part_bytes,

@@ -47,14 +47,20 @@ function desired() {
   );
 }
 
-function variables(bucketName = "scope-request-media") {
+function bucketVariables(bucketName = "scope-request-media") {
   return {
-    DATABASE_URL: "${{scope-postgres.DATABASE_URL}}",
     SCOPE_MEDIA_BUCKET_NAME: `\${{${bucketName}.BUCKET}}`,
     SCOPE_MEDIA_BUCKET_ENDPOINT: `\${{${bucketName}.ENDPOINT}}`,
     SCOPE_MEDIA_BUCKET_ACCESS_KEY_ID: `\${{${bucketName}.ACCESS_KEY_ID}}`,
     SCOPE_MEDIA_BUCKET_SECRET_ACCESS_KEY: `\${{${bucketName}.SECRET_ACCESS_KEY}}`,
     SCOPE_MEDIA_BUCKET_REGION: `\${{${bucketName}.REGION}}`,
+  };
+}
+
+function variables(bucketName = "scope-request-media") {
+  return {
+    DATABASE_URL: "${{scope-postgres.DATABASE_URL}}",
+    ...bucketVariables(bucketName),
   };
 }
 
@@ -70,10 +76,15 @@ function convergedState() {
         id: "api",
         name: "scope-api",
         variables: {
+          ...bucketVariables(),
           SCOPE_MEDIA_PUBLIC_URL: "https://${{scope-media-api.RAILWAY_PUBLIC_DOMAIN}}",
           SCOPE_MEDIA_GRANT_PRIVATE_KEY: "<sealed>",
+          SCOPE_MEDIA_ENCRYPTION_KEY: "<sealed>",
         },
-        variableMetadata: [{ name: "SCOPE_MEDIA_GRANT_PRIVATE_KEY", isSealed: true }],
+        variableMetadata: [
+          { name: "SCOPE_MEDIA_GRANT_PRIVATE_KEY", isSealed: true },
+          { name: "SCOPE_MEDIA_ENCRYPTION_KEY", isSealed: true },
+        ],
       },
       {
         id: "gateway",
@@ -313,15 +324,17 @@ test("staging keys form one signing pair and one shared encryption key", async (
   );
   assert.deepEqual(values.map(({ serviceId, name }) => ({ serviceId, name })), [
     { serviceId: "api", name: "SCOPE_MEDIA_GRANT_PRIVATE_KEY" },
+    { serviceId: "api", name: "SCOPE_MEDIA_ENCRYPTION_KEY" },
     { serviceId: "gateway", name: "SCOPE_MEDIA_GRANT_PUBLIC_KEY" },
     { serviceId: "gateway", name: "SCOPE_MEDIA_ENCRYPTION_KEY" },
     { serviceId: "worker", name: "SCOPE_MEDIA_ENCRYPTION_KEY" },
   ]);
   const grant = Buffer.from("staging media grant");
   const signature = sign(null, grant, values[0].value);
-  assert.equal(verify(null, grant, values[1].value, signature), true);
-  assert.equal(values[2].value, values[3].value);
-  assert.equal(Buffer.from(values[2].value, "base64").length, 32);
+  assert.equal(verify(null, grant, values[2].value, signature), true);
+  assert.equal(values[1].value, values[3].value);
+  assert.equal(values[3].value, values[4].value);
+  assert.equal(Buffer.from(values[1].value, "base64").length, 32);
 });
 
 test("normalizes Railway's nested deploy config and omitted platform restart defaults", () => {
@@ -354,4 +367,41 @@ test("unwraps raw Railway variable references without resolving them", () => {
 
 test("production reconciliation requires a pinned worker image before reading live state", () => {
   assert.throws(() => desiredMediaState(manifest(), "production"), /requires --worker-image/);
+});
+
+test("existing staging upgrade copies an unsealed encryption key to api without rotating other keys", () => {
+  const state = convergedState();
+  const api = state.services.find(({ name }) => name === "scope-api");
+  delete api.variables.SCOPE_MEDIA_ENCRYPTION_KEY;
+  api.variableMetadata = api.variableMetadata.filter(({ name }) => name !== "SCOPE_MEDIA_ENCRYPTION_KEY");
+  for (const name of ["scope-media-api", "scope-media-worker"]) {
+    const service = state.services.find((entry) => entry.name === name);
+    service.variables.SCOPE_MEDIA_ENCRYPTION_KEY = "existing-unsealed-key";
+    service.variableMetadata = [];
+  }
+
+  const plan = planMediaReconcile(desired(), state);
+  assert.deepEqual(plan.blockers, []);
+  assert.deepEqual(plan.manualActions, []);
+  assert.deepEqual(plan.operations, [{
+    action: "copyStagingEncryptionKey",
+    sourceServiceId: "worker",
+    targetServiceId: "api",
+    targetServiceName: "scope-api",
+  }]);
+  assert(!JSON.stringify(plan).includes("existing-unsealed-key"));
+});
+
+test("existing staging upgrade with sealed keys requests a manual copy instead of key rotation", () => {
+  const state = convergedState();
+  const api = state.services.find(({ name }) => name === "scope-api");
+  delete api.variables.SCOPE_MEDIA_ENCRYPTION_KEY;
+  api.variableMetadata = api.variableMetadata.filter(({ name }) => name !== "SCOPE_MEDIA_ENCRYPTION_KEY");
+
+  const plan = planMediaReconcile(desired(), state);
+  assert.deepEqual(plan.blockers, []);
+  assert.deepEqual(plan.operations, []);
+  assert.deepEqual(plan.manualActions, [
+    "copy existing SCOPE_MEDIA_ENCRYPTION_KEY to scope-api.SCOPE_MEDIA_ENCRYPTION_KEY without rotating existing keys",
+  ]);
 });

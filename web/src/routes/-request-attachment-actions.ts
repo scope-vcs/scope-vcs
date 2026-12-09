@@ -1,13 +1,11 @@
 import {
   parseFinishAttachmentInput,
-  parseGrantAttachmentInput,
   parsePrepareAttachmentInput,
   parseRequestParams,
   parseRetryAttachmentInput,
 } from '@/api/request-inputs'
 import {
   finishRequestAttachment,
-  grantRequestAttachmentMedia,
   loadRequestAttachmentLimits,
   loadRequestAttachments,
   prepareRequestAttachment,
@@ -33,7 +31,12 @@ export const loadRequestAttachmentsForViewer = createServerFn({ method: 'GET' })
       loadRequestAttachments(data),
       loadRequestAttachmentLimits(data),
     ])
-    return { attachments: list.attachments, limits, viewerId: userId }
+    return {
+      attachments: list.attachments,
+      limits,
+      mediaCacheKey: list.media_cache_key,
+      viewerId: userId,
+    }
   })
 
 const prepareAttachment = createServerFn({ method: 'POST' })
@@ -48,13 +51,8 @@ const retryAttachment = createServerFn({ method: 'POST' })
   .validator(parseRetryAttachmentInput)
   .handler(({ data }) => retryRequestAttachment(data))
 
-const grantAttachmentMedia = createServerFn({ method: 'POST' })
-  .validator(parseGrantAttachmentInput)
-  .handler(({ data }) => grantRequestAttachmentMedia(data))
-
 export const requestAttachmentActions: RequestAttachmentActions = {
   finish: (data) => finishAttachment({ data }),
-  grant: (data) => grantAttachmentMedia({ data }),
   limits: (data, signal) => loadAttachmentLimits({ data, signal }),
   list: (data, signal) => listRequestAttachments({ data, signal }),
   prepare: (data) => prepareAttachment({ data }),

@@ -93,6 +93,7 @@ dependencies = [
  "scope-git",
  "scope-git-process",
  "scope-languages",
+ "scope-media-storage",
  "scope-postgres",
  "scope-product-analytics",
  "scope-service-runtime",

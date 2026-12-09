@@ -70,9 +70,9 @@ export function RequestDescription({
       ) : (
         <div className={canEdit ? 'pr-9' : undefined} ref={renderedRef}>
           {description ? (
-            <RequestDiscussionMarkdown source={description} />
+            <RequestDiscussionMarkdown priorityAttachments={2} source={description} />
           ) : ask ? (
-            <RequestDiscussionMarkdown source={ask.text} />
+            <RequestDiscussionMarkdown priorityAttachments={2} source={ask.text} />
           ) : (
             <p className="text-sm leading-6 text-muted-foreground">
               No description yet.

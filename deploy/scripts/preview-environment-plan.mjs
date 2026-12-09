@@ -113,6 +113,7 @@ export function previewVariables({ manifest, domains, current, secrets, clerk })
     SCOPE_API_PUBLIC_URL: url('api'),
     SCOPE_APP_ORIGIN: url('web'),
     SCOPE_BUCKET_SECRET_ACCESS_KEY: blobs('SECRET_ACCESS_KEY'),
+    SCOPE_MEDIA_BUCKET_SECRET_ACCESS_KEY: '${{scope-request-media.SECRET_ACCESS_KEY}}',
   });
   set('web', {
     CLERK_SECRET_KEY: secretKey,
@@ -133,7 +134,7 @@ export function previewVariables({ manifest, domains, current, secrets, clerk })
   });
 
   shared(['api', 'maintenance'], 'SCOPE_OBJECT_ENCRYPTION_KEY', secrets.objectEncryptionKey);
-  shared(['media-api', 'media-worker'], 'SCOPE_MEDIA_ENCRYPTION_KEY', secrets.mediaEncryptionKey);
+  shared(['api', 'media-api', 'media-worker'], 'SCOPE_MEDIA_ENCRYPTION_KEY', secrets.mediaEncryptionKey);
   signingPair(['api', 'SCOPE_MEDIA_GRANT_PRIVATE_KEY'], ['media-api', 'SCOPE_MEDIA_GRANT_PUBLIC_KEY'], secrets.mediaGrant);
 
   return Object.fromEntries(Object.entries(variables).filter(([, values]) => Object.keys(values).length > 0));
@@ -174,7 +175,7 @@ export const KEPT_STAGING_SETTINGS = Object.freeze({
     'SCOPE_GIT_MATERIALIZATION_CONCURRENCY',
     'SCOPE_GIT_RECEIVE_PACK_CONCURRENCY', 'SCOPE_GIT_SEGMENT_INGEST_CONCURRENCY', 'SCOPE_GIT_UPLOAD_PACK_CONCURRENCY',
     'SCOPE_MEDIA_PUBLIC_URL', 'SCOPE_OBJECT_STORE_CONCURRENCY', 'SCOPE_OBJECT_STORE_MAX_BYTES', ...GIT_SEGMENT_SETTINGS,
-    ...BLOB_REFERENCES],
+    ...BLOB_REFERENCES, ...MEDIA_BUCKET],
   web: ['PAGENT_ENABLED', 'SCOPE_API_INTERNAL_URL', 'SCOPE_CLI_INSTALL_URL', 'VITE_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL',
     'VITE_CLERK_SIGN_IN_URL', 'VITE_CLERK_SIGN_UP_FALLBACK_REDIRECT_URL', 'VITE_CLERK_SIGN_UP_URL',
     'VITE_SCOPE_WEB_FORCE_SIGNED_OUT'],
