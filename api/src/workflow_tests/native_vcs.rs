@@ -22,24 +22,24 @@ mod redaction;
 mod request_hardening;
 mod request_parity;
 mod request_parity_policy;
-mod requests;
+pub(super) mod requests;
 mod slabs;
 mod stack_lineage;
 mod web;
 
-const MEMBER_SUBJECT: &str = "user_native_member";
-const MEMBER_EMAIL: &str = "native-member@example.com";
+pub(super) const MEMBER_SUBJECT: &str = "user_native_member";
+pub(super) const MEMBER_EMAIL: &str = "native-member@example.com";
 
-struct Native {
-    state: AppState,
-    app: axum::Router,
+pub(super) struct Native {
+    pub(super) state: AppState,
+    pub(super) app: axum::Router,
 }
 
-fn zone(raw: &str) -> ZoneId {
+pub(super) fn zone(raw: &str) -> ZoneId {
     ZoneId::parse(raw).unwrap()
 }
 
-fn native_config() -> RepoConfig {
+pub(super) fn native_config() -> RepoConfig {
     let mut config = RepoConfig::with_default_zone(zone("public"));
     config.files.rules = vec![RepoConfigFileRule {
         path: "/secret/**".to_string(),
@@ -49,7 +49,7 @@ fn native_config() -> RepoConfig {
     config
 }
 
-async fn native_with(enabled: bool, lifecycle: RepoLifecycleState) -> Native {
+pub(super) async fn native_with(enabled: bool, lifecycle: RepoLifecycleState) -> Native {
     let mut state = test_state_with_repo();
     cache_test_jwks(&state);
     state.native_vcs_enabled = enabled;
@@ -87,19 +87,19 @@ async fn native_with(enabled: bool, lifecycle: RepoLifecycleState) -> Native {
     native
 }
 
-async fn native() -> Native {
+pub(super) async fn native() -> Native {
     native_with(true, RepoLifecycleState::Ready).await
 }
 
-fn owner() -> String {
+pub(super) fn owner() -> String {
     bearer_header()
 }
 
-fn member() -> String {
+pub(super) fn member() -> String {
     bearer_header_for(MEMBER_SUBJECT, MEMBER_EMAIL)
 }
 
-fn upsert(path: &str, contents: &[u8]) -> DeltaOp {
+pub(super) fn upsert(path: &str, contents: &[u8]) -> DeltaOp {
     DeltaOp::Upsert {
         path: ScopePath::parse(path).unwrap(),
         mode: FileMode::Regular,
@@ -108,7 +108,7 @@ fn upsert(path: &str, contents: &[u8]) -> DeltaOp {
     }
 }
 
-fn upload(contents: &[u8]) -> UploadedObject {
+pub(super) fn upload(contents: &[u8]) -> UploadedObject {
     UploadedObject {
         object_id: blob_id(contents),
         bytes: contents.to_vec(),
@@ -116,7 +116,7 @@ fn upload(contents: &[u8]) -> UploadedObject {
 }
 
 impl Native {
-    async fn set_backend(&self, backend: &str) {
+    pub(super) async fn set_backend(&self, backend: &str) {
         self.state
             .metadata
             .admin()
@@ -127,7 +127,7 @@ impl Native {
             .unwrap();
     }
 
-    async fn call(
+    pub(super) async fn call(
         &self,
         method: &str,
         uri: &str,
@@ -142,7 +142,7 @@ impl Native {
         (status, body.to_vec())
     }
 
-    async fn post<T: Serialize>(
+    pub(super) async fn post<T: Serialize>(
         &self,
         action: &str,
         view: &str,
@@ -154,7 +154,7 @@ impl Native {
             .await
     }
 
-    async fn send(
+    pub(super) async fn send(
         &self,
         request: axum::http::request::Builder,
         bearer: Option<&str>,
@@ -180,7 +180,7 @@ impl Native {
         (status, body.to_vec())
     }
 
-    async fn post_binary(
+    pub(super) async fn post_binary(
         &self,
         action: &str,
         view: &str,
@@ -194,7 +194,7 @@ impl Native {
         self.send(request, bearer, body).await
     }
 
-    async fn post_upload<T: UploadRequest>(
+    pub(super) async fn post_upload<T: UploadRequest>(
         &self,
         action: &str,
         view: &str,
@@ -205,7 +205,7 @@ impl Native {
             .await
     }
 
-    async fn ok<T: Serialize, R: DeserializeOwned>(
+    pub(super) async fn ok<T: Serialize, R: DeserializeOwned>(
         &self,
         action: &str,
         view: &str,
@@ -222,7 +222,12 @@ impl Native {
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    async fn prepare(&self, view: &str, bearer: &str, ops: &[DeltaOp]) -> PrepareResponse {
+    pub(super) async fn prepare(
+        &self,
+        view: &str,
+        bearer: &str,
+        ops: &[DeltaOp],
+    ) -> PrepareResponse {
         self.ok(
             "prepare",
             view,
@@ -236,7 +241,7 @@ impl Native {
         .await
     }
 
-    async fn apply_raw(
+    pub(super) async fn apply_raw(
         &self,
         view: &str,
         bearer: &str,
@@ -253,7 +258,7 @@ impl Native {
         self.post("apply", view, Some(bearer), &request).await
     }
 
-    async fn push(
+    pub(super) async fn push(
         &self,
         view: &str,
         bearer: &str,
@@ -273,16 +278,21 @@ impl Native {
         serde_json::from_slice(&bytes).unwrap()
     }
 
-    async fn open(&self, view: &str, bearer: &str) -> OpenResponse {
+    pub(super) async fn open(&self, view: &str, bearer: &str) -> OpenResponse {
         let request = OpenRequest::head(true);
         self.ok("open", view, bearer, &request).await
     }
 
-    async fn incarnation(&self) -> String {
+    pub(super) async fn incarnation(&self) -> String {
         self.open("private", &owner()).await.incarnation_id.unwrap()
     }
 
-    async fn sync(&self, view: &str, bearer: &str, include_objects: bool) -> SyncResponse {
+    pub(super) async fn sync(
+        &self,
+        view: &str,
+        bearer: &str,
+        include_objects: bool,
+    ) -> SyncResponse {
         let request = SyncRequest {
             ref_name: "main".into(),
             frontier: BTreeMap::new(),
@@ -292,7 +302,7 @@ impl Native {
     }
 }
 
-fn action_uri(action: &str, view: &str) -> String {
+pub(super) fn action_uri(action: &str, view: &str) -> String {
     match action {
         "open" => routes::vcs_open(view, TEST_REPO_OWNER, TEST_REPO_NAME),
         "sync" => routes::vcs_sync(view, TEST_REPO_OWNER, TEST_REPO_NAME),
@@ -303,7 +313,7 @@ fn action_uri(action: &str, view: &str) -> String {
     }
 }
 
-fn manifest_paths(open: &OpenResponse, zone_name: &str) -> Vec<String> {
+pub(super) fn manifest_paths(open: &OpenResponse, zone_name: &str) -> Vec<String> {
     open.inline_manifests
         .get(&zone(zone_name))
         .map(|bytes| {
@@ -357,7 +367,11 @@ async fn native_vcs_authenticates_before_reading_large_or_invalid_bodies() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
-fn apply_request(ticket_id: String, ops: &[DeltaOp], uploads: Vec<UploadedObject>) -> ApplyRequest {
+pub(super) fn apply_request(
+    ticket_id: String,
+    ops: &[DeltaOp],
+    uploads: Vec<UploadedObject>,
+) -> ApplyRequest {
     ApplyRequest {
         ticket_id,
         message: "binary change".into(),

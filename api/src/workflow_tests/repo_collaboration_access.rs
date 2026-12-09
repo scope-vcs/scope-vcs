@@ -46,7 +46,7 @@ async fn state_with(readme: bool, lifecycle: RepoLifecycleState) -> AppState {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
     let mut repo = if readme {
-        repo_with_readme(&state)
+        repo_with_readme(&state).await
     } else {
         test_repo(&test_owner_id())
     };

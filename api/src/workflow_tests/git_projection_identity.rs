@@ -3,7 +3,7 @@ use scope_domain::views::ZoneId;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn permissioned_scope_sessions_share_raw_live_head() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     let source = temp_git_repo("owner-upload-snapshot");
     fs::write(source.join("README.md"), "raw snapshot").unwrap();

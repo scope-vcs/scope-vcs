@@ -1,6 +1,6 @@
 use super::*;
 
-async fn navigation_get(fixture: &PrivateStackFixture, suffix: &str) -> serde_json::Value {
+async fn navigation_get(fixture: &NativeStackFixture, suffix: &str) -> serde_json::Value {
     let response = api_request(
         router(fixture.state.clone()),
         "GET",
@@ -15,9 +15,9 @@ async fn navigation_get(fixture: &PrivateStackFixture, suffix: &str) -> serde_js
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stack_navigation_keeps_real_queue_rows_and_current_parent_separate_from_pin() {
-    let fixture = PrivateStackFixture::create("stack-navigation-current-parent").await;
+    let fixture = NativeStackFixture::create().await;
     let pinned_revision = fixture.latest_child_revision().await;
-    let extension = fixture.extend_parent();
+    let extension = fixture.extend_parent().await;
     let detail = navigation_get(&fixture, &fixture.child_id).await;
     let parent = &detail["stack_navigation"]["parent"];
     assert_eq!(parent["kind"], "available");
@@ -98,7 +98,7 @@ async fn stack_navigation_keeps_real_queue_rows_and_current_parent_separate_from
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stack_children_have_independent_bounded_cursor_pages() {
-    let fixture = PrivateStackFixture::create("stack-navigation-child-pages").await;
+    let fixture = NativeStackFixture::create().await;
     let child = stack_request(&fixture.state, &fixture.child_id).await;
     let sibling = start_private_request(
         &fixture.state,
@@ -139,7 +139,7 @@ async fn stack_children_have_independent_bounded_cursor_pages() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn navigation_projects_each_node_access_and_filters_children_before_paging() {
-    let fixture = PrivateStackFixture::create("stack-navigation-node-access").await;
+    let fixture = NativeStackFixture::create().await;
     let child = stack_request(&fixture.state, &fixture.child_id).await;
     let sibling = start_private_request(
         &fixture.state,
@@ -248,7 +248,7 @@ async fn navigation_projects_each_node_access_and_filters_children_before_paging
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queue_stack_context_keeps_off_section_parent_out_of_search_and_cursor_rows() {
-    let fixture = PrivateStackFixture::create("stack-navigation-queue-parent-context").await;
+    let fixture = NativeStackFixture::create().await;
     let child = stack_request(&fixture.state, &fixture.child_id).await;
     let fork_id = start_private_request(
         &fixture.state,
@@ -262,8 +262,9 @@ async fn queue_stack_context_keeps_off_section_parent_out_of_search_and_cursor_r
         ),
     )
     .await;
-    commit_file(&fixture.source, "fork.txt", "fork layer\n");
-    assert_git_push(&fixture.source, &fixture.remote, "stack-fork", None, &[]);
+    fixture
+        .revise(&fork_id, &[("/fork.txt", b"fork layer\n")])
+        .await;
     submit_private_request(&fixture.state, &fork_id).await;
     for (request_id, action) in [(&fixture.parent_id, "wait"), (&fixture.child_id, "claim")] {
         let request = stack_request(&fixture.state, request_id).await;
@@ -322,7 +323,7 @@ async fn queue_stack_context_keeps_off_section_parent_out_of_search_and_cursor_r
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queue_shows_a_waiting_request_with_a_stack_member_that_needs_you() {
-    let fixture = PrivateStackFixture::create("stack-queue-groups").await;
+    let fixture = NativeStackFixture::create().await;
     let page = navigation_get(&fixture, "queue?section=active").await;
     let rows = page["requests"].as_array().unwrap();
     let row = |id: &str| {

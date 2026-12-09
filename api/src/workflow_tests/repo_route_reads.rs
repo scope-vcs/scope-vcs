@@ -4,7 +4,15 @@ use scope_domain::views::ZoneId;
 async fn state_with_docs() -> AppState {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let mut repo = repo_with_readme(&state);
+    let files = [("/README.md", "hello"), ("/docs.txt", "docs")];
+    seed_main(&state, "initial", &files).await;
+    state
+}
+
+async fn git_state_with_docs() -> AppState {
+    let state = git_test_state_with_repo();
+    cache_test_jwks(&state);
+    let mut repo = git_repo_with_readme(&state);
     let path = ScopePath::parse("/docs.txt").unwrap();
     let content = source_blob(&state, "docs");
     repo.graph.commits[0].changes.push(FileChange {
@@ -65,6 +73,7 @@ async fn file_content_and_config_routes_read_no_commit_history() {
         "scope_file_changes",
         "scope_visibility_change_sets",
         "scope_visibility_changes",
+        "scope_vcs_delta_log",
     ];
     hide_tables(&state, &history).await;
     let file = get(&app, content, Some(&owner)).await;
@@ -78,7 +87,7 @@ async fn file_content_and_config_routes_read_no_commit_history() {
 
 #[tokio::test]
 async fn projection_preview_reads_no_repository_invites() {
-    let state = state_with_docs().await;
+    let state = git_state_with_docs().await;
     let app = router(state.clone());
     let preview = "/v1/repos/owner/repo/projection-preview?view=public";
     assert_eq!(get(&app, preview, None).await.status(), StatusCode::OK);

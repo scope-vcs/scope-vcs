@@ -66,7 +66,7 @@ async fn assert_restored_request_head(state: &AppState, expected: &str) -> PathB
 }
 
 async fn test_state_with_request() -> AppState {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     state
         .metadata
@@ -77,7 +77,7 @@ async fn test_state_with_request() -> AppState {
     state
         .metadata
         .repositories()
-        .replace_repository_for_tests(repo_with_readme(&state))
+        .replace_repository_for_tests(git_repo_with_readme(&state))
         .await
         .unwrap();
     start_public_request(&state).await;

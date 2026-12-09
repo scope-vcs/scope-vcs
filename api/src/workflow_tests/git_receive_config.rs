@@ -60,12 +60,12 @@ async fn rejected_config_push(
 
 #[tokio::test]
 async fn push_only_member_cannot_publish_private_path_via_config() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let existing_config = config_with_rules(
         ZoneId::parse("private").unwrap(),
         &[("/README.md", ZoneId::parse("public").unwrap())],
     );
-    let mut repo = repo_with_readme(&state);
+    let mut repo = git_repo_with_readme(&state);
     repo.repo_config = existing_config;
     repo.policy = Policy::new(ZoneId::parse("private").unwrap());
     repo.policy
@@ -97,9 +97,9 @@ async fn push_only_member_cannot_publish_private_path_via_config() {
 
 #[tokio::test]
 async fn push_only_member_cannot_restore_stale_public_config_after_visibility_change() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let readme_path = ScopePath::parse("/README.md").unwrap();
-    let mut repo = repo_with_readme(&state);
+    let mut repo = git_repo_with_readme(&state);
     scope_domain::reviewed_updates::config::apply_reviewed_config_to_repo(
         &mut repo,
         scope_domain::reviewed_updates::config::ReviewedConfigUpdateInput {
@@ -137,8 +137,8 @@ async fn push_only_member_cannot_restore_stale_public_config_after_visibility_ch
 
 #[tokio::test]
 async fn content_push_with_unchanged_config_falls_back_and_reconciles_drifted_labels() {
-    let state = test_state_with_repo();
-    let mut repo = repo_with_readme(&state);
+    let state = git_test_state_with_repo();
+    let mut repo = git_repo_with_readme(&state);
     let secret_path = ScopePath::parse("/Secrets/key.txt").unwrap();
     let blob = source_blob(&state, "old-secret");
     repo.live_files.insert(secret_path.clone(), blob.clone());

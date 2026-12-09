@@ -70,17 +70,18 @@ async fn request_reads_do_not_consume_git_projection_capacity() {
 }
 
 #[tokio::test]
-async fn native_private_request_reads_use_the_persisted_git_head() {
-    let (mut state, _source, head_oid) =
-        super::push_intent_completion::published_git_fixture("request-metadata-native").await;
+async fn private_request_reads_use_the_native_main_head_without_git_materialization() {
+    let mut state = test_state_with_readme().await;
+    cache_test_jwks(&state);
+    seed_main(&state, "second", &[("/notes.md", "second\n")]).await;
     create_owner_request(&state, "req_native_head", REQUEST_HEAD).await;
     let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
         .await
         .unwrap();
-    let raw_cache = state.repository_engine.repository_path(&repo.incarnation());
-    if raw_cache.exists() {
-        fs::remove_dir_all(raw_cache).unwrap();
-    }
+    let head_oid = crate::vcs::seed::main_base(&state, &repo, &ViewId::parse("private").unwrap())
+        .await
+        .unwrap()
+        .main_oid;
     state.runtime_budgets = Arc::new(RuntimeBudgets::from_config(RuntimeBudgetConfig {
         git_materialization_concurrency: 0,
         ..Default::default()

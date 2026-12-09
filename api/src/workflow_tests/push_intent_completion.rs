@@ -19,7 +19,7 @@ fn readme_private_config() -> RepoConfig {
 }
 
 pub(super) async fn published_git_fixture(label: &str) -> (AppState, TempGitRepo, String) {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     let source = temp_git_repo(label);
     fs::write(source.join("README.md"), "hello\n").unwrap();
@@ -38,7 +38,7 @@ pub(super) async fn published_git_fixture(label: &str) -> (AppState, TempGitRepo
 
 #[tokio::test]
 async fn create_push_intent_rejects_stale_local_config_base_hash() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     state
         .metadata
@@ -78,7 +78,7 @@ async fn create_push_intent_rejects_stale_local_config_base_hash() {
 
 #[tokio::test]
 async fn create_push_intent_rejects_oversized_config_for_git_header_transport() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     let mut oversized_config = repo_config(ZoneId::parse("public").unwrap());
     oversized_config.files.rules = (0..300)
@@ -284,7 +284,7 @@ async fn reviewed_push_cannot_cross_repository_recreation() {
     .await
     .unwrap();
 
-    let mut recreated = test_repo(&test_owner_id());
+    let mut recreated = git_test_repo(&test_owner_id());
     recreated.record.incarnation_id = "repoi_recreated".to_string();
     state
         .metadata

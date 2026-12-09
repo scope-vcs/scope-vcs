@@ -199,10 +199,7 @@ pub(crate) async fn get_history_entry_file_diff(
     .await?
     {
         if input.commit_oid.is_some() || input.visibility_change.is_some() {
-            return Err(ApiError::not_found(format!(
-                "file {} not found",
-                input.path
-            )));
+            return Err(ApiError::not_found("file not found"));
         }
         let path = repo_scope_path(&input.path)?;
         return Ok(Json(

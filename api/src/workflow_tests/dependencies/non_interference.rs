@@ -69,26 +69,21 @@ pub(super) fn projection_config() -> scope_domain::repo_config::RepoConfig {
     config
 }
 
-async fn analyzed_repository(label: &str, hidden: &[(&str, &str)]) -> AppState {
-    analyzed_claim(label, hidden).await.0
+async fn analyzed_repository(message: &str, hidden: &[(&str, &str)]) -> AppState {
+    analyzed_claim(message, hidden).await.0
 }
 
 async fn analyzed_claim(
-    label: &str,
+    message: &str,
     hidden: &[(&str, &str)],
 ) -> (AppState, DependencyAnalysisClaim) {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
-    let source = temp_git_repo(label);
-    for (path, content) in VISIBLE_FILES.iter().chain(hidden) {
-        let path = source.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    run_git(Some(&source), &["add", "-A"], "stage projection fixture").unwrap();
-    commit_all(&source, "add projection fixture");
-    let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
-    apply_first_push_from_staging_repo(&state, &bare, projection_config()).await;
+    let state = native_state(projection_config()).await;
+    let files = VISIBLE_FILES
+        .iter()
+        .chain(hidden)
+        .copied()
+        .collect::<Vec<_>>();
+    let main_oid = seed(&state, message, &files).await;
     let claim = state
         .metadata
         .jobs()
@@ -101,6 +96,8 @@ async fn analyzed_claim(
         .await
         .unwrap()
         .unwrap();
+    assert!(claim.native);
+    assert_eq!(claim.head_oid, main_oid);
     analyze_claim_for_tests(&state, claim.clone())
         .await
         .unwrap();

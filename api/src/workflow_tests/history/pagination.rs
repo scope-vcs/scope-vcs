@@ -1,181 +1,82 @@
 use super::*;
-use scope_domain::views::ZoneId;
+
+fn public_page(cursor: Option<&str>) -> String {
+    match cursor {
+        Some(cursor) => format!("{HISTORY}?view=public&before={cursor}"),
+        None => format!("{HISTORY}?view=public"),
+    }
+}
 
 #[tokio::test]
-async fn history_cursor_rejects_appended_history_and_restarts_from_the_new_generation() {
+async fn history_cursor_survives_appended_history_and_a_restart_starts_from_the_new_head() {
     let state = test_state_with_repo();
-    replace_test_repo(&state, paged_history_repo(&state, 55)).await;
-    let first = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history?view=public",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(first.status(), StatusCode::OK);
-    let first = response_json(first).await;
+    private_except(&state, &["/README.md"]).await;
+    seed_pushes(&state, 1..=55).await;
+    let first = read(&state, &public_page(None), false).await;
+    assert_eq!(source_ids(&first), push_ids((6..=55).rev()));
     let cursor = first["next_cursor"].as_str().unwrap();
 
-    replace_test_repo(&state, paged_history_repo(&state, 56)).await;
-    let stale = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/history?view=public&before={cursor}"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        response_json(stale).await["message"],
-        "history changed; restart pagination"
-    );
+    seed_pushes(&state, 56..=56).await;
+    let continued = read(&state, &public_page(Some(cursor)), false).await;
+    assert_eq!(continued["generation"], first["generation"]);
+    assert_eq!(source_ids(&continued), push_ids((1..=5).rev()));
+    assert!(continued["next_cursor"].is_null());
 
-    let restarted = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history?view=public",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(restarted.status(), StatusCode::OK);
-    let restarted = response_json(restarted).await;
-    assert_ne!(restarted["generation"], first["generation"]);
-    let restarted_entries = restarted["entries"].as_array().unwrap();
-    assert_eq!(restarted_entries.len(), 50);
-    assert_eq!(restarted_entries[0]["source_id"], "rv56");
+    let restarted = read(&state, &public_page(None), false).await;
+    assert_eq!(restarted["generation"], first["generation"]);
+    assert_ne!(restarted["head_oid"], first["head_oid"]);
+    assert_eq!(restarted["entries"].as_array().unwrap().len(), 50);
     let cursor = restarted["next_cursor"].as_str().unwrap();
-    let second = api_request(
-        router(state),
-        "GET",
-        &format!("/v1/repos/owner/repo/history?view=public&before={cursor}"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(second.status(), StatusCode::OK);
-    let second = response_json(second).await;
-    let second_entries = second["entries"].as_array().unwrap();
-    assert_eq!(second_entries.len(), 6);
+    let second = read(&state, &public_page(Some(cursor)), false).await;
     assert_eq!(second["generation"], restarted["generation"]);
-    assert_eq!(
-        restarted_entries
-            .iter()
-            .chain(second_entries)
-            .map(|entry| entry["source_id"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        (1..=56)
-            .rev()
-            .map(|index| format!("rv{index}"))
-            .collect::<Vec<_>>(),
-    );
+    assert_eq!(second["entries"].as_array().unwrap().len(), 6);
+    let mut paged = source_ids(&restarted);
+    paged.extend(source_ids(&second));
+    assert_eq!(paged, push_ids((1..=56).rev()));
     assert!(second["next_cursor"].is_null());
 }
 
 #[tokio::test]
-async fn history_cursor_restarts_after_reprojection_while_entry_urls_remain_stable() {
+async fn history_cursor_continues_across_reprojection_while_entry_urls_remain_stable() {
     let state = test_state_with_repo();
-    replace_test_repo(&state, paged_history_repo(&state, 51)).await;
+    cache_test_jwks(&state);
+    private_except(&state, &["/README.md", "/docs.md"]).await;
+    let files = [("/README.md", "version 1"), ("/docs.md", "docs")];
+    seed_main(&state, "push 1", &files).await;
+    seed_pushes(&state, 2..=51).await;
 
-    let first = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history?view=public",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(first.status(), StatusCode::OK);
-    let first = response_json(first).await;
-    assert_eq!(first["entries"][49]["source_id"], "rv2");
+    let first = read(&state, &public_page(None), false).await;
+    assert_eq!(source_ids(&first), push_ids((2..=51).rev()));
     let original_id = first["entries"][49]["id"].as_str().unwrap().to_string();
     let cursor = first["next_cursor"].as_str().unwrap();
 
-    let mut repo = paged_history_repo(&state, 51);
-    repo.visibility_change_sets
-        .push(scope_domain::visibility_changes::VisibilityChangeSet {
-            views: None,
-            occurred_at_unix: None,
-            id: "visibility-after-rv1".into(),
-            anchor_commit_id: Some("rv1".into()),
-            source_update_id: None,
-            author_id: test_owner_id(),
-            changes: vec![scope_domain::visibility_changes::VisibilityChange {
-                path: ScopePath::parse("/README.md").unwrap(),
-                old_label: ZoneId::parse("public").unwrap(),
-                new_label: ZoneId::parse("private").unwrap(),
-                current_content: Some(source_blob(&state, "version 1")),
-            }],
-        });
-    replace_test_repo(&state, repo).await;
+    reclassify(&state, &["/README.md"]).await;
+    let continued = read(&state, &public_page(Some(cursor)), false).await;
+    assert_eq!(continued["generation"], first["generation"]);
+    assert_eq!(source_ids(&continued), push_ids(1..=1));
+    assert_eq!(continued["entries"][0]["message"], PROJECTED);
+    assert!(continued["entries"][0]["author"].is_null());
+    assert!(continued["next_cursor"].is_null());
 
-    let stale = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/history?view=public&before={cursor}"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(stale.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        response_json(stale).await["message"],
-        "history changed; restart pagination"
-    );
-
-    let restarted = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history?view=public",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(restarted.status(), StatusCode::OK);
-    let restarted = response_json(restarted).await;
-    assert_ne!(restarted["generation"], first["generation"]);
-    assert_eq!(
-        restarted["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| &entry["source_id"])
-            .collect::<Vec<_>>(),
-        first["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| &entry["source_id"])
-            .collect::<Vec<_>>(),
-    );
+    let restarted = read(&state, &public_page(None), false).await;
+    assert_eq!(source_ids(&restarted), source_ids(&first));
+    let all = read(&state, &format!("{HISTORY}?view=public&feed=all"), false).await;
+    assert_eq!(source_ids(&all), source_ids(&first));
+    let full = read(&state, &format!("{HISTORY}?view=private&feed=all"), true).await;
+    assert_eq!(full["entries"][0]["kind"], "visibility_change");
+    assert_eq!(source_ids(&full)[1..], source_ids(&first)[..49]);
     let cursor = restarted["next_cursor"].as_str().unwrap();
-    let second = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/history?view=public&before={cursor}"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(second.status(), StatusCode::OK);
-    let second = response_json(second).await;
+    let second = read(&state, &public_page(Some(cursor)), false).await;
     assert_eq!(second["generation"], restarted["generation"]);
-    assert_eq!(second["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(second["entries"][0]["source_id"], "rv1");
-    assert!(second["next_cursor"].is_null());
+    assert_eq!(source_ids(&second), push_ids(1..=1));
 
-    let detail = api_request(
-        router(state),
-        "GET",
-        "/v1/repos/owner/repo/history/rv2?view=public",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(detail.status(), StatusCode::OK);
-    let detail = response_json(detail).await;
-    assert_eq!(detail["source_id"], "rv2");
+    let rv2 = change_id("push 2");
+    let detail = read(&state, &format!("{HISTORY}/{rv2}?view=public"), false).await;
+    assert_eq!(detail["source_id"], rv2);
     assert_eq!(detail["id"], original_id);
+    let rv1 = change_id("push 1");
+    let detail = read(&state, &format!("{HISTORY}/{rv1}?view=public"), false).await;
+    assert_eq!(changed_files(&detail), [("/README.md", "Added", "public")]);
+    let owner = read(&state, &format!("{HISTORY}/{rv1}?view=private"), true).await;
+    assert_eq!(owner["message"], "push 1");
 }

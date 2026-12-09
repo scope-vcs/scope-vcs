@@ -124,7 +124,7 @@ async fn upload_pack_capacity_exhaustion_happens_before_materialization() {
         git_admission_wait: Duration::ZERO,
         ..Default::default()
     });
-    replace_test_repo(&state, repo_with_readme(&state)).await;
+    replace_test_repo(&state, git_repo_with_readme(&state)).await;
 
     let response = router(state)
         .oneshot(
@@ -152,7 +152,7 @@ async fn protocol_v2_capabilities_are_served_without_an_upload_slot() {
         git_admission_wait: Duration::ZERO,
         ..Default::default()
     });
-    replace_test_repo(&state, repo_with_readme(&state)).await;
+    replace_test_repo(&state, git_repo_with_readme(&state)).await;
     let capabilities =
         crate::git::upload::v2_capabilities(state.runtime_budgets.git_command_timeout()).unwrap();
     let advertise = |view: &str| {
@@ -250,7 +250,7 @@ fn git_command_broken_pipe_preserves_child_failure() {
 }
 
 fn state_with_budget_config(config: RuntimeBudgetConfig) -> AppState {
-    let mut state = test_state_with_repo();
+    let mut state = git_test_state_with_repo();
     let budgets = Arc::new(RuntimeBudgets::from_config(config));
     state.runtime_budgets = budgets.clone();
     state.object_store = Arc::new(BudgetedObjectStore::new(

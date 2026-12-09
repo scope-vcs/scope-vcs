@@ -7,9 +7,12 @@ use super::requests::start_private_request;
 
 mod auto_merge;
 mod carried;
+mod native_stack;
 mod navigation;
 mod reparent;
 mod revision;
+
+use native_stack::NativeStackFixture;
 
 #[tokio::test]
 async fn request_base_headers_reject_partial_duplicate_and_malformed_publication_before_receiving_git()
@@ -228,11 +231,11 @@ fn assert_git_push(
     );
 }
 
-async fn assert_child_layer(fixture: &PrivateStackFixture, expected_base: &str) {
+async fn assert_child_layer(state: &AppState, child_id: &str, expected_base: &str) {
     let response = api_request(
-        router(fixture.state.clone()),
+        router(state.clone()),
         "GET",
-        &format!("/v1/repos/owner/repo/requests/{}/changes", fixture.child_id),
+        &format!("/v1/repos/owner/repo/requests/{child_id}/changes"),
         Some(&bearer_header()),
         None,
     )
@@ -263,7 +266,7 @@ async fn merge_stack_request(state: &AppState, request_id: &str, head: &str) -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn private_stack_extension_lands_parent_then_child_without_rewriting_child_review() {
+async fn request_receive_reseeds_stack_refs_after_request_shelves_are_lost() {
     let fixture = PrivateStackFixture::create("private-stack-extension-landing").await;
     for shelf in request_object_shelves(&fixture.state, &test_repo_incarnation()) {
         fs::remove_dir_all(shelf).unwrap();
@@ -294,62 +297,6 @@ async fn private_stack_extension_lands_parent_then_child_without_rewriting_child
         );
     }
     fs::remove_dir_all(&prepared.staging_repo).unwrap();
-    let original_revision = fixture.latest_child_revision().await;
-    assert_child_layer(&fixture, &fixture.parent_pin).await;
-    let blocked = merge_stack_request(&fixture.state, &fixture.child_id, &fixture.child_head).await;
-    assert_eq!(blocked.status(), StatusCode::CONFLICT);
-    let parent_extension = fixture.extend_parent();
-    let extended_child = stack_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(
-        extended_child.change().unwrap().stack_status,
-        RequestStackStatus::ParentExtended
-    );
-    assert_eq!(fixture.latest_child_revision().await, original_revision);
-    assert_child_layer(&fixture, &fixture.parent_pin).await;
-    let parent_merged =
-        merge_stack_request(&fixture.state, &fixture.parent_id, &parent_extension).await;
-    assert_eq!(parent_merged.status(), StatusCode::OK);
-    let retargeted = stack_request(&fixture.state, &fixture.child_id).await;
-    assert_eq!(retargeted.change().unwrap().head_oid, fixture.child_head);
-    assert_eq!(
-        retargeted.change().unwrap().base,
-        RequestBase::Main {
-            review_base_oid: fixture.parent_pin.clone()
-        }
-    );
-    assert_eq!(fixture.latest_child_revision().await, original_revision);
-    assert_child_layer(&fixture, &fixture.parent_pin).await;
-    let child_merged =
-        merge_stack_request(&fixture.state, &fixture.child_id, &fixture.child_head).await;
-    assert_eq!(child_merged.status(), StatusCode::OK);
-    fetch_stack_main(&fixture);
-    for ancestor in [&parent_extension, &fixture.child_head] {
-        assert!(
-            crate::git::command::git_is_ancestor(
-                &fixture.source,
-                ancestor,
-                "FETCH_HEAD",
-                "prove landed layer ancestry"
-            )
-            .unwrap()
-        );
-    }
-    for (path, contents) in [
-        ("parent.txt", "parent layer"),
-        ("parent-fixup.txt", "parent extension"),
-        ("child.txt", "child layer"),
-    ] {
-        assert_eq!(
-            git_stdout_text(
-                &fixture.source,
-                &["show", &format!("FETCH_HEAD:{path}")],
-                "inspect landed stack"
-            )
-            .unwrap()
-            .trim(),
-            contents
-        );
-    }
 }
 
 fn base_publication_headers(
@@ -460,7 +407,7 @@ async fn private_stack_rewrite_requires_current_explicit_pin_and_closed_parent_b
         fixture.latest_child_revision().await.id,
         original_revision.id
     );
-    assert_child_layer(&fixture, &rewritten_parent_head).await;
+    assert_child_layer(&fixture.state, &fixture.child_id, &rewritten_parent_head).await;
     let closed = api_request(
         router(fixture.state.clone()),
         "DELETE",

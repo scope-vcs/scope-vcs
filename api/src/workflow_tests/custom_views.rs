@@ -1,19 +1,30 @@
+use super::native_vcs::Native;
 use super::*;
 use scope_domain::{
     repo_config::RepoConfigFileRule,
-    requests::{RequestActorRole, StartRequestInput},
     views::{ViewDefinition, ViewReaders, ViewZones, Views, ZoneId},
+};
+use std::process::Output;
+
+mod git_fixture;
+mod open_views;
+mod reads;
+
+pub(super) use git_fixture::{
+    AgentCheckout, agent_checkout, contains_commit, git_views_fixture, push_config,
 };
 
 pub(super) const MEMBER_SUBJECT: &str = "user_agent_member";
 const MEMBER_EMAIL: &str = "agent-member@example.com";
-const FILES: &[(&str, &str)] = &[
-    ("README.md", "readme\n"),
-    ("src/main.rs", "fn main() {}\n"),
-    ("src/lib.rs", "pub fn lib() {}\n"),
-    ("secret.md", "owner only\n"),
-    ("ops/run.sh", "echo run\n"),
+pub(super) const FILES: &[(&str, &str)] = &[
+    ("/README.md", "readme\n"),
+    ("/src/main.rs", "fn main() {}\n"),
+    ("/src/lib.rs", "pub fn lib() {}\n"),
+    ("/secret.md", "owner only\n"),
+    ("/ops/run.sh", "echo run\n"),
 ];
+
+pub(super) const GUIDE: (&str, &str) = ("/docs/guide.md", "guide\n");
 
 pub(super) fn member_id() -> String {
     scope_postgres::db::scope_user_id_for_auth_identity("clerk", MEMBER_SUBJECT)
@@ -98,68 +109,25 @@ fn agent_and_ops_config() -> RepoConfig {
     )
 }
 
+fn with_docs(mut config: RepoConfig, docs_zone: &str) -> RepoConfig {
+    config.files.rules.push(RepoConfigFileRule {
+        path: "/docs/**".to_string(),
+        zone: zone(docs_zone),
+    });
+    config
+}
+
+fn with_guide() -> Vec<(&'static str, &'static str)> {
+    FILES.iter().copied().chain([GUIDE]).collect()
+}
+
 pub(super) async fn stored_repo(state: &AppState) -> Repository {
     find_repo(state, TEST_REPO_OWNER, TEST_REPO_NAME)
         .await
         .unwrap()
 }
 
-pub(super) async fn push_config(state: &AppState, head_oid: &str, config: &RepoConfig) -> Response {
-    let base = repo_config_fingerprint(&stored_repo(state).await.repo_config).unwrap();
-    api_request(
-        router(state.clone()),
-        "POST",
-        "/v1/repos/owner/repo/push-intents",
-        Some(&bearer_header()),
-        Some(&push_intent_request_json_with_base(
-            head_oid,
-            base,
-            config.clone(),
-        )),
-    )
-    .await
-}
-
-async fn member_request(state: &AppState, method: &str, uri: &str) -> StatusCode {
-    api_request(
-        router(state.clone()),
-        method,
-        uri,
-        Some(&member_bearer()),
-        None,
-    )
-    .await
-    .status()
-}
-
-async fn publish_files(state: &AppState, label: &str, config: RepoConfig) -> (String, TempGitRepo) {
-    publish(state, label, FILES, config).await
-}
-
-async fn publish(
-    state: &AppState,
-    label: &str,
-    files: &[(&str, &str)],
-    config: RepoConfig,
-) -> (String, TempGitRepo) {
-    let source = temp_git_repo(label);
-    for (path, content) in files {
-        let path = source.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, content).unwrap();
-    }
-    run_git(Some(&source), &["add", "-A"], "add custom view files").unwrap();
-    commit_all(&source, "initial");
-    let bare = clone_test_repo(&source, &format!("{label}-bare"), true);
-    let head = git_head_oid(&bare);
-    apply_first_push_from_staging_repo(state, &bare, config).await;
-    (head, source)
-}
-
-pub(super) async fn fixture(label: &str) -> (AppState, String, TempGitRepo) {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
-    let (head, source) = publish_files(&state, label, config_with(Vec::new(), &[])).await;
+async fn add_member(state: &AppState) {
     state
         .metadata
         .auth()
@@ -178,792 +146,248 @@ pub(super) async fn fixture(label: &str) -> (AppState, String, TempGitRepo) {
         })
         .await
         .unwrap();
-
-    expect_json(
-        push_config(&state, &head, &agent_config("Agent", &["public"])).await,
-        StatusCode::OK,
-    )
-    .await;
-    let assigned = api_request(
-        router(state.clone()),
-        "PATCH",
-        &format!("/v1/repos/owner/repo/members/{}", member_id()),
-        Some(&bearer_header()),
-        Some(r#"{"permissions":{"can_push":false,"can_change_file_visibility":false,"view":"agent"}}"#),
-    )
-    .await;
-    expect_json(assigned, StatusCode::OK).await;
-    (state, head, source)
 }
 
-pub(super) fn git_with_member(
-    repo: Option<&FsPath>,
-    remote: &str,
-    args: &[&str],
-    action: &str,
-) -> String {
-    git_as(&member_bearer(), repo, remote, args, action)
-}
-
-fn git_as(
-    bearer: &str,
-    repo: Option<&FsPath>,
-    remote: &str,
-    args: &[&str],
-    action: &str,
-) -> String {
-    let header = format!("http.{remote}.extraHeader=Authorization: {bearer}");
-    let mut command = vec!["-c", header.as_str()];
-    command.extend_from_slice(args);
-    let output = run_git_output(repo, &command, action).unwrap();
-    assert!(
-        output.status.success(),
-        "{action}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
-}
-
-fn tracked_files(checkout: &FsPath) -> Vec<String> {
-    git_stdout_text(checkout, &["ls-files"], "list tracked files")
-        .unwrap()
-        .lines()
-        .map(str::to_string)
-        .collect()
-}
-
-fn remote_main(remote: &str) -> String {
-    git_with_member(
-        None,
-        remote,
-        &["ls-remote", remote, "refs/heads/main"],
-        "read remote main",
-    )
-    .split_whitespace()
-    .next()
-    .unwrap()
-    .to_string()
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn custom_views_define_label_assign_and_read_through_git() {
-    let (state, head, source) = fixture("custom-views-acceptance").await;
-    let (origin, _server) = spawn_test_server(&state).await;
-    let agent_remote = format!("{origin}/git/agent/{TEST_REPO_ID}");
-    let checkout = TempGitRepo(unique_test_path("custom-views-agent-clone"));
-    git_with_member(
-        None,
-        &agent_remote,
-        &["clone", &agent_remote, checkout.to_str().unwrap()],
-        "clone agent view",
-    );
-    assert_eq!(
-        tracked_files(&checkout),
-        ["README.md", "src/lib.rs", "src/main.rs"]
-    );
-    let secret_oid = git_stdout_text(&source, &["rev-parse", "HEAD:secret.md"], "secret oid")
-        .unwrap()
-        .trim()
-        .to_string();
-    assert!(
-        !run_git_output(
-            Some(&checkout),
-            &["cat-file", "-e", &secret_oid],
-            "probe private object"
-        )
-        .unwrap()
-        .status
-        .success()
-    );
-
-    let sets_before = stored_repo(&state).await.visibility_change_sets;
-    let agent_head = remote_main(&agent_remote);
-    expect_json(
-        push_config(&state, &head, &agent_config("Agents", &["public"])).await,
-        StatusCode::OK,
-    )
-    .await;
-    let renamed = stored_repo(&state).await;
-    assert_eq!(renamed.visibility_change_sets, sets_before);
-    assert_eq!(
-        renamed.repo_config.views().display_name(&view("agent")),
-        "Agents"
-    );
-    assert_eq!(remote_main(&agent_remote), agent_head);
-
-    expect_json(
-        push_config(&state, &head, &agent_and_ops_config()).await,
-        StatusCode::OK,
-    )
-    .await;
-    git_with_member(
-        Some(&checkout),
-        &agent_remote,
-        &["pull", "--ff-only", &agent_remote, "main"],
-        "fast-forward agent clone",
-    );
-    assert_eq!(
-        git_stdout_text(
-            &checkout,
-            &["rev-list", "--count", &format!("{agent_head}..HEAD")],
-            "count appended projected commits",
-        )
-        .unwrap()
-        .trim(),
-        "1"
-    );
-    assert_eq!(
-        tracked_files(&checkout),
-        ["README.md", "ops/run.sh", "src/lib.rs", "src/main.rs"]
-    );
-
-    let without_agent = config_with(vec![custom_view("ops", "Ops", &[])], &[("/ops/**", "ops")]);
-    assert_eq!(
-        push_config(&state, &head, &without_agent).await.status(),
-        StatusCode::CONFLICT
-    );
-    assert_eq!(
-        push_config(&state, &head, &agent_config("Agent", &["public"]))
-            .await
-            .status(),
-        StatusCode::CONFLICT
-    );
-    assert_eq!(
-        stored_repo(&state).await.repo_config,
-        agent_and_ops_config()
-    );
-
-    let mut crowded = serde_json::to_value(agent_and_ops_config()).unwrap();
-    let defined = crowded["views"].as_array().unwrap().len();
-    for index in defined..=Views::MAX_VIEWS {
-        crowded["views"].as_array_mut().unwrap().push(
-            serde_json::to_value(view_reading(
-                &format!("team{index}"),
-                &format!("Team {index}"),
-                &["public"],
-            ))
-            .unwrap(),
-        );
-    }
-    assert_eq!(
-        crowded["views"].as_array().unwrap().len(),
-        Views::MAX_VIEWS + 1
-    );
-    let refused = api_request(
-        router(state.clone()),
-        "POST",
-        "/v1/repos/owner/repo/push-intents",
-        Some(&bearer_header()),
-        Some(
-            &serde_json::json!({
-                "head_oid": head,
-                "base_config_hash": repo_config_fingerprint(&agent_and_ops_config()).unwrap(),
-                "config": crowded,
-                "view": "private",
-            })
-            .to_string(),
-        ),
-    )
-    .await;
-    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        stored_repo(&state).await.repo_config,
-        agent_and_ops_config()
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_member_on_a_narrower_view_cannot_read_or_push_through_the_full_view() {
-    let (state, head, _source) = fixture("custom-views-narrow-member").await;
-    state
-        .metadata
-        .requests()
-        .start_request(StartRequestInput {
-            base: scope_domain::requests::RequestBase::Main {
-                review_base_oid: (head.clone()).clone(),
-            },
-            id: "req_private_views".to_string(),
-            repo_id: TEST_REPO_ID.to_string(),
-            name: "private-fix".to_string(),
-            author_user_id: test_owner_id(),
-            title: None,
-            author_role: RequestActorRole::Owner,
-            author_view: view("private"),
-            view: view("private"),
-            main_ancestor_oid: head.clone(),
-            event_id: "event_req_private_views_started".to_string(),
-            now_unix: 2,
-        })
-        .await
-        .unwrap();
-
-    for (uri, expected) in [
-        (
-            "/v1/repos/owner/repo/requests/req_private_views",
-            StatusCode::NOT_FOUND,
-        ),
-        ("/v1/repos/owner/repo/config", StatusCode::FORBIDDEN),
-        (
-            "/v1/repos/owner/repo/history?view=private",
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            "/v1/repos/owner/repo/files?view=private",
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            "/v1/repos/owner/repo/languages?view=private",
-            StatusCode::FORBIDDEN,
-        ),
-        ("/v1/repos/owner/repo/history", StatusCode::OK),
-        (
-            "/v1/repos/owner/repo/requests/queue?section=active&view=private",
-            StatusCode::FORBIDDEN,
-        ),
-    ] {
-        assert_eq!(member_request(&state, "GET", uri).await, expected, "{uri}");
-    }
-    for (queue_view, listed) in [("private", true), ("agent", false)] {
-        let mut ids = Vec::new();
-        for section in ["active", "unclaimed", "set_aside", "done"] {
-            let page = response_json(
-                api_request(
-                    router(state.clone()),
-                    "GET",
-                    &format!(
-                        "/v1/repos/owner/repo/requests/queue?section={section}&view={queue_view}"
-                    ),
-                    Some(&bearer_header()),
-                    None,
-                )
-                .await,
-            )
-            .await;
-            ids.extend(
-                page["requests"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|item| item["request"]["id"].as_str().unwrap().to_string()),
-            );
+pub(super) async fn assign_member(state: &AppState, member_view: &str, can_push: bool) {
+    let permissions = serde_json::json!({
+        "permissions": {
+            "can_push": can_push,
+            "can_change_file_visibility": false,
+            "view": member_view,
         }
-        assert_eq!(
-            ids.iter().any(|id| id == "req_private_views"),
-            listed,
-            "{queue_view}: {ids:?}"
-        );
-    }
-    let files = response_json(
+    });
+    expect_json(
         api_request(
             router(state.clone()),
-            "GET",
-            "/v1/repos/owner/repo/files",
-            Some(&member_bearer()),
-            None,
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(
-        files
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|file| file["path"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["/README.md", "/src/lib.rs", "/src/main.rs"]
-    );
-    for (bearer, uri, expected) in [
-        (
-            member_bearer(),
-            "/v1/repos/owner/repo/languages",
-            vec![("Rust", 29)],
-        ),
-        (
-            bearer_header(),
-            "/v1/repos/owner/repo/languages",
-            vec![("Rust", 29), ("Shell", 9)],
-        ),
-        (
-            bearer_header(),
-            "/v1/repos/owner/repo/languages?view=agent",
-            vec![("Rust", 29)],
-        ),
-    ] {
-        let languages = response_json(
-            api_request(router(state.clone()), "GET", uri, Some(&bearer), None).await,
-        )
-        .await;
-        assert_eq!(
-            languages
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|language| (
-                    language["name"].as_str().unwrap(),
-                    language["bytes"].as_u64().unwrap()
-                ))
-                .collect::<Vec<_>>(),
-            expected
-        );
-    }
-    let summary = response_json(
-        api_request(
-            router(state.clone()),
-            "GET",
-            "/v1/repos/owner/repo",
-            Some(&member_bearer()),
-            None,
-        )
-        .await,
-    )
-    .await;
-    assert!(
-        summary["git_remote_url"]
-            .as_str()
-            .unwrap()
-            .ends_with("/git/agent/owner/repo"),
-        "{summary}"
-    );
-    assert_eq!(summary["views"][2]["id"], "agent");
-
-    for (bearer, sees_hidden_files) in [(member_bearer(), false), (bearer_header(), true)] {
-        let preview = response_json(
-            api_request(
-                router(state.clone()),
-                "GET",
-                "/v1/repos/owner/repo/projection-preview?view=agent",
-                Some(&bearer),
-                None,
-            )
-            .await,
-        )
-        .await;
-        let hidden = preview["summary"]["hidden_files"].as_u64().unwrap();
-        assert_eq!(hidden > 0, sees_hidden_files, "{preview}");
-    }
-
-    let (origin, _server) = spawn_test_server(&state).await;
-    let private_remote = format!("{origin}/git/private/{TEST_REPO_ID}");
-    let header = format!(
-        "http.{private_remote}.extraHeader=Authorization: {}",
-        member_bearer()
-    );
-    let private_read = run_git_output(
-        None,
-        &["-c", &header, "ls-remote", &private_remote],
-        "read private view as narrower member",
-    )
-    .unwrap();
-    assert!(!private_read.status.success());
-    for (git_view, expected) in [
-        ("private", StatusCode::NOT_FOUND),
-        ("agent", StatusCode::NOT_FOUND),
-    ] {
-        assert_eq!(
-            member_request(
-                &state,
-                "GET",
-                &format!("/git/{git_view}/owner/repo/info/refs?service=git-receive-pack"),
-            )
-            .await,
-            expected,
-            "{git_view}"
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn github_run_output_needs_the_full_view() {
-    let (state, _head, _source) = fixture("custom-views-run-gates").await;
-    let listed = [
-        "/v1/repos/owner/repo/github",
-        "/v1/repos/owner/repo/github/workflow-runs",
-    ];
-    for uri in listed {
-        let owner = api_request(
-            router(state.clone()),
-            "GET",
-            uri,
+            "PATCH",
+            &format!("/v1/repos/owner/repo/members/{}", member_id()),
             Some(&bearer_header()),
-            None,
+            Some(&permissions.to_string()),
         )
-        .await
-        .status();
-        assert_eq!(owner, StatusCode::OK, "owner {uri}");
-    }
-    let refused = listed.iter().map(|uri| ("GET", *uri, None)).chain([
-        ("GET", "/v1/repos/owner/repo/dependencies/closure", None),
-        ("GET", "/v1/repos/owner/repo/github/workflow-runs/1", None),
-        (
-            "GET",
-            "/v1/repos/owner/repo/github/workflow-runs/1/jobs/1/log",
-            None,
-        ),
-        ("POST", "/v1/repos/owner/repo/github/run-import", None),
-        (
-            "PUT",
-            "/v1/repos/owner/repo/github/run-import",
-            Some(r#"{"count":5}"#),
-        ),
-        (
-            "PUT",
-            "/v1/repos/owner/repo/github/required-checks",
-            Some(r#"{"names":["build"]}"#),
-        ),
-    ]);
-    for (method, uri, body) in refused {
-        let status = api_request(
-            router(state.clone()),
-            method,
-            uri,
-            Some(&member_bearer()),
-            body,
-        )
-        .await
-        .status();
-        assert!(
-            matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
-            "{method} {uri}: {status}"
-        );
-    }
+        .await,
+        StatusCode::OK,
+    )
+    .await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_full_and_open_views_work_under_any_ids() {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
-    let mut maintainer = custom_view("maintainer", "Maintainers", &[]);
-    maintainer.zones = ViewZones::All;
-    let mut community = custom_view("community", "Community", &[]);
-    community.readers = ViewReaders::Anyone;
-    let mut config = repo_config(zone("maintainer"));
-    config.views = Views::new(
-        vec![zone("maintainer"), zone("community")],
-        vec![maintainer, community],
-    )
-    .unwrap();
-    config.files.rules = vec![RepoConfigFileRule {
-        path: "/README.md".to_string(),
-        zone: zone("community"),
-    }];
-    let seeded = config.clone();
+pub(super) async fn set_config(state: &AppState, config: RepoConfig) {
     state
         .metadata
         .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.repo_config = seeded;
-            repo.policy = scope_domain::policy::Policy::new(zone("maintainer"));
+        .mutate_repository_for_tests(TEST_REPO_ID, move |repo| {
+            repo.policy = scope_domain::policy::Policy::new(config.files.default.clone());
+            repo.repo_config = config;
             repo.bump_content_version();
         })
         .await
         .unwrap();
-    let (head, _source) = publish_files(&state, "arbitrary-view-ids", config).await;
+}
 
-    let summary = response_json(
-        api_request(
-            router(state.clone()),
-            "GET",
-            "/v1/repos/owner/repo",
-            None,
-            None,
-        )
-        .await,
+pub(super) fn text(output: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     )
-    .await;
-    assert_eq!(summary["access"]["view"], "community");
-
-    let (origin, _server) = spawn_test_server(&state).await;
-    let community_remote = format!("{origin}/git/community/{TEST_REPO_ID}");
-    let checkout = TempGitRepo(unique_test_path("arbitrary-view-ids-community"));
-    run_git(
-        None,
-        &["clone", &community_remote, checkout.to_str().unwrap()],
-        "anonymously clone the open view",
-    )
-    .unwrap();
-    assert_eq!(tracked_files(&checkout), ["README.md"]);
-    let community_main = git_head_oid(&checkout);
-    assert!(
-        !run_git_output(
-            None,
-            &[
-                "ls-remote",
-                &format!("{origin}/git/maintainer/{TEST_REPO_ID}"),
-            ],
-            "anonymously probe the full view",
-        )
-        .unwrap()
-        .status
-        .success()
-    );
-
-    for (id, request_view, main, request_head) in [
-        ("req_community", "community", &community_main, "c"),
-        ("req_maintainer", "maintainer", &head, "d"),
-    ] {
-        state
-            .metadata
-            .requests()
-            .start_request(StartRequestInput {
-                base: scope_domain::requests::RequestBase::Main {
-                    review_base_oid: main.clone(),
-                },
-                id: id.to_string(),
-                repo_id: TEST_REPO_ID.to_string(),
-                name: id.replace('_', "-"),
-                author_user_id: test_owner_id(),
-                title: Some(format!("Shared fix in {request_view}")),
-                author_role: RequestActorRole::Owner,
-                author_view: view("maintainer"),
-                view: view(request_view),
-                main_ancestor_oid: main.clone(),
-                event_id: format!("event_{id}_started"),
-                now_unix: 2,
-            })
-            .await
-            .unwrap();
-        state
-            .metadata
-            .requests()
-            .record_working_request_upload(
-                scope_domain::requests::RecordWorkingRequestUploadInput {
-                    request_id: id.to_string(),
-                    actor_user_id: test_owner_id(),
-                    expected_old_head_oid: None,
-                    new_head_oid: request_head.repeat(40),
-                    now_unix: 3,
-                },
-            )
-            .await
-            .unwrap();
-        let submitted = api_request(
-            router(state.clone()),
-            "POST",
-            &format!("/v1/repos/owner/repo/requests/{id}/submit"),
-            Some(&bearer_header()),
-            Some("{}"),
-        )
-        .await;
-        assert_eq!(submitted.status(), StatusCode::OK, "{id}");
-    }
-    let mut anonymous = Vec::new();
-    for section in ["active", "unclaimed", "set_aside", "done"] {
-        let page = response_json(
-            api_request(
-                router(state.clone()),
-                "GET",
-                &format!(
-                    "/v1/repos/owner/repo/requests/queue?section={section}&search=shared%20fix"
-                ),
-                None,
-                None,
-            )
-            .await,
-        )
-        .await;
-        anonymous.extend(
-            page["requests"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|entry| entry["request"]["id"].as_str().unwrap().to_string()),
-        );
-    }
-    assert_eq!(anonymous, ["req_community"]);
 }
 
-struct ZoneAgent {
-    subject: &'static str,
-    email: &'static str,
-    view: &'static str,
+pub(super) struct ViewRepo {
+    pub(super) native: Native,
+    origin: String,
+    _server: TestServer,
+    root: tempfile::TempDir,
 }
 
-impl ZoneAgent {
-    fn id(&self) -> String {
-        scope_postgres::db::scope_user_id_for_auth_identity("clerk", self.subject)
-    }
-
-    fn bearer(&self) -> String {
-        bearer_header_for(self.subject, self.email)
-    }
-
-    fn git(&self, origin: &str, repo: Option<&FsPath>, args: &[&str], action: &str) -> String {
-        let remote = format!("{origin}/git/{}/{TEST_REPO_ID}", self.view);
-        let args = args
-            .iter()
-            .map(|arg| {
-                if *arg == "REMOTE" {
-                    remote.as_str()
-                } else {
-                    arg
-                }
-            })
-            .collect::<Vec<_>>();
-        git_as(&self.bearer(), repo, &remote, &args, action)
-    }
-
-    fn clone(&self, origin: &str, label: &str) -> TempGitRepo {
-        let checkout = TempGitRepo(unique_test_path(label));
-        self.git(
-            origin,
-            None,
-            &["clone", "REMOTE", checkout.to_str().unwrap()],
-            "clone through the agent view",
-        );
-        checkout
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn overlapping_agent_views_share_zones_without_sharing_requests() {
+pub(super) async fn seeded(config: RepoConfig, files: &[(&str, &str)]) -> AppState {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let frontend = ZoneAgent {
-        subject: "user_frontend_agent",
-        email: "frontend-agent@example.com",
-        view: "frontend-agent",
-    };
-    let backend = ZoneAgent {
-        subject: "user_backend_agent",
-        email: "backend-agent@example.com",
-        view: "backend-agent",
-    };
-    let config = zoned_config(
-        &["web", "shared", "ui-kit", "api"],
-        vec![
-            view_reading("frontend-agent", "Frontend", &["web", "shared", "ui-kit"]),
-            view_reading("backend-agent", "Backend", &["api", "shared"]),
-        ],
-        &[
-            ("/web/**", "web"),
-            ("/shared/**", "shared"),
-            ("/ui-kit/**", "ui-kit"),
-            ("/api/**", "api"),
-        ],
-    );
-    publish(
-        &state,
-        "zones-monorepo",
-        &[
-            ("README.md", "readme\n"),
-            ("web/app.ts", "app\n"),
-            ("shared/types.ts", "export type Id = string\n"),
-            ("ui-kit/button.tsx", "button\n"),
-            ("api/server.rs", "fn main() {}\n"),
-            ("secret.md", "owner only\n"),
-        ],
-        config,
-    )
-    .await;
-    for agent in [&frontend, &backend] {
-        state
-            .metadata
-            .auth()
-            .insert_user_for_tests(test_user(agent.id(), agent.view, agent.email))
-            .await
-            .unwrap();
-    }
+    set_config(&state, config).await;
+    seed_main(&state, "initial", files).await;
     state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            for agent in [&frontend, &backend] {
-                let mut permissions = member_permissions(false, false);
-                permissions.view = view(agent.view);
-                repo.collaboration.members.push(test_repository_member(
-                    TEST_REPO_ID,
-                    agent.id(),
-                    permissions,
-                ));
-            }
-        })
-        .await
-        .unwrap();
+}
 
-    let (origin, _server) = spawn_test_server(&state).await;
-    let frontend_checkout = frontend.clone(&origin, "zones-frontend-clone");
-    let backend_checkout = backend.clone(&origin, "zones-backend-clone");
-    assert_eq!(
-        tracked_files(&frontend_checkout),
-        ["shared/types.ts", "ui-kit/button.tsx", "web/app.ts"]
-    );
-    assert_eq!(
-        tracked_files(&backend_checkout),
-        ["api/server.rs", "shared/types.ts"]
-    );
+pub(super) async fn agent_state() -> AppState {
+    let config = with_docs(agent_config("Agent", &["public"]), "public");
+    let state = seeded(config, &with_guide()).await;
+    add_member(&state).await;
+    assign_member(&state, "agent", false).await;
+    state
+}
 
-    let started = expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &format!("/v1/repos/{TEST_REPO_ID}/requests"),
-            Some(&frontend.bearer()),
-            Some(&serde_json::json!({ "name": "shared-id", "view": frontend.view }).to_string()),
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
-    let request_id = started["request"]["id"].as_str().unwrap().to_string();
-    fs::write(
-        frontend_checkout.join("shared/types.ts"),
-        "export type Id = number\n",
-    )
-    .unwrap();
-    run_git(
-        Some(&frontend_checkout),
-        &["add", "-A"],
-        "stage the shared change",
-    )
-    .unwrap();
-    commit_all(&frontend_checkout, "share numeric ids");
-    frontend.git(
-        &origin,
-        Some(&frontend_checkout),
-        &["push", "REMOTE", "HEAD:refs/heads/shared-id"],
-        "push the shared change",
-    );
-    submit_request(router(state.clone()), &request_id, &frontend.bearer()).await;
-
-    let request_uri = format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}");
-    let read_as = |bearer: String| {
-        let state = state.clone();
-        let uri = request_uri.clone();
-        async move {
-            api_request(router(state), "GET", &uri, Some(&bearer), None)
-                .await
-                .status()
+impl ViewRepo {
+    pub(super) async fn serve(state: AppState) -> Self {
+        let (origin, server) = spawn_test_server(&state).await;
+        Self {
+            native: Native {
+                app: router(state.clone()),
+                state,
+            },
+            origin,
+            _server: server,
+            root: tempfile::tempdir().unwrap(),
         }
-    };
-    assert_eq!(read_as(backend.bearer()).await, StatusCode::NOT_FOUND);
-    assert_eq!(read_as(bearer_header()).await, StatusCode::OK);
+    }
 
-    let merged = expect_json(
-        api_request(
-            router(state.clone()),
-            "POST",
-            &format!("{request_uri}/merge"),
-            Some(&bearer_header()),
-            None,
-        )
-        .await,
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(merged["request"]["state"], "Merged");
-    backend.git(
-        &origin,
-        Some(&backend_checkout),
-        &["pull", "--ff-only", "REMOTE", "main"],
-        "pull the merged shared change",
-    );
-    assert_eq!(
-        fs::read_to_string(backend_checkout.join("shared/types.ts")).unwrap(),
-        "export type Id = number\n"
-    );
-    assert_eq!(
-        tracked_files(&backend_checkout),
-        ["api/server.rs", "shared/types.ts"]
-    );
+    pub(super) async fn start(config: RepoConfig, files: &[(&str, &str)]) -> Self {
+        Self::serve(seeded(config, files).await).await
+    }
+
+    pub(super) async fn agent() -> Self {
+        Self::serve(agent_state().await).await
+    }
+
+    pub(super) fn state(&self) -> &AppState {
+        &self.native.state
+    }
+
+    pub(super) fn url(&self, git_view: &str) -> String {
+        format!("{}/git/{git_view}/{TEST_REPO_ID}", self.origin)
+    }
+
+    pub(super) fn dir(&self, name: &str) -> std::path::PathBuf {
+        self.root.path().join(name)
+    }
+
+    pub(super) async fn git(&self, dir: &str, bearer: Option<&str>, args: &[&str]) -> Output {
+        let mut command = std::process::Command::new("git");
+        command
+            .current_dir(self.root.path())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=View Tester"])
+            .args(["-c", "user.email=view-tester@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "credential.helper="]);
+        if let Some(bearer) = bearer {
+            command
+                .arg("-c")
+                .arg(format!("http.extraHeader=Authorization: {bearer}"));
+        }
+        if !dir.is_empty() {
+            command.arg("-C").arg(self.dir(dir));
+        }
+        command.args(args);
+        tokio::task::spawn_blocking(move || command.output().unwrap())
+            .await
+            .unwrap()
+    }
+
+    pub(super) async fn ok(&self, dir: &str, bearer: Option<&str>, args: &[&str]) -> String {
+        let output = self.git(dir, bearer, args).await;
+        assert!(output.status.success(), "git {args:?}: {}", text(&output));
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    pub(super) async fn clone(&self, git_view: &str, bearer: Option<&str>, dir: &str) -> Output {
+        let url = self.url(git_view);
+        self.git("", bearer, &["clone", "--quiet", &url, dir]).await
+    }
+
+    pub(super) async fn clone_ok(&self, git_view: &str, bearer: Option<&str>, dir: &str) {
+        let cloned = self.clone(git_view, bearer, dir).await;
+        assert!(cloned.status.success(), "{}", text(&cloned));
+    }
+
+    pub(super) async fn commit(&self, dir: &str, files: &[(&str, &str)], message: &str) -> String {
+        for (path, contents) in files {
+            let path = self.dir(dir).join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        self.ok(dir, None, &["add", "-A"]).await;
+        self.ok(dir, None, &["commit", "--quiet", "-m", message])
+            .await;
+        self.ok(dir, None, &["rev-parse", "HEAD"]).await
+    }
+
+    pub(super) async fn push(
+        &self,
+        dir: &str,
+        bearer: &str,
+        git_view: &str,
+        refspec: &str,
+    ) -> Output {
+        let url = self.url(git_view);
+        self.git(dir, Some(bearer), &["push", &url, refspec]).await
+    }
+
+    pub(super) async fn push_ok(&self, dir: &str, bearer: &str, git_view: &str, refspec: &str) {
+        let pushed = self.push(dir, bearer, git_view, refspec).await;
+        assert!(pushed.status.success(), "{}", text(&pushed));
+    }
+
+    pub(super) async fn pull(&self, dir: &str, bearer: &str) {
+        self.ok(dir, Some(bearer), &["pull", "--quiet", "--ff-only"])
+            .await;
+    }
+
+    pub(super) async fn files(&self, dir: &str) -> Vec<String> {
+        self.ok(dir, None, &["ls-files"])
+            .await
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub(super) fn read(&self, dir: &str, path: &str) -> Option<String> {
+        fs::read_to_string(self.dir(dir).join(path)).ok()
+    }
+
+    pub(super) async fn has_object(&self, dir: &str, oid: &str) -> bool {
+        self.git(dir, None, &["cat-file", "-e", oid])
+            .await
+            .status
+            .success()
+    }
+
+    pub(super) async fn remote_main(&self, git_view: &str, bearer: &str) -> String {
+        let url = self.url(git_view);
+        let listed = self
+            .ok("", Some(bearer), &["ls-remote", &url, "refs/heads/main"])
+            .await;
+        listed.split_whitespace().next().unwrap().to_string()
+    }
+
+    pub(super) async fn native_main(&self, main_view: &str) -> String {
+        let zones = stored_repo(self.state())
+            .await
+            .repo_config
+            .views()
+            .view_zones(&view(main_view))
+            .into_iter()
+            .collect::<Vec<_>>();
+        self.state()
+            .metadata
+            .native_vcs()
+            .main_oid(TEST_REPO_ID, &zones)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    pub(super) async fn frontier(&self) -> BTreeMap<ZoneId, u64> {
+        self.native
+            .sync("private", &bearer_header(), false)
+            .await
+            .frontier
+    }
+
+    pub(super) async fn status(&self, method: &str, uri: &str, bearer: Option<&str>) -> StatusCode {
+        self.native.call(method, uri, bearer, None).await.0
+    }
+
+    pub(super) async fn get(&self, uri: &str, bearer: &str) -> serde_json::Value {
+        self.native.json_ok("GET", uri, bearer, None).await
+    }
+
+    pub(super) async fn change(&self, request_id: &str) -> serde_json::Value {
+        let uri = format!("/v1/repos/{TEST_REPO_ID}/requests/{request_id}");
+        self.get(&uri, &bearer_header()).await["request"]["change"].clone()
+    }
+
+    pub(super) async fn fetch_requests(&self, dir: &str, bearer: &str, git_view: &str) {
+        let url = self.url(git_view);
+        let refspec = "+refs/requests/*:refs/remotes/scope/*";
+        self.ok(dir, Some(bearer), &["fetch", "--quiet", &url, refspec])
+            .await;
+    }
 }

@@ -1,15 +1,16 @@
 use super::*;
 use crate::use_cases::request_auto_merge::AutoMergeActor;
-use scope_domain::{requests::RequestActorRole, views::ViewId};
+use scope_domain::requests::RequestActorRole;
 use scope_product_analytics::EventSource;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_retries_a_transient_check_evaluation_failure() {
-    let (state, _source, _remote, request_id, request_head, _server) = pushed_request(
-        "request-auto-merge-retry-checks",
-        ViewId::parse("public").unwrap(),
-    )
-    .await;
+    let fixture = native_request("public").await;
+    let (state, request_id, request_head) = (
+        &fixture.native.state,
+        fixture.request_id.clone(),
+        fixture.head.clone(),
+    );
     let revision = state
         .metadata
         .requests()
@@ -38,7 +39,7 @@ async fn reconciliation_retries_a_transient_check_evaluation_failure() {
         .await
         .unwrap();
     crate::use_cases::request_auto_merge::authorize(
-        &state,
+        state,
         &request_id,
         AutoMergeActor {
             user_id: &test_owner_id(),
@@ -61,7 +62,7 @@ async fn reconciliation_retries_a_transient_check_evaluation_failure() {
     );
 
     let first_attempt = unix_now();
-    assert_eq!(reconcile(&state, first_attempt).await, 1);
+    assert_eq!(reconcile(state, first_attempt).await, 1);
     assert!(
         state
             .metadata
@@ -71,7 +72,7 @@ async fn reconciliation_retries_a_transient_check_evaluation_failure() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(reconcile(&state, first_attempt + 5).await, 0);
+    assert_eq!(reconcile(state, first_attempt + 5).await, 0);
     state
         .metadata
         .admin()
@@ -80,7 +81,7 @@ async fn reconciliation_retries_a_transient_check_evaluation_failure() {
         )
         .await
         .unwrap();
-    assert_eq!(reconcile(&state, first_attempt + 10).await, 1);
+    assert_eq!(reconcile(state, first_attempt + 10).await, 1);
     assert!(
         state
             .metadata
@@ -101,17 +102,21 @@ async fn reconciliation_retries_a_transient_check_evaluation_failure() {
             .status,
         scope_domain::requests::RequestAutoMergeIntentStatus::Fulfilled
     );
+    assert_eq!(
+        fixture.native.main_file("/auto-merge.txt").await,
+        Some(b"merge this head\n".to_vec())
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
-    let (mut state, _source, _remote, request_id, request_head, _server) = pushed_request(
-        "request-auto-merge-revoked",
-        ViewId::parse("private").unwrap(),
-    )
-    .await;
-    let (analytics, recording) = scope_product_analytics::ProductAnalytics::recording();
-    state.product_analytics = analytics;
+    let mut fixture = native_request("private").await;
+    let recording = fixture.record();
+    let (state, request_id, request_head) = (
+        &fixture.native.state,
+        fixture.request_id.clone(),
+        fixture.head.clone(),
+    );
     let member_id = "user_auto_merge_member";
     state
         .metadata
@@ -151,7 +156,7 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
         .await
         .unwrap();
     crate::use_cases::request_auto_merge::authorize(
-        &state,
+        state,
         &request_id,
         AutoMergeActor {
             user_id: member_id,
@@ -174,7 +179,7 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
         })
         .await
         .unwrap();
-    assert_eq!(reconcile(&state, unix_now()).await, 1);
+    assert_eq!(reconcile(state, unix_now()).await, 1);
     let intent = state
         .metadata
         .requests()
@@ -215,7 +220,7 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
         .await
         .unwrap();
     crate::use_cases::request_auto_merge::authorize(
-        &state,
+        state,
         &request_id,
         AutoMergeActor {
             user_id: member_id,
@@ -228,7 +233,7 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
     .await
     .unwrap();
     let removed = api_request(
-        router(state.clone()),
+        fixture.app(),
         "DELETE",
         &format!("/v1/repos/{TEST_REPO_ID}/members/{member_id}"),
         Some(&bearer_header()),
@@ -240,7 +245,7 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
         recorded_stop_reasons(&recording),
         ["access_revoked", "access_revoked"]
     );
-    assert_eq!(reconcile(&state, unix_now()).await, 0);
+    assert_eq!(reconcile(state, unix_now()).await, 0);
     assert!(
         state
             .metadata
@@ -250,5 +255,5 @@ async fn reconciliation_stops_when_the_authorizing_member_loses_access() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(live_file_content(&state, "/auto-merge.txt").await, None);
+    assert_eq!(fixture.native.main_file("/auto-merge.txt").await, None);
 }

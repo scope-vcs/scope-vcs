@@ -2,7 +2,7 @@ use super::*;
 use serde_json::{Value, json};
 
 impl Native {
-    pub(super) async fn set_rules(&self, rules: &[(&str, &str)]) {
+    pub(in crate::workflow_tests) async fn set_rules(&self, rules: &[(&str, &str)]) {
         self.set_policy("public", rules).await;
     }
 

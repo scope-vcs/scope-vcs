@@ -5,23 +5,17 @@ use scope_domain::views::ViewId;
 async fn public_request_reads_and_start_use_current_head_before_projection_rebuild() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let source = temp_git_repo("request-publication-read");
-    fs::write(source.join("README.md"), "before\n").unwrap();
-    fs::create_dir_all(source.join("internal")).unwrap();
-    fs::write(source.join("internal/notes.md"), "private\n").unwrap();
-    run_git(Some(&source), &["add", "."], "stage publication fixture").unwrap();
-    commit_all(&source, "initial public and private content");
-    let mut config = repo_config(ZoneId::parse("public").unwrap());
-    config
-        .files
-        .rules
-        .push(scope_domain::repo_config::RepoConfigFileRule {
-            path: "/internal".into(),
-            zone: ZoneId::parse("private").unwrap(),
-        });
-    let first = clone_test_repo(&source, "request-publication-first", true);
-    apply_first_push_from_staging_repo(&state, &first, config.clone()).await;
-
+    set_test_file_zones(&state, &[("/internal/**", "private")]).await;
+    seed_main(
+        &state,
+        "initial public and private content",
+        &[
+            ("/README.md", "before\n"),
+            ("/internal/notes.md", "private\n"),
+        ],
+    )
+    .await;
+    let public_head_before = view_main(&state, "public").await;
     create_public_request(
         &state,
         "req_publication_public",
@@ -43,39 +37,11 @@ async fn public_request_reads_and_start_use_current_head_before_projection_rebui
         .await
         .unwrap();
 
-    fs::write(source.join("README.md"), "after\n").unwrap();
-    run_git(Some(&source), &["add", "."], "stage publication update").unwrap();
-    commit_all(&source, "update public README");
-    let second = clone_test_repo(&source, "request-publication-second", true);
-    let before = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
-        .await
-        .unwrap();
-    let mut update = reviewed_update_from_staging_repo(
-        &state,
-        TEST_REPO_OWNER,
-        TEST_REPO_NAME,
-        &second,
-        &test_owner_id(),
-        config,
-        ReviewedUpdateMode::ReadyPush,
-    )
-    .await
-    .unwrap();
-    update.base_git_frontier = Some(Some(before.git_head.unwrap().frontier()));
-    let accepted = persist_test_update(&state, update).await.unwrap();
-    let repo = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
-        .await
-        .unwrap();
-    let public_projection = scope_domain::projection::project_graph(
-        &repo.graph,
-        &repo.visibility_change_sets,
-        repo.repo_config.views(),
-        &ViewId::parse("public").unwrap(),
-    );
-    let expected_public_head = scope_git::projection_head_oid(&public_projection)
-        .unwrap()
-        .unwrap();
-    assert_ne!(expected_public_head, accepted.head_oid);
+    seed_main(&state, "update public README", &[("/README.md", "after\n")]).await;
+    let expected_public_head = view_main(&state, "public").await;
+    let accepted_head = view_main(&state, "private").await;
+    assert_ne!(expected_public_head, public_head_before);
+    assert_ne!(expected_public_head, accepted_head);
 
     let app = router(state.clone());
     for uri in [
@@ -144,7 +110,7 @@ async fn public_request_reads_and_start_use_current_head_before_projection_rebui
     assert_eq!(private.status(), StatusCode::OK);
     assert_eq!(
         response_json(private).await["request"]["mergeability"]["current_main_oid"],
-        accepted.head_oid,
+        accepted_head,
     );
 
     let started = api_request(
@@ -160,4 +126,14 @@ async fn public_request_reads_and_start_use_current_head_before_projection_rebui
         response_json(started).await["request"]["change"]["main_ancestor_oid"],
         expected_public_head,
     );
+}
+
+async fn view_main(state: &AppState, view: &str) -> String {
+    let repo = find_repo(state, TEST_REPO_OWNER, TEST_REPO_NAME)
+        .await
+        .unwrap();
+    crate::vcs::seed::main_base(state, &repo, &ViewId::parse(view).unwrap())
+        .await
+        .unwrap()
+        .main_oid
 }

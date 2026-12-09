@@ -646,7 +646,7 @@ pub(crate) async fn history_file_diff(
                 .find(|op| op.path() == path)
                 .map(|op| (zone, op))
         })
-        .ok_or_else(|| ApiError::not_found(format!("file {path} not found")))?;
+        .ok_or_else(|| ApiError::not_found("file not found"))?;
     let old = previous_entries(state, repo, zone, std::slice::from_ref(path))
         .await?
         .remove(path);

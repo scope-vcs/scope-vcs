@@ -1,6 +1,10 @@
-use super::custom_views::{fixture, member_bearer, member_id, view};
-use super::custom_views_requests::{AgentCheckout, agent_checkout, contains_commit};
+use super::custom_views::{
+    AgentCheckout, agent_checkout, contains_commit, git_views_fixture, member_bearer, member_id,
+    view,
+};
 use super::*;
+
+mod native;
 use scope_domain::requests::{
     Request, RequestRevisionGitFacts, RequestState, StartMainPushRequestInput,
     main_push_request_names,
@@ -104,7 +108,7 @@ fn concurrent_push(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_main_push_through_the_agent_view_lands_as_an_auto_merged_request() {
-    let (state, _head, _source) = fixture("agent-main-push").await;
+    let (state, _head, _source) = git_views_fixture("agent-main-push").await;
     grant_push(&state).await;
     let checkout = agent_checkout(&state, "agent-main-push-clone").await;
     let agent_main = checkout.fetch_main();
@@ -234,7 +238,7 @@ async fn a_main_push_through_the_agent_view_lands_as_an_auto_merged_request() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retried_main_push_reuses_its_open_request_and_a_closed_one_moves_to_the_next_name() {
-    let (state, _head, _source) = fixture("agent-main-push-retry").await;
+    let (state, _head, _source) = git_views_fixture("agent-main-push-retry").await;
     grant_push(&state).await;
     let checkout = agent_checkout(&state, "agent-main-push-retry-clone").await;
     let head = checkout.commit(&[("src/main.rs", "fn main() { retry() }\n")], "agent main");
@@ -283,7 +287,7 @@ async fn a_retried_main_push_reuses_its_open_request_and_a_closed_one_moves_to_t
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_request_transaction_refuses_a_stale_main_push() {
-    let (state, _head, _source) = fixture("agent-main-push-race").await;
+    let (state, _head, _source) = git_views_fixture("agent-main-push-race").await;
     grant_push(&state).await;
     let checkout = agent_checkout(&state, "agent-main-push-race-clone").await;
     let agent_main_before = checkout.fetch_main();
@@ -392,7 +396,7 @@ async fn complete_agent_main_push(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_main_push_that_leaves_the_view_main_where_it_is_creates_no_request() {
-    let (state, _head, _source) = fixture("agent-main-push-unchanged").await;
+    let (state, _head, _source) = git_views_fixture("agent-main-push-unchanged").await;
     grant_push(&state).await;
     let checkout = agent_checkout(&state, "agent-main-push-unchanged-clone").await;
     let agent_main = checkout.fetch_main();

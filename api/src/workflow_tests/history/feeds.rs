@@ -1,196 +1,110 @@
 use super::*;
-use scope_domain::views::ZoneId;
+
+const FLIPS: usize = 51;
+
+fn flip(index: usize) -> String {
+    format!("/flip/{index}.md")
+}
+
+async fn seed_flips(state: &AppState) {
+    let paths = (0..FLIPS).map(flip).collect::<Vec<_>>();
+    let contents = (0..FLIPS)
+        .map(|index| format!("flip {index}"))
+        .collect::<Vec<_>>();
+    let files = paths
+        .iter()
+        .zip(&contents)
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect::<Vec<_>>();
+    seed_main(state, "flips", &files).await;
+    for published in 0..FLIPS {
+        let mut public = vec!["/README.md".to_string()];
+        public.extend((0..=published).map(flip));
+        let public = public.iter().map(String::as_str).collect::<Vec<_>>();
+        reclassify(state, &public).await;
+    }
+}
 
 #[tokio::test]
 async fn history_feed_filters_before_pagination_and_details_remain_addressable() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
+    let unknown = format!("{HISTORY}?feed=unknown");
     assert_eq!(
-        api_request(
-            router(state.clone()),
-            "GET",
-            "/v1/repos/owner/repo/history?feed=unknown",
-            Some(&bearer_header()),
-            None
-        )
-        .await
-        .status(),
+        status(&state, &unknown, true).await,
         StatusCode::BAD_REQUEST
     );
-    let mut repo = paged_history_repo(&state, 55);
-    let content = repo.graph.commits.last().unwrap().changes[0]
-        .new_content
-        .clone();
-    for index in 0..60 {
-        let (old_label, new_label) = if index % 2 == 0 {
-            (
-                ZoneId::parse("public").unwrap(),
-                ZoneId::parse("private").unwrap(),
-            )
-        } else {
-            (
-                ZoneId::parse("private").unwrap(),
-                ZoneId::parse("public").unwrap(),
-            )
-        };
-        repo.visibility_change_sets.push(
-            scope_domain::visibility_changes::VisibilityChangeSet::new(
-                format!("visibility_{index}"),
-                Some("rv55".into()),
-                None,
-                test_owner_id(),
-                vec![scope_domain::visibility_changes::VisibilityChange {
-                    path: ScopePath::parse("/README.md").unwrap(),
-                    old_label,
-                    new_label,
-                    current_content: content.clone(),
-                }],
-                None,
-            )
-            .unwrap(),
-        );
-        repo.visibility_change_sets
-            .last_mut()
-            .unwrap()
-            .occurred_at_unix = Some(1_700_000_000 + index);
-    }
-    replace_test_repo(&state, repo).await;
+    private_except(&state, &["/README.md"]).await;
+    seed_pushes(&state, 1..=55).await;
+    seed_flips(&state).await;
+
     for view in ["public", "private"] {
-        let first = api_request(
-            router(state.clone()),
-            "GET",
-            &format!("/v1/repos/owner/repo/history?view={view}"),
-            Some(&bearer_header()),
-            None,
-        )
-        .await;
-        assert_eq!(first.status(), StatusCode::OK);
-        let first = response_json(first).await;
+        let first = read(&state, &format!("{HISTORY}?view={view}"), true).await;
         assert_eq!(first["feed"], "updates");
+        assert_eq!(source_ids(&first), push_ids((6..=55).rev()));
         let cursor = first["next_cursor"].as_str().unwrap();
-        let mismatch = api_request(
-            router(state.clone()),
-            "GET",
-            &format!("/v1/repos/owner/repo/history?view={view}&feed=all&before={cursor}"),
-            Some(&bearer_header()),
-            None,
-        )
-        .await;
-        assert_eq!(mismatch.status(), StatusCode::BAD_REQUEST);
-        let all = api_request(
-            router(state.clone()),
-            "GET",
-            &format!("/v1/repos/owner/repo/history?view={view}&feed=all"),
-            Some(&bearer_header()),
-            None,
-        )
-        .await;
-        assert_eq!(all.status(), StatusCode::OK);
-        let all = response_json(all).await;
-        assert_eq!(all["feed"], "all");
-        assert_eq!(all["entries"][0]["source_id"], "visibility_59");
-        if view == "private" {
-            assert_eq!(all["entries"][0]["occurred_at_unix"], 1_700_000_059_i64);
-            assert_eq!(all["entries"][0]["author"], TEST_REPO_OWNER);
-        } else {
-            assert!(all["entries"][0]["occurred_at_unix"].is_null());
-            assert!(all["entries"][0]["author"].is_null());
-        }
-        assert!(
-            all["entries"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|entry| entry["kind"] == "visibility_change")
+        let mismatch = format!("{HISTORY}?view={view}&feed=all&before={cursor}");
+        assert_eq!(
+            status(&state, &mismatch, true).await,
+            StatusCode::BAD_REQUEST
         );
-        let visibility = api_request(
-            router(state.clone()),
-            "GET",
-            &format!("/v1/repos/owner/repo/history?view={view}&feed=visibility"),
-            Some(&bearer_header()),
-            None,
+        let rest = read(
+            &state,
+            &format!("{HISTORY}?view={view}&before={cursor}"),
+            true,
         )
         .await;
-        assert_eq!(visibility.status(), StatusCode::OK);
-        let visibility = response_json(visibility).await;
+        assert_eq!(source_ids(&rest), push_ids((1..=5).rev()));
+
+        let all = read(&state, &format!("{HISTORY}?view={view}&feed=all"), true).await;
+        assert_eq!(all["feed"], "all");
+        let entries = all["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 50);
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry["kind"] == "visibility_change"
+                    && entry["message"] == REBUILD_MESSAGE
+                    && entry["author"].is_null())
+        );
+        assert_eq!(
+            entries[0]["occurred_at_unix"].is_number(),
+            view == "private"
+        );
+        let visibility = format!("{HISTORY}?view={view}&feed=visibility");
+        let visibility = read(&state, &visibility, true).await;
         assert_eq!(visibility["feed"], "visibility");
         assert_eq!(visibility["entries"], all["entries"]);
         assert_ne!(visibility["next_cursor"], all["next_cursor"]);
-        let detail = api_request(
-            router(state.clone()),
-            "GET",
-            &format!("/v1/repos/owner/repo/history/visibility_59?view={view}"),
-            Some(&bearer_header()),
-            None,
-        )
-        .await;
-        assert_eq!(detail.status(), StatusCode::OK);
-        let detail = response_json(detail).await;
-        assert_eq!(detail["older_source_id"], "visibility_58");
+        let cursor = visibility["next_cursor"].as_str().unwrap();
+        let older = format!("{HISTORY}?view={view}&feed=visibility&before={cursor}");
+        let older = read(&state, &older, true).await;
+        assert_eq!(older["entries"].as_array().unwrap().len(), 1);
+        assert!(older["next_cursor"].is_null());
+
+        let id = entries[0]["source_id"].as_str().unwrap();
+        let detail = read(&state, &format!("{HISTORY}/{id}?view={view}"), true).await;
+        assert_eq!(detail["older_source_id"], entries[1]["source_id"]);
         assert!(detail["newer_source_id"].is_null());
-        assert_eq!(detail["file_change_count"], 0);
-        assert!(detail["files"].as_array().unwrap().is_empty());
-        let change = &detail["visibility_changes"][0];
-        let id = change["id"].as_str().unwrap();
-        let base = format!(
-            "/v1/repos/owner/repo/history/visibility_59/file-diff?view={view}&path=/README.md"
-        );
-        assert_eq!(
-            api_request(
-                router(state.clone()),
-                "GET",
-                &base,
-                Some(&bearer_header()),
-                None
-            )
-            .await
-            .status(),
-            StatusCode::NOT_FOUND
-        );
-        let diff = api_request(
-            router(state.clone()),
-            "GET",
-            &format!("{base}&visibility_change={id}"),
-            Some(&bearer_header()),
-            None,
-        )
-        .await;
-        if view == "public" {
-            assert_eq!(change["file"]["kind"], "Added");
-            assert_eq!(diff.status(), StatusCode::OK);
-            let diff = response_json(diff).await;
-            assert!(diff["old_content"].is_null());
-            assert_text_content(&diff["new_content"], "version 55");
-        } else {
-            assert!(change["file"].is_null());
-            assert_eq!(diff.status(), StatusCode::NOT_FOUND);
+        assert_eq!(detail["kind"], "visibility_change");
+        assert_eq!(detail["file_change_count"], 1);
+        assert_eq!(changed_files(&detail), [("/flip/50.md", "Added", "public")]);
+        assert!(detail["visibility_changes"].as_array().unwrap().is_empty());
+        let base = format!("{HISTORY}/{id}/file-diff?view={view}&path=/flip/50.md");
+        let diff = read(&state, &base, true).await;
+        assert_eq!(diff["kind"], "Added");
+        assert!(diff["old_content"].is_null());
+        assert_text_content(&diff["new_content"], "flip 50");
+        for missing in [
+            format!("{base}&visibility_change=missing"),
+            format!("{HISTORY}/{id}/file-diff?view={view}&path=/flip/49.md"),
+            format!("{HISTORY}/{id}/file-diff?view={view}&path=/README.md"),
+        ] {
+            assert_eq!(
+                status(&state, &missing, true).await,
+                StatusCode::NOT_FOUND,
+                "{missing}"
+            );
         }
-        assert_eq!(
-            api_request(
-                router(state.clone()),
-                "GET",
-                &format!("{base}&visibility_change=missing"),
-                Some(&bearer_header()),
-                None
-            )
-            .await
-            .status(),
-            StatusCode::NOT_FOUND
-        );
-        let wrong_path = format!(
-            "/v1/repos/owner/repo/history/visibility_59/file-diff?view={view}&path=/other.md&visibility_change={id}"
-        );
-        assert_eq!(
-            api_request(
-                router(state.clone()),
-                "GET",
-                &wrong_path,
-                Some(&bearer_header()),
-                None
-            )
-            .await
-            .status(),
-            StatusCode::NOT_FOUND
-        );
     }
 }

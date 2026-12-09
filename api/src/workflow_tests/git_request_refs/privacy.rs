@@ -119,7 +119,7 @@ async fn forbidden_intermediate_trees_cannot_enter_public_request_history() {
 }
 
 async fn assert_private_history_push_rejected(history: PrivacyHistory, source_label: &str) {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     state
         .metadata
@@ -218,7 +218,7 @@ async fn assert_private_history_push_rejected(history: PrivacyHistory, source_la
 }
 
 fn privacy_repo(state: &AppState, history: PrivacyHistory) -> Repository {
-    let mut repo = test_repo(&test_owner_id());
+    let mut repo = git_test_repo(&test_owner_id());
     repo.graph.commits = match history {
         PrivacyHistory::Mixed => vec![logical_commit(
             "rv1",
@@ -365,7 +365,7 @@ fn populate_test_live_files(repo: &mut Repository) {
 
 #[tokio::test]
 async fn a_full_view_push_reaches_every_advertised_request_head() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     state
         .metadata

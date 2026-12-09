@@ -5,7 +5,7 @@ use scope_domain::views::ZoneId;
 
 #[tokio::test]
 async fn readme_html_uses_postgres_when_git_cache_and_pack_objects_are_absent() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let source = temp_git_repo("landing-file-direct-read");
     let readme = "<!doctype html><h1>Direct from PostgreSQL</h1>\n";
     fs::write(source.join("README.html"), readme).unwrap();
@@ -63,8 +63,8 @@ async fn readme_html_uses_postgres_when_git_cache_and_pack_objects_are_absent() 
 
 #[tokio::test]
 async fn missing_landing_snapshot_does_not_fall_back_to_git() {
-    let state = test_state_with_repo();
-    let mut repo = repo_with_readme(&state);
+    let state = git_test_state_with_repo();
+    let mut repo = git_repo_with_readme(&state);
     let readme = source_blob(&state, "<h1>legacy row without snapshot</h1>");
     let path = ScopePath::parse("/README.html").unwrap();
     repo.graph.commits[0].changes.push(FileChange {
@@ -90,7 +90,7 @@ async fn missing_landing_snapshot_does_not_fall_back_to_git() {
 
 #[tokio::test]
 async fn landing_snapshot_failure_rolls_back_the_repository_transaction() {
-    let state = test_state_with_readme().await;
+    let state = git_test_state_with_readme().await;
     let before = find_repo(&state, TEST_REPO_OWNER, TEST_REPO_NAME)
         .await
         .unwrap();

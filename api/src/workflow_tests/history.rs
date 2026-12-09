@@ -1,73 +1,115 @@
 use super::*;
-use scope_domain::views::{ViewId, ZoneId};
+use crate::vcs::seed::{SeedCommit, SeedFiles, commit_main, seed_change_id};
+use scope_domain::views::ZoneId;
+use serde_json::Value;
 
 mod authors;
+mod feeds;
 mod pagination;
 
-fn history_repo(commits: Vec<LogicalCommit>, public_path: Option<&str>) -> Repository {
-    let mut repo = test_repo(&test_owner_id());
-    repo.repo_config = repo_config(ZoneId::parse("private").unwrap());
-    repo.policy = Policy::new(ZoneId::parse("private").unwrap());
-    if let Some(path) = public_path {
-        repo.policy
-            .add_rule(
-                LabelRule {
-                    path: ScopePath::parse(path).unwrap(),
-                    zone: scope_domain::views::ZoneId::parse("public").unwrap(),
-                },
-                &scope_domain::views::Views::builtin(),
-            )
-            .unwrap();
+const HISTORY: &str = "/v1/repos/owner/repo/history";
+const REBUILD_MESSAGE: &str = "Rebuild zones after a visibility policy change";
+const PROJECTED: &str = "Projected public update";
+
+fn change_id(message: &str) -> String {
+    seed_change_id(message).to_hex()
+}
+
+fn push_ids(indexes: impl Iterator<Item = usize>) -> Vec<String> {
+    indexes
+        .map(|index| change_id(&format!("push {index}")))
+        .collect()
+}
+
+fn source_ids(page: &Value) -> Vec<String> {
+    page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["source_id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+async fn commit_as(
+    state: &AppState,
+    author: &str,
+    (message, occurred_at_unix): (&str, i64),
+    files: &SeedFiles<'_>,
+) {
+    let mut repo = find_repo(state, TEST_REPO_OWNER, TEST_REPO_NAME)
+        .await
+        .unwrap();
+    repo.record.owner_user_id = author.to_string();
+    let commit = SeedCommit {
+        id: message,
+        message,
+        occurred_at_unix,
+    };
+    commit_main(state, &repo, commit, files).await.unwrap();
+}
+
+async fn publish_only(state: &AppState, paths: &[&str]) {
+    let rules = paths
+        .iter()
+        .map(|path| (*path, "public"))
+        .collect::<Vec<_>>();
+    set_test_file_zones(state, &rules).await;
+}
+
+async fn private_except(state: &AppState, paths: &[&str]) {
+    set_test_default_zone(state, "private").await;
+    publish_only(state, paths).await;
+}
+
+async fn reclassify(state: &AppState, paths: &[&str]) {
+    publish_only(state, paths).await;
+    read(state, HISTORY, true).await;
+}
+
+async fn seed_pushes(state: &AppState, indexes: std::ops::RangeInclusive<usize>) {
+    for index in indexes {
+        let content = format!("version {index}");
+        seed_main(state, &format!("push {index}"), &[("/README.md", &content)]).await;
     }
-    repo.graph.commits = commits;
-    repo
+}
+
+async fn status(state: &AppState, uri: &str, owner: bool) -> StatusCode {
+    let bearer = owner.then(bearer_header);
+    api_request(router(state.clone()), "GET", uri, bearer.as_deref(), None)
+        .await
+        .status()
+}
+
+async fn read(state: &AppState, uri: &str, owner: bool) -> Value {
+    let bearer = owner.then(bearer_header);
+    let response = api_request(router(state.clone()), "GET", uri, bearer.as_deref(), None).await;
+    expect_json(response, StatusCode::OK).await
 }
 
 #[tokio::test]
 async fn latest_history_metadata_and_revision_ignore_private_only_activity() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let mut repo = paged_history_repo(&state, 1);
-    repo.graph.commits[0].occurred_at_unix = Some(1_700_000_000);
-    let public_blob_oid = repo.graph.commits[0].changes[0]
-        .new_content
-        .as_ref()
-        .unwrap()
-        .git_oid
-        .clone();
-    let expected_head = scope_git::projection_head_oid(&scope_domain::projection::project_graph(
-        &repo.graph,
-        &repo.visibility_change_sets,
-        repo.repo_config.views(),
-        &ViewId::parse("public").unwrap(),
-    ))
-    .unwrap()
-    .unwrap();
-    replace_test_repo(&state, repo.clone()).await;
-    let before = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history?feed=all",
-        None,
-        None,
+    private_except(&state, &["/README.md"]).await;
+    let first = ("push 1", 1_700_000_000);
+    commit_as(
+        &state,
+        &test_owner_id(),
+        first,
+        &[("/README.md", "version 1")],
     )
     .await;
-    assert_eq!(before.status(), StatusCode::OK);
-    let before = response_json(before).await;
+    let all = format!("{HISTORY}?feed=all");
+    let before = read(&state, &all, false).await;
+    assert_eq!(before["view"], "public");
     assert_eq!(before["entries"][0]["occurred_at_unix"], 1_700_000_000_i64);
-    assert_eq!(before["head_oid"], expected_head);
-    assert_ne!(before["head_oid"], public_blob_oid);
-
-    let mut private = logical_commit(
-        "private-update",
-        "Secret change",
-        vec![history_change(
-            "/secret.txt",
-            ZoneId::parse("private").unwrap(),
-            None,
-            Some(source_blob(&state, "secret")),
-        )],
+    assert_eq!(before["head_oid"], change_id("push 1"));
+    assert_eq!(before["head_oid"], before["entries"][0]["id"]);
+    assert_ne!(
+        before["head_oid"],
+        scope_vcs::blob_id(b"version 1").to_hex()
     );
+
     let private_author_id = "scope_usr_private_author";
     state
         .metadata
@@ -79,35 +121,23 @@ async fn latest_history_metadata_and_revision_ignore_private_only_activity() {
         ))
         .await
         .unwrap();
-    private.author_id = private_author_id.into();
-    private.occurred_at_unix = Some(1_800_000_000);
-    repo.graph.commits.push(private);
-    repo.record.change_version += 1;
-    replace_test_repo(&state, repo).await;
+    let secret = ("Secret change", 1_800_000_000);
+    commit_as(
+        &state,
+        private_author_id,
+        secret,
+        &[("/secret.txt", "secret")],
+    )
+    .await;
 
-    let public = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history?feed=all",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(public.status(), StatusCode::OK);
-    assert_eq!(response_json(public).await, before);
-    let owner = api_request(
-        router(state),
-        "GET",
-        "/v1/repos/owner/repo/history?feed=all",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(owner.status(), StatusCode::OK);
-    let owner = response_json(owner).await;
+    let public = read(&state, &all, false).await;
+    assert_eq!(public, before);
+    let owner = read(&state, &all, true).await;
+    assert_eq!(owner["view"], "private");
     assert_eq!(owner["entries"][0]["message"], "Secret change");
     assert_eq!(owner["entries"][0]["author"], "private-author");
     assert_eq!(owner["entries"][0]["occurred_at_unix"], 1_800_000_000_i64);
+    assert_eq!(owner["head_oid"], change_id("Secret change"));
     assert_ne!(owner["head_oid"], before["head_oid"]);
 }
 
@@ -115,147 +145,157 @@ async fn latest_history_metadata_and_revision_ignore_private_only_activity() {
 async fn history_defaults_to_the_readers_broadest_view() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    replace_test_repo(&state, paged_history_repo(&state, 1)).await;
+    private_except(&state, &["/README.md"]).await;
+    seed_pushes(&state, 1..=1).await;
 
-    let public = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(public.status(), StatusCode::OK);
-    let public = response_json(public).await;
+    let public = read(&state, HISTORY, false).await;
     assert_eq!(public["view"], "public");
     assert_eq!(public["feed"], "updates");
+    assert_eq!(source_ids(&public), push_ids(1..=1));
 
-    let maintainer = api_request(
-        router(state),
-        "GET",
-        "/v1/repos/owner/repo/history",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(maintainer.status(), StatusCode::OK);
-    assert_eq!(response_json(maintainer).await["view"], "private");
+    let maintainer = read(&state, HISTORY, true).await;
+    assert_eq!(maintainer["view"], "private");
+    assert_eq!(source_ids(&maintainer), push_ids(1..=1));
+}
+
+fn changed_files(detail: &Value) -> Vec<(&str, &str, &str)> {
+    detail["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            let text = |key: &str| file[key].as_str().unwrap();
+            (text("path"), text("kind"), text("label"))
+        })
+        .collect()
 }
 
 #[tokio::test]
 async fn mixed_visibility_set_is_one_update_with_exact_transitions() {
     let state = test_state_with_repo();
     cache_test_jwks(&state);
-    let one = source_blob(&state, "one");
-    let two = source_blob(&state, "two");
-    let mut repo = history_repo(
-        vec![logical_commit(
-            "rv1",
-            "initial",
-            vec![
-                history_change(
-                    "/one.md",
-                    ZoneId::parse("public").unwrap(),
-                    None,
-                    Some(one.clone()),
-                ),
-                history_change(
-                    "/two.md",
-                    ZoneId::parse("private").unwrap(),
-                    None,
-                    Some(two.clone()),
-                ),
-            ],
-        )],
-        Some("/two.md"),
-    );
-    repo.visibility_change_sets.push(
-        scope_domain::visibility_changes::VisibilityChangeSet::new(
-            "vchg_2".into(),
-            Some("rv1".into()),
-            None,
-            test_owner_id(),
-            vec![
-                scope_domain::visibility_changes::VisibilityChange {
-                    path: ScopePath::parse("/one.md").unwrap(),
-                    old_label: ZoneId::parse("public").unwrap(),
-                    new_label: ZoneId::parse("private").unwrap(),
-                    current_content: Some(one),
-                },
-                scope_domain::visibility_changes::VisibilityChange {
-                    path: ScopePath::parse("/two.md").unwrap(),
-                    old_label: ZoneId::parse("private").unwrap(),
-                    new_label: ZoneId::parse("public").unwrap(),
-                    current_content: Some(two),
-                },
-            ],
-            None,
-        )
-        .unwrap(),
-    );
-    replace_test_repo(&state, repo).await;
+    private_except(&state, &["/one.md"]).await;
+    seed_main(&state, "initial", &[("/one.md", "one"), ("/two.md", "two")]).await;
+    reclassify(&state, &["/two.md"]).await;
 
-    let private = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history?feed=all&view=private",
-        Some(&bearer_header()),
-        None,
+    let private = read(&state, &format!("{HISTORY}?feed=all&view=private"), true).await;
+    let update = &private["entries"][0];
+    let id = update["source_id"].as_str().unwrap();
+    assert_eq!(update["kind"], "visibility_change");
+    assert_eq!(update["message"], REBUILD_MESSAGE);
+    assert!(update["author"].is_null());
+    assert!(update["occurred_at_unix"].is_number());
+    assert_eq!(update["file_change_count"], 2);
+    let visibility = read(
+        &state,
+        &format!("{HISTORY}?feed=visibility&view=private"),
+        true,
     )
     .await;
-    let private = response_json(private).await;
-    assert_eq!(private["entries"].as_array().unwrap().len(), 2);
-    assert_eq!(private["entries"][0]["source_id"], "vchg_2");
-    assert_eq!(private["entries"][0]["author"], TEST_REPO_OWNER);
+    assert_eq!(source_ids(&visibility), [id]);
+
+    let detail = read(&state, &format!("{HISTORY}/{id}?view=private"), true).await;
+    assert!(detail["author"].is_null());
     assert_eq!(
-        private["entries"][0]["message"],
-        "Updated visibility for 2 files"
+        changed_files(&detail),
+        [
+            ("/one.md", "Added", "private"),
+            ("/two.md", "Added", "public")
+        ]
     );
-    assert_eq!(private["entries"][0]["file_change_count"], 0);
-    assert_eq!(
-        private["entries"][0]["visibility_summary"]["entered_count"],
-        1
-    );
-    assert_eq!(private["entries"][0]["visibility_summary"]["left_count"], 1);
 
-    let detail = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history/vchg_2?view=private",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    let detail = response_json(detail).await;
-    assert_eq!(detail["author"], TEST_REPO_OWNER);
-    assert_eq!(detail["visibility_changes"].as_array().unwrap().len(), 2);
-    assert_eq!(detail["visibility_changes"][0]["path"], "/one.md");
-    assert_eq!(detail["visibility_changes"][0]["old_label"], "public");
-    assert_eq!(detail["visibility_changes"][0]["new_label"], "private");
-
-    let public = api_request(
-        router(state),
-        "GET",
-        "/v1/repos/owner/repo/history?feed=all&view=public",
-        None,
-        None,
-    )
-    .await;
-    let public = response_json(public).await;
-    assert_eq!(public["entries"].as_array().unwrap().len(), 2);
-    assert_eq!(public["entries"][0]["source_id"], "vchg_2");
+    let public = read(&state, &format!("{HISTORY}?feed=all&view=public"), false).await;
+    assert_eq!(source_ids(&public), [id]);
+    assert_eq!(public["entries"][0]["kind"], "visibility_change");
     assert!(public["entries"][0]["author"].is_null());
-    assert_eq!(public["entries"][0]["file_change_count"], 0);
-    assert_eq!(
-        public["entries"][0]["visibility_summary"]["entered_count"],
-        1
-    );
-    assert_eq!(public["entries"][0]["visibility_summary"]["left_count"], 1);
+    assert!(public["entries"][0]["occurred_at_unix"].is_null());
+    assert_eq!(public["entries"][0]["file_change_count"], 1);
+    let detail = read(&state, &format!("{HISTORY}/{id}?view=public"), false).await;
+    assert_eq!(changed_files(&detail), [("/two.md", "Added", "public")]);
+    assert!(!detail.to_string().contains("one.md"), "{detail}");
+    let hidden = format!("{HISTORY}/{id}/file-diff?view=public&path=/one.md");
+    assert_eq!(status(&state, &hidden, false).await, StatusCode::NOT_FOUND);
+    let shown = format!("{HISTORY}/{id}/file-diff?view=public&path=/two.md");
+    let shown = read(&state, &shown, false).await;
+    assert!(shown["old_content"].is_null());
+    assert_text_content(&shown["new_content"], "two");
+}
+
+#[tokio::test]
+async fn public_commit_diff_does_not_leak_private_old_content() {
+    let state = test_state_with_repo();
+    cache_test_jwks(&state);
+    private_except(&state, &[]).await;
+    seed_main(&state, "private draft", &[("/notes.md", "private draft")]).await;
+    seed_main(&state, "public release", &[("/notes.md", "public release")]).await;
+    let (draft, release) = (change_id("private draft"), change_id("public release"));
+    let content = |update: &str, view: &str| {
+        format!("/v1/repos/owner/repo/files/content?update={update}&view={view}&path=notes.md")
+    };
+
+    let private_list = read(&state, &format!("{HISTORY}?view=private"), true).await;
+    assert_eq!(source_ids(&private_list), [release.clone(), draft.clone()]);
+    let owner_draft = read(&state, &content(&draft, "private"), true).await;
+    assert_text_content(&owner_draft["content"], "private draft");
+    let diff = format!("{HISTORY}/{release}/file-diff?view=private&path=/notes.md");
+    let private = read(&state, &diff, true).await;
+    assert_eq!(private["kind"], "Modified");
+    assert_text_content(&private["old_content"], "private draft");
+    assert_text_content(&private["new_content"], "public release");
+
+    reclassify(&state, &["/notes.md"]).await;
+    let public_list = read(&state, &format!("{HISTORY}?view=public&feed=all"), false).await;
+    let public_id = public_list["entries"][0]["source_id"].as_str().unwrap();
+    assert_eq!(source_ids(&public_list), [public_id]);
+    let detail = read(&state, &format!("{HISTORY}/{public_id}?view=public"), false).await;
+    assert_eq!(changed_files(&detail), [("/notes.md", "Added", "public")]);
+    let diff = format!("{HISTORY}/{public_id}/file-diff?view=public&path=/notes.md");
+    let public = read(&state, &diff, false).await;
+    assert_eq!(public["kind"], "Added");
+    assert_eq!(public["old_content"], Value::Null);
+    assert_text_content(&public["new_content"], "public release");
+    let at_update = read(&state, &content(public_id, "public"), false).await;
+    assert_text_content(&at_update["content"], "public release");
+
+    for hidden in [&draft, &release] {
+        let uri = content(hidden, "public");
+        assert_eq!(status(&state, &uri, false).await, StatusCode::NOT_FOUND);
+        let uri = format!("{HISTORY}/{hidden}?view=public");
+        assert_eq!(status(&state, &uri, false).await, StatusCode::NOT_FOUND);
+        let uri = format!("{HISTORY}/{hidden}/file-diff?view=public&path=/notes.md");
+        assert_eq!(status(&state, &uri, false).await, StatusCode::NOT_FOUND);
+    }
+    let searched = read(
+        &state,
+        &format!("{HISTORY}?view=public&search=draft"),
+        false,
+    )
+    .await;
+    assert!(source_ids(&searched).is_empty());
+}
+
+fn history_repo(commits: Vec<LogicalCommit>, public_path: Option<&str>) -> Repository {
+    let mut repo = git_test_repo(&test_owner_id());
+    repo.repo_config = repo_config(ZoneId::parse("private").unwrap());
+    repo.policy = Policy::new(ZoneId::parse("private").unwrap());
+    if let Some(path) = public_path {
+        repo.policy
+            .add_rule(
+                LabelRule {
+                    path: ScopePath::parse(path).unwrap(),
+                    zone: ZoneId::parse("public").unwrap(),
+                },
+                &scope_domain::views::Views::builtin(),
+            )
+            .unwrap();
+    }
+    repo.graph.commits = commits;
+    repo
 }
 
 #[tokio::test]
 async fn push_visibility_changes_attach_to_the_push_for_changed_and_unchanged_paths() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     let one = source_blob(&state, "one");
     let two_old = source_blob(&state, "two-old");
@@ -379,163 +419,8 @@ async fn push_visibility_changes_attach_to_the_push_for_changed_and_unchanged_pa
 }
 
 #[tokio::test]
-async fn public_commit_diff_does_not_leak_private_old_content() {
-    let state = test_state_with_repo();
-    cache_test_jwks(&state);
-    let private = source_blob(&state, "private draft");
-    replace_test_repo(
-        &state,
-        history_repo(
-            vec![
-                logical_commit(
-                    "rv1",
-                    "private draft",
-                    vec![history_change(
-                        "/notes.md",
-                        ZoneId::parse("private").unwrap(),
-                        None,
-                        Some(private.clone()),
-                    )],
-                ),
-                logical_commit(
-                    "rv2",
-                    "public release",
-                    vec![history_change(
-                        "/notes.md",
-                        ZoneId::parse("public").unwrap(),
-                        Some(private),
-                        Some(source_blob(&state, "public release")),
-                    )],
-                ),
-            ],
-            Some("/notes.md"),
-        ),
-    )
-    .await;
-
-    let public_list = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history?view=public",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(public_list.status(), StatusCode::OK);
-    let public_id = response_json(public_list).await["entries"][0]["source_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let detail = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/history/{public_id}?view=public"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(detail.status(), StatusCode::OK);
-    assert_eq!(response_json(detail).await["files"][0]["path"], "/notes.md");
-    let public = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/history/{public_id}/file-diff?view=public&path=/notes.md"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(public.status(), StatusCode::OK);
-    let public = response_json(public).await;
-    assert_eq!(public["kind"], "Added");
-    assert_eq!(public["old_content"], serde_json::Value::Null);
-    assert_text_content(&public["new_content"], "public release");
-    let at_update = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/files/content?update={public_id}&view=public&path=notes.md"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(at_update.status(), StatusCode::OK);
-    assert_text_content(&response_json(at_update).await["content"], "public release");
-
-    let private_list = api_request(
-        router(state.clone()),
-        "GET",
-        "/v1/repos/owner/repo/history?view=private",
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    let private_list = response_json(private_list).await;
-    let private_id = private_list["entries"][0]["source_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let draft_id = private_list["entries"][1]["source_id"].as_str().unwrap();
-    let hidden_draft = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/files/content?update={draft_id}&view=public&path=notes.md"),
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(hidden_draft.status(), StatusCode::NOT_FOUND);
-    let owner_draft = api_request(
-        router(state.clone()),
-        "GET",
-        &format!("/v1/repos/owner/repo/files/content?update={draft_id}&view=private&path=notes.md"),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(owner_draft.status(), StatusCode::OK);
-    assert_text_content(
-        &response_json(owner_draft).await["content"],
-        "private draft",
-    );
-    let private = api_request(
-        router(state),
-        "GET",
-        &format!("/v1/repos/owner/repo/history/{private_id}/file-diff?view=private&path=/notes.md"),
-        Some(&bearer_header()),
-        None,
-    )
-    .await;
-    assert_eq!(private.status(), StatusCode::OK);
-    let private = response_json(private).await;
-    assert_eq!(private["kind"], "Modified");
-    assert_text_content(&private["old_content"], "private draft");
-    assert_text_content(&private["new_content"], "public release");
-}
-
-fn paged_history_repo(state: &AppState, count: usize) -> Repository {
-    let mut previous = None;
-    let commits = (1..=count)
-        .map(|index| {
-            let next = source_blob(state, &format!("version {index}"));
-            let commit = logical_commit(
-                &format!("rv{index}"),
-                &format!("push {index}"),
-                vec![history_change(
-                    "/README.md",
-                    ZoneId::parse("public").unwrap(),
-                    previous.take(),
-                    Some(next.clone()),
-                )],
-            );
-            previous = Some(next);
-            commit
-        })
-        .collect();
-    history_repo(commits, Some("/README.md"))
-}
-
-#[tokio::test]
 async fn history_entries_report_their_update_kind() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     let first = source_blob(&state, "first");
     let second = source_blob(&state, "second");
     let mut repo = history_repo(
@@ -637,5 +522,3 @@ async fn history_entries_report_their_update_kind() {
     assert_eq!(detail["visibility_changes"][0]["old_label"], "public");
     assert_eq!(detail["visibility_changes"][0]["new_label"], "private");
 }
-
-mod feeds;

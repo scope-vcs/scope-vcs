@@ -14,7 +14,7 @@ async fn mutate_repo(state: &AppState, configure: impl FnOnce(&mut Repository)) 
         .unwrap();
 }
 
-fn set_private(repo: &mut Repository, public_path: Option<&str>) {
+fn set_git_private(repo: &mut Repository, public_path: Option<&str>) {
     repo.repo_config = repo_config(ZoneId::parse("private").unwrap());
     repo.policy = Policy::new(ZoneId::parse("private").unwrap());
     if let Some(path) = public_path {
@@ -30,7 +30,7 @@ fn set_private(repo: &mut Repository, public_path: Option<&str>) {
     }
 }
 
-fn add_mixed_commit(state: &AppState, repo: &mut Repository) {
+fn add_git_mixed_commit(state: &AppState, repo: &mut Repository) {
     repo.graph.commits.push(logical_commit(
         "rv1",
         "initial",
@@ -51,9 +51,21 @@ fn add_mixed_commit(state: &AppState, repo: &mut Repository) {
     ));
 }
 
+async fn set_private(state: &AppState, public_path: Option<&str>) {
+    set_test_default_zone(state, "private").await;
+    if let Some(path) = public_path {
+        set_test_file_zones(state, &[(path, "public")]).await;
+    }
+}
+
+async fn seed_mixed(state: &AppState) {
+    let files = [("/README.md", "hello"), ("/secret.txt", "secret")];
+    seed_main(state, "initial", &files).await;
+}
+
 #[tokio::test]
 async fn public_files_follow_the_projection_not_the_live_tree() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     cache_test_jwks(&state);
     mutate_repo(&state, |repo| {
         let public = source_blob(&state, "public readme");
@@ -124,11 +136,8 @@ async fn public_files_follow_the_projection_not_the_live_tree() {
 #[tokio::test]
 async fn public_file_content_uses_visible_domain_state_while_projection_rebuilds() {
     let state = test_state_with_repo();
-    mutate_repo(&state, |repo| {
-        set_private(repo, Some("/README.md"));
-        add_mixed_commit(&state, repo);
-    })
-    .await;
+    set_private(&state, Some("/README.md")).await;
+    seed_mixed(&state).await;
 
     let response = api_request(
         router(state.clone()),
@@ -154,18 +163,10 @@ async fn public_file_content_uses_visible_domain_state_while_projection_rebuilds
 #[tokio::test]
 async fn file_content_hides_unpublished_repo_during_projection_rebuild() {
     let state = test_state_with_repo();
+    set_private(&state, None).await;
+    seed_main(&state, "private version", &[("/secret.txt", "secret")]).await;
     mutate_repo(&state, |repo| {
         repo.record.lifecycle_state = RepoLifecycleState::AwaitingFirstPush;
-        repo.graph.commits.push(logical_commit(
-            "rv1",
-            "private version",
-            vec![history_change(
-                "/secret.txt",
-                ZoneId::parse("private").unwrap(),
-                None,
-                Some(source_blob(&state, "secret")),
-            )],
-        ));
     })
     .await;
 
@@ -182,10 +183,10 @@ async fn file_content_hides_unpublished_repo_during_projection_rebuild() {
 
 #[tokio::test]
 async fn published_repo_projection_preview_serves_public_file_subset() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     mutate_repo(&state, |repo| {
-        set_private(repo, Some("/README.md"));
-        add_mixed_commit(&state, repo);
+        set_git_private(repo, Some("/README.md"));
+        add_git_mixed_commit(&state, repo);
         repo.graph.commits.push(logical_commit(
             "rv2",
             "private notes",
@@ -233,9 +234,9 @@ async fn published_repo_projection_preview_serves_public_file_subset() {
 
 #[tokio::test]
 async fn canonical_rules_alone_do_not_publish_a_repository() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_repo();
     mutate_repo(&state, |repo| {
-        set_private(repo, Some("/.scope/RULES.md"));
+        set_git_private(repo, Some("/.scope/RULES.md"));
         repo.graph.commits.push(logical_commit(
             "rv1",
             "initial",
@@ -335,7 +336,7 @@ async fn owner_profile_lists_only_repositories_visible_to_the_viewer() {
         TEST_REPO_ID
     );
 
-    mutate_repo(&state, |repo| add_mixed_commit(&state, repo)).await;
+    seed_mixed(&state).await;
 
     let anonymous = api_request(
         router(state.clone()),

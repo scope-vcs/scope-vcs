@@ -1,4 +1,54 @@
 use super::*;
+use axum::body::Bytes;
+use scope_storage::{
+    BackendError, MemoryBackend, MultipartUpload, ObjectBackend, RemoteReader, UploadedPart,
+};
+
+struct DeleteFailsBackend(Arc<MemoryBackend>);
+
+#[async_trait::async_trait]
+impl ObjectBackend for DeleteFailsBackend {
+    async fn put(&self, key: &str, bytes: Bytes) -> Result<(), BackendError> {
+        self.0.put(key, bytes).await
+    }
+
+    async fn begin(&self, key: &str) -> Result<MultipartUpload, BackendError> {
+        self.0.begin(key).await
+    }
+
+    async fn upload_part(
+        &self,
+        upload: &MultipartUpload,
+        part_number: i32,
+        bytes: Bytes,
+    ) -> Result<UploadedPart, BackendError> {
+        self.0.upload_part(upload, part_number, bytes).await
+    }
+
+    async fn complete(
+        &self,
+        upload: MultipartUpload,
+        parts: Vec<UploadedPart>,
+    ) -> Result<(), BackendError> {
+        self.0.complete(upload, parts).await
+    }
+
+    async fn abort(&self, upload: MultipartUpload) -> Result<(), BackendError> {
+        self.0.abort(upload).await
+    }
+
+    async fn abort_incomplete(&self, key: &str) -> Result<(), BackendError> {
+        self.0.abort_incomplete(key).await
+    }
+
+    async fn read(&self, key: &str) -> Result<RemoteReader, BackendError> {
+        self.0.read(key).await
+    }
+
+    async fn delete(&self, _key: &str) -> Result<(), BackendError> {
+        Err(BackendError::new("delete failed"))
+    }
+}
 
 fn request_object_shelf(
     state: &AppState,
@@ -138,16 +188,8 @@ async fn cleanup_removes_only_the_deleted_repository_incarnation() {
 
 #[tokio::test]
 async fn delete_repo_route_records_pending_cleanup_when_bucket_delete_fails() {
-    let mut state = test_state_with_repo();
+    let mut state = git_test_state_with_readme().await;
     cache_test_jwks(&state);
-    {
-        state
-            .metadata
-            .repositories()
-            .replace_repository_for_tests(repo_with_readme(&state))
-            .await
-            .unwrap();
-    }
     state.object_store = Arc::new(DeleteFailsObjectStore);
     let paths = cleanup_paths(&state, "delete-fails");
     let response = delete_repo(&state).await;
@@ -168,16 +210,8 @@ async fn delete_repo_route_records_pending_cleanup_when_bucket_delete_fails() {
 
 #[tokio::test]
 async fn delete_repo_route_records_pending_filesystem_cleanup_when_storage_delete_fails() {
-    let state = test_state_with_repo();
+    let state = git_test_state_with_readme().await;
     cache_test_jwks(&state);
-    {
-        state
-            .metadata
-            .repositories()
-            .replace_repository_for_tests(repo_with_readme(&state))
-            .await
-            .unwrap();
-    }
     let raw_repo = state
         .repository_engine
         .repository_path(&test_repo_incarnation());
@@ -206,4 +240,51 @@ async fn delete_repo_route_records_pending_filesystem_cleanup_when_storage_delet
     fs::remove_file(&rx_root).unwrap();
     drain_pending_repo_storage_deletions(&state).await.unwrap();
     assert_eq!(pending_cleanup_count(&state).await, 0);
+}
+
+#[tokio::test]
+async fn native_repo_deletion_keeps_slab_ledger_rows_until_their_bucket_delete_succeeds() {
+    let mut state = test_state_with_repo();
+    cache_test_jwks(&state);
+    let big = "slab bytes\n".repeat(32 * 1024);
+    seed_main(&state, "initial", &[("/assets/big.txt", big.as_str())]).await;
+    assert_eq!(state.test_object_backend.object_count(), 1);
+    let paths = cleanup_paths(&state, "native-delete-fails");
+    let response = delete_repo(&state).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_repo_deleted(&state).await;
+    assert_cleanup_paths(&paths, false);
+    let store = state.metadata.native_vcs();
+    let ledger = store.list_all_orphan_slabs(i64::MAX, 10).await.unwrap();
+    assert_eq!(ledger.len(), 1);
+    let slab_key = ledger[0].object_key.clone();
+
+    let healthy_backend = state.object_backend.clone();
+    state.object_backend = Arc::new(DeleteFailsBackend(state.test_object_backend.clone()));
+    assert!(
+        crate::vcs::compaction::reclaim_all_orphan_slabs(&state, i64::MAX)
+            .await
+            .is_err()
+    );
+    let retained = store.list_all_orphan_slabs(i64::MAX, 10).await.unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].object_key, slab_key);
+    assert!(state.test_object_backend.object(&slab_key).is_some());
+
+    state.object_backend = healthy_backend;
+    assert_eq!(
+        crate::vcs::compaction::reclaim_all_orphan_slabs(&state, i64::MAX)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(state.test_object_backend.object_count(), 0);
+    assert!(
+        store
+            .list_all_orphan_slabs(i64::MAX, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

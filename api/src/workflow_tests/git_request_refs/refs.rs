@@ -190,7 +190,7 @@ async fn request_ref_completion_cannot_cross_repository_recreation() {
     )
     .unwrap();
 
-    let mut recreated = test_repo(&test_owner_id());
+    let mut recreated = git_test_repo(&test_owner_id());
     recreated.record.incarnation_id = "repoi_recreated_request_ref".to_string();
     state
         .metadata
