@@ -230,3 +230,86 @@ fn paths_under_or_replacing_github_workflows_are_workflow_changes() {
         "/.github/workflowsx"
     ]));
 }
+
+#[test]
+fn a_merged_carrier_closes_only_once_scope_main_is_published_and_github_main_lacks_its_head() {
+    use crate::github::connection::{GitHubConnectionStatus, GitHubRepositoryVisibility};
+    let connection = GitHubConnection {
+        repository_id: "owner/repo".into(),
+        installation_id: 7,
+        github_repository_id: 42,
+        github_full_name: "octo/repo".into(),
+        connected_by: None,
+        connected_at_unix: 1,
+        status: GitHubConnectionStatus::Connected,
+        visibility: GitHubRepositoryVisibility::Private,
+        review_bots: Default::default(),
+        publishes_main: true,
+    };
+    let mut request = crate::requests::fixtures::open_request();
+    request.lifecycle.merged_at_unix = Some(30);
+    request.lifecycle.merged_main_oid = Some(HEAD.into());
+    let carrier = GitHubPullRequest {
+        request_id: request.id.clone(),
+        repo_id: request.repo_id.clone(),
+        destination: GitHubPushDestination::of(&connection),
+        intent: GitHubPullRequestIntent::Open {
+            base: "main".into(),
+            head_oid: OLD_HEAD.into(),
+        },
+        intent_sequence: 1,
+        pull_request: Some(OpenedGitHubPullRequest {
+            number: 5,
+            url: "https://github.com/octo/repo/pull/5".into(),
+            base: "scope/requests/parent".into(),
+            state: GitHubPullRequestState::Open,
+            written_text: None,
+        }),
+        review_request: None,
+        job_state: GitHubPullRequestJobState::Running,
+        attempts: 0,
+        last_error: None,
+    };
+    let outlook = |scope_push_pending, main_publication_pending, github_main| {
+        carrier.github_merge_outlook(
+            &request,
+            Some(&connection),
+            GitHubHeadRead {
+                scope_push_pending,
+                main_publication_pending,
+                github_main,
+            },
+            40,
+        )
+    };
+    let retarget = Some(GitHubPullRequestStep::Retarget {
+        number: 5,
+        base: "main".into(),
+    });
+    let pending = |outlook: Option<GitHubMergeOutlook>| match outlook {
+        Some(GitHubMergeOutlook::Pending { retarget, .. }) => retarget,
+        other => panic!("expected a pending merge, got {other:?}"),
+    };
+    assert_eq!(
+        pending(outlook(false, true, GitHubMainContainment::Lacks)),
+        retarget
+    );
+    assert_eq!(
+        pending(outlook(true, false, GitHubMainContainment::Lacks)),
+        retarget
+    );
+    assert_eq!(
+        pending(outlook(false, false, GitHubMainContainment::Contains)),
+        retarget
+    );
+    assert_eq!(
+        pending(outlook(false, false, GitHubMainContainment::Unknown)),
+        retarget
+    );
+    assert_eq!(
+        outlook(false, false, GitHubMainContainment::Lacks),
+        Some(GitHubMergeOutlook::Never {
+            close: GitHubPullRequestStep::Close { number: 5 },
+        })
+    );
+}

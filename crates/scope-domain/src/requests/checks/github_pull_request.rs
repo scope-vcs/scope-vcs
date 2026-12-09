@@ -126,8 +126,8 @@ pub enum GitHubMainContainment {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubHeadRead {
-    pub carries_request_head: bool,
     pub scope_push_pending: bool,
+    pub main_publication_pending: bool,
     pub github_main: GitHubMainContainment,
 }
 
@@ -393,8 +393,8 @@ impl GitHubPullRequest {
             .pull_request
             .as_ref()
             .filter(|_| self.awaits_github_merge(request, connection))?;
-        let github_never_merges = !head.carries_request_head
-            && !head.scope_push_pending
+        let github_never_merges = !head.scope_push_pending
+            && !head.main_publication_pending
             && head.github_main == GitHubMainContainment::Lacks;
         if github_never_merges {
             return Some(GitHubMergeOutlook::Never {
