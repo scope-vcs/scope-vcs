@@ -9,14 +9,14 @@ use crate::{
 };
 use scope_domain::{repository::RepositoryIncarnation, views::ZoneId};
 use scope_postgres::db::{NativeCommit, NativeUploadTicket, NativeZoneCommit};
-use scope_vcs::{ApplyRequest, ApplyResponse, ChangeId, PrepareRequest, PrepareResponse};
+use scope_vcs::{ApplyRequest, ApplyResponse, ChangeId, DeltaOp, PrepareRequest, PrepareResponse};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 const TICKET_TTL_SECONDS: i64 = 15 * 60;
-const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 pub(super) fn unix_now() -> Result<i64, ApiError> {
     SystemTime::now()
@@ -195,24 +195,78 @@ pub(super) async fn apply(
             ops,
         });
     }
+    let mut response = commit_zones(
+        state,
+        &writer,
+        (request.message, unix_now()?),
+        (zones, to_store),
+        Some(ticket.ticket_id),
+    )
+    .await?;
+    response.frontier = current_frontier(state, repo).await?;
+    Ok(response)
+}
+
+pub(super) async fn commit_git_push(
+    state: &AppState,
+    writer: &NativeWriter,
+    message: String,
+    (ops, uploads): (Vec<DeltaOp>, Uploads),
+    expected_heads: &BTreeMap<ZoneId, u64>,
+) -> Result<(), ApiError> {
+    let repo = &writer.repo;
+    validate_message(&message)?;
+    let zone_ops = paths::zone_ops(&repo.repo_config, &repo.view, &ops)?;
+    let to_store =
+        objects::verify_possession(state, (&repo.repo_id, None), &zone_ops, &uploads).await?;
+    let zones = zone_ops
+        .into_iter()
+        .map(|(zone, ops)| NativeZoneCommit {
+            expected_head: expected_heads.get(&zone).copied().unwrap_or(0),
+            zone,
+            history_base_seq: None,
+            ops,
+        })
+        .collect();
+    commit_zones(
+        state,
+        writer,
+        (message, unix_now()?),
+        (zones, to_store),
+        None,
+    )
+    .await
+    .map(drop)
+}
+
+async fn commit_zones(
+    state: &AppState,
+    writer: &NativeWriter,
+    (message, occurred_at_unix): (String, i64),
+    (zones, to_store): (Vec<NativeZoneCommit>, objects::ZoneObjects),
+    consume_ticket: Option<String>,
+) -> Result<ApplyResponse, ApiError> {
+    let repo = &writer.repo;
     let merged_paths = zones.iter().map(|zone| zone.ops.len()).sum();
     let change_id = random_change_id()?;
     let staged = storage::stage(state, repo.incarnation(), to_store).await?;
     let slabs = staged.slabs.clone();
-    let committed = store
+    let committed = state
+        .metadata
+        .native_vcs()
         .commit(NativeCommit {
             repo_id: repo.repo_id.clone(),
             incarnation_id: repo.incarnation_id.clone(),
             repo_config: repo.repo_config.clone(),
             change_id,
             author_id: writer.author_id.clone(),
-            message: request.message,
-            occurred_at_unix: unix_now()?,
+            message,
+            occurred_at_unix,
             policy_digest: repo.policy_digest.clone(),
             zones,
             slabs: staged.slabs,
             objects: staged.objects,
-            consume_ticket: Some(ticket.ticket_id),
+            consume_ticket,
         })
         .await;
     let committed_zones = match committed {
@@ -226,7 +280,7 @@ pub(super) async fn apply(
     compaction::schedule(state, repo, &committed_zones);
     Ok(ApplyResponse {
         change_id,
-        frontier: current_frontier(state, repo).await?,
+        frontier: BTreeMap::new(),
         committed_zones,
         merged_paths,
         policy_digest: repo.policy_digest.clone(),

@@ -8,10 +8,10 @@ use scope_domain::{
     repo_config::RepoConfig,
     repository::{
         RepoLifecycleState, VcsBackend,
-        access::{MainPushMode, RepositoryActor},
+        access::{MainPushMode, RepositoryAccess, RepositoryActor},
     },
     requests::Request,
-    views::{ViewId, ZoneId},
+    views::{ViewId, Views, ZoneId},
 };
 use scope_postgres::db::GitReadSource;
 use scope_vcs::policy_digest;
@@ -79,7 +79,7 @@ pub(super) async fn read_access(
     read_access_for_user(state, viewer_user_id.as_deref(), owner, repo_name, view).await
 }
 
-async fn read_access_for_user(
+pub(super) async fn read_access_for_user(
     state: &AppState,
     viewer_user_id: Option<&str>,
     owner: &str,
@@ -87,7 +87,6 @@ async fn read_access_for_user(
     view: &ViewId,
 ) -> Result<NativeRepo, ApiError> {
     let anonymous = viewer_user_id.is_none();
-    let credentials_required = || ApiError::unauthorized("Scope credentials required");
     let Some(source) = state
         .metadata
         .repositories()
@@ -100,6 +99,19 @@ async fn read_access_for_user(
             repo_not_found(owner, repo_name)
         });
     };
+    native_repo_for_source(state, source, view, (owner, repo_name, anonymous)).await
+}
+
+fn credentials_required() -> ApiError {
+    ApiError::unauthorized("Scope credentials required")
+}
+
+pub(super) async fn native_repo_for_source(
+    state: &AppState,
+    source: GitReadSource,
+    view: &ViewId,
+    (owner, repo_name, anonymous): (&str, &str, bool),
+) -> Result<NativeRepo, ApiError> {
     let public_files_visible = public_files_visible(state, &source).await?;
     let context = &source.context;
     let repository_readable = context.can_read(public_files_visible);
@@ -183,6 +195,20 @@ async fn public_files_visible(state: &AppState, source: &GitReadSource) -> Resul
         .await?)
 }
 
+pub(super) fn may_push_main(
+    access: &RepositoryAccess,
+    lifecycle_state: RepoLifecycleState,
+    views: &Views,
+    view: &ViewId,
+) -> bool {
+    match access.main_push_mode(lifecycle_state, views) {
+        MainPushMode::FirstPush => views.is_full(view),
+        MainPushMode::Ready => true,
+        MainPushMode::ThroughView(pusher_view) => &pusher_view == view,
+        MainPushMode::Denied => false,
+    }
+}
+
 pub(super) async fn write_access(
     state: &AppState,
     headers: &HeaderMap,
@@ -191,11 +217,21 @@ pub(super) async fn write_access(
     view: &ViewId,
 ) -> Result<NativeWriter, ApiError> {
     let user = git_read_scope_user(state, headers).await?;
-    let repo = read_access_for_user(state, Some(&user.id), owner, repo_name, view).await?;
+    writer_for_user(state, user.id, owner, repo_name, view).await
+}
+
+pub(super) async fn writer_for_user(
+    state: &AppState,
+    user_id: String,
+    owner: &str,
+    repo_name: &str,
+    view: &ViewId,
+) -> Result<NativeWriter, ApiError> {
+    let repo = read_access_for_user(state, Some(&user_id), owner, repo_name, view).await?;
     let context = state
         .metadata
         .repositories()
-        .git_push_state(owner, repo_name, &user.id)
+        .git_push_state(owner, repo_name, &user_id)
         .await?
         .filter(|context| {
             context.repo_id == repo.repo_id
@@ -203,16 +239,7 @@ pub(super) async fn write_access(
         })
         .ok_or_else(|| repo_not_found(owner, repo_name))?;
     let views = context.repo_config.views();
-    let may_push_main = match context
-        .access
-        .main_push_mode(context.lifecycle_state, views)
-    {
-        MainPushMode::FirstPush => views.is_full(view),
-        MainPushMode::Ready => true,
-        MainPushMode::ThroughView(pusher_view) => &pusher_view == view,
-        MainPushMode::Denied => false,
-    };
-    if !may_push_main {
+    if !may_push_main(&context.access, context.lifecycle_state, views, view) {
         return Err(ApiError::forbidden(format!(
             "this account cannot write through the {} view",
             views.display_name(view)
@@ -225,7 +252,7 @@ pub(super) async fn write_access(
             context.repo_config.clone(),
             view,
         ),
-        author_id: user.id,
+        author_id: user_id,
     })
 }
 
@@ -236,11 +263,20 @@ pub(super) async fn request_write_access(
     request_ref: &str,
 ) -> Result<NativeRequestAuthor, ApiError> {
     let user = git_read_scope_user(state, headers).await?;
-    let repo = read_access_for_user(state, Some(&user.id), owner, repo_name, view).await?;
+    request_author_for_user(state, user.id, (owner, repo_name, view), request_ref).await
+}
+
+pub(super) async fn request_author_for_user(
+    state: &AppState,
+    user_id: String,
+    (owner, repo_name, view): (&str, &str, &ViewId),
+    request_ref: &str,
+) -> Result<NativeRequestAuthor, ApiError> {
+    let repo = read_access_for_user(state, Some(&user_id), owner, repo_name, view).await?;
     let context = state
         .metadata
         .repositories()
-        .git_push_state(owner, repo_name, &user.id)
+        .git_push_state(owner, repo_name, &user_id)
         .await?
         .filter(|context| {
             context.repo_id == repo.repo_id
@@ -255,10 +291,10 @@ pub(super) async fn request_write_access(
     .filter(|request| request.repo_id == repo.repo_id);
     let not_found = || ApiError::not_found("request not found");
     let request = request.ok_or_else(not_found)?;
-    let is_invitee = requests.request_is_invitee(&request.id, &user.id).await?;
+    let is_invitee = requests.request_is_invitee(&request.id, &user_id).await?;
     if !request_actor_can_edit_ref(
         &request,
-        &user.id,
+        &user_id,
         context.access.clone(),
         is_invitee,
         context.repo_config.views(),
@@ -273,7 +309,7 @@ pub(super) async fn request_write_access(
             context.repo_config.clone(),
             &request.view,
         ),
-        author_id: user.id,
+        author_id: user_id,
         request,
     })
 }

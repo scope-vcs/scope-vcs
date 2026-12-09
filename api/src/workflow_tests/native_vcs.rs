@@ -10,6 +10,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 mod backends;
 mod backfill;
+mod git_bridge;
 mod large_scale;
 mod merges;
 mod policy;

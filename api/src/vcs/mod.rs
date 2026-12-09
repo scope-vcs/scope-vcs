@@ -1,6 +1,8 @@
 mod access;
 pub(crate) mod backfill;
 pub(crate) mod compaction;
+pub(crate) mod git_bridge;
+pub(crate) mod git_export;
 mod manifest_pages;
 mod merge;
 mod objects;

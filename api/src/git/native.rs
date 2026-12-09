@@ -1,0 +1,242 @@
+use super::{
+    ReceivePackBody, ReceivePackProbe, answer_receive_pack_probe,
+    native_push::{self, RefUpdate},
+    receive_pack::{self, ReceivePackRun},
+    spawn_git_work,
+};
+use crate::{
+    config::MAX_RECEIVE_PACK_BYTES,
+    error::ApiError,
+    git::{
+        blocking,
+        command::git_is_ancestor,
+        http_backend::git_receive_pack_advertisement,
+        upload::{
+            AuthorizedGitRead, GitProtocol, git_advertisement_error, git_response,
+            git_upload_pack_advertisement, git_upload_pack_error, reachable_upload_pack_response,
+        },
+    },
+    runtime_budgets::RuntimePermit,
+    state::AppState,
+    vcs::git_bridge::{
+        self, ExportedRepo, MAIN_GIT_REF, NativeGitPusher, NativeGitReader, REQUEST_GIT_REF_PREFIX,
+    },
+};
+use axum::{extract::Request, response::Response};
+use scope_domain::views::ViewId;
+use std::path::Path;
+
+const RECEIVE_RESULT: &str = "application/x-git-receive-pack-result";
+
+struct HeldExport {
+    exported: ExportedRepo,
+    _permit: RuntimePermit,
+}
+
+impl AsRef<Path> for HeldExport {
+    fn as_ref(&self) -> &Path {
+        self.exported.as_ref()
+    }
+}
+
+async fn export_read(
+    state: &AppState,
+    read: AuthorizedGitRead,
+    view: &ViewId,
+) -> Result<HeldExport, ApiError> {
+    let permit = state.runtime_budgets.admit_native_vcs_read().await?;
+    let reader = NativeGitReader::new(read.source, read.viewer_user_id, view);
+    let exported = git_bridge::export_for_read(state, &reader).await?;
+    Ok(HeldExport {
+        exported,
+        _permit: permit,
+    })
+}
+
+pub(super) async fn upload_advertisement(
+    state: &AppState,
+    read: AuthorizedGitRead,
+    view: &ViewId,
+    protocol: GitProtocol,
+    permit: RuntimePermit,
+) -> Response {
+    let held = match export_read(state, read, view).await {
+        Ok(held) => held,
+        Err(error) => return git_advertisement_error(error.into_public_message()),
+    };
+    let timeout = state.runtime_budgets.git_command_timeout();
+    blocking::run(move || {
+        let _permit = permit;
+        Ok(git_upload_pack_advertisement(
+            held.as_ref(),
+            protocol,
+            timeout,
+        ))
+    })
+    .await
+    .unwrap_or_else(|error| git_advertisement_error(error.into_public_message()))
+}
+
+pub(super) async fn upload_pack(
+    state: &AppState,
+    read: AuthorizedGitRead,
+    view: &ViewId,
+    (body, protocol): (Vec<u8>, GitProtocol),
+    permit: RuntimePermit,
+) -> Response {
+    let held = match export_read(state, read, view).await {
+        Ok(held) => held,
+        Err(error) => return git_upload_pack_error(error.into_public_message()),
+    };
+    let limits = state.runtime_budgets.git_transfer_limits();
+    reachable_upload_pack_response(held, &body, protocol, limits, permit)
+        .await
+        .unwrap_or_else(|error| git_upload_pack_error(error.into_public_message()))
+}
+
+pub(super) async fn receive_advertisement(state: AppState, pusher: NativeGitPusher) -> Response {
+    let work = async move {
+        let receive = state.runtime_budgets.admit_receive_pack().await?;
+        let read = state.runtime_budgets.admit_native_vcs_read().await?;
+        let exported = git_bridge::export_for_push(&state, &pusher).await?;
+        let remote_user = pusher.user_id().to_string();
+        blocking::run(move || {
+            let _permits = (receive, read);
+            let cgi = git_receive_pack_advertisement(exported.as_ref(), &remote_user)?;
+            Ok(cgi.into_response())
+        })
+        .await
+    };
+    spawn_git_work(work, "Git receive advertisement failed").await
+}
+
+pub(super) async fn receive(
+    state: AppState,
+    pusher: NativeGitPusher,
+    request: Request,
+) -> Response {
+    let deadline = state.runtime_budgets.git_command_timeout();
+    let request = match answer_receive_pack_probe(request, deadline).await {
+        ReceivePackProbe::Answered(response) => return response,
+        ReceivePackProbe::Upload(request) => request,
+    };
+    let work = async move { receive_push(&state, &pusher, request).await };
+    spawn_git_work(work, "Git receive operation failed").await
+}
+
+async fn receive_push(
+    state: &AppState,
+    pusher: &NativeGitPusher,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let _receive = state.runtime_budgets.admit_receive_pack().await?;
+    let _write = state.runtime_budgets.admit_native_vcs_write().await?;
+    let input = ReceivePackBody::of(request)?;
+    let timeout = state.runtime_budgets.git_command_timeout();
+    let commands = native_push::read_push_commands(input.body, timeout).await?;
+    if commands.updates.is_empty() {
+        return Ok(git_response(RECEIVE_RESULT, Vec::new()));
+    }
+    let exported = git_bridge::export_for_push(state, pusher).await?;
+    let cgi = receive_pack::receive_pack(
+        state,
+        ReceivePackRun {
+            staging_repo: exported.as_ref(),
+            content_length: commands.content_length(input.content_length),
+            max_bytes: MAX_RECEIVE_PACK_BYTES,
+            content_type: input.content_type,
+            remote_user: pusher.user_id(),
+        },
+        commands.body,
+        None,
+    )
+    .await?;
+    if !cgi.status.is_success() {
+        return Ok(cgi.into_response());
+    }
+    let report = native_push::parse_report(&cgi.body).ok_or_else(|| {
+        ApiError::infrastructure_unavailable("git receive-pack returned an unreadable report")
+    })?;
+    let mut statuses = Vec::with_capacity(commands.updates.len());
+    for update in &commands.updates {
+        let landed = report.refs.get(&update.refname).cloned();
+        let status = match landed {
+            _ if report.unpack != "ok" => Err(format!("unpack failed: {}", report.unpack)),
+            Some(Err(reason)) => Err(reason),
+            None => Err("Git did not report this ref".to_string()),
+            Some(Ok(())) if commands.updates.len() != 1 => {
+                Err("native Scope VCS accepts one ref per push".to_string())
+            }
+            Some(Ok(())) => settle(state, pusher, &exported, update)
+                .await
+                .map_err(|error| error.into_public_message()),
+        };
+        statuses.push((update.refname.clone(), status));
+    }
+    if !commands.client.report_status
+        && let Some((refname, Err(reason))) = statuses.iter().find(|(_, status)| status.is_err())
+    {
+        return Err(ApiError::conflict(format!("{refname} rejected: {reason}")));
+    }
+    Ok(git_response(
+        RECEIVE_RESULT,
+        native_push::report_body(commands.client, &report.unpack, &statuses),
+    ))
+}
+
+async fn settle(
+    state: &AppState,
+    pusher: &NativeGitPusher,
+    exported: &ExportedRepo,
+    update: &RefUpdate,
+) -> Result<(), ApiError> {
+    let new = update
+        .new
+        .clone()
+        .ok_or_else(|| ApiError::bad_request("native Scope VCS does not delete refs over Git"))?;
+    let repo = exported.as_ref().to_path_buf();
+    let timeout = state.runtime_budgets.git_command_timeout();
+    if update.refname == MAIN_GIT_REF {
+        let old = update.old.clone();
+        let change = blocking::run(move || {
+            native_push::ensure_commit(&repo, &new)?;
+            if let Some(old) = &old
+                && !git_is_ancestor(&repo, old, &new, "check a Git fast-forward")?
+            {
+                return Err(ApiError::conflict(
+                    "refs/heads/main only accepts fast-forward pushes; pull --rebase and push again",
+                ));
+            }
+            native_push::read_change(&repo, old.as_deref(), &new, timeout)
+        })
+        .await?;
+        return git_bridge::push_main(state, pusher, exported, change).await;
+    }
+    let branch = update
+        .refname
+        .strip_prefix(REQUEST_GIT_REF_PREFIX)
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "native Scope VCS accepts pushes to refs/heads/main and refs/requests/<branch> only",
+            )
+        })?
+        .to_string();
+    let main = exported.main_oid().cloned().ok_or_else(|| {
+        ApiError::conflict("fetch refs/heads/main before pushing a request branch")
+    })?;
+    let (base, change) = blocking::run(move || {
+        native_push::ensure_commit(&repo, &new)?;
+        let base = native_push::merge_base(&repo, &main, &new, timeout)?.ok_or_else(|| {
+            ApiError::conflict("request branches must be based on refs/heads/main")
+        })?;
+        let change = native_push::read_change(&repo, Some(&base), &new, timeout)?;
+        Ok((base, change))
+    })
+    .await?;
+    let base_zone_seqs = exported.commit_seqs.get(&base).cloned().ok_or_else(|| {
+        ApiError::conflict(
+            "request branches must start from a fetched refs/heads/main commit; fetch and rebase",
+        )
+    })?;
+    git_bridge::push_request(state, pusher, &branch, base_zone_seqs, change).await
+}

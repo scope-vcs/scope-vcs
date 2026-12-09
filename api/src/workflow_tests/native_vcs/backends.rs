@@ -62,71 +62,48 @@ async fn native_vcs_routes_refuse_git_backed_repositories() {
 }
 
 #[tokio::test]
-async fn git_receive_pack_refuses_native_repositories() {
-    let native = native().await;
-    let secret = "scope_git_native_backend";
-    native
-        .state
-        .metadata
-        .repositories()
-        .mutate_repository_for_tests(TEST_REPO_ID, |repo| {
-            repo.git_push_token = Some(GitPushToken {
-                token_hash: token_hash(secret),
-                owner_user_id: repo.record.owner_user_id.clone(),
-                created_at_unix: unix_now(),
-            });
-        })
-        .await
-        .unwrap();
-    let push_intent =
-        create_test_push_intent(&native.state, &test_owner_id(), TEST_PUSH_HEAD_OID).await;
-    let response = native
-        .app
-        .clone()
-        .oneshot(
+async fn git_transport_serves_native_repositories_only_while_native_vcs_is_enabled() {
+    for enabled in [false, true] {
+        let native = native_with(enabled, RepoLifecycleState::Ready).await;
+        let advertise = |service: &str| {
             Request::builder()
                 .method("GET")
-                .uri("/git/private/owner/repo/info/refs?service=git-receive-pack")
-                .header(
-                    AUTHORIZATION,
-                    format!("Basic {}", BASE64.encode(format!("scope:{secret}"))),
-                )
-                .header("x-scope-push-intent", push_intent)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let body = response_json(response).await;
-    assert!(
-        body["message"]
-            .as_str()
-            .unwrap()
-            .contains("uses native Scope VCS"),
-        "{body}"
-    );
-    let upload_pack = native
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/git/private/owner/repo/info/refs?service=git-upload-pack")
+                .uri(format!(
+                    "/git/private/owner/repo/info/refs?service={service}"
+                ))
                 .header(AUTHORIZATION, owner())
                 .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let upload_body = to_bytes(upload_pack.into_body(), 1024 * 1024)
-        .await
-        .unwrap();
-    let upload_text = String::from_utf8_lossy(&upload_body);
-    assert!(
-        upload_text.contains("ERR ") && upload_text.contains("uses native Scope VCS"),
-        "{upload_text}"
-    );
+                .unwrap()
+        };
+        let receive = native
+            .app
+            .clone()
+            .oneshot(advertise("git-receive-pack"))
+            .await
+            .unwrap();
+        let upload = native
+            .app
+            .clone()
+            .oneshot(advertise("git-upload-pack"))
+            .await
+            .unwrap();
+        let receive_status = receive.status();
+        let upload_body = to_bytes(upload.into_body(), 1024 * 1024).await.unwrap();
+        let upload_text = String::from_utf8_lossy(&upload_body);
+        if enabled {
+            assert_eq!(receive_status, StatusCode::OK);
+            assert!(
+                upload_text.contains("# service=git-upload-pack") && !upload_text.contains("ERR "),
+                "{upload_text}"
+            );
+        } else {
+            assert_eq!(receive_status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(
+                upload_text.contains("ERR ") && upload_text.contains("not enabled"),
+                "{upload_text}"
+            );
+        }
+    }
 }
 
 #[tokio::test]

@@ -7,6 +7,8 @@ pub(crate) mod content;
 mod credentials;
 pub(crate) mod http_backend;
 pub(crate) mod import;
+mod native;
+mod native_push;
 pub(crate) mod pool_install;
 pub(crate) mod pool_pack;
 pub(crate) mod projection_repo;
@@ -146,6 +148,11 @@ pub(crate) async fn git_info_refs(
     };
     match query.service.as_deref() {
         Some(GIT_RECEIVE_PACK) => {
+            match crate::vcs::git_bridge::pusher(&state, &headers, &org, &repo, &view).await {
+                Ok(Some(pusher)) => return native::receive_advertisement(state, pusher).await,
+                Ok(None) => {}
+                Err(error) => return git_error_response(error),
+            }
             let access = match receive_pack_access(&state, &headers, &org, &repo, &view).await {
                 Ok(access) => access,
                 Err(error) => return git_error_response(error),
@@ -158,14 +165,7 @@ pub(crate) async fn git_info_refs(
                 let _permit = permit;
                 handle_git_receive_pack(&state, &org, &repo, access).await
             };
-            let operation = tokio::spawn(work.in_current_span());
-            match operation.await {
-                Ok(Ok(response)) => response,
-                Ok(Err(error)) => git_error_response(error),
-                Err(error) => git_error_response(ApiError::internal_message(format!(
-                    "Git receive advertisement failed: {error}",
-                ))),
-            }
+            spawn_git_work(work, "Git receive advertisement failed").await
         }
         Some(GIT_UPLOAD_PACK) => {
             let protocol = GitProtocol::of(&headers);
@@ -176,13 +176,18 @@ pub(crate) async fn git_info_refs(
                 Ok(permit) => permit,
                 Err(error) => return git_advertisement_error(error.into_public_message()),
             };
-            let folder = async {
-                let read = authorized_git_read(&state, &headers, &org, &repo, &view).await?;
-                upload::fetch_folder::prepare(&state, read, &view, &GitFetchAsk::Advertisement)
-                    .await
-                    .map(|folder| folder.repo)
-            }
-            .await;
+            let folder = match authorized_git_read(&state, &headers, &org, &repo, &view).await {
+                Ok(read) if read.source.context.record.vcs_backend == VcsBackend::Native => {
+                    return native::upload_advertisement(&state, read, &view, protocol, permit)
+                        .await;
+                }
+                Ok(read) => {
+                    upload::fetch_folder::prepare(&state, read, &view, &GitFetchAsk::Advertisement)
+                        .await
+                        .map(|folder| folder.repo)
+                }
+                Err(error) => Err(error),
+            };
             match folder {
                 Ok(repo_path) => {
                     let timeout = state.runtime_budgets.git_command_timeout();
@@ -266,6 +271,11 @@ pub(crate) async fn git_receive_pack(
         Err(error) => return git_error_response(error),
     };
     let headers = request.headers().clone();
+    match crate::vcs::git_bridge::pusher(&state, &headers, &org, &repo, &view).await {
+        Ok(Some(pusher)) => return native::receive(state, pusher, request).await,
+        Ok(None) => {}
+        Err(error) => return git_error_response(error),
+    }
     let access = match receive_pack_access(&state, &headers, &org, &repo, &view).await {
         Ok(access) => access,
         Err(error) => return git_error_response(error),
@@ -282,15 +292,20 @@ pub(crate) async fn git_receive_pack(
 
     let work = async move {
         let _permit = permit;
-        receive_pack_request(state, headers, org, repo, request, access).await
+        Ok(receive_pack_request(state, headers, org, repo, request, access).await)
     };
-    tokio::spawn(work.in_current_span())
-        .await
-        .unwrap_or_else(|error| {
-            git_error_response(ApiError::internal_message(format!(
-                "Git receive operation failed: {error}"
-            )))
-        })
+    spawn_git_work(work, "Git receive operation failed").await
+}
+
+async fn spawn_git_work(
+    work: impl Future<Output = Result<Response, ApiError>> + Send + 'static,
+    failure: &'static str,
+) -> Response {
+    match tokio::spawn(work.in_current_span()).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => git_error_response(error),
+        Err(error) => git_error_response(ApiError::internal_message(format!("{failure}: {error}"))),
+    }
 }
 
 const RECEIVE_PACK_PROBE_BODY: &[u8] = b"0000";
@@ -343,38 +358,11 @@ async fn receive_pack_request(
             Ok(publication) => publication,
             Err(error) => return git_error_response(error),
         };
-    let content_type = headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let encoding = match git_request_encoding(&headers) {
-        Ok(encoding) => encoding,
+    let input = match ReceivePackBody::of(request) {
+        Ok(input) => input,
         Err(error) => return git_error_response(error),
     };
-    if encoding == GitRequestEncoding::Gzip {
-        return git_error_response(ApiError::bad_request(
-            "gzip-encoded git receive-pack bodies are unsupported",
-        ));
-    }
-    let content_length = headers
-        .get(CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok());
-
-    match handle_git_receive_pack_body(
-        &state,
-        &org,
-        &repo,
-        ReceivePackBody {
-            body: request.into_body(),
-            content_length,
-            content_type,
-        },
-        base_publication,
-        access,
-    )
-    .await
-    {
+    match handle_git_receive_pack_body(&state, &org, &repo, input, base_publication, access).await {
         Ok(response) => response,
         Err(error) => {
             tracing::warn!(
@@ -431,6 +419,9 @@ pub(crate) async fn git_upload_pack_rpc(
     };
 
     let protocol = GitProtocol::of(&headers);
+    if read.source.context.record.vcs_backend == VcsBackend::Native {
+        return native::upload_pack(&state, read, &view, (body, protocol), permit).await;
+    }
     let ask = match protocol.upload_pack_ask(&body) {
         Ok(ask) => ask,
         Err(error) => return git_upload_pack_error(error.into_public_message()),
@@ -501,7 +492,7 @@ pub(crate) async fn receive_pack_access(
 ) -> Result<ReceivePackAccess, ApiError> {
     let authorization = receive_pack_authorization(state, headers).await?;
     let push_intent = optional_push_intent_from_headers(headers)?;
-    let access = git_receive::authorize(
+    git_receive::authorize(
         state,
         owner,
         repo_name,
@@ -509,19 +500,7 @@ pub(crate) async fn receive_pack_access(
         authorization,
         push_intent.as_deref(),
     )
-    .await?;
-    let native = state
-        .metadata
-        .repositories()
-        .repository_access(owner, repo_name, None)
-        .await?
-        .is_some_and(|context| context.record.vcs_backend == VcsBackend::Native);
-    if native {
-        return Err(ApiError::conflict(format!(
-            "{owner}/{repo_name} uses native Scope VCS; push it with scope push --native"
-        )));
-    }
-    Ok(access)
+    .await
 }
 
 fn optional_push_intent_from_headers(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
@@ -570,6 +549,25 @@ struct ReceivePackBody {
     body: Body,
     content_length: Option<u64>,
     content_type: Option<String>,
+}
+
+impl ReceivePackBody {
+    fn of(request: Request) -> Result<Self, ApiError> {
+        let headers = request.headers();
+        if git_request_encoding(headers)? == GitRequestEncoding::Gzip {
+            return Err(ApiError::bad_request(
+                "gzip-encoded git receive-pack bodies are unsupported",
+            ));
+        }
+        let header = |name| headers.get(name).and_then(|value| value.to_str().ok());
+        let content_length = header(CONTENT_LENGTH).and_then(|value| value.trim().parse().ok());
+        let content_type = header(CONTENT_TYPE).map(str::to_string);
+        Ok(Self {
+            body: request.into_body(),
+            content_length,
+            content_type,
+        })
+    }
 }
 
 async fn handle_git_receive_pack_body(
