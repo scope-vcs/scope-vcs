@@ -5,7 +5,7 @@ use scope_domain::{
     requests::{FileDiffStat, FileLineChanges, RevisionDiffStat, RevisionDiffStatBuilder},
     views::ZoneId,
 };
-use scope_postgres::db::{NativeRequestRevision, NativeZoneOps};
+use scope_postgres::db::{NativeRequestRevision, NativeZoneHead, NativeZoneOps};
 use scope_vcs::{DeltaOp, ObjectId, ZoneEntry, line_changes};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,7 +52,7 @@ impl<'a> RevisionSide<'a> {
     }
 }
 
-fn applied(op: &DeltaOp) -> Option<ZoneEntry> {
+pub(super) fn applied(op: &DeltaOp) -> Option<ZoneEntry> {
     match op {
         DeltaOp::Upsert {
             path,
@@ -80,12 +80,37 @@ pub(super) fn touched(ops: &[&NativeZoneOps]) -> BTreeMap<ZoneId, BTreeSet<Scope
     touched
 }
 
+pub(super) fn ensure_base_retained(
+    zone: &ZoneId,
+    seq: u64,
+    head: &NativeZoneHead,
+) -> Result<(), ApiError> {
+    let floor = head.history_floor_seq;
+    if floor > 0 && seq <= floor {
+        return Err(ApiError::conflict(format!(
+            "zone {zone} history this request is based on was pruned; push a new revision"
+        )));
+    }
+    Ok(())
+}
+
 async fn resolve(
     state: &AppState,
     repo_id: &str,
     side: &RevisionSide<'_>,
     paths: &BTreeMap<ZoneId, BTreeSet<ScopePath>>,
 ) -> Result<BTreeMap<(ZoneId, ScopePath), Option<ZoneEntry>>, ApiError> {
+    let store = state.metadata.native_vcs();
+    let based = paths
+        .keys()
+        .filter(|zone| side.base.get(*zone).is_some_and(|seq| *seq > 0))
+        .cloned()
+        .collect::<Vec<_>>();
+    let heads = if based.is_empty() {
+        BTreeMap::new()
+    } else {
+        store.zone_heads(repo_id, &based).await?
+    };
     let mut resolved = BTreeMap::new();
     for (zone, paths) in paths {
         let mut from_base = Vec::new();
@@ -101,9 +126,10 @@ async fn resolve(
         let mut stored = if seq == 0 || from_base.is_empty() {
             BTreeMap::new()
         } else {
-            state
-                .metadata
-                .native_vcs()
+            if let Some(head) = heads.get(zone) {
+                ensure_base_retained(zone, seq, head)?;
+            }
+            store
                 .path_versions_at(repo_id, zone, &from_base, seq)
                 .await?
         };

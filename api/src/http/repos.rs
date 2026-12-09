@@ -295,11 +295,13 @@ pub(crate) async fn get_files(
     let version = RepoVersion::select(input.request, input.update)?;
     let viewer = Viewer::resolve(&state, &headers).await?;
     let view = input.view.map(ViewId::from);
-    if let Some(repo) =
-        crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view.clone())
-            .await?
+    if !matches!(version, Some(RepoVersion::Request(_)))
+        && let Some(repo) =
+            crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view.clone())
+                .await?
     {
-        return Ok(Json(crate::vcs::web::files(&state, &repo, version).await?));
+        let update = version.as_ref().and_then(RepoVersion::update);
+        return Ok(Json(crate::vcs::web::files(&state, &repo, update).await?));
     }
     if let Some(version) = version {
         let read = RepoVersionRead {
@@ -359,13 +361,14 @@ pub(crate) async fn get_file_content(
     }
     let version = RepoVersion::select(input.request, input.update)?;
     let view = input.view.map(ViewId::from);
-    if let Some(repo) =
-        crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view.clone())
-            .await?
+    if !matches!(version, Some(RepoVersion::Request(_)))
+        && let Some(repo) =
+            crate::vcs::web::web_repo(&state, viewer.user_id(), &owner, &repo_name, view.clone())
+                .await?
     {
-        return Ok(Json(
-            crate::vcs::web::file_content(&state, &repo, version, &path).await?,
-        ));
+        let update = version.as_ref().and_then(RepoVersion::update);
+        let file = crate::vcs::web::file_content(&state, &repo, update, &path);
+        return Ok(Json(file.await?));
     }
     if let Some(version) = version {
         let read = RepoVersionRead {

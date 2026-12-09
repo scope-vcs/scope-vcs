@@ -12,6 +12,7 @@ mod read;
 mod rebuild;
 pub(crate) mod request_merge;
 pub(crate) mod request_reads;
+pub(crate) mod request_tree;
 mod requests;
 mod revisions;
 mod storage;
@@ -65,6 +66,7 @@ pub(crate) fn routes() -> Router<AppState> {
 
 #[cfg(test)]
 pub(crate) use read::SyncLimits;
+pub(crate) use requests::{child_facts as stack_child_facts, current_policy};
 
 pub(crate) fn reject_native(
     record: &scope_domain::repository::RepoRecord,

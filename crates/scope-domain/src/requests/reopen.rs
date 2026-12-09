@@ -32,7 +32,7 @@ pub struct ReopenRequestInput {
     pub now_unix: u64,
 }
 
-const UNREADABLE_REOPEN_HEAD_MESSAGE: &str =
+pub const UNREADABLE_REOPEN_HEAD_MESSAGE: &str =
     "this request's change can no longer be read; start a new request";
 
 pub fn reopen_request(

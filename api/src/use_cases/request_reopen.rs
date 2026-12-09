@@ -18,18 +18,20 @@ use crate::{
     },
 };
 use scope_domain::{
-    repository::{RepositoryIncarnation, access::RepositoryAccessContext},
+    repository::{RepositoryIncarnation, VcsBackend, access::RepositoryAccessContext},
     requests::{
-        ReopenParentPin, ReopenRequestFacts, ReopenRequestInput, Request, RequestState,
-        RequestTimelineMutation, StoppedAutoMergeIntent, ensure_request_reopen_allowed,
-        reopen_request as reopen, reopened_onto_landed_parent, request_actor_role,
+        ReopenParentPin, ReopenRequestFacts, ReopenRequestInput, Request, RequestChange,
+        RequestState, RequestTimelineMutation, StoppedAutoMergeIntent,
+        ensure_request_reopen_allowed, reopen_request as reopen, reopened_onto_landed_parent,
+        request_actor_role,
     },
 };
 use scope_postgres::{
-    db::{RequestStackChildFacts, RequestStore},
+    db::{RequestStackChildFacts, RequestStore, ops_contain},
     error::PostgresError,
 };
 use scope_product_analytics::{EventSource, ProductEvent};
+use scope_vcs::native_empty_main_oid;
 use std::path::Path;
 
 #[tracing::instrument(skip_all, name = "use_case.request.reopen")]
@@ -41,7 +43,18 @@ pub(crate) async fn reopen_request(
     source: EventSource,
 ) -> Result<RequestTimelineMutation, ApiError> {
     ensure_request_reopen_allowed(request, user_id, repo.access.is_maintainer())?;
-    let git = head_git_facts(state, &repo.incarnation(), request).await?;
+    let git = match (request.change.as_ref(), repo.record.vcs_backend) {
+        (None, _) => HeadGitFacts {
+            head_readable: true,
+            ..HeadGitFacts::default()
+        },
+        (Some(change), VcsBackend::Native) => {
+            native_head_facts(state, repo, request, change).await?
+        }
+        (Some(change), VcsBackend::Git) => {
+            head_git_facts(state, &repo.incarnation(), request, change).await?
+        }
+    };
     let (mutation, stopped_auto_merges) = persist_reopen(
         &state.metadata.requests(),
         ReopenRequestInput {
@@ -86,23 +99,24 @@ struct HeadGitFacts {
     stack_children: Vec<RequestStackChildFacts>,
 }
 
+impl HeadGitFacts {
+    fn of(change: &RequestChange) -> Self {
+        Self {
+            head_oid: Some(change.head_oid.clone()),
+            base_version: Some(change.base_version),
+            head_readable: change.pushed_at_unix.is_none(),
+            ..Self::default()
+        }
+    }
+}
+
 async fn head_git_facts(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
     request: &Request,
+    change: &RequestChange,
 ) -> Result<HeadGitFacts, ApiError> {
-    let Some(change) = request.change.as_ref() else {
-        return Ok(HeadGitFacts {
-            head_readable: true,
-            ..HeadGitFacts::default()
-        });
-    };
-    let mut facts = HeadGitFacts {
-        head_oid: Some(change.head_oid.clone()),
-        base_version: Some(change.base_version),
-        head_readable: change.pushed_at_unix.is_none(),
-        ..HeadGitFacts::default()
-    };
+    let mut facts = HeadGitFacts::of(change);
     let requests = state.metadata.requests();
     let Some(revision) = requests
         .latest_request_revision(&request.id)
@@ -178,6 +192,65 @@ async fn head_git_facts(
         crate::git::storage::discard_dir(&staging);
         stacked?;
     }
+    Ok(facts)
+}
+
+async fn native_head_facts(
+    state: &AppState,
+    repo: &RepositoryAccessContext,
+    request: &Request,
+    change: &RequestChange,
+) -> Result<HeadGitFacts, ApiError> {
+    let mut facts = HeadGitFacts::of(change);
+    let policy = crate::vcs::current_policy(state, repo).await?;
+    let store = state.metadata.native_vcs();
+    let Some(revision) = store.latest_request_revision(&request.id).await? else {
+        return Ok(facts);
+    };
+    let authorized = (&policy.repo_config, &request.view);
+    facts.head_readable = store
+        .request_revision_stored(&repo.record.id, authorized, &revision)
+        .await?;
+    if !facts.head_readable {
+        return Ok(facts);
+    }
+    let parent = match change.base.parent_request_id() {
+        Some(parent_id) => state.metadata.requests().request_by_id(parent_id).await?,
+        None => None,
+    };
+    if let Some(parent) = parent.as_ref() {
+        let parent_tree = store
+            .latest_request_revision(&parent.id)
+            .await?
+            .map(|parent| parent.tree_ops())
+            .unwrap_or_default();
+        let parent_head_oid = parent.change()?.head_oid.clone();
+        let parent_contains_pin = ops_contain(&parent_tree, &revision.base_ops);
+        if reopened_onto_landed_parent(request, Some(parent)).is_some() {
+            let zones = repo.views.view_zones(&request.view);
+            let view_main = store
+                .main_oid(&repo.record.id, &zones.into_iter().collect::<Vec<_>>())
+                .await?
+                .unwrap_or_else(|| native_empty_main_oid(&repo.record.incarnation_id));
+            facts.landed_parent = Some(RequestStackChildFacts {
+                parent_head_oid: parent_head_oid.clone(),
+                request_id: request.id.clone(),
+                head_oid: change.head_oid.clone(),
+                base_version: change.base_version,
+                parent_contains_pin,
+                main_contains_pin: parent_contains_pin,
+                contained_main_oid: Some(view_main.clone()),
+                accepted_view_main_oid: Some(view_main),
+                contained_main_descends_from_ancestor: parent_contains_pin,
+            });
+        }
+        facts.parent_pin = Some(ReopenParentPin {
+            parent_head_oid,
+            parent_contains_pin,
+        });
+    }
+    let tree = (change.head_oid.as_str(), &revision.tree_ops());
+    facts.stack_children = crate::vcs::stack_child_facts(state, request, tree).await?;
     Ok(facts)
 }
 

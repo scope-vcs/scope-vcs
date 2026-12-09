@@ -465,7 +465,7 @@ async fn native_web_reads_resolve_update_versions_through_the_view() {
     let (status, body) = native
         .get_json(&repo_uri("files?request=req_missing"), Some(&owner()))
         .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
 
 #[tokio::test]

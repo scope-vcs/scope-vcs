@@ -2,6 +2,7 @@ use super::{DiscussionAnchorInput, MutationContext};
 use crate::{
     error::ApiError,
     git::request_refs::with_request_revision_shelf_repo,
+    http::responses::ReviewFileContentResponse,
     state::AppState,
     use_cases::{
         request_diff_file::{
@@ -11,17 +12,22 @@ use crate::{
         request_revision_inspection::{commit_belongs_to_revision, request_commit_visible_paths},
         scope_path_input::normalized_scope_path,
     },
+    vcs::request_reads,
 };
 use scope_api_contract::GitOid;
 use scope_domain::{
     policy::{Policy, ScopePath},
-    repository::access::{RepositoryAccess, RepositoryAccessContext},
+    repository::{
+        VcsBackend,
+        access::{RepositoryAccess, RepositoryAccessContext},
+    },
     requests::{
         Request, RequestDiscussionAnchor, RequestDiscussionLines, RequestLineRange,
         RequestLineTarget, RequestRevision,
     },
     views::Views,
 };
+use scope_postgres::db::RepositoryReadPolicy;
 use std::{collections::BTreeSet, path::Path as FsPath};
 
 pub(super) async fn validate(
@@ -75,15 +81,14 @@ pub(super) async fn ensure_target(
     if anchor.commit_oid.is_none() && anchor.path.is_none() {
         return Ok(());
     }
-    crate::vcs::reject_native(
-        &repo_context.record,
-        "Anchoring a discussion to a file or commit",
-    )?;
     let repo = state
         .metadata
         .repositories()
         .repository_policy_config(repo_context)
         .await?;
+    if repo_context.record.vcs_backend == VcsBackend::Native {
+        return native_target(state, &repo, (request, revision), anchor).await;
+    }
     let inspection_state = state.clone();
     let access = repo_context.access.clone();
     let checked = anchor.clone();
@@ -143,6 +148,37 @@ pub(super) async fn ensure_target(
         },
     )
     .await
+}
+
+async fn native_target(
+    state: &AppState,
+    repo: &RepositoryReadPolicy,
+    target: (&Request, &RequestRevision),
+    anchor: &RequestDiscussionAnchor,
+) -> Result<(), ApiError> {
+    let Some(path) = anchor.path.as_ref() else {
+        let commit_oid = anchor.commit_oid.as_deref().unwrap_or_default();
+        if !request_reads::commit_visible(state, repo, target, commit_oid).await? {
+            return Err(ApiError::not_found("request revision commit not found"));
+        }
+        return Ok(());
+    };
+    let range = RequestDiffRange::of_anchor(anchor);
+    let file = request_reads::changed_file(state, repo, target, range, path)
+        .await?
+        .ok_or_else(|| {
+            ApiError::bad_request(
+                "request discussion path is not changed by the selected diff range",
+            )
+        })?;
+    if let Some(lines) = anchor.lines {
+        lines.ensure_target(match &request_reads::side_content(file, lines.side) {
+            None => RequestLineTarget::Missing,
+            Some(ReviewFileContentResponse::Text { text }) => RequestLineTarget::Text(text),
+            Some(ReviewFileContentResponse::Binary { .. }) => RequestLineTarget::Binary,
+        })?;
+    }
+    Ok(())
 }
 
 fn visible_commit_paths(
