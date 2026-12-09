@@ -1,9 +1,7 @@
 use crate::error::ApiError;
 use crate::languages::language_breakdown;
 use scope_api_contract::ZoneId;
-use scope_domain::{
-    policy::ScopePath, projection_views::repo_scope_path as domain_repo_scope_path,
-};
+use scope_domain::{policy::ScopePath, repository::repo_relative_scope_path};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -49,5 +47,5 @@ pub(crate) fn language_responses(file_sizes: &[(String, u64)]) -> Vec<RepoLangua
 }
 
 pub(crate) fn repo_scope_path(path: &str) -> Result<ScopePath, ApiError> {
-    Ok(domain_repo_scope_path(path)?)
+    repo_relative_scope_path(path).map_err(ApiError::bad_request)
 }

@@ -50,16 +50,6 @@ impl ObjectBackend for DeleteFailsBackend {
     }
 }
 
-async fn pending_cleanup_count(state: &AppState) -> usize {
-    state
-        .metadata
-        .cleanup()
-        .pending_repo_storage_cleanups_for_tests()
-        .await
-        .unwrap()
-        .len()
-}
-
 async fn delete_repo(state: &AppState) -> Response {
     api_request(
         router(state.clone()),
@@ -100,7 +90,6 @@ async fn delete_repo_route_requires_owner_and_removes_storage() {
     assert_eq!(body["id"], TEST_REPO_ID);
     assert_eq!(body["deleted"], true);
     assert_repo_deleted(&state).await;
-    assert_eq!(pending_cleanup_count(&state).await, 0);
 }
 
 #[tokio::test]

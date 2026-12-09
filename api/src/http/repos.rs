@@ -69,21 +69,17 @@ pub(crate) async fn create_repo(
             .clone()
     });
     let git_origin: &str = &state.git_public_url;
-    let now = unix_now()?;
 
     let repo = state
         .metadata
         .repositories()
-        .create_repo(
-            scope_postgres::db::CreateRepositoryCommand {
-                owner_user_id: user.id.clone(),
-                name: input.name.clone(),
-                default_zone,
-                now_unix: now,
-            },
-            |_| Ok::<_, ApiError>(()),
-        )
-        .await?;
+        .create_repo(scope_postgres::db::CreateRepositoryCommand {
+            owner_user_id: user.id.clone(),
+            name: input.name.clone(),
+            default_zone,
+        })
+        .await
+        .map_err(ApiError::repository_creation)?;
 
     let summary = repo_summary_for_access(
         &repo.record,
@@ -150,8 +146,6 @@ pub(crate) async fn delete_repo(
         ),
     ]);
 
-    crate::use_cases::content_cleanup::best_effort_drain_pending_repo_storage_deletions(&state)
-        .await;
     Ok(Json(DeleteRepoResponse {
         id: repo_id,
         deleted: true,

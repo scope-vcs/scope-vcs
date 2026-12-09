@@ -1,9 +1,7 @@
 use super::NativeRequestUpload;
 use scope_domain::{
     account::UserAccount,
-    content::SourceBlob,
     github::account::GitHubAccount,
-    repo_actions::RepoStorageCleanup,
     repository::{CatalogError, Repository, repo_id},
     requests::{
         Request, RequestDiscussion, RequestDiscussionReadState, RequestDiscussionReply,
@@ -26,8 +24,6 @@ pub struct CatalogFixture {
     pub request_discussion_replies: BTreeMap<String, RequestDiscussionReply>,
     pub request_discussion_read_states: BTreeMap<String, RequestDiscussionReadState>,
     pub request_events: BTreeMap<String, RequestEvent>,
-    pub pending_repo_storage_deletions: Vec<RepoStorageCleanup>,
-    pub pending_source_blob_deletions: Vec<SourceBlob>,
 }
 
 impl CatalogFixture {

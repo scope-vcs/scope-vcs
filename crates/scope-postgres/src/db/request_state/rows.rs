@@ -11,18 +11,36 @@ pub(super) async fn load<C: ConnectionTrait>(
     repo_id: &str,
     request_id: &str,
     viewer_user_id: Option<&str>,
-) -> Result<Option<StateRow>, PostgresError> {
-    Ok(conn
-        .query_one_raw(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            state_sql(),
-            [request_id.into(), repo_id.into(), viewer_user_id.into()],
-        ))
-        .await?
-        .map(StateRow))
+    files_probe: Option<(String, Vec<String>)>,
+) -> Result<StateRow, PostgresError> {
+    let probes_files = files_probe.is_some();
+    let (digest, zones) = files_probe.unwrap_or_default();
+    conn.query_one_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        state_sql(),
+        [
+            request_id.into(),
+            repo_id.into(),
+            viewer_user_id.into(),
+            probes_files.into(),
+            digest.into(),
+            zones.into(),
+        ],
+    ))
+    .await?
+    .map(StateRow)
+    .ok_or_else(|| PostgresError::internal_message("Postgres did not return a row"))
 }
 
 impl StateRow {
+    pub(super) fn files_probe(&self) -> &QueryResult {
+        &self.0
+    }
+
+    pub(super) fn request_found(&self) -> Result<bool, PostgresError> {
+        joined(&self.0, "r_id")
+    }
+
     pub(super) fn request(&self) -> Result<Request, PostgresError> {
         entities::request::Model::from_query_result(&self.0, "r_")?.try_into_domain()
     }
@@ -114,7 +132,8 @@ fn state_sql() -> &'static str {
     static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SQL.get_or_init(|| {
         format!(
-            "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
+            "SELECT {}, state.* FROM (SELECT 1) anchor LEFT JOIN LATERAL (
+            SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {},
             claim.claimer_user_id AS claim_claimer_user_id,
             {} AS native_frontiers,
             EXISTS (SELECT 1 FROM scope_request_invitees invitee
@@ -145,7 +164,9 @@ fn state_sql() -> &'static str {
          LEFT JOIN scope_repository_members member ON member.repo_id = request.repo_id
            AND member.user_id = intent.actor_user_id AND member.user_id <> repo.owner_user_id
            AND intent.status = 'Active'
-         WHERE request.id = $1 AND request.repo_id = $2",
+         WHERE request.id = $1 AND request.repo_id = $2
+         ) state ON TRUE",
+            crate::db::native_vcs::files_probe_columns("$4", "$2", "$5", "$6"),
             prefixed_columns::<entities::request::Column>("request", "r_"),
             prefixed_columns::<entities::request_check_evaluation::Column>("evaluation", "e_"),
             prefixed_columns::<entities::request_revision::Column>("revision", "v_"),

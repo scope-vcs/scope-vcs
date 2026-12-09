@@ -47,37 +47,6 @@ pub enum MergeGateAuthority {
     AuthorizedMainPush,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MainAdvanceKind {
-    Push,
-    NativeMerge,
-}
-
-impl MainAdvanceKind {
-    pub fn landing_gate(
-        self,
-        repository_lifecycle: RepoLifecycleState,
-        request: &Request,
-        viewer: &RequestViewer<'_>,
-        views: &Views,
-    ) -> MergeGateDecision {
-        match self {
-            Self::Push => evaluate_merge_gate(MergeGateInput::AuthorizedMainPush {
-                repository_lifecycle,
-                access: &viewer.access,
-                views,
-            }),
-            Self::NativeMerge => MergeGateDecision::RequestMerge(request_merge_authorization(
-                repository_lifecycle,
-                request.author_user_id.as_deref(),
-                &request.view,
-                viewer,
-                views,
-            )),
-        }
-    }
-}
-
 pub enum MergeGateInput<'a> {
     RequestMerge {
         repository_lifecycle: RepoLifecycleState,
@@ -344,64 +313,8 @@ fn request_stack_mergeability(status: super::RequestStackStatus) -> Option<Reque
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RequestMainPushCompletion {
-    Complete,
-    DeferUntilParentLands,
-}
-
-pub fn request_main_push_completion(
-    request: &Request,
-    landing: super::MergeRequestLanding<'_>,
-) -> Result<RequestMainPushCompletion, DomainError> {
-    validate_main_landing(request, landing)?;
-    if matches!(request.change()?.base, super::RequestBase::Request { .. }) {
-        return Ok(RequestMainPushCompletion::DeferUntilParentLands);
-    }
-    validate_request_merge_execution(request, landing)?;
-    Ok(RequestMainPushCompletion::Complete)
-}
-
-fn validate_main_landing(
-    request: &Request,
-    landing: super::MergeRequestLanding<'_>,
-) -> Result<(), DomainError> {
-    match landing {
-        super::MergeRequestLanding::ContainingMain {
-            contains_request_head: false,
-        } => Err(DomainError::conflict(
-            "containing main must contain the request head",
-        )),
-        super::MergeRequestLanding::GitHubMerge(merge) if !merge.lands(request) => {
-            Err(DomainError::conflict(
-                "main must contain the merge commit of the request's pull request",
-            ))
-        }
-        super::MergeRequestLanding::NativeMerge
-        | super::MergeRequestLanding::ContainingMain { .. }
-        | super::MergeRequestLanding::GitHubMerge(_) => Ok(()),
-    }
-}
-
-pub(super) fn validate_request_merge_execution(
-    request: &Request,
-    landing: super::MergeRequestLanding<'_>,
-) -> Result<(), DomainError> {
-    let change = request.change()?;
-    if landing != super::MergeRequestLanding::NativeMerge {
-        validate_main_landing(request, landing)?;
-        if !matches!(change.base, super::RequestBase::Main { .. }) {
-            return Err(DomainError::conflict("parent request must land first"));
-        }
-        if matches!(
-            change.stack_status,
-            super::RequestStackStatus::IntegrationConflict
-                | super::RequestStackStatus::NeedsMainUpdate
-        ) {
-            return Ok(());
-        }
-    }
-    if let Some(refusal) = change.stack_status.merge_refusal() {
+pub(super) fn validate_request_merge_execution(request: &Request) -> Result<(), DomainError> {
+    if let Some(refusal) = request.change()?.stack_status.merge_refusal() {
         return Err(DomainError::conflict(refusal));
     }
     Ok(())

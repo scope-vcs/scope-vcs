@@ -26,36 +26,66 @@ pub(in crate::db) async fn public_files_visible(
     }
 }
 
+pub(in crate::db) fn files_probe_columns(
+    gate: &str,
+    repo: &str,
+    digest: &str,
+    zones: &str,
+) -> String {
+    format!(
+        "({gate} AND EXISTS (
+            SELECT 1 FROM scope_vcs_zone_frontiers
+            WHERE repo_id = {repo} AND head_seq > 0 AND policy_digest <> {digest}
+        )) AS files_stale,
+        ({gate} AND EXISTS (
+            SELECT 1 FROM scope_vcs_path_versions
+            WHERE repo_id = {repo} AND zone_id = ANY({zones}::text[]) AND is_latest AND NOT deleted
+              AND path <> '/.scope' AND NOT starts_with(path, '/.scope/')
+        )) AS files_present"
+    )
+}
+
+pub(in crate::db) fn files_probe_values(
+    config: &RepoConfig,
+    view: &ViewId,
+) -> (String, Vec<String>) {
+    let zones = config
+        .views()
+        .view_zones(view)
+        .into_iter()
+        .collect::<Vec<_>>();
+    (policy_digest(config), zone_ids(&zones))
+}
+
 pub(in crate::db) async fn view_files_visible(
     conn: &impl ConnectionTrait,
     repo_id: &str,
     config: &RepoConfig,
     view: &ViewId,
 ) -> Result<bool, PostgresError> {
-    let views = config.views();
-    let zones = views.view_zones(view).into_iter().collect::<Vec<_>>();
-    let current = conn
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let (digest, zones) = files_probe_values(config, view);
+    let probe = conn
         .query_one_raw(statement(
-            "SELECT EXISTS (
-                    SELECT 1 FROM scope_vcs_zone_frontiers
-                    WHERE repo_id = $1 AND head_seq > 0 AND policy_digest <> $2
-                ) AS stale,
-                EXISTS (
-                    SELECT 1 FROM scope_vcs_path_versions
-                    WHERE repo_id = $1 AND zone_id = ANY($3::text[]) AND is_latest AND NOT deleted
-                      AND path <> '/.scope' AND NOT starts_with(path, '/.scope/')
-                ) AS present",
-            vec![
-                repo_id.into(),
-                policy_digest(config).into(),
-                zone_ids(&zones).into(),
-            ],
+            SQL.get_or_init(|| format!("SELECT {}", files_probe_columns("TRUE", "$1", "$2", "$3"))),
+            vec![repo_id.into(), digest.into(), zones.into()],
         ))
         .await?
         .ok_or_else(|| PostgresError::internal_message("Postgres did not return a row"))?;
-    if !current.try_get::<bool>("", "stale")? {
-        return Ok(current.try_get::<bool>("", "present")?);
+    files_visible_after_probe(conn, repo_id, config, view, &probe).await
+}
+
+pub(in crate::db) async fn files_visible_after_probe(
+    conn: &impl ConnectionTrait,
+    repo_id: &str,
+    config: &RepoConfig,
+    view: &ViewId,
+    probe: &QueryResult,
+) -> Result<bool, PostgresError> {
+    if !probe.try_get::<bool>("", "files_stale")? {
+        return Ok(probe.try_get::<bool>("", "files_present")?);
     }
+    let views = config.views();
     let mut after = String::new();
     loop {
         let rows = conn

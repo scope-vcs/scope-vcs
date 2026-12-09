@@ -1,6 +1,5 @@
 pub(crate) mod account_deletion;
 pub(crate) mod clerk_user_deletion;
-pub(crate) mod content_cleanup;
 pub(crate) mod github;
 pub(crate) mod invite_email_delivery;
 pub(crate) mod repository_collaboration;

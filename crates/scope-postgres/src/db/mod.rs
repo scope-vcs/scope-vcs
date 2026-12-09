@@ -3,9 +3,11 @@ mod auth;
 mod auth_invalidations;
 #[cfg(any(test, feature = "seeding"))]
 mod catalog_fixture;
-pub mod cleanup_queue;
-#[cfg(test)]
-mod cleanup_queue_tests;
+pub(crate) mod cleanup_queue {
+    pub(crate) mod queue {
+        pub(crate) use crate::migrations::frozen::queue_pending_source_blob_deletion_rows;
+    }
+}
 mod clerk_user_deletions;
 mod clerk_users;
 mod cli_auth;
@@ -13,10 +15,9 @@ mod cli_auth_results;
 mod cli_sessions;
 mod collaboration_rows;
 mod connection;
-mod content_fences;
 pub(crate) mod dependency_analysis;
 pub(crate) mod entities;
-mod generated_ids;
+pub(crate) mod generated_ids;
 mod git_push_reads;
 mod git_transport_reads;
 mod github;
@@ -24,7 +25,7 @@ mod github;
 mod transaction_cancellation_tests;
 pub use github::webhook_deliveries::GitHubWebhookDelivery;
 pub use github::workflow_jobs::GitHubWorkflowJobReadJob;
-mod integer_columns;
+pub(crate) mod integer_columns;
 mod joined_rows;
 mod json;
 mod locks;
@@ -32,10 +33,8 @@ mod maintenance;
 #[cfg(test)]
 mod migration_tests;
 mod native_vcs;
-mod object_references;
 mod repo_change_notifications;
 mod repo_collaboration;
-mod repo_effects;
 mod repo_invite_emails;
 mod repo_invite_retention;
 mod repo_lifecycle;
@@ -93,7 +92,6 @@ use connection::begin_metadata_read_snapshot;
 #[cfg(test)]
 use connection::connect_postgres_store;
 pub use connection::{DEFAULT_METADATA_POOL_MAX_CONNECTIONS, MetadataPoolConfig};
-pub use content_fences::ContentRefFence;
 pub use dependency_analysis::{
     DependencyAnalysisClaim, DependencyCompletion, DependencyFailureKind, DependencyGraphCacheKey,
     DependencySnapshotFile, MaintainerDependencyGraphState, ProjectedViewGraphState,
@@ -147,7 +145,7 @@ pub use repo_collaboration::{
     UpdateRepositoryMemberPermissionsCommand,
 };
 pub use repo_invite_emails::{RepositoryInviteEmailDelivery, RequestRepositoryInviteEmailCommand};
-pub use repo_lifecycle::{CreateRepositoryCommand, RepositoryCreationError};
+pub use repo_lifecycle::CreateRepositoryCommand;
 pub use repo_metadata::RepositoryMetadataUpdate;
 pub use repo_reads::RepoSummaryRead;
 pub use repository_access::RepositoryReadPolicy;
@@ -194,8 +192,8 @@ pub use request_stack::{
 };
 pub use request_state::RequestStateSnapshot;
 pub use stores::{
-    AdminStore, AuthStore, CleanupStore, JobStore, MediaStore, MetadataStore, NativeVcsStore,
-    RepositoryStore, RequestStore,
+    AdminStore, AuthStore, JobStore, MediaStore, MetadataStore, NativeVcsStore, RepositoryStore,
+    RequestStore,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use test_support::{HeldRemoval, TestDatabaseTarget};

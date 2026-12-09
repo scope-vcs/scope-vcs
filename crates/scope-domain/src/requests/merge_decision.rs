@@ -1,6 +1,6 @@
 use super::{
-    MergeGateAuthority, MergeGateInput, MergeRequestInput, MergeRequestLanding, Request,
-    RequestActor, RequestAutoMergeIntent, RequestAutoMergeMutation, RequestAutoMergeReadiness,
+    MergeGateAuthority, MergeGateInput, MergeRequestInput, Request, RequestActor,
+    RequestAutoMergeIntent, RequestAutoMergeMutation, RequestAutoMergeReadiness,
     RequestAutoMergeStopReason, RequestChecksOutcome, RequestLifecycleMutation,
     RequestMergeSubject, RequestReviewsOutcome, RequestRevision, RequestViewMains, RequestViewer,
     evaluate_merge_gate, fulfill_request_auto_merge, merge_request, request_auto_merge_event_id,
@@ -52,13 +52,6 @@ pub enum MergeAutoMerge<'a> {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MergeGitHead<'a> {
-    Missing,
-    Moved,
-    AsPrepared { main_oid: &'a str },
-}
-
 #[derive(Clone, Debug)]
 pub struct MergeCommitFacts<'a> {
     pub latest_revision: Option<&'a RequestRevision>,
@@ -66,7 +59,7 @@ pub struct MergeCommitFacts<'a> {
     pub actor_exists: bool,
     pub repository_incarnation_id: &'a str,
     pub repository_change_version: u64,
-    pub git_head: MergeGitHead<'a>,
+    pub onto_main_oid: &'a str,
     pub readiness: Option<MergeReadinessFacts<'a>>,
     pub prepared_request_head_oid: &'a str,
     pub prepared_repository_change_version: u64,
@@ -312,13 +305,6 @@ fn commit_merge(
     if commit.repository_change_version != commit.prepared_repository_change_version {
         return Err(MergeRefusal::RepositoryMoved);
     }
-    let merged_onto_main_oid = match commit.git_head {
-        MergeGitHead::Missing => {
-            return Err(DomainError::conflict("repo has no accepted Git head").into());
-        }
-        MergeGitHead::Moved => return Err(MergeRefusal::RepositoryMoved),
-        MergeGitHead::AsPrepared { main_oid } => main_oid,
-    };
     if let Some(refusal) = gate_refusal(facts, gate) {
         return Err(refusal.into());
     }
@@ -328,10 +314,9 @@ fn commit_merge(
             request_id: request.id.clone(),
             actor_user_id: facts.actor_user_id.to_string(),
             actor_is_maintainer: facts.actor.access.is_maintainer(),
-            landing: MergeRequestLanding::NativeMerge,
             merged_head_oid: commit.prepared_request_head_oid.to_string(),
             merged_main_oid: commit.merged_main_oid.to_string(),
-            merged_onto_main_oid: Some(merged_onto_main_oid.to_string()),
+            merged_onto_main_oid: Some(commit.onto_main_oid.to_string()),
             merged_event_id: commit.merged_event_id,
             now_unix: commit.now_unix,
         },

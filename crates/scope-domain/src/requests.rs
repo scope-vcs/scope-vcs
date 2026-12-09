@@ -30,9 +30,8 @@ pub use bot_reviews::{
 };
 pub mod merge_gate;
 pub use merge_gate::{
-    GITHUB_CHECK_MERGE_FRESHNESS_SECS, MainAdvanceKind, MergeGateAuthority, MergeGateDecision,
-    MergeGateInput, RequestMainPushCompletion, RequestMergeSubject, RequestMergeability,
-    RequestMergeabilityStatus, evaluate_merge_gate, request_main_push_completion,
+    GITHUB_CHECK_MERGE_FRESHNESS_SECS, MergeGateAuthority, MergeGateDecision, MergeGateInput,
+    RequestMergeSubject, RequestMergeability, RequestMergeabilityStatus, evaluate_merge_gate,
 };
 mod access;
 pub use access::{
@@ -55,8 +54,7 @@ pub use auto_merge::{
 };
 pub use merge_decision::{
     ExpectedAutoMergeClaim, MergeAutoMerge, MergeCommitFacts, MergeDecision, MergeFacts,
-    MergeGitHead, MergeOutcome, MergeReadinessFacts, MergeRefusal, MergeStep, StoredAutoMergeClaim,
-    decide_merge,
+    MergeOutcome, MergeReadinessFacts, MergeRefusal, MergeStep, StoredAutoMergeClaim, decide_merge,
 };
 pub mod attachments;
 mod checks;
@@ -64,12 +62,12 @@ pub use checks::{
     CheckCommitBase, GITHUB_MAIN_DIVERGED_MESSAGE, GITHUB_MERGE_PENDING_MESSAGE,
     GITHUB_WORKFLOWS_START_WITHIN_SECS, GitHubBranch, GitHubBranchDeletion, GitHubCheckConclusion,
     GitHubCheckResults, GitHubCheckRun, GitHubCheckStatus, GitHubCheckTarget, GitHubHeadRead,
-    GitHubMainContainment, GitHubMergeLandingStep, GitHubMergeMainCheck, GitHubMergeOutlook,
-    GitHubPullRequest, GitHubPullRequestHead, GitHubPullRequestIntent, GitHubPullRequestJobState,
-    GitHubPullRequestMerge, GitHubPullRequestObservation, GitHubPullRequestObservedState,
-    GitHubPullRequestState, GitHubPullRequestStatus, GitHubPullRequestStatusState,
-    GitHubPullRequestStep, GitHubPullRequestsBasedOnBranch, GitHubPush, GitHubPushDestination,
-    GitHubPushFailure, GitHubPushNextAttempt, GitHubPushResult, GitHubPushState, GitHubPushStatus,
+    GitHubMainContainment, GitHubMergeOutlook, GitHubPullRequest, GitHubPullRequestHead,
+    GitHubPullRequestIntent, GitHubPullRequestJobState, GitHubPullRequestMerge,
+    GitHubPullRequestObservation, GitHubPullRequestObservedState, GitHubPullRequestState,
+    GitHubPullRequestStatus, GitHubPullRequestStatusState, GitHubPullRequestStep,
+    GitHubPullRequestsBasedOnBranch, GitHubPush, GitHubPushDestination, GitHubPushFailure,
+    GitHubPushNextAttempt, GitHubPushResult, GitHubPushState, GitHubPushStatus,
     GitHubRequestChecks, GitHubReviewRequest, GitHubTestedCommit, NO_GITHUB_WORKFLOWS_STARTED,
     OpenedGitHubPullRequest, PRIVATE_CODE_CONFLICT_MESSAGE, RequestCheck, RequestCheckContext,
     RequestCheckEvaluation, RequestCheckEvaluationState, RequestCheckPlan, RequestCheckResults,
@@ -211,8 +209,8 @@ pub use author_record::{
 };
 mod submission;
 pub use submission::{
-    GitHubMergeLanding, MergeRequestInput, MergeRequestLanding, RequestLifecycleMutation,
-    SubmitRequestInput, lands_with_main, merge_request, submit_request,
+    MergeRequestInput, RequestLifecycleMutation, SubmitRequestInput, lands_with_main,
+    merge_request, submit_request,
 };
 
 pub const REQUEST_REF_PREFIX: &str = "refs/heads/";

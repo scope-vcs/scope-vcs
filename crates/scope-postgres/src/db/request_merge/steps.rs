@@ -16,10 +16,9 @@ use scope_domain::{
     repository::access::RepositoryAccessContext,
     requests::{
         ExpectedAutoMergeClaim, MergeAutoMerge, MergeCommitFacts, MergeDecision, MergeFacts,
-        MergeGitHead, MergeOutcome, MergeReadinessFacts, MergeRefusal, MergeStep, Request,
-        RequestActor, RequestAutoMergeMutation, RequestLifecycleMutation, RequestRevision,
-        RequestViewMains, StoppedAutoMergeIntent, StoredAutoMergeClaim, decide_merge,
-        request_checks_outcome,
+        MergeOutcome, MergeReadinessFacts, MergeRefusal, MergeStep, Request, RequestActor,
+        RequestAutoMergeMutation, RequestLifecycleMutation, RequestRevision, RequestViewMains,
+        StoppedAutoMergeIntent, StoredAutoMergeClaim, decide_merge, request_checks_outcome,
     },
 };
 use sea_orm::{DatabaseTransaction, EntityTrait, QuerySelect};
@@ -43,7 +42,7 @@ pub(super) struct LockedMerge {
 }
 
 pub(super) struct MergeLanding<'a> {
-    pub(super) git_head: MergeGitHead<'a>,
+    pub(super) onto_main_oid: &'a str,
     pub(super) prepared_request_head_oid: &'a str,
     pub(super) prepared_repository_change_version: u64,
     pub(super) merged_main_oid: &'a str,
@@ -171,7 +170,7 @@ impl LockedMerge {
                 actor_exists: self.actor_exists,
                 repository_incarnation_id: &self.repo_row.incarnation_id,
                 repository_change_version: self.context.record.change_version,
-                git_head: landing.git_head,
+                onto_main_oid: landing.onto_main_oid,
                 readiness: readiness.map(|(checks, reviews)| MergeReadinessFacts {
                     view_mains,
                     checks,

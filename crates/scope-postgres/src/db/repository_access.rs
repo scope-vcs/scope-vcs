@@ -208,23 +208,37 @@ pub(super) struct RepositoryAccessRead {
 }
 
 impl RepositoryAccessRead {
-    pub(super) async fn reader_files_visible(
+    pub(super) fn reader_files_probe(&self) -> Option<(ViewId, (String, Vec<String>))> {
+        let view = self.context.access.reader_view()?;
+        (self.context.access.actor == scope_domain::repository::access::RepositoryActor::Public
+            && self.context.record.lifecycle_state
+                == scope_domain::repository::RepoLifecycleState::Ready)
+            .then(|| {
+                (
+                    view.clone(),
+                    super::native_vcs::files_probe_values(&self.repo_config, view),
+                )
+            })
+    }
+
+    pub(super) async fn files_visible_after_probe(
         &self,
         conn: &impl ConnectionTrait,
-        reader_view: Option<&ViewId>,
+        view: Option<&ViewId>,
+        probe: &QueryResult,
     ) -> Result<bool, PostgresError> {
-        let record = &self.context.record;
-        match reader_view {
-            Some(view)
-                if self.context.access.actor
-                    == scope_domain::repository::access::RepositoryActor::Public
-                    && record.lifecycle_state
-                        == scope_domain::repository::RepoLifecycleState::Ready =>
-            {
-                super::native_vcs::view_files_visible(conn, &record.id, &self.repo_config, view)
-                    .await
+        match view {
+            Some(view) => {
+                super::native_vcs::files_visible_after_probe(
+                    conn,
+                    &self.context.record.id,
+                    &self.repo_config,
+                    view,
+                    probe,
+                )
+                .await
             }
-            _ => Ok(false),
+            None => Ok(false),
         }
     }
 

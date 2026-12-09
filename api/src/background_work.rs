@@ -142,7 +142,6 @@ impl BackgroundWork {
         self.start_request_check_recovery();
         self.start_request_auto_merge();
         self.start_dependency_analysis();
-        self.start_source_blob_cleanup();
     }
 
     pub(crate) fn start_worker_wakeups(&mut self) {

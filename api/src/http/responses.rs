@@ -144,16 +144,6 @@ pub(crate) enum HistoryFeed {
     Visibility,
 }
 
-impl From<HistoryFeed> for scope_domain::history::HistoryFeed {
-    fn from(feed: HistoryFeed) -> Self {
-        match feed {
-            HistoryFeed::Updates => Self::Updates,
-            HistoryFeed::All => Self::All,
-            HistoryFeed::Visibility => Self::Visibility,
-        }
-    }
-}
-
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "type-export", derive(schemars::JsonSchema, ts_rs::TS))]
 pub(crate) struct HistoryPageRequest {
