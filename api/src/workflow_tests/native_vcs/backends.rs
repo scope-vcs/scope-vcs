@@ -27,16 +27,40 @@ async fn native_vcs_repositories_are_created_only_while_native_vcs_is_enabled() 
             assert_eq!(stored.vcs_backend, WireVcsBackend::Native);
         }
     }
+    for (enabled, expected) in [(true, WireVcsBackend::Native), (false, WireVcsBackend::Git)] {
+        let native = native_with(enabled, RepoLifecycleState::Ready).await;
+        let (status, bytes) = native
+            .call(
+                "POST",
+                routes::REPOS,
+                Some(&owner()),
+                Some(serde_json::json!({"name": "default-repo"}).to_string()),
+            )
+            .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let created: CreateRepoResponse = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(created.repo.vcs_backend, expected);
+    }
     let native = native().await;
     let (status, bytes) = native
         .call(
             "POST",
             routes::REPOS,
             Some(&owner()),
-            Some(serde_json::json!({"name": "git-repo"}).to_string()),
+            Some(serde_json::json!({"name": "git-repo", "vcs_backend": "git"}).to_string()),
         )
         .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
     let created: CreateRepoResponse = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(created.repo.vcs_backend, WireVcsBackend::Git);
 }

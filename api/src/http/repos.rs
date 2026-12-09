@@ -60,7 +60,13 @@ pub(crate) async fn create_repo(
     Json(input): Json<CreateRepoRequest>,
 ) -> Result<Json<CreateRepoResponse>, ApiError> {
     let user = require_scope_user(&state, &headers).await?;
-    let vcs_backend = input.vcs_backend.map(Into::into).unwrap_or_default();
+    let vcs_backend = input.vcs_backend.map(Into::into).unwrap_or_else(|| {
+        if state.native_vcs_enabled {
+            VcsBackend::Native
+        } else {
+            VcsBackend::Git
+        }
+    });
     if vcs_backend == VcsBackend::Native && !state.native_vcs_enabled {
         return Err(ApiError::bad_request(
             "native Scope VCS is not enabled on this server",
