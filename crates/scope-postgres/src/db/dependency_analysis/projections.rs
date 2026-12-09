@@ -499,7 +499,7 @@ impl RepositoryStore {
         let config = current.repo_config()?;
         if let Some(path) = requested_path
             && !(config.view_shows_path(&view_id, path)
-                && live_file_exists(&tx, &repo_id, path, current.native.then_some(&config)).await?)
+                && live_file_exists(&tx, &repo_id, path, current.native).await?)
         {
             tx.commit().await?;
             return Ok(None);

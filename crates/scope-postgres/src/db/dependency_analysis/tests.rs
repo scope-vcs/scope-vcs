@@ -18,6 +18,7 @@ use scope_domain::{
 
 mod polyglot;
 mod projections;
+mod queue;
 
 const NOW: u64 = 1_700_000_000;
 const REPO_ID: &str = "dependency-owner/repo";

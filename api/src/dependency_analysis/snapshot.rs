@@ -15,6 +15,7 @@ use scope_domain::{
 use scope_git_process::{ProcessCancellation, ProcessLimits, run_cancellable};
 use scope_postgres::db::{DependencyAnalysisClaim, DependencySnapshotFile};
 use scope_storage::{GitSegmentStore, ObjectStore, write_source_blob_to};
+use scope_vcs::ObjectId;
 use std::{
     collections::BTreeMap,
     fmt, fs,
@@ -101,21 +102,25 @@ pub(super) async fn materialize_view(
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
     let source = (&claim.incarnation, claim.main_packs.as_slice());
-    materialize_files(state, source, visible, cancellation).await
+    let native = NativeSource::Published;
+    materialize_files(state, source, native, visible, cancellation).await
 }
 
 pub(super) async fn materialize_native(
     state: &AppState,
     incarnation: &RepositoryIncarnation,
+    merged: &BTreeMap<ObjectId, Vec<u8>>,
     files: &[DependencySnapshotFile],
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
-    materialize_files(state, (incarnation, &[]), files, cancellation).await
+    let native = NativeSource::Request(merged);
+    materialize_files(state, (incarnation, &[]), native, files, cancellation).await
 }
 
 async fn materialize_files(
     state: &AppState,
     (incarnation, main_packs): (&RepositoryIncarnation, &[GitPoolPack]),
+    native: NativeSource<'_>,
     files: &[DependencySnapshotFile],
     cancellation: ProcessCancellation,
 ) -> anyhow::Result<Snapshot> {
@@ -164,7 +169,9 @@ async fn materialize_files(
     })
     .await??;
     write_stored_files(state.object_store.as_ref(), stored, &cancellation).await?;
-    natives.write(state, incarnation, &cancellation).await?;
+    natives
+        .write(state, incarnation, native, &cancellation)
+        .await?;
     tokio::task::spawn_blocking(move || {
         snapshot.freeze()?;
         Ok(snapshot)
@@ -498,7 +505,7 @@ mod commit;
 mod native;
 mod view_merge;
 pub(super) use commit::materialize_tree;
-use native::NativeTargets;
+use native::{NativeSource, NativeTargets};
 pub(super) use view_merge::{combined_object_repo, merge_view_request_tree};
 
 #[cfg(test)]

@@ -210,7 +210,6 @@ pub(super) async fn zone_entries_at(
 pub(in crate::db) async fn live_entries(
     conn: &impl ConnectionTrait,
     repo_id: &str,
-    only: Option<&ScopePath>,
 ) -> Result<Vec<(ZoneId, ZoneEntry)>, PostgresError> {
     let mut entries = Vec::new();
     for row in conn
@@ -218,9 +217,8 @@ pub(in crate::db) async fn live_entries(
             "SELECT zone_id, path, mode, object_id, size_bytes, deleted
              FROM scope_vcs_path_versions
              WHERE repo_id = $1 AND is_latest AND NOT deleted
-               AND ($2::text IS NULL OR path = $2)
              ORDER BY path, zone_id",
-            vec![repo_id.into(), only.map(ScopePath::as_str).into()],
+            vec![repo_id.into()],
         ))
         .await?
     {

@@ -29,14 +29,19 @@ pub(super) const HEAD_LATERAL: &str = r#"LATERAL (
     )
 ) head ON TRUE"#;
 
+fn native_identity(entry: &ZoneEntry) -> (String, String) {
+    (entry.object_id.to_hex(), format!("{:o}", entry.mode.bits()))
+}
+
 impl DependencySnapshotFile {
     pub fn native(zone: ZoneId, entry: ZoneEntry) -> Self {
+        let (git_oid, git_file_mode) = native_identity(&entry);
         Self {
             blob: SourceBlob {
                 content_ref: ContentRef::blob_sha256(String::new()),
                 sha256: String::new(),
-                git_oid: entry.object_id.to_hex(),
-                git_file_mode: format!("{:o}", entry.mode.bits()),
+                git_oid,
+                git_file_mode,
                 size_bytes: entry.size_bytes,
             },
             path: entry.path,
@@ -46,12 +51,10 @@ impl DependencySnapshotFile {
 }
 
 pub fn native_snapshot_files(
-    config: &RepoConfig,
     entries: impl IntoIterator<Item = (ZoneId, ZoneEntry)>,
 ) -> Vec<DependencySnapshotFile> {
     let mut files = entries
         .into_iter()
-        .filter(|(zone, entry)| config.label_for_path(&entry.path) == *zone)
         .map(|(zone, entry)| DependencySnapshotFile::native(zone, entry))
         .collect::<Vec<_>>();
     files.sort_by(|left, right| left.path.cmp(&right.path));
@@ -61,13 +64,10 @@ pub fn native_snapshot_files(
 pub(super) async fn live_snapshot_files<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
-    native: Option<&RepoConfig>,
+    native: bool,
 ) -> Result<Vec<DependencySnapshotFile>, PostgresError> {
-    if let Some(config) = native {
-        return Ok(native_snapshot_files(
-            config,
-            live_entries(conn, repo_id, None).await?,
-        ));
+    if native {
+        return Ok(native_snapshot_files(live_entries(conn, repo_id).await?));
     }
     conn.query_all_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
@@ -91,16 +91,18 @@ pub(super) async fn live_file_exists<C: ConnectionTrait>(
     conn: &C,
     repo_id: &str,
     path: &ScopePath,
-    native: Option<&RepoConfig>,
+    native: bool,
 ) -> Result<bool, PostgresError> {
-    if let Some(config) = native {
-        let entries = live_entries(conn, repo_id, Some(path)).await?;
-        return Ok(!native_snapshot_files(config, entries).is_empty());
-    }
+    let sql = if native {
+        "SELECT 1 FROM scope_vcs_path_versions
+         WHERE repo_id = $1 AND path = $2 AND is_latest AND NOT deleted LIMIT 1"
+    } else {
+        "SELECT 1 FROM scope_live_files WHERE repo_id = $1 AND path = $2"
+    };
     Ok(conn
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
-            "SELECT 1 FROM scope_live_files WHERE repo_id = $1 AND path = $2",
+            sql,
             [repo_id.into(), path.as_str().into()],
         ))
         .await?
@@ -114,7 +116,14 @@ pub(super) async fn current_view_manifest_hash<C: ConnectionTrait>(
     view_id: &ViewId,
 ) -> Result<String, PostgresError> {
     let files = if native {
-        live_snapshot_files(conn, repo_id, Some(config)).await?
+        live_entries(conn, repo_id)
+            .await?
+            .into_iter()
+            .map(|(_, entry)| {
+                let (git_oid, git_file_mode) = native_identity(&entry);
+                (entry.path, git_oid, git_file_mode)
+            })
+            .collect::<Vec<_>>()
     } else {
         conn.query_all_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
@@ -126,29 +135,25 @@ pub(super) async fn current_view_manifest_hash<C: ConnectionTrait>(
         .await?
         .iter()
         .map(|row| {
-            Ok(DependencySnapshotFile {
-                path: ScopePath::parse(database_value::<String>(row, "path")?)
+            Ok((
+                ScopePath::parse(database_value::<String>(row, "path")?)
                     .map_err(PostgresError::internal)?,
-                blob: SourceBlob {
-                    content_ref: ContentRef::blob_sha256(String::new()),
-                    sha256: String::new(),
-                    git_oid: database_value(row, "git_oid")?,
-                    git_file_mode: database_value(row, "git_file_mode")?,
-                    size_bytes: 0,
-                },
-                native: None,
-            })
+                database_value(row, "git_oid")?,
+                database_value(row, "git_file_mode")?,
+            ))
         })
         .collect::<Result<Vec<_>, PostgresError>>()?
     };
     let entries = view_manifest_entries(
         config,
         view_id,
-        files.iter().map(|file| ViewManifestFile {
-            path: &file.path,
-            git_oid: &file.blob.git_oid,
-            git_file_mode: &file.blob.git_file_mode,
-        }),
+        files
+            .iter()
+            .map(|(path, git_oid, git_file_mode)| ViewManifestFile {
+                path,
+                git_oid,
+                git_file_mode,
+            }),
     );
     Ok(view_manifest_hash(view_id, &entries))
 }

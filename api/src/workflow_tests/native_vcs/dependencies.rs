@@ -4,6 +4,8 @@ use scope_domain::dependency_analysis::DEPENDENCY_ANALYZER_VERSION;
 use scope_postgres::db::DependencyAnalysisClaim;
 use serde_json::{Value, json};
 
+mod hardening;
+
 const A: &[u8] = b"import { value } from './b';\nexport const shown = value;\n";
 const B: &[u8] = b"import { secret } from '../secret/c';\nexport const value = secret;\n";
 const C: &[u8] = b"export const secret = 42;\n";

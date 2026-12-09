@@ -39,9 +39,10 @@ pub struct MaintainerDependencyGraphState {
 pub(super) struct CurrentRepository {
     pub(super) incarnation_id: String,
     pub(super) content_version: u64,
+    pub(super) change_version: u64,
     pub(super) head_oid: Option<String>,
     pub(super) native: bool,
-    pub(super) row: QueryResult,
+    row: QueryResult,
 }
 
 impl CurrentRepository {
@@ -239,6 +240,7 @@ pub(super) async fn current_repository<C: ConnectionTrait>(
     Ok(Some(CurrentRepository {
         incarnation_id: database_value(&row, "incarnation_id")?,
         content_version: database_u64(&row, "content_version", "repository content version")?,
+        change_version: database_u64(&row, "change_version", "repository change version")?,
         head_oid: database_value(&row, "head_oid")?,
         native: database_value(&row, "native")?,
         row,

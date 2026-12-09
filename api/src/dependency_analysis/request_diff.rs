@@ -165,6 +165,15 @@ pub(crate) async fn request_dependency_diff(
             })
         })
         .await?;
+    finish_diff(snapshots, (cached_base, commits), repo_config, cancellation).await
+}
+
+async fn finish_diff(
+    snapshots: anyhow::Result<RevisionSnapshots>,
+    (cached_base, commits): (Option<Arc<DependencyGraph>>, DiffCommits),
+    repo_config: &RepoConfig,
+    cancellation: ProcessCancellation,
+) -> Result<RequestDependencyDiff, ApiError> {
     let config = repo_config.clone();
     let diff = tokio::task::spawn_blocking(move || {
         diff_snapshots(snapshots?, cached_base, &commits, &config, &cancellation)

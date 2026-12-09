@@ -11,7 +11,7 @@ use scope_domain::{
     dependency_graph::{DependencyGraph, bounded_dependency_error},
     policy::ScopePath,
     repo_config::RepoConfig,
-    repository::{Repository, RepositoryIncarnation, git::GitPoolPack},
+    repository::{Repository, RepositoryIncarnation, VcsBackend, git::GitPoolPack},
     views::ZoneId,
 };
 use scope_vcs::ObjectId;
@@ -53,6 +53,7 @@ pub struct DependencyAnalysisClaim {
     pub change_version: u64,
     pub head_oid: String,
     pub main_packs: Vec<GitPoolPack>,
+    pub native: bool,
     pub analyzer_version: String,
     pub lease_generation: String,
     pub files: Vec<DependencySnapshotFile>,
@@ -83,11 +84,15 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
     let current = reads::current_repository(conn, &repo_id)
         .await?
         .ok_or_else(|| PostgresError::internal_message("dependency job has no repository"))?;
-    let head_oid = current
-        .head_oid
-        .clone()
-        .ok_or_else(|| PostgresError::internal_message("dependency job has no main head"))?;
-    let repository = &current.row;
+    let Some(head_oid) = current.head_oid.clone() else {
+        conn.execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "DELETE FROM scope_dependency_analysis_jobs WHERE repo_id = $1",
+            [repo_id.into()],
+        ))
+        .await?;
+        return Ok(None);
+    };
     let incarnation = RepositoryIncarnation::new(repo_id.clone(), current.incarnation_id.clone())
         .map_err(PostgresError::internal)?;
     let content_version =
@@ -109,7 +114,7 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
         return Ok(None);
     }
     let config = current.repo_config()?;
-    let files = live_snapshot_files(conn, &repo_id, current.native.then_some(&config)).await?;
+    let files = live_snapshot_files(conn, &repo_id, current.native).await?;
     let reusable_graph = if load_reusable {
         graph_store::has_reusable_graph(
             conn,
@@ -126,12 +131,13 @@ pub(super) async fn load_claim_from_job<C: ConnectionTrait>(
     Ok(Some(DependencyAnalysisClaim {
         incarnation,
         content_version,
-        change_version: database_u64(repository, "change_version", "repository change version")?,
+        change_version: current.change_version,
         main_packs: if current.native {
             Vec::new()
         } else {
             load_main_pool_packs(conn, &repo_id).await?
         },
+        native: current.native,
         head_oid,
         analyzer_version,
         lease_generation,
@@ -146,8 +152,11 @@ pub(super) async fn enqueue_dependency_analysis_for_repository<C: ConnectionTrai
     repository: &Repository,
     now_unix: u64,
 ) -> Result<(), PostgresError> {
-    let Some(head) = &repository.git_head else {
+    if repository.record.vcs_backend == VcsBackend::Native {
         return enqueue_current_dependency_analysis(conn, &repository.record.id, now_unix).await;
+    }
+    let Some(head) = &repository.git_head else {
+        return Ok(());
     };
     enqueue_dependency_analysis_target(
         conn,

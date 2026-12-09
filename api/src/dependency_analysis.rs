@@ -167,6 +167,14 @@ async fn analyze_claimed(
     mut stop: StopSignal,
 ) -> anyhow::Result<PollOutcome> {
     let metadata = &state.metadata;
+    if claim.native && !state.native_vcs_enabled {
+        let (kind, now) = (DependencyFailureKind::Retryable, unix_now()?);
+        metadata
+            .jobs()
+            .fail_dependency_analysis_claim(&claim, RETRYABLE_FAILURE, kind, now)
+            .await?;
+        return Ok(PollOutcome::Worked);
+    }
     if claim.reusable_graph {
         let completed = metadata
             .jobs()
@@ -247,6 +255,9 @@ async fn project_views(
     claim: &DependencyAnalysisClaim,
     stop: &mut StopSignal,
 ) -> anyhow::Result<PollOutcome> {
+    if claim.native && !state.native_vcs_enabled {
+        return Ok(PollOutcome::Worked);
+    }
     let Some(config) = projections::projection_config(state, claim).await? else {
         return Ok(PollOutcome::Worked);
     };

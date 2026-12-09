@@ -383,7 +383,7 @@ async fn merge_zones(
     merge_at(state, &input.writer.repo, input.zone_ops, sides, uploaded).await
 }
 
-pub(super) type MergedOnto = Result<(ZoneOps, BTreeMap<ObjectId, Vec<u8>>), Vec<MergeConflict>>;
+pub(crate) type MergedOnto = Result<(ZoneOps, BTreeMap<ObjectId, Vec<u8>>), Vec<MergeConflict>>;
 
 pub(super) async fn merge_onto(
     state: &AppState,
